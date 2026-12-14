@@ -58,12 +58,37 @@ struct View {
     drafts_with_attachments: bool,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ViewKind {
+    Ordinary,
+    NoColor,
+    Terminals,
+}
+
 impl View {
+    fn kind(&self) -> ViewKind {
+        if self.filter == "terminals" {
+            ViewKind::Terminals
+        } else if self.color == "none" {
+            ViewKind::NoColor
+        } else {
+            ViewKind::Ordinary
+        }
+    }
+
     fn valid(&self) -> bool {
         valid_name(&self.name)
             && matches!(
                 self.filter.as_str(),
-                "all" | "working" | "attention" | "unread" | "idle" | "saved" | "failed" | "drafts"
+                "all"
+                    | "working"
+                    | "attention"
+                    | "unread"
+                    | "idle"
+                    | "saved"
+                    | "failed"
+                    | "drafts"
+                    | "terminals"
             )
             && (!self.drafts_with_attachments || self.filter == "drafts")
             && (matches!(self.color.as_str(), "" | "any" | "none")
@@ -101,6 +126,8 @@ pub(super) struct Change {
     view: View,
     #[serde(rename = "includeNoColor", default)]
     include_no_color: bool,
+    #[serde(rename = "includeTerminals", default)]
+    include_terminals: bool,
 }
 pub(super) enum Edit {
     Save,
@@ -112,6 +139,7 @@ pub(super) enum Operation {
     Owner,
     List,
     ListIncludingNoColor,
+    ListIncludingTerminals,
     Change(Change, Edit),
 }
 
@@ -127,6 +155,11 @@ impl Operation {
                     value if value.as_object()?.is_empty() => Some(Self::List),
                     value if value == &json!({"includeNoColor": true}) => {
                         Some(Self::ListIncludingNoColor)
+                    }
+                    value
+                        if value == &json!({"includeNoColor": true, "includeTerminals": true}) =>
+                    {
+                        Some(Self::ListIncludingTerminals)
                     }
                     _ => None,
                 };
@@ -155,6 +188,8 @@ impl Operation {
                 .bytes()
                 .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
             || !change.view.valid()
+            || (change.include_terminals && !change.include_no_color)
+            || (change.view.kind() == ViewKind::Terminals && !change.include_terminals)
             || ((change.view.color == "none" || matches!(edit, Edit::Rename(_)))
                 && !change.include_no_color)
         {
@@ -184,13 +219,15 @@ impl Operation {
     fn store(self, home: &Path, owner: &str, write: &WriteState) -> anyhow::Result<Value> {
         // Only the daemon-derived digest selects the file.
         let path = home.join(format!("agents-web-views-{owner}.json"));
-        let (change, include_no_color) = match self {
+        let (change, include_no_color, include_terminals) = match self {
             Self::Owner => return Ok(json!({"owner":owner})),
-            Self::List => (None, false),
-            Self::ListIncludingNoColor => (None, true),
+            Self::List => (None, false, false),
+            Self::ListIncludingNoColor => (None, true, false),
+            Self::ListIncludingTerminals => (None, true, true),
             Self::Change(change, edit) => {
-                let include = change.include_no_color;
-                (Some((change, edit)), include)
+                let no_color = change.include_no_color;
+                let terminals = change.include_terminals;
+                (Some((change, edit)), no_color, terminals)
             }
         };
         if let Some((change, _)) = &change {
@@ -202,43 +239,43 @@ impl Operation {
             .map(|_| lock_for_update(&path))
             .transpose()
             .context("Could not lock saved views.")?;
-        let extended_path = home.join(format!("agents-web-views-nocolor-{owner}.json"));
-        let mut ordinary = read(&path, false)?;
-        let mut uncolored = if include_no_color {
-            read(&extended_path, true)?
-        } else {
-            Vec::new()
-        };
+        // Earlier hosts validate every row in the files they know. Keep newer
+        // filters in separate files and use the same owner lock for edits.
+        let mut files = vec![StoredViews::open(path, ViewKind::Ordinary)?];
+        if include_no_color {
+            files.push(StoredViews::open(
+                home.join(format!("agents-web-views-nocolor-{owner}.json")),
+                ViewKind::NoColor,
+            )?);
+        }
+        if include_terminals {
+            files.push(StoredViews::open(
+                home.join(format!("agents-web-views-terminals-{owner}.json")),
+                ViewKind::Terminals,
+            )?);
+        }
         if let Some((change, edit)) = change {
             if let Edit::Rename(ref new_name) = edit
                 && new_name != &change.view.name
             {
                 ensure!(
-                    ordinary.binary_search_by(|v| v.name.cmp(new_name)).is_err()
-                        && uncolored
-                            .binary_search_by(|v| v.name.cmp(new_name))
-                            .is_err(),
+                    files.iter().all(|file| file.position(new_name).is_err()),
                     "A saved view already uses that name. Choose another name."
                 );
             }
             let name = &change.view.name;
-            let (target, destination) = if change.view.color == "none" {
-                ensure!(
-                    ordinary.binary_search_by(|v| v.name.cmp(name)).is_err(),
-                    "A different view uses that name. Reopen Saved views or choose another name."
-                );
-                (&mut uncolored, &extended_path)
-            } else {
-                let conflict = include_no_color
-                    && uncolored.binary_search_by(|v| v.name.cmp(name)).is_ok()
-                    && ordinary.binary_search_by(|v| v.name.cmp(name)).is_err();
-                ensure!(
-                    !conflict,
-                    "A different view uses that name. Reopen Saved views or choose another name."
-                );
-                (&mut ordinary, &path)
-            };
-            let pos = target.binary_search_by(|v| v.name.cmp(name));
+            let kind = change.view.kind();
+            let index = files
+                .iter()
+                .position(|file| file.kind == kind)
+                .context("This saved view filter is unavailable.")?;
+            let existing = files.iter().position(|file| file.position(name).is_ok());
+            ensure!(
+                existing.is_none_or(|winner| winner == index),
+                "A different view uses that name. Reopen Saved views or choose another name."
+            );
+            let pos = files[index].position(name);
+            let target = &mut files[index].views;
             let check_combined = include_no_color && !matches!(edit, Edit::Remove);
             let changed = match (pos, edit) {
                 (Ok(i), _) if target[i] != change.view => anyhow::bail!(
@@ -269,21 +306,18 @@ impl Operation {
                     "Saved views are full. Remove a view before saving another."
                 );
                 if check_combined {
-                    let bytes = if ordinary.is_empty() || uncolored.is_empty() {
-                        contents.len()
-                    } else {
-                        serde_json::to_vec(&ordinary)?.len() + serde_json::to_vec(&uncolored)?.len()
-                            - 1
-                    };
+                    let all: Vec<&View> = files.iter().flat_map(|file| &file.views).collect();
+                    let bytes = serde_json::to_vec(&all)?.len();
                     ensure!(
                         bytes as u64 <= MAX_BYTES,
                         "Saved views are full. Remove a view before saving another."
                     );
                 }
                 ensure!(write.take(WriteState::COMMITTING), ACCOUNT_CHANGED);
-                if destination == &extended_path && uncolored.is_empty() {
+                let destination = &files[index].path;
+                if kind != ViewKind::Ordinary && files[index].views.is_empty() {
                     std::fs::remove_file(destination)
-                        .context("Could not remove empty No color saved views.")?;
+                        .context("Could not remove empty saved views.")?;
                     File::open(home)?.sync_all()?;
                 } else {
                     write_settings(destination, &contents)
@@ -291,25 +325,40 @@ impl Operation {
                 }
             }
         }
-        // A legacy edit can introduce the same name. The ordinary entry wins until removed.
-        uncolored.retain(|view| {
-            ordinary
-                .binary_search_by(|v| v.name.cmp(&view.name))
-                .is_err()
-        });
-        let mut views = ordinary;
-        views.extend(uncolored);
-        views.sort_unstable_by(|a, b| a.name.cmp(&b.name));
+        // A legacy writer can introduce a duplicate. Stable sorting preserves
+        // priority for the older file until its entry is removed.
+        let mut views: Vec<View> = files.into_iter().flat_map(|file| file.views).collect();
+        views.sort_by(|a, b| a.name.cmp(&b.name));
+        views.dedup_by(|a, b| a.name == b.name);
         let mut response = json!({"owner":owner,"views":views});
         if include_no_color {
             response["supportsNoColor"] = json!(true);
             response["supportsRename"] = json!(true);
+            response["supportsTerminalViews"] = json!(true);
         }
         Ok(response)
     }
 }
 
-fn read(path: &Path, uncolored: bool) -> anyhow::Result<Vec<View>> {
+struct StoredViews {
+    kind: ViewKind,
+    path: PathBuf,
+    views: Vec<View>,
+}
+
+impl StoredViews {
+    fn open(path: PathBuf, kind: ViewKind) -> anyhow::Result<Self> {
+        let views = read(&path, kind)?;
+        Ok(Self { kind, path, views })
+    }
+
+    fn position(&self, name: &str) -> Result<usize, usize> {
+        self.views
+            .binary_search_by(|view| view.name.as_str().cmp(name))
+    }
+}
+
+fn read(path: &Path, kind: ViewKind) -> anyhow::Result<Vec<View>> {
     let mut options = File::options();
     options.read(true);
     #[cfg(unix)]
@@ -334,9 +383,7 @@ fn read(path: &Path, uncolored: bool) -> anyhow::Result<Vec<View>> {
     );
     let views: Vec<View> = serde_json::from_slice(&bytes).context("Could not read saved views.")?;
     ensure!(
-        views
-            .iter()
-            .all(|v| v.valid() && (v.color == "none") == uncolored)
+        views.iter().all(|v| v.valid() && v.kind() == kind)
             && views.windows(2).all(|pair| pair[0].name < pair[1].name),
         "Invalid saved views file."
     );
@@ -485,7 +532,7 @@ mod tests {
         );
         assert_eq!(
             apply(Operation::ListIncludingNoColor)?,
-            json!({"owner":owner,"views":[old,uncolored],"supportsNoColor":true,"supportsRename":true})
+            json!({"owner":owner,"views":[old,uncolored],"supportsNoColor":true,"supportsRename":true,"supportsTerminalViews":true})
         );
         assert_eq!(
             Operation::ListIncludingNoColor.store(home, &other, &WriteState::default())?["views"],
@@ -515,6 +562,67 @@ mod tests {
         update(false, &uncolored, true)?;
         assert!(!extras.exists());
         assert_eq!(std::fs::read(&path)?, before);
+        Ok(())
+    }
+
+    #[test]
+    fn terminal_views_share_names_and_budget_without_changing_older_files() -> anyhow::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let home = dir.path();
+        let owner = "a".repeat(64);
+        let store = |op: Operation| op.store(home, &owner, &WriteState::default());
+        let save = "web/catalogViews/save";
+        let remove = "web/catalogViews/remove";
+        let base = view("Earlier");
+        store(edit(save, &owner, base.clone()))?;
+        let mut no_color = view("Uncolored");
+        no_color["color"] = json!("none");
+        let change =
+            |method: &str, view: &Value, terminals: bool| {
+                Operation::parse(method, Some(&json!({
+                "owner":owner, "view":view, "includeNoColor":true, "includeTerminals":terminals
+            }))).unwrap()
+            };
+        store(change(save, &no_color, false))?;
+        let ordinary_file = home.join(format!("agents-web-views-{owner}.json"));
+        let uncolored_file = home.join(format!("agents-web-views-nocolor-{owner}.json"));
+        let terminal_file = home.join(format!("agents-web-views-terminals-{owner}.json"));
+        let ordinary_bytes = std::fs::read(&ordinary_file)?;
+        let uncolored_bytes = std::fs::read(&uncolored_file)?;
+        let mut terminal = view("Shells");
+        terminal["filter"] = json!("terminals");
+        terminal["color"] = json!("none");
+        assert_eq!(
+            store(change(save, &terminal, true))?["views"],
+            json!([base, terminal, no_color])
+        );
+        assert_eq!(std::fs::read(&ordinary_file)?, ordinary_bytes);
+        assert_eq!(std::fs::read(&uncolored_file)?, uncolored_bytes);
+        assert_eq!(store(Operation::List)?["views"], json!([base]));
+        assert_eq!(
+            store(Operation::ListIncludingNoColor)?["views"],
+            json!([base, no_color])
+        );
+        let shadow = view("Shells");
+        store(edit(save, &owner, shadow.clone()))?;
+        assert_eq!(
+            store(Operation::ListIncludingTerminals)?["views"],
+            json!([base, shadow, no_color])
+        );
+        assert!(store(change(remove, &terminal, true)).is_err());
+        store(edit(remove, &owner, shadow))?;
+        assert_eq!(
+            store(Operation::ListIncludingTerminals)?["views"],
+            json!([base, terminal, no_color])
+        );
+        let mut large = terminal.clone();
+        large["name"] = json!("Large");
+        large["directory"] = json!(format!("/{}", "x".repeat(MAX_BYTES as usize - 200)));
+        assert!(store(change(save, &large, true)).is_err());
+        store(change(remove, &terminal, true))?;
+        assert!(!terminal_file.exists());
+        assert_eq!(std::fs::read(ordinary_file)?, ordinary_bytes);
+        assert_eq!(std::fs::read(uncolored_file)?, uncolored_bytes);
         Ok(())
     }
 
@@ -696,6 +804,12 @@ mod tests {
         drafts["filter"] = json!("drafts");
         drafts["draftsWithAttachments"] = json!(true);
         assert!(parse(drafts).is_some());
+        let mut terminals = view("Local shells");
+        terminals["filter"] = json!("terminals");
+        assert!(parse(terminals.clone()).is_none());
+        assert!(Operation::parse("web/catalogViews/save", Some(&json!({
+            "owner":"a".repeat(64),"includeNoColor":true,"includeTerminals":true,"view":terminals
+        }))).is_some());
         assert!(
             Operation::parse("web/catalogViews/list", Some(&json!({"owner":"other"}))).is_none()
         );
