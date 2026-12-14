@@ -13368,7 +13368,7 @@ const commands = [
   ["mention", "Mention a file from this workspace"],
   ["diff", "Show all file changes recorded in this session"],
   ["ps", "List this session’s running background commands"],
-  ["terminal", "Open the terminal. Use /terminal session for this session’s existing shell, /terminal here for a fresh one in its directory, /terminal new, /terminal split, /terminal split new, /terminal single, /terminal maximize, or /terminal latest."],
+  ["terminal", "Open the terminal. Use /terminal session for this session’s existing shell, /terminal here for a fresh one in its directory, /terminal new, /terminal split, /terminal split new, /terminal swap, /terminal single, /terminal maximize, or /terminal latest."],
   ["new", "Start a session in this working directory"],
   ["cd", "Continue in another directory"],
   ["resume", "Open a saved session by name or ID"],
@@ -15126,6 +15126,11 @@ async function runCommand(name, args, manual = false, parts, deliveryId) {
       return showSessionStatus();
     case "terminal": {
       const action = args.toLowerCase().replace(/\s+/g, " ");
+      if (action === "swap") {
+        if (!workspaceTerminal.show($("message"), { swap: true }))
+          throw new Error("Open a split terminal to swap its panes.");
+        return;
+      }
       if (action === "session") {
         const id = selectedSessionTerminalId();
         if (!id) throw new Error("This session has no terminal open in this tab.");
@@ -15137,7 +15142,7 @@ async function runCommand(name, args, manual = false, parts, deliveryId) {
         return workspaceTerminal.show($("message"), { threadId });
       }
       if (action && !["new", "split", "split new", "single", "maximize", "latest"].includes(action))
-        throw new Error("Use /terminal, /terminal session, /terminal here, /terminal new, /terminal split, /terminal split new, /terminal single, /terminal maximize, or /terminal latest.");
+        throw new Error("Use /terminal, /terminal session, /terminal here, /terminal new, /terminal split, /terminal split new, /terminal swap, /terminal single, /terminal maximize, or /terminal latest.");
       return workspaceTerminal.show($("message"), {
         newShell: action === "new",
         split: action === "split",
