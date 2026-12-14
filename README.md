@@ -145,6 +145,8 @@ Opening a session loads its latest turn first. You can reply or steer as soon as
 
 Choose **Failed** in the session list to see sessions whose latest turn failed, including those currently showing **Error**. Search for text shown under **Failure reason** in the list or in **Find a session**. Starting a retry removes the previous failure from the filter and search results.
 
+Spawned agents appear under the session that created them. Choose the agent count below a session to expand its branch. Each branch starts collapsed, including nested agents. Searching for an agent reveals the matching branch.
+
 The session list shows **Last active**. Hover over a time to see the exact local date and time. **New session** lists recent directories by the last activity in each one.
 
 With its search field empty, **Find a session** stays in sync with the session list across windows. A session stays selected when it moves or changes name. If you archive it, the picker selects the next session from the previous order, or the preceding one at the end.
