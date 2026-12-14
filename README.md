@@ -73,6 +73,8 @@ Press **Ctrl+backtick** to toggle the docked workspace terminal. You can also us
 
 Enter `/terminal switch` to find any shell in this tab, including standalone and retained closed terminals. When two or more shells are open or retained, **Search terminals** also appears in the dock. Search by name or program, or enter `#2` for terminal 2. Use the arrow keys and **Enter**, or tap a result. You can also start with a query, such as `/terminal switch build`.
 
+In the terminal switcher, choose **Read output** and tap a result to read its retained text while your current shell and Find stay in place. With the search field focused, **Shift+Enter** reads the highlighted result directly. Closing the reader returns to the same search. You can also enter `/terminal read` or `/terminal read report` from the composer.
+
 When the docked toolbar is too narrow to show all its controls, choose **Terminal actions** (•••) to open the terminal selector and labeled actions. Press **Escape** or choose **Close terminal actions** to return to the toolbar.
 
 Choose **New terminal here** in a saved session’s row menu to start a fresh shell in its recorded working directory. From an open conversation, use **Session actions → New terminal here** or `/terminal here`. In a side conversation, this uses the main session’s directory. Use the terminal selector to return to earlier shells and their unfinished commands. Splitting a lone session terminal starts its companion in the same session directory.
