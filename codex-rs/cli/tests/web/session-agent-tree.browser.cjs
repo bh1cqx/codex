@@ -1,0 +1,151 @@
+const assert = require("node:assert/strict");
+const { chromium, webkit, expect } = require("playwright/test");
+const { fixture, origin } = require("./row-actions.browser.cjs");
+const id = n => "00000000-0000-4000-8000-" + String(n).padStart(12, "0");
+
+async function check(browser, width, touch) {
+  const page = await browser.newPage({ viewport: { width, height: 780 }, hasTouch: touch, isMobile: touch });
+  const rows = [], writes = [], errors = [], scans = [];
+  const turns = new Map();
+  let socket;
+  function session(n, name, parent, agentPath) {
+    rows.push({ id: id(n), name, cwd: "/workspace", updatedAt: 100 - n, historyMode: "paginated", status: { type: "idle" },
+      source: parent ? { subAgent: { thread_spawn: { parent_thread_id: id(parent), agent_path: agentPath } } } : "cli",
+      ...(parent && { parentThreadId: id(parent), threadSource: "subagent" }) });
+  }
+  session(1, "Release notes");
+  session(2, "Research", 1, "/root/research");
+  session(3, "Review", 1, "/root/review");
+  session(4, "Details", 2, "/root/research/details");
+  session(5, "Independent session");
+  session(6, "Older notes", 1, "/root/notes");
+  session(7, "Earlier detail", 6, "/root/notes/appendix");
+  const hit = node => touch ? node.tap() : node.click();
+  const list = page.locator("#session-list"), entry = n => list.locator("#session-entry-" + id(n));
+  const toggle = n => entry(n).locator(":scope > .agent-branch > button");
+  const top = list.locator(":scope > .session-entry"), query = page.locator("#query");
+  try {
+    page.on("pageerror", e => errors.push(e.message));
+    await fixture([], ({ id: seq, method, params, peer }) => {
+      const send = result => peer.send(JSON.stringify({ id: seq, result }));
+      if (method === "initialize") { socket = peer; send({ userAgent: "codex/0.177.4" }); }
+      else if (method === "thread/list") {
+        const kinds = params.sourceKinds || [];
+        if (kinds.includes("subAgentThreadSpawn")) {
+          assert(params.currentAccountOnly && params.useStateDbOnly && params.archived === false);
+          scans.push(params.cursor || null);
+          send({ data: rows.filter(row => row.parentThreadId && (params.cursor ? row.id === id(7) : row.id !== id(7))),
+            nextCursor: params.cursor ? null : "older-agents" });
+          return true;
+        }
+        const data = rows.filter(row => row.id !== id(6) && row.id !== id(7) &&
+          !params.sectionId && !params.archived && (!params.includedThreadIds || params.includedThreadIds.includes(row.id)) &&
+          (!params.parentThreadId || row.parentThreadId === params.parentThreadId) &&
+          (kinds.length ? kinds.includes(row.source === "cli" ? "cli" : "subAgent") || (kinds.includes("subAgentThreadSpawn") && row.parentThreadId) : row.source === "cli"));
+        send({ data, nextCursor: null });
+      } else if (method === "thread/turns/list") {
+        send({ data: turns.has(params.threadId) ? [turns.get(params.threadId)] : [], nextCursor: null });
+      } else if (method === "thread/read" || method === "thread/resume") {
+        const thread = rows.find(row => row.id === params.threadId);
+        if (method === "thread/resume") writes.push(thread.id);
+        send({ thread, initialTurnsPage: { data: [], nextCursor: null } });
+      } else return false;
+      return true;
+    })(page);
+    await page.goto(origin + "/#token=test");
+    await expect(toggle(1)).toBeVisible();
+    await expect(top).toHaveCount(2);
+    await expect(toggle(1)).toHaveAttribute("aria-expanded", "false");
+    await expect(toggle(1)).toContainText("3 agents");
+    assert(scans.includes("older-agents"));
+    await expect(entry(2)).toHaveCount(0);
+    if (touch) assert((await toggle(1).boundingBox()).height >= 44);
+    if (touch) await hit(toggle(1)); else await toggle(1).press("Enter");
+    await expect(toggle(1)).toHaveAttribute("aria-expanded", "true");
+    await expect(entry(1).locator(":scope > .agent-branch > ul > .session-entry")).toHaveCount(3);
+    await expect(entry(2).locator(".row-title").first()).toHaveText("/root/research");
+    await expect(toggle(2)).toHaveAttribute("aria-expanded", "false");
+    await expect(toggle(6)).toHaveAttribute("aria-expanded", "false");
+    await toggle(6).press("ArrowRight");
+    await expect(entry(7)).toBeVisible();
+    await toggle(6).press("ArrowLeft");
+    await expect(entry(7)).toHaveCount(0);
+    const finished = {id:"review-turn",status:"completed",items:[],startedAt:120,completedAt:125};
+    turns.set(id(3), finished);
+    socket.send(JSON.stringify({method:"turn/completed", params:{threadId:id(3), turn:finished}}));
+    await expect(toggle(1)).toContainText("1 of 3 agents completed");
+    await expect(entry(4)).toHaveCount(0);
+    await hit(toggle(2));
+    await expect(entry(2).locator(":scope > .agent-branch > ul > .session-entry")).toHaveCount(1);
+    await page.locator("#grouping").selectOption("project");
+    await expect(entry(4)).toBeVisible();
+    await expect(top).toHaveCount(2);
+    await page.locator("#grouping").selectOption("recent");
+    await hit(toggle(1));
+    await expect(entry(4)).toHaveCount(0);
+    await query.fill("/root/research/details");
+    await expect(entry(4)).toBeVisible();
+    await expect(top).toHaveCount(0); // Unmatched ancestors provide context for the result.
+    await expect(entry(4).locator(".row-title")).toContainText("/root/research/details");
+    await query.fill("");
+    await expect(toggle(1)).toHaveAttribute("aria-expanded", "false");
+    await expect(entry(4)).toHaveCount(0);
+    await page.reload();
+    await expect(toggle(1)).toHaveAttribute("aria-expanded", "false");
+    await hit(toggle(1));
+    await expect(toggle(2)).toHaveAttribute("aria-expanded", "false");
+    rows.splice(rows.findIndex(row => row.id === id(7)), 1);
+    socket.send(JSON.stringify({method:"thread/archived",params:{threadId:id(7)}}));
+    await expect(toggle(6)).toHaveCount(0);
+    assert.deepEqual(writes, []);
+    await hit(entry(3).locator(".session-row"));
+    await expect.poll(() => new URL(page.url()).searchParams.get("thread")).toBe(id(3));
+    assert.deepEqual(errors, []);
+  } finally { await page.close(); }
+}
+
+async function accountChange(browser) {
+  const page = await browser.newPage();
+  const parent = {id:id(21),name:"Planning",cwd:"/workspace",source:"cli",updatedAt:9,status:{type:"idle"}};
+  const saved = n => ({...parent,id:id(n),source:{subAgent:{thread_spawn:{parent_thread_id:parent.id,agent_path:"/root/agent-"+n}}}});
+  let scope = 1, socket, finish;
+  const scanning = Promise.withResolvers();
+  try {
+    await fixture([], ({id:seq, method, params, peer}) => {
+      const send = result => peer.send(JSON.stringify({id:seq,result}));
+      if (method === "initialize") { socket = peer; send({userAgent:"codex/0.177.4"}); }
+      else if (method === "thread/list") {
+        const kinds = params.sourceKinds || [];
+        if (kinds.includes("subAgentThreadSpawn") && scope === 1) {
+          if (!finish) { finish = () => send({data:[saved(22)],nextCursor:null}); scanning.resolve(); }
+          else send({data:[],nextCursor:null});
+        } else {
+          const data = params.archived || params.sectionId ? [] : !kinds.length ? [parent]
+            : kinds.includes("subAgentThreadSpawn") ? [saved(23)] : [];
+          send({data,nextCursor:null});
+        }
+      } else return false;
+      return true;
+    })(page);
+    await page.goto(origin + "/#token=test");
+    await scanning.promise;
+    scope = 2;
+    socket.send(JSON.stringify({method:"account/updated",params:{}}));
+    const toggle = page.locator(`button[aria-controls="session-agent-children-${parent.id}"]`);
+    await expect(toggle).toHaveAttribute("aria-expanded","false");
+    await toggle.click();
+    await expect(page.locator("#session-entry-"+id(23))).toBeVisible();
+    finish();
+    await expect(toggle).toHaveText("1 agent");
+    await expect(page.locator("#session-entry-"+id(22))).toHaveCount(0);
+  } finally { await page.close(); }
+}
+
+(async () => {
+  const browser = await (process.argv.includes("--webkit") ? webkit : chromium).launch();
+  try {
+    for (const [width, touch] of [[1200, false], [390, true], [320, true]]) await check(browser, width, touch);
+    await accountChange(browser);
+  }
+  finally { await browser.close(); }
+})().catch(e => { console.error(e); process.exitCode = 1; });
