@@ -1570,7 +1570,11 @@
       </form>
     </dialog>
     <dialog id="terminal-output-dialog" aria-labelledby="terminal-output-title">
-      <h2 id="terminal-output-title">Terminal output</h2>
+      <div class="terminal-output-heading">
+        <h2 id="terminal-output-title">Terminal output</h2>
+        <button id="terminal-output-file" type="button" class="secondary" aria-haspopup="dialog"
+          aria-controls="file-preview terminal-file-dialog" hidden>Open file</button>
+      </div>
       <label for="terminal-output-text">Output from <bdi id="terminal-output-name"></bdi></label>
       <textarea id="terminal-output-text" class="answer-field" aria-describedby="terminal-output-hint"
         readonly autofocus spellcheck="false"></textarea>
@@ -1584,6 +1588,19 @@
         </button>
         <button id="terminal-output-close" type="button" class="secondary">Close</button>
       </div>
+    </dialog>
+    <dialog id="terminal-file-dialog" aria-labelledby="terminal-file-title">
+      <form>
+        <h2 id="terminal-file-title">Open relative file</h2>
+        <p><bdi id="terminal-file-location"></bdi></p>
+        <label id="terminal-file-folder-label" for="terminal-file-folder">Folder</label>
+        <input id="terminal-file-folder" class="answer-field" type="text" autocomplete="off" autocapitalize="off"
+          spellcheck="false" dir="auto" autofocus>
+        <div class="actions">
+          <button id="terminal-file-cancel" type="button" class="secondary">Cancel</button>
+          <button id="terminal-file-open" type="button" class="primary">Open file</button>
+        </div>
+      </form>
     </dialog>
     <dialog id="terminal-name-dialog" aria-labelledby="terminal-name-title">
       <form>
