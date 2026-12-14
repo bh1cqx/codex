@@ -93,6 +93,56 @@ async function check(browser, { width, height, touch, popout }) {
     await page.keyboard.insertText("unfinished command");
     await expect.poll(() => shells[0].writes.join("")).toBe("unfinished command");
     const writes = shells[0].writes.join("");
+    const reader = page.getByRole("dialog", { name: "Terminal output", exact: true });
+    const readerField = reader.getByRole("textbox"), readerAdd = reader.getByRole("button", { name: /Add to draft/ });
+    await hit(panel.getByRole("button", { name: "Read terminal output" }));
+    await expect(readerField).toBeFocused();
+    await expect(readerAdd).toBeDisabled();
+    await expect(readerAdd.locator("bdi")).toHaveText("Sample");
+    await hit(reader.getByRole("button", { name: "Select lines" }));
+    await readerField.press("Home");
+    await readerField.press("Enter");
+    await readerField.press("ArrowDown");
+    await readerField.press("Enter");
+    const readerText = firstLine + "\n" + secondLine;
+    assert.equal(await readerField.evaluate(el => el.value.slice(el.selectionStart, el.selectionEnd)), readerText);
+    const endpoints = await readerField.evaluate(el => [el.selectionStart, el.selectionEnd]);
+    if (!touch) {
+      await chat.evaluate(el => { el.hidden = true; el.value = "x".repeat(16 * 1024 * 1024 - 1); });
+      await hit(readerAdd);
+      await expect(reader.getByRole("alert")).toContainText("exceed the message size limit");
+      await expect(reader).toBeVisible();
+      assert.equal(await readerField.evaluate(el => el.value.slice(el.selectionStart, el.selectionEnd)), readerText);
+      assert.equal(await chat.evaluate(el => el.value.length), 16 * 1024 * 1024 - 1);
+      await chat.evaluate(el => {
+        el.value = "Investigate this check."; el.hidden = false; el.setSelectionRange(2, 9, "backward");
+      });
+    }
+    await readerAdd.dispatchEvent("pointerdown", { button: 0, isPrimary: true, pointerType: "mouse" });
+    await readerField.evaluate((el, [start, end]) => el.setSelectionRange(start + 1, end), endpoints);
+    await readerAdd.dispatchEvent("click", { detail: 1 });
+    await expect(reader).toBeVisible();
+    await expect(reader.getByRole("alert")).toBeHidden();
+    await expect(chat).toHaveValue("Investigate this check.");
+    await readerField.evaluate((el, [start, end]) => el.setSelectionRange(start, end), endpoints);
+    await readerAdd.focus();
+    await page.keyboard.down("Enter");
+    await page.keyboard.down("Enter");
+    await expect(reader).toBeVisible();
+    await page.keyboard.up("Enter");
+    await expect(reader).toBeHidden();
+    await expect(chat).toHaveValue("Investigate this check.\n\n" + fenced(readerText, 5));
+    await expect(chat).toBeFocused();
+    await hit(edit);
+    await expect(chat).toHaveValue("Investigate this check.");
+    assert.deepEqual(await chat.evaluate(el => [el.selectionStart, el.selectionEnd, el.selectionDirection]), [2, 9, "backward"]);
+    await expect(page.locator("#attachments")).toContainText("sample.png");
+    // A new draft edit ends the reader's undo history before the next shell selection.
+    await chat.fill("Investigate this check. ");
+    await chat.fill("Investigate this check.");
+    await chat.evaluate(el => el.setSelectionRange(2, 9, "backward"));
+    assert.deepEqual(await page.evaluate(() => window.clipboardCalls), []);
+    assert.equal(shells[0].writes.join(""), writes);
     await search(token);
     await expect(add).toBeVisible();
     const properHome = touch ? page.locator("#composer") : panel.locator(".terminal-toolbar");
@@ -215,8 +265,19 @@ async function check(browser, { width, height, touch, popout }) {
       await expect(chat).toHaveValue("Side note.\n\n" + fenced(secondLine));
       await edit.dispatchEvent("click", { detail: 1 });
       await expect(chat).toHaveValue("Side note.\n\n" + fenced(secondLine));
+      await hit(panel.getByRole("button", { name: "Read terminal output" }));
+      await expect(readerAdd.locator("bdi")).toHaveText("Notes");
+      await expect(readerAdd).toBeEnabled();
+      await readerAdd.dispatchEvent("pointerdown", { button: 0, isPrimary: true, pointerType: "mouse" });
+      await readerField.press("Escape");
       await hit(page.getByRole("button", { name: "Back to main", exact: true }));
       await expect(chat).toHaveValue(expected);
+      await hit(panel.getByRole("button", { name: "Read terminal output" }));
+      await expect(readerAdd.locator("bdi")).toHaveText("Sample");
+      await readerAdd.dispatchEvent("click", { detail: 1 });
+      await expect(reader).toBeVisible();
+      await expect(chat).toHaveValue(expected);
+      await readerField.press("Escape");
     } else {
       const visit = id => page.evaluate(thread => {
         history.pushState(null, "", "?thread=" + thread);
@@ -227,6 +288,10 @@ async function check(browser, { width, height, touch, popout }) {
       await expect(add).toBeHidden();
       await expect(edit).toBeHidden();
       await add.evaluate(button => button.click());
+      await hit(panel.getByRole("button", { name: "Read terminal output" }));
+      await expect(readerField).toBeFocused();
+      await expect(readerAdd).toBeHidden();
+      await readerField.press("Escape");
       await visit(main);
       await expect(chat).toHaveValue(expected);
     }
