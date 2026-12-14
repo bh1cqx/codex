@@ -13404,7 +13404,7 @@ const commands = [
   ["mention", "Mention a file from this workspace"],
   ["diff", "Show all file changes recorded in this session"],
   ["ps", "List this session’s running background commands"],
-  ["terminal", "Open the terminal. Use /terminal session for this session’s existing shell, /terminal here for a fresh one in its directory, /terminal switch to search open terminals, /terminal new, /terminal split, /terminal split new, /terminal swap, /terminal single, /terminal maximize, or /terminal latest."],
+  ["terminal", "Open the terminal. Use /terminal session for this session’s existing shell, /terminal here for a fresh one in its directory, /terminal switch to search open terminals, /terminal read to read retained output, /terminal new, /terminal split, /terminal split new, /terminal swap, /terminal single, /terminal maximize, or /terminal latest."],
   ["new", "Start a session in this working directory"],
   ["cd", "Continue in another directory"],
   ["resume", "Open a saved session by name or ID"],
@@ -15161,10 +15161,11 @@ async function runCommand(name, args, manual = false, parts, deliveryId) {
     case "status":
       return showSessionStatus();
     case "terminal": {
-      const switching = /^switch(?:\s+([\s\S]*))?$/i.exec(args);
+      const switching = /^(switch|read)(?:\s+([\s\S]*))?$/i.exec(args);
       if (switching) {
-        if (!workspaceTerminal.searchTerminals($("message"), switching[1] ?? ""))
-          throw new Error("Open a terminal to use the terminal switcher.");
+        const read = switching[1].toLowerCase() === "read";
+        if (!workspaceTerminal.searchTerminals($("message"), switching[2] ?? "", read))
+          throw new Error(read ? "Open a terminal to read its output." : "Open a terminal to use the terminal switcher.");
         return;
       }
       const action = args.toLowerCase().replace(/\s+/g, " ");
@@ -15184,7 +15185,7 @@ async function runCommand(name, args, manual = false, parts, deliveryId) {
         return workspaceTerminal.show($("message"), { threadId });
       }
       if (action && !["new", "split", "split new", "single", "maximize", "latest"].includes(action))
-        throw new Error("Use /terminal, /terminal session, /terminal here, /terminal switch, /terminal new, /terminal split, /terminal split new, /terminal swap, /terminal single, /terminal maximize, or /terminal latest.");
+        throw new Error("Use /terminal, /terminal session, /terminal here, /terminal switch, /terminal read, /terminal new, /terminal split, /terminal split new, /terminal swap, /terminal single, /terminal maximize, or /terminal latest.");
       return workspaceTerminal.show($("message"), {
         newShell: action === "new",
         split: action === "split",
