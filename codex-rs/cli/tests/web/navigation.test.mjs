@@ -2,12 +2,31 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {
   catalogMatchParts,
+  literalSearchRanges,
   loadedMessageMatch,
   pastedSessionLink,
   linkedSessionLabels,
   validTurnLinkId,
   sessionSearchPattern,
 } from "../../src/agents_web/navigation.js";
+
+test("literal search returns original non-overlapping Unicode spans", () => {
+  const text = "🙂K.[7] k.[7] ſ ı";
+  assert.deepEqual(literalSearchRanges(text, "K.[7]"), { starts: [2, 8], ends: [7, 13] });
+  assert.deepEqual(literalSearchRanges(text, "s"), { starts: [14], ends: [15] });
+  assert.deepEqual(literalSearchRanges("ı", "i"), { starts: [], ends: [] });
+  assert.deepEqual(literalSearchRanges("aaaaa", "aa"), { starts: [0, 2], ends: [2, 4] });
+  assert.deepEqual(literalSearchRanges("anything", ""), { starts: [], ends: [] });
+});
+
+test("long wrapped selections retain Unicode case folding and exact offsets", () => {
+  const prefix = "文".repeat(40000), query = prefix + "K🙂", hit = prefix + "k🙂";
+  const text = "文".repeat(17) + hit + hit;
+  assert.deepEqual(literalSearchRanges(text, query), {
+    starts: [17, 17 + hit.length], ends: [17 + hit.length, text.length],
+  });
+  assert.deepEqual(literalSearchRanges(text, prefix + "x"), { starts: [], ends: [] });
+});
 
 test("loaded matches map the first locale-lowercase match back to its original UTF-16 span", () => {
   const range = (text, query, locale = "en-US") =>
