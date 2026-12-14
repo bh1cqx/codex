@@ -1968,10 +1968,14 @@ export function installRowMenu(
       : "archive";
     // Keep the title mounted while live actions change under it.
     commands.replaceChildren(
-      ...items.flatMap(({ key, label, icon: symbol, revision }) => {
+      ...items.flatMap(({ key, label, icon: symbol, revision, dialog }) => {
         const item = menuItem(key, label, symbol, (target) =>
           run(target, key, revision, snapshot),
         );
+        if (dialog) {
+          item.setAttribute("aria-haspopup", "dialog");
+          item.setAttribute("aria-controls", dialog);
+        }
         return key === beforeColors && colors ? [colors.group, item] : [item];
       }),
       ...(tmuxGroup ? [tmuxGroup] : []),
