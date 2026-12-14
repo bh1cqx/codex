@@ -156,11 +156,17 @@ function installOutputReader(readButton, currentSession, copyText) {
     outputField.setSelectionRange(from, to, start < first.start ? "backward" : "forward");
     setLineSelectionMode(false);
   }
-  function closeOutput() {
+  function closeOutput(restoreFocus = false) {
+    const returnFocus = reading?.returnFocus;
     reading = undefined;
     outputField.value = "";
     outputName.textContent = "";
+    outputName.removeAttribute("title");
     if (outputDialog.open) outputDialog.close();
+    // A catalog refresh can remove the row that opened the native dialog.
+    if (restoreFocus && returnFocus && !document.querySelector("dialog[open]") &&
+        (document.activeElement === document.body || outputDialog.contains(document.activeElement)))
+      returnFocus()?.focus({ preventScroll: true });
   }
   function positionOutput(text, start, end) {
     let top = 0;
@@ -173,21 +179,26 @@ function installOutputReader(readButton, currentSession, copyText) {
     outputField.setSelectionRange(start, end);
     outputField.scrollTop = start === text.length ? outputField.scrollHeight : top;
   }
-  function readOutput() {
-    const session = currentSession();
+  function readOutput(session, { ownerTitle, returnFocus } = {}) {
     if (!session?.term || outputDialog.open) return;
     const { text, start, end } = terminalOutputSnapshot(session.term);
-    reading = { session };
+    reading = { session, returnFocus };
     setLineSelectionMode(false);
     outputRange.disabled = !text;
     outputName.textContent = session.caption.textContent;
+    if (ownerTitle) {
+      const owner = document.createElement("bdi");
+      owner.textContent = ownerTitle;
+      outputName.append(" · ", owner);
+      outputName.title = outputName.textContent;
+    }
     outputDialog.showModal();
     outputField.focus({ preventScroll: true });
     positionOutput(text, start, end);
     updateOutputCopy();
   }
-  activateOnEnterRelease(readButton, readOutput, currentSession);
-  activateOnEnterRelease(document.getElementById("terminal-output-close"), closeOutput, () => reading);
+  activateOnEnterRelease(readButton, () => readOutput(currentSession()), currentSession);
+  activateOnEnterRelease(document.getElementById("terminal-output-close"), () => closeOutput(true), () => reading);
   activateOnEnterRelease(outputRange, () => {
     if (!reading) return;
     setLineSelectionMode(!reading.range, true);
@@ -221,7 +232,7 @@ function installOutputReader(readButton, currentSession, copyText) {
     event.preventDefault();
     setLineSelectionMode(false, true);
   });
-  outputDialog.onclose = () => { if (!outputDialog.open) closeOutput(); };
+  outputDialog.onclose = () => { if (!outputDialog.open) closeOutput(true); };
   outputField.onselect = updateOutputCopy;
   document.addEventListener("selectionchange", () => { if (outputDialog.open) updateOutputCopy(); });
   outputCopy.onclick = () => {
@@ -233,8 +244,11 @@ function installOutputReader(readButton, currentSession, copyText) {
       "Copy terminal output", true, () => outputDialog.open && reading === owner && !reading.range &&
         outputField.selectionStart === start && outputField.selectionEnd === end);
   };
-  return session => {
-    if (reading && (!session || reading.session === session)) closeOutput();
+  return {
+    open: readOutput,
+    close(session) {
+      if (reading && (!session || reading.session === session)) closeOutput();
+    },
   };
 }
 
@@ -299,10 +313,11 @@ export function installWorkspaceTerminal({ enabled, connect, beforeOpen, capture
     drag;
   launch.disabled = !enabled;
   if (!enabled) return {
-    show() {}, reset() {}, restoreDock() {}, setDraftTarget() {},
+    show() {}, reset() {}, restoreDock() {}, setDraftTarget() {}, readSessionOutput() {},
+    canReadSessionOutput: () => false,
     hasSessionTerminal: () => false, sessionTerminalState: () => undefined, sessionIdsWithTerminals,
   };
-  const closeOutput = installOutputReader(readButton, () => active, copyText);
+  const outputReader = installOutputReader(readButton, () => active, copyText);
   const splitOptions = document.createElement("optgroup");
   const otherOptions = document.createElement("optgroup");
   otherOptions.label = "Other terminals";
@@ -1118,7 +1133,7 @@ export function installWorkspaceTerminal({ enabled, connect, beforeOpen, capture
     if (previousTap?.session !== session) previousTap = undefined;
     if (active !== session) {
       cancelPaste();
-      closeOutput();
+      if (active) outputReader.close(active);
       cancelSessionLookup();
       closeFind();
       session.lastSelected = ++selectionOrder;
@@ -1172,7 +1187,7 @@ export function installWorkspaceTerminal({ enabled, connect, beforeOpen, capture
   }
   function remove(session) {
     if (!sessions.delete(session.number)) return;
-    closeOutput(session);
+    outputReader.close(session);
     updateSessionState(session.threadId);
     const pair = panes ?? collapsedPanes;
     const partner = pair?.includes(session) ? pair.find(pane => pane !== session) : null;
@@ -1326,6 +1341,7 @@ export function installWorkspaceTerminal({ enabled, connect, beforeOpen, capture
         if (!session.customName) labelSession(session);
       });
       term.open(surface);
+      if (threadId) onSessionStateChange?.();
       surface.addEventListener("paste", () => clearPasteModifier(session), true);
       term.attachCustomKeyEventHandler(acceptTerminalKey);
       term.textarea.addEventListener("focus", clearPressedKeys);
@@ -1392,7 +1408,7 @@ export function installWorkspaceTerminal({ enabled, connect, beforeOpen, capture
   });
   function hide() {
     if (panel.hidden) return;
-    closeOutput();
+    if (active) outputReader.close(active);
     cancelPaste();
     cancelSessionLookup();
     scrollGesture = undefined;
@@ -1422,11 +1438,11 @@ export function installWorkspaceTerminal({ enabled, connect, beforeOpen, capture
           : byId("message");
     target.focus({ preventScroll: true });
   }
-  function sessionTerminal(threadId) {
+  function sessionTerminal(threadId, { withOutput = false } = {}) {
     if (!threadId) return;
     let running, closed;
     for (const session of sessions.values()) {
-      if (session.threadId !== threadId) continue;
+      if (session.threadId !== threadId || (withOutput && !session.term)) continue;
       if (session.finished) {
         if (!closed || session.lastSelected > closed.lastSelected) closed = session;
       } else if (!running || session.lastSelected > running.lastSelected) running = session;
@@ -1489,6 +1505,7 @@ export function installWorkspaceTerminal({ enabled, connect, beforeOpen, capture
   }
   function reset({ restoreFocus = true } = {}) {
     if (!restoreFocus) returnFocusTarget = undefined;
+    outputReader.close();
     hide();
     active = null;
     panes = undefined;
@@ -1714,6 +1731,10 @@ export function installWorkspaceTerminal({ enabled, connect, beforeOpen, capture
   };
   return {
     show, reset, restoreDock, setDraftTarget,
+    canReadSessionOutput: id => Boolean(sessionTerminal(id, { withOutput: true })),
+    readSessionOutput(id, options) {
+      outputReader.open(sessionTerminal(id, { withOutput: true }), options);
+    },
     hasSessionTerminal: id => sessionStates.has(id),
     sessionTerminalState: id => sessionStates.get(id),
     get sessionIdsWithTerminals() { return sessionIdsWithTerminals; },
