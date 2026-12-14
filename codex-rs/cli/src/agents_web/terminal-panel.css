@@ -119,6 +119,16 @@ body:has(#workspace-terminal[data-maximized]) > :is(#workspace, #workspace-bar, 
   display: grid;
   gap: 8px;
 }
+#terminal-name-context {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  gap: 1px 8px;
+  color: var(--muted);
+  font-size: 13px;
+}
+#terminal-name-context bdi { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+#terminal-name-target { color: var(--ink); }
+#terminal-name-owner { grid-column: 1 / -1; }
 #terminal-name-hint {
   color: var(--muted);
   font-size: 13px;
@@ -721,7 +731,8 @@ xterm-stylesheet,
 .terminal-match-show .icon { flex: none; color: var(--accent); }
 .terminal-match-label { min-width: 0; overflow-wrap: anywhere; }
 .terminal-match-label small { display: block; color: var(--muted); }
-.row-terminal-match .terminal-match-read { flex: none; border-inline-start: 1px solid var(--line); }
+.row-terminal-match :is(.terminal-match-read, .terminal-match-rename) { flex: none; border-inline-start: 1px solid var(--line); }
+.row-terminal-match .terminal-match-rename { display: grid; place-items: center; }
 .catalog:has(.row-terminal-matches) { container: terminal-results / size; }
 @container terminal-results (max-height: 10rem) {
   /* An open dock can leave barely one row of space. Keep both shortcuts reachable below the results. */
@@ -750,4 +761,15 @@ xterm-stylesheet,
 .session-terminals-browser .row-terminal-matches { padding: 4px 0 2px; }
 @media (pointer: coarse) {
   .session-terminals-toggle { min-height: 44px; }
+}
+
+@media (pointer: coarse) {
+  #terminal-name-dialog :is(input, button) { min-height: 44px; }
+  #terminal-name { font-size: 16px; }
+}
+
+@media (max-height: 420px) {
+  #terminal-name-dialog { width: min(32rem, calc(100% - 12px)); max-height: calc(100dvh - 8px); padding: 8px 12px; }
+  #terminal-name-dialog form { gap: 4px; }
+  #terminal-name-dialog h2, #terminal-name-dialog .actions { margin-block: 2px; }
 }
