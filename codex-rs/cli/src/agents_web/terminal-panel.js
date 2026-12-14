@@ -790,7 +790,8 @@ export function installWorkspaceTerminal({ enabled, connect, beforeOpen, capture
   const stacked = matchMedia("(max-width: 559px)");
   const shortTouch = matchMedia("(pointer: coarse) and (max-height: 480px)");
   const nameDialog = byId("terminal-name-dialog"),
-    nameInput = byId("terminal-name");
+    nameInput = byId("terminal-name"), nameNumber = byId("terminal-name-number"),
+    nameTarget = byId("terminal-name-target"), nameOwner = byId("terminal-name-owner");
   const findBar = byId("terminal-find"),
     findActions = byId("terminal-find-actions"),
     findButton = byId("terminal-find-toggle"),
@@ -831,6 +832,7 @@ export function installWorkspaceTerminal({ enabled, connect, beforeOpen, capture
   if (!enabled) return {
     show() {}, reset() {}, restoreDock() {}, setDraftTarget() {}, readSessionOutput() {},
     canReadSessionOutput: () => false, sessionBell: () => undefined, sessionFolderNumber: () => undefined, showSessionFolders() {},
+    singleTerminalNumber: () => undefined, renameSessionTerminal() {},
     hasSessionTerminal: () => false, sessionTerminalState: () => undefined, sessionTerminalCount: () => 0, terminalsByOwner: () => new Map(), sessionIdsWithTerminals, sessionIdsWithBells,
   };
   const files = openFile && installTerminalFileOpener(openFile);
@@ -882,6 +884,7 @@ export function installWorkspaceTerminal({ enabled, connect, beforeOpen, capture
         onSessionStateChange?.("labels");
       }
     }
+    updateRenameTarget(session);
     folders.update(session);
     if (nextBell()?.number === session.number) bellButton.title = "Show " + label;
   }
@@ -955,34 +958,88 @@ export function installWorkspaceTerminal({ enabled, connect, beforeOpen, capture
   panel.addEventListener("focusin", acknowledgeAfterFocus);
   window.addEventListener("focus", acknowledgeAfterFocus);
   document.addEventListener("visibilitychange", acknowledgeVisibleBell);
-  function rename() {
-    if (!active || nameDialog.open) return;
-    renaming = active;
-    nameInput.value = active.customName || "";
-    nameInput.placeholder = active.reportedTitle || active.shell || "Terminal";
+  function updateRenameTarget(session) {
+    if (renaming?.session !== session) return;
+    nameInput.placeholder = session.reportedTitle || session.directoryName || session.shell || "Terminal";
+    nameNumber.textContent = "Terminal " + session.number + (session.finished ? " (closed)" : "");
+    nameTarget.textContent = session.customName || nameInput.placeholder;
+    nameTarget.title = nameTarget.textContent;
+  }
+  function rename(session, { ownerTitle, returnFocus } = {}) {
+    if (!session || nameDialog.open || sessions.get(session.number) !== session) return;
+    renaming = { session, returnFocus };
+    nameInput.value = session.customName || "";
+    nameOwner.textContent = ownerTitle ?? "";
+    nameOwner.hidden = !ownerTitle;
+    updateRenameTarget(session);
     nameDialog.showModal();
+    nameInput.focus({ preventScroll: true });
     nameInput.select();
   }
-  byId("terminal-rename").onclick = rename;
+  function closeRename(restore = true) {
+    if (!renaming) return;
+    const { returnFocus } = renaming;
+    const ownedFocus = nameDialog.contains(document.activeElement) || document.activeElement === document.body;
+    renaming = undefined;
+    if (nameDialog.open) nameDialog.close();
+    nameInput.value = nameNumber.textContent = nameTarget.textContent = nameOwner.textContent = "";
+    nameTarget.removeAttribute("title");
+    nameInput.removeAttribute("placeholder");
+    nameOwner.hidden = true;
+    if (restore && returnFocus && ownedFocus && !document.querySelector("dialog[open]"))
+      returnFocus()?.focus({ preventScroll: true });
+  }
+  function renameAction() {
+    const edit = renaming;
+    if (!edit || edit.composing || !nameDialog.open || sessions.get(edit.session.number) !== edit.session) return null;
+    const name = terminalName(nameInput.value);
+    if (edit.action?.name !== name) edit.action = { session: edit.session, name };
+    return edit.action;
+  }
+  function saveRename() {
+    const action = renameAction();
+    if (!action) return;
+    action.session.customName = action.name;
+    labelSession(action.session);
+    closeRename();
+  }
+  activateOnEnterRelease(byId("terminal-rename"), () => rename(active), () => active);
   tabs.addEventListener("keydown", (event) => {
-    if (event.key !== "F2" || event.isComposing || event.ctrlKey ||
+    if (event.key !== "F2" || isCompositionKey(event) || event.ctrlKey ||
         event.altKey || event.metaKey || event.shiftKey) return;
     event.preventDefault();
     event.stopPropagation();
-    rename();
+    if (!event.repeat) rename(active);
   });
-  nameDialog.querySelector("form").onsubmit = (event) => {
+  nameInput.addEventListener("compositionstart", () => { if (renaming) renaming.composing = true; });
+  nameInput.addEventListener("compositionend", () => { if (renaming) renaming.composing = false; });
+  // The matching button or row may acquire focus as soon as the edited name is saved.
+  nameInput.onkeydown = event => {
+    if (event.key !== "Enter" || !renaming || renaming.composing || isCompositionKey(event)) return;
     event.preventDefault();
-    if (renaming && sessions.get(renaming.number) === renaming) {
-      renaming.customName = terminalName(nameInput.value);
-      labelSession(renaming);
+    if (!event.repeat)
+      renaming.enter = event.ctrlKey || event.metaKey || event.altKey || event.shiftKey ? null : renameAction();
+  };
+  nameInput.onkeyup = event => {
+    if (event.key !== "Enter" || !renaming) return;
+    const pressed = renaming.enter;
+    renaming.enter = null;
+    if (pressed && pressed === renameAction() && !isCompositionKey(event)) {
+      event.preventDefault();
+      saveRename();
     }
-    nameDialog.close();
   };
-  byId("terminal-name-cancel").onclick = () => nameDialog.close();
-  nameDialog.onclose = () => {
-    if (!nameDialog.open) renaming = null;
+  nameInput.onblur = () => { if (renaming) renaming.enter = null; };
+  const nameForm = nameDialog.querySelector("form"), saveName = nameForm.querySelector('[type="submit"]');
+  activateOnEnterRelease(saveName, saveRename, renameAction);
+  saveName.addEventListener("click", event => event.preventDefault());
+  nameForm.onsubmit = event => { event.preventDefault(); saveRename(); };
+  activateOnEnterRelease(byId("terminal-name-cancel"), () => closeRename(), () => renaming);
+  nameDialog.oncancel = event => {
+    event.preventDefault();
+    if (!renaming?.composing) closeRename();
   };
+  nameDialog.onclose = () => { if (!nameDialog.open) closeRename(); };
 
   let fileSelection;
   function selectedTerminalFile() {
@@ -1928,7 +1985,7 @@ export function installWorkspaceTerminal({ enabled, connect, beforeOpen, capture
       panes = undefined;
       collapsedPanes = undefined;
     }
-    if (renaming === session && nameDialog.open) nameDialog.close();
+    if (renaming?.session === session) closeRename();
     if (active === session) closeFind();
     session.socket?.close();
     session.term?.dispose();
@@ -2156,7 +2213,7 @@ export function installWorkspaceTerminal({ enabled, connect, beforeOpen, capture
     cancelSessionLookup();
     scrollGesture = undefined;
     resetTouchSelection();
-    if (nameDialog.open) nameDialog.close();
+    if (renaming && !renaming.returnFocus) closeRename(false);
     closeFind();
     restoreDock();
     // Restore the list before the expanding viewport clamps its scroll position.
@@ -2280,6 +2337,7 @@ export function installWorkspaceTerminal({ enabled, connect, beforeOpen, capture
     else hide();
   }
   function reset({ restoreFocus = true } = {}) {
+    closeRename(false);
     folders.close();
     if (!restoreFocus) returnFocusTarget = undefined;
     outputReader.close();
@@ -2525,6 +2583,12 @@ export function installWorkspaceTerminal({ enabled, connect, beforeOpen, capture
     showSessionFolders(id, number, options) {
       const session = sessionTerminal(id, { withFolder: true });
       if (session && session.number === number) folders.open(session, options);
+    },
+    singleTerminalNumber: id => sessionStates.get(id)?.count === 1 ? sessionTerminal(id)?.number : undefined,
+    renameSessionTerminal(id, options) {
+      const session = options.terminalMatch ? exactTerminal(id, options.terminalMatch)
+        : sessionStates.get(id)?.count === 1 ? sessions.get(options.number) : undefined;
+      if (session && session.threadId === id) rename(session, options);
     },
     hasSessionTerminal: id => sessionStates.has(id),
     sessionTerminalState: id => sessionStates.get(id)?.state,
