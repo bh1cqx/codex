@@ -7289,6 +7289,11 @@ dialog h2 {
 .host-directory-row .icon:last-child { width: 12px; height: 12px; }
 .host-directory-row:is(:hover, :focus-visible) { background: var(--selected); }
 .host-directory-row:focus-visible { outline-offset: -2px; }
+.host-directory-row[data-returned]:focus {
+  background: var(--selected);
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
 #host-directory-status { color: var(--muted); font-size: 13px; }
 .directory-field-row { display: flex; align-items: end; gap: 6px; }
 .directory-field-row > :is(label, input) { flex: 1; min-width: 0; }
