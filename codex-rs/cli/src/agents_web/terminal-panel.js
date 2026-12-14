@@ -412,9 +412,8 @@ function installOutputFind(dialog, field, { current, prepare, reveal, changed })
     if (!search || (document.activeElement === field && !search.match && field.selectionStart !== field.selectionEnd)) {
       const text = field.value, start = field.selectionStart, end = field.selectionEnd;
       const original = { start, end, direction: field.selectionDirection, top: field.scrollTop, left: field.scrollLeft };
-      const selected = text.slice(start, end), lines = [0];
-      for (let i = text.indexOf("\n"); i >= 0; i = text.indexOf("\n", i + 1)) lines.push(i + 1);
-      search = { text, original, lines, offsets: [], match: null };
+      const selected = text.slice(start, end);
+      search = { text, original, lines: current().lines, offsets: [], match: null };
       query.value = selected.includes("\n") ? "" : selected;
       form.hidden = false;
       toggle.setAttribute("aria-expanded", "true");
@@ -459,6 +458,9 @@ function installOutputReader(readButton, { currentSession, currentDraft, copyTex
   const outputCopy = document.getElementById("terminal-output-copy");
   const outputRange = document.getElementById("terminal-output-range");
   const outputHint = document.getElementById("terminal-output-hint");
+  const numbers = document.getElementById("terminal-output-numbers"), from = document.getElementById("terminal-output-from");
+  const through = document.getElementById("terminal-output-through"), go = document.getElementById("terminal-output-go");
+  const bounds = document.getElementById("terminal-output-bounds");
   const draftButton = document.getElementById("terminal-output-add-draft");
   const draftName = draftButton.querySelector("bdi"), draftId = draftButton.querySelector("small");
   const draftError = document.getElementById("terminal-output-draft-error");
@@ -534,46 +536,109 @@ function installOutputReader(readButton, { currentSession, currentDraft, copyTex
       find.close();
       reading.range = {
         start: outputField.selectionStart, end: outputField.selectionEnd,
-        direction: outputField.selectionDirection, top: outputField.scrollTop,
+        direction: outputField.selectionDirection, top: outputField.scrollTop, left: outputField.scrollLeft,
       };
     } else {
       const saved = reading.range;
       if (restore && saved) {
         outputField.setSelectionRange(saved.start, saved.end, saved.direction);
         outputField.scrollTop = saved.top;
+        outputField.scrollLeft = saved.left;
       }
       reading.range = undefined;
     }
     outputRange.setAttribute("aria-pressed", String(selecting));
     outputHint.hidden = !selecting;
-    outputHint.textContent = selecting ? "Choose the first line, or use the arrow keys and press Enter." : "";
+    if (selecting) updateLineHint();
+    else outputHint.textContent = "";
+    numbers.hidden = !selecting;
+    from.value = through.value = "";
+    from.removeAttribute("aria-invalid");
+    through.removeAttribute("aria-invalid");
+    go.disabled = true;
+    if (selecting) {
+      from.max = through.max = String(reading.lines.length);
+      bounds.textContent = "Lines 1–" + reading.lines.length;
+    } else bounds.textContent = "";
     updateOutputCopy();
   }
+  function numberedLine(input) {
+    const value = input.valueAsNumber;
+    const valid = /^\d+$/.test(input.value) && Number.isSafeInteger(value) && value >= 1 && value <= reading.lines.length;
+    if (!valid && (input.value || input.validity.badInput)) input.setAttribute("aria-invalid", "true");
+    else input.removeAttribute("aria-invalid");
+    return valid ? value : null;
+  }
+  function updateNumbers(event) {
+    const range = reading?.range;
+    if (!range) return;
+    const first = numberedLine(from), end = numberedLine(through);
+    const last = through.value || through.validity.badInput ? end : first;
+    if (first && last) {
+      if (range.numbered?.first !== first || range.numbered.last !== last) range.numbered = { first, last };
+    } else range.numbered = null;
+    go.disabled = !range.numbered;
+    if (event?.target === from) {
+      range.firstLine = first;
+      updateLineHint(first);
+    }
+  }
+  function updateLineHint(first) {
+    outputHint.textContent = first ? "Choose the last line, or use the arrow keys and press Enter."
+      : "Choose the first line, or use the arrow keys and press Enter.";
+  }
+  function selectOutputLines(first, last, reveal) {
+    const text = outputField.value, lines = reading.lines;
+    let start = lines[Math.min(first, last) - 1];
+    let end = (lines[Math.max(first, last)] ?? text.length + 1) - 1;
+    // A blank line consists of its newline. The last blank line follows one.
+    if (start === end) {
+      if (end < text.length) end++;
+      else if (start) start--;
+    }
+    const direction = last < first ? "backward" : "forward";
+    if (reveal) positionOutput(text, start, end, direction);
+    else outputField.setSelectionRange(start, end, direction);
+    setLineSelectionMode(false);
+    outputField.focus({ preventScroll: true });
+  }
+  function goToNumberedLines() {
+    const action = reading?.range?.numbered;
+    if (action) selectOutputLines(action.first, action.last, true);
+  }
+  numbers.oninput = updateNumbers;
+  activateOnEnterRelease(go, goToNumberedLines, () => reading?.range?.numbered);
+  // A stale press rejected by the button must not submit the newly edited range.
+  go.addEventListener("click", event => event.preventDefault());
+  numbers.onsubmit = event => { event.preventDefault(); goToNumberedLines(); };
+  outputDialog.addEventListener("keydown", event => {
+    if (!reading || !outputField.value || event.ctrlKey === event.metaKey || event.altKey || event.shiftKey ||
+        isCompositionKey(event) || event.key.toLowerCase() !== "g") return;
+    event.preventDefault();
+    event.stopPropagation();
+    if (event.repeat) return;
+    if (!reading.range) setLineSelectionMode(true);
+    from.focus({ preventScroll: true });
+    from.select();
+  });
   function chooseOutputLine() {
     const range = reading?.range;
     if (!range) return;
-    const text = outputField.value, caret = outputField.selectionStart;
-    const start = caret ? text.lastIndexOf("\n", caret - 1) + 1 : 0;
-    const newline = text.indexOf("\n", caret);
-    const end = newline === -1 ? text.length : newline;
-    const first = range.firstLine;
-    if (!first) {
-      range.firstLine = { start, end };
-      outputHint.textContent = "Choose the last line, or use the arrow keys and press Enter.";
+    const caret = outputField.selectionStart;
+    const line = reading.lines.findLastIndex(offset => offset <= caret) + 1;
+    if (!range.firstLine) {
+      range.firstLine = line;
+      from.value = String(line);
+      updateNumbers();
+      updateLineHint(line);
       return;
     }
-    let from = Math.min(first.start, start), to = Math.max(first.end, end);
-    // A blank line consists of its newline. The last blank line follows one.
-    if (from === to) {
-      if (to < text.length) to++;
-      else if (from) from--;
-    }
-    outputField.setSelectionRange(from, to, start < first.start ? "backward" : "forward");
-    setLineSelectionMode(false);
+    selectOutputLines(range.firstLine, line, false);
   }
   function closeOutput(restoreFocus = false) {
     const returnFocus = reading?.returnFocus;
     find.close();
+    if (reading?.range) setLineSelectionMode(false);
     if (reading) files?.close(reading.session);
     reading = undefined;
     outputField.value = "";
@@ -586,7 +651,7 @@ function installOutputReader(readButton, { currentSession, currentDraft, copyTex
         (document.activeElement === document.body || outputDialog.contains(document.activeElement)))
       returnFocus()?.focus({ preventScroll: true });
   }
-  function positionOutput(text, start, end) {
+  function positionOutput(text, start, end, direction) {
     let top = 0;
     if (start > 0 && start < text.length) {
       // Measure the soft-wrapped prefix at the field's current width.
@@ -594,13 +659,15 @@ function installOutputReader(readButton, { currentSession, currentDraft, copyTex
       if (outputField.scrollHeight > outputField.clientHeight) top = outputField.scrollHeight - outputField.clientHeight / 2;
     }
     outputField.value = text;
-    outputField.setSelectionRange(start, end);
+    outputField.setSelectionRange(start, end, direction);
     outputField.scrollTop = start === text.length ? outputField.scrollHeight : top;
   }
   function readOutput(session, { ownerTitle, returnFocus, bellRow } = {}) {
     if (!session?.term || outputDialog.open) return;
     const { text, start, end, folders } = terminalOutputSnapshot(session, bellRow);
-    reading = { session, returnFocus, ownerTitle, folders };
+    const lines = [0];
+    for (let at = text.indexOf("\n"); at >= 0; at = text.indexOf("\n", at + 1)) lines.push(at + 1);
+    reading = { session, returnFocus, ownerTitle, folders, lines };
     setLineSelectionMode(false);
     outputRange.disabled = !text;
     find.toggle.disabled = !text;
@@ -666,6 +733,7 @@ function installOutputReader(readButton, { currentSession, currentDraft, copyTex
     if (!reading?.range) return;
     event.preventDefault();
     setLineSelectionMode(false, true);
+    outputField.focus({ preventScroll: true });
   });
   outputDialog.onclose = () => { if (!outputDialog.open) closeOutput(true); };
   outputField.onselect = updateOutputCopy;
