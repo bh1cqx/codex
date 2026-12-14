@@ -4456,6 +4456,11 @@ function syncRowShortcuts(row = document.activeElement) {
   const keys = [];
   if (canUseRowRenameShortcut(row)) keys.push("F2");
   if (canPreviewCatalogSession(row.dataset.threadId)) keys.push("P");
+  if (!row.closest("[hidden], [inert], [data-swipe-stage]")) {
+    const toggle = row.closest("li")?.agentBranch?.firstElementChild;
+    if (row.closest(".agent-children") || toggle?.getAttribute("aria-expanded") === "true") keys.push("ArrowLeft");
+    if (toggle) keys.push("ArrowRight");
+  }
   if (keys.length) row.setAttribute("aria-keyshortcuts", keys.join(" "));
   else row.removeAttribute("aria-keyshortcuts");
 }
@@ -6350,7 +6355,7 @@ function agentActivityRevision(turns) {
   return catalogAgentRevision;
 }
 const catalogAgentTree = installSessionTree({
-  el, icon, reconcile, title: threadTitle, activate: activateOnEnterRelease,
+  list: $("session-list"), el, icon, reconcile, title: threadTitle, activate: activateOnEnterRelease,
   refresh() { catalogOptions = null; renderCatalog(); },
 });
 const collapsedFilteredGroups = new Set();
@@ -8408,7 +8413,10 @@ function renderCatalog(calendarChanged = false) {
   updateGroupFoldOption("collapse-catalog-groups", true);
   updateGroupFoldOption("expand-catalog-groups", false);
   refreshGroupChoices();
-  if (structureChanged || visibilityChanged) sessionSelection.sync();
+  if (structureChanged || visibilityChanged) {
+    sessionSelection.sync();
+    syncRowShortcuts();
+  }
   syncSelectionActions(sessionSelection.count);
   syncPinReorder();
   if (focusedId) {
