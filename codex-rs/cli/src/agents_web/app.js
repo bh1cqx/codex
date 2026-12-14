@@ -3285,6 +3285,9 @@ function actionsFor(id) {
   if (listed && catalogTerminalState(thread) && workspaceTerminal.sessionTerminalCount(id) > 1)
     terminalOutput.push({ key: "browse-terminals", label: "Browse session terminals", icon: "terminal",
       revision: { account: state.catalogAccount } });
+  const singleTerminal = listed && catalogTerminalState(thread) && workspaceTerminal.singleTerminalNumber(id);
+  if (singleTerminal) terminalOutput.push({ key: "rename-terminal", label: "Rename terminal", icon: "edit-name",
+    dialog: "terminal-name-dialog", revision: { account: state.catalogAccount, number: singleTerminal } });
   const bellId = terminalOutput.length && workspaceTerminal.sessionBell(id);
   if (bellId) terminalOutput.unshift({
     key: "terminal-bell-output", label: "Read ringing terminal output", icon: "wrap-lines", dialog: "terminal-output-dialog",
@@ -3506,14 +3509,15 @@ async function runRowAction(id, key, revision) {
     return openSessionOrigin(id, "parent", revision.parent, true).catch(showError);
   }
   if (key === "child-agents") return findChildAgents(id);
-  if (key === "terminal-output" || key === "terminal-bell-output" || key === "terminal-folders") {
+  if (key === "terminal-output" || key === "terminal-bell-output" || key === "terminal-folders" || key === "rename-terminal") {
     if (revision?.account === state.catalogAccount) {
       const row = $(`session-entry-${id}`)?.querySelector(".session-row");
       const options = {
         ownerTitle: threadTitle(thread),
         returnFocus: captureTerminalCatalogFocus(document.activeElement) ?? captureTerminalCatalogFocus(row),
       };
-      if (key === "terminal-folders") workspaceTerminal.showSessionFolders(id, revision.number, options);
+      if (key === "rename-terminal") workspaceTerminal.renameSessionTerminal(id, { ...options, number: revision.number });
+      else if (key === "terminal-folders") workspaceTerminal.showSessionFolders(id, revision.number, options);
       else workspaceTerminal.readSessionOutput(id, { ...options, bellId: revision.bellId });
     }
     return;
@@ -5837,16 +5841,17 @@ function renderTerminalChoices(group, entry, id, title, query, match, terminals,
             !result.isConnected || result.closest("[hidden], [inert]") || !result.getClientRects().length) return null;
         return catalogTerminalState(sessionById(id)) && item;
       };
+      function activate(open) {
+        const row = entry.querySelector(".session-row");
+        if (current() && currentCatalogResult(row) === row && result.isConnected) open();
+      }
       function bind(control, action, name, target, open) {
         control.type = "button";
         control.dataset.terminalMatch = action + "-" + item.number;
         control.setAttribute("aria-label", name + item.label + (programMatch ? " · Program " + item.program : "") + " for " + title);
         control.setAttribute("aria-controls", target);
         control.title = control.getAttribute("aria-label");
-        activateOnEnterRelease(control, () => {
-          const row = entry.querySelector(".session-row");
-          if (current() && currentCatalogResult(row) === row && result.isConnected) open();
-        }, current);
+        activateOnEnterRelease(control, () => activate(open), current);
         result.append(control);
       }
       bind(show, "show", "Show terminal ", "workspace-terminal", () => {
@@ -5861,6 +5866,23 @@ function renderTerminalChoices(group, entry, id, title, query, match, terminals,
           });
         });
       }
+      const rename = el("button", "terminal-match-rename");
+      rename.append(icon("edit-name"));
+      rename.setAttribute("aria-haspopup", "dialog");
+      rename.setAttribute("aria-keyshortcuts", "F2");
+      function openRename(opener) {
+        workspaceTerminal.renameSessionTerminal(id, {
+          terminalMatch: item, ownerTitle: title, returnFocus: captureTerminalCatalogFocus(opener),
+        });
+      }
+      bind(rename, "rename", "Rename terminal ", "terminal-name-dialog", () => openRename(rename));
+      rename.title += " (F2)";
+      result.addEventListener("keydown", event => {
+        if (event.key !== "F2" || isCompositionKey(event) || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+        event.preventDefault();
+        event.stopPropagation();
+        if (!event.repeat) activate(() => openRename(event.target));
+      });
       return result;
     },
   })));
