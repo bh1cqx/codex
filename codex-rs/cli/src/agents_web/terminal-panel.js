@@ -803,7 +803,7 @@ export function installWorkspaceTerminal({ enabled, connect, beforeOpen, capture
   const bells = new Map();
   let bellSequence = 0;
   const sessionStates = new Map();
-  let sessionIdsWithTerminals = [];
+  let sessionIdsWithTerminals = [], sessionIdsWithBells = [];
   let active,
     sessionLookup,
     pendingPaste,
@@ -831,7 +831,7 @@ export function installWorkspaceTerminal({ enabled, connect, beforeOpen, capture
   if (!enabled) return {
     show() {}, reset() {}, restoreDock() {}, setDraftTarget() {}, readSessionOutput() {},
     canReadSessionOutput: () => false, sessionBell: () => undefined, sessionFolderNumber: () => undefined, showSessionFolders() {},
-    hasSessionTerminal: () => false, sessionTerminalState: () => undefined, matchingTerminals: () => new Map(), sessionIdsWithTerminals,
+    hasSessionTerminal: () => false, sessionTerminalState: () => undefined, terminalsByOwner: () => new Map(), sessionIdsWithTerminals, sessionIdsWithBells,
   };
   const files = openFile && installTerminalFileOpener(openFile);
   const folders = installTerminalFolders(folderButton, () => active, copyText);
@@ -878,7 +878,7 @@ export function installWorkspaceTerminal({ enabled, connect, beforeOpen, capture
       const readable = Boolean(session.term), program = session.reportedTitle || "";
       const previous = session.catalogLabel;
       if (!previous || previous.label !== label || previous.program !== program || previous.readable !== readable) {
-        session.catalogLabel = { number: session.number, name: name || session.shell || "Terminal", label, program, readable };
+        session.catalogLabel = { number: session.number, name: name || session.shell || "Terminal", label, program, readable, bellId: bells.get(session.number)?.id };
         onSessionStateChange?.("labels");
       }
     }
@@ -918,7 +918,13 @@ export function installWorkspaceTerminal({ enabled, connect, beforeOpen, capture
       }
     }
     placeBellButton();
-    if (session.threadId) onSessionStateChange?.();
+    const owner = session.threadId;
+    if (owner) {
+      const pending = Boolean(nextBell(owner));
+      if (pending !== sessionIdsWithBells.includes(owner))
+        sessionIdsWithBells = pending ? [...sessionIdsWithBells, owner] : sessionIdsWithBells.filter(id => id !== owner);
+      onSessionStateChange?.();
+    }
   }
   function clearBell(session) {
     const bell = bells.get(session.number);
@@ -2188,11 +2194,11 @@ export function installWorkspaceTerminal({ enabled, connect, beforeOpen, capture
     }
     return running ?? closed;
   }
-  function matchingTerminals(pattern) {
+  function terminalsByOwner(ringingOnly) {
     const owners = new Map();
     for (const session of sessions.values()) {
       const item = session.catalogLabel;
-      if (!item || !(pattern.test(item.name) || pattern.test(item.program))) continue;
+      if (!item || (ringingOnly && item.bellId === undefined)) continue;
       const matches = owners.get(session.threadId);
       if (matches) matches.push(item);
       else owners.set(session.threadId, [item]);
@@ -2219,7 +2225,7 @@ export function installWorkspaceTerminal({ enabled, connect, beforeOpen, capture
     { newShell = false, threadId, existingFor, bellId, terminalMatch, terminalPair, split = false, single = false, maximize = false, latest = false, returnFocus } = {},
   ) {
     if (!enabled) return;
-    const bell = bellId === undefined ? null : nextBell(existingFor);
+    const bell = bellId === undefined ? null : terminalMatch ? bells.get(terminalMatch.number) : nextBell(existingFor);
     if (bellId !== undefined && bell?.id !== bellId) return;
     const existing = terminalMatch ? exactTerminal(existingFor, terminalMatch)
       : bell ? sessions.get(bell.number) : existingFor && sessionTerminal(existingFor);
@@ -2496,7 +2502,7 @@ export function installWorkspaceTerminal({ enabled, connect, beforeOpen, capture
     active.term.focus();
   };
   return {
-    show, reset, restoreDock, setDraftTarget, matchingTerminals,
+    show, reset, restoreDock, setDraftTarget, terminalsByOwner,
     canReadSessionOutput: id => Boolean(sessionTerminal(id, { withOutput: true })),
     readSessionOutput(id, options) {
       if (options?.bellId === undefined) {
@@ -2504,9 +2510,9 @@ export function installWorkspaceTerminal({ enabled, connect, beforeOpen, capture
         outputReader.open(session, options);
         return;
       }
-      const bell = nextBell(id);
+      const bell = options.terminalMatch ? bells.get(options.terminalMatch.number) : nextBell(id);
       if (bell?.id !== options.bellId) return;
-      const session = sessions.get(bell.number);
+      const session = options.terminalMatch ? exactTerminal(id, options.terminalMatch) : sessions.get(bell.number);
       if (outputReader.open(session, { ...options, bellRow: bellRow(bell) })) clearBell(session);
     },
     sessionBell: id => nextBell(id)?.id,
@@ -2518,5 +2524,6 @@ export function installWorkspaceTerminal({ enabled, connect, beforeOpen, capture
     hasSessionTerminal: id => sessionStates.has(id),
     sessionTerminalState: id => sessionStates.get(id),
     get sessionIdsWithTerminals() { return sessionIdsWithTerminals; },
+    get sessionIdsWithBells() { return sessionIdsWithBells; },
   };
 }
