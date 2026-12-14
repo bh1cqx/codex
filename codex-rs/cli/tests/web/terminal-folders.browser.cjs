@@ -18,11 +18,11 @@ async function check(browser, touch) {
   const output = (i, text) => send(i, "web/terminal/output", { data: Buffer.from(text).toString("base64") });
   const osc = url => "\x1b]7;" + url + "\x07";
   const roots = ["/project/Original folder", "/project/Peer"], first = "/nested/資料 %20# ملف";
-  async function fresh(i, number) {
+  async function fresh(i, number, directory = roots[i]) {
     await hit(entry(i).locator(".row-more"));
     await hit(page.getByRole("menuitem", { name: "New terminal here" }));
     await expect(tabs).toHaveValue(String(number));
-    await expect(header).toHaveText(roots[i]);
+    await expect(header).toHaveText(directory);
   }
   async function inspectRow(i) {
     await hit(entry(i).locator(".row-more"));
@@ -49,7 +49,8 @@ async function check(browser, touch) {
           status: { type: "idle" }, updatedAt: 2 - i, historyMode: "paginated", canAcceptDirectInput: true })) : [];
         reply({ data: rows.filter(t => !params.includedThreadIds || params.includedThreadIds.includes(t.id)), nextCursor: null });
       } else if (method === "web/terminal/open") {
-        shells.push(peer); reply({ shell: "sh", cwd: roots[ids.indexOf(params.threadId)], fileHost: "build-host" });
+        shells.push(peer);
+        reply({ shell: "sh", cwd: shells.length === 3 ? "" : roots[ids.indexOf(params.threadId)], fileHost: "build-host" });
       } else if (method === "web/terminal/write") { writes.push(params.data); reply({}); }
       else if (method === "web/terminal/resize") reply({});
       else { if (["thread/resume", "turn/start", "turn/steer"].includes(method)) turns.push(method); return false; }
@@ -147,6 +148,51 @@ async function check(browser, touch) {
     await expect(reported.locator("bdi")).toHaveText("/retained");
     await expect(panel).toBeHidden();
     await expect(tabs).toHaveValue("2");
+    const close = dialog.getByRole("button", { name: "Close", exact: true });
+    await hit(close);
+
+    // Two terminals have the same program title. Only the closed one has a folder yet.
+    await fresh(0, 3, "");
+    output(2, "\x1b]2;Build log\x07");
+    await hit(panel.locator("#terminal-hide"));
+    await hit(entry(0).locator(".row-more"));
+    await hit(page.getByRole("menuitem", { name: "Browse session terminals" }));
+    const folders = number => entry(0).locator('[data-terminal-match="folders-' + number + '"]');
+    await expect(folders(1)).toHaveAccessibleName(/Build log.*1.*closed.*Shared work/);
+    await expect(folders(3)).toHaveCount(0);
+    await hit(folders(1));
+    await expect(reported.locator("bdi")).toHaveText("/retained");
+    await expect(starting.locator("bdi")).toHaveText(roots[0]);
+    await hit(copyReported);
+    await expect.poll(() => page.evaluate(() => window.copies.at(-1))).toBe("/retained");
+    await hit(close);
+    await expect(folders(1)).toBeFocused();
+    await expect(panel).toBeHidden();
+    await expect(tabs).toHaveValue("3");
+
+    output(2, osc("file:///first-report"));
+    await expect(folders(3)).toBeVisible();
+    const old = await folders(3).elementHandle();
+    await old.dispatchEvent("pointerdown", { isPrimary: true, button: 0, pointerType: "mouse" });
+    output(2, osc("file://remote.example/withdrawn"));
+    await expect(folders(3)).toHaveCount(0);
+    output(2, osc("file:///next-report"));
+    await expect(folders(3)).toBeVisible();
+    await old.dispatchEvent("click", { detail: 1 });
+    await expect(dialog).toBeHidden();
+    await folders(3).focus();
+    await page.keyboard.down("Enter");
+    await expect(dialog).toBeHidden();
+    await page.keyboard.up("Enter");
+    await expect(copyReported).toBeFocused();
+    await expect(reported.locator("bdi")).toHaveText("/next-report");
+    await expect(starting).toBeHidden();
+    output(2, osc("file://remote.example/withdrawn"));
+    await expect(dialog.getByText("Folder unavailable")).toBeVisible();
+    await expect(close).toBeFocused();
+    await hit(close);
+    await expect(entry(0).locator(".session-row")).toBeFocused();
+    await hit(folders(1));
     send(1, "web/terminal/accountChanged", {});
     await expect(dialog).toBeHidden();
     await expect(page.locator("#terminal-folder-owner")).toBeEmpty();
