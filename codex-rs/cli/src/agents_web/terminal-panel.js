@@ -831,7 +831,7 @@ export function installWorkspaceTerminal({ enabled, connect, beforeOpen, capture
   if (!enabled) return {
     show() {}, reset() {}, restoreDock() {}, setDraftTarget() {}, readSessionOutput() {},
     canReadSessionOutput: () => false, sessionBell: () => undefined, sessionFolderNumber: () => undefined, showSessionFolders() {},
-    hasSessionTerminal: () => false, sessionTerminalState: () => undefined, terminalsByOwner: () => new Map(), sessionIdsWithTerminals, sessionIdsWithBells,
+    hasSessionTerminal: () => false, sessionTerminalState: () => undefined, sessionTerminalCount: () => 0, terminalsByOwner: () => new Map(), sessionIdsWithTerminals, sessionIdsWithBells,
   };
   const files = openFile && installTerminalFileOpener(openFile);
   const folders = installTerminalFolders(folderButton, () => active, copyText);
@@ -2211,13 +2211,18 @@ export function installWorkspaceTerminal({ enabled, connect, beforeOpen, capture
   }
   function updateSessionState(threadId) {
     if (!threadId) return;
-    const terminal = sessionTerminal(threadId);
-    const next = terminal && (terminal.finished ? "closed" : "open");
+    let count = 0, running = false;
+    for (const session of sessions.values()) {
+      if (session.threadId !== threadId) continue;
+      count++;
+      if (!session.finished) running = true;
+    }
+    const state = count ? (running ? "open" : "closed") : undefined;
     const previous = sessionStates.get(threadId);
-    if (previous === next) return;
-    if (next) sessionStates.set(threadId, next);
+    if ((previous?.count ?? 0) === count && previous?.state === state) return;
+    if (count) sessionStates.set(threadId, { state, count });
     else sessionStates.delete(threadId);
-    if (!previous || !next) sessionIdsWithTerminals = [...sessionStates.keys()];
+    if (!previous || !count) sessionIdsWithTerminals = [...sessionStates.keys()];
     onSessionStateChange?.();
   }
   function show(
@@ -2522,7 +2527,8 @@ export function installWorkspaceTerminal({ enabled, connect, beforeOpen, capture
       if (session && session.number === number) folders.open(session, options);
     },
     hasSessionTerminal: id => sessionStates.has(id),
-    sessionTerminalState: id => sessionStates.get(id),
+    sessionTerminalState: id => sessionStates.get(id)?.state,
+    sessionTerminalCount: id => sessionStates.get(id)?.count ?? 0,
     get sessionIdsWithTerminals() { return sessionIdsWithTerminals; },
     get sessionIdsWithBells() { return sessionIdsWithBells; },
   };
