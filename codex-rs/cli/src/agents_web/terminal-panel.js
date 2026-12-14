@@ -691,8 +691,8 @@ export function installWorkspaceTerminal({ enabled, connect, beforeOpen, capture
       ? tap.session : sessionAt(event.target);
     if (session && (session !== active || event.target === session.caption)) select(session);
   }, true);
-  screens.addEventListener("pointerdown", (event) => {
-    if (event.pointerType !== "touch" || !event.isPrimary) return resetTouchSelection();
+  document.addEventListener("pointerdown", (event) => {
+    if (!screens.contains(event.target) || event.pointerType !== "touch" || !event.isPrimary) return resetTouchSelection();
     selectionContact = {
       id: event.pointerId, x: event.clientX, y: event.clientY, time: event.timeStamp,
       session: sessionAt(document.elementFromPoint(event.clientX, event.clientY)),
@@ -716,32 +716,33 @@ export function installWorkspaceTerminal({ enabled, connect, beforeOpen, capture
     const term = active?.term;
     if (
       !tap?.released || tap.session !== active || !term || !event.isTrusted || event.defaultPrevented ||
-      event.button !== 0 || event.detail < 1 || event.detail > 2 || event.timeStamp - tap.time > 600 ||
+      event.button !== 0 || event.detail < 1 || event.detail > 3 || event.timeStamp - tap.time > 600 ||
       event.altKey || event.ctrlKey || event.metaKey || event.shiftKey || term.modes.mouseTrackingMode !== "none" ||
       event.target.closest?.(".scrollbar") || active.host.querySelector(".composition-view.active")
     ) return;
     const screen = document.elementFromPoint(tap.x, tap.y)?.closest(".xterm-screen");
     // After a resize the helper textarea can still overlap output on the previous row.
     if (!screen || !active.host.contains(screen) || atCursor(term, screen, tap)) return;
-    const nativeDouble = event.detail === 2;
-    if (nativeDouble && event.target !== term.textarea && screen.contains(event.target)) return;
-    if (!prior || prior.session !== active || !withinTapDistance(prior, tap.x, tap.y) ||
-        (!nativeDouble && tap.time - prior.time > 450)) {
-      previousTap = tap;
-      return;
-    }
-    // Some touch browsers send two single clicks or move both mouse clicks to
-    // the input. Use xterm's word boundaries at the original cell.
+    const repeated = prior?.session === active && withinTapDistance(prior, tap.x, tap.y) &&
+      (event.detail > 1 || tap.time - prior.time <= 450);
+    const count = repeated ? Math.max(prior.count + 1, event.detail) : 1;
+    if (count < 3) previousTap = { ...tap, count };
+    if (count === 1 || (event.detail === count && event.target !== term.textarea && screen.contains(event.target))) return;
+    // Some touch browsers send only single clicks or retarget them to the input.
+    // Let xterm select the word or wrapped line at the original cell.
     event.preventDefault();
     const click = {
-      bubbles: true, cancelable: true, composed: true, view: window, detail: 2, button: 0,
+      bubbles: true, cancelable: true, composed: true, view: window, detail: count, button: 0,
       clientX: tap.x, clientY: tap.y,
     };
     screen.dispatchEvent(new MouseEvent("mousedown", { ...click, buttons: 1 }));
     screen.dispatchEvent(new MouseEvent("mouseup", { ...click, buttons: 0 }));
   }, true);
   // Shell shortcuts belong to the terminal while its input has focus.
-  screens.addEventListener("keydown", (event) => event.stopPropagation());
+  screens.addEventListener("keydown", (event) => {
+    resetTouchSelection();
+    event.stopPropagation();
+  });
   function searchOutput(direction = 0) {
     if (!search) return;
     const options = {
