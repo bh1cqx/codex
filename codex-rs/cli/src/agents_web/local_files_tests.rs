@@ -469,7 +469,7 @@ async fn working_directory_picker_uses_the_session_hosts_listing() -> anyhow::Re
     assert_eq!(
         listing,
         json!({
-            "path":cwd, "parent":cwd.parent(),
+            "path":cwd, "parent":cwd.parent(), "root":cwd.ancestors().last(),
             "directories":[{"name":".settings","path":cwd.join(".settings")},{"name":"unseen folder","path":cwd.join("unseen folder")}]
         })
     );

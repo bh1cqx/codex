@@ -1,3 +1,21 @@
+import { installDialogMenu } from "./navigation.js";
+
+// The session host supplies the normalized parent and its filesystem root. A
+// backslash is a valid folder-name character under a POSIX root.
+export function parentFolders(parent, root) {
+  if (!root || !parent || !parent.startsWith(root)) return [];
+  const folders = [];
+  for (let path = parent; path !== root;) {
+    const slash = path.lastIndexOf("/");
+    const boundary = root === "/" ? slash : Math.max(slash, path.lastIndexOf("\\"));
+    if (boundary < 0) return [];
+    folders.push({ path, name: path.slice(boundary + 1) });
+    path = boundary <= root.length ? root : path.slice(0, boundary);
+  }
+  folders.push({ path: root, name: root });
+  return folders;
+}
+
 // Each visit belongs to one working-directory field in its original dialog.
 export function installDirectoryPicker({ list, displayPath, activate, icon }) {
   const byId = id => document.getElementById("host-directory-" + id);
@@ -5,16 +23,64 @@ export function installDirectoryPicker({ list, displayPath, activate, icon }) {
   const filter = byId("filter"), folders = byId("folders"), status = byId("status"), use = byId("use");
   const retry = byId("retry");
   const pageSize = 100;
+  const parentButton = byId("parents"), parentMenu = byId("parents-menu");
   let visit;
+  const closeParents = installDialogMenu(parentButton, parentMenu, {
+    activate, owner: () => visit?.data, first: parentChoices,
+  });
+
+  function parentChoices() {
+    const data = visit?.data;
+    if (!data) return null;
+    const parents = parentFolders(data.parent, data.root);
+    const choices = document.createDocumentFragment();
+    for (const [index, folder] of parents.entries()) {
+      const button = document.createElement("button");
+      button.type = "button";
+      button.tabIndex = -1;
+      button.setAttribute("role", "menuitem");
+      const label = document.createElement("bdi");
+      label.dir = "auto";
+      label.textContent = displayPath(folder.name, folder.path);
+      button.append(label);
+      if (folder.path !== folder.name) {
+        const full = document.createElement("small");
+        const path = document.createElement("bdi");
+        path.dir = "auto";
+        path.textContent = displayPath(folder.path);
+        full.append(path);
+        button.append(" ", full);
+      }
+      const current = () => visit?.data === data && !parentMenu.hidden && button.isConnected && folder;
+      activate(button, () => {
+        if (current()) void navigate(folder.path, parents[index + 1]?.path ?? null);
+      }, current);
+      choices.append(button);
+    }
+    parentMenu.replaceChildren(choices);
+    return parentMenu.firstElementChild;
+  }
+
+  function clearParents() {
+    closeParents();
+    parentButton.disabled = true;
+    parentMenu.replaceChildren();
+  }
 
   function message(text) {
     status.textContent = text;
     status.hidden = !text;
   }
 
+  function showPath(path) {
+    address.textContent = path ? displayPath(path) : "Launch directory";
+    address.scrollTop = address.scrollHeight;
+  }
+
   function close(restore = true) {
     if (!visit) return;
     const { opener, parent } = visit;
+    clearParents();
     visit.request?.abort();
     visit = undefined;
     if (dialog.open) dialog.close();
@@ -57,6 +123,7 @@ export function installDirectoryPicker({ list, displayPath, activate, icon }) {
   async function navigate(path, parentPath = null, select = false) {
     const owner = visit;
     if (!owner || !owner.current()) { close(false); return; }
+    clearParents();
     owner.request?.abort();
     const request = new AbortController();
     owner.request = request;
@@ -67,7 +134,7 @@ export function installDirectoryPicker({ list, displayPath, activate, icon }) {
     up.disabled = !parentPath;
     use.disabled = filter.disabled = true;
     if (!select) filter.value = "";
-    address.textContent = path ? displayPath(path) : "Launch directory";
+    showPath(path);
     folders.replaceChildren();
     folders.scrollTop = 0;
     message(select ? "Checking directory…" : "Loading folders…");
@@ -87,8 +154,10 @@ export function installDirectoryPicker({ list, displayPath, activate, icon }) {
       }
       owner.data = result;
       owner.parentPath = result.parent;
-      address.textContent = displayPath(result.path);
+      showPath(result.path);
       up.disabled = !result.parent;
+      parentButton.disabled = !result.parent || typeof result.root !== "string" ||
+        !result.root || !result.parent.startsWith(result.root);
       use.disabled = filter.disabled = false;
       render();
       if (dialog.contains(document.activeElement) || document.activeElement === document.body) {
@@ -123,7 +192,7 @@ export function installDirectoryPicker({ list, displayPath, activate, icon }) {
       target?.focus();
     }
   });
-  dialog.oncancel = event => { event.preventDefault(); close(); };
+  dialog.oncancel = event => { event.preventDefault(); if (!closeParents(true)) close(); };
   dialog.onclose = () => { if (!dialog.open) close(); };
   return {
     close,

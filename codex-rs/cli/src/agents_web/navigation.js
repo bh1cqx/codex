@@ -630,6 +630,46 @@ function showMenuChoice(menu, item) {
   else if (choice.top < top) menu.scrollTop -= top - choice.top;
 }
 
+export function installDialogMenu(trigger, menu, { activate, owner, first }) {
+  const dialog = trigger.closest("dialog");
+  function place() {
+    if (menu.hidden) return;
+    const box = trigger.getBoundingClientRect();
+    placeContextMenu(menu, { x: box.right, y: box.bottom + 4, endAligned: true });
+  }
+  const resize = new ResizeObserver(place);
+  function close(restore = false) {
+    if (menu.hidden) return false;
+    resize.disconnect();
+    window.visualViewport?.removeEventListener("resize", place);
+    if (menu.matches(":popover-open")) menu.hidePopover();
+    menu.hidden = true;
+    trigger.setAttribute("aria-expanded", "false");
+    if (restore) trigger.focus({ preventScroll: true });
+    return true;
+  }
+  const resetKeys = installMenuKeys(menu, close);
+  activate(trigger, () => {
+    if (close(true) || !dialog.open || !owner()) return;
+    const choice = first();
+    if (!choice) return;
+    resetKeys();
+    menu.hidden = false;
+    menu.showPopover();
+    place();
+    resize.observe(dialog);
+    window.visualViewport?.addEventListener("resize", place);
+    trigger.setAttribute("aria-expanded", "true");
+    choice.focus({ preventScroll: true });
+  }, owner);
+  function dismissOutside(event) {
+    if (!trigger.parentElement.contains(event.target)) close();
+  }
+  dialog.addEventListener("pointerdown", dismissOutside);
+  dialog.addEventListener("focusin", dismissOutside);
+  return close;
+}
+
 export function downloadTextFile(text, filename, type) {
   const url = URL.createObjectURL(new Blob([text], { type }));
   const link = document.createElement("a");
