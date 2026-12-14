@@ -1483,6 +1483,8 @@
               title="Copy terminal selection (Ctrl+Shift+C)" aria-keyshortcuts="Control+Shift+C" hidden>
               <svg class="icon" aria-hidden="true"><use href="#copy-id"/></svg>
             </button>
+            <button id="terminal-paste" type="button" aria-label="Paste into terminal"
+              title="Paste clipboard text into this terminal" disabled>Paste</button>
             <button id="terminal-find-toggle" type="button" aria-label="Find in terminal"
               title="Find in terminal (Ctrl+Shift+F or ⌘F)" aria-keyshortcuts="Control+Shift+F Meta+F"
               aria-expanded="false" aria-controls="terminal-find" disabled>
@@ -1549,6 +1551,18 @@
         </div>
       </section>
     </div>
+    <dialog id="terminal-paste-dialog" aria-labelledby="terminal-paste-title">
+      <form>
+        <h2 id="terminal-paste-title">Paste into terminal</h2>
+        <label for="terminal-paste-text">Text for <bdi id="terminal-paste-target"></bdi></label>
+        <textarea id="terminal-paste-text" class="answer-field" rows="4" placeholder="Paste text here"
+          autocapitalize="off" spellcheck="false"></textarea>
+        <div class="actions">
+          <button id="terminal-paste-cancel" type="button" class="secondary">Cancel</button>
+          <button id="terminal-paste-submit" type="submit" class="primary" disabled>Paste</button>
+        </div>
+      </form>
+    </dialog>
     <dialog id="terminal-name-dialog" aria-labelledby="terminal-name-title">
       <form>
         <h2 id="terminal-name-title">Rename terminal</h2>
