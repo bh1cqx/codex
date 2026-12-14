@@ -1,4 +1,5 @@
 import { spawnedSessionParent } from "./daemon.js";
+import { isCompositionKey } from "./navigation.js";
 export { spawnedSessionParent } from "./daemon.js";
 
 export function agentName(thread) {
@@ -37,9 +38,31 @@ export function sessionForest(entries, threads) {
   return roots;
 }
 
-export function installSessionTree({ el, icon, reconcile, title, activate, refresh }) {
+function navigateSessionTree(event) {
+  if ((event.key !== "ArrowLeft" && event.key !== "ArrowRight") || event.defaultPrevented ||
+      event.altKey || event.ctrlKey || event.metaKey || event.shiftKey || isCompositionKey(event)) return;
+  const control = event.target;
+  if (control !== document.activeElement || !control.matches(".session-row[data-thread-id], .agent-branch-toggle") ||
+      control.closest("[hidden], [inert], [data-swipe-stage]")) return;
+  const entry = control.closest("li"), branch = entry?.agentBranch;
+  const toggle = branch?.firstElementChild, open = toggle?.getAttribute("aria-expanded") === "true";
+  const parentList = entry?.parentElement;
+  const parentToggle = parentList?.matches(".agent-children") ? parentList.previousElementSibling : null;
+  const right = event.key === "ArrowRight";
+  const changeBranch = toggle && (right ? !open : open);
+  const destination = right ? branch?.lastElementChild.querySelector(".session-row, .agent-branch-toggle") : parentToggle;
+  if (!changeBranch && !destination) return;
+  event.preventDefault();
+  // Holding an arrow must not continue into another branch after focus moves.
+  if (event.repeat) return;
+  if (changeBranch) toggle.click();
+  else destination.focus();
+}
+
+export function installSessionTree({ list, el, icon, reconcile, title, activate, refresh }) {
   const expanded = new Set(), foldedMatches = new Set();
   let lastScope, account;
+  list.addEventListener("keydown", navigateSessionTree);
 
   function render(entries, threads, view) {
     if (account !== view.account) {
@@ -79,6 +102,7 @@ export function installSessionTree({ el, icon, reconcile, title, activate, refre
           panel = node.agentBranch = el("div", "agent-branch");
           const toggle = el("button", "agent-branch-toggle"), caption = el("span");
           toggle.type = "button";
+          toggle.setAttribute("aria-keyshortcuts", "ArrowLeft ArrowRight");
           toggle.append(icon("chevron"), caption);
           const list = el("ul", "agent-children");
           list.id = "session-agent-children-" + id;
@@ -90,15 +114,6 @@ export function installSessionTree({ el, icon, reconcile, title, activate, refre
             } else if (folded) expanded.delete(id); else expanded.add(id);
             refresh();
           }, () => toggle.isConnected && !toggle.closest("[hidden], [inert]") && id);
-          toggle.onkeydown = event => {
-            if (event.isComposing || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey ||
-                (event.key !== "ArrowLeft" && event.key !== "ArrowRight")) return;
-            event.preventDefault();
-            const open = toggle.getAttribute("aria-expanded") === "true";
-            if ((event.key === "ArrowRight") !== open) toggle.click();
-            else if (open) list.querySelector(".session-row, .agent-branch-toggle")?.focus();
-            else node.closest(".agent-children")?.previousElementSibling?.focus();
-          };
           panel.append(toggle, list);
           node.append(panel);
           view.changed();
