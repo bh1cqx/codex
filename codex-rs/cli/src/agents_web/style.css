@@ -1194,6 +1194,17 @@ kbd {
   margin: 0;
   padding: 0;
 }
+.agent-branch { margin: 0 4px 4px; }
+.agent-branch-toggle { display: inline-flex; align-items: center; gap: 7px; min-height: 32px; padding: 2px 10px; color: var(--muted); font-weight: 600; text-align: start; }
+.agent-branch-toggle:hover { color: var(--ink); background: var(--subtle); }
+.agent-branch-toggle .icon { width: 12px; height: 12px; flex: none; }
+.agent-branch-toggle[aria-expanded="true"] .icon { transform: rotate(90deg); }
+.agent-children { margin: 0 0 4px 15px; padding: 0; list-style: none; border-inline-start: 2px solid var(--line); }
+.agent-children .session-entry { --row-terminal-space: 0px; }
+.agent-children .agent-children .agent-children { margin-inline-start: 4px; }
+.agent-children .agent-children .agent-children .agent-branch { margin-inline: 0; }
+.agent-parent-context > bdi { display: block; padding: 7px 14px 0; font-weight: 600; overflow-wrap: anywhere; }
+@media (pointer: coarse) { .agent-branch-toggle { min-height: 44px; } }
 .column-labels,
 .session-row {
   display: grid;
@@ -1674,14 +1685,14 @@ kbd {
 .session-row[aria-current="true"] :is(.row-project, .row-time, .snippet-line) {
   color: var(--catalog-selected-muted, var(--muted));
 }
-#session-list .session-entry[data-selected] .session-row {
+#session-list .session-entry[data-selected] > .session-face > .session-row {
   background: var(--selected);
   box-shadow: inset 0 0 0 1px var(--accent);
 }
-#session-list .session-entry[data-selected] .session-row:focus-visible {
+#session-list .session-entry[data-selected] > .session-face > .session-row:focus-visible {
   outline-offset: -4px;
 }
-#session-list .session-entry[data-selected] .session-row[aria-current="true"] {
+#session-list .session-entry[data-selected] > .session-face > .session-row[aria-current="true"] {
   box-shadow:
     inset 3px 0 var(--accent),
     inset 0 0 0 1px var(--accent);
@@ -1973,7 +1984,7 @@ kbd {
   gap: 0.25em;
   max-width: 100%;
 }
-.session-entry:not(.show-row-branch) .row-branch {
+.session-entry:not(.show-row-branch) > .session-face .row-branch {
   display: none;
 }
 .show-row-branch .row-labels {
@@ -8471,4 +8482,17 @@ html[data-checking-draft-owner] dialog::backdrop {
 }
 #account-transition-retry {
   margin-inline-start: .5rem;
+}
+
+#session-list .agent-children[data-compact] > .session-entry > .session-face > .session-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 36px;
+  & :is(.identity, .row-labels, .row-time-with-draft) { display: contents; }
+  & .row-title { flex: 1; min-width: 0; }
+  & :is(.row-project, .row-checkout, .snippet, .row-time) { display: none; }
+}
+@media (pointer: coarse) {
+  #session-list .agent-children[data-compact] > .session-entry > .session-face > .session-row { min-height: 44px; }
 }
