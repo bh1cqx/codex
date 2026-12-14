@@ -882,6 +882,9 @@ xterm-stylesheet,
   overflow: hidden;
 }
 .terminal-switch-heading { display: flex; flex: none; align-items: center; justify-content: space-between; gap: 8px; }
+.terminal-switch-modes { display: flex; flex: none; align-self: start; gap: 2px; padding: 2px; border: 1px solid var(--line); border-radius: 6px; }
+.terminal-switch-modes button { padding: 4px 10px; border-radius: 4px; }
+.terminal-switch-modes [aria-pressed="true"] { color: var(--accent); background: var(--selected); }
 .terminal-switch-heading h2, #terminal-switch-empty { margin: 0; }
 #terminal-switch-close { min-width: 32px; min-height: 32px; font-size: 20px; }
 #terminal-switch-query { flex: none; width: 100%; }
