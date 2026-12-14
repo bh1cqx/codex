@@ -1,4 +1,4 @@
-import { MAX_TERMINAL_FILE_REFERENCE_LENGTH, resolveLocalLink, terminalFileReference, terminalReportedDirectory } from "./diff.js";
+import { MAX_TERMINAL_FILE_REFERENCE_LENGTH, resolveLocalLink, terminalFileAt, terminalFileReference, terminalReportedDirectory } from "./diff.js";
 
 // xterm generates per-instance palette and cell rules. Constructed stylesheets
 // let it apply those rules under the console's existing content security policy.
@@ -39,6 +39,27 @@ function terminalName(value) {
   return line.match(/^.{0,80}/u)[0].trimEnd();
 }
 
+function logicalPosition(buffer, row, column) {
+  let offset = buffer.getLine(row).translateToString(true, 0, column).length;
+  while (row > 0 && buffer.getLine(row).isWrapped) {
+    row--;
+    offset += buffer.getLine(row).translateToString(true).length;
+  }
+  return { row, offset };
+}
+
+function folderAt(session, { row, offset }) {
+  if (session.term.buffer.active.type !== "normal") return null;
+  const reports = session.directoryReports;
+  for (let i = reports.length - 1; i >= 0; i--) {
+    const { marker, locations } = reports[i];
+    if (marker.line > row || marker.isDisposed) continue;
+    const report = marker.line < row ? locations.at(-1) : locations.findLast(item => item.offset <= offset);
+    if (report) return report.folder;
+  }
+  return null;
+}
+
 function trackTerminalDirectories(session) {
   const { term } = session;
   const reports = session.directoryReports = [];
@@ -46,12 +67,8 @@ function trackTerminalDirectories(session) {
     const buffer = term.buffer.active;
     if (buffer.type !== "normal") return false;
     const cursor = buffer.baseY + buffer.cursorY;
-    let row = cursor, offset = buffer.getLine(row).translateToString(true, 0, buffer.cursorX).length;
     // Keep the offset in the logical line when xterm reflows it at another width.
-    while (row > 0 && buffer.getLine(row).isWrapped) {
-      row--;
-      offset += buffer.getLine(row).translateToString(true).length;
-    }
+    const { row, offset } = logicalPosition(buffer, cursor, buffer.cursorX);
     const folder = terminalReportedDirectory(value, session.fileHost);
     const last = reports.at(-1);
     const index = !last || last.marker.line < row ? reports.length : reports.findIndex(r => r.marker.line >= row);
@@ -157,7 +174,65 @@ export function activateOnEnterRelease(button, activate, owner = () => button) {
   bindEnterRelease(button, owner, activate);
 }
 
-function installOutputReader(readButton, { currentSession, currentDraft, copyText, addToDraft, openFile }) {
+function installTerminalFileOpener(openFile) {
+  const fileDialog = document.getElementById("terminal-file-dialog");
+  const fileLocation = document.getElementById("terminal-file-location"), folder = document.getElementById("terminal-file-folder");
+  const folderLabel = document.getElementById("terminal-file-folder-label"), fileSubmit = document.getElementById("terminal-file-open");
+  let pending;
+  function close(session) {
+    if (session && pending?.session !== session) return;
+    pending = undefined;
+    folder.value = fileLocation.textContent = "";
+    if (fileDialog.open) fileDialog.close();
+  }
+  function relativeTarget() {
+    if (!pending || !pending.current()) return null;
+    const base = resolveLocalLink(folder.value.trim(), null, { literal: true });
+    if (!base) return null;
+    if (pending.relative?.base !== base.path) {
+      const path = resolveLocalLink(pending.file.target.path, base.path, { literal: true });
+      if (!path) return null;
+      pending.relative = { base: base.path, target: { ...pending.file.target, path: path.path } };
+    }
+    return pending.relative;
+  }
+  function show(file, { session, reported, current, chosen, remember }) {
+    const absolute = resolveLocalLink(file.target.path, null, { literal: true });
+    if (absolute) {
+      openFile({ ...file.target, path: absolute.path });
+      return;
+    }
+    pending = { file, session, current, remember };
+    folder.value = chosen ?? reported ?? session.cwd ?? "";
+    folderLabel.textContent = chosen ? "Folder previously used for this selection" : reported
+      ? "Last folder reported before this output" : "Folder (terminal starting directory)";
+    fileLocation.textContent = file.text;
+    fileSubmit.disabled = !relativeTarget();
+    fileDialog.showModal();
+    folder.focus({ preventScroll: true });
+  }
+  folder.oninput = () => {
+    folderLabel.textContent = "Folder";
+    fileSubmit.disabled = !relativeTarget();
+  };
+  function openRelativeFile() {
+    const action = relativeTarget();
+    if (!action) return;
+    pending.remember?.(action.base);
+    close();
+    openFile(action.target);
+  }
+  activateOnEnterRelease(fileSubmit, openRelativeFile, relativeTarget);
+  fileDialog.querySelector("form").onsubmit = event => {
+    event.preventDefault();
+    openRelativeFile();
+  };
+  document.getElementById("terminal-file-cancel").onclick = () => close();
+  fileDialog.onclose = () => { if (!fileDialog.open) close(); };
+  return { show, close };
+}
+
+function installOutputReader(readButton, { currentSession, currentDraft, copyText, addToDraft, files }) {
   const outputDialog = document.getElementById("terminal-output-dialog");
   const outputName = document.getElementById("terminal-output-name");
   const outputField = document.getElementById("terminal-output-text");
@@ -167,13 +242,11 @@ function installOutputReader(readButton, { currentSession, currentDraft, copyTex
   const draftButton = document.getElementById("terminal-output-add-draft");
   const draftName = draftButton.querySelector("bdi"), draftId = draftButton.querySelector("small");
   const draftError = document.getElementById("terminal-output-draft-error");
-  const fileButton = document.getElementById("terminal-output-file"), fileDialog = document.getElementById("terminal-file-dialog");
-  const fileLocation = document.getElementById("terminal-file-location"), folder = document.getElementById("terminal-file-folder");
-  const folderLabel = document.getElementById("terminal-file-folder-label"), fileSubmit = document.getElementById("terminal-file-open");
-  let reading, pendingFile;
+  const fileButton = document.getElementById("terminal-output-file");
+  let reading;
   function selectedFile() {
     const start = outputField.selectionStart, end = outputField.selectionEnd;
-    if (!reading || !openFile || !outputDialog.open || reading.range || start === end ||
+    if (!reading || !files || !outputDialog.open || reading.range || start === end ||
         end - start > MAX_TERMINAL_FILE_REFERENCE_LENGTH) return null;
     if (reading.file?.start !== start || reading.file.end !== end) {
       const selection = outputField.value.slice(start, end), text = selection.trim();
@@ -181,60 +254,17 @@ function installOutputReader(readButton, { currentSession, currentDraft, copyTex
     }
     return reading.file.target ? reading.file : null;
   }
-  function closeFileForm() {
-    pendingFile = undefined;
-    folder.value = fileLocation.textContent = "";
-    if (fileDialog.open) fileDialog.close();
-  }
-  function relativeTarget() {
-    if (!pendingFile || pendingFile !== selectedFile()) return null;
-    const base = resolveLocalLink(folder.value.trim(), null, { literal: true });
-    if (!base) return null;
-    if (pendingFile.relative?.base !== base.path) {
-      const path = resolveLocalLink(pendingFile.target.path, base.path, { literal: true });
-      if (!path) return null;
-      pendingFile.relative = { base: base.path, target: { ...pendingFile.target, path: path.path } };
-    }
-    return pendingFile.relative;
-  }
   activateOnEnterRelease(fileButton, () => {
     const file = selectedFile();
     if (!file) return;
-    const absolute = resolveLocalLink(file.target.path, null, { literal: true });
-    if (absolute) {
-      openFile({ ...file.target, path: absolute.path });
-      return;
-    }
-    pendingFile = file;
-    const report = reading.folders.findLast(r => r.offset <= file.offset);
-    const chosen = reading.folderChoices?.get(file.offset);
-    // A terminal can change directories between diagnostics. Show the base used for this selection.
-    folder.value = chosen ?? report?.folder ?? reading.session.cwd ?? "";
-    folderLabel.textContent = chosen ? "Folder previously used for this selection" : report?.folder
-      ? "Last folder reported before this output" : "Folder (terminal starting directory)";
-    fileLocation.textContent = file.text;
-    fileSubmit.disabled = !relativeTarget();
-    fileDialog.showModal();
-    folder.focus({ preventScroll: true });
+    files.show(file, {
+      session: reading.session,
+      reported: reading.folders.findLast(report => report.offset <= file.offset)?.folder,
+      current: () => selectedFile() === file,
+      chosen: reading.folderChoices?.get(file.offset),
+      remember: base => (reading.folderChoices ??= new Map()).set(file.offset, base),
+    });
   }, selectedFile);
-  folder.oninput = () => {
-    folderLabel.textContent = "Folder";
-    fileSubmit.disabled = !relativeTarget();
-  };
-  function openRelativeFile() {
-    const action = relativeTarget();
-    if (!action) return;
-    (reading.folderChoices ??= new Map()).set(pendingFile.offset, action.base);
-    closeFileForm();
-    openFile(action.target);
-  }
-  activateOnEnterRelease(fileSubmit, openRelativeFile, relativeTarget);
-  fileDialog.querySelector("form").onsubmit = event => {
-    event.preventDefault();
-    openRelativeFile();
-  };
-  document.getElementById("terminal-file-cancel").onclick = closeFileForm;
-  fileDialog.onclose = () => { if (!fileDialog.open) closeFileForm(); };
   function draftAction() {
     const target = currentDraft();
     const start = outputField.selectionStart, end = outputField.selectionEnd;
@@ -315,7 +345,7 @@ function installOutputReader(readButton, { currentSession, currentDraft, copyTex
   }
   function closeOutput(restoreFocus = false) {
     const returnFocus = reading?.returnFocus;
-    closeFileForm();
+    if (reading) files?.close(reading.session);
     reading = undefined;
     outputField.value = "";
     outputName.textContent = "";
@@ -422,6 +452,7 @@ function installOutputReader(readButton, { currentSession, currentDraft, copyTex
     updateDraft,
     close(session) {
       if (reading && (!session || reading.session === session)) closeOutput();
+      else files?.close(session);
     },
   };
 }
@@ -442,6 +473,7 @@ export function installWorkspaceTerminal({ enabled, connect, beforeOpen, capture
   const pasteSubmit = byId("terminal-paste-submit");
   const copyButton = byId("terminal-copy");
   const readButton = byId("terminal-read-output");
+  const fileButton = byId("terminal-open-file");
   const draftButton = byId("terminal-add-draft");
   const compactDock = matchMedia("(max-width: 559px), (pointer: coarse) and (max-height: 480px)");
   let draftTarget = null;
@@ -491,8 +523,9 @@ export function installWorkspaceTerminal({ enabled, connect, beforeOpen, capture
     canReadSessionOutput: () => false,
     hasSessionTerminal: () => false, sessionTerminalState: () => undefined, sessionIdsWithTerminals,
   };
+  const files = openFile && installTerminalFileOpener(openFile);
   const outputReader = installOutputReader(readButton, {
-    currentSession: () => active, currentDraft: () => draftTarget, copyText, addToDraft, openFile,
+    currentSession: () => active, currentDraft: () => draftTarget, copyText, addToDraft, files,
   });
   const splitOptions = document.createElement("optgroup");
   const otherOptions = document.createElement("optgroup");
@@ -559,9 +592,40 @@ export function installWorkspaceTerminal({ enabled, connect, beforeOpen, capture
     if (!nameDialog.open) renaming = null;
   };
 
+  let fileSelection;
+  function selectedTerminalFile() {
+    const term = active?.term, selection = files && !panel.hidden && term?.getSelectionPosition();
+    const value = selection && term.getSelection();
+    if (!value || value.length > MAX_TERMINAL_FILE_REFERENCE_LENGTH || value.includes("\n")) {
+      fileSelection = null;
+      return null;
+    }
+    const { start, end } = selection;
+    const previous = fileSelection;
+    if (previous?.session === active && previous.value === value &&
+        previous.x === start.x && previous.y === start.y && previous.endX === end.x && previous.endY === end.y)
+      return previous.target ? previous : null;
+    const text = value.trim(), target = terminalFileReference(value);
+    fileSelection = { session: active, value, text, target, x: start.x, y: start.y, endX: end.x, endY: end.y };
+    return target ? fileSelection : null;
+  }
+  activateOnEnterRelease(fileButton, () => {
+    const file = selectedTerminalFile();
+    if (!file) return;
+    const session = file.session, position = logicalPosition(session.term.buffer.active, file.y, file.x);
+    position.offset += file.value.indexOf(file.text);
+    files.show(file, {
+      session, reported: folderAt(session, position), chosen: file.chosen,
+      current: () => sessions.has(session.number) && !session.host.hidden && !panel.hidden,
+      remember: base => { file.chosen = base; },
+    });
+  }, selectedTerminalFile);
   function updateSelectionActions() {
     const selected = Boolean(active?.term?.hasSelection());
     copyButton.hidden = !selected;
+    const fileFocused = document.activeElement === fileButton;
+    fileButton.hidden = !selectedTerminalFile();
+    if (fileFocused && fileButton.hidden && !panel.hidden) (findBar.hidden ? tabs : findQuery).focus({ preventScroll: true });
     const focused = document.activeElement === draftButton;
     draftButton.hidden = !selected || !draftTarget || !addToDraft || panel.hidden;
     if (draftButton.hidden) {
@@ -745,10 +809,11 @@ export function installWorkspaceTerminal({ enabled, connect, beforeOpen, capture
     }
     if (!findOnly) placeAfter(readButton, findButton);
     else if (readButton.parentElement !== findActions) placeAfter(readButton, findActions.lastElementChild);
+    placeAfter(fileButton, readButton);
   }
   panel.addEventListener("focusout", ({ target, relatedTarget }) => {
     const movingLatest = !panes && target === active?.latest;
-    if ((target !== sessionButton && target !== relaunchButton && target !== readButton && !movingLatest) || relatedTarget ||
+    if ((target !== sessionButton && target !== relaunchButton && target !== readButton && target !== fileButton && !movingLatest) || relatedTarget ||
         panel.hidden || target.hidden || target.getClientRects().length) return;
     // A media query can hide the focused toolbar before the resize handler
     // moves its controls into Find.
@@ -944,6 +1009,78 @@ export function installWorkspaceTerminal({ enabled, connect, beforeOpen, capture
     const container = target?.closest?.(".terminal-screen");
     return panes.find(pane => pane.host === container);
   }
+  function fileAtPointer(event) {
+    if (!files || event.ctrlKey === event.metaKey || event.altKey || event.shiftKey ||
+        event.target.closest?.(".scrollbar")) return null;
+    const screen = event.target.closest?.(".xterm-screen");
+    // An explicit hyperlink emitted by the terminal owns its label and activation.
+    if (!screen || screen.classList.contains("xterm-cursor-pointer")) return null;
+    const session = sessionAt(screen);
+    const term = session?.term;
+    if (!term || term.buffer.active.type !== "normal" || term.modes.mouseTrackingMode !== "none" ||
+        session.host.querySelector(".composition-view.active")) return null;
+    const bounds = screen.getBoundingClientRect(), buffer = term.buffer.active;
+    const y = Math.floor((event.clientY - bounds.top) * term.rows / bounds.height);
+    let x = Math.floor((event.clientX - bounds.left) * term.cols / bounds.width);
+    if (x < 0 || y < 0 || x >= term.cols || y >= term.rows) return null;
+    const row = y + buffer.viewportY, line = buffer.getLine(row);
+    if (!line) return null;
+    if (x > 0 && line.getCell(x)?.getWidth() === 0) x--;
+    if (line.translateToString(true, x).length === 0) return null;
+    const position = logicalPosition(buffer, row, x);
+    let text = "";
+    for (let i = position.row; i < buffer.length; i++) {
+      const part = buffer.getLine(i);
+      if (i !== position.row && !part.isWrapped) break;
+      text += part.translateToString(true);
+      if (text.length > MAX_TERMINAL_FILE_REFERENCE_LENGTH) return null;
+    }
+    const file = terminalFileAt(text, position.offset);
+    if (!file) return null;
+    const reported = folderAt(session, { row: position.row, offset: file.start });
+    return { file, session, screen, row: position.row, reported };
+  }
+  let pressedFile, hoveredScreen;
+  function showFilePointer(screen) {
+    if (hoveredScreen === screen) return;
+    hoveredScreen?.removeAttribute("data-file-pointer");
+    hoveredScreen = screen;
+    hoveredScreen?.setAttribute("data-file-pointer", "");
+  }
+  screens.addEventListener("pointermove", event => {
+    if (pressedFile && !withinTapDistance(pressedFile, event.clientX, event.clientY)) pressedFile.moved = true;
+    if (event.pointerType === "mouse") showFilePointer(fileAtPointer(event)?.screen);
+  }, { passive: true });
+  screens.addEventListener("pointerleave", () => {
+    if (pressedFile) pressedFile.moved = true;
+    showFilePointer();
+  });
+  window.addEventListener("keyup", event => { if (!event.ctrlKey && !event.metaKey) showFilePointer(); });
+  window.addEventListener("blur", () => { pressedFile = undefined; showFilePointer(); });
+  screens.addEventListener("pointerdown", event => {
+    pressedFile = undefined;
+    if (event.pointerType !== "mouse" || event.button !== 0 || !event.isPrimary) return;
+    const hit = fileAtPointer(event);
+    if (!hit) return;
+    pressedFile = { ...hit, x: event.clientX, y: event.clientY };
+    // Keep the current selection, focused shell and split when opening another pane's path.
+    event.preventDefault();
+  }, true);
+  screens.addEventListener("pointercancel", () => { pressedFile = undefined; });
+  screens.addEventListener("click", event => {
+    const pressed = pressedFile;
+    pressedFile = undefined;
+    if (!pressed || event.button !== 0 || !event.detail) return;
+    event.preventDefault();
+    event.stopImmediatePropagation();
+    showFilePointer();
+    const hit = fileAtPointer(event);
+    if (pressed.moved || !hit || !withinTapDistance(pressed, event.clientX, event.clientY) || hit.session !== pressed.session ||
+        hit.row !== pressed.row || hit.file.start !== pressed.file.start || hit.file.text !== pressed.file.text ||
+        hit.reported !== pressed.reported) return;
+    const { file, session, reported } = hit;
+    files.show(file, { session, reported, current: () => sessions.has(session.number) && !session.host.hidden && !panel.hidden });
+  }, true);
   function canScrollHistory(session) {
     const term = session?.term;
     if (
