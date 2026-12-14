@@ -1689,8 +1689,13 @@
         <h2 id="terminal-switch-title">Switch terminal</h2>
         <button type="button" id="terminal-switch-close" aria-label="Close terminal switcher" title="Close">×</button>
       </div>
+      <div class="terminal-switch-modes" role="group" aria-label="Result action">
+        <button type="button" id="terminal-switch-show-mode" aria-pressed="true" title="Choose a terminal to focus">Switch</button>
+        <button type="button" id="terminal-switch-read-mode" aria-pressed="false"
+          title="Choose a terminal to read. Shift+Enter reads the highlighted result.">Read output</button>
+      </div>
       <input id="terminal-switch-query" type="search" role="combobox" class="answer-field" autocomplete="off"
-        spellcheck="false" aria-label="Search terminals" aria-autocomplete="list" aria-expanded="true"
+        spellcheck="false" aria-label="Search terminals" aria-autocomplete="list" aria-expanded="true" aria-keyshortcuts="Shift+Enter"
         aria-controls="terminal-switch-results" placeholder="Name, program, or #number" />
       <div id="terminal-switch-results" role="listbox" aria-label="Matching terminals"></div>
       <p id="terminal-switch-empty" role="status" hidden>No matching terminals</p>
