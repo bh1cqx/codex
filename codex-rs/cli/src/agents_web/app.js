@@ -15327,7 +15327,7 @@ function terminalDraftTarget(writable = state && canCompose()) {
       selected !== id || sending.has(id)) return null;
   return id;
 }
-function addTerminalSelection(id, text) {
+function addTerminalSelection(id, text, { beforeFocus, onError = showError } = {}) {
   if (!id || id !== terminalDraftTarget()) return;
   try {
     const before = readComposerSelection();
@@ -15341,18 +15341,20 @@ function addTerminalSelection(id, text) {
       text: messageBox.value,
       plugins: draftPlugins(id, messageBox.value),
     }, false);
+    beforeFocus?.();
     workspaceTerminal.restoreDock();
     focusDraftEnd();
     messageBox.scrollIntoView({ block: "nearest" });
   } catch (error) {
-    showError(error);
+    onError(error);
   }
 }
 function renderDraftActions(
   writable = canCompose(),
   images = attachmentsFor(state.selectedId),
 ) {
-  workspaceTerminal.setDraftTarget(terminalDraftTarget(writable));
+  const terminalTarget = terminalDraftTarget(writable);
+  workspaceTerminal.setDraftTarget(terminalTarget, terminalTarget ? threadTitle(state.thread) : "");
   const text = messageBox.value;
   const disabled =
     !writable ||
