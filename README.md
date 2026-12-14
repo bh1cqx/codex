@@ -99,6 +99,8 @@ Choose **Read output** to open the focused terminal’s retained text. Use **Sel
 
 From a saved session’s row menu, choose **Read terminal output** to read its most recently used running shell in this tab. If all its shells have exited, the reader opens the last one with retained output. You can read and copy the text while another terminal or split stays in place.
 
+When a conversation draft is open, select text in the output reader and choose **Add to draft**. The button shows the destination conversation. The selection is appended as a code block and the composer receives focus. Use **Undo added output** to restore the draft and its previous selection.
+
 Select a session to see its history, follow the live reply, or send a message. A TUI attached to the same daemon and thread sees the same submitted conversation. Pin a row to keep it at the top across all groupings. Press Ctrl+K or ⌘K to switch sessions. In the composer, type `/` for commands or `$` for skills. Among matching commands, the picker prioritizes the ones you use most. It remembers the last 50 command names in this tab. While a turn is running, **Steer** sends input to that turn and **Queue** saves a follow-up in the daemon. Choose **Edit** on a queued follow-up to correct its plain text while keeping its order, attachments, and the current composer draft. Text with structured spans stays read-only. **Remove** still appends a queued message and its attachments to that session’s draft.
 
 If another native client edits the same message after the browser checks it, the last save wins. If Codex cannot confirm your edit, check the queue before trying again.

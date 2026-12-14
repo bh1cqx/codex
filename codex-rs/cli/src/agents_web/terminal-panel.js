@@ -103,17 +103,52 @@ export function activateOnEnterRelease(button, activate, owner = () => button) {
   bindEnterRelease(button, owner, activate);
 }
 
-function installOutputReader(readButton, currentSession, copyText) {
+function installOutputReader(readButton, { currentSession, currentDraft, copyText, addToDraft }) {
   const outputDialog = document.getElementById("terminal-output-dialog");
   const outputName = document.getElementById("terminal-output-name");
   const outputField = document.getElementById("terminal-output-text");
   const outputCopy = document.getElementById("terminal-output-copy");
   const outputRange = document.getElementById("terminal-output-range");
   const outputHint = document.getElementById("terminal-output-hint");
+  const draftButton = document.getElementById("terminal-output-add-draft");
+  const draftName = draftButton.querySelector("bdi"), draftId = draftButton.querySelector("small");
+  const draftError = document.getElementById("terminal-output-draft-error");
   let reading;
+  function draftAction() {
+    const target = currentDraft();
+    const start = outputField.selectionStart, end = outputField.selectionEnd;
+    if (!reading || !outputDialog.open || !target || !addToDraft || reading.range || start === end) return null;
+    const previous = reading.draftAction;
+    if (previous?.target !== target || previous.start !== start || previous.end !== end)
+      reading.draftAction = { target, start, end };
+    return reading.draftAction;
+  }
+  function updateDraft() {
+    const target = reading && addToDraft && currentDraft();
+    const focused = document.activeElement === draftButton;
+    draftButton.hidden = !target;
+    const name = target?.name ?? "";
+    const duplicate = name && name === reading?.ownerTitle && reading.session.threadId !== target.id;
+    const tail = duplicate ? target.id.slice(-8) : "";
+    if (draftName.textContent !== name || draftId.textContent !== tail) {
+      draftName.textContent = name;
+      draftId.textContent = tail;
+      draftId.hidden = !tail;
+      if (name) draftButton.title = "Add selected output to the draft for " + name + (duplicate ? " (" + target.id + ")" : "");
+      else draftButton.removeAttribute("title");
+    }
+    const action = draftAction();
+    draftButton.disabled = !action;
+    if (!draftError.hidden && reading?.failedAction !== action) {
+      draftError.hidden = true;
+      draftError.textContent = "";
+    }
+    if (focused && !action && outputDialog.open) outputField.focus({ preventScroll: true });
+  }
   function updateOutputCopy() {
     outputCopy.toggleAttribute("data-selection", Boolean(reading?.range) || outputField.selectionStart !== outputField.selectionEnd);
     outputCopy.disabled = !outputField.value || Boolean(reading?.range);
+    updateDraft();
   }
   function setLineSelectionMode(selecting, restore = false) {
     if (selecting) {
@@ -163,6 +198,7 @@ function installOutputReader(readButton, currentSession, copyText) {
     outputName.textContent = "";
     outputName.removeAttribute("title");
     if (outputDialog.open) outputDialog.close();
+    updateDraft();
     // A catalog refresh can remove the row that opened the native dialog.
     if (restoreFocus && returnFocus && !document.querySelector("dialog[open]") &&
         (document.activeElement === document.body || outputDialog.contains(document.activeElement)))
@@ -182,7 +218,7 @@ function installOutputReader(readButton, currentSession, copyText) {
   function readOutput(session, { ownerTitle, returnFocus } = {}) {
     if (!session?.term || outputDialog.open) return;
     const { text, start, end } = terminalOutputSnapshot(session.term);
-    reading = { session, returnFocus };
+    reading = { session, returnFocus, ownerTitle };
     setLineSelectionMode(false);
     outputRange.disabled = !text;
     outputName.textContent = session.caption.textContent;
@@ -198,6 +234,20 @@ function installOutputReader(readButton, currentSession, copyText) {
     updateOutputCopy();
   }
   activateOnEnterRelease(readButton, () => readOutput(currentSession()), currentSession);
+  activateOnEnterRelease(draftButton, () => {
+    const action = draftAction();
+    if (!action) return;
+    const owner = reading;
+    addToDraft(action.target.id, outputField.value.slice(action.start, action.end), {
+      beforeFocus: () => closeOutput(),
+      onError(error) {
+        if (reading !== owner || !outputDialog.open) return;
+        reading.failedAction = action;
+        draftError.textContent = error.message || String(error);
+        draftError.hidden = false;
+      },
+    });
+  }, draftAction);
   activateOnEnterRelease(document.getElementById("terminal-output-close"), () => closeOutput(true), () => reading);
   activateOnEnterRelease(outputRange, () => {
     if (!reading) return;
@@ -246,6 +296,7 @@ function installOutputReader(readButton, currentSession, copyText) {
   };
   return {
     open: readOutput,
+    updateDraft,
     close(session) {
       if (reading && (!session || reading.session === session)) closeOutput();
     },
@@ -317,7 +368,9 @@ export function installWorkspaceTerminal({ enabled, connect, beforeOpen, capture
     canReadSessionOutput: () => false,
     hasSessionTerminal: () => false, sessionTerminalState: () => undefined, sessionIdsWithTerminals,
   };
-  const outputReader = installOutputReader(readButton, () => active, copyText);
+  const outputReader = installOutputReader(readButton, {
+    currentSession: () => active, currentDraft: () => draftTarget, copyText, addToDraft,
+  });
   const splitOptions = document.createElement("optgroup");
   const otherOptions = document.createElement("optgroup");
   otherOptions.label = "Other terminals";
@@ -407,16 +460,17 @@ export function installWorkspaceTerminal({ enabled, connect, beforeOpen, capture
     draftButton.querySelector("span").textContent = besideDraft ? "Add terminal selection" : "Add to draft";
     if (focused) draftButton.focus({ preventScroll: true });
   }
-  function setDraftTarget(id) {
-    if (id === draftTarget) return;
-    draftTarget = id;
+  function setDraftTarget(id, name = "") {
+    if (id === (draftTarget?.id ?? null) && (!id || draftTarget.name === name)) return;
+    draftTarget = id ? { id, name } : null;
     updateSelectionActions();
+    outputReader.updateDraft();
   }
-  const draftOwner = () => draftTarget && active ? draftTarget + "/" + active.number : null;
+  const draftOwner = () => draftTarget && active ? draftTarget.id + "/" + active.number : null;
   activateOnEnterRelease(draftButton, () => {
     if (!draftTarget || panel.hidden) return;
     const text = active?.term?.getSelection();
-    if (text) addToDraft(draftTarget, text);
+    if (text) addToDraft(draftTarget.id, text);
   }, draftOwner);
   compactDock.addEventListener("change", updateSelectionActions);
   function copySelection() {
