@@ -731,8 +731,8 @@ xterm-stylesheet,
 .terminal-match-show .icon { flex: none; color: var(--accent); }
 .terminal-match-label { min-width: 0; overflow-wrap: anywhere; }
 .terminal-match-label small { display: block; color: var(--muted); }
-.row-terminal-match :is(.terminal-match-read, .terminal-match-rename) { flex: none; border-inline-start: 1px solid var(--line); }
-.row-terminal-match .terminal-match-rename { display: grid; place-items: center; }
+.row-terminal-match button:not(.terminal-match-show) { flex: none; border-inline-start: 1px solid var(--line); }
+.row-terminal-match :is(.terminal-match-folders, .terminal-match-rename) { display: grid; place-items: center; }
 .catalog:has(.row-terminal-matches) { container: terminal-results / size; }
 @container terminal-results (max-height: 10rem) {
   /* An open dock can leave barely one row of space. Keep both shortcuts reachable below the results. */

@@ -5866,6 +5866,16 @@ function renderTerminalChoices(group, entry, id, title, query, match, terminals,
           });
         });
       }
+      if (item.hasFolder) {
+        const folders = el("button", "terminal-match-folders");
+        folders.append(icon("folder"));
+        folders.setAttribute("aria-haspopup", "dialog");
+        bind(folders, "folders", "Show folders for terminal ", "terminal-folders-dialog", () => {
+          workspaceTerminal.showSessionFolders(id, item.number, {
+            terminalMatch: item, ownerTitle: title, returnFocus: captureTerminalCatalogFocus(folders),
+          });
+        });
+      }
       const rename = el("button", "terminal-match-rename");
       rename.append(icon("edit-name"));
       rename.setAttribute("aria-haspopup", "dialog");
