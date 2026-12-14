@@ -7,7 +7,7 @@ import {
 } from "./diff-patch.js";
 import { resolveLocalLink, worktreeComparisons, worktreeDiff } from "./diff.js";
 import { previewLineHash } from "./file-preview.js";
-import { isCompositionKey, sessionSearchPattern } from "./navigation.js";
+import { downloadTextFile, isCompositionKey, sessionSearchPattern } from "./navigation.js";
 import { installFindSelection, installViewerDisplay, revealViewerRange } from "./viewer-display.js";
 
 const $ = (id) => document.getElementById(id);
@@ -459,13 +459,8 @@ export function installDiffPanel({
   }
   download.onclick = () => {
     if (!downloadable()) return;
-    const file = new Blob([gitReview.diff], { type: "text/x-diff;charset=utf-8" });
-    const url = URL.createObjectURL(file);
-    const link = document.createElement("a");
-    link.href = url;
-    link.download = `${worktreeComparisons[git.mode].replaceAll(" ", "-")}-changes.patch`;
-    link.click();
-    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    const filename = `${worktreeComparisons[git.mode].replaceAll(" ", "-")}-changes.patch`;
+    downloadTextFile(gitReview.diff, filename, "text/x-diff;charset=utf-8");
   };
   let threadId,
     reference = null,
