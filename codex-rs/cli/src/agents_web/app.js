@@ -228,7 +228,8 @@ const workspaceTerminal = installWorkspaceTerminal({
   addToDraft: addTerminalSelection,
   openFile,
   openSession: openTerminalConversation,
-  onSessionStateChange() {
+  onSessionStateChange(change) {
+    if (change === "labels" && (filter !== "terminals" || !catalogQueryText().trim())) return;
     catalogOptions = null;
     schedule();
   },
@@ -5781,6 +5782,70 @@ function updateRowTerminal(entry, thread, title) {
     control.setAttribute("aria-label", label);
   }
 }
+function updateRowTerminalMatches(entry, thread, title, query, match, terminals) {
+  let group = entry.terminalMatches;
+  if (!terminals?.length) {
+    group?.remove();
+    entry.terminalMatches = null;
+    return;
+  }
+  if (!group) {
+    group = entry.terminalMatches = el("div", "row-terminal-matches");
+    group.setAttribute("role", "group");
+    entry.append(group);
+  }
+  group.setAttribute("aria-label", "Matching terminals for " + title);
+  const id = thread.id, account = state.catalogAccount;
+  reconcile(group, terminals.map(item => ({
+    key: item.number,
+    version: [item, query, title],
+    build() {
+      const result = el("div", "row-terminal-match");
+      const show = el("button", "terminal-match-show"), label = el("bdi");
+      const text = el("span", "terminal-match-label");
+      const programMatch = item.program && !match.test(item.name) && match.test(item.program);
+      markCatalogMatch(label, item.label, match);
+      text.append(label);
+      if (programMatch) {
+        const program = el("small"), programName = el("bdi");
+        markCatalogMatch(programName, item.program, match);
+        program.append("Program ", programName);
+        text.append(program);
+      }
+      show.append(icon("terminal"), text);
+      const current = () => {
+        if (filter !== "terminals" || catalogQueryText().trim() !== query || state.catalogAccount !== account ||
+            !result.isConnected || result.closest("[hidden], [inert]") || !result.getClientRects().length) return null;
+        return catalogTerminalState(sessionById(id)) && item;
+      };
+      function bind(control, action, name, target, open) {
+        control.type = "button";
+        control.dataset.terminalMatch = action + "-" + item.number;
+        control.setAttribute("aria-label", name + item.label + (programMatch ? " · Program " + item.program : "") + " for " + title);
+        control.setAttribute("aria-controls", target);
+        control.title = control.getAttribute("aria-label");
+        activateOnEnterRelease(control, () => {
+          const row = entry.querySelector(".session-row");
+          if (current() && currentCatalogResult(row) === row && result.isConnected) open();
+        }, current);
+        result.append(control);
+      }
+      bind(show, "show", "Show terminal ", "workspace-terminal", () => {
+        workspaceTerminal.show(show, { existingFor: id, terminalMatch: item });
+      });
+      if (item.readable) {
+        const read = el("button", "terminal-match-read", "Read");
+        read.setAttribute("aria-haspopup", "dialog");
+        bind(read, "read", "Read terminal output from ", "terminal-output-dialog", () => {
+          workspaceTerminal.readSessionOutput(id, {
+            terminalMatch: item, ownerTitle: title, returnFocus: captureTerminalCatalogFocus(read),
+          });
+        });
+      }
+      return result;
+    },
+  })));
+}
 function updateCatalogRowSearch(node, thread, search) {
   const {
     title,
@@ -6652,12 +6717,17 @@ function catalogFocusTarget(list, order, id, control = ".session-row") {
   );
 }
 
+function catalogRowControl(opener) {
+  const terminal = opener?.dataset.terminalMatch;
+  if (terminal) return `[data-terminal-match="${CSS.escape(terminal)}"]`;
+  return [".row-terminal", ".row-more", ".row-pin", ".session-row"].find(key => opener?.matches(key));
+}
 function captureTerminalCatalogFocus(opener) {
   const list = $("session-list");
   const entry = opener?.closest(".session-entry");
   if (!entry || entry.parentElement !== list) return;
   const id = entry.querySelector(".session-row")?.dataset.threadId;
-  const selector = [".row-terminal", ".row-more", ".row-pin", ".session-row"].find(key => opener.matches(key));
+  const selector = catalogRowControl(opener);
   if (!id || !selector) return;
   const account = state.catalogAccount, visit = state.selectedId;
   const scope = catalogReturnScope(), order = sessionSelection.visibleOrder;
@@ -7684,6 +7754,8 @@ function renderCatalog(calendarChanged = false) {
     }
   }
   const match = catalogMatch;
+  const terminalMatches = catalogShown && filter === "terminals" && match && !exactId
+    ? workspaceTerminal.matchingTerminals(match) : null;
   const counts = {
     all: 0,
     working: 0,
@@ -7779,9 +7851,11 @@ function renderCatalog(calendarChanged = false) {
       match || (key === "input" && filter !== "drafts")
         ? sessionQuestion(thread, match, state)
         : undefined;
+    const matchingShells = terminalMatches && catalogTerminalState(thread) ? terminalMatches.get(thread.id) : undefined;
     if (
       match &&
       !question &&
+      !matchingShells &&
       !savedMatch &&
       !Array.isArray(draftPreview) &&
       !sessionSearchFields(thread, projectName, statusText, failureReason).some(
@@ -7866,6 +7940,7 @@ function renderCatalog(calendarChanged = false) {
           }
           const face = node.firstElementChild;
           updateRowTerminal(node, thread, search.title);
+          updateRowTerminalMatches(node, thread, search.title, query, match, matchingShells);
           if (face.dataset.color !== color) {
             let marker = face.querySelector(".row-title > .session-color-swatch");
             if (color) {
@@ -7975,7 +8050,7 @@ function renderCatalog(calendarChanged = false) {
   const menuTrigger = rowMenu.focusedTrigger;
   const trigger = menuTrigger || focused;
   const entry = trigger?.closest(".session-entry");
-  const control = [".row-more", ".row-pin", ".row-terminal"].find(selector => trigger?.matches(selector)) ?? ".session-row";
+  const control = catalogRowControl(trigger) ?? ".session-row";
   const focusedId = entry?.querySelector(".session-row")?.dataset.threadId;
   const followFocus =
     focusedId &&
@@ -8071,7 +8146,7 @@ function renderCatalog(calendarChanged = false) {
     const updated = $(`session-entry-${focusedId}`);
     const target = getControl();
     if (
-      (!updated || updated.hidden || (!menuTrigger && !entry.isConnected)) &&
+      (!updated || updated.hidden || (!menuTrigger && !focused.isConnected)) &&
       target !== document.activeElement
     )
       target?.focus({ preventScroll: true });
