@@ -1664,10 +1664,15 @@
     <dialog id="terminal-name-dialog" aria-labelledby="terminal-name-title">
       <form>
         <h2 id="terminal-name-title">Rename terminal</h2>
+        <div id="terminal-name-context">
+          <span id="terminal-name-number"></span>
+          <bdi id="terminal-name-target"></bdi>
+          <bdi id="terminal-name-owner" hidden></bdi>
+        </div>
         <label for="terminal-name">Name</label>
         <input id="terminal-name" class="answer-field" type="text" dir="auto" maxlength="80" autocomplete="off"
-          aria-describedby="terminal-name-hint" autofocus />
-        <p id="terminal-name-hint">Leave empty to use the shell title.</p>
+          aria-describedby="terminal-name-context terminal-name-hint" autofocus />
+        <p id="terminal-name-hint">Leave empty to use the program title or the terminal’s default name.</p>
         <div class="actions">
           <button id="terminal-name-cancel" type="button" class="secondary">Cancel</button>
           <button type="submit" class="primary">Save</button>
