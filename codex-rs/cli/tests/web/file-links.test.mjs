@@ -3,9 +3,25 @@ import test from "node:test";
 import {
   proseFileRanges,
   resolveLocalLink,
-  terminalFileReference,
+  terminalFileAt, terminalFileReference,
   terminalReportedDirectory,
 } from "../../src/agents_web/diff.js";
+
+test("a terminal click resolves the local reference under that cell", () => {
+  const line = '界 first.rs:2 next ("/project/a file.rs":6-8) and src/final.rs:7: warning';
+  for (const [word, path, number] of [["first", "first.rs", 2], ["file.rs", "/project/a file.rs", 6], ["final", "src/final.rs", 7]]) {
+    const link = terminalFileAt(line, line.indexOf(word));
+    assert.equal(link.target.path, path);
+    assert.equal(link.target.line, number);
+    assert.equal(line.slice(link.start, link.start + link.text.length), link.text);
+  }
+  assert.deepEqual(terminalFileAt(line, line.indexOf("a file") + 1).target, { path: "/project/a file.rs", line: 6, endLine: 8 });
+  assert.deepEqual(terminalFileAt("at (src/tool.rs:4);", 6).target, { path: "src/tool.rs", line: 4 });
+  assert.equal(terminalFileAt("/project/log1,", 2).target.path, "/project/log1,");
+  for (const word of ["next", "(", ")", "and", " warning"]) assert.equal(terminalFileAt(line, line.indexOf(word)), null);
+  for (const invalid of ["https://example.invalid/src/a.rs:4", "127.0.0.1:8070", "user@example.invalid", "10:40", "./a.rs:0"])
+    assert.equal(terminalFileAt(invalid, 2), null);
+});
 
 test("terminal references keep literal filenames and resolve compiler and stack locations", () => {
   for (const [input, path, range = {}] of [
