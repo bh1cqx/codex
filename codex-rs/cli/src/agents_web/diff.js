@@ -173,6 +173,64 @@ function lineRange(hint) {
   return { line, ...(end > line && { endLine: end }) };
 }
 
+// The file service accepts 8 KiB paths. Allow URI escaping and line coordinates.
+export const MAX_TERMINAL_FILE_REFERENCE_LENGTH = 32 * 1024;
+
+// A selected terminal path is literal shell output. Only a file URI uses URL escapes.
+export function terminalFileReference(value) {
+  if (typeof value !== "string" || value.length > MAX_TERMINAL_FILE_REFERENCE_LENGTH) return null;
+  let text = value.trim();
+  if (!text || /[\u0000-\u001f\u007f-\u009f]/.test(text)) return null;
+  // Common compiler diagnostics and JavaScript stack frames surround a single location.
+  const stack = /^at (?:[^()]+ \((.+)\)|([^()]+))$/.exec(text);
+  if (stack) text = stack[1] ?? stack[2];
+  else text = text.replace(/^-->\s+/, "");
+  const diagnostic = /^(.+?(?::\d+(?::\d+)?|#L\d+(?:C\d+)?)):\s+(?:error|warning|note)\b/i.exec(text);
+  if (diagnostic) text = diagnostic[1];
+  const unquote = s => s.length > 1 && ['"', "'", "`"].includes(s[0]) && s.at(-1) === s[0] ? s.slice(1, -1) : s;
+  let quoted = unquote(text) !== text;
+  if (quoted) text = unquote(text);
+  if (/^(?:https?|ftp|ssh|mailto|tel|javascript|data|about|blob):/i.test(text)) return null;
+  const uri = /^file:/i.test(text);
+  if (uri) {
+    text = localTarget(text, true);
+    if (!text || /%(?:2f|5c)/i.test(text)) return null;
+  }
+  const hint = hashLocation.exec(text) ?? colonLocation.exec(text);
+  const range = hint && lineRange(hint);
+  if (hint && !range) return null;
+  const raw = hint ? text.slice(0, hint.index) : text;
+  let path = unquote(raw);
+  quoted ||= path !== raw;
+  if (uri) {
+    try { path = decodeURIComponent(path); } catch { return null; }
+  }
+  const drive = /^[a-z]:[/\\]/i.test(path);
+  if (!path || /[\u0000-\u001f\u007f-\u009f]/.test(path) || /^[/\\]{2}|^www\./i.test(path) ||
+      (!drive && /^[a-z][a-z\d+.-]*:/i.test(path)) || /^[^/\\]*@[^/\\]*:/.test(path)) return null;
+  if (!quoted && !uri && (/[<>|`?*]|#L\d|:\d+[-–:]/.test(path) || /(?::\d+|#L\d+)(?:\s|$)/i.test(path) ||
+      (!drive && !path.startsWith("/") && /\s[/\\]/.test(path)) || /^\$/.test(path))) return null;
+  const bare = !quoted && !uri && !/[/\\]/.test(path);
+  if (bare && (/^(?:localhost\.?|(?:\d+\.){3}\d+|\[[\da-f.]*:[\da-f:.]+\]|\d+)$/i.test(path) ||
+      /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(path))) return null;
+  if (!range && !quoted && !/[/\\]/.test(path) && !/^(?:\.[\p{L}\d_-]+|[^\s]+\.[\p{L}\d_-]+)$/u.test(path) &&
+      !/^(?:Makefile|Dockerfile|README|LICENSE)$/i.test(path)) return null;
+  return { path, ...range };
+}
+
+export function terminalReportedDirectory(value, fileHost) {
+  if (typeof value !== "string" || value.length > MAX_TERMINAL_FILE_REFERENCE_LENGTH || !/^file:\/\//i.test(value) || /[?#\\\u0000-\u001f\u007f]/.test(value) ||
+      /%(?:2f|5c)/i.test(value)) return null;
+  try {
+    const url = new URL(value);
+    const host = url.hostname.toLowerCase().replace(/\.$/, "");
+    const local = fileHost?.toLowerCase().replace(/\.$/, "");
+    if (host && host !== "localhost" && host !== "127.0.0.1" && host !== "[::1]" && host !== local) return null;
+    const path = decodeURIComponent(url.pathname).replace(/^\/(?=[a-z]:\/)/i, "");
+    return resolveLocalLink(path, null, { literal: true })?.path ?? null;
+  } catch { return null; }
+}
+
 // File changes supply literal paths. Markdown destinations use URL escapes and optional line or heading fragments.
 export function resolveLocalLink(
   href,
