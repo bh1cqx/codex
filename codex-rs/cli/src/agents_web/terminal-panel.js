@@ -292,6 +292,116 @@ function installTerminalActions(panel, currentSession, placeControls) {
   return { get open() { return Boolean(owner); }, update, close };
 }
 
+function terminalPairKey(owned) {
+  return owned.length > 1 ? owned.map(session => session.number).join(",") : undefined;
+}
+
+function installSessionTerminalPair(ownedTerminals, preferredPair, showPair) {
+  const dialog = document.getElementById("terminal-pair-dialog"), owner = document.getElementById("terminal-pair-owner");
+  const fields = [document.getElementById("terminal-pair-first"), document.getElementById("terminal-pair-second")];
+  const apply = document.getElementById("terminal-pair-apply"), swap = document.getElementById("terminal-pair-swap");
+  const status = document.getElementById("terminal-pair-status");
+  let view;
+  function close(restore = false) {
+    if (!view) return;
+    const { returnFocus } = view.options;
+    view = undefined;
+    if (dialog.open) dialog.close();
+    owner.textContent = "";
+    status.textContent = "";
+    status.hidden = true;
+    for (const field of fields) field.replaceChildren();
+    apply.disabled = swap.disabled = true;
+    if (restore && !document.querySelector("dialog[open]") &&
+        (document.activeElement === document.body || dialog.contains(document.activeElement)))
+      returnFocus?.()?.focus({ preventScroll: true });
+  }
+  function update(id) {
+    if (!view || view.id !== id) return;
+    const owned = ownedTerminals(id);
+    if (owned.length < 2) return close(true);
+    const focused = document.activeElement;
+    view.slots = view.slots.map(session => owned.includes(session) ? session : undefined);
+    fields.forEach((field, index) => {
+      const existing = new Map(Array.from(field.options, option => [option.value, option]));
+      existing.delete("");
+      for (const session of owned) {
+        const value = String(session.number);
+        let option = existing.get(value);
+        if (!option) {
+          option = new Option("", value);
+          option.dir = "auto";
+          field.add(option);
+        }
+        existing.delete(value);
+        const suffix = (session.finished ? " (closed)" : "") + (session.catalogLabel.bellId ? " · Bell" : "");
+        const label = `Terminal ${value}${suffix} · ${session.catalogLabel.name}`;
+        if (option.textContent !== label) option.textContent = label;
+        const unavailable = session === view.slots[1 - index];
+        if (option.disabled !== unavailable) option.disabled = unavailable;
+      }
+      for (const missing of existing.values()) missing.remove();
+      const selection = String(view.slots[index]?.number ?? "");
+      if (field.value !== selection) field.value = selection;
+    });
+    const [first, second] = view.slots;
+    if (!first || !second || first === second) view.target = undefined;
+    else if (!view.target || view.target.first !== first || view.target.second !== second) view.target = { first, second };
+    apply.disabled = swap.disabled = !view.target;
+    let message = "";
+    if (!view.target) {
+      message = !first && !second ? "Choose terminals for both panes."
+        : `Choose another terminal for the ${first ? "second" : "first"} pane.`;
+    }
+    if (status.textContent !== message) status.textContent = message;
+    status.hidden = !message;
+    if (!view.target && (focused === apply || focused === swap))
+      fields[first ? 1 : 0].focus({ preventScroll: true });
+  }
+  function open(id, key, options) {
+    if (view || dialog.open) return;
+    const owned = ownedTerminals(id);
+    if (!key || key !== terminalPairKey(owned)) return;
+    const slots = preferredPair(owned);
+    if (owned.length === 2) return showPair(slots, options);
+    view = { id, slots, options };
+    owner.textContent = options.ownerTitle;
+    for (const field of fields) {
+      const empty = new Option("Choose a terminal", "");
+      empty.disabled = true;
+      field.add(empty);
+    }
+    update(id);
+    dialog.showModal();
+    fields[0].focus({ preventScroll: true });
+  }
+  fields.forEach((field, index) => {
+    field.onchange = () => {
+      if (!view) return;
+      const chosen = ownedTerminals(view.id).find(session => String(session.number) === field.value);
+      if (chosen && chosen !== view.slots[1 - index]) view.slots[index] = chosen;
+      update(view.id);
+    };
+  });
+  activateOnEnterRelease(swap, () => {
+    if (view?.target) {
+      view.slots = [view.target.second, view.target.first];
+      update(view.id);
+    }
+  }, () => view?.target);
+  activateOnEnterRelease(apply, () => {
+    if (!view?.target) return;
+    const { first, second } = view.target, { options, id } = view;
+    const owned = ownedTerminals(id);
+    if (!owned.includes(first) || !owned.includes(second)) return update(id);
+    close();
+    showPair([first, second], options);
+  }, () => view?.target);
+  activateOnEnterRelease(document.getElementById("terminal-pair-cancel"), () => dialog.close(), () => view);
+  dialog.onclose = () => { if (!dialog.open) close(true); };
+  return { open, update, close };
+}
+
 function installTerminalFolders(button, currentSession, copyText) {
   const dialog = document.getElementById("terminal-folders-dialog");
   const name = document.getElementById("terminal-folder-name"), owner = document.getElementById("terminal-folder-owner");
@@ -924,12 +1034,20 @@ export function installWorkspaceTerminal({ enabled, connect, beforeOpen, capture
   if (!enabled) return {
     show() {}, reset() {}, restoreDock() {}, setDraftTarget() {}, readSessionOutput() {},
     canReadSessionOutput: () => false, sessionBell: () => undefined, sessionFolderNumber: () => undefined, showSessionFolders() {},
-    singleTerminalNumber: () => undefined, renameSessionTerminal() {},
+    singleTerminalNumber: () => undefined, renameSessionTerminal() {}, sessionPairKey: () => undefined, chooseSessionPair() {},
     hasSessionTerminal: () => false, sessionTerminalState: () => undefined, sessionTerminalCount: () => 0, terminalsByOwner: () => new Map(), sessionIdsWithTerminals, sessionIdsWithBells,
   };
   const files = openFile && installTerminalFileOpener(openFile);
   const folders = installTerminalFolders(folderButton, () => active, copyText);
   const actions = installTerminalActions(panel, () => active, placeSessionControls);
+  const pairChooser = installSessionTerminalPair(ownedTerminals, preferredOwnerPair, (chosen, options) => {
+    if (chosen.some(session => !session.catalogLabel || sessions.get(session.number) !== session)) return;
+    const opener = options.returnFocus?.() ?? options.opener;
+    show(opener, {
+      terminalPair: chosen.map(session => ({ threadId: session.threadId, terminalMatch: session.catalogLabel })),
+      returnFocus: options.returnFocus,
+    });
+  });
   const outputReader = installOutputReader(readButton, {
     currentSession: () => active, currentDraft: () => draftTarget, copyText, addToDraft, files,
   });
@@ -984,6 +1102,7 @@ export function installWorkspaceTerminal({ enabled, connect, beforeOpen, capture
     }
     updateRenameTarget(session);
     folders.update(session);
+    if (session.threadId && sessions.has(session.number)) pairChooser.update(session.threadId);
     if (nextBell()?.number === session.number) bellButton.title = "Show " + label;
   }
   function nextBell(threadId) {
@@ -2092,6 +2211,7 @@ export function installWorkspaceTerminal({ enabled, connect, beforeOpen, capture
     clearBell(session);
     outputReader.close(session);
     updateSessionState(session.threadId);
+    pairChooser.update(session.threadId);
     const pair = panes ?? collapsedPanes;
     const partner = pair?.includes(session) ? pair.find(pane => pane !== session) : null;
     if (partner) {
@@ -2388,6 +2508,17 @@ export function installWorkspaceTerminal({ enabled, connect, beforeOpen, capture
     const session = sessions.get(item.number);
     return session?.threadId === threadId && session?.catalogLabel === item ? session : undefined;
   }
+  function ownedTerminals(id) {
+    return id ? [...sessions.values()].filter(session => session.threadId === id) : [];
+  }
+  function preferredOwnerPair(owned) {
+    const pair = panes ?? collapsedPanes;
+    const left = pair && owned.includes(pair[0]) ? pair[0] : undefined;
+    const right = pair && owned.includes(pair[1]) ? pair[1] : undefined;
+    if (right) return [left ?? owned.find(session => session !== right), right];
+    const first = left ?? (owned.includes(active) ? active : owned[0]);
+    return [first, owned.find(session => session !== first)];
+  }
   function updateSessionState(threadId) {
     if (!threadId) return;
     let count = 0, running = false;
@@ -2415,8 +2546,9 @@ export function installWorkspaceTerminal({ enabled, connect, beforeOpen, capture
     const existing = terminalMatch ? exactTerminal(existingFor, terminalMatch)
       : bell ? sessions.get(bell.number) : existingFor && sessionTerminal(existingFor);
     if (existingFor !== undefined && !existing) return;
-    const retained = terminalPair?.map(slot => slot.reuse ? sessionTerminal(slot.threadId) : null);
-    if (terminalPair?.some((slot, i) => slot.reuse && !retained[i])) return;
+    const retained = terminalPair?.map(slot => slot.terminalMatch ? exactTerminal(slot.threadId, slot.terminalMatch)
+      : slot.reuse ? sessionTerminal(slot.threadId) : null);
+    if (terminalPair?.some((slot, i) => (slot.reuse || slot.terminalMatch) && !retained[i])) return;
     if (panel.hidden || workspaceControl(opener)) returnFocusTarget = returnFocus ?? focusTargetFor(opener);
     if (panel.hidden) restoreOnHide = beforeOpen?.();
     panel.hidden = false;
@@ -2444,7 +2576,12 @@ export function installWorkspaceTerminal({ enabled, connect, beforeOpen, capture
       // selected preserves its Find match when its companion changes.
       collapsedPanes = undefined;
       panes = terminalPair.map((slot, i) => retained[i] ?? addSession(slot.threadId, slot.name));
-      select(panes.includes(active) ? active : panes[0]);
+      const exactPair = terminalPair.every(slot => slot.terminalMatch);
+      const first = exactPair ? panes.find(session => !session.finished) ?? panes[0] : panes[0];
+      const next = panes.includes(active) ? active : first;
+      const keepFind = exactPair && next === active && !findBar.hidden;
+      select(next, !keepFind);
+      if (keepFind) findQuery.focus({ preventScroll: true });
       return;
     }
     if (newSplit) {
@@ -2465,6 +2602,7 @@ export function installWorkspaceTerminal({ enabled, connect, beforeOpen, capture
     else hide();
   }
   function reset({ restoreFocus = true } = {}) {
+    pairChooser.close();
     actions.close();
     closeRename(false);
     folders.close();
@@ -2723,6 +2861,7 @@ export function installWorkspaceTerminal({ enabled, connect, beforeOpen, capture
   };
   return {
     show, reset, restoreDock, setDraftTarget, terminalsByOwner,
+    sessionPairKey: id => terminalPairKey(ownedTerminals(id)), chooseSessionPair: pairChooser.open,
     canReadSessionOutput: id => Boolean(sessionTerminal(id, { withOutput: true })),
     readSessionOutput(id, options) {
       if (options?.bellId === undefined) {
