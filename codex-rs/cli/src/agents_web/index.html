@@ -1483,7 +1483,12 @@
               aria-haspopup="dialog" aria-controls="terminal-name-dialog">
               <svg class="icon" aria-hidden="true"><use href="#edit-name"/></svg>
             </button>
-            <bdi id="terminal-directory" title="Starting directory"></bdi>
+            <button id="terminal-folders" type="button" aria-label="Show terminal folders" aria-haspopup="dialog"
+              aria-controls="terminal-folders-dialog" aria-describedby="terminal-folder-source terminal-directory" hidden>
+              <svg class="icon" aria-hidden="true"><use href="#folder"/></svg>
+              <span id="terminal-folder-source">Starting folder</span>
+              <span class="terminal-folder-path" dir="rtl"><bdi id="terminal-directory" dir="auto"></bdi></span>
+            </button>
             <button id="terminal-copy" type="button" aria-label="Copy terminal selection"
               title="Copy terminal selection (Ctrl+Shift+C)" aria-keyshortcuts="Control+Shift+C" hidden>
               <svg class="icon" aria-hidden="true"><use href="#copy-id"/></svg>
@@ -1606,6 +1611,22 @@
           <button id="terminal-file-open" type="button" class="primary">Open file</button>
         </div>
       </form>
+    </dialog>
+    <dialog id="terminal-folders-dialog" aria-labelledby="terminal-folders-title">
+      <h2 id="terminal-folders-title">Terminal folders</h2>
+      <p class="terminal-folder-heading"><bdi id="terminal-folder-name"></bdi><span hidden> · <bdi id="terminal-folder-owner"></bdi></span></p>
+      <dl>
+        <div data-folder-kind="reported" hidden>
+          <dt>Last reported folder</dt>
+          <dd><bdi dir="auto"></bdi><button type="button" class="secondary" aria-label="Copy reported folder">Copy</button></dd>
+        </div>
+        <div data-folder-kind="starting" hidden>
+          <dt>Starting folder</dt>
+          <dd><bdi dir="auto"></bdi><button type="button" class="secondary" aria-label="Copy starting folder">Copy</button></dd>
+        </div>
+      </dl>
+      <p id="terminal-folder-unavailable" hidden>Folder unavailable</p>
+      <div class="actions"><button type="button" class="secondary" id="terminal-folders-close">Close</button></div>
     </dialog>
     <dialog id="terminal-name-dialog" aria-labelledby="terminal-name-title">
       <form>
