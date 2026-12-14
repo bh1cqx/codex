@@ -351,6 +351,10 @@ const JS_MODULES: &[(&str, &str)] = &[
         "/directory-picker.js",
         include_str!("agents_web/directory-picker.js"),
     ),
+    (
+        "/session-tree.js",
+        include_str!("agents_web/session-tree.js"),
+    ),
     ("/row-actions.js", include_str!("agents_web/row-actions.js")),
     ("/diff.js", include_str!("agents_web/diff.js")),
     ("/diff-panel.js", include_str!("agents_web/diff-panel.js")),
