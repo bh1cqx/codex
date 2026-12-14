@@ -65,7 +65,12 @@ async function verify(browser, touch) {
     await fresh(old,4);await page.locator("#grouping").selectOption("recent");
     await expect(entry(old)).toHaveCount(0);await expect(count).toHaveText("1+");
     const before=lookups.length;
-    await filter("terminals");await expect.poll(visibleIds).toEqual([recent,old]);await expect(count).toHaveText("2");
+    await page.locator("#query").fill("#4");
+    await filter("terminals");
+    await expect.poll(visibleIds).toEqual([old]);
+    await expect(entry(old).locator('[data-terminal-match="show-4"]')).toBeVisible();
+    await page.locator("#query").fill("");
+    await expect.poll(visibleIds).toEqual([recent,old]);await expect(count).toHaveText("2");
     assert(lookups.slice(before).some(q=>q.current&&q.ids.includes(old)));
     assert.deepEqual(shells.map(sh=>sh.id),[undefined,recent,recent,old]);
     await page.locator("#query").fill("unmatched");await expect(rows).toHaveCount(0);
