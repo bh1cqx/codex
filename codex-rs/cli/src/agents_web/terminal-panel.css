@@ -125,6 +125,24 @@ body:has(#workspace-terminal[data-maximized]) > :is(#workspace, #workspace-bar, 
 }
 #terminal-output-dialog .actions { flex: none; gap: 6px; justify-content: end; }
 #terminal-output-dialog .actions button { padding-inline: 8px; }
+#terminal-output-add-draft:not([hidden]) { display: grid; align-content: center; }
+#terminal-output-add-draft > :last-child {
+  display: flex;
+  justify-content: center;
+  gap: .35em;
+  max-width: 18ch;
+  color: var(--muted);
+  font-size: .85em;
+  font-weight: normal;
+}
+#terminal-output-add-draft bdi {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+#terminal-output-add-draft small { flex: none; font-size: inherit; }
+#terminal-output-draft-error { margin-top: 6px; }
 #terminal-output-copy { display: inline-grid; place-items: center; }
 #terminal-output-copy > span { grid-area: 1 / 1; }
 #terminal-output-copy:not([data-selection]) > :last-child,
