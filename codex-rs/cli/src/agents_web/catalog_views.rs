@@ -63,11 +63,14 @@ enum ViewKind {
     Ordinary,
     NoColor,
     Terminals,
+    Ringing,
 }
 
 impl View {
     fn kind(&self) -> ViewKind {
-        if self.filter == "terminals" {
+        if self.filter == "ringing" {
+            ViewKind::Ringing
+        } else if self.filter == "terminals" {
             ViewKind::Terminals
         } else if self.color == "none" {
             ViewKind::NoColor
@@ -89,6 +92,7 @@ impl View {
                     | "failed"
                     | "drafts"
                     | "terminals"
+                    | "ringing"
             )
             && (!self.drafts_with_attachments || self.filter == "drafts")
             && (matches!(self.color.as_str(), "" | "any" | "none")
@@ -128,6 +132,8 @@ pub(super) struct Change {
     include_no_color: bool,
     #[serde(rename = "includeTerminals", default)]
     include_terminals: bool,
+    #[serde(rename = "includeRinging", default)]
+    include_ringing: bool,
 }
 pub(super) enum Edit {
     Save,
@@ -140,6 +146,7 @@ pub(super) enum Operation {
     List,
     ListIncludingNoColor,
     ListIncludingTerminals,
+    ListIncludingRinging,
     Change(Change, Edit),
 }
 
@@ -160,6 +167,12 @@ impl Operation {
                         if value == &json!({"includeNoColor": true, "includeTerminals": true}) =>
                     {
                         Some(Self::ListIncludingTerminals)
+                    }
+                    value
+                        if value
+                            == &json!({"includeNoColor": true, "includeTerminals": true, "includeRinging": true}) =>
+                    {
+                        Some(Self::ListIncludingRinging)
                     }
                     _ => None,
                 };
@@ -188,6 +201,8 @@ impl Operation {
                 .bytes()
                 .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
             || !change.view.valid()
+            || (change.include_ringing && !change.include_terminals)
+            || (change.view.kind() == ViewKind::Ringing && !change.include_ringing)
             || (change.include_terminals && !change.include_no_color)
             || (change.view.kind() == ViewKind::Terminals && !change.include_terminals)
             || ((change.view.color == "none" || matches!(edit, Edit::Rename(_)))
@@ -219,15 +234,17 @@ impl Operation {
     fn store(self, home: &Path, owner: &str, write: &WriteState) -> anyhow::Result<Value> {
         // Only the daemon-derived digest selects the file.
         let path = home.join(format!("agents-web-views-{owner}.json"));
-        let (change, include_no_color, include_terminals) = match self {
+        let (change, include_no_color, include_terminals, include_ringing) = match self {
             Self::Owner => return Ok(json!({"owner":owner})),
-            Self::List => (None, false, false),
-            Self::ListIncludingNoColor => (None, true, false),
-            Self::ListIncludingTerminals => (None, true, true),
+            Self::List => (None, false, false, false),
+            Self::ListIncludingNoColor => (None, true, false, false),
+            Self::ListIncludingTerminals => (None, true, true, false),
+            Self::ListIncludingRinging => (None, true, true, true),
             Self::Change(change, edit) => {
                 let no_color = change.include_no_color;
                 let terminals = change.include_terminals;
-                (Some((change, edit)), no_color, terminals)
+                let ringing = change.include_ringing;
+                (Some((change, edit)), no_color, terminals, ringing)
             }
         };
         if let Some((change, _)) = &change {
@@ -252,6 +269,12 @@ impl Operation {
             files.push(StoredViews::open(
                 home.join(format!("agents-web-views-terminals-{owner}.json")),
                 ViewKind::Terminals,
+            )?);
+        }
+        if include_ringing {
+            files.push(StoredViews::open(
+                home.join(format!("agents-web-views-ringing-{owner}.json")),
+                ViewKind::Ringing,
             )?);
         }
         if let Some((change, edit)) = change {
@@ -335,6 +358,9 @@ impl Operation {
             response["supportsNoColor"] = json!(true);
             response["supportsRename"] = json!(true);
             response["supportsTerminalViews"] = json!(true);
+        }
+        if include_terminals {
+            response["supportsRingingTerminalViews"] = json!(true);
         }
         Ok(response)
     }
@@ -562,6 +588,54 @@ mod tests {
         update(false, &uncolored, true)?;
         assert!(!extras.exists());
         assert_eq!(std::fs::read(&path)?, before);
+        Ok(())
+    }
+
+    #[test]
+    fn ringing_views_negotiate_separate_storage_and_share_owner_limits() -> anyhow::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let home = dir.path();
+        let owner = "a".repeat(64);
+        let store = |op: Operation| op.store(home, &owner, &WriteState::default());
+        let save = "web/catalogViews/save";
+        let mut terminal = view("All shells");
+        terminal["filter"] = json!("terminals");
+        let mut ringing = view("Waiting shells");
+        ringing["filter"] = json!("ringing");
+        ringing["color"] = json!("none");
+        ringing["directory"] = json!("/workspace");
+        let params = |v: &Value| json!({"owner":owner,"view":v,"includeNoColor":true,"includeTerminals":true});
+        let legacy = params(&terminal);
+        store(Operation::parse(save, Some(&legacy)).unwrap())?;
+        let path = home.join(format!("agents-web-views-terminals-{owner}.json"));
+        let original = std::fs::read(&path)?;
+        let mut incoming = params(&ringing);
+        assert!(Operation::parse(save, Some(&incoming)).is_none());
+        incoming["includeRinging"] = json!(true);
+        let listed = store(Operation::parse(save, Some(&incoming)).unwrap())?;
+        assert_eq!(listed["views"], json!([terminal, ringing]));
+        assert_eq!(std::fs::read(&path)?, original);
+        let old = store(Operation::ListIncludingTerminals)?;
+        assert_eq!(old["views"], json!([terminal]));
+        assert_eq!(old["supportsRingingTerminalViews"], true);
+        assert_eq!(
+            store(Operation::ListIncludingRinging)?["views"],
+            listed["views"]
+        );
+        let mut conflict = incoming.clone();
+        conflict["newName"] = json!("All shells");
+        let rename = Operation::parse("web/catalogViews/rename", Some(&conflict)).unwrap();
+        assert!(store(rename).is_err());
+        let mut incomplete = incoming.clone();
+        incomplete["includeTerminals"] = json!(false);
+        assert!(Operation::parse(save, Some(&incomplete)).is_none());
+        store(Operation::parse("web/catalogViews/remove", Some(&incoming)).unwrap())?;
+        assert!(
+            !home
+                .join(format!("agents-web-views-ringing-{owner}.json"))
+                .exists()
+        );
+        assert_eq!(std::fs::read(path)?, original);
         Ok(())
     }
 

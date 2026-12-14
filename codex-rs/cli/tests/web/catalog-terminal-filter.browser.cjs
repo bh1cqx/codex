@@ -17,6 +17,8 @@ async function verify(browser, touch) {
   const field=n=>panel.locator("#terminal-pane-"+n+" .xterm-helper-textarea");
   const count=control("terminals").locator(".count"),hit=el=>touch?el.tap():el.click();
   const filter=async id=>{
+    await expect.poll(async () => await control(id).isVisible() ||
+      (await more.isVisible() && await more.locator('option[value="'+id+'"]').evaluate(option => !option.hidden && !option.disabled))).toBe(true);
     if (await control(id).isVisible()) await hit(control(id));
     else await more.selectOption(id);
     await expect(control(id)).toHaveAttribute("aria-pressed","true");
@@ -69,7 +71,70 @@ async function verify(browser, touch) {
     await page.locator("#query").fill("unmatched");await expect(rows).toHaveCount(0);
     await expect(page.locator("#search-all-sessions")).toBeHidden();await expect(page.locator("#catalog-lookup")).toBeHidden();
     await page.locator("#query").fill("");await expect(rows).toHaveCount(2);
+    const output = (number, data) => shells[number - 1].peer.send(JSON.stringify({
+      method: "web/terminal/output", params: { data: Buffer.from(data).toString("base64") },
+    }));
+    const bell = (number, line) => output(number, "\r\n" + line + "\x07\r\n");
+    const query = page.locator("#query"), ringCount = control("ringing").locator(".count");
+    const reader = page.getByRole("dialog", { name: "Terminal output", exact: true });
+    const fieldText = reader.getByRole("textbox"), closeReader = reader.getByRole("button", { name: "Close", exact: true });
+    const expectMarkedLine = async line => {
+      await expect(fieldText).toBeFocused();
+      assert.equal(await fieldText.evaluate(el => el.value.slice(el.selectionStart, el.selectionEnd)), line);
+    };
+    await filter("all");
+    bell(1, "Standalone signal");
+    await expect(page.locator("#terminal-bell-status")).toHaveText("1 terminal has an unread bell");
+    await expect(ringCount).toHaveText("0");
+    output(2, "\x1b]2;Early check\x07");
+    output(3, "\x1b]2;Spare check\x07");
+    output(4, "\x1b]2;Old check\x07");
+    bell(2, "Early signal");
+    bell(4, "Older signal");
+    await expect(page.locator("#terminal-bell-status")).toHaveText("3 terminals have unread bells");
+    await filter("ringing");
+    await expect.poll(visibleIds).toEqual([recent, old]);
+    await expect(ringCount).toHaveText("2");
+    await expect(entry(recent).getByRole("group", {name: "Ringing terminals for Shared notes"}).locator("button")).toHaveCount(2);
+    await query.fill("Shared notes");
+    await expect(entry(old).locator('[data-terminal-match="show-4"]')).toBeVisible();
+    await query.fill("spare check");
+    await expect(rows).toHaveCount(0);
+    bell(3, "Second signal");
+    await expect.poll(visibleIds).toEqual([recent]);
+    await query.fill("");
+    await expect(entry(recent).locator(".row-terminal-match")).toHaveCount(2);
+    await expect(entry(old).locator(".row-terminal-match")).toHaveCount(1);
+    const readThird = entry(recent).locator('[data-terminal-match="read-3"]');
+    await hit(readThird);
+    await expectMarkedLine("Second signal");
+    await expect(entry(recent).locator(".row-terminal-match")).toHaveCount(1);
+    await expect(entry(recent).locator('[data-terminal-match="read-3"]')).toHaveCount(0);
+    await hit(closeReader);
+    await query.fill("");
+    await expect.poll(visibleIds).toEqual([recent, old]);
+    await expect(ringCount).toHaveText("2");
+
     shells[3].peer.send(JSON.stringify({method:"web/terminal/exit",params:{exitCode:7}}));
+    await query.fill("old check");
+    await hit(entry(old).locator('[data-terminal-match="read-4"]'));
+    await expectMarkedLine("Older signal");
+    await expect(reader.locator("#terminal-output-name")).toContainText("closed");
+    await hit(closeReader);
+    await query.fill("");
+    await expect.poll(visibleIds).toEqual([recent]);
+    await hit(entry(recent).locator(".row-more"));
+    await hit(page.getByRole("menuitem", { name: "Read ringing terminal output", exact: true }));
+    await expectMarkedLine("Early signal");
+    await expect(rows).toHaveCount(0);
+    await hit(closeReader);
+    await expect(control("ringing")).toHaveAttribute("aria-pressed", "true");
+    await expect(ringCount).toHaveText("0");
+    await expect(page.locator("#list-empty")).toHaveText("No session terminals have unread bells in this tab.");
+    await expect(page.locator("#terminal-bell-status")).toHaveText("1 terminal has an unread bell");
+    await expect(tabs).toHaveValue("4");
+    await expect(panel).toBeHidden();
+    await filter("terminals");
     await expect(entry(old)).toHaveAttribute("data-terminal-state","closed");await expect(count).toHaveText("2");
     all.at(-1).archived=true;main.send(JSON.stringify({method:"thread/archived",params:{threadId:old}}));
     await expect.poll(visibleIds).toEqual([recent]);await expect(count).toHaveText("1");
