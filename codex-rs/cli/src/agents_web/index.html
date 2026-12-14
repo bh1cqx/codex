@@ -1480,6 +1480,10 @@
             <div class="terminal-shell-controls">
               <h2 id="workspace-terminal-title">Terminal</h2>
               <select id="terminal-tabs" aria-label="Active terminal" aria-keyshortcuts="F2"></select>
+              <button id="terminal-switch" type="button" aria-label="Search terminals" title="Search terminals"
+                aria-haspopup="dialog" aria-controls="terminal-switch-dialog" hidden>
+                <svg class="icon" aria-hidden="true"><use href="#search"/></svg><span>Search</span>
+              </button>
               <button id="terminal-open-session" type="button" aria-label="Open session for this terminal"
                 title="Open this terminal’s saved conversation" aria-controls="conversation" hidden>
                 <svg class="icon" aria-hidden="true"><use href="#side-chat-icon"/></svg><span>Open session</span>
@@ -1679,6 +1683,17 @@
       </dl>
       <p id="terminal-folder-unavailable" hidden>Folder unavailable</p>
       <div class="actions"><button type="button" class="secondary" id="terminal-folders-close">Close</button></div>
+    </dialog>
+    <dialog id="terminal-switch-dialog" aria-labelledby="terminal-switch-title">
+      <div class="terminal-switch-heading">
+        <h2 id="terminal-switch-title">Switch terminal</h2>
+        <button type="button" id="terminal-switch-close" aria-label="Close terminal switcher" title="Close">×</button>
+      </div>
+      <input id="terminal-switch-query" type="search" role="combobox" class="answer-field" autocomplete="off"
+        spellcheck="false" aria-label="Search terminals" aria-autocomplete="list" aria-expanded="true"
+        aria-controls="terminal-switch-results" placeholder="Name, program, or #number" />
+      <div id="terminal-switch-results" role="listbox" aria-label="Matching terminals"></div>
+      <p id="terminal-switch-empty" role="status" hidden>No matching terminals</p>
     </dialog>
     <dialog id="terminal-pair-dialog" aria-labelledby="terminal-pair-title" aria-describedby="terminal-pair-owner">
       <h2 id="terminal-pair-title">Choose terminals for a split</h2>
