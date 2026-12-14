@@ -3278,6 +3278,11 @@ function actionsFor(id) {
     ? [{ key: "terminal-output", label: "Read terminal output", icon: "wrap-lines", dialog: "terminal-output-dialog",
          revision: { account: state.catalogAccount } }]
     : [];
+  const bellId = terminalOutput.length && workspaceTerminal.sessionBell(id);
+  if (bellId) terminalOutput.unshift({
+    key: "terminal-bell-output", label: "Read ringing terminal output", icon: "wrap-lines", dialog: "terminal-output-dialog",
+    revision: { account: state.catalogAccount, bellId },
+  });
   if (canPreviewCatalogSession(id))
     links.unshift({ key: "preview", label: "Preview session", icon: "thought" });
   if (canReviewDecision(thread))
@@ -3489,10 +3494,11 @@ async function runRowAction(id, key, revision) {
     return openSessionOrigin(id, "parent", revision.parent, true).catch(showError);
   }
   if (key === "child-agents") return findChildAgents(id);
-  if (key === "terminal-output") {
+  if (key === "terminal-output" || key === "terminal-bell-output") {
     if (revision?.account === state.catalogAccount) {
       const row = $(`session-entry-${id}`)?.querySelector(".session-row");
       workspaceTerminal.readSessionOutput(id, {
+        bellId: revision.bellId,
         ownerTitle: threadTitle(thread),
         returnFocus: captureTerminalCatalogFocus(document.activeElement) ?? captureTerminalCatalogFocus(row),
       });
@@ -5749,17 +5755,21 @@ function updateRowTerminal(entry, thread, title) {
     const current = () => {
       if (account !== state.catalogAccount || !control.isConnected ||
           control.closest("[hidden], [inert]") || !control.getClientRects().length) return null;
-      return catalogTerminalState(sessionById(id)) ? control : null;
+      return catalogTerminalState(sessionById(id)) ? (workspaceTerminal.sessionBell(id) ?? control) : null;
     };
     activateOnEnterRelease(control, () => {
       const row = entry.querySelector(".session-row");
-      if (current() && currentCatalogResult(row) === row) workspaceTerminal.show(control, { existingFor: id });
+      if (current() && currentCatalogResult(row) === row)
+        workspaceTerminal.show(control, { existingFor: id, bellId: workspaceTerminal.sessionBell(id) });
     }, current);
     entry.querySelector(".row-more").before(control);
     entry.terminalShortcut = control;
   }
   if (entry.dataset.terminalState !== terminal) entry.dataset.terminalState = terminal;
-  const label = (terminal === "closed" ? "Show closed terminal for " : "Show terminal for ") + title;
+  const bell = workspaceTerminal.sessionBell(thread.id);
+  control.toggleAttribute("data-bell", Boolean(bell));
+  const action = bell ? "Show ringing terminal for " : terminal === "closed" ? "Show closed terminal for " : "Show terminal for ";
+  const label = action + title;
   if (control.title !== label) {
     control.title = label;
     control.setAttribute("aria-label", label);
