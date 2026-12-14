@@ -86,7 +86,7 @@ body:has(#workspace-terminal[data-maximized]) > :is(#workspace, #workspace-bar, 
   font-family: inherit;
   font-size: 13px;
 }
-:is(#terminal-name-dialog, #terminal-paste-dialog) form {
+:is(#terminal-name-dialog, #terminal-paste-dialog, #terminal-file-dialog) form {
   display: grid;
   gap: 8px;
 }
@@ -94,9 +94,21 @@ body:has(#workspace-terminal[data-maximized]) > :is(#workspace, #workspace-bar, 
   color: var(--muted);
   font-size: 13px;
 }
-:is(#terminal-name-dialog, #terminal-paste-dialog) .actions {
+:is(#terminal-name-dialog, #terminal-paste-dialog, #terminal-file-dialog) .actions {
   justify-content: end;
 }
+#terminal-file-location { overflow-wrap: anywhere; font-family: var(--mono); }
+.terminal-output-heading {
+  display: flex;
+  flex: none;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-height: 44px;
+  margin-bottom: 6px;
+}
+.terminal-output-heading h2 { margin: 0; }
+.terminal-output-heading button { flex: none; }
 #terminal-output-dialog[open] {
   display: flex;
   flex-direction: column;
@@ -151,7 +163,7 @@ body:has(#workspace-terminal[data-maximized]) > :is(#workspace, #workspace-bar, 
 #terminal-output-range[aria-pressed="true"] { border-color: var(--focus); }
 @media (pointer: coarse) {
   #terminal-output-text { font-size: 16px; }
-  #terminal-output-dialog button { min-height: 44px; }
+  :is(#terminal-output-dialog, #terminal-file-dialog) button { min-height: 44px; }
 }
 #terminal-directory {
   flex: 1;
