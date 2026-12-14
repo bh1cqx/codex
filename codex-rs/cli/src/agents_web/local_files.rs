@@ -291,11 +291,7 @@ fn same_origin_site(headers: &HeaderMap) -> bool {
         )
 }
 
-async fn selected(
-    state: &WebState,
-    headers: &HeaderMap,
-    body: Result<Json<Selected>, JsonRejection>,
-) -> Result<(tokio::sync::OwnedSemaphorePermit, Target), Failure> {
+fn authorize(state: &WebState, headers: &HeaderMap) -> Result<(), Failure> {
     if !exact_header(headers, header::ORIGIN, &state.origin) || !same_origin_site(headers) {
         return Err(forbid());
     }
@@ -307,6 +303,15 @@ async fn selected(
             "The browser session token is required.",
         ));
     }
+    Ok(())
+}
+
+async fn selected(
+    state: &WebState,
+    headers: &HeaderMap,
+    body: Result<Json<Selected>, JsonRejection>,
+) -> Result<(tokio::sync::OwnedSemaphorePermit, Target), Failure> {
+    authorize(state, headers)?;
     let Json(Selected { path, regular_file }) = body.map_err(|_| {
         Failure(
             StatusCode::BAD_REQUEST,
@@ -320,6 +325,93 @@ async fn selected(
         .await
         .map_err(|_| internal())??;
     Ok((permit, target))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct DirectoryLocation {
+    path: Option<PathBuf>,
+}
+
+pub(super) async fn directories(
+    State(state): State<Arc<WebState>>,
+    headers: HeaderMap,
+    body: Result<Json<DirectoryLocation>, JsonRejection>,
+) -> Result<Response, Failure> {
+    authorize(&state, &headers)?;
+    let Json(location) =
+        body.map_err(|_| Failure(StatusCode::BAD_REQUEST, "Invalid directory request."))?;
+    let path = location.path.unwrap_or_else(|| PathBuf::from(&state.cwd));
+    if !path.is_absolute()
+        || path.as_os_str().len() > MAX_PATH_BYTES
+        || path.to_string_lossy().contains('\0')
+    {
+        return Err(Failure(
+            StatusCode::BAD_REQUEST,
+            "Choose an absolute directory path.",
+        ));
+    }
+    let path =
+        codex_utils_absolute_path::AbsolutePathBuf::from_absolute_path(path)?.into_path_buf();
+    let _permit = state.downloads.workers.try_acquire().map_err(|_| busy())?;
+    // Read through the same app server that receives the working directory in thread/start.
+    let request = async {
+        let mut peer = super::DaemonRpc::new(&state.socket, "codex_web_directories")
+            .await
+            .map_err(|_| {
+                Failure(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "The session host is unavailable.",
+                )
+            })?;
+        let result = peer
+            .call("fs/readDirectory", json!({"path": path}))
+            .await
+            .map_err(|error| {
+                if error
+                    .downcast_ref::<super::DaemonError>()
+                    .is_some_and(|error| error.code == -32601)
+                {
+                    Failure(
+                        StatusCode::NOT_IMPLEMENTED,
+                        "This session host does not support directory browsing.",
+                    )
+                } else {
+                    Failure(
+                        StatusCode::BAD_REQUEST,
+                        "This directory could not be opened on the session host.",
+                    )
+                }
+            })?;
+        serde_json::from_value::<codex_app_server_protocol::FsReadDirectoryResponse>(result)
+            .map_err(|_| internal())
+    };
+    let listing = tokio::time::timeout(Duration::from_secs(20), request)
+        .await
+        .map_err(|_| {
+            Failure(
+                StatusCode::GATEWAY_TIMEOUT,
+                "The directory request timed out.",
+            )
+        })??;
+    let mut names: Vec<_> = listing
+        .entries
+        .into_iter()
+        .filter(|entry| {
+            entry.is_directory
+                && Path::new(&entry.file_name).file_name() == Some(entry.file_name.as_ref())
+        })
+        .map(|entry| entry.file_name)
+        .collect();
+    names.sort_unstable();
+    let folders: Vec<_> = names
+        .into_iter()
+        .map(|name| json!({"path": path.join(&name), "name": name}))
+        .collect();
+    Ok(
+        Json(json!({"path": path, "parent": path.parent(), "directories": folders}))
+            .into_response(),
+    )
 }
 
 pub(super) async fn preview(
