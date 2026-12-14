@@ -211,7 +211,7 @@ function installTerminalFolders(button, currentSession, copyText) {
   }));
   let view;
   function update(session) {
-    if (!view || view.session !== session) return false;
+    if (!view || view.session !== session) return;
     name.textContent = session.caption.textContent;
     const same = session.reportedFolder && session.reportedFolder === session.cwd;
     const focused = document.activeElement;
@@ -226,7 +226,6 @@ function installTerminalFolders(button, currentSession, copyText) {
     unavailable.hidden = fields.some(field => field.action);
     if (fields.some(field => field.button === focused && field.group.hidden))
       (fields.find(field => field.action)?.button ?? closeButton).focus({ preventScroll: true });
-    return true;
   }
   function close(session, restore = false) {
     if (!view || (session && view.session !== session)) return;
@@ -878,10 +877,15 @@ export function installWorkspaceTerminal({ enabled, connect, beforeOpen, capture
     if (session === active) tabs.title = label;
     if (session.threadId) {
       const readable = Boolean(session.term), program = session.reportedTitle || "";
+      const hasFolder = Boolean(session.cwd || session.reportedFolder);
       const previous = session.catalogLabel;
-      if (!previous || previous.label !== label || previous.program !== program || previous.readable !== readable) {
-        session.catalogLabel = { number: session.number, name: name || session.shell || "Terminal", label, program, readable, bellId: bells.get(session.number)?.id };
-        onSessionStateChange?.("labels");
+      if (!previous || previous.label !== label || previous.program !== program ||
+          previous.readable !== readable || previous.hasFolder !== hasFolder) {
+        session.catalogLabel = {
+          number: session.number, name: name || session.shell || "Terminal", label, program, readable, hasFolder,
+          bellId: bells.get(session.number)?.id,
+        };
+        onSessionStateChange?.(Boolean(previous?.hasFolder) !== hasFolder ? "folders" : "labels");
       }
     }
     updateRenameTarget(session);
@@ -1330,7 +1334,8 @@ export function installWorkspaceTerminal({ enabled, connect, beforeOpen, capture
   }
   function folderChanged(session) {
     if (session === active) updateDirectory();
-    if (folders.update(session) || (session.threadId && !session.cwd)) onSessionStateChange?.();
+    if (session.threadId && !session.cwd) labelSession(session);
+    else folders.update(session);
   }
   function updateHeader() {
     updateDirectory();
@@ -2581,7 +2586,7 @@ export function installWorkspaceTerminal({ enabled, connect, beforeOpen, capture
     sessionBell: id => nextBell(id)?.id,
     sessionFolderNumber: id => sessionTerminal(id, { withFolder: true })?.number,
     showSessionFolders(id, number, options) {
-      const session = sessionTerminal(id, { withFolder: true });
+      const session = options?.terminalMatch ? exactTerminal(id, options.terminalMatch) : sessionTerminal(id, { withFolder: true });
       if (session && session.number === number) folders.open(session, options);
     },
     singleTerminalNumber: id => sessionStates.get(id)?.count === 1 ? sessionTerminal(id)?.number : undefined,
