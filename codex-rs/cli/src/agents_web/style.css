@@ -7249,6 +7249,39 @@ dialog h2 {
   margin: 0;
   accent-color: var(--accent);
 }
+#host-directory-dialog[open] {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  width: min(34rem, calc(100% - 16px));
+  max-height: calc(100dvh - 16px);
+  overflow: hidden;
+}
+#host-directory-dialog :is(h2, p, .actions, .answer-field) { margin: 0; }
+.host-directory-location { display: flex; align-items: center; gap: 6px; }
+.host-directory-location button { flex: none; }
+#host-directory-path { flex: 1; min-width: 0; max-height: 3.5em; overflow: auto; overflow-wrap: anywhere; font: 13px/1.4 var(--mono); }
+#host-directory-folders { min-height: 0; max-height: 48dvh; overflow: auto; overscroll-behavior: contain; }
+.host-directory-row {
+  display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; gap: 8px;
+  width: 100%; padding: 7px 8px; text-align: start; border-radius: 4px; overflow-wrap: anywhere;
+}
+.host-directory-row .icon { color: var(--muted); }
+.host-directory-row .icon:last-child { width: 12px; height: 12px; }
+.host-directory-row:is(:hover, :focus-visible) { background: var(--selected); }
+.host-directory-row:focus-visible { outline-offset: -2px; }
+#host-directory-status { color: var(--muted); font-size: 13px; }
+.directory-field-row { display: flex; align-items: end; gap: 6px; }
+.directory-field-row > :is(label, input) { flex: 1; min-width: 0; }
+.directory-field-row > button { flex: none; }
+@media (pointer: coarse) {
+  #host-directory-dialog :is(input, button), .directory-field-row > button { min-height: 44px; }
+  #host-directory-filter { font-size: 16px; }
+}
+@media (max-height: 420px) {
+  #host-directory-dialog[open] { gap: 4px; padding: 8px 12px; }
+}
+
 .recent-directories .directory-choice :is(strong, small) {
   white-space: pre-wrap;
 }
