@@ -2381,20 +2381,20 @@ export function sessionLinkStatus(status, side) {
   }
 }
 
-export function sessionSearchPattern(query, { global = false } = {}) {
+export function sessionSearchPattern(query, { global = false, caseSensitive = false } = {}) {
   return query
     ? new RegExp(
         query.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"),
-        global ? "giu" : "iu",
+        (global ? "g" : "") + (caseSensitive ? "u" : "iu"),
       )
     : null;
 }
 
-export function literalSearchRanges(text, query) {
+export function literalSearchRanges(text, query, { caseSensitive = false } = {}) {
   const starts = [], ends = [];
   if (!query || query.length > 2 * text.length) return { starts, ends };
   if (query.length <= 2048) {
-    for (const match of text.matchAll(sessionSearchPattern(query, { global: true }))) {
+    for (const match of text.matchAll(sessionSearchPattern(query, { global: true, caseSensitive }))) {
       starts.push(match.index);
       ends.push(match.index + match[0].length);
     }
@@ -2405,6 +2405,7 @@ export function literalSearchRanges(text, query) {
   const chars = Array.from(query), patterns = new Map();
   function equal(a, b) {
     if (a === b) return true;
+    if (caseSensitive) return false;
     let pattern = patterns.get(a);
     if (!pattern) { pattern = sessionSearchPattern(a); patterns.set(a, pattern); }
     return pattern.test(b);
