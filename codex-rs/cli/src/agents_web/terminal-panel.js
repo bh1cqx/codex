@@ -2101,9 +2101,17 @@ export function installWorkspaceTerminal({ enabled, connect, beforeOpen, capture
   }
   function create(splitWith, threadId = splitWith?.threadId, name = "") {
     const session = addSession(threadId, name);
-    if (splitWith) panes = [splitWith, session];
+    if (splitWith) {
+      const pair = panes ?? collapsedPanes;
+      panes = pair?.[1] === splitWith ? [session, splitWith] : [splitWith, session];
+      collapsedPanes = undefined;
+    }
     select(session);
     return session;
+  }
+  function createSplit() {
+    const anchor = active ?? addSession();
+    create(anchor);
   }
   async function connectSession(session, surface) {
     const { number, threadId } = session;
@@ -2289,7 +2297,7 @@ export function installWorkspaceTerminal({ enabled, connect, beforeOpen, capture
   }
   function show(
     opener = document.activeElement,
-    { newShell = false, threadId, existingFor, bellId, terminalMatch, terminalPair, split = false, single = false, maximize = false, latest = false, returnFocus } = {},
+    { newShell = false, threadId, existingFor, bellId, terminalMatch, terminalPair, split = false, newSplit = false, single = false, maximize = false, latest = false, returnFocus } = {},
   ) {
     if (!enabled) return;
     const bell = bellId === undefined ? null : terminalMatch ? bells.get(terminalMatch.number) : nextBell(existingFor);
@@ -2326,6 +2334,10 @@ export function installWorkspaceTerminal({ enabled, connect, beforeOpen, capture
       collapsedPanes = undefined;
       panes = terminalPair.map((slot, i) => retained[i] ?? addSession(slot.threadId, slot.name));
       select(panes.includes(active) ? active : panes[0]);
+      return;
+    }
+    if (newSplit) {
+      createSplit();
       return;
     }
     if (single && panes) {
@@ -2517,8 +2529,10 @@ export function installWorkspaceTerminal({ enabled, connect, beforeOpen, capture
     (e) => {
       const backquote = e.code === "Backquote" || e.key === "`" ||
         (e.shiftKey && e.key === "~" && (!e.code || e.code === "Unidentified"));
+      const newSplit = e.shiftKey && !panel.hidden && panel.contains(e.target) &&
+        (e.code === "Digit5" || ((!e.code || e.code === "Unidentified") && (e.key === "5" || e.key === "%")));
       if (
-        !backquote || !e.ctrlKey ||
+        (!backquote && !newSplit) || !e.ctrlKey ||
         e.isComposing || e.keyCode === 229 || e.key === "Dead" ||
         e.defaultPrevented ||
         e.altKey ||
@@ -2530,7 +2544,8 @@ export function installWorkspaceTerminal({ enabled, connect, beforeOpen, capture
       e.preventDefault();
       e.stopPropagation();
       if (e.repeat) return;
-      if (e.shiftKey) show(document.activeElement, { newShell: true });
+      if (newSplit) createSplit();
+      else if (e.shiftKey) show(document.activeElement, { newShell: true });
       else toggle(document.activeElement);
     },
     true,
@@ -2544,6 +2559,7 @@ export function installWorkspaceTerminal({ enabled, connect, beforeOpen, capture
     if (next) select(next);
   };
   activateOnEnterRelease(byId("terminal-new"), () => void create());
+  activateOnEnterRelease(byId("terminal-split-new"), createSplit, () => active);
   activateOnEnterRelease(sessionButton, () => void openTerminalSession(), () => active);
   activateOnEnterRelease(relaunchButton, () => {
     if (active?.finished && !panel.hidden) create(undefined, active.threadId, active.customName);
