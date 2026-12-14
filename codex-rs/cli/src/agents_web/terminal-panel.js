@@ -92,9 +92,11 @@ function trackTerminalDirectories(session) {
   });
 }
 
-function terminalOutputSnapshot(session) {
+function terminalOutputSnapshot(session, bellRow) {
   const { term } = session;
-  const buffer = term.buffer.active, selection = term.getSelectionPosition();
+  // A full-screen terminal program can temporarily cover a marked line in normal scrollback.
+  const buffer = bellRow >= 0 ? term.buffer.normal : term.buffer.active;
+  const selection = bellRow === undefined ? term.getSelectionPosition() : null;
   const cursorLine = buffer.baseY + buffer.cursorY;
   const parts = [];
   const folders = [], reportedRows = new Map();
@@ -103,6 +105,7 @@ function terminalOutputSnapshot(session) {
       if (!marker.isDisposed) reportedRows.set(marker.line, locations);
   }
   let length = 0, used = 0, viewport = 0, start, end, logicalStart = 0, lineReports;
+  let bellStart, bellEnd;
   function finishReports() {
     if (!lineReports) return;
     for (const location of lineReports)
@@ -126,10 +129,14 @@ function terminalOutputSnapshot(session) {
     if (selection?.end.y === y) end = length + textOffset(line, text, selection.end.x);
     parts.push(text);
     length += text.length;
+    if (y === bellRow) bellStart = logicalStart;
+    if (logicalStart === bellStart) bellEnd = length;
     if (text || y <= cursorLine) used = length;
   }
   finishReports();
   const text = parts.join("").slice(0, used);
+  if (bellRow !== undefined)
+    return { text, start: Math.min(bellStart ?? used, used), end: Math.min(bellEnd ?? used, used), folders };
   // A rectangular terminal selection can skip cells between its endpoints.
   if (start !== undefined && end > start && end <= used &&
       text.slice(start, end).replaceAll("\u00a0", " ") === term.getSelection().replaceAll("\r\n", "\n"))
@@ -368,9 +375,9 @@ function installOutputReader(readButton, { currentSession, currentDraft, copyTex
     outputField.setSelectionRange(start, end);
     outputField.scrollTop = start === text.length ? outputField.scrollHeight : top;
   }
-  function readOutput(session, { ownerTitle, returnFocus } = {}) {
+  function readOutput(session, { ownerTitle, returnFocus, bellRow } = {}) {
     if (!session?.term || outputDialog.open) return;
-    const { text, start, end, folders } = terminalOutputSnapshot(session);
+    const { text, start, end, folders } = terminalOutputSnapshot(session, bellRow);
     reading = { session, returnFocus, ownerTitle, folders };
     setLineSelectionMode(false);
     outputRange.disabled = !text;
@@ -385,6 +392,7 @@ function installOutputReader(readButton, { currentSession, currentDraft, copyTex
     outputField.focus({ preventScroll: true });
     positionOutput(text, start, end);
     updateOutputCopy();
+    return true;
   }
   activateOnEnterRelease(readButton, () => readOutput(currentSession()), currentSession);
   activateOnEnterRelease(draftButton, () => {
@@ -474,6 +482,8 @@ export function installWorkspaceTerminal({ enabled, connect, beforeOpen, capture
   const copyButton = byId("terminal-copy");
   const readButton = byId("terminal-read-output");
   const fileButton = byId("terminal-open-file");
+  const bellButton = byId("terminal-next-bell"), bellStatus = byId("terminal-bell-status");
+  const launchTitle = launch.title;
   const draftButton = byId("terminal-add-draft");
   const compactDock = matchMedia("(max-width: 559px), (pointer: coarse) and (max-height: 480px)");
   let draftTarget = null;
@@ -492,6 +502,8 @@ export function installWorkspaceTerminal({ enabled, connect, beforeOpen, capture
     findNext = byId("terminal-find-next"),
     findClose = byId("terminal-find-close");
   const sessions = new Map();
+  const bells = new Map();
+  let bellSequence = 0;
   const sessionStates = new Map();
   let sessionIdsWithTerminals = [];
   let active,
@@ -520,7 +532,7 @@ export function installWorkspaceTerminal({ enabled, connect, beforeOpen, capture
   launch.disabled = !enabled;
   if (!enabled) return {
     show() {}, reset() {}, restoreDock() {}, setDraftTarget() {}, readSessionOutput() {},
-    canReadSessionOutput: () => false,
+    canReadSessionOutput: () => false, sessionBell: () => undefined,
     hasSessionTerminal: () => false, sessionTerminalState: () => undefined, sessionIdsWithTerminals,
   };
   const files = openFile && installTerminalFileOpener(openFile);
@@ -555,14 +567,80 @@ export function installWorkspaceTerminal({ enabled, connect, beforeOpen, capture
     const title = name
       ? `${name} · ${session.number}`
       : `${session.number} · ${session.shell || "Terminal"}`;
-    const label = session.finished ? `${title} (closed)` : title;
+    let label = session.finished ? `${title} (closed)` : title;
+    if (bells.has(session.number)) label += " · Bell";
     if (session.option.textContent !== label) session.option.textContent = label;
     if (session.caption.textContent !== label) {
       session.caption.textContent = label;
       session.latest.setAttribute("aria-label", "Jump to latest output in " + label);
     }
     if (session === active) tabs.title = label;
+    if (nextBell()?.number === session.number) bellButton.title = "Show " + label;
   }
+  function nextBell(threadId) {
+    for (const bell of bells.values()) {
+      if (threadId === undefined || bell.threadId === threadId) return bell;
+    }
+  }
+  function bellRow(bell) {
+    return bell.marker && !bell.marker.isDisposed ? bell.marker.line : -1;
+  }
+  function watchingRow(session, row) {
+    if (session !== active || panel.hidden || document.hidden || !document.hasFocus() ||
+        !session.host.contains(document.activeElement)) return false;
+    const buffer = session.term.buffer.active;
+    if (row < 0) row = buffer.baseY + buffer.cursorY;
+    return row >= buffer.viewportY && row < buffer.viewportY + session.term.rows;
+  }
+  function updateBells(session) {
+    labelSession(session);
+    const next = nextBell(), count = bells.size;
+    const description = count === 1 ? "1 terminal has an unread bell" : count + " terminals have unread bells";
+    bellStatus.textContent = count ? description : "";
+    launch.toggleAttribute("data-bell", Boolean(next));
+    launch.title = count ? launchTitle + " · " + description : launchTitle;
+    const focused = document.activeElement === bellButton;
+    bellButton.hidden = !next;
+    if (next) bellButton.title = "Show " + sessions.get(next.number).option.textContent;
+    else {
+      bellButton.removeAttribute("title");
+      if (focused) {
+        const fallback = panel.hidden ? byId("thread-actions") : findBar.hidden ? tabs : findQuery;
+        if (!fallback.disabled && fallback.getClientRects().length) fallback.focus({ preventScroll: true });
+      }
+    }
+    placeBellButton();
+    if (session.threadId) onSessionStateChange?.();
+  }
+  function clearBell(session) {
+    const bell = bells.get(session.number);
+    if (!bell) return;
+    bells.delete(session.number);
+    bell.marker?.dispose();
+    updateBells(session);
+  }
+  function acknowledgeVisibleBell() {
+    const bell = active && bells.get(active.number);
+    if (!bell || active.term.buffer.active.type !== bell.bufferType) return;
+    const row = bellRow(bell);
+    if ((row >= 0 || bell.bufferType === "alternate") && watchingRow(active, row)) clearBell(active);
+  }
+  function ring(session) {
+    if (!sessions.has(session.number) || bells.has(session.number) || watchingRow(session, -1)) return;
+    const term = session.term, buffer = term.buffer.active, cursor = buffer.baseY + buffer.cursorY;
+    // Keep the first unread bell attached to its logical line through scrollback and reflow.
+    const marker = buffer.type === "normal" ? term.registerMarker(logicalPosition(buffer, cursor, 0).row - cursor) : undefined;
+    bells.set(session.number, { id: ++bellSequence, number: session.number, threadId: session.threadId, bufferType: buffer.type, marker });
+    updateBells(session);
+  }
+  activateOnEnterRelease(bellButton, () => {
+    const bell = nextBell();
+    if (bell) show(bellButton, { bellId: bell.id, returnFocus: panel.hidden ? byId("thread-actions") : undefined });
+  }, () => nextBell()?.id);
+  const acknowledgeAfterFocus = () => { if (bells.size) queueMicrotask(acknowledgeVisibleBell); };
+  panel.addEventListener("focusin", acknowledgeAfterFocus);
+  window.addEventListener("focus", acknowledgeAfterFocus);
+  document.addEventListener("visibilitychange", acknowledgeVisibleBell);
   function rename() {
     if (!active || nameDialog.open) return;
     renaming = active;
@@ -792,6 +870,12 @@ export function installWorkspaceTerminal({ enabled, connect, beforeOpen, capture
     previous.after(control);
     if (focused) control.focus({ preventScroll: true });
   }
+  function placeBellButton() {
+    if (bellButton.hidden) return;
+    // Keep the bell reachable beside the conversation or the visible terminal controls.
+    if (panel.hidden) placeAfter(bellButton, byId("thread-actions").parentElement);
+    else placeAfter(bellButton, !findBar.hidden && !maximizeButton.getClientRects().length ? findActions : maximizeButton);
+  }
   function placeSessionControls() {
     if (panel.hidden) return;
     const findOnly = !findBar.hidden && !maximizeButton.getClientRects().length;
@@ -810,10 +894,11 @@ export function installWorkspaceTerminal({ enabled, connect, beforeOpen, capture
     if (!findOnly) placeAfter(readButton, findButton);
     else if (readButton.parentElement !== findActions) placeAfter(readButton, findActions.lastElementChild);
     placeAfter(fileButton, readButton);
+    placeBellButton();
   }
   panel.addEventListener("focusout", ({ target, relatedTarget }) => {
     const movingLatest = !panes && target === active?.latest;
-    if ((target !== sessionButton && target !== relaunchButton && target !== readButton && target !== fileButton && !movingLatest) || relatedTarget ||
+    if ((target !== sessionButton && target !== relaunchButton && target !== readButton && target !== fileButton && target !== bellButton && !movingLatest) || relatedTarget ||
         panel.hidden || target.hidden || target.getClientRects().length) return;
     // A media query can hide the focused toolbar before the resize handler
     // moves its controls into Find.
@@ -1501,6 +1586,7 @@ export function installWorkspaceTerminal({ enabled, connect, beforeOpen, capture
   }
   function remove(session) {
     if (!sessions.delete(session.number)) return;
+    clearBell(session);
     outputReader.close(session);
     updateSessionState(session.threadId);
     const pair = panes ?? collapsedPanes;
@@ -1651,7 +1737,11 @@ export function installWorkspaceTerminal({ enabled, connect, beforeOpen, capture
       // Find briefly clears and restores its match during a live refresh. Read
       // the completed selection before hiding or moving a focused action.
       term.onSelectionChange(() => queueMicrotask(updateSelectionActions));
-      term.onScroll(() => updateLatest(session));
+      term.onScroll(() => {
+        updateLatest(session);
+        if (session === active && bells.has(session.number)) queueMicrotask(acknowledgeVisibleBell);
+      });
+      term.onBell(() => ring(session));
       term.onTitleChange((title) => {
         session.reportedTitle = terminalName(title);
         if (!session.customName) labelSession(session);
@@ -1736,6 +1826,7 @@ export function installWorkspaceTerminal({ enabled, connect, beforeOpen, capture
     restoreOnHide?.();
     restoreOnHide = undefined;
     panel.hidden = true;
+    placeBellButton();
     updateSelectionActions();
     launch.setAttribute("aria-expanded", "false");
     const focused = document.activeElement;
@@ -1778,10 +1869,12 @@ export function installWorkspaceTerminal({ enabled, connect, beforeOpen, capture
   }
   function show(
     opener = document.activeElement,
-    { newShell = false, threadId, existingFor, terminalPair, split = false, single = false, maximize = false, latest = false, returnFocus } = {},
+    { newShell = false, threadId, existingFor, bellId, terminalPair, split = false, single = false, maximize = false, latest = false, returnFocus } = {},
   ) {
     if (!enabled) return;
-    const existing = existingFor && sessionTerminal(existingFor);
+    const bell = bellId === undefined ? null : nextBell(existingFor);
+    if (bellId !== undefined && bell?.id !== bellId) return;
+    const existing = bell ? sessions.get(bell.number) : existingFor && sessionTerminal(existingFor);
     if (existingFor !== undefined && !existing) return;
     const retained = terminalPair?.map(slot => slot.reuse ? sessionTerminal(slot.threadId) : null);
     if (terminalPair?.some((slot, i) => slot.reuse && !retained[i])) return;
@@ -1793,10 +1886,18 @@ export function installWorkspaceTerminal({ enabled, connect, beforeOpen, capture
     else sizePanel();
     if (existing) {
       const pair = panes ?? collapsedPanes;
-      const matchingPane = active?.threadId === existingFor
+      const owner = existing.threadId;
+      const matchingPane = !owner || active?.threadId === owner
         ? active
-        : pair?.find(pane => pane.threadId === existingFor);
-      return select(existing, true, matchingPane);
+        : pair?.find(pane => pane.threadId === owner);
+      select(existing, true, matchingPane);
+      if (bell) {
+        const row = existing.term.buffer.active.type === "normal" ? bellRow(bell) : -1;
+        if (row < 0) existing.term.scrollToBottom();
+        else existing.term.scrollToLine(row);
+        clearBell(existing);
+      }
+      return;
     }
     if (terminalPair) {
       // Assign both slots before selecting one. Keeping the active terminal
@@ -2049,8 +2150,16 @@ export function installWorkspaceTerminal({ enabled, connect, beforeOpen, capture
     show, reset, restoreDock, setDraftTarget,
     canReadSessionOutput: id => Boolean(sessionTerminal(id, { withOutput: true })),
     readSessionOutput(id, options) {
-      outputReader.open(sessionTerminal(id, { withOutput: true }), options);
+      if (options?.bellId === undefined) {
+        outputReader.open(sessionTerminal(id, { withOutput: true }), options);
+        return;
+      }
+      const bell = nextBell(id);
+      if (bell?.id !== options.bellId) return;
+      const session = sessions.get(bell.number);
+      if (outputReader.open(session, { ...options, bellRow: bellRow(bell) })) clearBell(session);
     },
+    sessionBell: id => nextBell(id)?.id,
     hasSessionTerminal: id => sessionStates.has(id),
     sessionTerminalState: id => sessionStates.get(id),
     get sessionIdsWithTerminals() { return sessionIdsWithTerminals; },
