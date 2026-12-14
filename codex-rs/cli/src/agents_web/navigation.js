@@ -2381,6 +2381,11 @@ export function sessionLinkStatus(status, side) {
   }
 }
 
+export function exactTerminalNumber(query) {
+  const match = /^#(\d+)$/.exec(query.trim());
+  return match ? Number(match[1]) : null;
+}
+
 export function sessionSearchPattern(query, { global = false, caseSensitive = false } = {}) {
   return query
     ? new RegExp(
