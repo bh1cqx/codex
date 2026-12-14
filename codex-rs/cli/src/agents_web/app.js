@@ -1,3 +1,4 @@
+import { installDirectoryPicker } from "./directory-picker.js";
 import { activateOnEnterRelease, installWorkspaceTerminal } from "./terminal-panel.js";
 import {
   activityOrder,
@@ -197,6 +198,16 @@ function launchToken() {
   }
 }
 const token = launchToken();
+const hostDirectoryPicker = installDirectoryPicker({
+  list: (path, signal) => fileRequest("directories", { path }, { signal }),
+  displayPath: directoryPathText,
+  activate: activateOnEnterRelease,
+  icon,
+});
+$("dialog").addEventListener("close", () => {
+  if (!$("dialog").open) hostDirectoryPicker.close(false);
+});
+
 const launchParams = new URLSearchParams(location.search);
 const view = launchParams.get("view");
 const diffWindow = view === "diff";
@@ -508,6 +519,8 @@ const client = createAgentClient({
         history.replaceState(entry, "");
       }
     }
+    if (next.connection !== "connected" || (state && next.catalogAccount !== state.catalogAccount))
+      hostDirectoryPicker.close(false);
     if (next.connection === "disconnected") {
       filterOwnerCheck = null;
       if (!savedFilterOwner) unverifiedDirectory = catalogDirectory;
@@ -16108,6 +16121,7 @@ $("dialog").addEventListener("close", (event) => {
 });
 
 function dialog(title, body, buttons, account = null) {
+  hostDirectoryPicker.close(false);
   backgroundCommandView?.close();
   dialogAccount = account;
   const node = $("dialog");
@@ -17580,6 +17594,22 @@ function directoryPathField(field, pathHint, initial) {
   return { select: selectPath, value: workingDirectory };
 }
 
+function directoryFieldRow(label, field, getPath, fallback, choose, enabled = () => true) {
+  const row = el("div", "directory-field-row");
+  const account = state.catalogAccount;
+  const current = () => field.isConnected && $("dialog").open && state.connection === "connected"
+    && state.catalogAccount === account && !field.readOnly && !field.disabled && enabled();
+  const browse = button("Browse folders", "secondary", () => {
+    let path;
+    try { path = getPath(); } catch { /* A partially edited path can still be replaced by browsing. */ }
+    hostDirectoryPicker.open(browse, (path && exactDirectoryPath(path) && path) || fallback || null, choose, current);
+  });
+  browse.setAttribute("aria-haspopup", "dialog");
+  browse.setAttribute("aria-controls", "host-directory-dialog");
+  row.append(label, browse);
+  return row;
+}
+
 function recentDirectories(field, choose, forFilter = false, showFullPaths = false) {
   let directories = forFilter ? null : catalogDirectories();
   const section = el("section", "recent-directories");
@@ -17757,11 +17787,12 @@ function showContinueDirectoryDialog({
   const hint = el("small", "directory-policy");
   hint.id = "continue-directory-path-hint";
   const path = directoryPathField(field, hint, initialDirectory);
-  const choices = recentDirectories(field, (value) => {
+  const chooseFolder = value => {
     path.select(value);
     field.dispatchEvent(new Event("input"));
     reviewButton.focus({ preventScroll: true });
-  }, false, true).section;
+  };
+  const choices = recentDirectories(field, chooseFolder, false, true).section;
   const review = el("section", "directory-review");
   const reviewTitle = el("h3", "", "Review destination");
   reviewTitle.id = "continue-directory-review";
@@ -17774,7 +17805,7 @@ function showContinueDirectoryDialog({
   const reviewButton = button("Review directory", "primary", () => void check());
   const accept = button("", "primary", () => void submit());
   accept.hidden = true;
-  body.append(source, label, hint, choices, review, feedback);
+  body.append(source, directoryFieldRow(label, field, path.value, thread.cwd, chooseFolder, current), hint, choices, review, feedback);
   let prepared, version = 0, pending = false, attempted = false;
   const attached = () => modal.open && body.parentNode === $("dialog-body");
   const valid = () => attached() && current();
@@ -18325,7 +18356,7 @@ $("filter-directory").onclick = () => {
   field.spellcheck = false;
   const body = el("div");
   const { section: choices, update } = recentDirectories(field, choose, true);
-  body.append(field, choices);
+  body.append(directoryFieldRow(field, field, () => field.value, catalogDirectory, choose), choices);
   const cancel = button("Cancel", "secondary", () => $("dialog").close());
   const apply = el("button", "primary", "Filter");
   apply.type = "submit";
@@ -18473,14 +18504,15 @@ function editDialog(mode, target = state?.thread, project) {
         projectRow.append(icon("folder"), el("span", "", "Project"), name);
         body.append(projectRow);
       }
+      const chooseFolder = path => {
+        pathInput.select(path);
+        field.dispatchEvent(new Event("input"));
+        submit.focus({ preventScroll: true });
+      };
       body.append(
-        label,
+        directoryFieldRow(label, field, pathInput.value, target?.cwd, chooseFolder, () => !pending),
         pathHint,
-        recentDirectories(field, (path) => {
-          pathInput.select(path);
-          field.dispatchEvent(new Event("input"));
-          submit.focus({ preventScroll: true });
-        }).section,
+        recentDirectories(field, chooseFolder).section,
         advanced,
       );
     }
