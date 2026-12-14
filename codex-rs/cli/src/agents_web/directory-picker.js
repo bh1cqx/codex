@@ -1,4 +1,4 @@
-import { installDialogMenu } from "./navigation.js";
+import { installDialogMenu, revealListItem } from "./navigation.js";
 
 // The session host supplies the normalized parent and its filesystem root. A
 // backslash is a valid folder-name character under a POSIX root.
@@ -53,7 +53,9 @@ export function installDirectoryPicker({ list, displayPath, activate, icon }) {
       }
       const current = () => visit?.data === data && !parentMenu.hidden && button.isConnected && folder;
       activate(button, () => {
-        if (current()) void navigate(folder.path, parents[index + 1]?.path ?? null);
+        if (current()) void navigate(folder.path, {
+          parent: parents[index + 1]?.path, fromChild: index ? parents[index - 1].path : data.path,
+        });
       }, current);
       choices.append(button);
     }
@@ -90,11 +92,13 @@ export function installDirectoryPicker({ list, displayPath, activate, icon }) {
     if (restore && parent.open && opener.isConnected) opener.focus({ preventScroll: true });
   }
 
-  function render(visible = pageSize, focusIndex) {
-    const data = visit?.data;
+  function render({ visible = pageSize, focusIndex, returning } = {}) {
+    const owner = visit, data = owner?.data;
     if (!data) return;
     const query = filter.value.normalize("NFC").toLocaleLowerCase();
     const matches = data.directories.filter(folder => folder.name.normalize("NFC").toLocaleLowerCase().includes(query));
+    const previousIndex = returning ? matches.findIndex(folder => folder.path === returning.child) : -1;
+    if (previousIndex >= visible) visible = Math.ceil((previousIndex + 1) / pageSize) * pageSize;
     const rows = document.createDocumentFragment();
     for (const folder of matches.slice(0, visible)) {
       const row = document.createElement("button");
@@ -104,7 +108,14 @@ export function installDirectoryPicker({ list, displayPath, activate, icon }) {
       label.dir = "auto";
       label.textContent = displayPath(folder.name, folder.path);
       row.append(icon("folder"), label, icon("chevron"));
-      activate(row, () => navigate(folder.path, data.path), () => visit?.data === data && row.isConnected && folder);
+      const current = () => visit === owner && owner.data === data && row.isConnected && folder;
+      activate(row, () => {
+        if (!current()) return;
+        owner.positions.set(data.path, {
+          child: folder.path, parent: data.parent, filter: filter.value, visible, scrollTop: folders.scrollTop,
+        });
+        void navigate(folder.path, { parent: data.path });
+      }, current);
       rows.append(row);
     }
     if (matches.length > visible) {
@@ -112,15 +123,20 @@ export function installDirectoryPicker({ list, displayPath, activate, icon }) {
       more.type = "button";
       more.className = "secondary";
       more.textContent = "Show more folders";
-      more.onclick = () => render(visible + pageSize, visible);
+      more.onclick = () => {
+        if (visit === owner && owner.data === data && more.isConnected)
+          render({ visible: visible + pageSize, focusIndex: visible });
+      };
       rows.append(more);
     }
     folders.replaceChildren(rows);
     message(matches.length ? "" : query ? "No matching folders." : "No subdirectories.");
+    if (returning) folders.scrollTop = returning.scrollTop;
     if (focusIndex !== undefined) folders.children[focusIndex]?.focus();
+    return previousIndex < 0 ? null : folders.children[previousIndex];
   }
 
-  async function navigate(path, parentPath = null, select = false) {
+  async function navigate(path, { parent, select = false, fromChild } = {}) {
     const owner = visit;
     if (!owner || !owner.current()) { close(false); return; }
     clearParents();
@@ -130,8 +146,12 @@ export function installDirectoryPicker({ list, displayPath, activate, icon }) {
     owner.data = null;
     owner.path = path;
     retry.hidden = true;
-    owner.parentPath = parentPath;
-    up.disabled = !parentPath;
+    owner.fromChild = fromChild;
+    // An ancestor reached through a different child starts a fresh listing.
+    const saved = fromChild && owner.positions.get(path);
+    const previous = saved && saved.child === fromChild ? saved : null;
+    owner.parentPath = parent ?? previous?.parent ?? null;
+    up.disabled = !owner.parentPath;
     use.disabled = filter.disabled = true;
     if (!select) filter.value = "";
     showPath(path);
@@ -159,10 +179,18 @@ export function installDirectoryPicker({ list, displayPath, activate, icon }) {
       parentButton.disabled = !result.parent || typeof result.root !== "string" ||
         !result.root || !result.parent.startsWith(result.root);
       use.disabled = filter.disabled = false;
-      render();
+      const returning = result.path === path ? previous : null;
+      if (returning) filter.value = returning.filter;
+      const previousRow = render({ visible: returning?.visible, returning });
+      if (previousRow) {
+        previousRow.dataset.returned = "";
+        previousRow.setAttribute("aria-description", "Previously opened folder");
+      }
+      if (returning && !previousRow) message("The folder you left is no longer listed.");
       if (dialog.contains(document.activeElement) || document.activeElement === document.body) {
-        const target = matchMedia("(pointer: coarse)").matches ? folders.firstElementChild || use : filter;
-        target.focus({ preventScroll: true });
+        const initial = !returning && matchMedia("(pointer: coarse)").matches ? folders.firstElementChild || use : filter;
+        (previousRow || initial).focus({ preventScroll: true });
+        if (previousRow) revealListItem(folders, previousRow);
       }
     } catch (error) {
       if (visit !== owner || request.signal.aborted) return;
@@ -172,10 +200,10 @@ export function installDirectoryPicker({ list, displayPath, activate, icon }) {
     }
   }
 
-  up.onclick = () => { if (visit?.parentPath) void navigate(visit.parentPath); };
+  up.onclick = () => { if (visit?.parentPath) void navigate(visit.parentPath, { fromChild: visit.data?.path ?? visit.path }); };
   launch.onclick = () => { if (visit) void navigate(null); };
-  retry.onclick = () => { if (visit) void navigate(visit.path, visit.parentPath); };
-  activate(use, () => { if (visit?.data) void navigate(visit.data.path, visit.data.parent, true); }, () => visit?.data);
+  retry.onclick = () => { if (visit) void navigate(visit.path, { parent: visit.parentPath, fromChild: visit.fromChild }); };
+  activate(use, () => { if (visit?.data) void navigate(visit.data.path, { parent: visit.data.parent, select: true }); }, () => visit?.data);
   activate(byId("cancel"), () => close(), () => visit);
   filter.oninput = () => render();
   dialog.addEventListener("keydown", event => {
@@ -200,7 +228,7 @@ export function installDirectoryPicker({ list, displayPath, activate, icon }) {
       if (visit || !current()) return;
       const parent = opener.closest("dialog");
       if (!parent?.open) return;
-      visit = { opener, parent, choose, current };
+      visit = { opener, parent, choose, current, positions: new Map() };
       dialog.showModal();
       void navigate(path);
     },
