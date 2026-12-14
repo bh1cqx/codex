@@ -200,32 +200,43 @@ body:has(#workspace-terminal[data-maximized]) > :is(#workspace, #workspace-bar, 
 #terminal-output-copy:not([data-selection]) > :last-child,
 #terminal-output-copy[data-selection] > :first-child { visibility: hidden; }
 #terminal-output-hint { margin-top: 6px; color: var(--muted); }
+#terminal-output-numbers:not([hidden]) {
+  display: grid;
+  grid-template-columns: minmax(0, 6.5rem) minmax(0, 6.5rem) auto minmax(0, 1fr);
+  align-items: end;
+  gap: 6px;
+  margin-top: 4px;
+}
+#terminal-output-numbers label, #terminal-output-bounds { color: var(--muted); font-size: 12px; }
+#terminal-output-numbers input { display: block; width: 100%; min-width: 0; margin: 0; }
+#terminal-output-numbers input[aria-invalid="true"] { border-color: var(--error); }
+#terminal-output-bounds { align-self: center; font-variant-numeric: tabular-nums; }
 #terminal-output-range[aria-pressed="true"] { border-color: var(--focus); }
 @media (max-height: 420px) {
-  #terminal-output-dialog[open]:has(#terminal-output-find:not([hidden])) {
+  #terminal-output-dialog[open]:has(:is(#terminal-output-find, #terminal-output-numbers):not([hidden])) {
     width: min(52rem, calc(100% - 8px));
     height: min(42rem, calc(100dvh - 8px));
     max-height: calc(100dvh - 8px);
     padding: 6px 8px;
   }
-  #terminal-output-dialog:has(#terminal-output-find:not([hidden])) .terminal-output-heading,
+  #terminal-output-dialog:has(:is(#terminal-output-find, #terminal-output-numbers):not([hidden])) .terminal-output-heading,
   #terminal-output-find { margin-bottom: 2px; }
   #terminal-output-result { min-height: 18px; }
-  #terminal-output-dialog:has(#terminal-output-find:not([hidden])) label {
+  #terminal-output-dialog:has(:is(#terminal-output-find, #terminal-output-numbers):not([hidden])) label {
     display: block;
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
   }
-  #terminal-output-dialog:has(#terminal-output-find:not([hidden])) .actions { flex-wrap: nowrap; gap: 3px; margin-top: 4px; }
-  #terminal-output-dialog:has(#terminal-output-find:not([hidden])) .actions button { min-width: 44px; padding-inline: 4px; }
-  #terminal-output-dialog:has(#terminal-output-find:not([hidden])) .terminal-output-wide-label { display: none; }
-  #terminal-output-dialog:has(#terminal-output-find:not([hidden])) #terminal-output-range { text-transform: capitalize; }
-  #terminal-output-dialog:has(#terminal-output-find:not([hidden])) #terminal-output-add-draft { min-width: 0; overflow: hidden; }
+  #terminal-output-dialog:is(:has(#terminal-output-find:not([hidden])), :has(#terminal-output-add-draft:not([hidden]))) .actions { flex-wrap: nowrap; gap: 3px; margin-top: 4px; }
+  #terminal-output-dialog:is(:has(#terminal-output-find:not([hidden])), :has(#terminal-output-add-draft:not([hidden]))) .actions button { min-width: 44px; padding-inline: 4px; }
+  #terminal-output-dialog:is(:has(#terminal-output-find:not([hidden])), :has(#terminal-output-add-draft:not([hidden]))) .terminal-output-wide-label { display: none; }
+  #terminal-output-dialog:is(:has(#terminal-output-find:not([hidden])), :has(#terminal-output-add-draft:not([hidden]))) #terminal-output-range { text-transform: capitalize; }
+  #terminal-output-dialog:is(:has(#terminal-output-find:not([hidden])), :has(#terminal-output-add-draft:not([hidden]))) #terminal-output-add-draft { min-width: 0; overflow: hidden; }
 }
 @media (pointer: coarse) {
   #terminal-output-text { font-size: 16px; }
-  #terminal-output-query { min-height: 44px; font-size: 16px; }
+  #terminal-output-query, #terminal-output-numbers input { min-height: 44px; font-size: 16px; }
   .terminal-output-search-controls button { min-width: 44px; }
   :is(#terminal-output-dialog, #terminal-file-dialog) button { min-height: 44px; }
 }
