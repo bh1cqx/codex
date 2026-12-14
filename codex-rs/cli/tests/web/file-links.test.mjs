@@ -3,7 +3,36 @@ import test from "node:test";
 import {
   proseFileRanges,
   resolveLocalLink,
+  terminalFileReference,
+  terminalReportedDirectory,
 } from "../../src/agents_web/diff.js";
+
+test("terminal references keep literal filenames and resolve compiler and stack locations", () => {
+  for (const [input, path, range = {}] of [
+    ["/work tree/log%20name#part.rs:12:5", "/work tree/log%20name#part.rs", { line: 12 }],
+    ['"src/my file.rs":11–14', "src/my file.rs", { line: 11, endLine: 14 }],
+    ["--> src/main.rs:8:3", "src/main.rs", { line: 8 }],
+    ["src/main.rs:8:3: error: missing item", "src/main.rs", { line: 8 }],
+    [String.raw`at load (C:\work tree\src\a.ts:24:8)`, String.raw`C:\work tree\src\a.ts`, { line: 24 }],
+    ["file:///C:/my%20file.js#L3C2-L5C8", "C:/my file.js", { line: 3, endLine: 5 }],
+    ["Makefile:9", "Makefile", { line: 9 }], ["./127.0.0.1:2", "./127.0.0.1", { line: 2 }],
+    [".gitignore", ".gitignore"], ["a%20b.txt", "a%20b.txt"],
+  ]) assert.deepEqual(terminalFileReference(input), { path, ...range }, input);
+  for (const input of ["output ready", "a.rs:2\nb.rs:3", "a.rs:2 b.rs:3", "file://remote/a.rs",
+    "https://example.invalid/a.rs:12", "https:42", "//host/share/a", String.raw`\\host\a.js`, "cat /tmp/a.js",
+    "a.rs:0", "a.rs:11-2", "a.rs:6:8-6:2", "a.rs:1:2:3", "/tmp/a\x00b",
+    "file:///tmp/a%0Ab", "file:///tmp/a%2fb", "user@host:path.js", "127.0.0.1:8080", "localhost:3000", "[::1]:443",
+    "person@example.invalid", "12:30:59"]) assert.equal(terminalFileReference(input), null, input);
+});
+
+test("terminal directory reports decode local file URIs", () => {
+  assert.equal(terminalReportedDirectory("file:///work/a%20folder"), "/work/a folder");
+  assert.equal(terminalReportedDirectory("file://localhost/C:/Project/"), "C:/Project");
+  assert.equal(terminalReportedDirectory("file://build-host/work/a", "Build-Host."), "/work/a");
+  assert.equal(terminalReportedDirectory("file://unrelated/work/a", "build-host"), null);
+  for (const value of ["/work/folder", "file://other/work/folder", "file:///a%2fb", "file:///a%00b", "file:///a#b", "file:///a?b"])
+    assert.equal(terminalReportedDirectory(value), null, value);
+});
 
 test("whole prose tokens preserve balanced path characters, Windows drives and range coordinates", () => {
   const cases = [
