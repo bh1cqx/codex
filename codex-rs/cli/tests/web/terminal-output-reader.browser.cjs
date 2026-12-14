@@ -1,0 +1,157 @@
+const assert = require("node:assert/strict");
+const { chromium, webkit, expect } = require("playwright/test");
+const { fixture, origin } = require("./row-actions.browser.cjs");
+
+async function check(browser, touch) {
+  const page = await browser.newPage({ viewport: touch ? { width: 320, height: 400 } : { width: 1080, height: 780 }, hasTouch: touch, isMobile: touch });
+  const hit = el => touch ? el.tap() : el.click();
+  const writes = [], shells = [];
+  try {
+    await page.addInitScript(() => {
+      window.copies = [];
+      Object.defineProperty(navigator, "clipboard", { value: {
+        async writeText(text) {
+          if (window.delayCopy) await new Promise(done => { window.finishCopy = done; });
+          if (window.denyCopy) throw Error("Clipboard unavailable");
+          window.copies.push(text);
+        },
+      } });
+    });
+    await fixture(["00000000-0000-4000-8000-000000000001"], ({ peer, id, method, params }) => {
+      const send = message => peer.send(JSON.stringify(message));
+      if (method === "web/terminal/open") {
+        shells.push({ peer, cols: params.cols, output(text) {
+          send({ method: "web/terminal/output", params: { data: Buffer.from(text).toString("base64") } });
+        } });
+        send({ id, result: { shell: "sh", cwd: "/workspace" } });
+        shells.at(-1).output("Ready");
+      } else if (method === "web/terminal/resize") {
+        shells.find(s => s.peer === peer).cols = params.cols;
+        send({ id, result: {} });
+      } else if (method === "web/terminal/write") {
+        writes.push(params.data);
+        send({ id, result: {} });
+      } else return false;
+      return true;
+    })(page);
+    await page.goto(origin + "/#token=test");
+    await page.locator(".session-row").first().waitFor();
+    await hit(page.getByRole("button", { name: "Toggle workspace terminal" }));
+    const panel = page.locator("#workspace-terminal"), rows = panel.locator(".xterm-rows");
+    await expect(rows).toContainText("Ready");
+    await hit(panel.getByRole("button", { name: "Maximize terminal panel" }));
+    const shell = shells[0], wrap = "x".repeat(shell.cols - 1) + "界 e\u0301 🙂 end";
+    const lines = ["First", "second", "third", "", wrap, "final", "$ pending"];
+    shell.output("\x1b[2J\x1b[HFirst\r\n\x1b[31msecond\x1b[0m\r\nthird\r\n\r\n" + wrap + "\r\nprogress\r\x1b[2Kfinal\r\n$ pending");
+    await expect(rows).toContainText("$ pending");
+    const read = panel.getByRole("button", { name: "Read terminal output" });
+    const dialog = page.getByRole("dialog", { name: "Terminal output", exact: true });
+    const field = dialog.getByRole("textbox"), range = dialog.getByRole("button", { name: "Select lines" });
+    const close = dialog.getByRole("button", { name: "Close", exact: true });
+    const copy = dialog.getByRole("button", { name: "Copy selection" });
+    await hit(read);
+    await expect(field).toBeFocused();
+    await expect(field).toHaveValue(lines.join("\n"));
+    await expect(field).toHaveAttribute("readonly", "");
+    await hit(dialog.getByRole("button", { name: "Copy all" }));
+    await expect.poll(() => page.evaluate(() => window.copies)).toEqual([lines.join("\n")]);
+    shell.output("\r\nNew output");
+    await expect(rows).toContainText("New output");
+    await expect(field).toHaveValue(lines.join("\n"));
+
+    if (touch) {
+      const width = (await dialog.getByRole("button", { name: "Copy all" }).boundingBox()).width;
+      await hit(range);
+      await expect(copy).toBeDisabled();
+      assert.equal((await copy.boundingBox()).width, width);
+      const cell = await field.evaluate(el => {
+        el.scrollTop = 0;
+        const box = el.getBoundingClientRect(), style = getComputedStyle(el);
+        return {
+          x: box.left + el.clientLeft + parseFloat(style.paddingLeft) + 6,
+          top: box.top + el.clientTop + parseFloat(style.paddingTop),
+          height: parseFloat(style.lineHeight),
+        };
+      });
+      await page.touchscreen.tap(cell.x, cell.top + cell.height / 2);
+      await page.touchscreen.tap(cell.x, cell.top + cell.height * 2.5);
+      await hit(copy);
+      await expect.poll(() => page.evaluate(() => window.copies.at(-1))).toBe("First\nsecond\nthird");
+    }
+
+    // Enter chooses the line under the native caret. The second choice can precede the first.
+    await hit(range);
+    await field.press("Control+Home");
+    await field.press("ArrowDown");
+    await field.press("ArrowDown");
+    await field.press("Enter");
+    await expect(dialog.locator("#terminal-output-hint")).toContainText("last line");
+    await field.press("Control+Home");
+    await field.press("Enter");
+    await expect(range).toHaveAttribute("aria-pressed", "false");
+    await hit(copy);
+    await expect.poll(() => page.evaluate(() => window.copies.at(-1))).toBe("First\nsecond\nthird");
+
+    await hit(range);
+    await field.press("End");
+    await field.press("Enter");
+    await field.press("Escape");
+    await expect(dialog).toBeVisible();
+    await expect(range).toHaveAttribute("aria-pressed", "false");
+    assert.equal(await field.evaluate(el => el.value.slice(el.selectionStart, el.selectionEnd)), "First\nsecond\nthird");
+    await page.evaluate(() => { window.delayCopy = window.denyCopy = true; });
+    await hit(copy);
+    await expect.poll(() => page.evaluate(() => typeof window.finishCopy)).toBe("function");
+    await hit(range);
+    await field.press("End");
+    await field.press("Enter");
+    await field.press("Enter");
+    await page.evaluate(() => { window.finishCopy(); window.finishCopy = undefined; });
+    const manual = page.getByRole("dialog", { name: "Clipboard unavailable" });
+    await expect(manual).toBeHidden();
+    await expect(field).toBeFocused();
+    await hit(copy);
+    await expect.poll(() => page.evaluate(() => typeof window.finishCopy)).toBe("function");
+    await hit(close);
+    await hit(read);
+    await expect(field).toHaveValue(lines.join("\n") + "\nNew output");
+    await page.evaluate(() => { window.finishCopy(); window.delayCopy = false; });
+    await expect(manual).toBeHidden();
+    await hit(dialog.getByRole("button", { name: "Copy all" }));
+    await expect(manual.getByRole("textbox")).toHaveValue(lines.join("\n") + "\nNew output");
+    await hit(manual.getByRole("button", { name: "Close" }));
+    await hit(close);
+    await expect(page.locator("#terminal-output-text")).toHaveValue("");
+
+    // Full-screen applications have a separate buffer and can leave the cursor above the last text.
+    shell.output("\x1b[?1049h\x1b[HApplication\r\n\r\nFooter\x1b[H");
+    await expect(rows).toContainText("Application");
+    await hit(read);
+    await expect(field).toHaveValue("Application\n\nFooter");
+    await hit(close);
+    shell.output("\x1b[?1049l");
+    await expect(rows).toContainText("New output");
+    shell.peer.send(JSON.stringify({ method: "web/terminal/exit", params: { exitCode: 0 } }));
+    await expect(panel.getByRole("status")).toContainText("exited");
+    await hit(read);
+    await expect(field).toHaveValue(lines.join("\n") + "\nNew output");
+    await expect(field).toHaveAccessibleName(/closed/);
+    await hit(close);
+    await hit(panel.getByRole("button", { name: "New terminal", exact: true }));
+    await expect(panel.locator(".terminal-screen:visible .xterm-rows")).toContainText("Ready");
+    await hit(read);
+    await expect(field).toHaveValue("Ready");
+    shells[1].peer.send(JSON.stringify({ method: "web/terminal/accountChanged", params: {} }));
+    await expect(dialog).toBeHidden();
+    await expect(panel).toBeHidden();
+    await expect(page.locator("#terminal-output-text")).toHaveValue("");
+    await expect(page.locator("#terminal-output-name")).toBeEmpty();
+    assert.deepEqual(writes, []);
+  } finally { await page.close(); }
+}
+
+(async () => {
+  const browser = await (process.argv.includes("--webkit") ? webkit : chromium).launch();
+  try { for (const touch of [false, true]) await check(browser, touch); }
+  finally { await browser.close(); }
+})().catch(error => { console.error(error); process.exitCode = 1; });
