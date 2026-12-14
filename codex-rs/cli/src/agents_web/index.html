@@ -196,7 +196,7 @@
       <div class="brand">
         <button id="toggle-workspace-terminal" class="brand-mark" type="button"
           aria-label="Toggle workspace terminal" title="Toggle terminal (Ctrl+`)"
-          aria-controls="workspace-terminal" aria-expanded="false" aria-keyshortcuts="Control+`"
+          aria-controls="workspace-terminal" aria-expanded="false" aria-keyshortcuts="Control+`" aria-describedby="terminal-bell-status"
           ><svg class="icon" aria-hidden="true"><use href="#terminal" /></svg
         ></button>
         <bdi id="brand-title">Codex</bdi>
@@ -1465,6 +1465,7 @@
       </section>
       <section id="duo-diff" aria-label="Diff" hidden></section>
     </main>
+    <span id="terminal-bell-status" class="sr-only" role="status" aria-atomic="true"></span>
     <div id="terminal-dock">
       <section id="workspace-terminal" aria-labelledby="workspace-terminal-title" hidden>
         <div id="terminal-divider" role="separator" tabindex="0" aria-orientation="horizontal"
@@ -1498,6 +1499,8 @@
               aria-haspopup="dialog" aria-controls="terminal-output-dialog" title="Read and copy terminal output" disabled>Read output</button>
             <button id="terminal-open-file" type="button" aria-label="Open selected terminal file"
               aria-haspopup="dialog" title="Open the selected file location" hidden>Open file</button>
+            <button id="terminal-next-bell" type="button" aria-label="Show next terminal bell"
+              aria-controls="terminal-screens" aria-describedby="terminal-bell-status" hidden>Next bell</button>
             <button id="terminal-new" type="button" aria-label="New terminal" title="New terminal (Ctrl+Shift+`)"
               aria-keyshortcuts="Control+Shift+`">+</button>
             <button id="terminal-split" type="button" aria-label="Split terminal view" title="Show two terminals"
