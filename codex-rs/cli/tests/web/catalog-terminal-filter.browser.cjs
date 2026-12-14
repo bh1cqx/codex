@@ -95,7 +95,7 @@ async function verify(browser, touch) {
     await filter("ringing");
     await expect.poll(visibleIds).toEqual([recent, old]);
     await expect(ringCount).toHaveText("2");
-    await expect(entry(recent).getByRole("group", {name: "Ringing terminals for Shared notes"}).locator("button")).toHaveCount(3);
+    await expect(entry(recent).getByRole("group", {name: "Ringing terminals for Shared notes"}).locator(".row-terminal-match")).toHaveCount(1);
     await query.fill("Shared notes");
     await expect(entry(old).locator('[data-terminal-match="show-4"]')).toBeVisible();
     await query.fill("spare check");
