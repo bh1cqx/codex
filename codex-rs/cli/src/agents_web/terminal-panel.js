@@ -1,4 +1,5 @@
 import { MAX_TERMINAL_FILE_REFERENCE_LENGTH, resolveLocalLink, terminalFileAt, terminalFileReference, terminalReportedDirectory } from "./diff.js";
+import { isCompositionKey, literalSearchRanges } from "./navigation.js";
 
 // xterm generates per-instance palette and cell rules. Constructed stylesheets
 // let it apply those rules under the console's existing content security policy.
@@ -322,6 +323,135 @@ function installTerminalFileOpener(openFile) {
   return { show, close };
 }
 
+function installOutputFind(dialog, field, { current, prepare, reveal, changed }) {
+  const byId = id => document.getElementById(id);
+  const toggle = byId("terminal-output-find-toggle"), form = byId("terminal-output-find");
+  const query = byId("terminal-output-query"), count = byId("terminal-output-find-count");
+  const previous = byId("terminal-output-prev"), next = byId("terminal-output-next");
+  const result = byId("terminal-output-result"), before = byId("terminal-output-before");
+  const word = byId("terminal-output-word"), after = byId("terminal-output-after");
+  let search;
+  function clearExcerpt() {
+    before.textContent = word.textContent = after.textContent = "";
+  }
+  function selectMatch(index) {
+    const { text, offsets, ends, lines } = search, start = offsets[index], end = ends[index];
+    const matched = text.slice(start, end);
+    const line = lines.findLastIndex(offset => offset <= start);
+    const lineStart = lines[line], lineEnd = (lines[line + 1] ?? text.length + 1) - 1;
+    search.match = { index, start, end };
+    count.textContent = (index + 1) + " of " + offsets.length + " · Line " + (line + 1);
+    // A textarea's selection is invisible while the search input has focus.
+    const prefix = text.slice(Math.max(lineStart, start - 96), start).replace(/^[\uDC00-\uDFFF]/u, "");
+    const suffix = text.slice(end, Math.min(lineEnd, end + 96)).replace(/[\uD800-\uDBFF]$/u, "");
+    before.textContent = (start - lineStart > 96 ? "…" : "") + prefix;
+    word.textContent = matched;
+    after.textContent = suffix + (lineEnd - end > 96 ? "…" : "");
+    reveal(text, start, end);
+    changed();
+  }
+  function searchText() {
+    if (!search || search.composing) return;
+    const anchor = field.selectionStart;
+    const { starts: offsets, ends } = literalSearchRanges(search.text, query.value);
+    search.ends = ends;
+    search.offsets = offsets;
+    search.match = null;
+    previous.disabled = next.disabled = !offsets.length;
+    result.hidden = !query.value;
+    if (offsets.length) {
+      const index = offsets.findIndex(offset => offset >= anchor);
+      selectMatch(index < 0 ? 0 : index);
+    } else {
+      count.textContent = query.value ? "No matches" : "";
+      clearExcerpt();
+      const { start, end, direction, top, left } = search.original;
+      field.setSelectionRange(start, end, direction);
+      field.scrollTop = top;
+      field.scrollLeft = left;
+      changed();
+    }
+  }
+  function step(delta) {
+    if (!search?.offsets.length || search.composing) return;
+    const { offsets, match } = search;
+    let index;
+    if (match && field.selectionStart === match.start && field.selectionEnd === match.end)
+      index = (match.index + delta + offsets.length) % offsets.length;
+    else if (delta > 0) {
+      index = offsets.findIndex(offset => offset >= field.selectionEnd);
+      if (index < 0) index = 0;
+    } else {
+      index = offsets.findLastIndex(offset => offset < field.selectionStart);
+      if (index < 0) index = offsets.length - 1;
+    }
+    selectMatch(index);
+  }
+  function selectionChanged() {
+    const match = search?.match;
+    if (match && (field.selectionStart !== match.start || field.selectionEnd !== match.end)) {
+      search.match = null;
+      count.textContent = search.offsets.length === 1 ? "1 match" : search.offsets.length + " matches";
+      clearExcerpt();
+    }
+  }
+  function close(focus = false) {
+    if (!search) return false;
+    search = undefined;
+    form.hidden = result.hidden = true;
+    previous.disabled = next.disabled = true;
+    query.value = count.textContent = "";
+    clearExcerpt();
+    toggle.setAttribute("aria-expanded", "false");
+    if (focus && dialog.open) field.focus({ preventScroll: true });
+    return true;
+  }
+  function open() {
+    if (!dialog.open || !current() || !field.value) return;
+    if (!search) prepare();
+    if (!search || (document.activeElement === field && !search.match && field.selectionStart !== field.selectionEnd)) {
+      const text = field.value, start = field.selectionStart, end = field.selectionEnd;
+      const original = { start, end, direction: field.selectionDirection, top: field.scrollTop, left: field.scrollLeft };
+      const selected = text.slice(start, end), lines = [0];
+      for (let i = text.indexOf("\n"); i >= 0; i = text.indexOf("\n", i + 1)) lines.push(i + 1);
+      search = { text, original, lines, offsets: [], match: null };
+      query.value = selected.includes("\n") ? "" : selected;
+      form.hidden = false;
+      toggle.setAttribute("aria-expanded", "true");
+      searchText();
+    }
+    query.focus({ preventScroll: true });
+    query.select();
+  }
+  activateOnEnterRelease(toggle, () => search ? close(true) : open(), () => search ?? current());
+  const owner = () => search?.match ?? search?.offsets;
+  activateOnEnterRelease(previous, () => step(-1), owner);
+  activateOnEnterRelease(next, () => step(1), owner);
+  query.oninput = searchText;
+  query.addEventListener("compositionstart", () => { if (search) search.composing = true; });
+  query.addEventListener("compositionend", () => { if (search) { search.composing = false; searchText(); } });
+  form.onsubmit = event => { event.preventDefault(); step(1); };
+  dialog.addEventListener("keydown", event => {
+    if (isCompositionKey(event) || search?.composing || event.altKey) return;
+    if (event.ctrlKey !== event.metaKey && !event.shiftKey && event.key.toLowerCase() === "f") {
+      event.preventDefault();
+      event.stopPropagation();
+      if (!event.repeat) open();
+    } else if (!event.ctrlKey && !event.metaKey) {
+      if (event.key === "Escape" && (search || event.repeat)) {
+        event.preventDefault();
+        event.stopPropagation();
+        if (!event.repeat) close(true);
+      } else if (search && (event.key === "F3" || (event.target === query && event.key === "Enter"))) {
+        event.preventDefault();
+        event.stopPropagation();
+        step(event.shiftKey ? -1 : 1);
+      }
+    }
+  });
+  return { close, selectionChanged, toggle };
+}
+
 function installOutputReader(readButton, { currentSession, currentDraft, copyText, addToDraft, files }) {
   const outputDialog = document.getElementById("terminal-output-dialog");
   const outputName = document.getElementById("terminal-output-name");
@@ -334,6 +464,10 @@ function installOutputReader(readButton, { currentSession, currentDraft, copyTex
   const draftError = document.getElementById("terminal-output-draft-error");
   const fileButton = document.getElementById("terminal-output-file");
   let reading;
+  const find = installOutputFind(outputDialog, outputField, {
+    current: () => reading, reveal: positionOutput, changed: updateOutputCopy,
+    prepare: () => { if (reading.range) setLineSelectionMode(false, true); },
+  });
   function selectedFile() {
     const start = outputField.selectionStart, end = outputField.selectionEnd;
     if (!reading || !files || !outputDialog.open || reading.range || start === end ||
@@ -387,13 +521,17 @@ function installOutputReader(readButton, { currentSession, currentDraft, copyTex
     if (focused && !action && outputDialog.open) outputField.focus({ preventScroll: true });
   }
   function updateOutputCopy() {
-    outputCopy.toggleAttribute("data-selection", Boolean(reading?.range) || outputField.selectionStart !== outputField.selectionEnd);
+    find.selectionChanged();
+    const selected = Boolean(reading?.range) || outputField.selectionStart !== outputField.selectionEnd;
+    outputCopy.toggleAttribute("data-selection", selected);
+    outputCopy.setAttribute("aria-label", selected ? "Copy selection" : "Copy all");
     outputCopy.disabled = !outputField.value || Boolean(reading?.range);
     updateDraft();
     fileButton.hidden = !selectedFile();
   }
   function setLineSelectionMode(selecting, restore = false) {
     if (selecting) {
+      find.close();
       reading.range = {
         start: outputField.selectionStart, end: outputField.selectionEnd,
         direction: outputField.selectionDirection, top: outputField.scrollTop,
@@ -435,6 +573,7 @@ function installOutputReader(readButton, { currentSession, currentDraft, copyTex
   }
   function closeOutput(restoreFocus = false) {
     const returnFocus = reading?.returnFocus;
+    find.close();
     if (reading) files?.close(reading.session);
     reading = undefined;
     outputField.value = "";
@@ -464,6 +603,7 @@ function installOutputReader(readButton, { currentSession, currentDraft, copyTex
     reading = { session, returnFocus, ownerTitle, folders };
     setLineSelectionMode(false);
     outputRange.disabled = !text;
+    find.toggle.disabled = !text;
     outputName.textContent = session.caption.textContent;
     if (ownerTitle) {
       const owner = document.createElement("bdi");
@@ -522,6 +662,7 @@ function installOutputReader(readButton, { currentSession, currentDraft, copyTex
     positionOutput(text, next, next);
   });
   outputDialog.addEventListener("cancel", event => {
+    if (find.close(true)) { event.preventDefault(); return; }
     if (!reading?.range) return;
     event.preventDefault();
     setLineSelectionMode(false, true);
@@ -529,15 +670,21 @@ function installOutputReader(readButton, { currentSession, currentDraft, copyTex
   outputDialog.onclose = () => { if (!outputDialog.open) closeOutput(true); };
   outputField.onselect = updateOutputCopy;
   document.addEventListener("selectionchange", () => { if (outputDialog.open) updateOutputCopy(); });
-  outputCopy.onclick = () => {
-    if (!reading || reading.range || !outputDialog.open) return;
-    const owner = reading, start = outputField.selectionStart, end = outputField.selectionEnd;
+  function copyAction() {
+    if (!reading || reading.range || !outputDialog.open || !outputField.value) return null;
+    const start = outputField.selectionStart, end = outputField.selectionEnd;
+    if (reading.copyAction?.start !== start || reading.copyAction.end !== end) reading.copyAction = { start, end };
+    return reading.copyAction;
+  }
+  activateOnEnterRelease(outputCopy, () => {
+    const action = copyAction();
+    if (!action) return;
+    const { start, end } = action;
     const selected = start !== end;
     const text = selected ? outputField.value.slice(start, end) : outputField.value;
     if (text) void copyText(text, selected ? "Terminal selection copied" : "Terminal output copied",
-      "Copy terminal output", true, () => outputDialog.open && reading === owner && !reading.range &&
-        outputField.selectionStart === start && outputField.selectionEnd === end);
-  };
+      "Copy terminal output", true, () => copyAction() === action);
+  }, copyAction);
   return {
     open: readOutput,
     updateDraft,
