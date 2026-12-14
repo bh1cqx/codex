@@ -97,6 +97,38 @@ body:has(#workspace-terminal[data-maximized]) > :is(#workspace, #workspace-bar, 
 :is(#terminal-name-dialog, #terminal-paste-dialog) .actions {
   justify-content: end;
 }
+#terminal-output-dialog[open] {
+  display: flex;
+  flex-direction: column;
+  width: min(52rem, calc(100% - 20px));
+  height: min(42rem, 94dvh);
+  max-height: 94dvh;
+  padding: clamp(12px, 3vw, 24px);
+}
+#terminal-output-dialog label {
+  display: block;
+  overflow-wrap: anywhere;
+}
+#terminal-output-text {
+  flex: 1;
+  min-height: 44px;
+  margin-top: 6px;
+  resize: none;
+  color: var(--ink);
+  font: 14px/1.45 var(--mono);
+}
+#terminal-output-dialog .actions { flex: none; gap: 6px; justify-content: end; }
+#terminal-output-dialog .actions button { padding-inline: 8px; }
+#terminal-output-copy { display: inline-grid; place-items: center; }
+#terminal-output-copy > span { grid-area: 1 / 1; }
+#terminal-output-copy:not([data-selection]) > :last-child,
+#terminal-output-copy[data-selection] > :first-child { visibility: hidden; }
+#terminal-output-hint { margin-top: 6px; color: var(--muted); }
+#terminal-output-range[aria-pressed="true"] { border-color: var(--focus); }
+@media (pointer: coarse) {
+  #terminal-output-text { font-size: 16px; }
+  #terminal-output-dialog button { min-height: 44px; }
+}
 #terminal-directory {
   flex: 1;
   min-width: 0;
