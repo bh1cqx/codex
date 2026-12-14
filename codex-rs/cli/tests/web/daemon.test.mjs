@@ -1329,6 +1329,38 @@ const savedViewFixture = {
   name: "Work", filter: "all", color: "", directory: "", draftsWithAttachments: false,
 };
 
+for (const supported of [true, false]) {
+  test("saved terminal views negotiate with host support " + supported, async (t) => {
+    const { client, peer, calls } = await catalogViewsFixture(t);
+    const owner = "a".repeat(64);
+    const view = { ...savedViewFixture, filter: "terminals" };
+    const listed = client.listCatalogViews();
+    await until(() => calls.length === 1);
+    assert.deepEqual(calls[0].params, { includeNoColor: true });
+    const reply = { owner, views: [], supportsNoColor: true, supportsRename: true };
+    if (supported) reply.supportsTerminalViews = true;
+    peer.respond(calls[0], reply);
+    const flags = supported ? { includeNoColor: true, includeTerminals: true } : { includeNoColor: true };
+    if (supported) {
+      await until(() => calls.length === 2);
+      assert.deepEqual(calls[1].params, flags);
+      peer.respond(calls[1], reply);
+    }
+    await listed;
+    const before = calls.length;
+    if (!supported) {
+      await assert.rejects(client.saveCatalogView(owner, view), /cannot save Terminals/);
+      assert.equal(calls.length, before);
+    }
+    const expected = supported ? view : savedViewFixture;
+    const saved = client.saveCatalogView(owner, expected);
+    await until(() => calls.length === before + 1);
+    assert.deepEqual(calls.at(-1).params, { owner, view: expected, ...flags });
+    peer.respond(calls.at(-1), { ...reply, views: [expected] });
+    assert.deepEqual((await saved).views, [expected]);
+  });
+}
+
 for (const [label, nextOwner] of [["same principal", "a"], ["different principal", "b"]]) {
   test(`an unqualified account update waits for a fresh saved-view owner (${label})`, async (t) => {
     const { client, peer, calls } = await catalogViewsFixture(t);

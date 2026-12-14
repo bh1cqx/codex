@@ -1484,7 +1484,7 @@ export function createAgentClient({
   let savedViewCapability;
   let confirmedCatalogIds;
   let catalogColor = "";
-  let catalogDraftIds = null;
+  let catalogCandidateIds = null;
   let catalogDirectory = "";
   let catalogSearch = null;
   const idLookups = new Set();
@@ -2697,13 +2697,26 @@ export function createAgentClient({
       if (action === "owner") return request(method, params);
       const known =
         savedViewCapability?.peer === peer && savedViewCapability.account === account
-          ? savedViewCapability.enabled
+          ? savedViewCapability
           : undefined;
-      if (known || (action === "list" && known === undefined)) {
+      const terminalView = params.view?.filter === "terminals";
+      if (terminalView && known && !known.terminals)
+        throw new Error("This host cannot save Terminals views.");
+      const includeTerminals = known?.terminals || terminalView;
+      if (known?.enabled || includeTerminals || (action === "list" && !known)) {
         try {
-          const result = await request(method, { ...params, includeNoColor: true });
-          if (current())
-            savedViewCapability = { peer, account, enabled: result?.supportsNoColor === true };
+          const extended = { ...params, includeNoColor: true };
+          let result = await request(method, includeTerminals ? { ...extended, includeTerminals: true } : extended);
+          if (action === "list" && !includeTerminals && result?.supportsTerminalViews === true) {
+            if (!current()) throw new Error("The session catalog changed. Reopen Saved views.");
+            result = await request(method, { ...extended, includeTerminals: true });
+          }
+          if (current()) {
+            savedViewCapability = {
+              peer, account, enabled: result?.supportsNoColor === true,
+              terminals: result?.supportsTerminalViews === true,
+            };
+          }
           return result;
         } catch (error) {
           if (action !== "list" || ![-32601, -32602].includes(error.code) || !current())
@@ -5034,12 +5047,12 @@ export function createAgentClient({
 
   function hasFilterIds() {
     return (
-      catalogDraftIds !== null || Boolean(catalogColor && catalogColor !== "none")
+      catalogCandidateIds !== null || Boolean(catalogColor && catalogColor !== "none")
     );
   }
 
   function usesFilterPage() {
-    if (catalogDraftIds !== null && !filterPage.ids.length) return true;
+    if (catalogCandidateIds !== null && !filterPage.ids.length) return true;
     return (
       (catalogDirectory ||
         (hasFilterIds() && verifyLoadedMembership)) &&
@@ -5051,11 +5064,11 @@ export function createAgentClient({
     const colors = preferences?.sessionColors ?? {};
     if (!hasFilterIds()) return [];
     const ids =
-      catalogDraftIds === null
+      catalogCandidateIds === null
         ? Object.keys(colors)
         : [
             ...new Set(
-              catalogDraftIds.filter(
+              catalogCandidateIds.filter(
                 (id) =>
                   typeof id === "string" &&
                   uuid.test(id) &&
@@ -5069,14 +5082,14 @@ export function createAgentClient({
   }
 
   function setCatalogFilter(
-    color, draftIds = null, directory = "", creationOrder = null, initialLimit = THREAD_PAGE,
+    color, candidateIds = null, directory = "", creationOrder = null, initialLimit = THREAD_PAGE,
   ) {
     const order = creationOrder === "asc" ? "asc" : creationOrder ? "desc" : null;
     const orderChanged = order !== catalogCreationOrder;
     if (
       !orderChanged &&
       color === catalogColor &&
-      draftIds === catalogDraftIds &&
+      candidateIds === catalogCandidateIds &&
       directory === catalogDirectory
     )
       return;
@@ -5087,7 +5100,7 @@ export function createAgentClient({
       orderChanged ||
       directory !== catalogDirectory ||
       color !== catalogColor ||
-      (draftIds === null) !== (catalogDraftIds === null);
+      (candidateIds === null) !== (catalogCandidateIds === null);
     const keepDirectoryPages =
       !orderChanged &&
       directory &&
@@ -5099,7 +5112,7 @@ export function createAgentClient({
         directory !== catalogSearch?.directory) ||
       (catalogSearch?.kind === "title" &&
         !directory &&
-        (color || draftIds !== null))
+        (color || candidateIds !== null))
     )
       clearCatalogSearch();
     if (orderChanged) {
@@ -5111,7 +5124,7 @@ export function createAgentClient({
     }
     catalogDirectory = directory;
     catalogColor = color;
-    catalogDraftIds = draftIds;
+    catalogCandidateIds = candidateIds;
     updateFilterPage(newView, keepDirectoryPages, previousPages, initialLimit);
   }
 
@@ -5144,7 +5157,7 @@ export function createAgentClient({
       filterPage.useCwdOnly = prior.useCwdOnly;
       filterPage.extra = prior.extra;
       filterPage.status = prior.status;
-    } else if (!newView && catalogDraftIds !== null) {
+    } else if (!newView && catalogCandidateIds !== null) {
       filterPage.limit = prior.limit;
       filterPage.until = prior.until;
       if (ids.length && prior.status === "fallback")
@@ -5232,7 +5245,7 @@ export function createAgentClient({
       page.until = Date.now() + CATALOG_PAGE_TTL_MS;
     }
     const needsMatch =
-      (catalogDraftIds !== null || catalogDirectory) &&
+      (catalogCandidateIds !== null || catalogDirectory) &&
       !page.ids.some((id) => {
         const row = candidates.get(id);
         return (
@@ -5566,7 +5579,7 @@ export function createAgentClient({
     if (
       !query ||
       singleThreadId ||
-      (!catalogDirectory && (catalogColor || catalogDraftIds !== null)) ||
+      (!catalogDirectory && (catalogColor || catalogCandidateIds !== null)) ||
       !peer ||
       catalogPeer !== peer ||
       state.connection !== "connected" ||
@@ -6350,7 +6363,7 @@ export function createAgentClient({
       removed: new Set(),
       global:
         global ||
-        (!catalogColor && !catalogDirectory && catalogDraftIds === null),
+        (!catalogColor && !catalogDirectory && catalogCandidateIds === null),
       directory: global ? "" : catalogDirectory,
       ids:
         !global && hasFilterIds()
@@ -6431,7 +6444,7 @@ export function createAgentClient({
   function checkOlderDecisions(global = false) {
     const unfiltered =
       global ||
-      (!catalogColor && !catalogDirectory && catalogDraftIds === null);
+      (!catalogColor && !catalogDirectory && catalogCandidateIds === null);
     if (
       !decisionCheck ||
       decisionCheck.status === "done" ||
@@ -8376,7 +8389,7 @@ export function createAgentClient({
       confirmedCatalogIds = null;
       catalogSearch = null;
       catalogColor = "";
-      catalogDraftIds = null;
+      catalogCandidateIds = null;
       catalogDirectory = "";
       filterPage = newFilterPage();
       if (creating?.generation === selection) state.loadingThread = false;
@@ -9773,7 +9786,7 @@ export function createAgentClient({
     decisionCoverage(global = false) {
       const unfiltered =
         global ||
-        (!catalogColor && !catalogDirectory && catalogDraftIds === null);
+        (!catalogColor && !catalogDirectory && catalogCandidateIds === null);
       if (decisionCheck?.global === unfiltered)
         return {
           status: decisionCheck.status,
