@@ -28,6 +28,16 @@ test("long wrapped selections retain Unicode case folding and exact offsets", ()
   assert.deepEqual(literalSearchRanges(text, prefix + "x"), { starts: [], ends: [] });
 });
 
+test("literal case-sensitive matches retain original Unicode offsets for short and long terms", () => {
+  const exact = { caseSensitive: true };
+  const text = "🙂 K.[7] K.[7] k.[7]";
+  assert.deepEqual(literalSearchRanges(text, "K.[7]", exact), { starts: [9], ends: [14] });
+  const query = "Σ🙂".repeat(800) + "[K]";
+  const lower = query.toLowerCase(), long = lower + query + lower;
+  assert.deepEqual(literalSearchRanges(long, query, exact), { starts: [lower.length], ends: [lower.length + query.length] });
+  assert.equal(literalSearchRanges(long, query).starts.length, 3);
+});
+
 test("loaded matches map the first locale-lowercase match back to its original UTF-16 span", () => {
   const range = (text, query, locale = "en-US") =>
     loadedMessageMatch(text, query.toLocaleLowerCase(locale), locale);
