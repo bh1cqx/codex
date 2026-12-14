@@ -1620,7 +1620,7 @@
             <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12m-5-5 5 5 5-5M4 16v4h16v-4"/></svg>
             <span>Download</span>
           </button>
-          <div id="terminal-output-download-menu" class="context-menu" role="menu" aria-label="Download terminal output" hidden>
+          <div id="terminal-output-download-menu" class="context-menu" popover="manual" role="menu" aria-label="Download terminal output" hidden>
             <button type="button" role="menuitem" tabindex="-1" id="terminal-download-all">All output</button>
             <button type="button" role="menuitem" tabindex="-1" id="terminal-download-selection" disabled>Selection</button>
           </div>
@@ -1700,10 +1700,23 @@
         <h2 id="terminal-switch-title">Switch terminal</h2>
         <button type="button" id="terminal-switch-close" aria-label="Close terminal switcher" title="Close">×</button>
       </div>
-      <div class="terminal-switch-modes" role="group" aria-label="Result action">
-        <button type="button" id="terminal-switch-show-mode" aria-pressed="true" title="Choose a terminal to focus">Switch</button>
-        <button type="button" id="terminal-switch-read-mode" aria-pressed="false"
-          title="Choose a terminal to read. Shift+Enter reads the highlighted result.">Read output</button>
+      <div class="terminal-switch-controls">
+        <div class="terminal-switch-modes" role="group" aria-label="Result action">
+          <button type="button" id="terminal-switch-show-mode" aria-pressed="true" title="Choose a terminal to focus">Switch</button>
+          <button type="button" id="terminal-switch-read-mode" aria-pressed="false"
+            title="Choose a terminal to read. Shift+Enter reads the highlighted result.">Read output</button>
+        </div>
+        <div class="terminal-switch-state">
+          <button id="terminal-switch-state" type="button" class="secondary" aria-haspopup="menu"
+            aria-expanded="false" aria-controls="terminal-switch-states">
+            <span class="sr-only">Terminal state, </span><bdi>All states</bdi><svg class="icon" aria-hidden="true"><use href="#chevron"/></svg>
+          </button>
+          <div id="terminal-switch-states" class="context-menu" popover="manual" role="menu" aria-label="Terminal state" hidden>
+            <button type="button" role="menuitemradio" tabindex="-1" data-state="all" aria-checked="true">All states</button>
+            <button type="button" role="menuitemradio" tabindex="-1" data-state="running" aria-checked="false">Running</button>
+            <button type="button" role="menuitemradio" tabindex="-1" data-state="closed" aria-checked="false">Closed</button>
+          </div>
+        </div>
       </div>
       <input id="terminal-switch-query" type="search" role="combobox" class="answer-field" autocomplete="off"
         spellcheck="false" aria-label="Search terminals" aria-autocomplete="list" aria-expanded="true" aria-keyshortcuts="Shift+Enter"

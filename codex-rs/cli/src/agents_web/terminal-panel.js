@@ -200,6 +200,44 @@ export function activateOnEnterRelease(button, activate, owner = () => button) {
   bindEnterRelease(button, owner, activate);
 }
 
+function installTerminalMenu(trigger, menu, owner, initialChoice) {
+  const dialog = trigger.closest("dialog");
+  function place() {
+    if (menu.hidden) return;
+    const box = trigger.getBoundingClientRect();
+    placeContextMenu(menu, { x: box.right, y: box.bottom + 4, endAligned: true });
+  }
+  const resize = new ResizeObserver(place);
+  function close(restore = false) {
+    if (menu.hidden) return false;
+    resize.disconnect();
+    window.visualViewport?.removeEventListener("resize", place);
+    if (menu.matches(":popover-open")) menu.hidePopover();
+    menu.hidden = true;
+    trigger.setAttribute("aria-expanded", "false");
+    if (restore) trigger.focus({ preventScroll: true });
+    return true;
+  }
+  const resetKeys = installMenuKeys(menu, close);
+  activateOnEnterRelease(trigger, () => {
+    if (close(true) || !dialog.open || !owner()) return;
+    resetKeys();
+    menu.hidden = false;
+    menu.showPopover();
+    place();
+    resize.observe(dialog);
+    window.visualViewport?.addEventListener("resize", place);
+    trigger.setAttribute("aria-expanded", "true");
+    initialChoice().focus({ preventScroll: true });
+  }, owner);
+  function dismissOutside(event) {
+    if (!trigger.parentElement.contains(event.target)) close();
+  }
+  dialog.addEventListener("pointerdown", dismissOutside);
+  dialog.addEventListener("focusin", dismissOutside);
+  return close;
+}
+
 function installTerminalActions(panel, currentSession, placeControls) {
   const slot = document.getElementById("terminal-controls-slot");
   const group = slot.firstElementChild, tabs = document.getElementById("terminal-tabs");
@@ -308,11 +346,32 @@ function installTerminalSwitcher(sessions, tabs, currentSession, showTerminal, r
   const empty = document.getElementById("terminal-switch-empty");
   const title = document.getElementById("terminal-switch-title");
   const showMode = document.getElementById("terminal-switch-show-mode"), readMode = document.getElementById("terminal-switch-read-mode");
+  const stateButton = document.getElementById("terminal-switch-state"), stateLabel = stateButton.querySelector("bdi");
+  const stateMenu = document.getElementById("terminal-switch-states");
+  const choices = [...stateMenu.querySelectorAll("[data-state]")];
   let view, pressed, escapePress, composing = false;
+  const closeStates = installTerminalMenu(stateButton, stateMenu, () => view,
+    () => stateMenu.querySelector('[aria-checked="true"]'));
+
+  function setState(choice) {
+    view.state = choice.dataset.state;
+    stateLabel.textContent = choice.textContent;
+    for (const item of choices) item.setAttribute("aria-checked", String(item === choice));
+  }
+  for (const choice of choices) {
+    const owner = () => !stateMenu.hidden && view;
+    activateOnEnterRelease(choice, () => {
+      if (!owner()) return;
+      setState(choice);
+      closeStates(true);
+      update(true);
+    }, owner);
+  }
 
   function close(restore = false) {
     if (!view) return;
     const { opener, previousFocus } = view;
+    closeStates();
     view = pressed = escapePress = undefined;
     composing = false;
     if (dialog.open) dialog.close();
@@ -359,8 +418,8 @@ function installTerminalSwitcher(sessions, tabs, currentSession, showTerminal, r
       query.removeAttribute("aria-activedescendant");
       return;
     }
-    if (!view.target || view.target.session !== session || view.target.query !== query.value || view.target.read !== view.read)
-      view.target = { session, query: query.value, read: view.read };
+    if (view.target?.session !== session || view.target.criteria !== view.criteria)
+      view.target = { session, criteria: view.criteria };
     if (row.getAttribute("aria-selected") !== "true") row.setAttribute("aria-selected", "true");
     if (query.getAttribute("aria-activedescendant") !== row.id) query.setAttribute("aria-activedescendant", row.id);
     if (reveal) row.scrollIntoView({ block: "nearest" });
@@ -379,14 +438,12 @@ function installTerminalSwitcher(sessions, tabs, currentSession, showTerminal, r
       detail.append(document.createElement("span"), programPart);
       row.append(document.createElement("bdi"), detail);
       const visit = view;
-      const current = () => view === visit && row.isConnected && view.matches.includes(session) && row.action;
+      const current = () => view === visit && row.isConnected && view.matches.includes(session) && view.criteria;
       activateOnEnterRelease(row, () => { if (current()) choose(session); }, current);
       view.rows.set(session, row);
     }
-    if (!row.action || row.action.query !== query.value || row.action.read !== view.read)
-      row.action = { query: query.value, read: view.read };
     const details = ["Terminal " + session.number, session.threadId ? "Session terminal" : "Standalone"];
-    if (session.finished) details.push("Closed");
+    details.push(session.finished ? "Closed" : session.ready ? "Running" : "Starting");
     if (session === currentSession()) details.push("Current");
     const secondary = details.join(" · ");
     if (row.firstElementChild.textContent !== name) row.firstElementChild.textContent = name;
@@ -402,10 +459,13 @@ function installTerminalSwitcher(sessions, tabs, currentSession, showTerminal, r
     if (!view) return;
     if (!sessions.size) return close(true);
     const needle = query.value.trim().normalize("NFC").toLowerCase(), exact = /^#(\d+)$/.exec(needle);
+    if (view.criteria?.query !== query.value || view.criteria.read !== view.read || view.criteria.state !== view.state)
+      view.criteria = { query: query.value, read: view.read, state: view.state };
     const matches = [], rows = [];
     for (const option of tabs.options) {
       const session = sessions.get(Number(option.value));
       if (!session || (view.read && !session.term)) continue;
+      if ((view.state === "closed" && !session.finished) || (view.state === "running" && !session.ready)) continue;
       const name = session.customName || session.reportedTitle || session.directoryName || session.shell || "Terminal";
       const program = session.reportedTitle || session.shell || "";
       if (exact ? session.number !== Number(exact[1]) :
@@ -421,19 +481,22 @@ function installTerminalSwitcher(sessions, tabs, currentSession, showTerminal, r
     if (!present.has(selected)) selected = present.has(currentSession()) ? currentSession() : matches[0];
     highlight(selected, reveal || selected !== view.selected);
     empty.hidden = matches.length > 0;
+    if (!matches.length) empty.textContent = view.state === "all"
+      ? (view.read ? "No matching terminal output" : "No matching terminals")
+      : "No matching " + view.state + " terminals";
   }
   function setMode(read) {
     view.read = read;
     title.textContent = read ? "Read terminal output" : "Switch terminal";
     showMode.setAttribute("aria-pressed", String(!read));
     readMode.setAttribute("aria-pressed", String(read));
-    empty.textContent = read ? "No matching terminal output" : "No matching terminals";
   }
   function open(opener, initial = "", read = false) {
     if (view) return true;
     if (!sessions.size || document.querySelector("dialog[open]")) return false;
     view = { opener, previousFocus: document.activeElement, rows: new Map(), matches: [], selected: currentSession() };
     setMode(read);
+    setState(choices[0]);
     query.value = initial;
     dialog.showModal();
     update(true);
@@ -477,7 +540,7 @@ function installTerminalSwitcher(sessions, tabs, currentSession, showTerminal, r
   activateOnEnterRelease(trigger, () => open(trigger), currentSession);
   activateOnEnterRelease(document.getElementById("terminal-switch-close"), () => dialog.close(), () => view);
   dialog.addEventListener("keydown", event => {
-    if (event.key !== "Escape" || composing || isCompositionKey(event) ||
+    if (event.defaultPrevented || event.key !== "Escape" || composing || isCompositionKey(event) ||
         event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
     event.preventDefault();
     event.stopPropagation();
@@ -492,7 +555,7 @@ function installTerminalSwitcher(sessions, tabs, currentSession, showTerminal, r
     if (current && !composing && !isCompositionKey(event)) close(true);
   });
   dialog.addEventListener("focusout", event => { if (escapePress?.origin === event.target) escapePress = undefined; });
-  dialog.oncancel = event => { if (composing || escapePress) event.preventDefault(); };
+  dialog.oncancel = event => { if (composing || escapePress || closeStates(true)) event.preventDefault(); };
   dialog.onclose = () => { if (!dialog.open) close(true); };
   return { open, update, close };
 }
@@ -928,21 +991,7 @@ function installOutputReader(readButton, { currentSession, currentDraft, copyTex
     }
     if (focused && !action && outputDialog.open) outputField.focus({ preventScroll: true });
   }
-  function closeDownloads(restoreFocus = false) {
-    if (menu.hidden) return;
-    menu.hidden = true;
-    download.setAttribute("aria-expanded", "false");
-    if (restoreFocus) download.focus({ preventScroll: true });
-  }
-  const resetDownloadKeys = installMenuKeys(menu, closeDownloads);
-  activateOnEnterRelease(download, () => {
-    if (!menu.hidden) return closeDownloads(true);
-    if (!reading || !outputDialog.open) return;
-    resetDownloadKeys();
-    menu.hidden = false;
-    download.setAttribute("aria-expanded", "true");
-    allOutput.focus({ preventScroll: true });
-  }, () => reading);
+  const closeDownloads = installTerminalMenu(download, menu, () => reading, () => allOutput);
   function downloadOwner() { return !menu.hidden && outputDialog.open && reading; }
   function selectedDownload() {
     const action = downloadOwner() && copyAction();
@@ -959,11 +1008,6 @@ function installOutputReader(readButton, { currentSession, currentDraft, copyTex
   }
   activateOnEnterRelease(allOutput, () => saveOutput(false), downloadOwner);
   activateOnEnterRelease(selection, () => saveOutput(true), selectedDownload);
-  function dismissOutside(event) {
-    if (!download.parentElement.contains(event.target)) closeDownloads();
-  }
-  outputDialog.addEventListener("pointerdown", dismissOutside);
-  outputDialog.addEventListener("focusin", dismissOutside);
   function updateOutputCopy() {
     find.selectionChanged();
     const selected = Boolean(reading?.range) || outputField.selectionStart !== outputField.selectionEnd;
@@ -2494,8 +2538,8 @@ export function installWorkspaceTerminal({ enabled, connect, beforeOpen, capture
         session.directoryName = terminalName(session.cwd.split("/").filter(Boolean).at(-1) || "/");
         onSessionStateChange?.();
       }
-      labelSession(session);
       session.ready = true;
+      labelSession(session);
       session.status = "";
       flush(session);
       if (session === active) updateHeader();
