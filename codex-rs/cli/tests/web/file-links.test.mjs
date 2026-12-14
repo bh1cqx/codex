@@ -42,11 +42,13 @@ test("terminal references keep literal filenames and resolve compiler and stack 
 });
 
 test("terminal directory reports decode local file URIs", () => {
+  assert.equal(terminalReportedDirectory("file:///"), "/");
+  assert.equal(terminalReportedDirectory("file://localhost/"), "/");
   assert.equal(terminalReportedDirectory("file:///work/a%20folder"), "/work/a folder");
   assert.equal(terminalReportedDirectory("file://localhost/C:/Project/"), "C:/Project");
   assert.equal(terminalReportedDirectory("file://build-host/work/a", "Build-Host."), "/work/a");
   assert.equal(terminalReportedDirectory("file://unrelated/work/a", "build-host"), null);
-  for (const value of ["/work/folder", "file://other/work/folder", "file:///a%2fb", "file:///a%00b", "file:///a#b", "file:///a?b"])
+  for (const value of ["/work/folder", "file://", "file://localhost", "file://other/work/folder", "file:///a%2fb", "file:///a%00b", "file:///a#b", "file:///a?b"])
     assert.equal(terminalReportedDirectory(value), null, value);
 });
 

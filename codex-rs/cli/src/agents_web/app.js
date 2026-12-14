@@ -3283,6 +3283,11 @@ function actionsFor(id) {
     key: "terminal-bell-output", label: "Read ringing terminal output", icon: "wrap-lines", dialog: "terminal-output-dialog",
     revision: { account: state.catalogAccount, bellId },
   });
+  const folderNumber = terminalOutput.length && workspaceTerminal.sessionFolderNumber(id);
+  if (folderNumber) terminalOutput.push({
+    key: "terminal-folders", label: "Terminal folders", icon: "folder", dialog: "terminal-folders-dialog",
+    revision: { account: state.catalogAccount, number: folderNumber },
+  });
   if (canPreviewCatalogSession(id))
     links.unshift({ key: "preview", label: "Preview session", icon: "thought" });
   if (canReviewDecision(thread))
@@ -3494,14 +3499,15 @@ async function runRowAction(id, key, revision) {
     return openSessionOrigin(id, "parent", revision.parent, true).catch(showError);
   }
   if (key === "child-agents") return findChildAgents(id);
-  if (key === "terminal-output" || key === "terminal-bell-output") {
+  if (key === "terminal-output" || key === "terminal-bell-output" || key === "terminal-folders") {
     if (revision?.account === state.catalogAccount) {
       const row = $(`session-entry-${id}`)?.querySelector(".session-row");
-      workspaceTerminal.readSessionOutput(id, {
-        bellId: revision.bellId,
+      const options = {
         ownerTitle: threadTitle(thread),
         returnFocus: captureTerminalCatalogFocus(document.activeElement) ?? captureTerminalCatalogFocus(row),
-      });
+      };
+      if (key === "terminal-folders") workspaceTerminal.showSessionFolders(id, revision.number, options);
+      else workspaceTerminal.readSessionOutput(id, { ...options, bellId: revision.bellId });
     }
     return;
   }
