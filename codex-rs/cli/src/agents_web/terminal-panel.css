@@ -194,15 +194,56 @@ body:has(#workspace-terminal[data-maximized]) > :is(#workspace, #workspace-bar, 
   #terminal-output-text { font-size: 16px; }
   :is(#terminal-output-dialog, #terminal-file-dialog) button { min-height: 44px; }
 }
-#terminal-directory {
-  flex: 1;
-  min-width: 0;
+#terminal-folders {
+  flex: 1 0 6em;
+  max-width: 22em;
+  padding: 1px 6px;
+  text-align: start;
+}
+#terminal-folders > .icon { display: none; }
+#terminal-find #terminal-folders, #terminal-find #terminal-next-bell { flex: none; width: 44px; padding-inline: 1px; }
+#terminal-find #terminal-folders > .icon { display: block; }
+#terminal-find #terminal-folders > span { display: none; }
+#terminal-find:has(> #terminal-folders) { gap: 2px; padding-inline: 4px; }
+#terminal-find:has(> #terminal-folders) #terminal-find-actions { min-width: 44px; }
+#terminal-folder-source, .terminal-folder-path {
+  display: block;
+  width: 100%;
   overflow: hidden;
   white-space: nowrap;
   text-overflow: ellipsis;
+}
+#terminal-folder-source {
   color: var(--muted);
+  font-size: 10px;
+  line-height: 1.1;
+}
+.terminal-folder-path {
+  text-align: left;
   font: 12px/1.4 var(--mono);
 }
+#terminal-folders-dialog[open] {
+  display: flex;
+  flex-direction: column;
+  width: min(34rem, calc(100% - 20px));
+  max-height: 90dvh;
+  overflow: hidden;
+}
+.terminal-folder-heading {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+#terminal-folders-dialog dl { min-height: 0; overflow: auto; overscroll-behavior: contain; margin: 12px 0; }
+#terminal-folders-dialog dl > div + div:not([hidden]) { margin-top: 10px; }
+#terminal-folders-dialog dt { color: var(--muted); font-size: .875em; }
+#terminal-folders-dialog dd { display: flex; align-items: start; gap: 8px; margin: 3px 0 0; }
+#terminal-folders-dialog dd bdi { flex: 1; min-width: 0; white-space: pre-wrap; overflow-wrap: anywhere; font-family: var(--mono); }
+#terminal-folders-dialog dd button { flex: none; }
+#terminal-folders-dialog .actions { flex: none; justify-content: end; }
 .terminal-toolbar button,
 #terminal-find button,
 #terminal-touch-keys button {
@@ -429,6 +470,7 @@ body:has(#workspace-terminal[data-maximized]) > :is(#workspace, #workspace-bar, 
   .terminal-pane-heading .terminal-latest span { display: none; }
 }
 @media (max-width: 559px), (pointer: coarse) and (max-height: 480px) {
+  #terminal-folders { flex: none; width: clamp(64px, 17vw, 100px); }
   :is(.terminal-toolbar, #terminal-find) .terminal-latest .icon { display: none; }
   #terminal-find-query { flex: 1 0 calc(7ch + 16px); }
 }
@@ -476,6 +518,7 @@ xterm-stylesheet,
   display: none;
 }
 @media (pointer: coarse) {
+  #terminal-folders-dialog button { min-width: 44px; min-height: 44px; }
   #terminal-find-actions { scrollbar-width: none; }
   #terminal-screens[data-split] {
     --pane-grip: 14px;
@@ -562,9 +605,6 @@ xterm-stylesheet,
   .terminal-toolbar {
     grid-area: toolbar;
     min-width: 0;
-  }
-  #terminal-directory {
-    flex-basis: 6em;
   }
   #terminal-find,
   #terminal-touch-keys {
