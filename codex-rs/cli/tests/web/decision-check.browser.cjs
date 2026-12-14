@@ -60,6 +60,11 @@ async function verify(browser, phone) {
       const send = (result) => peer.send(JSON.stringify({ id, result }));
       if (method === "initialize") send({ userAgent: "fixture/0.174.0" });
       else if (method === "thread/list") {
+        if (params.sourceKinds?.includes("subAgentThreadSpawn")) {
+          assert(params.currentAccountOnly && params.useStateDbOnly && !params.archived);
+          send({ data: [child], nextCursor: null });
+          return true;
+        }
         const scan =
           params.archived === false &&
           !params.includedThreadIds &&
