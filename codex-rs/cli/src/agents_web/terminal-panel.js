@@ -1,5 +1,5 @@
 import { MAX_TERMINAL_FILE_REFERENCE_LENGTH, resolveLocalLink, terminalFileAt, terminalFileReference, terminalReportedDirectory } from "./diff.js";
-import { isCompositionKey, literalSearchRanges } from "./navigation.js";
+import { isCompositionKey, literalSearchRanges, placeContextMenu } from "./navigation.js";
 
 // xterm generates per-instance palette and cell rules. Constructed stylesheets
 // let it apply those rules under the console's existing content security policy.
@@ -198,6 +198,98 @@ export function activateOnEnterRelease(button, activate, owner = () => button) {
     if (!changed) activate();
   };
   bindEnterRelease(button, owner, activate);
+}
+
+function installTerminalActions(panel, currentSession, placeControls) {
+  const slot = document.getElementById("terminal-controls-slot");
+  const group = slot.firstElementChild, tabs = document.getElementById("terminal-tabs");
+  const trigger = document.getElementById("terminal-actions"), popover = document.getElementById("terminal-actions-popover");
+  let owner, scrollLeft, visit = 0, pointer;
+
+  function fit() {
+    const box = trigger.getBoundingClientRect();
+    placeContextMenu(popover, { x: box.right, y: box.bottom + 4, endAligned: true });
+  }
+  function update() {
+    if (owner) {
+      if (panel.hidden || currentSession() !== owner) close();
+      else fit();
+      return;
+    }
+    // Measure the space the controls would have with the disclosure removed.
+    const inToolbar = trigger.parentElement === slot.parentElement;
+    const gap = parseFloat(getComputedStyle(slot.parentElement).columnGap) || 0;
+    const available = slot.clientWidth + (inToolbar && !trigger.hidden ? trigger.offsetWidth + gap : 0);
+    const needed = !panel.hidden && (!inToolbar || (slot.getClientRects().length && group.scrollWidth > available + 1));
+    if (!needed && document.activeElement === trigger && !panel.hidden) tabs.focus({ preventScroll: true });
+    trigger.hidden = !needed;
+  }
+  function close(restore = false) {
+    if (!owner) return;
+    owner = undefined;
+    if (popover.matches(":popover-open")) popover.hidePopover();
+    slot.append(group);
+    trigger.setAttribute("aria-expanded", "false");
+    placeControls();
+    group.scrollLeft = scrollLeft;
+    if (restore) (trigger.hidden ? tabs : trigger).focus({ preventScroll: true });
+  }
+  function open() {
+    if (owner) return close(true);
+    if (trigger.hidden || !currentSession()) return;
+    owner = currentSession();
+    visit++;
+    scrollLeft = group.scrollLeft;
+    // Reuse the live controls, including their shell-specific press and release handlers.
+    popover.append(group);
+    popover.showPopover();
+    trigger.setAttribute("aria-expanded", "true");
+    placeControls();
+    tabs.focus({ preventScroll: true });
+  }
+  activateOnEnterRelease(trigger, open, currentSession);
+  activateOnEnterRelease(document.getElementById("terminal-actions-close"), () => close(true), () => owner);
+  group.addEventListener("pointerdown", event => {
+    if (event.isPrimary && event.button === 0)
+      pointer = { target: event.target.closest("button, select"), visit: owner ? visit : 0 };
+  }, true);
+  group.addEventListener("click", event => {
+    const pressed = pointer;
+    pointer = undefined;
+    if ((event.detail || event.pointerType) && pressed &&
+        (pressed.visit !== (owner ? visit : 0) || pressed.target !== event.target.closest("button, select"))) {
+      event.preventDefault();
+      event.stopImmediatePropagation();
+    }
+  }, true);
+  popover.addEventListener("keydown", event => {
+    if (event.key === "Escape" && !event.defaultPrevented && !isCompositionKey(event)) {
+      event.preventDefault();
+      event.stopPropagation();
+      close(true);
+    }
+  });
+  function outside(event) {
+    if (owner && !trigger.contains(event.target) && !popover.contains(event.target) &&
+        !document.querySelector("dialog[open]")) close();
+  }
+  document.addEventListener("pointerdown", outside, true);
+  document.addEventListener("focusin", outside);
+  popover.addEventListener("focusout", ({ target, relatedTarget }) => {
+    if (relatedTarget || !(target.disabled || target.hidden)) return;
+    queueMicrotask(() => {
+      if (owner && document.activeElement === document.body && !document.querySelector("dialog[open]"))
+        tabs.focus({ preventScroll: true });
+    });
+  });
+  popover.addEventListener("toggle", () => { if (owner && !popover.matches(":popover-open")) close(); });
+  document.addEventListener("visibilitychange", () => { if (document.hidden) close(); });
+  const resize = new ResizeObserver(update);
+  resize.observe(slot);
+  for (const control of group.children) resize.observe(control);
+  window.visualViewport?.addEventListener("resize", update);
+  window.visualViewport?.addEventListener("scroll", () => { if (owner) fit(); });
+  return { get open() { return Boolean(owner); }, update, close };
 }
 
 function installTerminalFolders(button, currentSession, copyText) {
@@ -836,6 +928,7 @@ export function installWorkspaceTerminal({ enabled, connect, beforeOpen, capture
   };
   const files = openFile && installTerminalFileOpener(openFile);
   const folders = installTerminalFolders(folderButton, () => active, copyText);
+  const actions = installTerminalActions(panel, () => active, placeSessionControls);
   const outputReader = installOutputReader(readButton, {
     currentSession: () => active, currentDraft: () => draftTarget, copyText, addToDraft, files,
   });
@@ -1129,8 +1222,8 @@ export function installWorkspaceTerminal({ enabled, connect, beforeOpen, capture
   copyButton.onclick = copySelection;
   const touchPointer = matchMedia("(pointer: coarse)");
   function placePasteButton() {
-    const previous = touchPointer.matches ? touchKeys.querySelector('[data-key="escape"]') : copyButton;
-    previous.after(pasteButton);
+    const previous = touchPointer.matches && !actions.open ? touchKeys.querySelector('[data-key="escape"]') : copyButton;
+    placeAfter(pasteButton, previous);
   }
   placePasteButton();
   touchPointer.addEventListener("change", placePasteButton);
@@ -1249,33 +1342,40 @@ export function installWorkspaceTerminal({ enabled, connect, beforeOpen, capture
     if (bellButton.hidden) return;
     // Keep the bell reachable beside the conversation or the visible terminal controls.
     const findOnly = !panel.hidden && !findBar.hidden && !maximizeButton.getClientRects().length;
-    const label = findOnly ? "Bell" : "Next bell";
+    const compact = !panel.hidden && shortTouch.matches && stacked.matches && !relaunchButton.hidden;
+    const label = findOnly || compact ? "Bell" : "Next bell";
     if (bellButton.textContent !== label) bellButton.textContent = label;
     if (panel.hidden) placeAfter(bellButton, byId("thread-actions").parentElement);
-    else placeAfter(bellButton, findOnly ? folderButton : maximizeButton);
+    else placeAfter(bellButton, actions.open ? fileButton : findOnly ? folderButton : maximizeButton);
   }
   function placeSessionControls() {
     if (panel.hidden) return;
-    const findOnly = !findBar.hidden && !maximizeButton.getClientRects().length;
+    const shortFind = !findBar.hidden && !maximizeButton.getClientRects().length;
+    const findOnly = shortFind && !actions.open;
+    const trigger = byId("terminal-actions"), slot = byId("terminal-controls-slot");
+    placeAfter(trigger, shortFind ? findActions : slot);
     if (!relaunchButton.hidden) {
       let previous = status;
       // A separate touch-height row would cover shell output in a short dock.
-      if (shortTouch.matches && (stacked.matches || !findBar.hidden))
-        previous = findOnly ? findNext : maximizeButton;
+      if (actions.open) previous = byId("terminal-split-new");
+      else if (shortTouch.matches && (stacked.matches || !findBar.hidden))
+        previous = findOnly ? trigger : maximizeButton;
       placeAfter(relaunchButton, previous);
     }
     if (!sessionButton.hidden) {
       let previous = tabs;
-      if (findOnly) previous = relaunchButton.hidden ? findNext : relaunchButton;
+      if (findOnly) previous = findNext;
       placeAfter(sessionButton, previous);
     }
     if (!findOnly) placeAfter(readButton, findButton);
     else if (readButton.parentElement !== findActions) placeAfter(readButton, findActions.lastElementChild);
-    if (findOnly) placeAfter(folderButton, findActions);
-    else if (compactDock.matches) placeAfter(folderButton, tabs.parentElement);
+    if (findOnly) placeAfter(folderButton, relaunchButton.hidden ? trigger : relaunchButton);
+    else if (compactDock.matches && !actions.open) placeAfter(folderButton, trigger);
     else placeAfter(folderButton, byId("terminal-rename"));
     placeAfter(fileButton, readButton);
+    placePasteButton();
     placeBellButton();
+    actions.update();
   }
   panel.addEventListener("focusout", ({ target, relatedTarget }) => {
     const movingLatest = !panes && target === active?.latest;
@@ -2221,6 +2321,7 @@ export function installWorkspaceTerminal({ enabled, connect, beforeOpen, capture
   });
   function hide() {
     if (panel.hidden) return;
+    actions.close();
     if (active) outputReader.close(active);
     cancelPaste();
     cancelSessionLookup();
@@ -2354,6 +2455,7 @@ export function installWorkspaceTerminal({ enabled, connect, beforeOpen, capture
     else hide();
   }
   function reset({ restoreFocus = true } = {}) {
+    actions.close();
     closeRename(false);
     folders.close();
     if (!restoreFocus) returnFocusTarget = undefined;
