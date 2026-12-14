@@ -1,4 +1,5 @@
 import { installDirectoryPicker } from "./directory-picker.js";
+import { agentName, installSessionTree, spawnedSessionParent } from "./session-tree.js";
 import { activateOnEnterRelease, installWorkspaceTerminal } from "./terminal-panel.js";
 import {
   activityOrder,
@@ -5526,7 +5527,7 @@ function reconcile(container, entries) {
       const focused = document.activeElement;
       const keepFocus =
         focused?.matches(
-          ".row-pin, .row-more, .row-terminal, .session-row, .group-row button, .group-select input",
+          ".row-pin, .row-more, .row-terminal, .session-row, .agent-branch-toggle, .group-row button, .group-select input",
         ) && record.node.contains(focused);
       container.insertBefore(record.node, next);
       if (keepFocus && document.activeElement !== focused)
@@ -6338,6 +6339,20 @@ const groupNames = {
   drafts: "Drafts",
 };
 const collapsedCatalogGroups = new Set();
+let catalogAgentTurns, catalogAgentItems = [], catalogAgentRevision = 0;
+function agentActivityRevision(turns) {
+  if (turns !== catalogAgentTurns) {
+    catalogAgentTurns = turns;
+    const items = turns.flatMap(childItems);
+    if (!sameRowVersion(items, catalogAgentItems)) catalogAgentRevision++;
+    catalogAgentItems = items;
+  }
+  return catalogAgentRevision;
+}
+const catalogAgentTree = installSessionTree({
+  el, icon, reconcile, title: threadTitle, activate: activateOnEnterRelease,
+  refresh() { catalogOptions = null; renderCatalog(); },
+});
 const collapsedFilteredGroups = new Set();
 let previousFoldScope = "";
 function catalogFoldScope(query) {
@@ -6919,6 +6934,7 @@ function catalogFocusTarget(list, order, id, control = ".session-row") {
 }
 
 function catalogRowControl(opener) {
+  if (opener?.matches(".agent-branch-toggle")) return ".agent-branch-toggle";
   if (opener?.matches(".session-terminals-toggle")) return ".session-terminals-toggle";
   if (opener?.matches(".session-terminal-pair")) return ".session-terminal-pair";
   const terminal = opener?.dataset.terminalMatch;
@@ -7900,6 +7916,7 @@ function renderCatalog(calendarChanged = false) {
     filter === "attention" && calendarStart,
     filter === "attention" && calendarFormat,
     selectedOperation,
+    catalogShown && state.thread && agentActivityRevision(state.turns),
     client.hasMoreCatalogThreads,
     filter === "unread" && client.unreadCoverage?.status === "unavailable",
     filterStatus,
@@ -8095,6 +8112,7 @@ function renderCatalog(calendarChanged = false) {
       ![
         attachmentName,
         threadTitle(thread),
+        agentName(thread),
         thread.id,
         thread.cwd,
         thread.latestPrompt,
@@ -8115,7 +8133,7 @@ function renderCatalog(calendarChanged = false) {
         : branch;
     const search = {
       match,
-      title: threadTitle(thread),
+      title: (spawnedSessionParent(thread) && agentName(thread)) || threadTitle(thread),
       preview: savedMatch === "title" && thread.preview,
       operation,
       latestPrompt: thread.latestPrompt,
@@ -8337,9 +8355,28 @@ function renderCatalog(calendarChanged = false) {
   const filtered = Boolean(
     query || filter !== "all" || catalogColor || catalogDirectory,
   );
-  const preferred = !document.hidden && (filtered || folds.size) ? new Set() : null;
+  const preferred = !document.hidden && (filtered || folds.size || visible.some(entry => spawnedSessionParent(entry.thread)))
+    ? new Set() : null;
   const menuBeforeLayout = rowMenu.captureRowPosition();
-  const structureChanged = reconcile(list, catalogEntries(visible, grouping, folds, exactId, preferred));
+  let selectedAgents;
+  const tree = link ? visible : catalogAgentTree.render(visible, threads, {
+    account: state.catalogAccount,
+    scope: filtered ? JSON.stringify([query, filter, catalogColor, catalogDirectory]) : "",
+    preferred,
+    changed() { visibilityChanged = true; },
+    agentStatus(parent, child) {
+      if (!child) return null;
+      if (parent === state.selectedId && state.thread?.id === parent) {
+        selectedAgents ??= new Map(childAgentRows(state.thread, state.turns, threads, savedChildren)
+          .map(agent => [agent.id, agent.status]));
+        if (selectedAgents.has(child.id)) return selectedAgents.get(child.id);
+      }
+      if (child.status?.type === "active") return "Running";
+      if (child.status?.type === "systemError") return "Failed";
+      return childTurnStatuses[child.latestTurn?.status] || null;
+    },
+  });
+  const structureChanged = reconcile(list, catalogEntries(tree, grouping, folds, exactId, preferred));
   const earliestTime = earliest === undefined ? null : list.querySelector(".decision-time[data-earliest]");
   earliestDecision = earliestTime && {
     id: earliestTime.closest(".session-row").dataset.threadId,
