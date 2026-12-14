@@ -226,6 +226,7 @@ const workspaceTerminal = installWorkspaceTerminal({
   captureReturnFocus: captureTerminalCatalogFocus,
   copyText,
   addToDraft: addTerminalSelection,
+  openFile,
   openSession: openTerminalConversation,
   onSessionStateChange() {
     catalogOptions = null;
