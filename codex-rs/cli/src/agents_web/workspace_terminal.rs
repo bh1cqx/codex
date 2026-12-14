@@ -356,7 +356,9 @@ pub(super) async fn serve(
                         break;
                     }
                     ready = true;
-                    event(&mut browser, json!({"id":id,"result":{"shell": shell.name(),"cwd":cwd}})).await?;
+                    event(&mut browser, json!({"id":id,"result":{
+                        "shell":shell.name(),"cwd":cwd,"fileHost":codex_config::os_host_name()
+                    }})).await?;
                 } else if ready && msg["id"].is_u64() {
                     event(&mut browser, msg).await?;
                 }
