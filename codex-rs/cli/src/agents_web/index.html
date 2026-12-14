@@ -1614,6 +1614,17 @@
         <button id="terminal-output-find-toggle" type="button" class="secondary" aria-label="Find in terminal output"
           aria-expanded="false" aria-controls="terminal-output-find" aria-keyshortcuts="Control+f Meta+f"
           title="Find in terminal output (Ctrl+F or ⌘F)">Find</button>
+        <div class="terminal-output-download">
+          <button id="terminal-output-download" type="button" class="secondary" aria-label="Download terminal output"
+            aria-haspopup="menu" aria-expanded="false" aria-controls="terminal-output-download-menu" title="Download terminal output">
+            <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12m-5-5 5 5 5-5M4 16v4h16v-4"/></svg>
+            <span>Download</span>
+          </button>
+          <div id="terminal-output-download-menu" class="context-menu" role="menu" aria-label="Download terminal output" hidden>
+            <button type="button" role="menuitem" tabindex="-1" id="terminal-download-all">All output</button>
+            <button type="button" role="menuitem" tabindex="-1" id="terminal-download-selection" disabled>Selection</button>
+          </div>
+        </div>
       </div>
       <form id="terminal-output-find" role="search" aria-label="Search terminal output" hidden>
         <div class="terminal-output-search-controls">
