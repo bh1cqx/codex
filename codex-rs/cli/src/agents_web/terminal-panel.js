@@ -60,7 +60,7 @@ function folderAt(session, { row, offset }) {
   return null;
 }
 
-function trackTerminalDirectories(session) {
+function trackTerminalDirectories(session, changed) {
   const { term } = session;
   const reports = session.directoryReports = [];
   term.parser.registerOscHandler(7, value => {
@@ -70,6 +70,11 @@ function trackTerminalDirectories(session) {
     // Keep the offset in the logical line when xterm reflows it at another width.
     const { row, offset } = logicalPosition(buffer, cursor, buffer.cursorX);
     const folder = terminalReportedDirectory(value, session.fileHost);
+    // The live folder follows report order even when a program rewrites an older buffer row.
+    if ((session.reportedFolder ?? null) !== folder) {
+      session.reportedFolder = folder;
+      changed(session);
+    }
     const last = reports.at(-1);
     const index = !last || last.marker.line < row ? reports.length : reports.findIndex(r => r.marker.line >= row);
     let report = reports[index];
@@ -148,8 +153,12 @@ function terminalOutputSnapshot(session, bellRow) {
 // Enter activates a button on keydown. Moving focus to a text field before
 // keyup would deliver held-key repeats to the shell or composer.
 function bindEnterRelease(button, owner = () => button, activate = () => button.click()) {
-  let pressed;
+  let pressed, space;
   button.addEventListener("keydown", event => {
+    if (event.key === " ") {
+      if (!event.repeat) space = { owner: owner() };
+      return;
+    }
     if (event.key !== "Enter") return;
     event.preventDefault();
     if (event.repeat) return;
@@ -157,8 +166,17 @@ function bindEnterRelease(button, owner = () => button, activate = () => button.
       !event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey;
     pressed = plain ? owner() : null;
   });
-  button.addEventListener("blur", () => { pressed = null; });
+  button.addEventListener("blur", () => {
+    pressed = null;
+    if (space !== undefined) space = null;
+  });
   button.addEventListener("keyup", event => {
+    if (event.key === " " && space !== undefined) {
+      // Space already activates on release. Cancel only a press whose original action changed.
+      if (!space || space.owner !== owner()) event.preventDefault();
+      space = undefined;
+      return;
+    }
     if (event.key !== "Enter" || !pressed) return;
     const current = pressed === owner();
     pressed = null;
@@ -179,6 +197,71 @@ export function activateOnEnterRelease(button, activate, owner = () => button) {
     if (!changed) activate();
   };
   bindEnterRelease(button, owner, activate);
+}
+
+function installTerminalFolders(button, currentSession, copyText) {
+  const dialog = document.getElementById("terminal-folders-dialog");
+  const name = document.getElementById("terminal-folder-name"), owner = document.getElementById("terminal-folder-owner");
+  const closeButton = document.getElementById("terminal-folders-close");
+  const unavailable = document.getElementById("terminal-folder-unavailable");
+  const fields = [...dialog.querySelectorAll("[data-folder-kind]")].map(group => ({
+    kind: group.dataset.folderKind, group, label: group.querySelector("dt"),
+    value: group.querySelector("bdi"), button: group.querySelector("button"),
+  }));
+  let view;
+  function update(session) {
+    if (!view || view.session !== session) return false;
+    name.textContent = session.caption.textContent;
+    const same = session.reportedFolder && session.reportedFolder === session.cwd;
+    const focused = document.activeElement;
+    for (const field of fields) {
+      const reported = field.kind === "reported";
+      const path = reported ? session.reportedFolder : !same && session.cwd;
+      field.label.textContent = reported ? (same ? "Reported and starting folder" : "Last reported folder") : "Starting folder";
+      if (field.action?.path !== path || field.action?.view !== view) field.action = path ? { path, view } : null;
+      if (field.value.textContent !== (path || "")) field.value.textContent = path || "";
+      field.group.hidden = !path;
+    }
+    unavailable.hidden = fields.some(field => field.action);
+    if (fields.some(field => field.button === focused && field.group.hidden))
+      (fields.find(field => field.action)?.button ?? closeButton).focus({ preventScroll: true });
+    return true;
+  }
+  function close(session, restore = false) {
+    if (!view || (session && view.session !== session)) return;
+    const returnFocus = view.returnFocus;
+    view = undefined;
+    if (dialog.open) dialog.close();
+    name.textContent = owner.textContent = "";
+    for (const field of fields) {
+      field.action = null;
+      field.value.textContent = "";
+      field.group.hidden = true;
+    }
+    if (restore && returnFocus && !document.querySelector("dialog[open]") &&
+        (document.activeElement === document.body || dialog.contains(document.activeElement)))
+      returnFocus()?.focus({ preventScroll: true });
+  }
+  function open(session, { ownerTitle, returnFocus } = {}) {
+    if (dialog.open || (!session?.reportedFolder && !session?.cwd)) return;
+    view = { session, returnFocus };
+    owner.textContent = ownerTitle ?? "";
+    owner.parentElement.hidden = !ownerTitle;
+    update(session);
+    dialog.showModal();
+    (fields.find(field => field.action)?.button ?? closeButton).focus({ preventScroll: true });
+  }
+  for (const field of fields) {
+    activateOnEnterRelease(field.button, () => {
+      const action = field.action;
+      if (dialog.open && action) void copyText(action.path, "Terminal folder copied", "Copy terminal folder", false,
+        () => dialog.open && field.action === action);
+    }, () => field.action);
+  }
+  activateOnEnterRelease(button, () => open(currentSession()), currentSession);
+  closeButton.onclick = () => dialog.close();
+  dialog.onclose = () => { if (!dialog.open) close(undefined, true); };
+  return { open, update, close };
 }
 
 function installTerminalFileOpener(openFile) {
@@ -472,7 +555,7 @@ export function installWorkspaceTerminal({ enabled, connect, beforeOpen, capture
   const screens = byId("terminal-screens"),
     tabs = byId("terminal-tabs"),
     divider = byId("terminal-divider");
-  const directory = byId("terminal-directory"),
+  const directory = byId("terminal-directory"), folderButton = byId("terminal-folders"), folderKind = byId("terminal-folder-source"),
     status = byId("terminal-status");
   const relaunchButton = byId("terminal-relaunch");
   const sessionButton = byId("terminal-open-session");
@@ -532,10 +615,11 @@ export function installWorkspaceTerminal({ enabled, connect, beforeOpen, capture
   launch.disabled = !enabled;
   if (!enabled) return {
     show() {}, reset() {}, restoreDock() {}, setDraftTarget() {}, readSessionOutput() {},
-    canReadSessionOutput: () => false, sessionBell: () => undefined,
+    canReadSessionOutput: () => false, sessionBell: () => undefined, sessionFolderNumber: () => undefined, showSessionFolders() {},
     hasSessionTerminal: () => false, sessionTerminalState: () => undefined, sessionIdsWithTerminals,
   };
   const files = openFile && installTerminalFileOpener(openFile);
+  const folders = installTerminalFolders(folderButton, () => active, copyText);
   const outputReader = installOutputReader(readButton, {
     currentSession: () => active, currentDraft: () => draftTarget, copyText, addToDraft, files,
   });
@@ -575,6 +659,7 @@ export function installWorkspaceTerminal({ enabled, connect, beforeOpen, capture
       session.latest.setAttribute("aria-label", "Jump to latest output in " + label);
     }
     if (session === active) tabs.title = label;
+    folders.update(session);
     if (nextBell()?.number === session.number) bellButton.title = "Show " + label;
   }
   function nextBell(threadId) {
@@ -873,8 +958,11 @@ export function installWorkspaceTerminal({ enabled, connect, beforeOpen, capture
   function placeBellButton() {
     if (bellButton.hidden) return;
     // Keep the bell reachable beside the conversation or the visible terminal controls.
+    const findOnly = !panel.hidden && !findBar.hidden && !maximizeButton.getClientRects().length;
+    const label = findOnly ? "Bell" : "Next bell";
+    if (bellButton.textContent !== label) bellButton.textContent = label;
     if (panel.hidden) placeAfter(bellButton, byId("thread-actions").parentElement);
-    else placeAfter(bellButton, !findBar.hidden && !maximizeButton.getClientRects().length ? findActions : maximizeButton);
+    else placeAfter(bellButton, findOnly ? folderButton : maximizeButton);
   }
   function placeSessionControls() {
     if (panel.hidden) return;
@@ -893,12 +981,15 @@ export function installWorkspaceTerminal({ enabled, connect, beforeOpen, capture
     }
     if (!findOnly) placeAfter(readButton, findButton);
     else if (readButton.parentElement !== findActions) placeAfter(readButton, findActions.lastElementChild);
+    if (findOnly) placeAfter(folderButton, findActions);
+    else if (compactDock.matches) placeAfter(folderButton, tabs.parentElement);
+    else placeAfter(folderButton, byId("terminal-rename"));
     placeAfter(fileButton, readButton);
     placeBellButton();
   }
   panel.addEventListener("focusout", ({ target, relatedTarget }) => {
     const movingLatest = !panes && target === active?.latest;
-    if ((target !== sessionButton && target !== relaunchButton && target !== readButton && target !== fileButton && target !== bellButton && !movingLatest) || relatedTarget ||
+    if ((target !== sessionButton && target !== relaunchButton && target !== readButton && target !== fileButton && target !== bellButton && target !== folderButton && !movingLatest) || relatedTarget ||
         panel.hidden || target.hidden || target.getClientRects().length) return;
     // A media query can hide the focused toolbar before the resize handler
     // moves its controls into Find.
@@ -943,9 +1034,20 @@ export function installWorkspaceTerminal({ enabled, connect, beforeOpen, capture
       if (current()) cancelSessionLookup();
     }
   }
+  function updateDirectory() {
+    const path = active?.reportedFolder || active?.cwd || "";
+    const kind = active?.reportedFolder ? "Reported folder" : "Starting folder";
+    directory.textContent = path;
+    folderKind.textContent = kind;
+    folderButton.hidden = !path;
+    folderButton.title = directory.title = path ? kind + "\n" + path : "";
+  }
+  function folderChanged(session) {
+    if (session === active) updateDirectory();
+    if (folders.update(session) || (session.threadId && !session.cwd)) onSessionStateChange?.();
+  }
   function updateHeader() {
-    directory.textContent = active?.cwd ?? "";
-    directory.title = active?.cwd ? `Starting directory: ${active.cwd}` : "";
+    updateDirectory();
     status.textContent = active?.status ?? "";
     relaunchButton.hidden = !active?.finished;
     sessionButton.hidden = !active?.threadId || !openSession;
@@ -1586,6 +1688,7 @@ export function installWorkspaceTerminal({ enabled, connect, beforeOpen, capture
   }
   function remove(session) {
     if (!sessions.delete(session.number)) return;
+    folders.close(session);
     clearBell(session);
     outputReader.close(session);
     updateSessionState(session.threadId);
@@ -1622,6 +1725,7 @@ export function installWorkspaceTerminal({ enabled, connect, beforeOpen, capture
       session.fileHost = frame.result.fileHost;
       if (session.threadId && session.cwd) {
         session.directoryName = terminalName(session.cwd.split("/").filter(Boolean).at(-1) || "/");
+        onSessionStateChange?.();
       }
       labelSession(session);
       session.ready = true;
@@ -1733,7 +1837,7 @@ export function installWorkspaceTerminal({ enabled, connect, beforeOpen, capture
       }));
       session.fit = new FitAddon();
       term.loadAddon(session.fit);
-      trackTerminalDirectories(session);
+      trackTerminalDirectories(session, folderChanged);
       // Find briefly clears and restores its match during a live refresh. Read
       // the completed selection before hiding or moving a focused action.
       term.onSelectionChange(() => queueMicrotask(updateSelectionActions));
@@ -1845,11 +1949,12 @@ export function installWorkspaceTerminal({ enabled, connect, beforeOpen, capture
           : byId("message");
     target.focus({ preventScroll: true });
   }
-  function sessionTerminal(threadId, { withOutput = false } = {}) {
+  function sessionTerminal(threadId, { withOutput = false, withFolder = false } = {}) {
     if (!threadId) return;
     let running, closed;
     for (const session of sessions.values()) {
-      if (session.threadId !== threadId || (withOutput && !session.term)) continue;
+      if (session.threadId !== threadId || (withOutput && !session.term) ||
+          (withFolder && !session.reportedFolder && !session.cwd)) continue;
       if (session.finished) {
         if (!closed || session.lastSelected > closed.lastSelected) closed = session;
       } else if (!running || session.lastSelected > running.lastSelected) running = session;
@@ -1921,6 +2026,7 @@ export function installWorkspaceTerminal({ enabled, connect, beforeOpen, capture
     else hide();
   }
   function reset({ restoreFocus = true } = {}) {
+    folders.close();
     if (!restoreFocus) returnFocusTarget = undefined;
     outputReader.close();
     hide();
@@ -2160,6 +2266,11 @@ export function installWorkspaceTerminal({ enabled, connect, beforeOpen, capture
       if (outputReader.open(session, { ...options, bellRow: bellRow(bell) })) clearBell(session);
     },
     sessionBell: id => nextBell(id)?.id,
+    sessionFolderNumber: id => sessionTerminal(id, { withFolder: true })?.number,
+    showSessionFolders(id, number, options) {
+      const session = sessionTerminal(id, { withFolder: true });
+      if (session && session.number === number) folders.open(session, options);
+    },
     hasSessionTerminal: id => sessionStates.has(id),
     sessionTerminalState: id => sessionStates.get(id),
     get sessionIdsWithTerminals() { return sessionIdsWithTerminals; },
