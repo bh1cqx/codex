@@ -84,6 +84,9 @@ export function installWorkspaceTerminal({ enabled, connect, beforeOpen, copyTex
     status = byId("terminal-status");
   const relaunchButton = byId("terminal-relaunch");
   const sessionButton = byId("terminal-open-session");
+  const pasteButton = byId("terminal-paste"), touchKeys = byId("terminal-touch-keys");
+  const pasteDialog = byId("terminal-paste-dialog"), pasteField = byId("terminal-paste-text");
+  const pasteSubmit = byId("terminal-paste-submit");
   const copyButton = byId("terminal-copy");
   const draftButton = byId("terminal-add-draft");
   const compactDock = matchMedia("(max-width: 559px), (pointer: coarse) and (max-height: 480px)");
@@ -106,6 +109,7 @@ export function installWorkspaceTerminal({ enabled, connect, beforeOpen, copyTex
   const sessionStates = new Map();
   let active,
     sessionLookup,
+    pendingPaste,
     panes,
     collapsedPanes,
     paneShares = { columns: 50, rows: 50 },
@@ -246,6 +250,79 @@ export function installWorkspaceTerminal({ enabled, connect, beforeOpen, copyTex
     return true;
   }
   copyButton.onclick = copySelection;
+  const touchPointer = matchMedia("(pointer: coarse)");
+  function placePasteButton() {
+    const previous = touchPointer.matches ? touchKeys.querySelector('[data-key="escape"]') : copyButton;
+    previous.after(pasteButton);
+  }
+  placePasteButton();
+  touchPointer.addEventListener("change", placePasteButton);
+  function clearPasteModifier(session) {
+    if (!session.control) return;
+    session.control = false;
+    if (session === active) updateHeader();
+  }
+  function pasteInto(session, text) {
+    if (session !== active || !session?.ready || panel.hidden) return;
+    clearPasteModifier(session);
+    if (text) session.term.paste(text);
+    else status.textContent = "The clipboard has no text.";
+    session.term.focus();
+  }
+  function cancelPaste() {
+    if (!pendingPaste) return;
+    pendingPaste.read.abort();
+    pendingPaste = undefined;
+    pasteButton.removeAttribute("aria-busy");
+    pasteField.value = "";
+    pasteSubmit.disabled = true;
+    byId("terminal-paste-target").textContent = "";
+    if (pasteDialog.open) pasteDialog.close();
+  }
+  async function pasteClipboard() {
+    const session = active;
+    if (!session?.ready || panel.hidden || pendingPaste) return;
+    const request = pendingPaste = { session, read: new AbortController() };
+    const options = { capture: true, signal: request.read.signal };
+    // Clipboard access may wait for the browser. New input or navigation
+    // cancels delivery even if the user later comes back to the same shell.
+    const leave = event => { if (!pasteButton.contains(event.target)) cancelPaste(); };
+    for (const type of ["pointerdown", "keydown", "input", "paste", "focusin"])
+      document.addEventListener(type, leave, options);
+    document.addEventListener("visibilitychange", () => { if (document.hidden) cancelPaste(); }, options);
+    pasteButton.setAttribute("aria-busy", "true");
+    status.textContent = session.status;
+    let text;
+    try {
+      text = await navigator.clipboard.readText();
+    } catch {
+      if (pendingPaste !== request) return;
+      request.read.abort();
+      pasteButton.removeAttribute("aria-busy");
+      byId("terminal-paste-target").textContent = session.option.textContent;
+      pasteDialog.showModal();
+      pasteField.focus();
+      return;
+    }
+    if (pendingPaste !== request) return;
+    cancelPaste();
+    pasteInto(session, text);
+  }
+  activateOnEnterRelease(pasteButton, () => void pasteClipboard(), () => active);
+  byId("terminal-paste-cancel").onclick = cancelPaste;
+  pasteField.oninput = () => { pasteSubmit.disabled = !pasteField.value; };
+  bindEnterRelease(pasteSubmit, () => pendingPaste);
+  pasteDialog.querySelector("form").onsubmit = event => {
+    event.preventDefault();
+    if (!pasteDialog.open || !pendingPaste) return;
+    const { session } = pendingPaste, text = pasteField.value;
+    cancelPaste();
+    if (text) pasteInto(session, text);
+  };
+  pasteDialog.onclose = () => {
+    // A close event from an earlier dialog can arrive during a new clipboard read.
+    if (!pasteDialog.open && pendingPaste?.read.signal.aborted) cancelPaste();
+  };
   function placeLatest(session) {
     const control = session.latest;
     const focused = document.activeElement === control;
@@ -363,7 +440,7 @@ export function installWorkspaceTerminal({ enabled, connect, beforeOpen, copyTex
     placeSessionControls();
     findButton.disabled = !active?.term;
     updateSelectionActions();
-    const touchKeys = byId("terminal-touch-keys");
+    pasteButton.disabled = !active?.ready;
     touchKeys.inert = !active?.ready;
     touchKeys.hidden = Boolean(active?.finished);
     byId("terminal-control-key").setAttribute(
@@ -868,6 +945,7 @@ export function installWorkspaceTerminal({ enabled, connect, beforeOpen, copyTex
     if (selectionContact?.session !== session) selectionContact = undefined;
     if (previousTap?.session !== session) previousTap = undefined;
     if (active !== session) {
+      cancelPaste();
       cancelSessionLookup();
       closeFind();
       session.lastSelected = ++selectionOrder;
@@ -887,6 +965,7 @@ export function installWorkspaceTerminal({ enabled, connect, beforeOpen, copyTex
     }
   }
   function end(session, message) {
+    if (pendingPaste?.session === session) cancelPaste();
     session.finished = true;
     session.ready = false;
     session.queue.length = 0;
@@ -1073,6 +1152,7 @@ export function installWorkspaceTerminal({ enabled, connect, beforeOpen, copyTex
         if (!session.customName) labelSession(session);
       });
       term.open(surface);
+      surface.addEventListener("paste", () => clearPasteModifier(session), true);
       term.attachCustomKeyEventHandler(acceptTerminalKey);
       term.textarea.addEventListener("focus", clearPressedKeys);
       if (!session.host.hidden && !panel.hidden) {
@@ -1137,6 +1217,7 @@ export function installWorkspaceTerminal({ enabled, connect, beforeOpen, copyTex
   });
   function hide() {
     if (panel.hidden) return;
+    cancelPaste();
     cancelSessionLookup();
     scrollGesture = undefined;
     resetTouchSelection();
@@ -1433,8 +1514,7 @@ export function installWorkspaceTerminal({ enabled, connect, beforeOpen, copyTex
   activateOnEnterRelease(byId("terminal-kill"), () => {
     if (active) remove(active);
   }, () => active);
-  const touchKeys = byId("terminal-touch-keys");
-  for (const button of touchKeys.querySelectorAll("button")) bindEnterRelease(button, () => active);
+  for (const button of touchKeys.querySelectorAll("button[data-key]")) bindEnterRelease(button, () => active);
   touchKeys.onclick = (e) => {
     const key = e.target.closest("button")?.dataset.key;
     if (!active?.ready || !key) return;
