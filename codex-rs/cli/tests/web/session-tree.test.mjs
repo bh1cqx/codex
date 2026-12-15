@@ -63,6 +63,20 @@ test("hidden siblings count once for their direct parent without adding rows or 
   assert.equal(sessionForest(entries([threads[4]]), threads)[0].hiddenChildIds, undefined);
 });
 
+test("a terminal bell marks each reachable ancestor and counts its owning agent once", () => {
+  const threads = [row(1), row(2, 1), row(3, 2), row(4, 1), row(5)];
+  const owners = new Set([id(1), id(2), id(3), id(4), id(5)]);
+  const [root, unrelated] = sessionForest(entries(threads), threads, false, owners);
+  assert.equal(root.agentsWithBells, 3);
+  assert.equal(root.children[0].agentsWithBells, 1);
+  assert.equal(unrelated.agentsWithBells, 0);
+  const [filtered] = sessionForest(entries([threads[2]]), threads, true, owners);
+  assert.equal(filtered.agentsWithBells, 1);
+  assert.equal(filtered.children[0].agentsWithBells, 1);
+  const cycle = [row(1, 2), row(2, 1), row(3, 1)];
+  assert.deepEqual(sessionForest(entries(cycle), cycle, false, owners).map(node => node.agentsWithBells), [1, 0]);
+});
+
 test("a parent-only match retains its direct agent identities for browsing", () => {
   const threads = [row(1), row(2, 1), row(3, 2), row(4, 1), row(5), { ...row(6, 1), archived: true }];
   const roots = sessionForest(entries([threads[0]]), threads, true);
