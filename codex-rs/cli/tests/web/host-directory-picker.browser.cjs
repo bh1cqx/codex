@@ -14,6 +14,14 @@ async function check(browser, width, height, touch) {
   const launch = picker.getByRole("button", { name: "Launch directory" });
   const folder = name => picker.getByRole("group", { name: "Folders" }).getByRole("button", { name, exact: true });
   const address = picker.locator("#host-directory-path");
+  async function goToPath(path) {
+    await hit(picker.getByRole("button", {name:"Go to folder by path"}));
+    const editor = page.getByRole("dialog", {name:"Go to folder",exact:true});
+    await editor.getByRole("textbox", {name:"Folder path"}).fill(path);
+    await hit(editor.getByRole("button", {name:"Go",exact:true}));
+    await expect(editor).toHaveCount(0);
+    await expect(use).toBeEnabled();
+  }
   const unseen = "/workspace/Study Ω", leaf = unseen + "/<draft> ";
   const paths = new Map([
     ["/", ["workspace", "project"]], ["/project", []],
@@ -131,7 +139,7 @@ async function check(browser, width, height, touch) {
     await session.waitFor();
     await hit(page.locator("#filter-directory"));
     await hit(browse);
-    await hit(folder("Study Ω"));
+    await goToPath(unseen);
     await hit(use);
     await expect(main).toBeHidden();
     await expect(page.locator("#clear-directory")).toBeVisible();
@@ -143,7 +151,7 @@ async function check(browser, width, height, touch) {
     await hit(browse);
     await expect(address).toHaveText("/project");
     await hit(launch);
-    await hit(folder("Study Ω"));
+    await goToPath(unseen);
     await hit(use);
     await expect(main.getByLabel("Destination directory")).toHaveValue(unseen);
     assert.deepEqual(reviews, []);
