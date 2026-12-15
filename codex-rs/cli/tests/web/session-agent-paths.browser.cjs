@@ -122,7 +122,7 @@ async function check(browser, width, touch) {
 async function checkAccountChange(browser) {
   const page = await browser.newPage();
   let account = "before", socket, finish;
-  const parent = thread(20, "Project");
+  const parent = thread(20, "First project");
   const child = () => thread(21, "Shared task", 20, "/root/" + account);
   try {
     await fixture([], ({id:seq, method, params, peer}) => {
@@ -147,15 +147,18 @@ async function checkAccountChange(browser) {
     await button.click();
     await input.fill("Shared task");
     await expect(path).toHaveText("Agent path · /root/before");
+    await expect(finder.locator(".option-agent-parent")).toHaveText("Parent · First project");
     await input.fill("delayed");
     await expect.poll(() => typeof finish).toBe("function");
     account = "after";
+    parent.name = "Second project";
     socket.send(JSON.stringify({method:"account/updated",params:{}}));
     finish();
     await expect(finder).toHaveCount(0);
     await button.click();
     await input.fill("Shared task");
     await expect(path).toHaveText("Agent path · /root/after");
+    await expect(finder.locator(".option-agent-parent")).toHaveText("Parent · Second project");
     await input.fill("/root/before");
     await expect(finder.locator("#navigator-empty")).toHaveText("No matching sessions.");
     await expect(finder.locator(".navigator-option")).toHaveCount(0);
