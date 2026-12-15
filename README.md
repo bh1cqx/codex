@@ -149,6 +149,8 @@ Spawned agents appear under the session that created them. Choose the agent coun
 
 When a filter shows part of an agent family, its completion count still covers all known direct children. The branch also shows how many children appear in the results, including children with a matching descendant. Issue counts cover those children.
 
+If a text search matches a parent session alone, expand **Browse child agents** under its row to see its family. Nested branches start collapsed. The query and match count stay in place, and directory, color and status filters still apply.
+
 The session list shows **Last active**. Hover over a time to see the exact local date and time. **New session** lists recent directories by the last activity in each one.
 
 With its search field empty, **Find a session** stays in sync with the session list across windows. A session stays selected when it moves or changes name. If you archive it, the picker selects the next session from the previous order, or the preceding one at the end.

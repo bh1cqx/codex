@@ -80,7 +80,7 @@ export function sessionForest(entries, threads, includeHiddenChildren = false) {
     for (const thread of known.values()) {
       if (nodes.has(thread.id)) continue;
       const parent = nodes.get(spawnedSessionParent(thread));
-      if (parent?.children.length) {
+      if (parent && (parent.match || parent.children.length)) {
         parent.hiddenChildIds ??= [];
         parent.hiddenChildIds.push(thread.id);
       }
@@ -111,7 +111,7 @@ function navigateSessionTree(event) {
 }
 
 export function installSessionTree({ list, el, icon, reconcile, title, activate, refresh }) {
-  const expanded = new Set(), foldedMatches = new Set();
+  const expanded = new Set(), foldedMatches = new Set(), browsed = new Set();
   let lastScope, account;
   list.addEventListener("keydown", navigateSessionTree);
 
@@ -146,10 +146,29 @@ export function installSessionTree({ list, el, icon, reconcile, title, activate,
     if (lastScope !== view.scope) {
       lastScope = view.scope;
       foldedMatches.clear();
+      browsed.clear();
     }
     const roots = sessionForest(entries, threads, Boolean(view.scope));
-    function wrap(branch, nested = false) {
-      const { id, thread, match, children } = branch;
+    // Offer complete families only under rows already present in the search results.
+    let families;
+    function familyFor(id) {
+      if (!families) {
+        families = new Map();
+        const pending = sessionForest([...entries, ...view.otherAgents], threads, true);
+        for (const node of pending) {
+          if (!node.children.length) continue;
+          families.set(node.id, node);
+          for (const child of node.children) pending.push(child);
+        }
+      }
+      return families.get(id);
+    }
+    function wrap(branch, nested = false, browsing = false) {
+      const { id, thread, match } = branch;
+      const parentOnly = !browsing && match && !branch.children.length && branch.hiddenChildIds?.length;
+      const wholeFamily = parentOnly && view.otherAgents?.length ? familyFor(id) : null;
+      const { children, hiddenChildIds } = wholeFamily || branch;
+      const browseFamily = browsing || Boolean(wholeFamily);
       const name = (thread && (agentName(thread) || title(thread))) || `Parent session · ${id.slice(-8)}`;
       const base = match?.row || {
         key: "agent-parent/" + id, version: [view.account, name],
@@ -186,7 +205,7 @@ export function installSessionTree({ list, el, icon, reconcile, title, activate,
             const folded = toggle.getAttribute("aria-expanded") === "true";
             if (panel.revealsMatches) {
               if (folded) foldedMatches.add(id); else foldedMatches.delete(id);
-            } else if (folded) expanded.delete(id); else expanded.add(id);
+            } else if (folded) panel.expandedBranches.delete(id); else panel.expandedBranches.add(id);
             refresh();
           }, () => toggle.isConnected && !toggle.closest("[hidden], [inert]") && id);
           panel.append(toggle, list);
@@ -195,15 +214,23 @@ export function installSessionTree({ list, el, icon, reconcile, title, activate,
         }
         const toggle = panel.firstElementChild, list = panel.lastElementChild;
         // A parent shown only as context reveals the agents that passed the filter.
-        panel.revealsMatches = Boolean(view.scope) && (view.searching || !match);
-        const open = panel.revealsMatches ? !foldedMatches.has(id) : expanded.has(id);
-        list.toggleAttribute("data-compact", !view.scope);
+        panel.revealsMatches = !browseFamily && Boolean(view.scope) && (view.searching || !match);
+        panel.expandedBranches = browseFamily ? browsed : expanded;
+        const open = panel.revealsMatches ? !foldedMatches.has(id) : panel.expandedBranches.has(id);
+        list.toggleAttribute("data-compact", browseFamily || !view.scope);
         const summary = agentBranchSummary(
           children.map(child => view.agentStates.get(child.id)?.outcome),
-          branch.hiddenChildIds?.map(id => view.agentStates.get(id)?.outcome),
+          hiddenChildIds?.map(id => view.agentStates.get(id)?.outcome),
         );
-        const resultCount = branch.hiddenChildIds
-          ? `${children.length} ${children.length === 1 ? "child" : "children"} in results` : "";
+        let resultCount = "";
+        if (wholeFamily) {
+          const available = hiddenChildIds ? `${children.length} child ${children.length === 1 ? "agent" : "agents"}` : "child agents";
+          resultCount = `${open ? "Browsing" : "Browse"} ${available}`;
+        }
+        else if (hiddenChildIds) {
+          const noun = children.length === 1 ? "child" : "children";
+          resultCount = `${children.length} ${noun} ${browsing ? "in this view" : "in results"}`;
+        }
         const [progress, results, issues] = toggle.lastElementChild.children;
         if (progress.textContent !== summary.progress) progress.textContent = summary.progress;
         if (results.textContent !== resultCount) results.textContent = resultCount;
@@ -216,7 +243,7 @@ export function installSessionTree({ list, el, icon, reconcile, title, activate,
         toggle.setAttribute("aria-expanded", String(open));
         list.setAttribute("aria-label", "Agents spawned by " + name);
         list.hidden = !open;
-        if (reconcile(list, shown && open ? children.map(child => wrap(child, true)) : [])) view.changed();
+        if (reconcile(list, shown && open ? children.map(child => wrap(child, true, browseFamily)) : [])) view.changed();
       }};
     }
     return roots.map(root => {
