@@ -7293,6 +7293,7 @@ dialog h2 {
 }
 .conversation-block { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .recovery-preview { min-width: 0; }
+.recovery-content > button { margin-inline-start: 8px; }
 .recovery-preview pre, .recovery-dialog code { white-space: pre-wrap; overflow-wrap: anywhere; }
 .recovery-preview pre { margin: 3px 0 12px; font: inherit; }
 .recovery-dialog > button { justify-self: start; }
