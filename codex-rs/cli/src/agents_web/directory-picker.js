@@ -1,6 +1,22 @@
 import { installDialogMenu, isCompositionKey, revealListItem, scrollByPage } from "./navigation.js";
 
 const pageSize = 100;
+const folderSearchText = value => value.normalize("NFC").toLocaleLowerCase();
+
+export function folderFilterChoice(matches, text) {
+  if (!text || !matches.length) return null;
+  if (matches.length === 1) return { index: 0, open: true };
+  const query = folderSearchText(text);
+  let exact = -1, shared = false;
+  for (const [index, folder] of matches.entries()) {
+    if (folder.name === text) return { index, open: true };
+    if (folderSearchText(folder.name) === query) {
+      if (exact < 0) exact = index;
+      else shared = true;
+    }
+  }
+  return { index: Math.max(0, exact), open: exact >= 0 && !shared };
+}
 
 // The session host supplies the normalized parent and its filesystem root. A
 // backslash is a valid folder-name character under a POSIX root.
@@ -35,7 +51,7 @@ export function installDirectoryPicker({ list, displayPath, activate, icon }) {
   const retry = byId("retry");
   const paging = byId("paging"), rangeText = byId("range"), rows = folders.getElementsByClassName("host-directory-row");
   const parentButton = byId("parents"), parentMenu = byId("parents-menu");
-  let visit;
+  let visit, pressedFilter;
   const closeParents = installDialogMenu(parentButton, parentMenu, {
     activate, owner: () => visit?.data, first: parentChoices,
   });
@@ -96,6 +112,7 @@ export function installDirectoryPicker({ list, displayPath, activate, icon }) {
     clearParents();
     visit.request?.abort();
     visit = undefined;
+    pressedFilter = undefined;
     if (dialog.open) dialog.close();
     folders.replaceChildren();
     paging.hidden = true;
@@ -116,21 +133,33 @@ export function installDirectoryPicker({ list, displayPath, activate, icon }) {
     revealListItem(folders, row);
   }
 
-  function boundary(last) {
-    const listing = visit?.listing;
-    if (!listing?.matches.length) return;
-    const index = last ? listing.matches.length - 1 : 0;
-    if (!folderAt(index)) render({ first: last ? Math.max(0, listing.matches.length - pageSize) : 0 });
+  function revealFolder(index) {
+    if (!folderAt(index)) render({ first: Math.floor(index / pageSize) * pageSize });
     focusFolder(index);
+  }
+
+  function boundary(last) {
+    const count = visit?.listing?.matches.length;
+    if (count) revealFolder(last ? count - 1 : 0);
+  }
+
+  function openFolder(folder) {
+    const owner = visit, listing = owner?.listing;
+    if (!listing) return;
+    owner.positions.set(listing.data.path, {
+      child: folder.path, parent: listing.data.parent, filter: filter.value,
+      first: listing.first, visible: listing.visible, scrollTop: folders.scrollTop,
+    });
+    void navigate(folder.path, { parent: listing.data.path });
   }
 
   function render({ first = 0, visible = pageSize, focusIndex, returning } = {}) {
     const owner = visit, data = owner?.data;
     if (!data) return;
-    const query = filter.value.normalize("NFC").toLocaleLowerCase();
+    const query = folderSearchText(filter.value);
     const cached = owner.listing;
     const matches = cached?.data === data && cached.query === query ? cached.matches :
-      data.directories.filter(folder => folder.name.normalize("NFC").toLocaleLowerCase().includes(query));
+      data.directories.filter(folder => folderSearchText(folder.name).includes(query));
     const previousIndex = returning ? matches.findIndex(folder => folder.path === returning.child) : -1;
     const range = folderRange(matches.length, first, visible, previousIndex);
     const listing = owner.listing = { ...range, data, query, matches };
@@ -159,13 +188,7 @@ export function installDirectoryPicker({ list, displayPath, activate, icon }) {
       label.textContent = displayPath(folder.name, folder.path);
       row.append(icon("folder"), label, icon("chevron"));
       const current = () => visit === owner && owner.data === data && row.isConnected && folder;
-      activate(row, () => {
-        if (!current()) return;
-        owner.positions.set(data.path, {
-          child: folder.path, parent: data.parent, filter: filter.value, first: range.first, visible: range.visible, scrollTop: folders.scrollTop,
-        });
-        void navigate(folder.path, { parent: data.path });
-      }, current);
+      activate(row, () => { if (current()) openFolder(folder); }, current);
       fragment.append(row);
     }
     if (range.end < matches.length) batchButton(false);
@@ -272,8 +295,33 @@ export function installDirectoryPicker({ list, displayPath, activate, icon }) {
     activate(byId(id), () => boundary(last), () => !paging.hidden && visit?.listing);
   }
   filter.oninput = () => { render(); folders.scrollTop = 0; };
+  const plainKey = event => !event.defaultPrevented && !isCompositionKey(event) &&
+    !event.altKey && !event.metaKey && !event.ctrlKey && !event.shiftKey;
+  filter.onblur = () => { pressedFilter = undefined; };
+  filter.addEventListener("keyup", event => {
+    if (event.key !== "Enter") return;
+    const pressed = pressedFilter;
+    pressedFilter = undefined;
+    if (!pressed || !plainKey(event) || visit?.listing !== pressed.listing ||
+        filter.value !== pressed.text || !visit.current()) return;
+    event.preventDefault();
+    const choice = folderFilterChoice(pressed.listing.matches, pressed.text);
+    if (!choice) return;
+    const folder = pressed.listing.matches[choice.index];
+    revealFolder(choice.index);
+    if (choice.open) openFolder(folder);
+    else message("Choose a matching folder to open.");
+  });
   dialog.addEventListener("keydown", event => {
-    if (event.defaultPrevented || isCompositionKey(event) || event.altKey || event.metaKey || event.ctrlKey || event.shiftKey) return;
+    if (!plainKey(event)) return;
+    if (event.target === filter && event.key === "Enter" && filter.value && visit?.listing) {
+      event.preventDefault();
+      if (!event.repeat) {
+        if (visit.listing.query !== folderSearchText(filter.value)) render();
+        pressedFilter = { listing: visit.listing, text: filter.value };
+      }
+      return;
+    }
     if (!visit?.listing?.matches.length || !["ArrowUp", "ArrowDown", "PageUp", "PageDown", "Home", "End"].includes(event.key)) return;
     const row = event.target;
     if (row === filter && event.key === "ArrowDown") {
