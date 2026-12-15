@@ -1197,6 +1197,9 @@ function quotaSpend(value, now) {
       !(unit === "credit" || unit === "usd") || !Number.isSafeInteger(resetsAt)) return null;
   return {
     unit, used, limit, resetsAt,
+    ...(Number.isSafeInteger(value.remainingPercent) && {
+      remainingPercent: Math.max(0, Math.min(100, value.remainingPercent)),
+    }),
     expires: Math.min(now + QUOTA_FRESH_MS, resetsAt * 1000),
   };
 }
