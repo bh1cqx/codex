@@ -161,6 +161,8 @@ When an agent’s background terminal rings, its ancestor branches show how many
 
 Choose the terminal icon beside an agent count to open the oldest unread bell in that branch. The icon’s label names the agent. You can read the shell’s output with the branch folded, including after the shell has exited.
 
+If two visible shortcuts have the same label, their tooltips and accessible names include the parent sessions’ working directories. A session ID distinguishes parents that share a directory or have no recorded directory.
+
 If a text search matches a parent session alone, expand **Browse child agents** under its row to see its family. Nested branches start collapsed. The query and match count stay in place, and directory, color and status filters still apply.
 
 The session list shows **Last active**. Hover over a time to see the exact local date and time. **New session** lists recent directories by the last activity in each one.
