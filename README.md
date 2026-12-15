@@ -135,6 +135,8 @@ In **Browse folders**, press **Down Arrow** from the filter to focus the first m
 
 Press **Enter** in **Filter folders** to open the only match or a folder whose name matches the text. The picker prefers the exact spelling and accepts a unique case-insensitive name. If several partial matches remain, Enter focuses a matching row so you can choose. **Use this directory** confirms the current folder.
 
+Choose **Go to…** in the folder picker to enter an absolute path or a path relative to the displayed folder. **Ctrl+Shift+G** or **Command+Shift+G** opens the same field. **Go** checks the path on the session host and opens the folder. Canceling or correcting an unavailable path keeps the previous listing. Choose **Use this directory** when you are ready to fill the working-directory field.
+
 When choosing a recent directory, press **Down** from the input to focus the first match. **Home** and **End** move to the first and last matches. **Page Up** and **Page Down** move through a long list a screen at a time. Press **Enter** to choose the focused path.
 
 To keep a conversation when changing directories, open an idle primary session and choose **Session actions → Continue in another directory…**, or enter `/cd` followed by a path. Choose **Review directory** to see the resolved path and the permissions Codex will use there. If the destination needs a trust decision, **Trust directory** shows the resulting permissions before you choose **Create session**.
