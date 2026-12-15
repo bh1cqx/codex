@@ -52,6 +52,45 @@ function earlierBell(first, other) {
   return other && (!first || other.bellId < first.bellId) ? other : first;
 }
 
+function repeatedLabels(labels) {
+  const first = new Map(), repeated = new Set();
+  for (const [index, label] of labels.entries()) {
+    const key = label.trim().replace(/\s+/gu, " ").normalize("NFC").toLocaleLowerCase();
+    if (first.has(key)) {
+      repeated.add(first.get(key));
+      repeated.add(index);
+    } else first.set(key, index);
+  }
+  return repeated;
+}
+
+export function agentBellLabels(actions, directoryLabel) {
+  const labels = actions.map(action => action.label);
+  if (labels.length < 2) return labels;
+  const ambiguous = repeatedLabels(labels);
+  if (!ambiguous.size) return labels;
+  for (const index of ambiguous) {
+    const { cwd } = actions[index];
+    if (cwd) labels[index] += " · " + directoryLabel(cwd);
+  }
+  const shared = repeatedLabels(labels);
+  for (const index of ambiguous) {
+    const { cwd, id } = actions[index];
+    if (!cwd || shared.has(index)) labels[index] += " · Session " + id.slice(-8);
+  }
+  // A literal title can include the same suffix, and two session IDs can share their last eight characters.
+  for (const index of repeatedLabels(labels)) {
+    if (ambiguous.has(index)) labels[index] = "Session " + actions[index].id + " · " + actions[index].label;
+  }
+  return labels;
+}
+
+function setBellLabel(button, label) {
+  if (button.title === label) return;
+  button.title = label;
+  button.setAttribute("aria-label", label);
+}
+
 // Include the ancestry of matches, even when a parent is outside the current catalog page.
 export function sessionForest(entries, threads, includeHiddenChildren = false, ringingOwners) {
   const known = new Map(threads.map(thread => [thread.id, thread]));
@@ -157,7 +196,8 @@ export function installSessionTree({ list, el, icon, reconcile, title, activate,
     marker.match = match;
   }
 
-  function updateBellAction(panel, target, branchName) {
+  function updateBellAction(panel, branch, branchName, visibleActions) {
+    const target = branch.nextAgentBell;
     const toggle = panel.firstElementChild;
     let button = panel.bellButton;
     panel.bellTarget = target;
@@ -183,10 +223,8 @@ export function installSessionTree({ list, el, icon, reconcile, title, activate,
       panel.dataset.ringing = "";
     }
     const label = "Open ringing terminal for " + target.title + " in " + branchName;
-    if (button.title !== label) {
-      button.title = label;
-      button.setAttribute("aria-label", label);
-    }
+    if (visibleActions) visibleActions.push({ button, label, id: branch.id, cwd: branch.thread?.cwd });
+    else setBellLabel(button, label);
     return added;
   }
 
@@ -220,7 +258,8 @@ export function installSessionTree({ list, el, icon, reconcile, title, activate,
       const { id, thread, match } = branch;
       const parentOnly = !browsing && match && !branch.children.length && branch.hiddenChildIds?.length;
       const wholeFamily = parentOnly && view.otherAgents?.length ? familyFor(id) : null;
-      const { children, hiddenChildIds, agentsWithBells, nextAgentBell } = wholeFamily || branch;
+      const family = wholeFamily || branch;
+      const { children, hiddenChildIds, agentsWithBells } = family;
       const browseFamily = browsing || Boolean(wholeFamily);
       const name = (thread && (agentName(thread) || title(thread))) || `Parent session · ${id.slice(-8)}`;
       const base = match?.row || {
@@ -296,7 +335,7 @@ export function installSessionTree({ list, el, icon, reconcile, title, activate,
           : agentsWithBells ? `${agentsWithBells} agents with terminal bells` : "";
         if (bell.textContent !== bellText) bell.textContent = bellText;
         bell.hidden = !bellText;
-        if (updateBellAction(panel, nextAgentBell, name)) view.changed();
+        if (updateBellAction(panel, family, name, shown && view.bellActions)) view.changed();
         const description = [summary.progress, resultCount, summary.issues, bellText].filter(Boolean).join(", ");
         toggle.setAttribute("aria-label", description + " · " + name);
         toggle.setAttribute("aria-expanded", String(open));
@@ -310,5 +349,9 @@ export function installSessionTree({ list, el, icon, reconcile, title, activate,
       return { ...representative, thread: root.thread || { ...representative.thread, id: root.id, isPinned: false }, row: wrap(root) };
     });
   }
-  return { render };
+  function updateBellLabels(actions, directoryLabel) {
+    const labels = agentBellLabels(actions, directoryLabel);
+    actions.forEach(({ button }, index) => setBellLabel(button, labels[index]));
+  }
+  return { render, updateBellLabels };
 }
