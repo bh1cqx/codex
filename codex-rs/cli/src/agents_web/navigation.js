@@ -10,9 +10,11 @@ import {
   excerptDisplayEnd,
   isStreamRetry,
   itemLifecycle,
+  recordedAgentPath,
   recency,
   sessionTime,
   SESSION_COLORS,
+  spawnedSessionParent,
 } from "./daemon.js";
 
 const byId = (id) => document.getElementById(id);
@@ -3616,6 +3618,18 @@ export function installNavigator({
         ]);
       } else title.textContent = row.title;
       name.append(title);
+      if (row.agentPath) {
+        const field = document.createElement("small");
+        field.className = "option-agent-path";
+        field.title = row.agentPath;
+        const value = document.createElement("span");
+        const path = document.createElement("bdi");
+        if (row.agentPathMatch) appendFinderMatch(path, row.agentPathMatch);
+        else path.textContent = row.agentPath;
+        value.append(path);
+        field.append("Agent path · ", value);
+        name.append(field);
+      }
       if (row.requested) {
         const requested = document.createElement("small");
         requested.className = "linked-diff-detail";
@@ -3862,6 +3876,9 @@ export function installNavigator({
             row.title,
             row.titleMatch?.parts[0].length,
             row.titleMatch?.parts[1].length,
+            row.agentPath,
+            row.agentPathMatch?.[0].length,
+            row.agentPathMatch?.[1].length,
             row.detail,
             row.thread?.gitInfo?.branch,
             row.range?.start,
@@ -4145,10 +4162,20 @@ export function installNavigator({
     if (parts) return { label: "Directory", text: thread.cwd, parts };
   }
 
-  function sessionEntry(thread, match, exactId, snippetPattern, { status, reason, outcome } = {}) {
+  function finderAgentPath(thread, requiredParent) {
+    const path = recordedAgentPath(thread);
+    if (!path.startsWith("/")) return "";
+    const parent = spawnedSessionParent(thread);
+    return parent && (requiredParent === undefined || parent === requiredParent) ? path : "";
+  }
+
+  function sessionEntry(thread, match, exactId, snippetPattern, metadata = {}) {
+    const { status, reason, outcome } = metadata;
     const exact = thread.id === exactId;
     const statusMatch = !exact && status && match?.test(status) ? match : undefined;
     const title = threadTitle(thread);
+    const reportedPath = metadata.agentPath ?? finderAgentPath(thread);
+    const agentPath = reportedPath === title ? "" : reportedPath;
     const snippet =
       typeof thread.searchSnippet === "string" ? thread.searchSnippet : "";
     return {
@@ -4156,6 +4183,8 @@ export function installNavigator({
       exact,
       title,
       titleMatch: exact ? null : catalogMatch(title, match),
+      agentPath,
+      agentPathMatch: agentPath && !exact ? catalogMatchParts(agentPath, match) : null,
       detail: exact ? `Exact ID · ${thread.id}` : snippet || thread.cwd,
       matchedField:
         !exact &&
@@ -4397,6 +4426,7 @@ export function installNavigator({
       status: statusText(thread),
       reason: failureReason?.(thread),
       outcome: agentState(thread)?.searchLabel,
+      agentPath: finderAgentPath(thread),
     };
   }
 
@@ -4408,7 +4438,8 @@ export function installNavigator({
       if (query && !sessionQuestion(thread, match, client.state)) {
         const fields = sessionSearchFields(thread, client.projectName(thread.projectId),
           metadata.status, metadata.reason, metadata.outcome);
-        const matchesField = fields.some(([, text]) => typeof text === "string" && match.test(text));
+        const matchesField = match.test(metadata.agentPath) ||
+          fields.some(([, text]) => typeof text === "string" && match.test(text));
         const text = [threadTitle(thread), thread.cwd, thread.id, thread.latestPrompt, thread.lastMessage];
         if (!matchesField && !text.some(value => value?.toLowerCase().includes(query))) continue;
       }
@@ -4423,6 +4454,7 @@ export function installNavigator({
     if (renamed !== undefined) merged.name = renamed;
     // A saved search page can predate catalog metadata changes.
     const membership = catalog.get(thread.id);
+    const metadata = membership && searchMetadata(membership, agentState);
     if (membership) {
       for (const field of ["name", "preview"])
         if (!Object.hasOwn(merged, field) && Object.hasOwn(membership, field))
@@ -4445,6 +4477,10 @@ export function installNavigator({
           merged[key] = Math.max(latest, sessionTime(thread[key]) ?? latest);
       }
       merged.createdAt = sessionTime(membership.createdAt) ?? thread.createdAt;
+      // Earlier catalog records can identify the parent without including the agent path.
+      if (!metadata.agentPath && !Object.hasOwn(membership.source?.subAgent?.thread_spawn ?? {}, "agent_path")) {
+        metadata.agentPath = finderAgentPath(thread, spawnedSessionParent(membership));
+      }
     }
     return {
       ...sessionEntry(
@@ -4452,7 +4488,7 @@ export function installNavigator({
         search.match,
         null,
         search.snippetPattern,
-        membership && searchMetadata(membership, agentState),
+        metadata,
       ),
       findInSession:
         typeof thread.searchSnippet === "string" &&
