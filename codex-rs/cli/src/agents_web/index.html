@@ -2798,6 +2798,8 @@
           </button>
           <div id="host-directory-parents-menu" class="context-menu" popover="manual" role="menu" aria-label="Parent folders" hidden></div>
         </div>
+        <button id="host-directory-go-to" type="button" class="secondary" aria-label="Go to folder by path"
+          aria-haspopup="dialog" aria-controls="host-directory-go-dialog" aria-keyshortcuts="Control+Shift+G Meta+Shift+G">Go to…</button>
       </div>
       <div class="host-directory-tools">
         <input id="host-directory-filter" type="search" class="answer-field" aria-label="Filter folders"
@@ -2824,6 +2826,18 @@
         <div id="dialog-body"></div>
         <div id="dialog-actions" class="actions"></div>
       </form>
+    </dialog>
+    <dialog id="host-directory-go-dialog" aria-labelledby="host-directory-go-title">
+      <h2 id="host-directory-go-title">Go to folder</h2>
+      <label for="host-directory-go-path">Folder path</label>
+      <textarea id="host-directory-go-path" class="answer-field" rows="2" dir="auto" enterkeyhint="go"
+        aria-describedby="host-directory-go-base host-directory-go-status" autocomplete="off" autocapitalize="none" spellcheck="false"></textarea>
+      <p id="host-directory-go-base"></p>
+      <p id="host-directory-go-status" role="status" hidden></p>
+      <div class="actions">
+        <button id="host-directory-go-cancel" type="button" class="secondary">Cancel</button>
+        <button id="host-directory-go-open" type="button" class="primary">Go</button>
+      </div>
     </dialog>
     <template id="saved-view-options">
       <div class="saved-view-picker">

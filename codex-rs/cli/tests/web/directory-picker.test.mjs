@@ -1,6 +1,27 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { folderFilterChoice, folderRange, parentFolders } from "../../src/agents_web/directory-picker.js";
+import { folderFilterChoice, folderRange, hostFolderPath, parentFolders } from "../../src/agents_web/directory-picker.js";
+
+test("go to folder keeps raw POSIX names and resolves relative input on the session host", () => {
+  assert.equal(hostFolderPath("../Other set/列\n ", "/root/work", "/"), "/root/work/../Other set/列\n ");
+  assert.equal(hostFolderPath("D:\\notes", "/work", "/"), "/work/D:\\notes");
+  assert.equal(hostFolderPath("a\\b", "/", "/"), "/a\\b");
+  assert.equal(hostFolderPath("/Other/ ", "/one", "/"), "/Other/ ");
+  assert.equal(hostFolderPath("/project", null), "/project");
+  assert.equal(hostFolderPath("project", null), null);
+  assert.equal(hostFolderPath("bad\0name", "/work", "/"), null);
+  assert.equal(hostFolderPath("", "/work", "/"), null);
+});
+
+test("go to folder uses the host drive or share even when the browser runs elsewhere", () => {
+  assert.equal(hostFolderPath("D:\\Data", "C:\\work", "C:\\"), "D:\\Data");
+  assert.equal(hostFolderPath("..\\Other", "C:\\work", "C:\\"), "C:\\work\\..\\Other");
+  assert.equal(hostFolderPath("/Other", "C:\\work", "C:\\"), "C:\\Other");
+  assert.equal(hostFolderPath("\\Other", "\\\\server\\share\\Work", undefined), "\\\\server\\share\\Other");
+  assert.equal(hostFolderPath("\\\\second\\set\\Data", "C:\\", "C:\\"), "\\\\second\\set\\Data");
+  assert.equal(hostFolderPath("D:Other", "C:\\work", "C:\\"), null);
+  assert.equal(hostFolderPath("D:/Other", null), "D:/Other");
+});
 
 test("filter Enter preserves exact host names and leaves ambiguous matches selectable", () => {
   const choose = (names, text) => folderFilterChoice(names.map(name => ({name})), text);
