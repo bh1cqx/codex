@@ -2,6 +2,42 @@ import { installDialogMenu, isCompositionKey, revealListItem, scrollByPage } fro
 
 const pageSize = 100;
 const folderSearchText = value => value.normalize("NFC").toLocaleLowerCase();
+const plainKey = event => !event.defaultPrevented && !isCompositionKey(event) &&
+  !event.altKey && !event.metaKey && !event.ctrlKey && !event.shiftKey;
+
+function onTextEnter(field, current, act) {
+  let pressed;
+  field.addEventListener("keydown", event => {
+    if (event.key !== "Enter" || !plainKey(event)) return;
+    const owner = current();
+    if (!owner) return;
+    event.preventDefault();
+    if (!event.repeat) pressed = { owner, text: field.value };
+  });
+  for (const type of ["input", "blur"]) field.addEventListener(type, () => { pressed = undefined; });
+  field.addEventListener("keyup", event => {
+    if (event.key !== "Enter") return;
+    const start = pressed;
+    pressed = undefined;
+    if (!start || !plainKey(event) || field.value !== start.text || current() !== start.owner) return;
+    event.preventDefault();
+    act(start.owner, start.text);
+  });
+}
+
+export function hostFolderPath(text, base, root) {
+  if (!text || text.includes("\0")) return null;
+  const windowsRoot = path => path?.match(/^(?:[a-z]:[\\/]|(?:\\\\|\/\/)[^\\/]+[\\/][^\\/]+(?:[\\/]|$))/i)?.[0];
+  const windowsBase = root === "/" ? null : windowsRoot(root || base);
+  if (!windowsBase) {
+    if (text.startsWith("/") || (!base && !root && windowsRoot(text))) return text;
+    return base ? base + (base.endsWith("/") ? "" : "/") + text : null;
+  }
+  if (windowsRoot(text)) return text;
+  if (/^[a-z]:|^[\\/]{2}/i.test(text)) return null;
+  const rooted = /^[\\/]/.test(text), parent = rooted ? windowsBase : base || windowsBase;
+  return parent + (/[\\/]$/.test(parent) ? "" : "\\") + (rooted ? text.slice(1) : text);
+}
 
 export function folderFilterChoice(matches, text) {
   if (!text || !matches.length) return null;
@@ -50,8 +86,10 @@ export function installDirectoryPicker({ list, displayPath, activate, icon }) {
   const filter = byId("filter"), folders = byId("folders"), status = byId("status"), use = byId("use");
   const retry = byId("retry");
   const paging = byId("paging"), rangeText = byId("range"), rows = folders.getElementsByClassName("host-directory-row");
+  const goTo = byId("go-to"), pathDialog = byId("go-dialog"), pathField = byId("go-path");
+  const pathGo = byId("go-open"), pathStatus = byId("go-status"), pathBase = byId("go-base");
   const parentButton = byId("parents"), parentMenu = byId("parents-menu");
-  let visit, pressedFilter;
+  let visit;
   const closeParents = installDialogMenu(parentButton, parentMenu, {
     activate, owner: () => visit?.data, first: parentChoices,
   });
@@ -106,13 +144,97 @@ export function installDirectoryPicker({ list, displayPath, activate, icon }) {
     address.scrollTop = address.scrollHeight;
   }
 
+  function pathMessage(text, invalid = false) {
+    pathStatus.textContent = text;
+    pathStatus.hidden = !text;
+    if (invalid) pathField.setAttribute("aria-invalid", "true");
+    else pathField.removeAttribute("aria-invalid");
+  }
+
+  function closePath(restore = true) {
+    const edit = visit?.pathEdit;
+    if (!edit) return;
+    visit.pathEdit = null;
+    edit.request?.abort();
+    if (pathDialog.open) pathDialog.close();
+    pathField.value = pathBase.textContent = "";
+    pathMessage("");
+    if (restore && dialog.open) {
+      const opener = edit.opener;
+      const target = opener && dialog.contains(opener) && !opener.disabled && !opener.closest("[hidden], [inert]") ? opener : goTo;
+      target.focus({ preventScroll: true });
+    }
+  }
+
+  function editPath(opener = goTo) {
+    const owner = visit;
+    if (!owner?.current() || goTo.disabled || owner.pathEdit || !dialog.open) return;
+    closeParents();
+    const base = owner.data?.path ?? owner.path;
+    pathField.value = base || "";
+    // A relative path keeps the exact host base if the textarea normalizes a carriage return.
+    if (base && pathField.value !== base) pathField.value = ".";
+    owner.pathEdit = { base, root: owner.data?.root, opener, token: {} };
+    pathBase.textContent = base ? "Relative to " + displayPath(base) : "Enter an absolute folder path.";
+    pathGo.disabled = !pathField.value;
+    pathMessage("");
+    pathDialog.showModal();
+    pathField.focus();
+    pathField.select();
+  }
+
+  function pathEdited() {
+    const edit = visit?.pathEdit;
+    if (!edit) return;
+    edit.token = {};
+    edit.request?.abort();
+    edit.request = null;
+    pathGo.disabled = !pathField.value;
+    pathMessage("");
+  }
+
+  async function checkPath() {
+    const owner = visit, edit = owner?.pathEdit;
+    if (!edit || edit.request) return;
+    if (!owner.current()) { close(false); return; }
+    const submitted = pathField.value;
+    const path = hostFolderPath(submitted, edit.base, edit.root);
+    if (!path) { pathMessage(submitted ? "Enter a complete folder path." : "Enter a folder path.", true); return; }
+    const request = edit.request = new AbortController();
+    const current = () => {
+      if (visit !== owner || owner.pathEdit !== edit || edit.request !== request) return false;
+      if (pathField.value === submitted) return true;
+      pathEdited();
+      return false;
+    };
+    pathGo.disabled = true;
+    pathMessage("Checking folder…");
+    try {
+      const result = await readDirectory(path, request.signal);
+      if (!current()) return;
+      if (!owner.current()) { close(false); return; }
+      const position = result.path === owner.data?.path ? {
+        first: owner.listing.first, visible: owner.listing.visible, filter: filter.value, scrollTop: folders.scrollTop,
+      } : null;
+      closePath(false);
+      void navigate(result.path, { confirmed: result, position });
+    } catch (error) {
+      if (!current()) return;
+      if (!owner.current()) { close(false); return; }
+      edit.request = null;
+      pathGo.disabled = false;
+      pathMessage(error.message || "Could not open this folder.", true);
+      pathField.focus({ preventScroll: true });
+    }
+  }
+
   function close(restore = true) {
     if (!visit) return;
     const { opener, parent } = visit;
+    closePath(false);
     clearParents();
     visit.request?.abort();
     visit = undefined;
-    pressedFilter = undefined;
     if (dialog.open) dialog.close();
     folders.replaceChildren();
     paging.hidden = true;
@@ -160,7 +282,7 @@ export function installDirectoryPicker({ list, displayPath, activate, icon }) {
     const cached = owner.listing;
     const matches = cached?.data === data && cached.query === query ? cached.matches :
       data.directories.filter(folder => folderSearchText(folder.name).includes(query));
-    const previousIndex = returning ? matches.findIndex(folder => folder.path === returning.child) : -1;
+    const previousIndex = returning?.child ? matches.findIndex(folder => folder.path === returning.child) : -1;
     const range = folderRange(matches.length, first, visible, previousIndex);
     const listing = owner.listing = { ...range, data, query, matches };
     const fragment = document.createDocumentFragment();
@@ -220,9 +342,20 @@ export function installDirectoryPicker({ list, displayPath, activate, icon }) {
     if (target < 0) filter.focus(); else focusFolder(target);
   }
 
-  async function navigate(path, { parent, select = false, fromChild } = {}) {
+  async function readDirectory(path, signal) {
+    const result = await list(path, signal);
+    if (typeof result?.path !== "string" || !result.path ||
+        (result.parent !== null && typeof result.parent !== "string") ||
+        !Array.isArray(result.directories) ||
+        !result.directories.every(folder => typeof folder?.name === "string" && typeof folder.path === "string"))
+      throw new Error("The session host returned an invalid directory listing.");
+    return result;
+  }
+
+  async function navigate(path, { parent, select = false, fromChild, confirmed, position } = {}) {
     const owner = visit;
     if (!owner || !owner.current()) { close(false); return; }
+    closePath(false);
     clearParents();
     owner.request?.abort();
     const request = new AbortController();
@@ -237,7 +370,7 @@ export function installDirectoryPicker({ list, displayPath, activate, icon }) {
     const previous = saved && saved.child === fromChild ? saved : null;
     owner.parentPath = parent ?? previous?.parent ?? null;
     up.disabled = !owner.parentPath;
-    use.disabled = filter.disabled = true;
+    goTo.disabled = use.disabled = filter.disabled = true;
     if (!select) filter.value = "";
     showPath(path);
     folders.replaceChildren();
@@ -245,14 +378,9 @@ export function installDirectoryPicker({ list, displayPath, activate, icon }) {
     folders.scrollTop = 0;
     message(select ? "Checking directory…" : "Loading folders…");
     try {
-      const result = await list(path, request.signal);
+      const result = confirmed || await readDirectory(path, request.signal);
       if (visit !== owner || request.signal.aborted) return;
       if (!owner.current()) { close(false); return; }
-      if (typeof result?.path !== "string" || !result.path ||
-          (result.parent !== null && typeof result.parent !== "string") ||
-          !Array.isArray(result.directories) ||
-          !result.directories.every(folder => typeof folder?.name === "string" && typeof folder.path === "string"))
-        throw new Error("The session host returned an invalid directory listing.");
       if (select) {
         close(false);
         owner.choose(result.path);
@@ -264,24 +392,25 @@ export function installDirectoryPicker({ list, displayPath, activate, icon }) {
       up.disabled = !result.parent;
       parentButton.disabled = !result.parent || typeof result.root !== "string" ||
         !result.root || !result.parent.startsWith(result.root);
-      use.disabled = filter.disabled = false;
-      const returning = result.path === path ? previous : null;
+      goTo.disabled = use.disabled = filter.disabled = false;
+      const returning = result.path === path ? previous ?? position : null;
       if (returning) filter.value = returning.filter;
       const previousRow = render({ first: returning?.first, visible: returning?.visible, returning });
       if (previousRow) {
         previousRow.dataset.returned = "";
         previousRow.setAttribute("aria-description", "Previously opened folder");
       }
-      if (returning && !previousRow) message("The folder you left is no longer listed.");
+      if (returning?.child && !previousRow) message("The folder you left is no longer listed.");
       if (dialog.contains(document.activeElement) || document.activeElement === document.body) {
         const initial = !returning && matchMedia("(pointer: coarse)").matches ? folders.firstElementChild || use : filter;
-        (previousRow || initial).focus({ preventScroll: true });
+        (previousRow || (position ? goTo : initial)).focus({ preventScroll: true });
         if (previousRow) revealListItem(folders, previousRow);
       }
     } catch (error) {
       if (visit !== owner || request.signal.aborted) return;
       if (!owner.current()) { close(false); return; }
       message(error.message || "Could not list this directory.");
+      goTo.disabled = false;
       retry.hidden = false;
     }
   }
@@ -291,37 +420,37 @@ export function installDirectoryPicker({ list, displayPath, activate, icon }) {
   retry.onclick = () => { if (visit) void navigate(visit.path, { parent: visit.parentPath, fromChild: visit.fromChild }); };
   activate(use, () => { if (visit?.data) void navigate(visit.data.path, { parent: visit.data.parent, select: true }); }, () => visit?.data);
   activate(byId("cancel"), () => close(), () => visit);
+  activate(goTo, editPath, () => !goTo.disabled && visit?.request);
+  activate(pathGo, checkPath, () => !pathGo.disabled && visit?.pathEdit?.token);
+  activate(byId("go-cancel"), () => closePath(), () => visit?.pathEdit);
+  pathField.oninput = pathEdited;
+  onTextEnter(pathField, () => visit?.pathEdit, checkPath);
+  pathDialog.oncancel = event => { event.preventDefault(); closePath(); };
+  pathDialog.onclose = () => { if (!pathDialog.open) closePath(); };
   for (const [id, last] of [["first", false], ["last", true]]) {
     activate(byId(id), () => boundary(last), () => !paging.hidden && visit?.listing);
   }
   filter.oninput = () => { render(); folders.scrollTop = 0; };
-  const plainKey = event => !event.defaultPrevented && !isCompositionKey(event) &&
-    !event.altKey && !event.metaKey && !event.ctrlKey && !event.shiftKey;
-  filter.onblur = () => { pressedFilter = undefined; };
-  filter.addEventListener("keyup", event => {
-    if (event.key !== "Enter") return;
-    const pressed = pressedFilter;
-    pressedFilter = undefined;
-    if (!pressed || !plainKey(event) || visit?.listing !== pressed.listing ||
-        filter.value !== pressed.text || !visit.current()) return;
-    event.preventDefault();
-    const choice = folderFilterChoice(pressed.listing.matches, pressed.text);
+  onTextEnter(filter, () => {
+    if (!filter.value || !visit?.listing || !visit.current()) return null;
+    if (visit.listing.query !== folderSearchText(filter.value)) render();
+    return visit.listing;
+  }, (listing, text) => {
+    const choice = folderFilterChoice(listing.matches, text);
     if (!choice) return;
-    const folder = pressed.listing.matches[choice.index];
+    const folder = listing.matches[choice.index];
     revealFolder(choice.index);
     if (choice.open) openFolder(folder);
     else message("Choose a matching folder to open.");
   });
   dialog.addEventListener("keydown", event => {
-    if (!plainKey(event)) return;
-    if (event.target === filter && event.key === "Enter" && filter.value && visit?.listing) {
+    if (!event.defaultPrevented && !isCompositionKey(event) && !event.altKey && event.shiftKey &&
+        event.ctrlKey !== event.metaKey && event.key.toLowerCase() === "g" && !goTo.disabled) {
       event.preventDefault();
-      if (!event.repeat) {
-        if (visit.listing.query !== folderSearchText(filter.value)) render();
-        pressedFilter = { listing: visit.listing, text: filter.value };
-      }
+      if (!event.repeat) editPath(document.activeElement);
       return;
     }
+    if (!plainKey(event)) return;
     if (!visit?.listing?.matches.length || !["ArrowUp", "ArrowDown", "PageUp", "PageDown", "Home", "End"].includes(event.key)) return;
     const row = event.target;
     if (row === filter && event.key === "ArrowDown") {
