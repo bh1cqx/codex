@@ -8405,6 +8405,8 @@ function renderCatalog(calendarChanged = false) {
     scope: filtered ? JSON.stringify([query, filter, catalogColor, catalogDirectory]) : "",
     searching: Boolean(query), otherAgents,
     preferred, match, agentStates,
+    ringingOwners: ringingIds.length && !accountResetting && catalogOwner === state.catalogAccount
+      ? new Set(ringingIds.filter(id => state.connection !== "connected" || client.hasCatalogMembership(id))) : undefined,
     changed() { visibilityChanged = true; },
   });
   const structureChanged = reconcile(list, catalogEntries(tree, grouping, folds, exactId, preferred));
