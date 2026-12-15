@@ -1016,7 +1016,7 @@ h1 {
   justify-content: flex-end;
   pointer-events: none;
 }
-.catalog-jump-slot:has(#catalog-filter-jump[hidden]) #catalog-group-jump {
+.catalog-jump-slot:has(#catalog-filter-jump[hidden]) :is(#catalog-group-jump, #catalog-agent-fold) {
   display: none;
 }
 .catalog-jump-slot > button {
