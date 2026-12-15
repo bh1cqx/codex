@@ -5344,7 +5344,13 @@ function updateGroupFoldOption(id, expanded) {
 groupingSelect.onchange = (event) => {
   reconnectFilter = null;
   const action = groupingSelect.selectedOptions[0];
-  if (action?.value === "collapse" || action?.value === "expand") {
+  if (action?.value === "collapse-agents") {
+    groupingSelect.value = catalogGrouping;
+    if (frame) renderCatalog();
+    if (!action.disabled && !accountResetting && catalogOwner === state.catalogAccount && catalogIsShown()) {
+      catalogAgentTree.collapseBranches();
+    }
+  } else if (action?.value === "collapse" || action?.value === "expand") {
     groupingSelect.value = catalogGrouping;
     if (frame) renderCatalog();
     if (action.disabled) return;
@@ -8458,6 +8464,8 @@ function renderCatalog(calendarChanged = false) {
   }
   updateGroupFoldOption("collapse-catalog-groups", true);
   updateGroupFoldOption("expand-catalog-groups", false);
+  const agentFolds = $("collapse-agent-branches"), noOpenBranches = Boolean(link) || !catalogAgentTree.canCollapseBranches;
+  if (agentFolds.disabled !== noOpenBranches) agentFolds.disabled = agentFolds.hidden = noOpenBranches;
   refreshGroupChoices();
   if (structureChanged || visibilityChanged) {
     sessionSelection.sync();
