@@ -11,6 +11,8 @@ async function check(browser, width, height, touch) {
   const page = await browser.newPage({ viewport: {width, height}, hasTouch: touch, isMobile: touch });
   const list = page.locator("#session-list");
   const entry = n => list.locator("#session-entry-" + id(n));
+  const row = n => entry(n).locator(":scope > .session-face > .session-row");
+  const rowIssue = n => row(n).locator(".agent-row-issue");
   const toggle = n => list.locator(`button[aria-controls="session-agent-children-${id(n)}"]`);
   const issues = n => toggle(n).locator(".agent-branch-issues");
   const hit = control => touch ? control.tap() : control.click();
@@ -36,7 +38,7 @@ async function check(browser, width, height, touch) {
     row.status = {type:"active",activeFlags:flags};
     send("thread/status/changed",{threadId:row.id,status:row.status});
   }
-  for (const [n, status] of [[2,"completed"],[3,"failed"],[4,"interrupted"],[5,"failed"]]) turn(n,status);
+  for (const [n, status] of [[2,"completed"],[3,"failed"],[4,"interrupted"],[5,"failed"],[6,"interrupted"]]) turn(n,status);
   try {
     page.on("pageerror", e => errors.push(e.message));
     await fixture([], ({id:seq,method,params,peer}) => {
@@ -74,8 +76,29 @@ async function check(browser, width, height, touch) {
     await expect(entry(3)).toHaveCount(0);
     await expect(issues(6)).toBeHidden();
     await hit(toggle(1));
+    await expect(rowIssue(4)).toHaveText("Interrupted");
+    await expect(row(4)).toHaveAccessibleName(/Interrupted/);
+    await expect(row(4).locator(".pill")).toHaveText("Idle");
+    await expect(rowIssue(2)).toHaveCount(0);
+    await expect(rowIssue(3)).toHaveCount(0);
+    await expect(row(3).locator(".row-last-failure")).toHaveText("Last turn failed");
+    const failedTitle = await row(3).locator(".row-title").boundingBox();
+    const failedLabel = await row(3).locator(".row-last-failure").boundingBox();
+    assert(failedLabel.y >= failedTitle.y + failedTitle.height - 1);
+    await expect(rowIssue(6)).toHaveCount(0);
     await expect(issues(2)).toHaveText("1 failed");
     await expect(issues(1)).toHaveText("1 failed · 1 interrupted");
+    const markerBox = await rowIssue(4).boundingBox(), rowBox = await row(4).boundingBox();
+    assert(markerBox.width > 0 && markerBox.x >= rowBox.x - 1 && markerBox.x + markerBox.width <= rowBox.x + rowBox.width + 1);
+    const query = page.locator("#query");
+    await query.fill("interrupted");
+    await expect(rowIssue(4).locator("mark")).toHaveText("Interrupted");
+    await expect(row(2)).toHaveCount(0);
+    await expect(row(6)).toHaveCount(0);
+    await expect(issues(1)).toHaveText("1 interrupted");
+    await query.fill("");
+    await expect(rowIssue(4)).toHaveText("Interrupted");
+    await expect(rowIssue(4).locator("mark")).toHaveCount(0);
     await hit(toggle(1));
     await toggle(1).focus();
 
@@ -85,6 +108,12 @@ async function check(browser, width, height, touch) {
     await expect(issues(1)).not.toHaveAttribute("data-failed","");
     live(4,["waitingOnUserInput"]);
     await expect(issues(1)).toHaveText("1 needs input · 1 awaiting approval");
+    await hit(toggle(1));
+    await expect(rowIssue(4)).toHaveCount(0);
+    await expect(row(4).locator(".pill")).toHaveText("Needs input");
+    await expect(rowIssue(3)).toHaveCount(0);
+    await hit(toggle(1));
+    await toggle(1).focus();
     live(3,["waitingOnUserInput"]);
     await expect(issues(1)).toHaveText("2 need input");
     await expect(toggle(1)).toHaveAttribute("aria-expanded","false");
@@ -121,6 +150,10 @@ async function check(browser, width, height, touch) {
       await hit(entry(1).locator(":scope > .session-face > .session-row"));
       await expect.poll(() => new URL(page.url()).searchParams.get("thread")).toBe(id(1));
       await expect(issues(1)).toHaveText("1 failed");
+      await hit(toggle(1));
+      await expect(rowIssue(3)).toHaveText("Failed");
+      await expect(row(3).locator(".row-last-failure")).toHaveCount(0);
+      await hit(toggle(1));
       const question = {id:"review",type:"agentMessage",delivery:"async",phase:"final_answer",
         text:"Review both?",questions:[{title:"Review both?",options:["Both","One"]}]};
       for (const n of [2,4]) {
@@ -131,6 +164,16 @@ async function check(browser, width, height, touch) {
       }
       await expect(issues(1)).toHaveText("1 needs input · 1 failed");
       await expect(toggle(1)).toHaveAttribute("aria-expanded","false");
+      const later = {id:"close-children",type:"collabAgentToolCall",tool:"wait",status:"completed",senderThreadId:id(1),
+        receiverThreadIds:[id(3),id(4)],agentsStates:{[id(3)]:{status:"shutdown"},[id(4)]:{status:"notFound"}},
+        completedAtMs:700000};
+      parentTurn.items.push(later);
+      send("item/completed",{threadId:id(1),turnId:parentTurn.id,item:later});
+      await expect(issues(1)).toHaveText("1 needs input · 1 stopped · 1 unavailable");
+      await hit(toggle(1));
+      await expect(rowIssue(3)).toHaveText("Stopped");
+      await expect(rowIssue(4)).toHaveText("Unavailable");
+      await expect(row(4).locator(".pill")).toHaveText("Idle");
       assert.deepEqual(writes,["thread/resume"]);
     }
     assert.deepEqual(errors,[]);
