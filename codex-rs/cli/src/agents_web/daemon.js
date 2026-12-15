@@ -8281,6 +8281,42 @@ export function createAgentClient({
     return verify;
   }
 
+  function recoveryHistorySource(threadId) {
+    const verify = historyAccess(threadId);
+    const readTurns = new WeakSet();
+    return {
+      cursor: olderCursor,
+      async read(cursor, signal) {
+        verify();
+        const page = await readScanPage(
+          "thread/turns/list",
+          { ...HISTORY, threadId, cursor },
+          signal,
+        );
+        verify();
+        signal.throwIfAborted();
+        const data = page.data.map((turn) => {
+          const saved = safeTurn(turn);
+          readTurns.add(saved);
+          return saved;
+        });
+        return { data, nextCursor: page.nextCursor };
+      },
+      open(turn) {
+        verify();
+        if (!readTurns.has(turn))
+          throw new Error("Choose a turn from this search.");
+        if (
+          state.historyTurn?.id !== turn.id &&
+          !state.turns.some((t) => t.id === turn.id)
+        ) {
+          state.historyTurn = turn;
+          changed();
+        }
+      },
+    };
+  }
+
   async function worktreeRequest(method, params = {}) {
     const threadId = state.selectedId;
     const cwd = state.thread?.cwd;
@@ -10112,6 +10148,7 @@ export function createAgentClient({
     checkSideAvailability,
     archiveSideConversation,
     loadOlderTurns,
+    recoveryHistorySource,
     get initialHistory() {
       return initialHistory;
     },

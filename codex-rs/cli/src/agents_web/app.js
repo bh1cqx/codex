@@ -19149,7 +19149,7 @@ function showConversationRecovery(reportedId, block) {
     body = el("div", "checkpoint-dialog recovery-dialog");
   const filter = el("input", "answer-field");
   filter.type = "search";
-  const filterLabel = el("label", "", "Find text in loaded turns");
+  const filterLabel = el("label", "", "Find text in history");
   filterLabel.append(filter);
   const select = el("select", "answer-field");
   const selectLabel = el("label", "", "First turn to exclude");
@@ -19158,31 +19158,91 @@ function showConversationRecovery(reportedId, block) {
     status = el("p");
   status.setAttribute("role", "status");
   if (block) {
-    body.append(el("code", "", "conversation_blocked"), el("p", "", block.field
-      ? "Review the reported field and the conversation leading up to the error."
-      : "The provider did not identify a specific message. Review the saved turns to choose where to resume."));
-    if (block.field) body.append(el("strong", "", "Provider field"), el("code", "", block.field));
-    if (block.detail) body.append(el("strong", "", "Provider detail"), el("p", "", block.detail));
+    body.append(
+      el("code", "", "conversation_blocked"),
+      el(
+        "p",
+        "",
+        block.field
+          ? "Review the reported field and the conversation leading up to the error."
+          : "The provider did not identify a specific message. Review the saved turns to choose where to resume.",
+      ),
+    );
+    if (block.field)
+      body.append(
+        el("strong", "", "Provider field"),
+        el("code", "", block.field),
+      );
+    if (block.detail)
+      body.append(
+        el("strong", "", "Provider detail"),
+        el("p", "", block.detail),
+      );
   }
-  const older = button("Load earlier turns", "secondary", () =>
-    busy(older, () => client.loadOlderTurns(undefined, visit)),
+  const earlierMatches = new Map();
+  const owns = () =>
+    modal.open &&
+    body.parentElement === $("dialog-body") &&
+    state.thread?.id === owner &&
+    !state.loadingThread &&
+    visit();
+  const queryText = () => filter.value.trim().toLowerCase();
+  let source,
+    skipToReport,
+    scan,
+    run,
+    progress = "";
+  function stopSearch() {
+    run?.abort();
+    run = null;
+  }
+  function useSelection() {
+    stopSearch();
+    const match = earlierMatches.get(select.value);
+    if (match) source.open(match.turn);
+  }
+  const older = el("button", "secondary");
+  older.type = "button";
+  activateOnEnterRelease(
+    older,
+    () => {
+      if (!owns()) return;
+      if (run) {
+        stopSearch();
+        progress = `Search stopped after ${scan.checked} earlier turns.`;
+        refresh();
+      } else if (queryText()) {
+        void searchEarlier();
+      } else {
+        busy(older, () => client.loadOlderTurns(undefined, owns));
+      }
+    },
+    () => owns() && !older.hidden && (run || queryText() || older),
   );
   const inspect = button("View full turn in conversation", "secondary", () => {
-    if (visit() && select.value)
-      busy(inspect, () =>
-        jumpToTurn(owner, { turnId: select.value }, visit, () => modal.close()),
-      );
+    if (!owns() || !select.value) return;
+    useSelection();
+    busy(inspect, () =>
+      jumpToTurn(owner, { turnId: select.value }, visit, () => modal.close()),
+    );
   });
   body.append(filterLabel, selectLabel, status, older, preview, inspect);
   if (sessionWindow) {
     const main = el("a", "", "Open in main console");
-    main.href = sessionUrl(state.mainId, owner === state.mainId ? null : owner).href;
+    main.href = sessionUrl(
+      state.mainId,
+      owner === state.mainId ? null : owner,
+    ).href;
     body.append(main);
   }
-  const cancel = button("Cancel", "secondary", () => modal.close());
+  const cancel = button("Cancel", "secondary", () => {
+    stopSearch();
+    modal.close();
+  });
   const fork = button("Fork before this turn", "primary", () => {
-    if (!visit() || !select.value) return;
+    if (!owns() || !select.value) return;
     const turnId = select.value;
+    useSelection();
     modal.close();
     busy(fork, async () => {
       if (!visit()) return;
@@ -19194,13 +19254,16 @@ function showConversationRecovery(reportedId, block) {
     "Roll back before this turn…",
     "secondary danger",
     () => {
-      if (visit() && select.value && client.canRevert())
+      if (owns() && select.value && client.canRevert()) {
+        useSelection();
         showCheckpointDialog(select.value, true);
+      }
     },
   );
   const fresh = button("Start empty session", "primary", () => {
-    if (!visit()) return;
+    if (!owns()) return;
     const cwd = state.thread.cwd;
+    stopSearch();
     modal.close();
     busy(fresh, async () => {
       if (!visit()) return;
@@ -19213,22 +19276,109 @@ function showConversationRecovery(reportedId, block) {
     if (!entries.has(turn)) entries.set(turn, recoveryContents(turn));
     return entries.get(turn);
   }
+  function matches(turn, query) {
+    return (
+      !query ||
+      turn.id.toLowerCase().includes(query) ||
+      content(turn).some(([label, text]) =>
+        (label + " " + text).toLowerCase().includes(query),
+      )
+    );
+  }
+  async function searchEarlier() {
+    const query = queryText();
+    if (!query || run || !owns() || state.connection !== "connected") return;
+    const controller = (run = new AbortController());
+    const current = () => run === controller && owns() && queryText() === query;
+    const onClose = () => {
+      if (!owns()) controller.abort();
+    };
+    modal.addEventListener("close", onClose, { signal: controller.signal });
+    try {
+      if (!source) {
+        source = client.recoveryHistorySource(owner);
+        // A turn opened from a link can sit before a gap in the loaded history.
+        skipToReport = Boolean(
+          reportedId && !state.turns.some((turn) => turn.id === reportedId),
+        );
+      }
+      scan ??= {
+        cursor: source.cursor,
+        checked: 0,
+        seen: new Set(),
+        skipToReport,
+      };
+      while (current() && scan.cursor) {
+        progress = `Searching earlier turns… ${scan.checked} checked.`;
+        refresh();
+        const cursor = scan.cursor;
+        const page = await source.read(cursor, controller.signal);
+        if (!current()) return;
+        if (
+          page.nextCursor &&
+          (page.nextCursor === cursor || scan.seen.has(page.nextCursor))
+        )
+          throw new Error("The session returned a repeated history cursor.");
+        scan.seen.add(cursor);
+        scan.cursor = page.nextCursor;
+        let added = 0;
+        for (const turn of page.data) {
+          const order = scan.checked++;
+          if (scan.skipToReport) {
+            if (turn.id === reportedId) scan.skipToReport = false;
+            continue;
+          }
+          if (
+            !earlierMatches.has(turn.id) &&
+            matches(turn, query) &&
+            !checkpointTurns().some(loaded => loaded.id === turn.id)
+          ) {
+            earlierMatches.set(turn.id, { turn, order });
+            added++;
+          }
+        }
+        if (added) {
+          progress =
+            added === 1
+              ? "One earlier matching turn added."
+              : `${added} earlier matching turns added.`;
+          return;
+        }
+      }
+      if (current())
+        progress = scan.skipToReport
+          ? "The reported turn could not be located in saved history."
+          : "Reached the beginning of the session. No additional matches.";
+    } catch (error) {
+      if (current() && !controller.signal.aborted)
+        progress = error.message || "Could not read earlier turns.";
+    } finally {
+      controller.abort();
+      if (run === controller) {
+        run = null;
+        if (owns()) refresh();
+      }
+    }
+  }
   let previousTurns,
     previousEarlier,
     previousQuery,
+    previousMatches,
     previewed,
     previewQuery,
     selected;
   function refresh() {
     if (!visit()) {
+      stopSearch();
       modal.close();
       return;
     }
-    const query = filter.value.trim().toLowerCase();
+    const query = queryText();
     if (
       state.turns !== previousTurns ||
       state.historyTurn !== previousEarlier ||
-      query !== previousQuery
+      query !== previousQuery ||
+      previousMatches !== earlierMatches.size
     ) {
       const choice = select.value || reportedId;
       let turns = checkpointTurns();
@@ -19237,16 +19387,16 @@ function showConversationRecovery(reportedId, block) {
         turns = end < 0 ? [] : turns.slice(0, end + 1);
       }
       const options = [];
-      for (const turn of turns.toReversed()) {
-        if (!turn.id) continue;
+      const loadedIds = new Set(turns.map((turn) => turn.id));
+      const saved = [...earlierMatches.values()]
+        .filter((match) => !loadedIds.has(match.turn.id))
+        .sort((a, b) => a.order - b.order);
+      for (const turn of [
+        ...turns.toReversed(),
+        ...saved.map((match) => match.turn),
+      ]) {
+        if (!turn.id || !matches(turn, query)) continue;
         const parts = content(turn);
-        if (
-          query && !turn.id.toLowerCase().includes(query) &&
-          !parts.some(([label, text]) =>
-            (label + " " + text).toLowerCase().includes(query),
-          )
-        )
-          continue;
         const title =
           parts.find(([label]) => label === "You")?.[1] ||
           parts[0]?.[1] ||
@@ -19273,11 +19423,15 @@ function showConversationRecovery(reportedId, block) {
       previousTurns = state.turns;
       previousEarlier = state.historyTurn;
       previousQuery = query;
+      previousMatches = earlierMatches.size;
     }
-    selected = checkpointTurns().find((turn) => turn.id === select.value);
+    selected =
+      checkpointTurns().find((turn) => turn.id === select.value) ??
+      earlierMatches.get(select.value)?.turn;
     if (selected !== previewed || query !== previewQuery) {
       preview.replaceChildren();
-      if (selected) preview.append(el("strong", "", "Turn ID"), el("pre", "", selected.id));
+      if (selected)
+        preview.append(el("strong", "", "Turn ID"), el("pre", "", selected.id));
       const pattern = sessionSearchPattern(query);
       for (const [label, text] of selected ? content(selected) : []) {
         const excerpt = el("pre");
@@ -19292,10 +19446,23 @@ function showConversationRecovery(reportedId, block) {
       previewed = selected;
       previewQuery = query;
     }
-    older.hidden = !state.hasOlderTurns;
+    const focusedOlder = document.activeElement === older;
+    const olderLabel = run
+      ? "Stop search"
+      : query
+        ? "Search earlier turns"
+        : "Load earlier turns";
+    if (older.textContent !== olderLabel) older.textContent = olderLabel;
+    older.hidden =
+      !run && (query && scan ? !scan.cursor : !state.hasOlderTurns);
+    older.disabled =
+      state.connection !== "connected" || pendingButtons.has(older);
+    if (focusedOlder && older.hidden)
+      (selected ? select : filter).focus({ preventScroll: true });
     fork.hidden = !client.canForkBeforeTurn();
     revert.hidden = !client.canRevert();
     fresh.hidden =
+      Boolean(run) ||
       sessionWindow ||
       diffWindow ||
       fileWindow ||
@@ -19303,14 +19470,30 @@ function showConversationRecovery(reportedId, block) {
     fresh.disabled = state.connection !== "connected";
     inspect.disabled = !selected;
     fork.disabled = !selected || sending.has(owner);
-    revert.disabled = !["completed", "failed", "interrupted"].includes(selected?.status) || sending.has(owner);
-    status.textContent = selected
-      ? "A fork keeps the original session. Both actions exclude the selected turn and all later turns."
-      : query
-        ? "No loaded turns match."
-        : "No saved turn is available at this point.";
+    revert.disabled =
+      !["completed", "failed", "interrupted"].includes(selected?.status) ||
+      sending.has(owner);
+    const message =
+      progress ||
+      (selected
+        ? "A fork keeps the original session. Both actions exclude the selected turn and all later turns."
+        : query
+          ? "No loaded turns match."
+          : "No saved turn is available at this point.");
+    if (status.textContent !== message) status.textContent = message;
   }
-  filter.oninput = select.onchange = refresh;
+  filter.oninput = () => {
+    if (queryText() !== previousQuery) {
+      stopSearch();
+      scan = null;
+      progress = "";
+    }
+    refresh();
+  };
+  select.onchange = () => {
+    if (!run) progress = "";
+    refresh();
+  };
   // Searching the shared form must never submit an earlier dialog's action.
   $("dialog-form").onsubmit = (event) => event.preventDefault();
   dialog(
