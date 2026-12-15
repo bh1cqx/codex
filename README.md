@@ -135,6 +135,8 @@ In **Browse folders**, press **Down Arrow** from the filter to focus the first m
 
 Press **Enter** in **Filter folders** to open the only match or a folder whose name matches the text. The picker prefers the exact spelling and accepts a unique case-insensitive name. If several partial matches remain, Enter focuses a matching row so you can choose. **Use this directory** confirms the current folder.
 
+Use the **Back** and **Forward** arrows in **Choose a directory** to revisit folders with their filter and scroll position. **Alt+Left** and **Alt+Right** do the same. Each visit reads the folder again from the session host. The up arrow goes to the current folder’s filesystem parent. Closing the picker clears its history.
+
 Choose **Go to…** in the folder picker to enter an absolute path or a path relative to the displayed folder. **Ctrl+Shift+G** or **Command+Shift+G** opens the same field. **Go** checks the path on the session host and opens the folder. Canceling or correcting an unavailable path keeps the previous listing. Choose **Use this directory** when you are ready to fill the working-directory field.
 
 When choosing a recent directory, press **Down** from the input to focus the first match. **Home** and **End** move to the first and last matches. **Page Up** and **Page Down** move through a long list a screen at a time. Press **Enter** to choose the focused path.
