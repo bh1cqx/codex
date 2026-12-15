@@ -171,6 +171,7 @@ function navigateSessionTree(event) {
 
 export function installSessionTree({ list, el, icon, reconcile, title, activate, refresh, openRingingTerminal }) {
   const expanded = new Set(), foldedMatches = new Set(), browsed = new Set();
+  const openBranches = [];
   let lastScope, account;
   list.addEventListener("keydown", navigateSessionTree);
 
@@ -254,13 +255,35 @@ export function installSessionTree({ list, el, icon, reconcile, title, activate,
       }
       return families.get(id);
     }
+    function branchState(branch, browsing) {
+      const parentOnly = !browsing && branch.match && !branch.children.length && branch.hiddenChildIds?.length;
+      const wholeFamily = parentOnly && view.otherAgents?.length ? familyFor(branch.id) : null;
+      const family = wholeFamily || branch;
+      const browseFamily = browsing || Boolean(wholeFamily);
+      const revealsMatches = !browseFamily && Boolean(view.scope) && (view.searching || !branch.match);
+      const manual = browseFamily ? browsed : expanded;
+      const folds = revealsMatches ? foldedMatches : manual;
+      const open = revealsMatches ? !folds.has(branch.id) : folds.has(branch.id);
+      return { family, wholeFamily, browseFamily, folds, open };
+    }
+    // A folded ancestor can still remember an open branch below it.
+    openBranches.length = 0;
+    if (view.scope || expanded.size || browsed.size) {
+      const pending = roots.map(branch => ({ branch, browsing: false }));
+      for (const { branch, browsing } of pending) {
+        const mayHaveBrowsedChildren = browsed.size && branch.hiddenChildIds?.length;
+        if (!branch.children.length && !mayHaveBrowsedChildren) continue;
+        const { family, browseFamily, folds, open } = branchState(branch, browsing);
+        if (open && family.children.length) openBranches.push({ id: branch.id, folds });
+        for (const child of family.children) {
+          if (child.children.length || child.hiddenChildIds?.length) pending.push({ branch: child, browsing: browseFamily });
+        }
+      }
+    }
     function wrap(branch, nested = false, browsing = false) {
       const { id, thread, match } = branch;
-      const parentOnly = !browsing && match && !branch.children.length && branch.hiddenChildIds?.length;
-      const wholeFamily = parentOnly && view.otherAgents?.length ? familyFor(id) : null;
-      const family = wholeFamily || branch;
+      const { family, wholeFamily, browseFamily, folds, open } = branchState(branch, browsing);
       const { children, hiddenChildIds, agentsWithBells } = family;
-      const browseFamily = browsing || Boolean(wholeFamily);
       const name = (thread && (agentName(thread) || title(thread))) || `Parent session · ${id.slice(-8)}`;
       const base = match?.row || {
         key: "agent-parent/" + id, version: [view.account, name],
@@ -296,9 +319,9 @@ export function installSessionTree({ list, el, icon, reconcile, title, activate,
           toggle.setAttribute("aria-controls", list.id);
           activate(toggle, () => {
             const folded = toggle.getAttribute("aria-expanded") === "true";
-            if (panel.revealsMatches) {
+            if (panel.folds === foldedMatches) {
               if (folded) foldedMatches.add(id); else foldedMatches.delete(id);
-            } else if (folded) panel.expandedBranches.delete(id); else panel.expandedBranches.add(id);
+            } else if (folded) panel.folds.delete(id); else panel.folds.add(id);
             refresh();
           }, () => toggle.isConnected && !toggle.closest("[hidden], [inert]") && id);
           panel.append(toggle, list);
@@ -306,10 +329,7 @@ export function installSessionTree({ list, el, icon, reconcile, title, activate,
           view.changed();
         }
         const toggle = panel.firstElementChild, list = panel.lastElementChild;
-        // A parent shown only as context reveals the agents that passed the filter.
-        panel.revealsMatches = !browseFamily && Boolean(view.scope) && (view.searching || !match);
-        panel.expandedBranches = browseFamily ? browsed : expanded;
-        const open = panel.revealsMatches ? !foldedMatches.has(id) : panel.expandedBranches.has(id);
+        panel.folds = folds;
         list.toggleAttribute("data-compact", browseFamily || !view.scope);
         const summary = agentBranchSummary(
           children.map(child => view.agentStates.get(child.id)?.outcome),
@@ -353,5 +373,16 @@ export function installSessionTree({ list, el, icon, reconcile, title, activate,
     const labels = agentBellLabels(actions, directoryLabel);
     actions.forEach(({ button }, index) => setBellLabel(button, labels[index]));
   }
-  return { render, updateBellLabels };
+  function collapseBranches() {
+    if (!openBranches.length) return;
+    for (const { id, folds } of openBranches) {
+      if (folds === foldedMatches) folds.add(id);
+      else folds.delete(id);
+    }
+    refresh();
+  }
+  return {
+    render, updateBellLabels, collapseBranches,
+    get canCollapseBranches() { return openBranches.length > 0; },
+  };
 }
