@@ -1,0 +1,354 @@
+const assert = require("node:assert/strict");
+const { chromium, webkit, expect } = require("playwright/test");
+const { fixture, origin } = require("./row-actions.browser.cjs");
+
+const uuid = (n) => "00000000-0000-4000-8000-" + String(n).padStart(12, "0");
+const parent = uuid(1),
+  child = uuid(2);
+const raw =
+  '{"error":{"message":"this conversation cannot be continued","type":"invalid_request_error","param":null,"code":"conversation_blocked"}}';
+function history() {
+  return ["Original request", "Read the build report", "Follow up"].map(
+    (text, i) => ({
+      id: uuid(10 + i),
+      status: i === 2 ? "failed" : "completed",
+      itemsView: "full",
+      items: [
+        {
+          id: "user-" + i,
+          type: "userMessage",
+          content: [{ type: "text", text }],
+        },
+      ],
+      ...(i === 2 ? { error: { message: raw } } : {}),
+      startedAt: 1740000000 + i,
+    }),
+  );
+}
+async function check(browser, width, action) {
+  const touch = width < 500,
+    page = await browser.newPage({
+      viewport: { width, height: 780 },
+      hasTouch: touch,
+      isMobile: touch,
+    });
+  const turns = history(),
+    sessions = new Map([[parent, turns]]),
+    calls = [],
+    errors = [];
+  turns[1].items.push({
+    id: "command-result",
+    type: "commandExecution",
+    command: "read report",
+    status: "completed",
+    exitCode: 0,
+    aggregatedOutput:
+      "Earlier output ".repeat(200) + "Distinctive report excerpt",
+  });
+  if (action === "tool-only")
+    turns[1].items = turns[1].items.filter(
+      (item) => item.type !== "userMessage",
+    );
+  if (action === "menu")
+    turns[2].error = { message: "Different request error" };
+  if (action === "details") {
+    turns[2].error = {
+      message:
+        "HTTP 400: " +
+        JSON.stringify({
+          error: {
+            code: "conversation_blocked",
+            type: "invalid_request_error",
+            param: "input[2]",
+            message: "A previously included item is unavailable.",
+          },
+        }),
+    };
+    turns[1].items.push({
+      id: "tool-reply",
+      type: "mcpToolCall",
+      server: "test",
+      tool: "read",
+      status: "completed",
+      arguments: {},
+      result: {
+        content: [{ type: "text", text: "A distinctive tool response." }],
+      },
+    });
+  }
+  let earlierLoaded = false,
+    socket;
+  const earlier = Promise.withResolvers();
+  const hit = (el) => (touch ? el.tap() : el.press("Enter"));
+  const thread = (id) => ({
+    id,
+    name: id === parent ? "Build review" : "Recovered review",
+    source: "cli",
+    status: { type: "idle" },
+    cwd: "/project",
+    historyMode: "paginated",
+    ephemeral: false,
+    canAcceptDirectInput: true,
+  });
+  try {
+    await fixture([parent], ({ id, method, params, peer }) => {
+      const reply = (result) => peer.send(JSON.stringify({ id, result }));
+      if (method === "initialize") {
+        socket = peer;
+        reply({ userAgent: "codex/0.177.4" });
+      } else if (method === "thread/read" || method === "thread/resume") {
+        const data = sessions.get(params.threadId) || [],
+          partial =
+            action === "first" && params.threadId === parent && !earlierLoaded;
+        reply({
+          thread: thread(params.threadId),
+          initialTurnsPage: {
+            data: (partial ? data.slice(-2) : data).toReversed(),
+            nextCursor: partial ? "older" : null,
+          },
+        });
+      } else if (method === "thread/turns/list") {
+        const data = sessions.get(params.threadId) || [];
+        if (params.cursor === "older")
+          earlier.promise.then(() => {
+            earlierLoaded = true;
+            reply({ data: [turns[0]], nextCursor: null });
+          });
+        else {
+          const partial =
+            action === "first" && params.threadId === parent && !earlierLoaded;
+          reply({
+            data: (partial ? data.slice(-2) : data).toReversed(),
+            nextCursor: partial ? "older" : null,
+          });
+        }
+      } else if (method === "thread/items/list") {
+        const turn = sessions
+          .get(params.threadId)
+          ?.find((t) => params.turnId === t.id);
+        reply({
+          data: turn?.items.toReversed().map((item) => ({ item })) || [],
+          nextCursor: null,
+        });
+      } else if (method === "thread/fork" || method === "web/thread/revert") {
+        calls.push({ method, params });
+        assert.equal(params.threadId, parent);
+        const i = turns.findIndex((t) => t.id === params.beforeTurnId);
+        assert(i >= 0);
+        if (method === "thread/fork") {
+          assert(!("lastTurnId" in params));
+          sessions.set(child, turns.slice(0, i));
+          reply({ thread: thread(child) });
+        } else {
+          assert.equal(params.expectedLatestTurnId, turns.at(-1).id);
+          sessions.set(parent, turns.slice(0, i));
+          reply({ threadId: parent, beforeTurnId: params.beforeTurnId });
+          peer.send(
+            JSON.stringify({
+              method: "thread/reverted",
+              params: { threadId: parent },
+            }),
+          );
+        }
+      } else if (
+        ["turn/start", "turn/steer", "thread/start"].includes(method)
+      ) {
+        calls.push({ method });
+        reply({});
+      } else return false;
+      return true;
+    })(page);
+    page.on("pageerror", (e) => errors.push(e.name));
+    await page.goto(
+      origin +
+        "/?thread=" +
+        parent +
+        (action === "popout" ? "&view=session" : "") +
+        "#token=test",
+    );
+    const open = page.getByRole("button", {
+      name: "Review history and recover…",
+    });
+    if (action === "menu") {
+      await expect(page.locator("#messages .turn-error")).toHaveText(
+        "Different request error",
+      );
+      await expect(
+        page.getByRole("button", { name: "Session actions", exact: true }),
+      ).toBeEnabled();
+      await expect(open).toHaveCount(0);
+      await hit(
+        page.getByRole("button", { name: "Session actions", exact: true }),
+      );
+      await hit(
+        page.getByRole("menuitem", { name: "Review recovery points…" }),
+      );
+      const generic = page.getByRole("dialog", {
+        name: "Review recovery points",
+        exact: true,
+      });
+      await generic.getByRole("searchbox").fill(turns[1].id);
+      await expect(generic.getByLabel("First turn to exclude")).toHaveValue(
+        turns[1].id,
+      );
+      await expect(generic.locator(".recovery-preview")).toContainText(
+        turns[1].id,
+      );
+      await expect(generic).not.toContainText("conversation_blocked");
+      await hit(generic.getByRole("button", { name: "Cancel" }));
+      assert.deepEqual(calls, []);
+      assert.deepEqual(errors, []);
+      return;
+    }
+    await expect(open).toBeVisible();
+    await hit(open);
+    const dialog = page.getByRole("dialog", {
+        name: "Recover blocked conversation",
+      }),
+      select = dialog.getByLabel("First turn to exclude"),
+      search = dialog.getByRole("searchbox");
+    await expect(select).toHaveValue(turns[2].id);
+    if (action === "popout") {
+      const main = dialog.getByRole("link", { name: "Open in main console" });
+      await expect(main).toHaveAttribute("href", origin + "/?thread=" + parent);
+      await main.click();
+      await expect
+        .poll(() => new URL(page.url()).searchParams.get("view"))
+        .toBe(null);
+      await hit(open);
+      await expect(
+        dialog.getByRole("button", { name: "Fork before this turn" }),
+      ).toBeVisible();
+      assert.deepEqual(calls, []);
+      assert.deepEqual(errors, []);
+      return;
+    }
+    if (action === "details") {
+      await expect(dialog).toContainText("input[2]");
+      await expect(dialog).toContainText(
+        "A previously included item is unavailable.",
+      );
+      await search.fill("distinctive tool response");
+      await expect(select).toHaveValue(turns[1].id);
+      await expect(dialog.locator(".recovery-preview mark")).toHaveText(
+        "distinctive tool response",
+      );
+      await hit(dialog.getByRole("button", { name: "Cancel" }));
+      assert.deepEqual(calls, []);
+      assert.deepEqual(errors, []);
+      return;
+    }
+    await expect(dialog).toContainText("did not identify a specific message");
+    await expect(dialog.locator("option:checked")).toContainText(
+      "Reported here",
+    );
+    await search.fill("distinctive report");
+    await expect(select).toHaveValue(turns[1].id);
+    await expect(dialog.locator(".recovery-preview mark")).toHaveText(
+      /distinctive report/i,
+    );
+    await search.fill("");
+    await expect(select).toHaveValue(turns[1].id);
+    if (action === "tool-only") {
+      await hit(
+        dialog.getByRole("button", { name: "Roll back before this turn…" }),
+      );
+      const confirm = page.getByRole("dialog", { name: "Roll back session?" });
+      await expect(confirm).toContainText(turns[1].id);
+      await expect(confirm.getByRole("checkbox")).toHaveCount(0);
+      await hit(
+        confirm.getByRole("button", { name: "Roll back session", exact: true }),
+      );
+      await expect.poll(() => calls.length).toBe(1);
+      assert.deepEqual(sessions.get(parent), [turns[0]]);
+    } else if (action === "first") {
+      await hit(dialog.getByRole("button", { name: "Load earlier turns" }));
+      earlier.resolve();
+      await select.selectOption(turns[0].id);
+      await hit(dialog.getByRole("button", { name: "Fork before this turn" }));
+      await expect
+        .poll(() => new URL(page.url()).searchParams.get("thread"))
+        .toBe(child);
+      assert.deepEqual(sessions.get(child), []);
+      assert.equal(sessions.get(parent).length, 3);
+    } else if (action === "fork") {
+      await hit(
+        dialog.getByRole("button", { name: "View full turn in conversation" }),
+      );
+      await expect(dialog).toBeHidden();
+      await expect(
+        page.locator('[data-turn-start="' + turns[1].id + '"]'),
+      ).toBeFocused();
+      await hit(open);
+      await select.selectOption(turns[1].id);
+      await hit(dialog.getByRole("button", { name: "Fork before this turn" }));
+      await expect
+        .poll(() => new URL(page.url()).searchParams.get("thread"))
+        .toBe(child);
+      assert.deepEqual(sessions.get(child), [turns[0]]);
+      assert.equal(sessions.get(parent).length, 3);
+    } else {
+      await hit(
+        dialog.getByRole("button", { name: "Roll back before this turn…" }),
+      );
+      const confirm = page.getByRole("dialog", { name: "Roll back session?" });
+      await expect(confirm).toContainText("Read the build report");
+      assert.deepEqual(calls, []);
+      await hit(confirm.getByRole("button", { name: "Cancel" }));
+      assert.equal(sessions.get(parent).length, 3);
+      socket.send(
+        JSON.stringify({
+          method: "error",
+          params: {
+            threadId: parent,
+            turnId: turns[2].id,
+            willRetry: false,
+            error: { message: raw },
+          },
+        }),
+      );
+      const notice = page.locator("#notice");
+      await expect(
+        notice.getByRole("button", { name: "Review history" }),
+      ).toBeVisible();
+      await hit(notice.getByRole("button", { name: "Review history" }));
+      await select.selectOption(turns[1].id);
+      await hit(
+        dialog.getByRole("button", { name: "Roll back before this turn…" }),
+      );
+      await hit(
+        confirm.getByRole("button", { name: "Roll back session", exact: true }),
+      );
+      await expect.poll(() => calls.length).toBe(1);
+      assert.deepEqual(sessions.get(parent), [turns[0]]);
+      assert(!sessions.has(child));
+    }
+    assert.equal(calls.length, 1);
+    assert.deepEqual(errors, []);
+  } finally {
+    await page.close();
+  }
+}
+(async () => {
+  const b = await (
+    process.argv.includes("--webkit") ? webkit : chromium
+  ).launch();
+  try {
+    for (const width of [1200, 390])
+      for (const action of [
+        "fork",
+        "rollback",
+        "first",
+        "details",
+        "menu",
+        "tool-only",
+        "popout",
+      ])
+        await check(b, width, action);
+  } finally {
+    await b.close();
+  }
+})().catch((e) => {
+  console.error(e);
+  process.exitCode = 1;
+});
