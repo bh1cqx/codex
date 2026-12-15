@@ -5268,6 +5268,7 @@ resetCatalog.onclick = (event) => {
   }
 };
 const groupingSelect = $("grouping");
+const agentFoldOption = $("collapse-agent-branches"), agentFoldJump = $("catalog-agent-fold");
 let catalogGrouping = groupingSelect.value;
 function creationOrder(grouping) {
   if (grouping === "created") return "desc";
@@ -5341,15 +5342,64 @@ function updateGroupFoldOption(id, expanded) {
     !catalogGroupChoices.some((group) => group.expanded === expanded);
   if (option.disabled !== disabled) option.disabled = option.hidden = disabled;
 }
+function canFoldCatalogAgents() {
+  return !agentFoldOption.disabled && !accountResetting && catalogOwner === state.catalogAccount && catalogIsShown();
+}
+
+function agentFoldPosition(origin) {
+  const catalog = $("catalog"), list = $("session-list"), bounds = catalog.getBoundingClientRect();
+  const slot = agentFoldJump.parentElement.getBoundingClientRect();
+  const bottom = slot.height && slot.top > bounds.top ? Math.min(bounds.bottom, slot.top) : bounds.bottom;
+  const center = (bounds.top + bottom) / 2;
+  const family = origin?.closest("#session-list > li")?.getBoundingClientRect();
+  // Keep a focused family at the edge even when its individual row has just been clipped.
+  const inFamily = family && family.bottom >= bounds.top - 1 && family.top <= bottom + 1;
+  const reading = inFamily ? origin : document.elementsFromPoint(bounds.left + catalog.clientWidth / 2, center)
+    .find(element => list.contains(element));
+  const entry = reading?.closest("#session-list > li") || catalogScrollAnchor()?.row;
+  const anchor = reading?.closest(".session-row, .agent-branch-toggle, .agent-bell-open, .group-toggle")?.getBoundingClientRect();
+  const top = anchor && anchor.bottom > bounds.top && anchor.top < bottom
+    ? anchor.top - bounds.top : center - bounds.top - (anchor?.height || 0) / 2;
+  const group = entry?.matches(".group-row") ? entry.querySelector(".group-toggle")?.dataset.group : undefined;
+  return { id: entry?.id, group, top };
+}
+
+function foldAgentsFromList(origin, position) {
+  if (frame) renderCatalog();
+  const list = $("session-list");
+  if (!canFoldCatalogAgents() || (origin && !list.contains(origin))) return false;
+  const { id, group, top } = position || agentFoldPosition(origin);
+  catalogAgentTree.collapseBranches();
+  function target() {
+    const live = id && $(id);
+    if (live && !live.hidden && list.contains(live)) {
+      const control = live.agentBranch?.firstElementChild || live.querySelector(".session-row");
+      if (control?.getClientRects().length) return control;
+    }
+    if (group) {
+      const heading = list.querySelector(`.group-toggle[data-group="${CSS.escape(group)}"]`);
+      if (heading?.getClientRects().length) return heading;
+    }
+    return activeCatalogFilter();
+  }
+  const control = target();
+  if (control) {
+    control.focus({ preventScroll: true });
+    if (list.contains(control)) {
+      positionCatalogRow(control, top);
+      revealCatalogFocus(target, { top, center: !catalogControlInView(control) });
+    }
+  }
+  return true;
+}
+
 groupingSelect.onchange = (event) => {
   reconnectFilter = null;
   const action = groupingSelect.selectedOptions[0];
   if (action?.value === "collapse-agents") {
     groupingSelect.value = catalogGrouping;
     if (frame) renderCatalog();
-    if (!action.disabled && !accountResetting && catalogOwner === state.catalogAccount && catalogIsShown()) {
-      catalogAgentTree.collapseBranches();
-    }
+    if (canFoldCatalogAgents()) catalogAgentTree.collapseBranches();
   } else if (action?.value === "collapse" || action?.value === "expand") {
     groupingSelect.value = catalogGrouping;
     if (frame) renderCatalog();
@@ -5403,6 +5453,12 @@ $("more-filters").onchange = (event) => {
 if (!sessionWindow && !diffWindow && !fileWindow) {
   const catalog = $("catalog");
   const jump = $("catalog-filter-jump");
+  const currentFold = () => !agentFoldJump.hidden && !jump.hidden && canFoldCatalogAgents() &&
+    JSON.stringify([state.catalogAccount, catalogGrouping, catalogFoldScope(catalogQueryText().trim())]);
+  // Focusing a sticky button can scroll a short touch viewport before its click arrives.
+  activateOnEnterRelease(agentFoldJump, position => {
+    if (currentFold()) foldAgentsFromList(null, position);
+  }, currentFold, () => agentFoldPosition(document.activeElement));
   new ResizeObserver(([entry]) => {
     catalog.style.setProperty(
       "--filter-jump-height",
@@ -5426,6 +5482,7 @@ if (!sessionWindow && !diffWindow && !fileWindow) {
         catalog.scrollHeight - catalog.clientHeight - catalog.scrollTop <= 1 &&
         !pendingTitlePage && !ordinaryCatalogLoad &&
         $("row-menu").hidden && !catalog.querySelector("button:active");
+      if (hide && document.activeElement === agentFoldJump) groupingSelect.focus({ preventScroll: true });
       jump.hidden = hide;
       if (followEnd) catalog.scrollTop = catalog.scrollHeight;
     },
@@ -5438,6 +5495,13 @@ if (!sessionWindow && !diffWindow && !fileWindow) {
   }
   jump.onclick = backToFilters;
   $("session-list").addEventListener("keydown", (event) => {
+    if (event.key === "ArrowLeft" && event.shiftKey && !event.altKey && !event.ctrlKey && !event.metaKey &&
+        !event.defaultPrevented && !isCompositionKey(event) && event.target === document.activeElement &&
+        event.target.matches(".session-row[data-thread-id], .agent-branch-toggle, .agent-bell-open") &&
+        !event.target.closest("[hidden], [inert], [data-swipe-stage]")) {
+      if (event.repeat || foldAgentsFromList(event.target)) event.preventDefault();
+      return;
+    }
     if (
       event.altKey &&
       !event.ctrlKey &&
@@ -8464,8 +8528,14 @@ function renderCatalog(calendarChanged = false) {
   }
   updateGroupFoldOption("collapse-catalog-groups", true);
   updateGroupFoldOption("expand-catalog-groups", false);
-  const agentFolds = $("collapse-agent-branches"), noOpenBranches = Boolean(link) || !catalogAgentTree.canCollapseBranches;
-  if (agentFolds.disabled !== noOpenBranches) agentFolds.disabled = agentFolds.hidden = noOpenBranches;
+  const noOpenBranches = Boolean(link) || !catalogAgentTree.canCollapseBranches;
+  if (agentFoldOption.disabled !== noOpenBranches) {
+    if (noOpenBranches && document.activeElement === agentFoldJump) {
+      const filters = $("catalog-filter-jump");
+      (filters.hidden ? groupingSelect : filters).focus({ preventScroll: true });
+    }
+    agentFoldOption.disabled = agentFoldOption.hidden = agentFoldJump.hidden = noOpenBranches;
+  }
   refreshGroupChoices();
   if (structureChanged || visibilityChanged) {
     sessionSelection.sync();
