@@ -44,6 +44,25 @@ test("unreported outcomes keep the ordinary count; healthy branches have no prob
   assert.equal(agentOutcomeText(new Map([["Unknown",2],["Failed",1]])), "1 failed · 2 unknown");
 });
 
+test("filtered branches keep whole-family progress and count issues in their results", () => {
+  assert.deepEqual(agentBranchSummary(["Interrupted"], ["Completed", "Failed", "Completed", "Completed"]), {
+    progress: "3 of 5 agents completed", issues: "1 interrupted", failed: false,
+  });
+  assert.deepEqual(agentBranchSummary(["Saved"], ["Unknown"]), {progress: "2 agents", issues: "", failed: false});
+  assert.deepEqual(agentBranchSummary([undefined], ["Failed"]), {progress: "0 of 2 agents completed", issues: "", failed: false});
+});
+
+test("hidden siblings count once for their direct parent without adding rows or cyclic edges", () => {
+  const threads = [row(1, 2), row(2, 1), row(3, 1), row(4, 1), row(5, 3), row(6, 3), row(6, 3),
+    { ...row(7, 1), forkedFromId: id(8) }];
+  const roots = sessionForest(entries([threads[4]]), threads, true);
+  assert.deepEqual(shape(roots), [[id(1), [[id(3), [[id(5), []]]]]], [id(2), []]]);
+  assert.deepEqual(roots[0].hiddenChildIds, [id(4)]);
+  assert.deepEqual(roots[0].children[0].hiddenChildIds, [id(6)]);
+  assert.equal(roots[1].hiddenChildIds, undefined);
+  assert.equal(sessionForest(entries([threads[4]]), threads)[0].hiddenChildIds, undefined);
+});
+
 test("out-of-order children and matches retain their direct ancestors", () => {
   const threads = [row(3, 2), row(4, 1), row(2, 1), row(1), row(5)];
   assert.deepEqual(shape(sessionForest(entries(threads), threads)), [[id(1), [[id(2), [[id(3), []]]], [id(4), []]]], [id(5), []]]);
