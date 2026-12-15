@@ -8418,14 +8418,16 @@ function renderCatalog(calendarChanged = false) {
   const preferred = !document.hidden && (filtered || folds.size || agentStates.size)
     ? new Set() : null;
   const menuBeforeLayout = rowMenu.captureRowPosition();
+  const bellActions = !link && ringingOwners?.size ? [] : null;
   const tree = link ? visible : catalogAgentTree.render(visible, threads, {
     account: state.catalogAccount,
     scope: filtered ? JSON.stringify([query, filter, catalogColor, catalogDirectory]) : "",
     searching: Boolean(query), otherAgents,
-    preferred, match, agentStates, ringingOwners,
+    preferred, match, agentStates, ringingOwners, bellActions,
     changed() { visibilityChanged = true; },
   });
   const structureChanged = reconcile(list, catalogEntries(tree, grouping, folds, exactId, preferred));
+  if (bellActions?.length) catalogAgentTree.updateBellLabels(bellActions, compactSessionDirectory);
   const earliestTime = earliest === undefined ? null : list.querySelector(".decision-time[data-earliest]");
   earliestDecision = earliestTime && {
     id: earliestTime.closest(".session-row").dataset.threadId,
