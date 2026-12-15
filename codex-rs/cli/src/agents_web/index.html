@@ -2804,7 +2804,12 @@
           placeholder="Filter folders" autocomplete="off" autocapitalize="none" spellcheck="false"/>
         <button id="host-directory-launch" type="button" class="secondary">Launch directory</button>
       </div>
-      <div id="host-directory-folders" role="group" aria-label="Folders"></div>
+      <div id="host-directory-paging" role="group" aria-label="Folder navigation" hidden>
+        <span id="host-directory-range" aria-live="polite" aria-atomic="true"></span>
+        <button id="host-directory-first" type="button" class="secondary" aria-label="First folder">First</button>
+        <button id="host-directory-last" type="button" class="secondary" aria-label="Last folder">Last</button>
+      </div>
+      <div id="host-directory-folders" role="group" aria-label="Folders" aria-keyshortcuts="ArrowUp ArrowDown PageUp PageDown Home End"></div>
       <p id="host-directory-status" role="status" hidden></p>
       <div class="actions">
         <button id="host-directory-retry" type="button" class="secondary" hidden>Retry</button>
