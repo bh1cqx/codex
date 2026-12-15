@@ -427,6 +427,29 @@
   direction: rtl;
   text-align: left;
 }
+.navigator-option .option-name small.option-agent-path {
+  display: flex;
+  flex-wrap: wrap;
+  column-gap: 0.3em;
+}
+.option-agent-path > span {
+  flex: 1 1 9em;
+  min-width: 0;
+  /* Keep the final agent name visible when the full path is too wide. */
+  direction: rtl;
+  text-align: left;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.option-agent-path > span:has(mark) {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+  direction: ltr;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
 .navigator-option .archive-identity {
   white-space: normal;
   overflow-wrap: anywhere;
