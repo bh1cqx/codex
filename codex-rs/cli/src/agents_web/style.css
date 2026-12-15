@@ -1200,7 +1200,7 @@ kbd {
 .agent-branch-toggle .icon { width: 12px; height: 12px; flex: none; }
 .agent-branch-label { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 8px; min-width: 0; }
 .agent-branch-results { color: var(--muted); font-size: var(--other-font-size, 12px); }
-.agent-branch-issues, .agent-row-issue { color: var(--attention); font-size: var(--other-font-size, 12px); overflow-wrap: anywhere; }
+.agent-branch-issues, .agent-branch-bell, .agent-row-issue { color: var(--attention); font-size: var(--other-font-size, 12px); overflow-wrap: anywhere; }
 .agent-branch-issues[data-failed], .agent-row-issue[data-failed] { color: var(--error); }
 .agent-row-issue { font-weight: 600; }
 .session-row .agent-row-issue { pointer-events: none; }
