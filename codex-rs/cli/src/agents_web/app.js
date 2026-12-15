@@ -19177,6 +19177,46 @@ function recoveryContents(turn) {
   return contents;
 }
 
+function appendRecoveryText(preview, label, value, pattern, index) {
+  const text = value || "";
+  const parts = pattern && catalogMatchParts(text, pattern, "words");
+  const summary = text.length > 1600 ? text.slice(0, 1600) + "…" : text;
+  const truncated = parts ? parts.join("") !== text : summary !== text;
+  const heading = el("strong", "", label);
+  const excerpt = el("pre");
+  const showExcerpt = () => {
+    excerpt.replaceChildren();
+    if (parts) appendSearchMatch(excerpt, parts);
+    else excerpt.textContent = summary;
+  };
+  showExcerpt();
+  if (!truncated) {
+    preview.append(heading, excerpt);
+    return;
+  }
+
+  const group = el("div", "recovery-content");
+  group.setAttribute("role", "group");
+  group.setAttribute("aria-label", label);
+  excerpt.id = "recovery-text-" + index;
+  const toggle = button("Show full text", "secondary", () => {
+    const expand = toggle.getAttribute("aria-expanded") === "false";
+    if (expand) {
+      markCatalogMatch(excerpt, text, pattern);
+      excerpt.querySelector("mark")?.scrollIntoView({ block: "nearest" });
+    } else {
+      showExcerpt();
+      toggle.scrollIntoView({ block: "nearest" });
+    }
+    toggle.setAttribute("aria-expanded", String(expand));
+    toggle.textContent = expand ? "Show excerpt" : "Show full text";
+  });
+  toggle.setAttribute("aria-expanded", "false");
+  toggle.setAttribute("aria-controls", excerpt.id);
+  group.append(heading, toggle, excerpt);
+  preview.append(group);
+}
+
 function showConversationRecovery(reportedId, block) {
   const owner = state.selectedId;
   if (!owner || state.thread?.id !== owner) return;
@@ -19469,15 +19509,10 @@ function showConversationRecovery(reportedId, block) {
       if (selected)
         preview.append(el("strong", "", "Turn ID"), el("pre", "", selected.id));
       const pattern = sessionSearchPattern(query);
-      for (const [label, text] of selected ? content(selected) : []) {
-        const excerpt = el("pre");
-        const parts =
-          query && text && catalogMatchParts(text, pattern, "words");
-        if (parts) appendSearchMatch(excerpt, parts);
-        else
-          excerpt.textContent =
-            text?.length > 1600 ? text.slice(0, 1600) + "…" : text || "";
-        preview.append(el("strong", "", label), excerpt);
+      if (selected) {
+        content(selected).forEach(([label, text], index) =>
+          appendRecoveryText(preview, label, text, pattern, index),
+        );
       }
       previewed = selected;
       previewQuery = query;
