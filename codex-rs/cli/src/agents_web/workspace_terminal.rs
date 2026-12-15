@@ -8,6 +8,7 @@ use super::WebSocket;
 use super::WebSocketStream;
 use super::catalog_membership;
 use super::daemon_rpc;
+use super::fresh_terminal;
 use super::rpc_error;
 use super::workspace_routing_ready;
 use anyhow::Context;
@@ -25,11 +26,13 @@ use serde_json::json;
 use std::borrow::Cow;
 use std::path::Path;
 use std::time::Duration;
+use uuid::Uuid;
 
 const PROCESS: &str = "workspace-terminal";
 const START: &str = "terminal-process";
 const READY: &str = "terminal-ready";
 const DIRECTORY: &str = "terminal-session-directory";
+const LIVE_DIRECTORY: &str = "terminal-live-session-directory";
 const OUTPUT_WINDOW: usize = 256 * 1024;
 const MAX_INPUT: usize = 64 * 1024;
 
@@ -37,6 +40,7 @@ pub(super) struct Open {
     id: RequestId,
     size: Size,
     thread_id: Option<ThreadId>,
+    session_ticket: Option<Uuid>,
 }
 
 impl Open {
@@ -47,17 +51,20 @@ impl Open {
             rows: u16,
             cols: u16,
             thread_id: Option<ThreadId>,
+            session_ticket: Option<Uuid>,
         }
         let Params {
             rows,
             cols,
             thread_id,
+            session_ticket,
         } = serde_json::from_value(request.params.clone()?).ok()?;
         let size = Size { rows, cols };
-        size.valid().then(|| Self {
+        (size.valid() && (session_ticket.is_none() || thread_id.is_some())).then(|| Self {
             id: request.id.clone(),
             size,
             thread_id,
+            session_ticket,
         })
     }
 }
@@ -120,18 +127,21 @@ async fn start_shell(
     Ok(())
 }
 
-fn session_directory(reply: &Value, thread: ThreadId) -> Option<&str> {
-    if !reply["error"].is_null() {
-        return None;
-    }
-    let row = catalog_membership::indexed_row(reply.get("result")?, thread).ok()??;
-    if row["ephemeral"] != false || row["archived"] == true || !row["attachedToThreadId"].is_null()
-    {
-        return None;
-    }
-    row["cwd"]
+fn session_directory(reply: &Value, thread: ThreadId) -> anyhow::Result<Option<&str>> {
+    anyhow::ensure!(reply["error"].is_null(), "Could not read the session list");
+    let result = reply.get("result").context("Missing session list")?;
+    let Some(row) = catalog_membership::indexed_row(result, thread)? else {
+        return Ok(None);
+    };
+    anyhow::ensure!(
+        row["ephemeral"] == false && row["archived"] != true && row["attachedToThreadId"].is_null(),
+        "Unavailable session"
+    );
+    let cwd = row["cwd"]
         .as_str()
         .filter(|cwd| Path::new(cwd).is_absolute() && !cwd.contains('\0'))
+        .context("Invalid session directory")?;
+    Ok(Some(cwd))
 }
 
 #[derive(Deserialize)]
@@ -238,11 +248,13 @@ pub(super) async fn serve(
     mut daemon: WebSocketStream<UnixStream>,
     cwd: &str,
     open: Open,
+    fresh: &fresh_terminal::Directories,
 ) -> anyhow::Result<()> {
     let Open {
         id,
         size,
         thread_id,
+        session_ticket,
     } = open;
     let capabilities = if thread_id.is_some() {
         json!({"experimentalApi":true})
@@ -271,6 +283,7 @@ pub(super) async fn serve(
         .await?;
     let mut cwd = Cow::Borrowed(cwd);
     let mut directory_request = thread_id;
+    let mut lookup_id = DIRECTORY;
     if let Some(thread) = directory_request {
         if catalog_membership::account_lookup(&initialized)
             != catalog_membership::AccountLookup::Indexed
@@ -332,15 +345,31 @@ pub(super) async fn serve(
                         in_flight += data.len();
                         event(&mut browser, json!({"method":"web/terminal/output","params":{"data":data}})).await?;
                     } else if method == "account/updated" && !workspace_routing_ready(params) {
+                        fresh.clear();
                         event(&mut browser, json!({"method":"web/terminal/accountChanged"})).await?;
                         break;
                     }
-                } else if msg["id"] == DIRECTORY && let Some(thread) = directory_request.take() {
-                    let Some(directory) = session_directory(&msg, thread) else {
+                } else if msg["id"] == lookup_id && let Some(thread) = directory_request {
+                    let directory = if lookup_id == DIRECTORY {
+                        match session_directory(&msg, thread) {
+                            Ok(Some(cwd)) => Some(cwd.to_owned()),
+                            Ok(None) if fresh.available(session_ticket, thread) => {
+                                // A session started in the selected folder may have no saved history yet.
+                                lookup_id = LIVE_DIRECTORY;
+                                daemon.send(DaemonMessage::text(json!({"id":lookup_id,"method":"thread/read","params":{"threadId":thread,"includeTurns":false}}).to_string())).await?;
+                                continue;
+                            }
+                            _ => None,
+                        }
+                    } else {
+                        fresh.confirmed_cwd(session_ticket, thread, &msg)
+                    };
+                    let Some(directory) = directory else {
                         browser.send(BrowserMessage::text(rpc_error(Some(&id), -32000, "The session working directory is unavailable."))).await?;
                         break;
                     };
-                    cwd = Cow::Owned(directory.to_owned());
+                    directory_request = None;
+                    cwd = Cow::Owned(directory);
                     start_shell(&mut daemon, shell.executable(), &cwd, size).await?;
                 } else if msg["id"] == START && directory_request.is_none() {
                     if !ready && let Some(message) = msg["error"]["message"].as_str() {
@@ -380,7 +409,7 @@ mod tests {
         let row = json!({"id":id,"cwd":"/example/project","ephemeral":false});
         let page = |row| json!({"result":{"data":[row],"nextCursor":null}});
         assert_eq!(
-            session_directory(&page(row.clone()), id),
+            session_directory(&page(row.clone()), id).unwrap(),
             Some("/example/project")
         );
         for (field, value) in [
@@ -392,14 +421,19 @@ mod tests {
         ] {
             let mut changed = row.clone();
             changed[field] = value;
-            assert!(session_directory(&page(changed), id).is_none());
+            assert!(session_directory(&page(changed), id).is_err());
         }
         assert!(
-            session_directory(&json!({"result":{"data":[row],"nextCursor":"more"}}), id).is_none()
+            session_directory(&json!({"result":{"data":[row],"nextCursor":"more"}}), id).is_err()
         );
         let mut failed = page(row);
         failed["error"] = json!({"code":-32000,"message":"Unavailable"});
-        assert!(session_directory(&failed, id).is_none());
+        assert!(session_directory(&failed, id).is_err());
+        assert!(
+            session_directory(&json!({"result":{"data":[],"nextCursor":null}}), id)
+                .unwrap()
+                .is_none()
+        );
     }
 
     #[test]
