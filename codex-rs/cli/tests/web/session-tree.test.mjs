@@ -1,11 +1,31 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { sessionForest, spawnedSessionParent } from "../../src/agents_web/session-tree.js";
+import { agentBranchSummary, agentOutcomeText, sessionForest, spawnedSessionParent } from "../../src/agents_web/session-tree.js";
 
 const id = n => "00000000-0000-4000-8000-" + String(n).padStart(12, "0");
 const row = (n, parent) => ({ id: id(n), ...(parent && { parentThreadId: id(parent) }) });
 const entries = rows => rows.map(thread => ({ thread }));
 const shape = nodes => nodes.map(n => [n.id, shape(n.children)]);
+
+test("branch summaries count direct outcomes and pending requests", () => {
+  assert.deepEqual(agentBranchSummary(["Completed", "Failed", "Interrupted"]), {
+    progress: "1 of 3 agents completed", issues: "1 failed · 1 interrupted", failed: true,
+  });
+  assert.deepEqual(agentBranchSummary(["Needs input", "Needs input", "Waiting for approval", "Stopped", "Unavailable"]), {
+    progress: "0 of 5 agents completed", issues: "2 need input · 1 awaiting approval · 1 stopped · 1 unavailable", failed: false,
+  });
+  assert.equal(agentBranchSummary(["Needs input"]).issues, "1 needs input");
+  assert.equal(agentBranchSummary(["Waiting for approval", "Waiting for approval"]).issues, "2 awaiting approval");
+});
+
+test("unreported outcomes keep the ordinary count; healthy branches have no problem text", () => {
+  assert.deepEqual(agentBranchSummary([null, "Unknown", "Idle", "Saved"]), {
+    progress: "4 agents", issues: "", failed: false,
+  });
+  assert.deepEqual(agentBranchSummary(["Completed"]), {progress:"1 of 1 agent completed",issues:"",failed:false});
+  assert.equal(agentBranchSummary(["Starting", "Running"]).issues, "");
+  assert.equal(agentOutcomeText(new Map([["Unknown",2],["Failed",1]])), "1 failed · 2 unknown");
+});
 
 test("out-of-order children and matches retain their direct ancestors", () => {
   const threads = [row(3, 2), row(4, 1), row(2, 1), row(1), row(5)];
