@@ -716,6 +716,10 @@ h2:focus {
 .account-usage:not([hidden]) + .connection {
   margin-left: 0;
 }
+.account-usage .spend-warning {
+  color: var(--attention);
+  font-weight: 650;
+}
 .usage-window strong {
   color: var(--on-bar);
   font-weight: 650;
