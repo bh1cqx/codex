@@ -159,6 +159,8 @@ When a filter shows part of an agent family, its completion count still covers a
 
 When an agent’s background terminal rings, its ancestor branches show how many agents have unread terminal bells. The tree stays folded. Expand the marked branches and choose the ringing terminal on the agent’s row to read it. The count covers agents you can reach through that branch in the current view.
 
+Choose the terminal icon beside an agent count to open the oldest unread bell in that branch. The icon’s label names the agent. You can read the shell’s output with the branch folded, including after the shell has exited.
+
 If a text search matches a parent session alone, expand **Browse child agents** under its row to see its family. Nested branches start collapsed. The query and match count stay in place, and directory, color and status filters still apply.
 
 The session list shows **Last active**. Hover over a time to see the exact local date and time. **New session** lists recent directories by the last activity in each one.
