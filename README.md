@@ -293,6 +293,8 @@ On desktop, select **Pop out** in the conversation header to open that session i
 
 Choose **Fork through this turn** beside a completed turn to start a new session that includes its answer. To revisit the conversation a saved fork came from, open the fork in the main window and choose **Session actions → Open source session**. Browser Back returns to the fork and its draft.
 
+If the provider reports `conversation_blocked`, choose **Review history and recover…** on the failed turn, or **Review history** in the error notice. You can also open **Session actions → Review recovery points…** after dismissing the error. Search the loaded prompts, replies, tool activity or turn IDs, or load earlier turns. **Reported here** marks the turn that received the error. The provider may supply a field or an explanation. Choose the first turn to exclude. **Fork before this turn** opens a new session with the earlier history. **Roll back before this turn…** asks for confirmation before removing that turn and everything after it from the original session. Workspace files keep their current contents.
+
 Choose **Find child agents** in a saved session’s row menu or **Session actions** to see the agents it started, including agents from older turns. Open a result to read its conversation, or choose **Load more child agents** for another page.
 
 When a spawned agent’s row records its parent, choose **Open parent session** from the row menu. The console checks the current account’s session list before opening the parent. From the agent’s conversation, choose **Session actions → Open parent session**. Read-only agents also have an **Open parent** button beside the composer. Browser Back returns to the agent or list you were reading.
