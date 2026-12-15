@@ -157,6 +157,8 @@ Spawned agents appear under the session that created them. Choose the agent coun
 
 When a filter shows part of an agent family, its completion count still covers all known direct children. The branch also shows how many children appear in the results, including children with a matching descendant. Issue counts cover those children.
 
+When an agent’s background terminal rings, its ancestor branches show how many agents have unread terminal bells. The tree stays folded. Expand the marked branches and choose the ringing terminal on the agent’s row to read it. The count covers agents you can reach through that branch in the current view.
+
 If a text search matches a parent session alone, expand **Browse child agents** under its row to see its family. Nested branches start collapsed. The query and match count stay in place, and directory, color and status filters still apply.
 
 The session list shows **Last active**. Hover over a time to see the exact local date and time. **New session** lists recent directories by the last activity in each one.
