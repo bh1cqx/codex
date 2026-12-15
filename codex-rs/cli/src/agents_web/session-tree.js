@@ -25,14 +25,20 @@ export function agentRowIssue(outcome, statusKey, lastTurnFailed) {
   return ["Interrupted", "Stopped", "Unavailable"].includes(outcome) ? outcome : "";
 }
 
-export function agentBranchSummary(statuses) {
+export function agentBranchSummary(statuses, hiddenStatuses = []) {
   const counts = new Map();
   for (const status of statuses) {
     if (confirmedAgentOutcome(status))
       counts.set(status, (counts.get(status) || 0) + 1);
   }
-  const count = `${statuses.length} ${statuses.length === 1 ? "agent" : "agents"}`;
-  const progress = counts.size ? `${counts.get("Completed") || 0} of ${count} completed` : count;
+  let completed = counts.get("Completed") || 0, hasOutcome = counts.size > 0;
+  for (const status of hiddenStatuses) {
+    if (status === "Completed") completed++;
+    if (confirmedAgentOutcome(status)) hasOutcome = true;
+  }
+  const total = statuses.length + hiddenStatuses.length;
+  const count = `${total} ${total === 1 ? "agent" : "agents"}`;
+  const progress = hasOutcome ? `${completed} of ${count} completed` : count;
   const input = counts.get("Needs input"), approval = counts.get("Waiting for approval");
   const issues = [
     input && (input === 1 ? "1 needs input" : `${input} need input`),
@@ -43,7 +49,7 @@ export function agentBranchSummary(statuses) {
 }
 
 // Include the ancestry of matches, even when a parent is outside the current catalog page.
-export function sessionForest(entries, threads) {
+export function sessionForest(entries, threads, includeHiddenChildren = false) {
   const known = new Map(threads.map(thread => [thread.id, thread]));
   const matches = new Map(entries.map(entry => [entry.thread.id, entry]));
   const nodes = new Map(), resolved = new Set(), roots = [];
@@ -68,6 +74,16 @@ export function sessionForest(entries, threads) {
       if (!parent || (cycle >= 0 && i >= cycle)) roots.push(child);
       else parent.children.push(child);
       resolved.add(child.id);
+    }
+  }
+  if (includeHiddenChildren && nodes.size) {
+    for (const thread of known.values()) {
+      if (nodes.has(thread.id)) continue;
+      const parent = nodes.get(spawnedSessionParent(thread));
+      if (parent?.children.length) {
+        parent.hiddenChildIds ??= [];
+        parent.hiddenChildIds.push(thread.id);
+      }
     }
   }
   return roots;
@@ -131,7 +147,7 @@ export function installSessionTree({ list, el, icon, reconcile, title, activate,
       lastScope = view.scope;
       foldedMatches.clear();
     }
-    const roots = sessionForest(entries, threads);
+    const roots = sessionForest(entries, threads, Boolean(view.scope));
     function wrap(branch, nested = false) {
       const { id, thread, match, children } = branch;
       const name = (thread && (agentName(thread) || title(thread))) || `Parent session · ${id.slice(-8)}`;
@@ -159,7 +175,7 @@ export function installSessionTree({ list, el, icon, reconcile, title, activate,
         if (!panel) {
           panel = node.agentBranch = el("div", "agent-branch");
           const toggle = el("button", "agent-branch-toggle"), label = el("span", "agent-branch-label");
-          label.append(el("span"), " ", el("span", "agent-branch-issues"));
+          label.append(el("span"), " ", el("small", "agent-branch-results"), " ", el("span", "agent-branch-issues"));
           toggle.type = "button";
           toggle.setAttribute("aria-keyshortcuts", "ArrowLeft ArrowRight");
           toggle.append(icon("chevron"), label);
@@ -182,13 +198,20 @@ export function installSessionTree({ list, el, icon, reconcile, title, activate,
         panel.revealsMatches = Boolean(view.scope) && (view.searching || !match);
         const open = panel.revealsMatches ? !foldedMatches.has(id) : expanded.has(id);
         list.toggleAttribute("data-compact", !view.scope);
-        const summary = agentBranchSummary(children.map(child => view.agentStates.get(child.id)?.outcome));
-        const [progress, issues] = toggle.lastElementChild.children;
+        const summary = agentBranchSummary(
+          children.map(child => view.agentStates.get(child.id)?.outcome),
+          branch.hiddenChildIds?.map(id => view.agentStates.get(id)?.outcome),
+        );
+        const resultCount = branch.hiddenChildIds
+          ? `${children.length} ${children.length === 1 ? "child" : "children"} in results` : "";
+        const [progress, results, issues] = toggle.lastElementChild.children;
         if (progress.textContent !== summary.progress) progress.textContent = summary.progress;
+        if (results.textContent !== resultCount) results.textContent = resultCount;
+        results.hidden = !resultCount;
         if (issues.textContent !== summary.issues) issues.textContent = summary.issues;
         issues.hidden = !summary.issues;
         issues.toggleAttribute("data-failed", summary.failed);
-        const description = summary.issues ? summary.progress + ", " + summary.issues : summary.progress;
+        const description = [summary.progress, resultCount, summary.issues].filter(Boolean).join(", ");
         toggle.setAttribute("aria-label", description + " · " + name);
         toggle.setAttribute("aria-expanded", String(open));
         list.setAttribute("aria-label", "Agents spawned by " + name);
