@@ -186,16 +186,24 @@ function bindEnterRelease(button, owner = () => button, activate = () => button.
   });
 }
 
-export function activateOnEnterRelease(button, activate, owner = () => button) {
-  let pointerOwner;
+export function activateOnEnterRelease(button, activate, owner = () => button, capturePointer) {
+  let pointerOwner, pointerContext;
   button.addEventListener("pointerdown", event => {
-    if (event.isPrimary && event.button === 0) pointerOwner = owner();
+    if (event.isPrimary && event.button === 0) {
+      pointerOwner = owner();
+      pointerContext = capturePointer && pointerOwner ? capturePointer() : undefined;
+    }
   });
-  button.addEventListener("pointercancel", () => { pointerOwner = null; });
+  button.addEventListener("pointercancel", () => { pointerOwner = null; pointerContext = undefined; });
   button.onclick = event => {
     const changed = event.detail > 0 && pointerOwner && pointerOwner !== owner();
+    const context = event.detail > 0 ? pointerContext : undefined;
     pointerOwner = null;
-    if (!changed) activate();
+    pointerContext = undefined;
+    if (!changed) {
+      if (capturePointer) activate(context);
+      else activate();
+    }
   };
   bindEnterRelease(button, owner, activate);
 }
