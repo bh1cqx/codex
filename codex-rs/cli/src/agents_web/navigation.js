@@ -2658,6 +2658,17 @@ function matchAt(text, index, after, excerpt) {
 export function catalogMatchParts(text, match, excerpt) {
   return catalogMatch(text, match, excerpt)?.parts ?? null;
 }
+export function markCatalogMatch(parent, text, match, excerpt = false) {
+  const parts = catalogMatchParts(text, match, excerpt);
+  if (!parts) {
+    if (parent.childNodes.length !== 1 || parent.firstChild.nodeValue !== text)
+      parent.textContent = text;
+    return false;
+  }
+  if (parent.firstChild) parent.replaceChildren();
+  appendSearchMatch(parent, parts);
+  return true;
+}
 export function appendSearchMatch(node, [before, match, after]) {
   const mark = document.createElement("mark");
   mark.textContent = match;
