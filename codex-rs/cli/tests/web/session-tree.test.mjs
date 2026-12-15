@@ -63,6 +63,13 @@ test("hidden siblings count once for their direct parent without adding rows or 
   assert.equal(sessionForest(entries([threads[4]]), threads)[0].hiddenChildIds, undefined);
 });
 
+test("a parent-only match retains its direct agent identities for browsing", () => {
+  const threads = [row(1), row(2, 1), row(3, 2), row(4, 1), row(5), { ...row(6, 1), archived: true }];
+  const roots = sessionForest(entries([threads[0]]), threads, true);
+  assert.deepEqual(shape(roots), [[id(1), []]]);
+  assert.deepEqual(roots[0].hiddenChildIds, [id(2), id(4)]);
+});
+
 test("out-of-order children and matches retain their direct ancestors", () => {
   const threads = [row(3, 2), row(4, 1), row(2, 1), row(1), row(5)];
   assert.deepEqual(shape(sessionForest(entries(threads), threads)), [[id(1), [[id(2), [[id(3), []]]], [id(4), []]]], [id(5), []]]);
