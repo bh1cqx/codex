@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { agentBranchSummary, agentOutcomeText, agentRowIssue, sessionForest, spawnedSessionParent } from "../../src/agents_web/session-tree.js";
+import { agentBranchSummary, agentOutcomeText, agentRowIssue, confirmedAgentOutcome, sessionForest, spawnedSessionParent } from "../../src/agents_web/session-tree.js";
 
 const id = n => "00000000-0000-4000-8000-" + String(n).padStart(12, "0");
 const row = (n, parent) => ({ id: id(n), ...(parent && { parentThreadId: id(parent) }) });
@@ -34,6 +34,8 @@ test("branch summaries count direct outcomes and pending requests", () => {
 });
 
 test("unreported outcomes keep the ordinary count; healthy branches have no problem text", () => {
+  assert.deepEqual([null, "Unknown", "Idle", "Saved", "Completed", "Interrupted"].map(confirmedAgentOutcome),
+    ["", "", "", "", "Completed", "Interrupted"]);
   assert.deepEqual(agentBranchSummary([null, "Unknown", "Idle", "Saved"]), {
     progress: "4 agents", issues: "", failed: false,
   });

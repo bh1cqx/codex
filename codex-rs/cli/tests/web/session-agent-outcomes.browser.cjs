@@ -13,6 +13,14 @@ async function check(browser, width, height, touch) {
   const entry = n => list.locator("#session-entry-" + id(n));
   const row = n => entry(n).locator(":scope > .session-face > .session-row");
   const rowIssue = n => row(n).locator(".agent-row-issue");
+  const finder = page.locator("#navigator");
+  const search = finder.getByRole("combobox");
+  const options = finder.locator(".navigator-option");
+  async function find(term) {
+    if (touch) await page.locator("#switch-session").tap();
+    else await page.keyboard.press("Control+k");
+    await search.fill(term);
+  }
   const toggle = n => list.locator(`button[aria-controls="session-agent-children-${id(n)}"]`);
   const issues = n => toggle(n).locator(".agent-branch-issues");
   const hit = control => touch ? control.tap() : control.click();
@@ -24,7 +32,7 @@ async function check(browser, width, height, touch) {
       ...(parent && {parentThreadId:id(parent),threadSource:"subagent"})};
   });
   const turns = new Map(), writes = [], errors = [];
-  let socket;
+  let socket, foreign = false, savedReplies = 0;
   const send = (method, params) => socket.send(JSON.stringify({method,params}));
   function turn(n, status, sequence = 1) {
     const value = {id:"turn-"+n+"-"+sequence,status,items:[],startedAt:sequence*100};
@@ -50,12 +58,16 @@ async function check(browser, width, height, touch) {
         respond({palette:"github",mobileFontSizes:{other:24}});
       } else if (method === "thread/list") {
         const kinds = params.sourceKinds || [];
-        const data = rows.filter(row => !params.sectionId && !params.archived &&
+        const data = rows.filter(row => (!foreign || row.id === id(6)) && !params.sectionId && !params.archived &&
           (!params.includedThreadIds || params.includedThreadIds.includes(row.id)) &&
           (!params.parentThreadId || params.parentThreadId === row.parentThreadId) &&
           (kinds.length ? kinds.includes(row.parentThreadId ? "subAgent" : "cli") ||
             (row.parentThreadId && kinds.includes("subAgentThreadSpawn")) : row.source === "cli"));
         respond({data,nextCursor:null});
+      } else if (method === "thread/search") {
+        const hit = !foreign && params.searchTerm === "interrupted";
+        if (hit) savedReplies++;
+        respond({data:hit ? [{thread:{...rows[3],status:{type:"notLoaded"}},snippet:"An interrupted read."}] : [],nextCursor:null});
       } else if (method === "thread/turns/list") {
         respond({data:turns.has(params.threadId) ? [turns.get(params.threadId)] : [],nextCursor:null});
       } else if (method === "thread/read" || method === "thread/resume") {
@@ -102,11 +114,38 @@ async function check(browser, width, height, touch) {
     await hit(toggle(1));
     await toggle(1).focus();
 
+    await find("inteRRupt");
+    const appendix = options.filter({hasText: "Appendix"});
+    await expect(options).toHaveCount(1);
+    await expect(appendix.getByText("Agent outcome · Interrupted")).toBeVisible();
+    await expect(appendix.locator("mark")).toHaveText("Interrupt");
+    await expect(appendix.locator(".pill")).toHaveText("Idle");
+    await search.fill("completed");
+    await expect(options).toHaveCount(1);
+    await expect(options.filter({hasText:"Research"}).locator("mark")).toHaveText("Completed");
+    await search.fill("last turn failed");
+    await expect(options).toHaveCount(2);
+    await expect(options.locator("mark")).toHaveText(["Last turn failed", "Last turn failed"]);
+    await search.fill("interrupted");
+    await expect.poll(() => savedReplies).toBe(1);
+    await expect(finder.getByRole("button", {name:"Find matches in Appendix"})).toBeVisible();
+    await expect(options).toHaveCount(1);
+    await expect(appendix.locator("mark")).toHaveText("Interrupted");
+    await expect(appendix.locator(".pill")).toHaveText("Idle");
+
     // A new live request supersedes a previous turn's outcome in the same child.
     live(3,["waitingOnApproval"]);
     await expect(issues(1)).toHaveText("1 awaiting approval · 1 interrupted");
     await expect(issues(1)).not.toHaveAttribute("data-failed","");
     live(4,["waitingOnUserInput"]);
+    await expect(appendix.getByText(/Agent outcome/)).toHaveCount(0);
+    await expect(appendix.locator(".pill")).toHaveText("Needs input");
+    await search.fill("inteRRupt");
+    await expect(appendix).toHaveCount(0);
+    await search.fill("needs input");
+    await expect(appendix.locator(".pill mark")).toHaveText("Needs input");
+    await expect(appendix.getByText(/Agent outcome/)).toHaveCount(0);
+    await page.keyboard.press("Escape");
     await expect(issues(1)).toHaveText("1 needs input · 1 awaiting approval");
     await hit(toggle(1));
     await expect(rowIssue(4)).toHaveCount(0);
@@ -142,13 +181,13 @@ async function check(browser, width, height, touch) {
     await expect(issues(1)).toBeHidden();
     await expect(toggle(1)).toHaveAttribute("aria-expanded","false");
     assert.deepEqual(writes,[]);
+    // The selected parent's newer observation also applies while the finder is open.
+    const parentTurn = turn(1,"completed",5);
+    parentTurn.items = [{id:"wait",type:"collabAgentToolCall",tool:"wait",status:"completed",senderThreadId:id(1),
+      receiverThreadIds:[id(3)],agentsStates:{[id(3)]:{status:"errored"}},completedAtMs:510000}];
+    await hit(row(1));
+    await expect.poll(() => new URL(page.url()).searchParams.get("thread")).toBe(id(1));
     if (!touch) {
-      // The selected parent's newer observation also applies to its catalog summary.
-      const parentTurn = turn(1,"completed",5);
-      parentTurn.items = [{id:"wait",type:"collabAgentToolCall",tool:"wait",status:"completed",senderThreadId:id(1),
-        receiverThreadIds:[id(3)],agentsStates:{[id(3)]:{status:"errored"}},completedAtMs:510000}];
-      await hit(entry(1).locator(":scope > .session-face > .session-row"));
-      await expect.poll(() => new URL(page.url()).searchParams.get("thread")).toBe(id(1));
       await expect(issues(1)).toHaveText("1 failed");
       await hit(toggle(1));
       await expect(rowIssue(3)).toHaveText("Failed");
@@ -164,17 +203,39 @@ async function check(browser, width, height, touch) {
       }
       await expect(issues(1)).toHaveText("1 needs input · 1 failed");
       await expect(toggle(1)).toHaveAttribute("aria-expanded","false");
-      const later = {id:"close-children",type:"collabAgentToolCall",tool:"wait",status:"completed",senderThreadId:id(1),
-        receiverThreadIds:[id(3),id(4)],agentsStates:{[id(3)]:{status:"shutdown"},[id(4)]:{status:"notFound"}},
-        completedAtMs:700000};
-      parentTurn.items.push(later);
-      send("item/completed",{threadId:id(1),turnId:parentTurn.id,item:later});
+    }
+    const later = {id:"close-children",type:"collabAgentToolCall",tool:"wait",status:"completed",senderThreadId:id(1),
+      receiverThreadIds:[id(3),id(4)],agentsStates:{[id(3)]:{status:"shutdown"},[id(4)]:{status:"notFound"}},
+      completedAtMs:700000};
+    await find("stopped");
+    const stopped = options.filter({hasText: "Review"});
+    await expect(stopped).toHaveCount(0);
+    parentTurn.items.push(later);
+    send("item/completed",{threadId:id(1),turnId:parentTurn.id,item:later});
+    await expect(stopped.getByText("Agent outcome · Stopped")).toBeVisible();
+    await search.fill("unavailable");
+    await expect(appendix.locator("mark")).toHaveText("Unavailable");
+    if (!touch) {
+      await page.keyboard.press("Escape");
       await expect(issues(1)).toHaveText("1 needs input · 1 stopped · 1 unavailable");
       await hit(toggle(1));
       await expect(rowIssue(3)).toHaveText("Stopped");
       await expect(rowIssue(4)).toHaveText("Unavailable");
       await expect(row(4).locator(".pill")).toHaveText("Idle");
       assert.deepEqual(writes,["thread/resume"]);
+      await find("unavailable");
+      await expect(appendix).toBeVisible();
+      foreign = true;
+      send("account/updated",{});
+      await expect(finder).toBeHidden();
+      await find("Another project");
+      await expect(options).toHaveCount(1);
+      await search.fill("unavailable");
+      await expect(finder.locator("#navigator-empty")).toHaveText("No matching sessions.");
+      await expect(options).toHaveCount(0);
+    } else {
+      await hit(appendix);
+      await expect.poll(() => new URL(page.url()).searchParams.get("thread")).toBe(id(4));
     }
     assert.deepEqual(errors,[]);
   } finally { await page.close(); }

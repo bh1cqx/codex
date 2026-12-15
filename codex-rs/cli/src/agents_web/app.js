@@ -1,5 +1,7 @@
 import { installDirectoryPicker } from "./directory-picker.js";
-import { agentName, agentOutcomeText, agentRowIssue, installSessionTree, spawnedSessionParent } from "./session-tree.js";
+import {
+  agentName, agentOutcomeText, agentRowIssue, confirmedAgentOutcome, installSessionTree, spawnedSessionParent,
+} from "./session-tree.js";
 import { activateOnEnterRelease, installWorkspaceTerminal } from "./terminal-panel.js";
 import {
   activityOrder,
@@ -648,6 +650,31 @@ function reportedChildOutcome(child, key, observed) {
   if (key === "working") return "Running";
   if (key === "error") return "Failed";
   return childTurnStatuses[child.latestTurn?.status] || null;
+}
+// Share the selected parent's observations across all children in one search or render.
+function catalogAgentOutcomes() {
+  let selectedAgents;
+  return (thread, runtime, key, lastTurnFailed) => {
+    const parent = spawnedSessionParent(thread);
+    if (!parent) return;
+    runtime ??= status(thread);
+    key ??= catalogStatus(thread, runtime)[0];
+    let observed;
+    if (parent === state.selectedId && state.thread?.id === parent) {
+      if (!selectedAgents) {
+        const saved = savedChildren?.current() ? savedChildren : undefined;
+        const children = childAgentRows(state.thread, state.turns, state.threads, saved);
+        selectedAgents = new Map(children.map(agent => [agent.id, agent.status]));
+      }
+      observed = selectedAgents.get(thread.id);
+    }
+    const outcome = reportedChildOutcome(thread, canAcceptCatalogInput(thread) ? key : runtime[0], observed);
+    const failed = lastTurnFailed ?? hasFailedLastTurn(thread, key);
+    const issue = agentRowIssue(outcome, key, failed);
+    const searchLabel = outcome === "Failed" && failed
+      ? failedTurnLabel : issue || confirmedAgentOutcome(outcome);
+    return { outcome, issue, searchLabel };
+  };
 }
 const failedTurnLabel = "Last turn failed";
 function hasFailedLastTurn(thread, statusKey) {
@@ -4773,6 +4800,7 @@ const {
   sessionGroup: (thread) => statusGroup(catalogStatus(thread)[0]),
   statusText: catalogStatusText,
   failureReason: catalogFailureReason,
+  agentOutcomes: catalogAgentOutcomes,
   jumpToTurn,
   turnOutline,
   readComposerSelection,
@@ -7903,6 +7931,9 @@ function renderCatalog(calendarChanged = false) {
     ? catalogOperation(state.thread, selectedStatus, selectedTool)
     : null;
   const catalogShown = catalogIsShown();
+  const agentRevision = state.thread && (catalogShown || $("navigator").open)
+    ? JSON.stringify([state.thread.id, agentActivityRevision(state.turns), savedChildren?.revision])
+    : null;
   const options = JSON.stringify([
     catalogShown,
     document.hidden,
@@ -7923,7 +7954,7 @@ function renderCatalog(calendarChanged = false) {
     filter === "attention" && calendarStart,
     filter === "attention" && calendarFormat,
     selectedOperation,
-    catalogShown && state.thread && agentActivityRevision(state.turns),
+    agentRevision,
     client.hasMoreCatalogThreads,
     filter === "unread" && client.unreadCoverage?.status === "unavailable",
     filterStatus,
@@ -7959,7 +7990,7 @@ function renderCatalog(calendarChanged = false) {
     }
     if (ownedFocus) $("catalog-title").focus({ preventScroll: true });
   }
-  refreshScopedSessions(selectedRuntime?.[1], calendarChanged);
+  refreshScopedSessions(selectedRuntime?.[1], calendarChanged, agentRevision);
   catalogOwner = state.catalogAccount;
   catalogThreads = threads;
   catalogOptions = options;
@@ -8012,7 +8043,7 @@ function renderCatalog(calendarChanged = false) {
   if (catalogShown) catalogDirectoryLabels();
   const globalActivity = { working: 0, attention: 0 };
   const visible = [], agentStates = new Map();
-  let selectedAgents;
+  const agentState = catalogAgentOutcomes();
   let visibilityChanged = false;
   let earliest;
   const moreToCheck = filterStatus
@@ -8032,19 +8063,8 @@ function renderCatalog(calendarChanged = false) {
     const runtime = status(thread), displayStatus = catalogStatus(thread, runtime);
     const [key, label] = displayStatus;
     const lastTurnFailed = hasFailedLastTurn(thread, key);
-    const parent = catalogShown && !link && spawnedSessionParent(thread);
-    let agentIssue;
-    if (parent) {
-      let observed;
-      if (parent === state.selectedId && state.thread?.id === parent) {
-        selectedAgents ??= new Map(childAgentRows(state.thread, state.turns, threads, savedChildren)
-          .map(agent => [agent.id, agent.status]));
-        observed = selectedAgents.get(thread.id);
-      }
-      const outcome = reportedChildOutcome(thread, canAcceptCatalogInput(thread) ? key : runtime[0], observed);
-      agentIssue = agentRowIssue(outcome, key, lastTurnFailed);
-      agentStates.set(thread.id, { outcome, issue: agentIssue });
-    }
+    const child = catalogShown && !link && agentState(thread, runtime, key, lastTurnFailed);
+    if (child) agentStates.set(thread.id, child);
     const showFailureBadge =
       lastTurnFailed && (key !== "error" || Boolean(match?.test(failedTurnLabel)));
     const group = statusGroup(key);
@@ -8127,14 +8147,13 @@ function renderCatalog(calendarChanged = false) {
       !matchingShells?.length &&
       !savedMatch &&
       !Array.isArray(draftPreview) &&
-      !sessionSearchFields(thread, projectName, statusText, failureReason).some(
+      !sessionSearchFields(thread, projectName, statusText, failureReason, child?.issue).some(
         ([, text]) => typeof text === "string" && match.test(text),
       ) &&
       ![
         attachmentName,
         threadTitle(thread),
         agentName(thread),
-        agentIssue,
         thread.id,
         thread.cwd,
         thread.latestPrompt,
@@ -8155,7 +8174,7 @@ function renderCatalog(calendarChanged = false) {
         : branch;
     const search = {
       match,
-      title: (parent && agentName(thread)) || threadTitle(thread),
+      title: (child && agentName(thread)) || threadTitle(thread),
       preview: savedMatch === "title" && thread.preview,
       operation,
       latestPrompt: thread.latestPrompt,
