@@ -77,7 +77,7 @@ In the terminal switcher, choose **Read output** and tap a result to read its re
 
 When the docked toolbar is too narrow to show all its controls, choose **Terminal actions** (•••) to open the terminal selector and labeled actions. Press **Escape** or choose **Close terminal actions** to return to the toolbar.
 
-Choose **New terminal here** in a saved session’s row menu to start a fresh shell in its recorded working directory. From an open conversation, use **Session actions → New terminal here** or `/terminal here`. In a side conversation, this uses the main session’s directory. Use the terminal selector to return to earlier shells and their unfinished commands. Splitting a lone session terminal starts its companion in the same session directory.
+Choose **New terminal here** in a saved session’s row menu to start a fresh shell in its recorded working directory. From an open conversation, use **Session actions → New terminal here** or `/terminal here`. A newly created session can open its terminal in the folder you chose before you send the first message. In a side conversation, this uses the main session’s directory. Use the terminal selector to return to earlier shells and their unfinished commands. Splitting a lone session terminal starts its companion in the same session directory.
 
 When a shell exits or disconnects, choose **Relaunch** beside its status or in the controls on short touch screens. The fresh shell uses the same saved session’s recorded directory, or the console’s launch directory for an ordinary terminal. It takes the closed shell’s place in a split. The terminal selector keeps the closed shell and its output.
 
