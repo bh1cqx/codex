@@ -7280,9 +7280,20 @@ dialog h2 {
   overflow: hidden;
 }
 #host-directory-dialog :is(h2, p, .actions, .answer-field) { margin: 0; }
+#host-directory-go-dialog[open] {
+  display: grid;
+  gap: 8px;
+  width: min(30rem, calc(100% - 16px));
+  max-height: calc(100dvh - 16px);
+  overflow: auto;
+}
+#host-directory-go-dialog :is(h2, p, .actions, textarea) { margin: 0; }
+#host-directory-go-path { width: 100%; min-width: 0; resize: vertical; font-family: var(--mono); }
+#host-directory-go-base, #host-directory-go-status { color: var(--muted); overflow-wrap: anywhere; }
+#host-directory-go-path[aria-invalid="true"] { border-color: var(--error); }
 .host-directory-location, .host-directory-tools { display: flex; align-items: center; gap: 6px; }
 .host-directory-parents, .host-directory-tools input { flex: 1; min-width: 0; }
-#host-directory-up, #host-directory-launch { flex: none; }
+#host-directory-up, #host-directory-launch, #host-directory-go-to { flex: none; }
 #host-directory-parents { display: flex; align-items: center; gap: 6px; width: 100%; text-align: start; }
 #host-directory-parents > .icon { width: 12px; height: 12px; transform: rotate(90deg); }
 #host-directory-parents:disabled { opacity: 1; }
@@ -7314,6 +7325,8 @@ dialog h2 {
 .directory-field-row > button { flex: none; }
 @media (pointer: coarse) {
   #host-directory-dialog :is(input, button), .directory-field-row > button { min-height: 44px; }
+  #host-directory-go-dialog :is(button, textarea) { min-height: 44px; }
+  #host-directory-go-path { font-size: 16px; }
   #host-directory-filter { font-size: 16px; }
 }
 @media (max-height: 420px) {
