@@ -16351,7 +16351,7 @@ $("dialog").addEventListener("close", (event) => {
   }
 });
 
-function dialog(title, body, buttons, account = null) {
+function dialog(title, body, buttons, account = null, initialFocus = null) {
   hostDirectoryPicker.close(false);
   backgroundCommandView?.close();
   dialogAccount = account;
@@ -16361,6 +16361,10 @@ function dialog(title, body, buttons, account = null) {
   $("dialog-body").replaceChildren(body);
   $("dialog-actions").replaceChildren(...buttons);
   if (!node.open) node.showModal();
+  if (initialFocus) {
+    initialFocus.focus({ preventScroll: true });
+    return;
+  }
   const firstInput = $("dialog-body").querySelector(
     "input:enabled, select:enabled",
   );
@@ -19307,6 +19311,8 @@ function showConversationRecovery(reportedId, block) {
         : "No saved turn is available at this point.";
   }
   filter.oninput = select.onchange = refresh;
+  // Searching the shared form must never submit an earlier dialog's action.
+  $("dialog-form").onsubmit = (event) => event.preventDefault();
   dialog(
     block ? "Recover blocked conversation" : "Review recovery points",
     body,
@@ -19438,7 +19444,7 @@ function showCheckpointDialog(turnId, includeToolTurns = false) {
     modal.open && body.parentElement === $("dialog-body");
   $("dialog-form").onsubmit = async (event) => {
     event.preventDefault();
-    if (pending || !scope.valid() || sending.has(scope.threadId)) return;
+    if (!ownsDialog() || pending || !scope.valid() || sending.has(scope.threadId)) return;
     pending = submit.disabled = true;
     submit.textContent = "Rolling back…";
     cancel.textContent = "Close";
@@ -19465,12 +19471,12 @@ function showCheckpointDialog(turnId, includeToolTurns = false) {
       }
     }
   };
-  dialog("Roll back session?", body, [cancel, submit], account);
+  dialog("Roll back session?", body, [cancel, submit], account, cancel);
+  $("dialog-body").scrollTop = 0;
   refreshDialog = () => {
     if (!pending && (!scope.valid() || sending.has(scope.threadId)))
       modal.close();
   };
-  cancel.focus({ preventScroll: true });
 }
 function selectedAutoAnswer() {
   const mode = state?.autoAnswer;
