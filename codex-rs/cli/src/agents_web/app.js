@@ -8043,7 +8043,7 @@ function renderCatalog(calendarChanged = false) {
   };
   if (catalogShown) catalogDirectoryLabels();
   const globalActivity = { working: 0, attention: 0 };
-  const visible = [], agentStates = new Map();
+  const visible = [], otherAgents = [], agentStates = new Map();
   const agentState = catalogAgentOutcomes();
   let visibilityChanged = false;
   let earliest;
@@ -8142,8 +8142,7 @@ function renderCatalog(calendarChanged = false) {
       : match ? searchableShells?.filter(item => match.test(item.name) || match.test(item.program)) : undefined;
     if (terminalNumber !== null && !matchingShells?.length) continue;
     const visibleShells = matchingShells?.length ? matchingShells : ringingShells;
-    if (
-      match &&
+    const outsideSearch = match &&
       !question &&
       !matchingShells?.length &&
       !savedMatch &&
@@ -8161,9 +8160,8 @@ function renderCatalog(calendarChanged = false) {
         thread.lastMessage,
         operation,
         lastTurnFailed && failedTurnLabel,
-      ].some((s) => s && match.test(s))
-    )
-      continue;
+      ].some((s) => s && match.test(s));
+    if (outsideSearch && !child) continue;
     const timing = filter === "attention" && (key === "input" || key === "approval")
       && pendingDecisionTime(thread, state);
     const catalogTime = byCreation ? sessionTime(thread.createdAt) : recency(thread);
@@ -8174,7 +8172,7 @@ function renderCatalog(calendarChanged = false) {
         ? null
         : branch;
     const search = {
-      match,
+      match: outsideSearch ? null : match,
       title: (child && agentName(thread)) || threadTitle(thread),
       preview: savedMatch === "title" && thread.preview,
       operation,
@@ -8201,7 +8199,9 @@ function renderCatalog(calendarChanged = false) {
       attachmentCount: attachments?.length,
       savedMatch,
     };
-    visible.push({
+    // The tree can display other agents when the user expands a matching parent.
+    const destination = outsideSearch ? otherAgents : visible;
+    destination.push({
       thread,
       group,
       color,
@@ -8403,7 +8403,7 @@ function renderCatalog(calendarChanged = false) {
   const tree = link ? visible : catalogAgentTree.render(visible, threads, {
     account: state.catalogAccount,
     scope: filtered ? JSON.stringify([query, filter, catalogColor, catalogDirectory]) : "",
-    searching: Boolean(query),
+    searching: Boolean(query), otherAgents,
     preferred, match, agentStates,
     changed() { visibilityChanged = true; },
   });
