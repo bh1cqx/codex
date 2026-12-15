@@ -1099,7 +1099,7 @@ test("spend-only reads keep exact decimals and account updates received during t
   });
   await read;
   const snapshot = () => client.state.rateLimits;
-  assert.deepEqual(snapshot().individualLimit, { ...base, used: "12.345678900" });
+  assert.deepEqual(snapshot().individualLimit, current);
   assert.equal(snapshot().spendControlReached, false);
   push({ spendControlReached: true });
   assert.equal(snapshot().spendControlReached, true);
