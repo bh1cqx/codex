@@ -1239,7 +1239,7 @@ function installOutputReader(readButton, { currentSession, currentDraft, copyTex
   };
 }
 
-export function installWorkspaceTerminal({ enabled, connect, beforeOpen, captureReturnFocus, copyText, addToDraft, openFile, openSession, onSessionStateChange }) {
+export function installWorkspaceTerminal({ enabled, connect, prepareSession, beforeOpen, captureReturnFocus, copyText, addToDraft, openFile, openSession, onSessionStateChange }) {
   const byId = (id) => document.getElementById(id);
   const panel = byId("workspace-terminal"),
     launch = byId("toggle-workspace-terminal");
@@ -2639,7 +2639,9 @@ export function installWorkspaceTerminal({ enabled, connect, beforeOpen, capture
         modules = null;
         throw error;
       });
-      const [{ Terminal }, { FitAddon }] = await modules;
+      const [[{ Terminal }, { FitAddon }], ticket] = await Promise.all([
+        modules, threadId ? prepareSession?.(threadId) : null,
+      ]);
       if (!sessions.has(number)) return;
       const term = (session.term = new Terminal({
         // The pinned search addon uses xterm's decoration API to highlight scrollback matches.
@@ -2704,7 +2706,7 @@ export function installWorkspaceTerminal({ enabled, connect, beforeOpen, capture
         send(session, {
           id: 1,
           method: "web/terminal/open",
-          params: { rows: term.rows, cols: term.cols, ...(threadId && { threadId }) },
+          params: { rows: term.rows, cols: term.cols, ...(threadId && { threadId }), ...(ticket && { sessionTicket: ticket }) },
         });
       };
       socket.onmessage = (event) => {
