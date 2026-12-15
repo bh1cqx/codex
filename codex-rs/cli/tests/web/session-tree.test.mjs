@@ -1,11 +1,32 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { agentBranchSummary, agentOutcomeText, agentRowIssue, confirmedAgentOutcome, sessionForest, spawnedSessionParent } from "../../src/agents_web/session-tree.js";
+import { agentBellLabels, agentBranchSummary, agentOutcomeText, agentRowIssue, confirmedAgentOutcome, sessionForest, spawnedSessionParent } from "../../src/agents_web/session-tree.js";
 
 const id = n => "00000000-0000-4000-8000-" + String(n).padStart(12, "0");
 const row = (n, parent) => ({ id: id(n), ...(parent && { parentThreadId: id(parent) }) });
 const entries = rows => rows.map(thread => ({ thread }));
 const shape = nodes => nodes.map(n => [n.id, shape(n.children)]);
+
+test("duplicate terminal actions use directory labels and distinguish sessions in the same directory", () => {
+  const name = "Open ringing terminal for /root/review in Release review";
+  const action = (number, cwd, label = name) => ({ id: id(number), cwd, label });
+  const folder = path => path.split("/").at(-1);
+  assert.deepEqual(agentBellLabels([action(1,"/work/A"),action(2,"/work/B")],folder),[name+" · A",name+" · B"]);
+  assert.deepEqual(agentBellLabels([action(1,"/work/A"),action(2,"/work/A"),action(3,"")],folder),[
+    name+" · A · Session 00000001",name+" · A · Session 00000002",name+" · Session 00000003",
+  ]);
+  const literal = action(3,"/work/C",name+" · A");
+  assert.deepEqual(agentBellLabels([action(1,"/work/A"),action(2,"/work/B"),literal],folder),[
+    name+" · A · Session 00000001",name+" · B",literal.label,
+  ]);
+  assert.deepEqual(agentBellLabels([action(1,"/work/A")],() => assert.fail("unique label needs no directory")), [name]);
+});
+
+test("terminal labels handle matching spoken text and session ID suffixes", () => {
+  const a = { id: "11111111-0000-4000-8000-0000deadbeef", label: "Open ringing terminal for Café in Review", cwd:"/work" };
+  const b = { id: "22222222-0000-4000-8000-0000deadbeef", label: "Open ringing terminal for Cafe\u0301  in Review", cwd:"/work" };
+  assert.deepEqual(agentBellLabels([a,b],() => "work"), ["Session "+a.id+" · "+a.label,"Session "+b.id+" · "+b.label]);
+});
 
 test("child rows show confirmed problems that their existing status and failure text do not cover", () => {
   assert.equal(agentRowIssue("Interrupted", "saved", false), "Interrupted");
