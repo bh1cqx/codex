@@ -165,12 +165,7 @@ impl Temporary {
         service.answers.forget_thread(self.id);
         self.forget_queue(browser).await?;
         for wire_id in self.requests {
-            let id = if let Some(id) = terminal_browser_id(&wire_id) {
-                tab.terminal_reads.remove(&id);
-                id
-            } else {
-                wire_id
-            };
+            let id = tab.interrupted_read_id(&wire_id).unwrap_or(wire_id);
             browser
                 .send(BrowserMessage::text(rpc_error(
                     Some(&id),
@@ -324,8 +319,10 @@ impl Temporary {
             if id.is_some_and(|id| self.requests.remove(&id)) {
                 if let Some(response) = tab.terminal_response(text) {
                     browser.send(BrowserMessage::text(response)).await?;
-                } else if forward_daemon(text, tab) {
-                    browser.send(BrowserMessage::text(text.to_owned())).await?;
+                } else if let Some(message) = browser_daemon_message(text, tab, false) {
+                    browser
+                        .send(BrowserMessage::text(message.into_owned()))
+                        .await?;
                 }
             }
             return Ok(());
