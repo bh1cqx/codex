@@ -7250,6 +7250,15 @@ dialog h2 {
   min-width: 0;
   width: 100%;
 }
+.conversation-block { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.recovery-preview { max-height: 32vh; overflow: auto; min-width: 0; }
+.recovery-preview pre, .recovery-dialog code { white-space: pre-wrap; overflow-wrap: anywhere; }
+.recovery-preview pre { margin: 3px 0 12px; font: inherit; }
+.recovery-dialog > button { justify-self: start; }
+#notice-recovery { flex: none; font-size: inherit; text-decoration: underline; }
+@media (pointer: coarse) {
+  .conversation-block button, .recovery-dialog button { min-height: 44px; }
+}
 .new-session-options {
   margin-block-start: 12px;
 }
