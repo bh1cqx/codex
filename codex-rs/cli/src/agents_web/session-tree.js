@@ -10,6 +10,10 @@ export function agentName(thread) {
 const childProblems = ["Failed", "Interrupted", "Stopped", "Unavailable", "Unknown"];
 const withoutOutcome = new Set(["Unknown", "Idle", "Saved"]);
 
+export function confirmedAgentOutcome(status) {
+  return status && !withoutOutcome.has(status) ? status : "";
+}
+
 export function agentOutcomeText(counts) {
   return childProblems.filter(status => counts.has(status))
     .map(status => `${counts.get(status)} ${status.toLowerCase()}`).join(" · ");
@@ -25,7 +29,7 @@ export function agentRowIssue(outcome, statusKey, lastTurnFailed) {
 export function agentBranchSummary(statuses) {
   const counts = new Map();
   for (const status of statuses) {
-    if (status && !withoutOutcome.has(status))
+    if (confirmedAgentOutcome(status))
       counts.set(status, (counts.get(status) || 0) + 1);
   }
   const count = `${statuses.length} ${statuses.length === 1 ? "agent" : "agents"}`;

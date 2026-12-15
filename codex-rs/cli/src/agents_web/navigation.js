@@ -2513,7 +2513,7 @@ export function recordedBranchBadge(branchName) {
   return badge;
 }
 
-export function sessionSearchFields(thread, projectName, statusText, failureReason) {
+export function sessionSearchFields(thread, projectName, statusText, failureReason, agentOutcome) {
   return [
     ["Branch", recordedGitBranch(thread.gitInfo)],
     ["Project", projectName],
@@ -2521,6 +2521,7 @@ export function sessionSearchFields(thread, projectName, statusText, failureReas
     ["Provider", thread.modelProvider],
     ["Status", statusText],
     ["Failure reason", failureReason],
+    ["Agent outcome", agentOutcome],
   ];
 }
 
@@ -2714,6 +2715,7 @@ export function installNavigator({
   sessionGroup,
   statusText,
   failureReason,
+  agentOutcomes,
   readComposerSelection,
   restorePrompt,
   jumpToTurn,
@@ -4124,7 +4126,7 @@ export function installNavigator({
     }
   }
 
-  function matchingSessionField(thread, match, projectName, reason) {
+  function matchingSessionField(thread, match, projectName, reason, outcome) {
     if (!match) return;
     const question = sessionQuestion(thread, match, client.state);
     if (question)
@@ -4133,7 +4135,7 @@ export function installNavigator({
         text: question,
         parts: catalogMatchParts(question, match, true),
       };
-    for (const [label, text] of sessionSearchFields(thread, projectName, undefined, reason)) {
+    for (const [label, text] of sessionSearchFields(thread, projectName, undefined, reason, outcome)) {
       const found = catalogMatch(
         text, match, label === "Failure reason" ? "words" : true,
       );
@@ -4143,8 +4145,9 @@ export function installNavigator({
     if (parts) return { label: "Directory", text: thread.cwd, parts };
   }
 
-  function sessionEntry(thread, match, exactId, snippetPattern, status, reason) {
+  function sessionEntry(thread, match, exactId, snippetPattern, { status, reason, outcome } = {}) {
     const exact = thread.id === exactId;
+    const statusMatch = !exact && status && match?.test(status) ? match : undefined;
     const title = threadTitle(thread);
     const snippet =
       typeof thread.searchSnippet === "string" ? thread.searchSnippet : "";
@@ -4162,8 +4165,9 @@ export function installNavigator({
           match,
           client.projectName(thread.projectId),
           reason,
+          statusMatch ? undefined : outcome,
         ),
-      statusMatch: !exact && status && match?.test(status) ? match : undefined,
+      statusMatch,
       snippetMatch: !exact && catalogMatch(snippet, snippetPattern, "compact-words"),
       thread,
     };
@@ -4388,41 +4392,32 @@ export function installNavigator({
     }
   }
 
-  function localSessionMatches(query, match, exactId, confirmed) {
-    return client.state.threads
-      .filter((thread) => thread.id !== exactId || confirmed)
-      .filter((thread) => !scope || sessionGroup(thread) === scope)
-      .filter(
-        (thread) =>
-          !query ||
-          sessionQuestion(thread, match, client.state) ||
-          sessionSearchFields(
-            thread,
-            client.projectName(thread.projectId),
-            statusText(thread),
-            failureReason?.(thread),
-          ).some(([, text]) => typeof text === "string" && match.test(text)) ||
-          [
-            threadTitle(thread),
-            thread.cwd,
-            thread.id,
-            thread.latestPrompt,
-            thread.lastMessage,
-          ].some((value) => value?.toLowerCase().includes(query)),
-      )
-      .map((thread) =>
-        sessionEntry(
-          thread,
-          match,
-          exactId,
-          undefined,
-          match && statusText(thread),
-          match && failureReason?.(thread),
-        ),
-      );
+  function searchMetadata(thread, agentState) {
+    return {
+      status: statusText(thread),
+      reason: failureReason?.(thread),
+      outcome: agentState(thread)?.searchLabel,
+    };
   }
 
-  function savedSessionEntry(search, thread, known, catalog) {
+  function localSessionMatches(query, match, exactId, confirmed, agentState = agentOutcomes()) {
+    const rows = [];
+    for (const thread of client.state.threads) {
+      if ((thread.id === exactId && !confirmed) || (scope && sessionGroup(thread) !== scope)) continue;
+      const metadata = match ? searchMetadata(thread, agentState) : undefined;
+      if (query && !sessionQuestion(thread, match, client.state)) {
+        const fields = sessionSearchFields(thread, client.projectName(thread.projectId),
+          metadata.status, metadata.reason, metadata.outcome);
+        const matchesField = fields.some(([, text]) => typeof text === "string" && match.test(text));
+        const text = [threadTitle(thread), thread.cwd, thread.id, thread.latestPrompt, thread.lastMessage];
+        if (!matchesField && !text.some(value => value?.toLowerCase().includes(query))) continue;
+      }
+      rows.push(sessionEntry(thread, match, exactId, undefined, metadata));
+    }
+    return rows;
+  }
+
+  function savedSessionEntry(search, thread, known, catalog, agentState) {
     const merged = { ...known?.thread, ...thread };
     const renamed = client.savedSearchName(thread.id);
     if (renamed !== undefined) merged.name = renamed;
@@ -4457,8 +4452,7 @@ export function installNavigator({
         search.match,
         null,
         search.snippetPattern,
-        membership && statusText(membership),
-        membership && failureReason?.(membership),
+        membership && searchMetadata(membership, agentState),
       ),
       findInSession:
         typeof thread.searchSnippet === "string" &&
@@ -4488,12 +4482,14 @@ export function installNavigator({
   }
 
   function refreshMetadataMatches(search, activating = false) {
+    const agentState = agentOutcomes();
     const exact = search.exactId && client.catalogSessionById(search.exactId);
     const local = localSessionMatches(
       search.query.toLowerCase(),
       search.match,
       search.exactId,
       exact,
+      agentState,
     );
     const rows = new Map(local.map((row) => [row.id, row]));
     if (search.remoteExact && !exact)
@@ -4502,7 +4498,7 @@ export function installNavigator({
       client.state.threads.map((thread) => [thread.id, thread]),
     );
     for (const [id, thread] of search.saved)
-      rows.set(id, savedSessionEntry(search, thread, rows.get(id), catalog));
+      rows.set(id, savedSessionEntry(search, thread, rows.get(id), catalog, agentState));
     drawSessionMatches(search, rows, activating);
   }
 
@@ -4555,12 +4551,13 @@ export function installNavigator({
       const catalog = new Map(
         client.state.threads.map((thread) => [thread.id, thread]),
       );
+      const agentState = agentOutcomes();
       for (const thread of page.data) {
         if (thread.id === search.exactId) continue;
         search.saved.set(thread.id, thread);
         rows.set(
           thread.id,
-          savedSessionEntry(search, thread, rows.get(thread.id), catalog),
+          savedSessionEntry(search, thread, rows.get(thread.id), catalog, agentState),
         );
       }
       const repeated = page.nextCursor && search.seen.has(page.nextCursor);
@@ -5867,7 +5864,7 @@ export function installNavigator({
       )
         drawOutline();
     },
-    refreshScopedSessions(selectedStatus, calendarChanged) {
+    refreshScopedSessions(selectedStatus, calendarChanged, agentRevision) {
       rememberVisit();
       if (!dialog.open) return;
       syncFinderColors();
@@ -5878,9 +5875,11 @@ export function installNavigator({
           search.metadataRevision !== client.state.catalogMetadataRevision;
         const rowsChanged = search.catalog !== client.state.threads;
         const statusChanged = search.selectedStatus !== selectedStatus;
-        if (revised || rowsChanged || statusChanged || calendarChanged) {
+        const agentsChanged = search.agentRevision !== agentRevision;
+        if (revised || rowsChanged || statusChanged || agentsChanged || calendarChanged) {
           search.catalog = client.state.threads;
           search.selectedStatus = selectedStatus;
+          search.agentRevision = agentRevision;
           search.metadataRevision = client.state.catalogMetadataRevision;
           if (!search.exactId && (revised || rowsChanged))
             client.loadProjectNames();
