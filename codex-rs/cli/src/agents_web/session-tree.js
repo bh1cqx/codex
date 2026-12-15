@@ -7,6 +7,31 @@ export function agentName(thread) {
   return (typeof path === "string" && path) || thread?.agentNickname || "";
 }
 
+const childProblems = ["Failed", "Interrupted", "Stopped", "Unavailable", "Unknown"];
+const withoutOutcome = new Set(["Unknown", "Idle", "Saved"]);
+
+export function agentOutcomeText(counts) {
+  return childProblems.filter(status => counts.has(status))
+    .map(status => `${counts.get(status)} ${status.toLowerCase()}`).join(" · ");
+}
+
+export function agentBranchSummary(statuses) {
+  const counts = new Map();
+  for (const status of statuses) {
+    if (status && !withoutOutcome.has(status))
+      counts.set(status, (counts.get(status) || 0) + 1);
+  }
+  const count = `${statuses.length} ${statuses.length === 1 ? "agent" : "agents"}`;
+  const progress = counts.size ? `${counts.get("Completed") || 0} of ${count} completed` : count;
+  const input = counts.get("Needs input"), approval = counts.get("Waiting for approval");
+  const issues = [
+    input && (input === 1 ? "1 needs input" : `${input} need input`),
+    approval && `${approval} awaiting approval`,
+    agentOutcomeText(counts),
+  ].filter(Boolean).join(" · ");
+  return { progress, issues, failed: counts.has("Failed") };
+}
+
 // Include the ancestry of matches, even when a parent is outside the current catalog page.
 export function sessionForest(entries, threads) {
   const known = new Map(threads.map(thread => [thread.id, thread]));
@@ -100,10 +125,11 @@ export function installSessionTree({ list, el, icon, reconcile, title, activate,
         }
         if (!panel) {
           panel = node.agentBranch = el("div", "agent-branch");
-          const toggle = el("button", "agent-branch-toggle"), caption = el("span");
+          const toggle = el("button", "agent-branch-toggle"), label = el("span", "agent-branch-label");
+          label.append(el("span"), " ", el("span", "agent-branch-issues"));
           toggle.type = "button";
           toggle.setAttribute("aria-keyshortcuts", "ArrowLeft ArrowRight");
-          toggle.append(icon("chevron"), caption);
+          toggle.append(icon("chevron"), label);
           const list = el("ul", "agent-children");
           list.id = "session-agent-children-" + id;
           toggle.setAttribute("aria-controls", list.id);
@@ -121,13 +147,14 @@ export function installSessionTree({ list, el, icon, reconcile, title, activate,
         const toggle = panel.firstElementChild, list = panel.lastElementChild;
         const open = view.scope ? !foldedMatches.has(id) : expanded.has(id);
         list.toggleAttribute("data-compact", !view.scope);
-        const statuses = children.map(child => view.agentStatus(id, child.thread));
-        const units = children.length === 1 ? "agent" : "agents";
-        const count = `${children.length} ${units}`;
-        const caption = statuses.some(status => status && !["Unknown", "Idle", "Saved"].includes(status))
-          ? `${statuses.filter(status => status === "Completed").length} of ${count} completed` : count;
-        if (toggle.lastElementChild.textContent !== caption) toggle.lastElementChild.textContent = caption;
-        toggle.setAttribute("aria-label", caption + " · " + name);
+        const summary = agentBranchSummary(children.map(child => view.agentStatus(id, child.thread)));
+        const [progress, issues] = toggle.lastElementChild.children;
+        if (progress.textContent !== summary.progress) progress.textContent = summary.progress;
+        if (issues.textContent !== summary.issues) issues.textContent = summary.issues;
+        issues.hidden = !summary.issues;
+        issues.toggleAttribute("data-failed", summary.failed);
+        const description = summary.issues ? summary.progress + ", " + summary.issues : summary.progress;
+        toggle.setAttribute("aria-label", description + " · " + name);
         toggle.setAttribute("aria-expanded", String(open));
         list.setAttribute("aria-label", "Agents spawned by " + name);
         list.hidden = !open;
