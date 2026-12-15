@@ -107,6 +107,9 @@ mod catalog_projects;
 #[path = "agents_web/catalog_views.rs"]
 mod catalog_views;
 
+#[path = "agents_web/fresh_terminal.rs"]
+mod fresh_terminal;
+
 #[path = "agents_web/context.rs"]
 mod context;
 
@@ -185,6 +188,7 @@ struct WebState {
     resources: resources::Resources,
     processes: processes::Processes,
     downloads: local_files::Downloads,
+    fresh_terminals: fresh_terminal::Directories,
     side_locks: ThreadLocks,
     side_changes: tokio::sync::broadcast::Sender<ThreadId>,
     revert_locks: ThreadLocks,
@@ -238,6 +242,7 @@ impl WebState {
             resources,
             processes: processes::Processes::default(),
             downloads: local_files::Downloads::default(),
+            fresh_terminals: fresh_terminal::Directories::default(),
             side_locks: ThreadLocks::default(),
             side_changes: tokio::sync::broadcast::channel(32).0,
             revert_locks: ThreadLocks::default(),
@@ -643,7 +648,10 @@ async fn relay(
     mut daemon: WebSocketStream<UnixStream>,
     state: Arc<WebState>,
 ) -> anyhow::Result<()> {
-    let mut tab = BrowserTab::default();
+    let mut tab = BrowserTab {
+        terminal_registry: state.fresh_terminals.clone(),
+        ..BrowserTab::default()
+    };
     let mut directory_checks = tokio::task::JoinSet::new();
     let mut directory_results = tokio::task::JoinSet::new();
     let mut directory_reads = HashMap::new();
@@ -690,7 +698,11 @@ async fn relay(
             message = browser.recv() => match message.transpose()? {
                 Some(BrowserMessage::Text(text)) => match client_message(&text, &mut tab, &state.cwd) {
                     Ok(Some(BrowserRequest::WorkspaceTerminal(open))) => {
-                        return workspace_terminal::serve(browser, daemon, &state.cwd, open).await;
+                        return workspace_terminal::serve(browser, daemon, &state.cwd, open, &state.fresh_terminals).await;
+                    }
+                    Ok(Some(BrowserRequest::PrepareTerminal(id, thread))) => {
+                        let ticket = state.fresh_terminals.prepare(&mut tab, thread);
+                        browser.send(BrowserMessage::text(json!({"id":id,"result":{"ticket":ticket}}).to_string())).await?;
                     }
                     Ok(Some(BrowserRequest::FilePreview(id, request))) => {
                         let (previous, stopped) = match request {
@@ -1417,6 +1429,7 @@ async fn relay(
                                     }
                                     auto_answer_view = None;
                                     auto_answer_owner = None;
+                                    state.fresh_terminals.clear();
                                     tab.account_attached = false;
                                     if let Some(temp) = temporary.take() {
                                         temp.disconnected(&state, &mut tab, &mut browser).await?;
@@ -1490,6 +1503,7 @@ fn answer_conflict(id: &RequestId, phase: async_replies::Phase) -> String {
 
 enum BrowserRequest {
     WorkspaceTerminal(workspace_terminal::Open),
+    PrepareTerminal(RequestId, ThreadId),
     QueueEdit(RequestId, queue_edit::Edit),
     Goal(RequestId, goal_actions::Change),
     Directory(RequestId, session_directory::Operation, PathBuf),
@@ -2058,6 +2072,30 @@ fn client_message(
                 -32600,
                 "Request ID is unavailable.",
             ));
+        }
+        JSONRPCMessage::Request(req) if req.method == "web/terminal/prepareSession" => {
+            let thread = req
+                .params
+                .as_ref()
+                .and_then(serde_json::Value::as_object)
+                .filter(|params| params.len() == 1)
+                .and_then(|params| params.get("threadId")?.as_str())
+                .and_then(|text| {
+                    ThreadId::from_string(text)
+                        .ok()
+                        .filter(|id| id.to_string() == text)
+                })
+                .ok_or_else(|| {
+                    rpc_error(
+                        Some(&req.id),
+                        -32602,
+                        "Expected a session ID for the terminal.",
+                    )
+                })?;
+            return Ok(Some(BrowserRequest::PrepareTerminal(
+                req.id.clone(),
+                thread,
+            )));
         }
         JSONRPCMessage::Request(req) if req.method == "thread/search/cancel" => {
             #[derive(Deserialize)]
@@ -2813,6 +2851,9 @@ struct BrowserTab {
     daemon_release: Option<(u32, u32, u32, bool)>,
     confirmed_agent_parent: Option<agent_parent::Relation>,
     started_here: bool,
+    fresh_terminal: Option<Arc<fresh_terminal::Directory>>,
+    terminal_registry: fresh_terminal::Directories,
+    terminal_start_generation: u64,
     pending: HashMap<RequestId, ReplyRule>,
     saved_searches: HashSet<RequestId>,
     goal_reads: HashMap<RequestId, (String, u64)>,
@@ -3029,6 +3070,7 @@ impl BrowserTab {
         self.readable_selection = false;
         self.account_attached = false;
         self.started_here = false;
+        self.fresh_terminal = None;
         self.goal_owner = None;
         self.pending
             .retain(|_, rule| !matches!(rule, ReplyRule::Elicitation { .. }));
@@ -3171,6 +3213,9 @@ impl BrowserTab {
                 self.opening = Some(req.id.clone());
                 self.reading = None;
                 self.started_here = req.method == "thread/start";
+                if self.started_here {
+                    self.terminal_start_generation = self.terminal_registry.generation();
+                }
                 self.resume_selection = (req.method == "thread/resume")
                     .then(|| thread_id.map(str::to_owned))
                     .flatten();
@@ -3380,6 +3425,7 @@ impl BrowserTab {
             if let Some(cwd) = settings["cwd"].as_str() {
                 if thread.cwd != Path::new(cwd) {
                     self.selection_generation += 1;
+                    self.fresh_terminal = None;
                 }
                 thread.cwd = PathBuf::from(cwd);
             }
