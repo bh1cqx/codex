@@ -25,13 +25,52 @@ function history() {
     }),
   );
 }
-async function check(browser, width, action) {
-  const touch = width < 500,
-    page = await browser.newPage({
-      viewport: { width, height: 780 },
-      hasTouch: touch,
-      isMobile: touch,
-    });
+async function actionPositions(dialog) {
+  return dialog.evaluate((node) => {
+    const box = node.getBoundingClientRect(),
+      footer = node.querySelector("#dialog-actions");
+    const controls = [
+      ...footer.querySelectorAll("button:not([hidden])"),
+    ].filter((el) => !el.disabled);
+    const exposed = (el) => {
+      const r = el.getBoundingClientRect(),
+        x = r.left + r.width / 2,
+        y = r.top + r.height / 2;
+      return (
+        r.width > 0 &&
+        r.height > 0 &&
+        r.left >= Math.max(box.left, 0) - 1 &&
+        r.right <= Math.min(box.right, innerWidth) + 1 &&
+        r.top >= Math.max(box.top, 0) - 1 &&
+        r.bottom <= Math.min(box.bottom, innerHeight) + 1 &&
+        el.contains(document.elementFromPoint(x, y))
+      );
+    };
+    return {
+      visible: controls.length > 0 && controls.every(exposed),
+      title: exposed(node.querySelector("h2")),
+      footer: footer.getBoundingClientRect().top,
+      body: node.querySelector("#dialog-body").scrollTop,
+      outer: node.scrollTop,
+      minTarget: Math.min(
+        ...controls.map((el) => el.getBoundingClientRect().height),
+      ),
+    };
+  });
+}
+
+async function check(
+  browser,
+  width,
+  action,
+  height = 780,
+  touch = width < 500,
+) {
+  const page = await browser.newPage({
+    viewport: { width, height },
+    hasTouch: touch,
+    isMobile: touch,
+  });
   const turns = history(),
     sessions = new Map([[parent, turns]]),
     calls = [],
@@ -45,6 +84,10 @@ async function check(browser, width, action) {
     aggregatedOutput:
       "Earlier output ".repeat(200) + "Distinctive report excerpt",
   });
+  if (action === "layout") {
+    turns[1].items[0].content[0].text +=
+      " Review the next entry in the report.".repeat(110);
+  }
   if (action === "tool-only")
     turns[1].items = turns[1].items.filter(
       (item) => item.type !== "userMessage",
@@ -208,6 +251,61 @@ async function check(browser, width, action) {
       select = dialog.getByLabel("First turn to exclude"),
       search = dialog.getByRole("searchbox");
     await expect(select).toHaveValue(turns[2].id);
+    if (action === "layout") {
+      const initial = await actionPositions(dialog);
+      assert(initial.visible && initial.title);
+      if (touch) assert(initial.minTarget >= 44);
+      await search.fill("distinctive report");
+      await expect(select).toHaveValue(turns[1].id);
+      if (width === 390) {
+        await page.setViewportSize({ width, height: 360 });
+        await expect(search).toBeFocused();
+      }
+      assert((await actionPositions(dialog)).visible);
+      await search.fill("");
+      await expect(select).toHaveValue(turns[1].id);
+      const before = await actionPositions(dialog);
+      await dialog
+        .getByRole("button", { name: "View full turn in conversation" })
+        .scrollIntoViewIfNeeded();
+      const after = await actionPositions(dialog);
+      assert(
+        after.visible &&
+          after.title &&
+          after.body > before.body &&
+          after.outer === before.outer,
+      );
+      assert(Math.abs(after.footer - before.footer) <= 1);
+      const rollback = dialog.getByRole("button", {
+        name: "Roll back before this turn…",
+      });
+      if (touch) {
+        const rect = await rollback.boundingBox();
+        await page.touchscreen.tap(
+          rect.x + rect.width / 2,
+          rect.y + rect.height / 2,
+        );
+      } else await rollback.press("Enter");
+      const confirm = page.getByRole("dialog", { name: "Roll back session?" });
+      await expect(confirm.locator(".checkpoint-quote")).toContainText(
+        "Review the next entry",
+      );
+      const waiting = await actionPositions(confirm);
+      assert(waiting.visible && waiting.title);
+      await confirm.getByRole("checkbox").scrollIntoViewIfNeeded();
+      const reviewed = await actionPositions(confirm);
+      assert(
+        reviewed.body > waiting.body &&
+          reviewed.visible &&
+          reviewed.title &&
+          reviewed.outer === waiting.outer,
+        JSON.stringify({width,height,waiting,reviewed}),
+      );
+      assert(Math.abs(reviewed.footer - waiting.footer) <= 1);
+      await hit(confirm.getByRole("button", { name: "Cancel" }));
+      assert.deepEqual(calls, []);
+      return;
+    }
     if (action === "popout") {
       const main = dialog.getByRole("link", { name: "Open in main console" });
       await expect(main).toHaveAttribute("href", origin + "/?thread=" + parent);
@@ -312,7 +410,13 @@ async function check(browser, width, action) {
         notice.getByRole("button", { name: "Review history" }),
       ).toBeVisible();
       await hit(notice.getByRole("button", { name: "Review history" }));
-      await select.selectOption(turns[1].id);
+      await search.fill("Distinctive report");
+      await expect(select).toHaveValue(turns[1].id);
+      await search.press("Enter");
+      await expect(search).toBeFocused();
+      await expect(dialog).toBeVisible();
+      assert.deepEqual(calls, []);
+      assert.equal(sessions.get(parent).length, 3);
       await hit(
         dialog.getByRole("button", { name: "Roll back before this turn…" }),
       );
@@ -345,6 +449,13 @@ async function check(browser, width, action) {
         "popout",
       ])
         await check(b, width, action);
+    for (const [width, height, touch] of [
+      [1200, 800, false],
+      [390, 790, true],
+      [320, 640, true],
+      [568, 320, true],
+    ])
+      await check(b, width, "layout", height, touch);
   } finally {
     await b.close();
   }
