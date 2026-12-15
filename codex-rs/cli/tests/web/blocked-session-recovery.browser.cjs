@@ -84,6 +84,9 @@ async function check(
     aggregatedOutput:
       "Earlier output ".repeat(200) + "Distinctive report excerpt",
   });
+  if (action === "full-text") {
+    turns[1].items[0].content[0].text += " Review the recorded change.".repeat(100) + " Last <entry> in the request.";
+  }
   if (action === "layout") {
     turns[1].items[0].content[0].text +=
       " Review the next entry in the report.".repeat(110);
@@ -251,6 +254,58 @@ async function check(
       select = dialog.getByLabel("First turn to exclude"),
       search = dialog.getByRole("searchbox");
     await expect(select).toHaveValue(turns[2].id);
+    if (action === "full-text") {
+      await select.selectOption(turns[1].id);
+      const prompt = dialog.getByRole("group", { name: "You", exact: true });
+      const command = dialog.getByRole("group", { name: "Command", exact: true });
+      const promptText = turns[1].items[0].content[0].text;
+      const commandText = "read report\n" + turns[1].items[1].aggregatedOutput;
+      const expand = (group) => group.getByRole("button", { name: "Show full text" });
+      const collapse = (group) => group.getByRole("button", { name: "Show excerpt" });
+      await expect(prompt.locator("pre")).not.toContainText("Last <entry>");
+      await expect(expand(prompt)).toHaveAttribute("aria-expanded", "false");
+      if (touch) assert((await expand(prompt).boundingBox()).height >= 44);
+      await hit(expand(prompt));
+      assert.equal(await prompt.locator("pre").textContent(), promptText);
+      if (!touch) await expect(collapse(prompt)).toBeFocused();
+      assert.equal(await prompt.locator("entry").count(), 0);
+      await expect(collapse(prompt)).toHaveAttribute("aria-expanded", "true");
+      await expect(expand(command)).toHaveAttribute("aria-expanded", "false");
+      assert((await actionPositions(dialog)).visible);
+      await hit(collapse(prompt));
+      await expect(prompt.locator("pre")).not.toContainText("Last <entry>");
+      await search.fill("Distinctive report");
+      await expect(command.locator("mark")).toHaveText("Distinctive report");
+      await hit(expand(command));
+      assert.equal(await command.locator("pre").textContent(), commandText);
+      const match = command.locator("mark");
+      await expect(match).toHaveText("Distinctive report");
+      await expect
+        .poll(() =>
+          match.evaluate((node) => {
+            const box = node.getBoundingClientRect();
+            const panel = document.getElementById("dialog-body").getBoundingClientRect();
+            return box.bottom > panel.top && box.top < panel.bottom;
+          }),
+        )
+        .toBe(true);
+      await expect(search).toHaveValue("Distinctive report");
+      await expect(select).toHaveValue(turns[1].id);
+      assert.deepEqual(calls, []);
+      await search.fill("");
+      await select.selectOption(turns[2].id);
+      await expect(dialog.getByRole("button", { name: "Show full text" })).toHaveCount(0);
+      await select.selectOption(turns[1].id);
+      await expect(expand(prompt)).toHaveAttribute("aria-expanded", "false");
+      await hit(expand(prompt));
+      await hit(dialog.getByRole("button", { name: "Fork before this turn" }));
+      await expect.poll(() => new URL(page.url()).searchParams.get("thread")).toBe(child);
+      assert.deepEqual(sessions.get(child), [turns[0]]);
+      assert.equal(sessions.get(parent).length, 3);
+      assert.equal(calls.length, 1);
+      assert.deepEqual(errors, []);
+      return;
+    }
     if (action === "layout") {
       const initial = await actionPositions(dialog);
       assert(initial.visible && initial.title);
@@ -446,6 +501,7 @@ async function check(
         "details",
         "menu",
         "tool-only",
+        "full-text",
         "popout",
       ])
         await check(b, width, action);
