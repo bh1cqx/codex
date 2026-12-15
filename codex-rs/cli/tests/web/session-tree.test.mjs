@@ -77,6 +77,18 @@ test("a terminal bell marks each reachable ancestor and counts its owning agent 
   assert.deepEqual(sessionForest(entries(cycle), cycle, false, owners).map(node => node.agentsWithBells), [1, 0]);
 });
 
+test("a branch picks its oldest reachable descendant bell independently of other families and row order", () => {
+  const threads = [row(1), row(2, 1), row(3, 2), row(4, 1), row(5), row(6, 5)];
+  const bells = new Map([[1,1],[2,5],[3,4],[4,2],[6,3]].map(([thread, bellId]) =>
+    [id(thread), {threadId:id(thread),bellId}]));
+  const [root, other] = sessionForest(entries(threads), threads, false, bells);
+  assert.equal(root.nextAgentBell, bells.get(id(4)));
+  assert.equal(root.children[0].nextAgentBell, bells.get(id(3)));
+  assert.equal(other.nextAgentBell, bells.get(id(6)));
+  const [filtered] = sessionForest(entries([threads[2]]), threads, true, bells);
+  assert.equal(filtered.nextAgentBell, bells.get(id(3)));
+});
+
 test("a parent-only match retains its direct agent identities for browsing", () => {
   const threads = [row(1), row(2, 1), row(3, 2), row(4, 1), row(5), { ...row(6, 1), archived: true }];
   const roots = sessionForest(entries([threads[0]]), threads, true);
