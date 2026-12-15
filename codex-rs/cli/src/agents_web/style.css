@@ -1195,6 +1195,11 @@ kbd {
   padding: 0;
 }
 .agent-branch { margin: 0 4px 4px; }
+.agent-branch[data-ringing] { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; }
+.agent-branch[data-ringing] > .agent-branch-toggle { justify-self: start; }
+.agent-branch[data-ringing] > .agent-children { grid-column: 1 / -1; }
+.agent-bell-open { display: inline-grid; place-items: center; min-width: 32px; min-height: 32px; color: var(--attention); }
+.agent-bell-open:hover { background: var(--subtle); }
 .agent-branch-toggle { display: inline-flex; align-items: center; gap: 7px; max-width: 100%; min-height: 32px; padding: 2px 10px; color: var(--muted); font-weight: 600; text-align: start; }
 .agent-branch-toggle:hover { color: var(--ink); background: var(--subtle); }
 .agent-branch-toggle .icon { width: 12px; height: 12px; flex: none; }
@@ -1215,7 +1220,10 @@ kbd {
 .agent-children .agent-children .agent-children { margin-inline-start: 4px; }
 .agent-children .agent-children .agent-children .agent-branch { margin-inline: 0; }
 .agent-parent-context > bdi { display: block; padding: 7px 14px 0; font-weight: 600; overflow-wrap: anywhere; }
-@media (pointer: coarse) { .agent-branch-toggle { min-height: 44px; } }
+@media (pointer: coarse) {
+  .agent-branch-toggle, .agent-bell-open { min-height: 44px; }
+  .agent-bell-open { min-width: 44px; }
+}
 .column-labels,
 .session-row {
   display: grid;
