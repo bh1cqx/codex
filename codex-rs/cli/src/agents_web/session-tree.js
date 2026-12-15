@@ -48,6 +48,10 @@ export function agentBranchSummary(statuses, hiddenStatuses = []) {
   return { progress, issues, failed: counts.has("Failed") };
 }
 
+function earlierBell(first, other) {
+  return other && (!first || other.bellId < first.bellId) ? other : first;
+}
+
 // Include the ancestry of matches, even when a parent is outside the current catalog page.
 export function sessionForest(entries, threads, includeHiddenChildren = false, ringingOwners) {
   const known = new Map(threads.map(thread => [thread.id, thread]));
@@ -81,8 +85,15 @@ export function sessionForest(entries, threads, includeHiddenChildren = false, r
     const ordered = roots.slice();
     for (const branch of ordered) for (const child of branch.children) ordered.push(child);
     for (const branch of ordered.reverse()) {
-      branch.agentsWithBells = branch.children.reduce((count, child) =>
-        count + child.agentsWithBells + (child.match && ringingOwners.has(child.id) ? 1 : 0), 0);
+      branch.agentsWithBells = 0;
+      for (const child of branch.children) {
+        branch.agentsWithBells += child.agentsWithBells;
+        branch.nextAgentBell = earlierBell(branch.nextAgentBell, child.nextAgentBell);
+        if (child.match && ringingOwners.has(child.id)) {
+          branch.agentsWithBells++;
+          branch.nextAgentBell = earlierBell(branch.nextAgentBell, ringingOwners.get?.(child.id));
+        }
+      }
     }
   }
   if (includeHiddenChildren && nodes.size) {
@@ -107,7 +118,7 @@ function navigateSessionTree(event) {
   const entry = control.closest("li"), branch = entry?.agentBranch;
   const toggle = branch?.firstElementChild, open = toggle?.getAttribute("aria-expanded") === "true";
   const parentList = entry?.parentElement;
-  const parentToggle = parentList?.matches(".agent-children") ? parentList.previousElementSibling : null;
+  const parentToggle = parentList?.matches(".agent-children") ? parentList.parentElement.firstElementChild : null;
   const right = event.key === "ArrowRight";
   const changeBranch = toggle && (right ? !open : open);
   const destination = right ? branch?.lastElementChild.querySelector(".session-row, .agent-branch-toggle") : parentToggle;
@@ -119,7 +130,7 @@ function navigateSessionTree(event) {
   else destination.focus();
 }
 
-export function installSessionTree({ list, el, icon, reconcile, title, activate, refresh }) {
+export function installSessionTree({ list, el, icon, reconcile, title, activate, refresh, openRingingTerminal }) {
   const expanded = new Set(), foldedMatches = new Set(), browsed = new Set();
   let lastScope, account;
   list.addEventListener("keydown", navigateSessionTree);
@@ -144,6 +155,39 @@ export function installSessionTree({ list, el, icon, reconcile, title, activate,
     marker.toggleAttribute("data-failed", label === "Failed");
     marker.outcome = label;
     marker.match = match;
+  }
+
+  function updateBellAction(panel, target, branchName) {
+    const toggle = panel.firstElementChild;
+    let button = panel.bellButton;
+    panel.bellTarget = target;
+    if (!target) {
+      if (!button) return false;
+      if (document.activeElement === button) toggle.focus({ preventScroll: true });
+      button.parentElement.remove();
+      panel.bellButton = null;
+      panel.removeAttribute("data-ringing");
+      return true;
+    }
+    const added = !button;
+    if (added) {
+      const slot = el("span", "agent-bell-action");
+      button = panel.bellButton = el("button", "agent-bell-open");
+      button.type = "button";
+      button.setAttribute("aria-controls", "workspace-terminal");
+      button.append(icon("terminal"));
+      const current = () => button.isConnected && !button.closest("[hidden], [inert], [data-swipe-stage]") && panel.bellTarget?.bellId;
+      activate(button, () => { if (current()) openRingingTerminal(toggle, panel.bellTarget, current); }, current);
+      slot.append(button);
+      panel.insertBefore(slot, panel.lastElementChild);
+      panel.dataset.ringing = "";
+    }
+    const label = "Open ringing terminal for " + target.title + " in " + branchName;
+    if (button.title !== label) {
+      button.title = label;
+      button.setAttribute("aria-label", label);
+    }
+    return added;
   }
 
   function render(entries, threads, view) {
@@ -176,7 +220,7 @@ export function installSessionTree({ list, el, icon, reconcile, title, activate,
       const { id, thread, match } = branch;
       const parentOnly = !browsing && match && !branch.children.length && branch.hiddenChildIds?.length;
       const wholeFamily = parentOnly && view.otherAgents?.length ? familyFor(id) : null;
-      const { children, hiddenChildIds, agentsWithBells } = wholeFamily || branch;
+      const { children, hiddenChildIds, agentsWithBells, nextAgentBell } = wholeFamily || branch;
       const browseFamily = browsing || Boolean(wholeFamily);
       const name = (thread && (agentName(thread) || title(thread))) || `Parent session · ${id.slice(-8)}`;
       const base = match?.row || {
@@ -252,6 +296,7 @@ export function installSessionTree({ list, el, icon, reconcile, title, activate,
           : agentsWithBells ? `${agentsWithBells} agents with terminal bells` : "";
         if (bell.textContent !== bellText) bell.textContent = bellText;
         bell.hidden = !bellText;
+        if (updateBellAction(panel, nextAgentBell, name)) view.changed();
         const description = [summary.progress, resultCount, summary.issues, bellText].filter(Boolean).join(", ");
         toggle.setAttribute("aria-label", description + " · " + name);
         toggle.setAttribute("aria-expanded", String(open));
