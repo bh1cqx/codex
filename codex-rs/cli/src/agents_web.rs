@@ -2790,7 +2790,7 @@ fn allow_client_request(req: &JSONRPCRequest) -> bool {
             ]
         }
         "thread/archive" | "thread/unarchive" => &["threadId"],
-        "thread/fork" => &["threadId", "excludeTurns", "lastTurnId"],
+        "thread/fork" => &["threadId", "excludeTurns", "lastTurnId", "beforeTurnId"],
         "thread/queue/add" => &["threadId", "input", "clientUserMessageId"],
         "thread/queue/list" => &["threadId", "limit", "cursor"],
         "thread/queue/delete" => &["threadId", "queuedSubmissionId"],
@@ -3077,12 +3077,23 @@ impl BrowserTab {
     }
 
     fn check_fork_boundary(&self, params: &serde_json::Value) -> Result<(), &'static str> {
+        let before = params.get("beforeTurnId");
+        if before.is_some() && params.get("lastTurnId").is_some() {
+            return Err("Choose only one fork boundary.");
+        }
+        if before.is_some() && self.daemon_release < Some((0, 145, 0, true)) {
+            return Err("This Codex daemon does not support forking before a turn.");
+        }
         if self.daemon_release < Some((0, 143, 0, true)) {
             return Err("This Codex daemon does not support forking through a turn.");
         }
-        if !params["lastTurnId"].as_str().is_some_and(|id| {
-            !id.trim().is_empty() && id.len() <= 512 && !id.chars().any(char::is_control)
-        }) || params.get("excludeTurns").is_some_and(|v| !v.is_boolean())
+        if !before
+            .unwrap_or(&params["lastTurnId"])
+            .as_str()
+            .is_some_and(|id| {
+                !id.trim().is_empty() && id.len() <= 512 && !id.chars().any(char::is_control)
+            })
+            || params.get("excludeTurns").is_some_and(|v| !v.is_boolean())
         {
             return Err("Invalid fork parameters.");
         }
@@ -3192,7 +3203,9 @@ impl BrowserTab {
             }
             "thread/resume" | "thread/start" | "thread/fork" => {
                 if req.method == "thread/fork"
-                    && let Some(params) = params.filter(|p| p.get("lastTurnId").is_some())
+                    && let Some(params) = params.filter(|p| {
+                        p.get("lastTurnId").is_some() || p.get("beforeTurnId").is_some()
+                    })
                 {
                     self.check_fork_boundary(params)?;
                 }
