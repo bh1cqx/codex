@@ -447,7 +447,6 @@ impl App {
             let detailed = t.is_detailed();
             let answers_only = t.is_answers_only();
             t.set_live_answer(chat_widget.active_activity_cell());
-            let size = tui.prepare_draw_size()?;
             t.sync_search_live_tail(size.width.max(/*other*/ 1), active_key, |width| {
                 if answers_only {
                     chat_widget.active_conversation_lines(width)

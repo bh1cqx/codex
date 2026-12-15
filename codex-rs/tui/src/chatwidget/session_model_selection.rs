@@ -6,12 +6,6 @@ use crate::bottom_pane::SelectionSecondaryAction;
 use crate::keymap::ListAction;
 use crate::model_catalog::LUNA_RESERVE_MODEL;
 
-pub(super) enum PickerScope {
-    Default,
-    Session,
-    PlanPrompt,
-}
-
 /// A final Astra selection whose model transition must be checked while the app applies it.
 #[derive(Debug)]
 pub(crate) enum AstraModelPickerAction {
@@ -127,5 +121,31 @@ impl ChatWidget {
             dismiss_on_select: true,
             ..Default::default()
         }
+    }
+
+    pub(super) fn select_session_model_action(
+        &self,
+        model: String,
+        effort: Option<ReasoningEffortConfig>,
+    ) -> SelectionAction {
+        let warning = effort
+            .as_ref()
+            .and_then(|effort| self.ultra_reasoning_concurrency_warning(effort));
+        let sparkle_thread = self.sparkle_thread_for_picker_action(&model);
+        let scoped = self.scope_model_picker_event();
+        Box::new(move |tx| {
+            tx.send(scoped(
+                AstraModelPickerAction::SelectSessionModel {
+                    effort: effort.clone(),
+                    service_tier: None,
+                }
+                .into_picker_event(sparkle_thread, model.clone()),
+            ));
+            if let Some(warning) = warning.clone() {
+                tx.send(scoped(AppEvent::InsertHistoryCell(Box::new(
+                    history_cell::new_warning_event(warning),
+                ))));
+            }
+        })
     }
 }

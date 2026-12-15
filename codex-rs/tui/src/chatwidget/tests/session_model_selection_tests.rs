@@ -3,12 +3,12 @@
 use super::*;
 
 #[tokio::test]
-async fn existing_thread_picker_saves_only_a_model_switch() {
+async fn existing_thread_picker_saves_a_model_switch_on_d() {
     let (mut chat, mut rx, _) = make_chatwidget_manual(Some("gpt-5.5")).await;
     handle_turn_started(&mut chat, "turn-1");
     chat.open_reasoning_popup(get_available_model(&chat, "gpt-5.5"));
     let popup = render_bottom_popup(&chat, /*width*/ 80);
-    insta::assert_snapshot!(popup.trim_end().lines().last().unwrap().trim(), @"enter session · esc back");
+    insta::assert_snapshot!(popup.trim_end().lines().last().unwrap().trim(), @"enter session only · d save as default · esc back");
     while rx.try_recv().is_ok() {}
     chat.handle_key_event(KeyCode::Down.into());
     chat.handle_key_event(KeyCode::Enter.into());
@@ -17,6 +17,11 @@ async fn existing_thread_picker_saves_only_a_model_switch() {
     chat.open_reasoning_popup(get_available_model(&chat, "gpt-5.6-terra"));
     while rx.try_recv().is_ok() {}
     chat.handle_key_event(KeyCode::Enter.into());
+    assert_matches!(rx.try_recv().unwrap(), AppEvent::SelectSessionModel { .. });
+
+    chat.open_reasoning_popup(get_available_model(&chat, "gpt-5.6-terra"));
+    while rx.try_recv().is_ok() {}
+    chat.handle_key_event(KeyCode::Char('d').into());
     assert_matches!(rx.try_recv().unwrap(), AppEvent::ApplyModelSelection { .. });
 }
 

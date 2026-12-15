@@ -393,11 +393,7 @@ impl ChatWidget {
         };
         use crate::bottom_pane::StatuslineProviderActions;
 
-        let providers = if !self.custom_statusline_enabled() {
-            StatuslineProviderActions::Hidden
-        } else if self.thread_params_mode == crate::ThreadParamsMode::Cloud {
-            StatuslineProviderActions::Choose
-        } else {
+        let providers = if self.custom_statusline_enabled() {
             StatuslineProviderActions::CreateAndChoose {
                 backend: self.model_catalog.backend,
                 thread_id: self.thread_id(),

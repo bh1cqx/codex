@@ -263,7 +263,7 @@ async fn diff_panel_auto_refreshes_external_edits_without_stealing_focus() -> Re
     let (mut app, mut events, _ops) = make_test_app_with_channels().await;
     let (client, _commands, _events) = codex_app_server_client::CloudClient::channel(1);
     let mut server = AppServerSession::new(
-        BackendId::new(),
+        app.selected_backend_id(),
         AppServerClient::Cloud(client),
         crate::ThreadParamsMode::Cloud,
     );

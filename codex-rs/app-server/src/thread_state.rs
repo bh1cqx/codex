@@ -154,6 +154,8 @@ pub(crate) struct ThreadState {
 impl Default for ThreadState {
     fn default() -> Self {
         Self {
+            directory_creator: None,
+            directory_reviews: HashMap::new(),
             goal_resume_lock: Default::default(),
             pending_interrupts: Default::default(),
             network_approvals: HashMap::new(),

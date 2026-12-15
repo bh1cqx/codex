@@ -938,6 +938,17 @@ impl App {
             session.read_only_history = true;
         }
         self.save_dot_bookmark();
+        if reattaching && !is_replay_only {
+            self.threads
+                .overview
+                .requested_permission_profiles
+                .remove(&thread_id);
+        }
+        let adopt_settings =
+            !is_replay_only && (reattaching || self.active_thread_id() != Some(thread_id));
+        if adopt_settings {
+            self.clear_runtime_permission_overrides();
+        }
         // Keep the widget rebuild out of the enclosing thread-selection future.
         let rendered = Box::pin(self.render_thread_snapshot(
             tui,

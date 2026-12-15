@@ -699,8 +699,7 @@ async fn cloud_model_selection_is_displayed_before_native_admission() -> Result<
         let original_status_line = app.chat_widget.status_line_text();
         let original_row = status_model_row(&mut app, &mut events);
 
-        let event = AppEvent::SelectSessionModel {
-            service_tier: None,
+        let event = AppEvent::ApplyModelSelection {
             model: "gpt-5.6-terra".into(),
             effort: Some(ReasoningEffortConfig::High),
         };
@@ -841,7 +840,7 @@ async fn cloud_model_selection_is_displayed_before_native_admission() -> Result<
             assert!(current.unwrap().contains("Medium"), "{efforts}");
             insta::allow_duplicates! {
                 insta::assert_snapshot!(label.unwrap().trim(), @"Accepted for future turns: gpt-5.6-terra · High");
-                insta::assert_snapshot!(efforts.trim_end().lines().last().unwrap().trim(), @"enter session · esc back");
+                insta::assert_snapshot!(efforts.trim_end().lines().last().unwrap().trim(), @"enter session only · d save as default · esc back");
             }
             app.configure_test_thread(thread_id);
             assert!(app.chat_widget.cloud_picker_selection.is_none());

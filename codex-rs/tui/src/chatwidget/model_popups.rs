@@ -3,7 +3,6 @@
 //! These surfaces are tightly related because changing one often redirects
 //! into another, especially while Plan mode is active.
 
-use super::session_model_selection::PickerScope;
 use super::*;
 
 const ULTRA_REASONING_CONCURRENCY_WARNING_THRESHOLD: usize = 8;
@@ -79,7 +78,7 @@ impl ChatWidget {
     }
 
     fn model_picker_header(&self, mut header: Vec<Line<'static>>) -> Box<dyn Renderable> {
-        if self.provider_requires_session_selection() {
+        if self.model_selection_is_session_only() {
             if self.model_catalog.provider().is_none() {
                 header.push("Showing the server’s default models.".dim().into());
             }

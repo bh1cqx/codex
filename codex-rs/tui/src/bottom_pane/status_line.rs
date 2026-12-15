@@ -34,7 +34,7 @@ pub(crate) struct StatusLine(StatusContent);
 enum StatusContent {
     Native(CachedLayout<Box<HyperlinkLine>, Option<Vec<HyperlinkLine>>>),
     NativeRows(Vec<HyperlinkLine>),
-    Extension(CachedLayout<Arc<PreparedUiTree>, u16>),
+    Extension(PreparedUiTree),
 }
 
 #[derive(Debug)]
@@ -153,9 +153,7 @@ impl StatusLine {
                 |rows| rows.len().max(1).min(usize::from(bounds.height)) as u16,
             ),
             StatusContent::NativeRows(rows) => rows.len().min(usize::from(bounds.height)) as u16,
-            StatusContent::Extension(extension) => {
-                *extension.get(bounds, |tree| tree.measure(bounds).height)
-            }
+            StatusContent::Extension(extension) => extension.measure(bounds).height,
         }
     }
 
@@ -176,7 +174,7 @@ impl StatusLine {
             StatusContent::Extension(extension) => {
                 let plain_style =
                     (focus == StatusLineFocus::Unfocused).then(|| Style::reset().dim());
-                with_syntax_theme(|theme| extension.content.render(area, theme, buf, plain_style));
+                with_syntax_theme(|theme| extension.render(area, theme, buf, plain_style));
                 return;
             }
         };

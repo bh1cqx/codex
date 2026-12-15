@@ -1146,6 +1146,55 @@ impl App {
         }
     }
 
+    pub(super) fn on_apply_advanced_reasoning(
+        &mut self,
+        model: &str,
+        effort: ReasoningEffortConfig,
+    ) -> Option<ReasoningEffortConfig> {
+        let default_effort = self.default_reasoning_effort_for_conversation_model(
+            model,
+            self.config.model_reasoning_effort.as_ref(),
+        );
+        if let Some(default_effort) = default_effort.as_ref() {
+            self.config.model = Some(model.to_string());
+            self.config.model_reasoning_effort = Some(default_effort.clone());
+        }
+        self.chat_widget.set_model(model);
+        self.chat_widget.set_reasoning_effort(Some(effort.clone()));
+        self.chat_widget
+            .set_plan_mode_reasoning_effort(Some(effort));
+        default_effort
+    }
+
+    pub(super) fn default_reasoning_effort_for_conversation_model(
+        &self,
+        model: &str,
+        configured_effort: Option<&ReasoningEffortConfig>,
+    ) -> Option<ReasoningEffortConfig> {
+        let preset = self
+            .model_catalog
+            .try_list_models()
+            .ok()?
+            .into_iter()
+            .find(|preset| preset.model == model)?;
+        let supported = &preset.supported_reasoning_efforts;
+
+        configured_effort
+            .filter(|effort| **effort != ReasoningEffortConfig::Ultra)
+            .filter(|effort| supported.iter().any(|option| option.effort == **effort))
+            .cloned()
+            .or_else(|| {
+                (preset.default_reasoning_effort != ReasoningEffortConfig::Ultra)
+                    .then_some(preset.default_reasoning_effort)
+            })
+            .or_else(|| {
+                supported
+                    .iter()
+                    .find(|option| option.effort != ReasoningEffortConfig::Ultra)
+                    .map(|option| option.effort.clone())
+            })
+    }
+
     pub(super) fn resume_model_settings(
         &self,
         config: &Config,

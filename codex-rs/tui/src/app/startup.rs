@@ -1593,8 +1593,9 @@ See the Codex keymap documentation for supported actions and examples."
                 if managed_worktree.is_none() {
                     app.release_abandoned_startup(&mut backends).await;
                 }
-                let displayed_session = backends.displayed;
-                let displayed_owner = backends.displayed_owner();
+                let displayed_owner = app.selected_backend_id();
+                let displayed_session = backends.registered_slot(displayed_owner);
+                app.refresh_model_policy(backends.session_at(displayed_session));
                 #[cfg(any(target_os = "linux", target_os = "macos"))]
                 if let Some(pane) = &mut tmux_pane {
                     let thread = app.current_displayed_thread_id().filter(|_| {
@@ -1994,7 +1995,12 @@ See the Codex keymap documentation for supported actions and examples."
                     }
                     event = tui_events.next_event(draw_only), if can_read_terminal
                         && (app.reconnect.offline || !block_terminal_input_for_pending_startup_events) => {
-                        if let Some(event) = event {
+                        if let Some(crate::tui::TerminalInput::SelectMention) = event {
+                            if app.overlay.is_none() {
+                                app.chat_widget.complete_deferred_mention();
+                            }
+                            AppRunControl::Continue
+                        } else if let Some(crate::tui::TerminalInput::Event(event)) = event {
                             #[cfg(any(target_os = "linux", target_os = "macos"))]
                             if matches!(event, TuiEvent::Resume) && let Some(pane) = &mut tmux_pane {
                                 pane.clear();

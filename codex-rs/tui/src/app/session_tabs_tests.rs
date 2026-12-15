@@ -274,6 +274,7 @@ async fn session_tab_shortcuts_preserve_drafts_and_emit_native_pin_action() -> R
         "[tui]\nresume_cwd = \"session\"\n",
     )?;
     let mut server = Box::pin(crate::start_embedded_app_server_for_picker(&app.config)).await?;
+    app.bind_test_backend(server.backend_id());
     let first = Box::pin(server.start_thread(&app.config)).await?;
     let first_id = first.session.thread_id;
     set_shared_pin(&server, first_id, true).await;

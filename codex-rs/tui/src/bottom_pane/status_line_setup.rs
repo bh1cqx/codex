@@ -643,7 +643,7 @@ mod tests {
             StatuslineProviderActions::Hidden,
             StatusSurfacePreviewData::default(),
             AppEventSender::new(tx),
-            crate::keymap::RuntimeKeymap::defaults().list,
+            crate::keymap::RuntimeKeymap::defaults().list.clone(),
         );
         assert!(render_lines(&view, /*width*/ 80).contains("Configure Status Line Row 3"));
         view.handle_key_event(crossterm::event::KeyCode::Enter.into());

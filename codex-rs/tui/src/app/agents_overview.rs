@@ -106,6 +106,7 @@ impl OverviewThreads {
 
 #[derive(Default)]
 pub(super) struct AgentsOverviewState {
+    pub(super) cloud_rows: super::cloud_rows::CloudRows,
     pub(super) tabs: super::session_tabs::SessionTabs,
     pub(super) workspace: super::conversation_workspace::Workspace,
     pub(super) cloud_previews: super::agents_overview_preload::CloudPreviews,

@@ -132,6 +132,7 @@ async fn answers_only_paging_preserves_interleaved_turn_items() {
         &cwd,
         RawReasoningVisibility::Hidden,
         /*relocate_split_images*/ false,
+        /*preloaded*/ false,
     );
     let prompts = cells
         .iter()
@@ -337,6 +338,7 @@ async fn stream_retry_defers_unloaded_errors_and_projects_the_original_error_onc
         &cwd,
         RawReasoningVisibility::Hidden,
         false,
+        /*preloaded*/ false,
     );
     for cell in cells {
         rows.extend(

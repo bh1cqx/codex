@@ -179,13 +179,24 @@ fn prepend_older_turns(turns: &mut Vec<Turn>, mut older: Vec<Turn>) {
 }
 
 // Turn metadata can extend before the loaded item window. Inside the window an empty
-// interruption or stream EOF is genuinely itemless and its notice is ready to replay.
-fn mark_loaded_terminal_rows(turns: &mut [Turn], older_cursor: Option<&str>) {
-    let mut in_window = older_cursor.is_none();
+// terminal turn is genuinely itemless and its notice is ready to replay.
+fn mark_loaded_notices(turns: &mut [Turn], state: &mut ThreadHistoryPagination) {
+    let mut in_window = state.next_item_cursor.is_none();
+    if in_window && state.preloaded && !state.incomplete && state.next_turn_cursor.is_some() {
+        // An empty held page requests older metadata after the last item.
+        state.next_item_cursor = Some(String::new());
+        state.held_items = Some(ThreadItemsListResponse {
+            data: Vec::new(),
+            next_cursor: None,
+            backwards_cursor: None,
+        });
+    }
     for turn in turns {
         in_window |= !turn.items.is_empty();
         if in_window
-            && (turn.status == TurnStatus::Interrupted || crate::stream_retry::turn_has_eof(turn))
+            && (turn.status == TurnStatus::Interrupted
+                || crate::stream_retry::turn_has_eof(turn)
+                || (state.preloaded && turn.status == TurnStatus::Failed))
             && turn.items_view == TurnItemsView::NotLoaded
         {
             turn.items_view = TurnItemsView::Summary;
@@ -485,7 +496,7 @@ impl AppServerSession {
         let items = self
             .merge_thread_item_page(thread_id, page, &mut state, turns, usize::MAX)
             .await?;
-        mark_loaded_terminal_rows(turns, state.next_item_cursor.as_deref());
+        mark_loaded_notices(turns, &mut state);
         state.loading_older = false;
         self.history_pagination.insert(thread_id, state);
         Ok(items)
@@ -834,8 +845,18 @@ impl AppServerSession {
                     HistoryRenderMode::Rich
                 };
                 let rows = rendered_rows..row_limit;
+                let admissions = crate::stream_retry::Admissions::from_turns(&thread.turns);
                 let measure = move |cwd: &Path, config: &Config| {
-                    rendered_history_rows(thread_id, cwd, items, config, mode, width, rows)
+                    rendered_history_rows(
+                        thread_id,
+                        cwd,
+                        items,
+                        &admissions,
+                        config,
+                        mode,
+                        width,
+                        rows,
+                    )
                 };
                 rendered_rows = if visible {
                     // Layout must also leave Tokio's workers free to schedule redraws.
@@ -900,7 +921,7 @@ impl AppServerSession {
             // Keep incomplete history ineligible even where an older item cursor would suffice.
             state.next_item_cursor = None;
         }
-        mark_loaded_terminal_rows(&mut thread.turns, state.next_item_cursor.as_deref());
+        mark_loaded_notices(&mut thread.turns, &mut state);
         if config.is_some() {
             self.history_pagination.insert(thread_id, state);
         }
@@ -936,6 +957,7 @@ fn rendered_history_rows(
     thread_id: ThreadId,
     cwd: &Path,
     items: Vec<(String, ThreadItemPayload)>,
+    admissions: &crate::stream_retry::Admissions,
     config: &Config,
     mode: HistoryRenderMode,
     width: u16,
@@ -946,15 +968,9 @@ fn rendered_history_rows(
     } else {
         RawReasoningVisibility::Hidden
     };
-    let mode = if local_settings.tui.raw_output_mode {
-        HistoryRenderMode::Raw
-    } else {
-        HistoryRenderMode::Rich
-    };
-    let admissions = crate::stream_retry::Admissions::from_turns(&thread.turns);
     thread_items_to_transcript_cells(
         Some(thread_id),
-        thread.cwd.as_path(),
+        cwd,
         items.into_iter().map(|(turn, mut item)| {
             admissions.remove_from(&turn, &mut item);
             item

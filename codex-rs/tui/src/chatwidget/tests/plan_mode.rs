@@ -251,7 +251,7 @@ async fn reasoning_selection_in_plan_mode_applies_only_to_the_session() {
     chat.open_reasoning_popup(preset);
     chat.handle_key_event(KeyEvent::from(KeyCode::Down));
     let popup = render_bottom_popup(&chat, /*width*/ 80);
-    insta::assert_snapshot!(popup.trim_end().lines().last().unwrap().trim(), @"enter scope · s session · esc back");
+    insta::assert_snapshot!(popup.trim_end().lines().last().unwrap().trim(), @"enter session only · d save as default · esc back");
     chat.handle_key_event(KeyEvent::from(KeyCode::Enter));
 
     let event = rx.try_recv().expect("expected AppEvent");

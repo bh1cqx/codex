@@ -220,7 +220,9 @@ impl App {
         let parent = self.sidebar_parent();
         let chat_widget = &self.thread_views.current().chat_widget;
         let thread = chat_widget.thread_id();
-        let backend = self.conversation_backend_id(thread);
+        let backend = thread
+            .and_then(|id| self.thread_backend_id(id))
+            .unwrap_or_else(|| self.selected_backend_id());
         let Some(doc) = self
             .threads
             .sidebars
@@ -234,7 +236,7 @@ impl App {
         };
         if source.thread.or(parent) != thread
             || &doc.path != chat_widget.session_cwd()
-            || backend.is_some_and(|backend| backend != doc.backend)
+            || backend != doc.backend
             || source.pending.is_some()
         {
             return;
