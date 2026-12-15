@@ -662,8 +662,11 @@
               >Drag to reorder, or use Alt and the Up or Down arrow. Activate to
               unpin.</span
             >
-            <ul id="session-list" aria-label="Agent sessions"></ul>
+            <ul id="session-list" aria-label="Agent sessions" aria-keyshortcuts="Shift+ArrowLeft"></ul>
             <div class="catalog-jump-slot">
+              <button type="button" id="catalog-agent-fold" class="secondary" aria-controls="session-list"
+                aria-label="Collapse agent branches" aria-keyshortcuts="Shift+ArrowLeft"
+                title="Collapse agent branches (Shift+Left)" hidden>Fold agents</button>
               <button
                 type="button"
                 id="catalog-group-jump"
