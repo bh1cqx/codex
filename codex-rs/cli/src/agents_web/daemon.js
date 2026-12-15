@@ -1530,6 +1530,7 @@ export function createAgentClient({
   let storedPages = new Map();
   let historyChanged = false;
   let selection = 0;
+  let freshTerminalSelection;
   let respondingTurnId = null;
   let loadedHistoryAccount;
   let linkLookup = 0;
@@ -7024,6 +7025,7 @@ export function createAgentClient({
   }
 
   function clearThread() {
+    freshTerminalSelection = undefined;
     childAgentVisit = null;
     previousAttachedId = unavailableParent = null;
     cancelOriginLookup();
@@ -7458,6 +7460,22 @@ export function createAgentClient({
     return open;
   }
 
+  async function prepareTerminalSession(threadId) {
+    if (selection !== freshTerminalSelection || threadId !== state.selectedId || threadId !== state.thread?.id ||
+        state.thread.ephemeral || state.thread.attachedToThreadId)
+      return null;
+    const peer = socket, account = catalogAccount, visit = selection;
+    let result;
+    try {
+      result = await request("web/terminal/prepareSession", { threadId });
+    } catch (error) {
+      if (error.code !== -32601) throw error;
+    }
+    if (peer !== socket || account !== catalogAccount || visit !== selection)
+      throw new Error("The selected session changed. Open the terminal again.");
+    return exactSessionId(result?.ticket);
+  }
+
   async function createSession(
     cwd,
     { forkFrom, lastTurnId, summary, projectId } = {},
@@ -7502,6 +7520,7 @@ export function createAgentClient({
             if (!current()) return;
             adopted = true;
             clearThread();
+            if (!forkFrom) freshTerminalSelection = generation;
             setMain(id);
             activeSideStorage = null;
             subscription = id;
@@ -10041,6 +10060,7 @@ export function createAgentClient({
       }
     },
     createSession,
+    prepareTerminalSession,
     canContinueDirectory,
     directoryScope,
     canForkThroughTurn,
