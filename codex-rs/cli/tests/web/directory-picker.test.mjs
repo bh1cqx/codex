@@ -1,6 +1,19 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { folderRange, parentFolders } from "../../src/agents_web/directory-picker.js";
+import { folderFilterChoice, folderRange, parentFolders } from "../../src/agents_web/directory-picker.js";
+
+test("filter Enter preserves exact host names and leaves ambiguous matches selectable", () => {
+  const choose = (names, text) => folderFilterChoice(names.map(name => ({name})), text);
+  assert.equal(choose([], "missing"), null);
+  assert.equal(choose(["folder"], ""), null);
+  assert.deepEqual(choose(["field notes"], "notes"), {index:0,open:true});
+  assert.deepEqual(choose(["REVIEW", "Review notes", "Review"], "Review"), {index:2,open:true});
+  assert.deepEqual(choose(["1-review", "Review", "Review notes"], "review"), {index:1,open:true});
+  assert.deepEqual(choose(["1-report", "REPORT", "Report"], "report"), {index:1,open:false});
+  assert.deepEqual(choose(["Café notes", "Cafe\u0301", "Café"], "Cafe\u0301"), {index:1,open:true});
+  assert.deepEqual(choose(["  notes", "notes ", "notes"], "notes "), {index:1,open:true});
+  assert.deepEqual(choose(["alpha notes", "beta notes"], "notes"), {index:0,open:false});
+});
 
 test("folder ranges retain an expanded prefix and restore a moved folder from a later batch", () => {
   assert.deepEqual(folderRange(0), {first:0, visible:100, end:0});
