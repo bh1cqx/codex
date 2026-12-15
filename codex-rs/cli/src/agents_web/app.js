@@ -14312,17 +14312,52 @@ function quotaResetTime(seconds) {
     ...(resets.getFullYear() !== year && { year: "numeric" }),
   });
 }
+function monthlySpendUsed(bucket) {
+  const spend = bucket?.individualLimit;
+  return spend?.unit === "usd" && /[1-9]/u.test(spend.limit) &&
+    spend.resetsAt * 1000 > Date.now() && Number.isInteger(spend.remainingPercent)
+    ? 100 - spend.remainingPercent : null;
+}
+function spendPercent(used) {
+  return used === 100 ? ">99%" : `${used}%`;
+}
 function spendFacts(bucket) {
   const spend = bucket?.individualLimit;
   if (!spend) return [];
   const amount = (value) => spend.unit === "usd" ? `USD ${value}` : `${value} credits`;
   const cap = spend.limit === "unlimited" ? "Unlimited"
     : amount(spend.limit) + (bucket.spendControlReached ? " · Cap reached" : "");
+  const used = monthlySpendUsed(bucket);
   return [
     ["Account spend", amount(spend.used)],
     ["Spend cap", cap],
+    ...(used !== null && !bucket.spendControlReached
+      ? [["Monthly limit used", spendPercent(used)]] : []),
     ["Spend resets", quotaResetTime(spend.resetsAt)],
   ];
+}
+let announcedSpend;
+function renderSpendWarning(bucket, showSpend) {
+  const used = monthlySpendUsed(bucket);
+  const threshold = !bucket?.spendControlReached && used >= 70 ? (used >= 85 ? 85 : 70) : 0;
+  const label = $("usage-spend");
+  const live = $("spend-announcement");
+  const percent = threshold ? spendPercent(used) : null;
+  label.textContent = threshold ? `Spend ${percent}` : "Spend";
+  label.classList.toggle("spend-warning", Boolean(threshold));
+  if (!showSpend || !threshold) {
+    if (live.textContent) live.textContent = "";
+    return null;
+  }
+  const { limit, resetsAt } = bucket.individualLimit;
+  const account = state.catalogAccount, provider = state.thread?.modelProvider;
+  if (!announcedSpend || announcedSpend.account !== account || announcedSpend.provider !== provider ||
+      announcedSpend.id !== bucket.limitId || announcedSpend.limit !== limit ||
+      announcedSpend.resetsAt !== resetsAt || announcedSpend.threshold < threshold) {
+    announcedSpend = { account, provider, id: bucket.limitId, limit, resetsAt, threshold };
+    live.textContent = `Monthly spend is at ${percent} of the limit.`;
+  }
+  return `Monthly spend ${percent} of limit`;
 }
 function accountQuotas(rates) {
   const windows = [rates?.primary, rates?.secondary];
@@ -14409,7 +14444,8 @@ function renderHeader(preferences) {
   $("usage-spend").hidden = !visibleSpendFacts.length;
   button.hidden = !visibleQuotas.length && !visibleSpendFacts.length;
   const labels = visibleQuotas.map((q) => `${q.name} ${q.remaining} left`);
-  if (visibleSpendFacts.length) labels.push("Account spend");
+  const warning = renderSpendWarning(rates, visibleSpendFacts.length > 0);
+  if (visibleSpendFacts.length) labels.push(warning ?? "Account spend");
   const summary = labels.join(", ");
   button.setAttribute(
     "aria-label",

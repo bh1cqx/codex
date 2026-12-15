@@ -367,7 +367,7 @@ async function noQuota(browser) {
 async function spendReport(browser, width) {
   const individualLimit = {
     unit: "usd", used: "12.345678900", limit: "12.35",
-    remainingPercent: 0, resetsAt: 1780624800,
+    remainingPercent: 31, resetsAt: 1780624800,
   };
   const host = source({ ...main, primary: null, secondary: null, individualLimit, spendControlReached: false });
   const { ctx, page } = await open(browser, width, "catalog", host);
@@ -380,15 +380,43 @@ async function spendReport(browser, width) {
   };
   try {
     await page.locator("#usage-spend").waitFor();
-    assert.equal((await button.innerText()).trim(), "Spend");
+    const badge = page.locator("#usage-spend"), live = page.locator("#spend-announcement");
+    const expectLabel = async (value) => page.waitForFunction(
+      (text) => document.getElementById("usage-spend").textContent === text, value,
+    );
+    assert.equal((await badge.innerText()).trim(), "Spend");
+    assert.equal(await live.textContent(), "");
+    const update = (remainingPercent, extra = {}) =>
+      host.push({ individualLimit: { ...individualLimit, remainingPercent, ...extra }, spendControlReached: false });
+    update(30);
+    await expectLabel("Spend 70%");
+    assert.equal(await live.textContent(), "Monthly spend is at 70% of the limit.");
+    update(16);
+    await expectLabel("Spend 84%");
+    assert.equal(await live.textContent(), "Monthly spend is at 70% of the limit.");
+    update(15);
+    await expectLabel("Spend 85%");
+    assert.equal(await live.textContent(), "Monthly spend is at 85% of the limit.");
+    update(-1);
+    await expectLabel("Spend >99%");
+    assert.equal(await live.textContent(), "Monthly spend is at 85% of the limit.");
+    update(5, { unit: "credit" });
+    await expectLabel("Spend");
+    assert.equal(await live.textContent(), "");
+    update(0, { limit: "12.36" });
+    await expectLabel("Spend >99%");
+    assert.equal(await live.textContent(), "Monthly spend is at >99% of the limit.");
     if (touch) assert((await button.boundingBox()).height >= 44);
     await activate(button);
     const usage = page.getByRole("dialog", { name: "Codex usage", exact: true });
     await usage.getByText("USD 12.345678900", { exact: true }).waitFor();
-    await usage.getByText("USD 12.35", { exact: true }).waitFor();
+    await usage.getByText("USD 12.36", { exact: true }).waitFor();
+    await usage.getByText(">99%", { exact: true }).waitFor();
     assert(!(await usage.innerText()).includes("Cap reached"));
     host.push({ individualLimit: { ...individualLimit, limit: "0.00" }, spendControlReached: true });
     await usage.getByText("USD 0.00 · Cap reached", { exact: true }).waitFor();
+    await expectLabel("Spend");
+    assert.equal(await live.textContent(), "");
     const precise = "18446744073709551615.000000001";
     host.push({ individualLimit: { ...individualLimit, used: precise, limit: "unlimited", remainingPercent: 100 } });
     await usage.getByText("Unlimited", { exact: true }).waitFor();
@@ -444,14 +472,18 @@ async function scopedHeader(browser, width) {
     const catalog = await read(1, undefined);
     await page.locator(`.session-row[data-thread-id="${ids[1]}"]`).click();
     const first = await read(2, ids[1]);
-    catalog.send({ rateLimits: main });
+    const individualLimit = { unit: "usd", used: "18.00", limit: "20", remainingPercent: 10, resetsAt: 1780624800 };
+    catalog.send({ rateLimits: { ...main, individualLimit } });
     await hidden();
-    first.send({ rateLimits: { limitId: "gateway", primary: null, secondary: secondary(35) } });
+    assert.equal(await page.locator("#spend-announcement").textContent(), "");
+    first.send({ rateLimits: { limitId: "gateway", primary: null, secondary: secondary(35), individualLimit } });
     await hasWindow(page, "#usage-weekly", 65);
+    assert.equal(await page.locator("#spend-announcement").textContent(), "Monthly spend is at 90% of the limit.");
     assert(await page.locator("#usage-5h").isHidden());
     notify("thread/settings/updated", { threadId: ids[1], threadSettings: { modelProvider: "metered" } });
     const replacement = await read(3, ids[1]);
     await hidden();
+    assert.equal(await page.locator("#spend-announcement").textContent(), "");
     notify("account/rateLimits/updated", { rateLimits: main });
     replacement.send({ rateLimits: { limitId: "metered", primary: primary(91) } });
     await hasWindow(page, "#usage-5h", 9);
