@@ -427,6 +427,21 @@
   direction: rtl;
   text-align: left;
 }
+.navigator-option .option-name small.option-agent-parent {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.option-parent-title {
+  display: -webkit-inline-box;
+  max-width: 100%;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+  vertical-align: top;
+}
+.option-agent-parent > bdi + .option-parent-id {
+  display: block;
+}
 .navigator-option .option-name small.option-agent-path {
   display: flex;
   flex-wrap: wrap;
