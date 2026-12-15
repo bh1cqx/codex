@@ -2785,7 +2785,17 @@
       </div>
     </dialog>
     <dialog id="host-directory-dialog" aria-labelledby="host-directory-title">
-      <h2 id="host-directory-title" tabindex="-1" autofocus>Choose a directory</h2>
+      <div class="host-directory-heading">
+        <h2 id="host-directory-title" tabindex="-1" autofocus>Choose a directory</h2>
+        <button id="host-directory-back" type="button" class="secondary" aria-label="Back to previous folder"
+          title="Back to previous folder" aria-keyshortcuts="Alt+ArrowLeft" disabled>
+          <svg class="icon" aria-hidden="true"><use href="#arrow-left"/></svg>
+        </button>
+        <button id="host-directory-forward" type="button" class="secondary" aria-label="Forward to next folder"
+          title="Forward to next folder" aria-keyshortcuts="Alt+ArrowRight" disabled>
+          <svg class="icon" aria-hidden="true"><use href="#arrow-left"/></svg>
+        </button>
+      </div>
       <div class="host-directory-location">
         <button id="host-directory-up" type="button" class="secondary" aria-label="Parent directory" title="Parent directory">
           <svg class="icon" aria-hidden="true"><use href="#arrow-up"/></svg>
