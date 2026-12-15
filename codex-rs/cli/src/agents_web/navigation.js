@@ -3530,10 +3530,27 @@ export function installNavigator({
     if (archivePreview) showSessionColor(byId("archive-preview-color"), colors?.[archivePreview.id]);
   }
 
+  function finderParents(rows) {
+    const catalog = new Map(client.state.threads.map(thread => [thread.id, thread]));
+    const parents = new Map(), firstByTitle = new Map(), sharedTitles = new Set();
+    for (const row of rows) {
+      // A saved search result can predate the child's current catalog entry.
+      const id = spawnedSessionParent(catalog.get(row.id) ?? row.thread);
+      if (!id) continue;
+      const title = threadTitle(catalog.get(id), "");
+      parents.set(row.id, { id, title });
+      if (firstByTitle.has(title) && firstByTitle.get(title) !== id) sharedTitles.add(title);
+      else firstByTitle.set(title, id);
+    }
+    for (const parent of parents.values()) parent.showId = !parent.title || sharedTitles.has(parent.title);
+    return parents;
+  }
+
   function draw(rows, message, previous = matches?.[selected]?.id) {
     const local = Boolean(refreshLocalSessions);
     const savedSearch = sessionSearch?.saved && sessionSearch;
     const sessions = local || Boolean(savedSearch);
+    const parents = sessions && rows.length ? finderParents(rows) : null;
     const keyedMode =
       savedSearch ||
       (sessions || mode === "outline" || mode === "groups" ? mode : null);
@@ -3628,6 +3645,26 @@ export function installNavigator({
         else path.textContent = row.agentPath;
         value.append(path);
         field.append("Agent path · ", value);
+        name.append(field);
+      }
+      const parent = parents?.get(row.id);
+      if (parent) {
+        const field = document.createElement("small");
+        field.className = "option-agent-parent";
+        field.title = [parent.title, parent.id].filter(Boolean).join(" · ");
+        field.append("Parent ·");
+        if (parent.title) {
+          const label = document.createElement("bdi");
+          label.className = "option-parent-title";
+          label.textContent = parent.title;
+          field.append(" ", label);
+        }
+        if (parent.showId) {
+          const id = document.createElement("bdi");
+          id.className = "option-parent-id";
+          id.textContent = parent.id;
+          field.append(" ", id);
+        }
         name.append(field);
       }
       if (row.requested) {
@@ -3879,6 +3916,9 @@ export function installNavigator({
             row.agentPath,
             row.agentPathMatch?.[0].length,
             row.agentPathMatch?.[1].length,
+            parents?.get(row.id)?.title,
+            parents?.get(row.id)?.id,
+            parents?.get(row.id)?.showId,
             row.detail,
             row.thread?.gitInfo?.branch,
             row.range?.start,
@@ -5919,7 +5959,7 @@ export function installNavigator({
           search.metadataRevision = client.state.catalogMetadataRevision;
           if (!search.exactId && (revised || rowsChanged))
             client.loadProjectNames();
-          if (revised || !search.exactId) refreshMetadataMatches(search);
+          if (revised || rowsChanged || !search.exactId) refreshMetadataMatches(search);
         }
       }
       if (
