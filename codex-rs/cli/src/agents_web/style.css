@@ -7292,6 +7292,8 @@ dialog h2 {
 #host-directory-parents-menu button { display: grid; gap: 1px; }
 #host-directory-parents-menu small { color: var(--muted); overflow-wrap: anywhere; }
 #host-directory-folders { min-height: 0; max-height: 48dvh; overflow: auto; overscroll-behavior: contain; }
+#host-directory-paging { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 6px; }
+#host-directory-range { flex: 1; color: var(--muted); font-variant-numeric: tabular-nums; }
 .host-directory-row {
   display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; gap: 8px;
   width: 100%; padding: 7px 8px; text-align: start; border-radius: 4px; overflow-wrap: anywhere;
@@ -7300,7 +7302,8 @@ dialog h2 {
 .host-directory-row .icon:last-child { width: 12px; height: 12px; }
 .host-directory-row:is(:hover, :focus-visible) { background: var(--selected); }
 .host-directory-row:focus-visible { outline-offset: -2px; }
-.host-directory-row[data-returned]:focus {
+.host-directory-row[data-returned]:focus,
+.host-directory-row[data-page-target]:focus {
   background: var(--selected);
   outline: 2px solid var(--accent);
   outline-offset: -2px;
