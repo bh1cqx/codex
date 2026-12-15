@@ -23,6 +23,7 @@ async function check(browser, width, height, touch) {
   }
   const toggle = n => list.locator(`button[aria-controls="session-agent-children-${id(n)}"]`);
   const issues = n => toggle(n).locator(".agent-branch-issues");
+  const results = n => toggle(n).locator(".agent-branch-results");
   const hit = control => touch ? control.tap() : control.click();
   const rows = names.slice(1).map((name, index) => {
     const n = index + 1, parent = parents[n];
@@ -108,7 +109,18 @@ async function check(browser, width, height, touch) {
     await expect(row(2)).toHaveCount(0);
     await expect(row(6)).toHaveCount(0);
     await expect(issues(1)).toHaveText("1 interrupted");
+    await expect(results(1)).toHaveText("1 child in results");
+    await expect(toggle(1)).toHaveAccessibleName("1 of 3 agents completed, 1 child in results, 1 interrupted · Field notes");
+    const branchBox = await toggle(1).boundingBox(), countBox = await results(1).boundingBox();
+    assert(countBox.width > 0 && countBox.x >= branchBox.x - 1 && countBox.x + countBox.width <= branchBox.x + branchBox.width + 1);
+    // The completed sibling can start working again while the filter hides its row.
+    live(2, []);
+    await expect(toggle(1)).toHaveAccessibleName("0 of 3 agents completed, 1 child in results, 1 interrupted · Field notes");
+    rows[1].status = {type:"idle"};
+    send("thread/status/changed", {threadId:id(2),status:rows[1].status});
+    await expect(toggle(1)).toHaveAccessibleName("1 of 3 agents completed, 1 child in results, 1 interrupted · Field notes");
     await query.fill("");
+    await expect(results(1)).toBeHidden();
     await expect(rowIssue(4)).toHaveText("Interrupted");
     await expect(rowIssue(4).locator("mark")).toHaveCount(0);
     await hit(toggle(1));
@@ -167,6 +179,8 @@ async function check(browser, width, height, touch) {
     await expect(entry(5)).toBeVisible();
     await expect(issues(2)).toHaveText("1 failed");
     await expect(issues(1)).toBeHidden();
+    await expect(results(1)).toHaveText("1 child in results");
+    await expect(results(2)).toBeHidden();
     await page.locator("#query").fill("");
     await expect(issues(1)).toHaveText("2 need input");
     for (const n of [3,4]) {
