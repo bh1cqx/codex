@@ -1,5 +1,5 @@
 import { spawnedSessionParent } from "./daemon.js";
-import { isCompositionKey } from "./navigation.js";
+import { isCompositionKey, markCatalogMatch } from "./navigation.js";
 export { spawnedSessionParent } from "./daemon.js";
 
 export function agentName(thread) {
@@ -13,6 +13,13 @@ const withoutOutcome = new Set(["Unknown", "Idle", "Saved"]);
 export function agentOutcomeText(counts) {
   return childProblems.filter(status => counts.has(status))
     .map(status => `${counts.get(status)} ${status.toLowerCase()}`).join(" · ");
+}
+
+export function agentRowIssue(outcome, statusKey, lastTurnFailed) {
+  if (outcome === "Failed") return statusKey === "error" || lastTurnFailed ? "" : "Failed";
+  if (outcome === "Waiting for approval") return statusKey === "approval" ? "" : "Awaiting approval";
+  if (outcome === "Needs input") return statusKey === "input" ? "" : "Needs input";
+  return ["Interrupted", "Stopped", "Unavailable"].includes(outcome) ? outcome : "";
 }
 
 export function agentBranchSummary(statuses) {
@@ -89,6 +96,28 @@ export function installSessionTree({ list, el, icon, reconcile, title, activate,
   let lastScope, account;
   list.addEventListener("keydown", navigateSessionTree);
 
+  function updateRowIssue(node, label, match) {
+    let marker = node.agentIssue;
+    if (!label) {
+      if (marker) {
+        marker.remove();
+        node.agentIssue = null;
+      }
+      return;
+    }
+    if (!marker) {
+      marker = node.agentIssue = el("small", "agent-row-issue");
+      const title = node.classList.contains("agent-parent-context")
+        ? node.firstElementChild : node.firstElementChild.querySelector(".row-title");
+      title.after(marker);
+    }
+    if (marker.outcome === label && marker.match === match) return;
+    markCatalogMatch(marker, label, match);
+    marker.toggleAttribute("data-failed", label === "Failed");
+    marker.outcome = label;
+    marker.match = match;
+  }
+
   function render(entries, threads, view) {
     if (account !== view.account) {
       account = view.account;
@@ -100,7 +129,7 @@ export function installSessionTree({ list, el, icon, reconcile, title, activate,
       foldedMatches.clear();
     }
     const roots = sessionForest(entries, threads);
-    function wrap(branch) {
+    function wrap(branch, nested = false) {
       const { id, thread, match, children } = branch;
       const name = (thread && (agentName(thread) || title(thread))) || `Parent session · ${id.slice(-8)}`;
       const base = match?.row || {
@@ -118,6 +147,7 @@ export function installSessionTree({ list, el, icon, reconcile, title, activate,
         if (shown && match) view.preferred?.add(id);
         if (base.update) base.update(node, shown);
         else node.hidden = !shown;
+        updateRowIssue(node, nested && view.agentStates.get(id)?.issue, view.match);
         let panel = node.agentBranch;
         if (!children.length) {
           if (panel) { panel.remove(); node.agentBranch = null; view.changed(); }
@@ -147,7 +177,7 @@ export function installSessionTree({ list, el, icon, reconcile, title, activate,
         const toggle = panel.firstElementChild, list = panel.lastElementChild;
         const open = view.scope ? !foldedMatches.has(id) : expanded.has(id);
         list.toggleAttribute("data-compact", !view.scope);
-        const summary = agentBranchSummary(children.map(child => view.agentStatus(id, child.thread)));
+        const summary = agentBranchSummary(children.map(child => view.agentStates.get(child.id)?.outcome));
         const [progress, issues] = toggle.lastElementChild.children;
         if (progress.textContent !== summary.progress) progress.textContent = summary.progress;
         if (issues.textContent !== summary.issues) issues.textContent = summary.issues;
@@ -158,7 +188,7 @@ export function installSessionTree({ list, el, icon, reconcile, title, activate,
         toggle.setAttribute("aria-expanded", String(open));
         list.setAttribute("aria-label", "Agents spawned by " + name);
         list.hidden = !open;
-        if (reconcile(list, shown && open ? children.map(wrap) : [])) view.changed();
+        if (reconcile(list, shown && open ? children.map(child => wrap(child, true)) : [])) view.changed();
       }};
     }
     return roots.map(root => {

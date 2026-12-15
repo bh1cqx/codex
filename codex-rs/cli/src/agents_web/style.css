@@ -1199,8 +1199,15 @@ kbd {
 .agent-branch-toggle:hover { color: var(--ink); background: var(--subtle); }
 .agent-branch-toggle .icon { width: 12px; height: 12px; flex: none; }
 .agent-branch-label { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 8px; min-width: 0; }
-.agent-branch-issues { color: var(--attention); font-size: var(--other-font-size, 12px); overflow-wrap: anywhere; }
-.agent-branch-issues[data-failed] { color: var(--error); }
+.agent-branch-issues, .agent-row-issue { color: var(--attention); font-size: var(--other-font-size, 12px); overflow-wrap: anywhere; }
+.agent-branch-issues[data-failed], .agent-row-issue[data-failed] { color: var(--error); }
+.agent-row-issue { font-weight: 600; }
+.session-row .agent-row-issue { pointer-events: none; }
+.agent-parent-context > .agent-row-issue { display: block; margin-inline: 14px; }
+:root[data-session-color-style="background"] .session-face[data-color] .agent-row-issue {
+  justify-self: start; padding-inline: .25em; border-radius: 3px; background: var(--attention-bg);
+}
+:root[data-session-color-style="background"] .session-face[data-color] .agent-row-issue[data-failed] { background: var(--error-bg); }
 .agent-branch-toggle[aria-expanded="true"] .icon { transform: rotate(90deg); }
 .agent-children { margin: 0 0 4px 15px; padding: 0; list-style: none; border-inline-start: 2px solid var(--line); }
 .agent-children .session-entry { --row-terminal-space: 0px; }
@@ -8500,6 +8507,15 @@ html[data-checking-draft-owner] dialog::backdrop {
   & :is(.identity, .row-labels, .row-time-with-draft) { display: contents; }
   & .row-title { flex: 1; min-width: 0; }
   & :is(.row-project, .row-checkout, .snippet, .row-time) { display: none; }
+  &:has(> .row-failed-interaction) { flex-wrap: wrap; row-gap: 1px; }
+  & > .row-failed-interaction { order: 2; flex: 0 0 100%; }
+  & .row-labels:has(> .agent-row-issue) {
+    display: grid; flex: 1; grid-template-columns: minmax(0, 1fr); gap: 1px;
+    & > .row-title, & > .agent-row-issue { grid-area: auto; }
+  }
+}
+@media (max-width: 480px) {
+  #session-list .row-labels > .agent-row-issue { grid-column: 1 / -1; flex-basis: 100%; }
 }
 @media (pointer: coarse) {
   #session-list .agent-children[data-compact] > .session-entry > .session-face > .session-row { min-height: 44px; }
