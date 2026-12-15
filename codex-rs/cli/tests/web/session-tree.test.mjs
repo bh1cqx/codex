@@ -1,11 +1,26 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { agentBranchSummary, agentOutcomeText, sessionForest, spawnedSessionParent } from "../../src/agents_web/session-tree.js";
+import { agentBranchSummary, agentOutcomeText, agentRowIssue, sessionForest, spawnedSessionParent } from "../../src/agents_web/session-tree.js";
 
 const id = n => "00000000-0000-4000-8000-" + String(n).padStart(12, "0");
 const row = (n, parent) => ({ id: id(n), ...(parent && { parentThreadId: id(parent) }) });
 const entries = rows => rows.map(thread => ({ thread }));
 const shape = nodes => nodes.map(n => [n.id, shape(n.children)]);
+
+test("child rows show confirmed problems that their existing status and failure text do not cover", () => {
+  assert.equal(agentRowIssue("Interrupted", "saved", false), "Interrupted");
+  assert.equal(agentRowIssue("Stopped", "idle", false), "Stopped");
+  assert.equal(agentRowIssue("Unavailable", "saved", false), "Unavailable");
+  assert.equal(agentRowIssue("Failed", "idle", false), "Failed");
+  assert.equal(agentRowIssue("Failed", "idle", true), "");
+  assert.equal(agentRowIssue("Failed", "error", false), "");
+  assert.equal(agentRowIssue("Waiting for approval", "working", false), "Awaiting approval");
+  assert.equal(agentRowIssue("Waiting for approval", "approval", false), "");
+  assert.equal(agentRowIssue("Needs input", "idle", false), "Needs input");
+  assert.equal(agentRowIssue("Needs input", "input", false), "");
+  for (const state of [null, "Running", "Completed", "Idle", "Saved", "Unknown"])
+    assert.equal(agentRowIssue(state, "saved", false), "");
+});
 
 test("branch summaries count direct outcomes and pending requests", () => {
   assert.deepEqual(agentBranchSummary(["Completed", "Failed", "Interrupted"]), {
