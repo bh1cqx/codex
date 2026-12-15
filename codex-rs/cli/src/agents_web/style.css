@@ -1195,9 +1195,12 @@ kbd {
   padding: 0;
 }
 .agent-branch { margin: 0 4px 4px; }
-.agent-branch-toggle { display: inline-flex; align-items: center; gap: 7px; min-height: 32px; padding: 2px 10px; color: var(--muted); font-weight: 600; text-align: start; }
+.agent-branch-toggle { display: inline-flex; align-items: center; gap: 7px; max-width: 100%; min-height: 32px; padding: 2px 10px; color: var(--muted); font-weight: 600; text-align: start; }
 .agent-branch-toggle:hover { color: var(--ink); background: var(--subtle); }
 .agent-branch-toggle .icon { width: 12px; height: 12px; flex: none; }
+.agent-branch-label { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 8px; min-width: 0; }
+.agent-branch-issues { color: var(--attention); font-size: var(--other-font-size, 12px); overflow-wrap: anywhere; }
+.agent-branch-issues[data-failed] { color: var(--error); }
 .agent-branch-toggle[aria-expanded="true"] .icon { transform: rotate(90deg); }
 .agent-children { margin: 0 0 4px 15px; padding: 0; list-style: none; border-inline-start: 2px solid var(--line); }
 .agent-children .session-entry { --row-terminal-space: 0px; }
