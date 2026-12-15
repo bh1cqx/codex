@@ -49,7 +49,7 @@ export function agentBranchSummary(statuses, hiddenStatuses = []) {
 }
 
 // Include the ancestry of matches, even when a parent is outside the current catalog page.
-export function sessionForest(entries, threads, includeHiddenChildren = false) {
+export function sessionForest(entries, threads, includeHiddenChildren = false, ringingOwners) {
   const known = new Map(threads.map(thread => [thread.id, thread]));
   const matches = new Map(entries.map(entry => [entry.thread.id, entry]));
   const nodes = new Map(), resolved = new Set(), roots = [];
@@ -74,6 +74,15 @@ export function sessionForest(entries, threads, includeHiddenChildren = false) {
       if (!parent || (cycle >= 0 && i >= cycle)) roots.push(child);
       else parent.children.push(child);
       resolved.add(child.id);
+    }
+  }
+  if (ringingOwners?.size) {
+    // Count from the leaves up so each reachable agent contributes once to its ancestors.
+    const ordered = roots.slice();
+    for (const branch of ordered) for (const child of branch.children) ordered.push(child);
+    for (const branch of ordered.reverse()) {
+      branch.agentsWithBells = branch.children.reduce((count, child) =>
+        count + child.agentsWithBells + (child.match && ringingOwners.has(child.id) ? 1 : 0), 0);
     }
   }
   if (includeHiddenChildren && nodes.size) {
@@ -148,13 +157,13 @@ export function installSessionTree({ list, el, icon, reconcile, title, activate,
       foldedMatches.clear();
       browsed.clear();
     }
-    const roots = sessionForest(entries, threads, Boolean(view.scope));
+    const roots = sessionForest(entries, threads, Boolean(view.scope), view.ringingOwners);
     // Offer complete families only under rows already present in the search results.
     let families;
     function familyFor(id) {
       if (!families) {
         families = new Map();
-        const pending = sessionForest([...entries, ...view.otherAgents], threads, true);
+        const pending = sessionForest([...entries, ...view.otherAgents], threads, true, view.ringingOwners);
         for (const node of pending) {
           if (!node.children.length) continue;
           families.set(node.id, node);
@@ -167,7 +176,7 @@ export function installSessionTree({ list, el, icon, reconcile, title, activate,
       const { id, thread, match } = branch;
       const parentOnly = !browsing && match && !branch.children.length && branch.hiddenChildIds?.length;
       const wholeFamily = parentOnly && view.otherAgents?.length ? familyFor(id) : null;
-      const { children, hiddenChildIds } = wholeFamily || branch;
+      const { children, hiddenChildIds, agentsWithBells } = wholeFamily || branch;
       const browseFamily = browsing || Boolean(wholeFamily);
       const name = (thread && (agentName(thread) || title(thread))) || `Parent session · ${id.slice(-8)}`;
       const base = match?.row || {
@@ -194,7 +203,8 @@ export function installSessionTree({ list, el, icon, reconcile, title, activate,
         if (!panel) {
           panel = node.agentBranch = el("div", "agent-branch");
           const toggle = el("button", "agent-branch-toggle"), label = el("span", "agent-branch-label");
-          label.append(el("span"), " ", el("small", "agent-branch-results"), " ", el("span", "agent-branch-issues"));
+          label.append(el("span"), " ", el("small", "agent-branch-results"), " ", el("span", "agent-branch-issues"),
+            " ", el("small", "agent-branch-bell"));
           toggle.type = "button";
           toggle.setAttribute("aria-keyshortcuts", "ArrowLeft ArrowRight");
           toggle.append(icon("chevron"), label);
@@ -231,14 +241,18 @@ export function installSessionTree({ list, el, icon, reconcile, title, activate,
           const noun = children.length === 1 ? "child" : "children";
           resultCount = `${children.length} ${noun} ${browsing ? "in this view" : "in results"}`;
         }
-        const [progress, results, issues] = toggle.lastElementChild.children;
+        const [progress, results, issues, bell] = toggle.lastElementChild.children;
         if (progress.textContent !== summary.progress) progress.textContent = summary.progress;
         if (results.textContent !== resultCount) results.textContent = resultCount;
         results.hidden = !resultCount;
         if (issues.textContent !== summary.issues) issues.textContent = summary.issues;
         issues.hidden = !summary.issues;
         issues.toggleAttribute("data-failed", summary.failed);
-        const description = [summary.progress, resultCount, summary.issues].filter(Boolean).join(", ");
+        const bellText = agentsWithBells === 1 ? "1 agent with a terminal bell"
+          : agentsWithBells ? `${agentsWithBells} agents with terminal bells` : "";
+        if (bell.textContent !== bellText) bell.textContent = bellText;
+        bell.hidden = !bellText;
+        const description = [summary.progress, resultCount, summary.issues, bellText].filter(Boolean).join(", ");
         toggle.setAttribute("aria-label", description + " · " + name);
         toggle.setAttribute("aria-expanded", String(open));
         list.setAttribute("aria-label", "Agents spawned by " + name);
