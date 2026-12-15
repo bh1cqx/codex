@@ -2416,6 +2416,7 @@ export function createAgentClient({
   let olderCursor, olderRequest, initialHistory;
   const visitedHistoryCursors = new Set();
   let details = new Map();
+  let catalogPreviewUnsupported = false;
   let previewQueue = [];
   let preferredPreviewIds,
     focusedPreviewId,
@@ -3028,6 +3029,21 @@ export function createAgentClient({
     return summary;
   }
 
+  async function readAgentPreview(row, current, read) {
+    if (!current()) return null;
+    let page;
+    try {
+      page = await read("web/catalog/latestTurnPreview", { threadId: row.id });
+    } catch (error) {
+      if (error.code !== -32601) throw error;
+    }
+    if (!current()) return null;
+    if (page?.catalogPreview === true) return page;
+    // A browser tab can reconnect to a gateway from an earlier release.
+    catalogPreviewUnsupported = true;
+    return null;
+  }
+
   async function latestExchange(row, current, job, read = request) {
     const legacy = row.historyMode === "legacy";
     // Legacy rollouts support turn reads but do not have a paginated item index.
@@ -3037,6 +3053,10 @@ export function createAgentClient({
     const changedItems = new Set(saved?.changedItems);
     let latestPrompt, lastMessage, turnCursor, head, operation;
     const canAnswer = canAcceptCatalogInput(row);
+    const compact = legacy && !canAnswer && !catalogPreviewUnsupported &&
+      (row.status.type === "idle" || row.status.type === "notLoaded") &&
+      spawnedSessionParent(row) && row.id === exactSessionId(row.id);
+    let firstPage = compact ? await readAgentPreview(row, current, read) : null;
     const doneQuestions = () => !canAnswer || scan.complete;
     const complete = () =>
       doneQuestions() &&
@@ -3044,7 +3064,7 @@ export function createAgentClient({
       lastMessage !== undefined;
     do {
       if (!current()) return null;
-      const turns = await read("thread/turns/list", {
+      const turns = firstPage ?? await read("thread/turns/list", {
         threadId: row.id,
         // Most sessions end at their latest prompt. Batch older answer-only turns on demand.
         limit: turnCursor ? HISTORY.limit : 1,
@@ -3052,6 +3072,7 @@ export function createAgentClient({
         itemsView: legacy ? "full" : "notLoaded",
         cursor: turnCursor,
       });
+      firstPage = null;
       for (const turn of turns.data) {
         if (!current()) return null;
         const latest = !job.latestTurn;
@@ -3270,6 +3291,7 @@ export function createAgentClient({
 
   function forgetPreviews() {
     details.clear();
+    catalogPreviewUnsupported = false;
     previewQueue = [];
     preferredPreviewIds = focusedPreviewId = null;
     preferFilteredPreview = true;
