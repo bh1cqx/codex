@@ -7233,13 +7233,16 @@ dialog h2 {
   margin: 0;
 }
 .checkpoint-quote {
-  max-height: min(25vh, 10em);
-  overflow: auto;
   padding: 6px 10px;
   border-inline-start: 2px solid var(--user-rail, var(--accent));
   background: var(--user-bg);
   color: var(--ink);
   white-space: pre-wrap;
+}
+.checkpoint-dialog .checkpoint-quote { overflow-wrap: anywhere; }
+.goal-dialog .checkpoint-quote {
+  max-height: min(25vh, 10em);
+  overflow: auto;
 }
 #dialog-body .checkpoint-restore {
   display: flex;
@@ -7251,7 +7254,7 @@ dialog h2 {
   width: 100%;
 }
 .conversation-block { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
-.recovery-preview { max-height: 32vh; overflow: auto; min-width: 0; }
+.recovery-preview { min-width: 0; }
 .recovery-preview pre, .recovery-dialog code { white-space: pre-wrap; overflow-wrap: anywhere; }
 .recovery-preview pre { margin: 3px 0 12px; font: inherit; }
 .recovery-dialog > button { justify-self: start; }
@@ -7540,27 +7543,30 @@ dialog h2 {
   margin-top: 17px;
   justify-content: end;
 }
-#dialog:has(.appearance, .new-session-options, .continue-directory, .goal-dialog, .saved-view-picker, .pin-destination-picker) {
+#dialog:has(.checkpoint-dialog) {
+  width: min(40rem, calc(100% - 24px));
+}
+#dialog:has(.appearance, .new-session-options, .continue-directory, .goal-dialog, .checkpoint-dialog, .saved-view-picker, .pin-destination-picker) {
   padding: 0;
   overflow: hidden;
 }
-#dialog-form:has(.appearance, .new-session-options, .continue-directory, .goal-dialog, .saved-view-picker, .pin-destination-picker) {
+#dialog-form:has(.appearance, .new-session-options, .continue-directory, .goal-dialog, .checkpoint-dialog, .saved-view-picker, .pin-destination-picker) {
   display: flex;
   flex-direction: column;
   max-height: calc(85dvh - 2px);
 }
-#dialog-form:has(.appearance, .new-session-options, .continue-directory, .goal-dialog, .saved-view-picker, .pin-destination-picker) h2 {
+#dialog-form:has(.appearance, .new-session-options, .continue-directory, .goal-dialog, .checkpoint-dialog, .saved-view-picker, .pin-destination-picker) h2 {
   flex: none;
   margin: 0;
   padding: 14px 18px 8px;
 }
-#dialog-body:has(.appearance, .new-session-options, .continue-directory, .goal-dialog, .saved-view-picker, .pin-destination-picker) {
+#dialog-body:has(.appearance, .new-session-options, .continue-directory, .goal-dialog, .checkpoint-dialog, .saved-view-picker, .pin-destination-picker) {
   min-height: 0;
   overflow-y: auto;
   overscroll-behavior: contain;
   padding: 0 18px 10px;
 }
-#dialog-body:has(.appearance, .new-session-options, .continue-directory, .goal-dialog, .saved-view-picker, .pin-destination-picker)
+#dialog-body:has(.appearance, .new-session-options, .continue-directory, .goal-dialog, .checkpoint-dialog, .saved-view-picker, .pin-destination-picker)
   + #dialog-actions {
   flex: none;
   margin: 0;
