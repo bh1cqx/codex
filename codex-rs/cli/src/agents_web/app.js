@@ -1,5 +1,5 @@
 import { installDirectoryPicker } from "./directory-picker.js";
-import { agentName, agentOutcomeText, installSessionTree, spawnedSessionParent } from "./session-tree.js";
+import { agentName, agentOutcomeText, agentRowIssue, installSessionTree, spawnedSessionParent } from "./session-tree.js";
 import { activateOnEnterRelease, installWorkspaceTerminal } from "./terminal-panel.js";
 import {
   activityOrder,
@@ -87,6 +87,7 @@ import {
   appendSearchMatch,
   catalogMatch as catalogTextMatch,
   catalogMatchParts,
+  markCatalogMatch,
   catalogColorLabel,
   showSessionColor,
   catalogRowTop,
@@ -635,6 +636,18 @@ function catalogStatus(thread, runtime = status(thread)) {
     thread?.hasPendingAsyncQuestion
     ? ["input", "Needs input"]
     : runtime;
+}
+function reportedChildOutcome(child, key, observed) {
+  if (observed) {
+    if (child.hasPendingAsyncQuestion && canAcceptCatalogInput(child) && ["Completed", "Idle", "Saved"].includes(observed))
+      return "Needs input";
+    return observed;
+  }
+  if (key === "approval") return "Waiting for approval";
+  if (key === "input") return "Needs input";
+  if (key === "working") return "Running";
+  if (key === "error") return "Failed";
+  return childTurnStatuses[child.latestTurn?.status] || null;
 }
 const failedTurnLabel = "Last turn failed";
 function hasFailedLastTurn(thread, statusKey) {
@@ -5590,17 +5603,6 @@ function catalogOperation(thread, status, selectedTool) {
         : `${Math.floor(minutes / 60)}h ago`;
   return `${text} · turn started ${age}`;
 }
-function markCatalogMatch(parent, text, match, excerpt = false) {
-  const parts = catalogMatchParts(text, match, excerpt);
-  if (!parts) {
-    if (parent.childNodes.length !== 1 || parent.firstChild.nodeValue !== text)
-      parent.textContent = text;
-    return false;
-  }
-  if (parent.firstChild) parent.replaceChildren();
-  appendSearchMatch(parent, parts);
-  return true;
-}
 function draftExcerpt(text) {
   const found = catalogMatchParts(text, catalogMatch, true);
   if (found) return found;
@@ -6127,7 +6129,7 @@ function updateCatalogRowSearch(node, thread, search) {
     }
     node.classList.toggle("show-row-branch", !match?.test(search.branch));
   }
-  const failure = node.querySelector(".row-last-failure");
+  const failure = node.firstElementChild.querySelector(".row-last-failure");
   const failureMatches =
     failure && markCatalogMatch(failure, failedTurnLabel, match);
   const titleMatches = markCatalogMatch(
@@ -8009,7 +8011,8 @@ function renderCatalog(calendarChanged = false) {
   };
   if (catalogShown) catalogDirectoryLabels();
   const globalActivity = { working: 0, attention: 0 };
-  const visible = [];
+  const visible = [], agentStates = new Map();
+  let selectedAgents;
   let visibilityChanged = false;
   let earliest;
   const moreToCheck = filterStatus
@@ -8026,9 +8029,22 @@ function renderCatalog(calendarChanged = false) {
     uncheckedDrafts?.delete(thread.id);
     uncheckedTerminals?.delete(thread.id);
     uncheckedRinging?.delete(thread.id);
-    const displayStatus = catalogStatus(thread);
+    const runtime = status(thread), displayStatus = catalogStatus(thread, runtime);
     const [key, label] = displayStatus;
     const lastTurnFailed = hasFailedLastTurn(thread, key);
+    const parent = catalogShown && !link && spawnedSessionParent(thread);
+    let agentIssue;
+    if (parent) {
+      let observed;
+      if (parent === state.selectedId && state.thread?.id === parent) {
+        selectedAgents ??= new Map(childAgentRows(state.thread, state.turns, threads, savedChildren)
+          .map(agent => [agent.id, agent.status]));
+        observed = selectedAgents.get(thread.id);
+      }
+      const outcome = reportedChildOutcome(thread, canAcceptCatalogInput(thread) ? key : runtime[0], observed);
+      agentIssue = agentRowIssue(outcome, key, lastTurnFailed);
+      agentStates.set(thread.id, { outcome, issue: agentIssue });
+    }
     const showFailureBadge =
       lastTurnFailed && (key !== "error" || Boolean(match?.test(failedTurnLabel)));
     const group = statusGroup(key);
@@ -8118,6 +8134,7 @@ function renderCatalog(calendarChanged = false) {
         attachmentName,
         threadTitle(thread),
         agentName(thread),
+        agentIssue,
         thread.id,
         thread.cwd,
         thread.latestPrompt,
@@ -8138,7 +8155,7 @@ function renderCatalog(calendarChanged = false) {
         : branch;
     const search = {
       match,
-      title: (spawnedSessionParent(thread) && agentName(thread)) || threadTitle(thread),
+      title: (parent && agentName(thread)) || threadTitle(thread),
       preview: savedMatch === "title" && thread.preview,
       operation,
       latestPrompt: thread.latestPrompt,
@@ -8360,35 +8377,14 @@ function renderCatalog(calendarChanged = false) {
   const filtered = Boolean(
     query || filter !== "all" || catalogColor || catalogDirectory,
   );
-  const preferred = !document.hidden && (filtered || folds.size || visible.some(entry => spawnedSessionParent(entry.thread)))
+  const preferred = !document.hidden && (filtered || folds.size || agentStates.size)
     ? new Set() : null;
   const menuBeforeLayout = rowMenu.captureRowPosition();
-  let selectedAgents;
   const tree = link ? visible : catalogAgentTree.render(visible, threads, {
     account: state.catalogAccount,
     scope: filtered ? JSON.stringify([query, filter, catalogColor, catalogDirectory]) : "",
-    preferred,
+    preferred, match, agentStates,
     changed() { visibilityChanged = true; },
-    agentStatus(parent, child) {
-      if (!child) return null;
-      if (parent === state.selectedId && state.thread?.id === parent) {
-        selectedAgents ??= new Map(childAgentRows(state.thread, state.turns, threads, savedChildren)
-          .map(agent => [agent.id, agent.status]));
-        const observed = selectedAgents.get(child.id);
-        if (observed) {
-          if (child.hasPendingAsyncQuestion && canAcceptCatalogInput(child) && ["Completed", "Idle", "Saved"].includes(observed))
-            return "Needs input";
-          return observed;
-        }
-      }
-      const runtime = status(child);
-      const [key] = canAcceptCatalogInput(child) ? catalogStatus(child, runtime) : runtime;
-      if (key === "approval") return "Waiting for approval";
-      if (key === "input") return "Needs input";
-      if (key === "working") return "Running";
-      if (key === "error") return "Failed";
-      return childTurnStatuses[child.latestTurn?.status] || null;
-    },
   });
   const structureChanged = reconcile(list, catalogEntries(tree, grouping, folds, exactId, preferred));
   const earliestTime = earliest === undefined ? null : list.querySelector(".decision-time[data-earliest]");
