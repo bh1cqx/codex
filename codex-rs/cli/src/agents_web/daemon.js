@@ -817,6 +817,61 @@ export function checkpointPrompt(turn) {
     return item;
 }
 
+// Providers may put their JSON error inside the transport's human-readable message.
+export function conversationBlock(error) {
+  if (!error) return null;
+  const message = typeof error === "string" ? error : error.message;
+  let provider =
+    error.data?.error ??
+    error.error ??
+    (error.data?.code === "conversation_blocked" ? error.data : error);
+  for (const text of [message, error.additionalDetails]) {
+    if (typeof text !== "string" || !text.includes("conversation_blocked"))
+      continue;
+    const first = text.indexOf("{"),
+      last = text.lastIndexOf("}");
+    if (first < 0 || last <= first) continue;
+    try {
+      const parsed = JSON.parse(text.slice(first, last + 1));
+      const candidate = parsed?.error ?? parsed;
+      if (candidate?.code === "conversation_blocked") {
+        provider = candidate;
+        break;
+      }
+    } catch {
+      /* A transport can also return just the public message. */
+    }
+  }
+  if (
+    provider.code !== "conversation_blocked" &&
+    error.codexErrorInfo !== "conversationBlocked" &&
+    !(
+      typeof message === "string" &&
+      /^this conversation cannot be continued[.!]?$/i.test(message.trim())
+    )
+  )
+    return null;
+  const publicMessage =
+    typeof provider.message === "string" ? provider.message.trim() : "";
+  const extra =
+    typeof error.additionalDetails === "string" &&
+    !error.additionalDetails.includes("conversation_blocked")
+      ? error.additionalDetails.trim()
+      : "";
+  const detail =
+    error.misalignment?.detailedExplanation ||
+    provider.details?.message ||
+    extra ||
+    (publicMessage &&
+    !/^this conversation cannot be continued[.!]?$/i.test(publicMessage)
+      ? publicMessage
+      : "");
+  return {
+    detail: typeof detail === "string" ? detail : "",
+    field: typeof provider.param === "string" ? provider.param : "",
+  };
+}
+
 export function isStreamRetryError(turn, message) {
   if (message !== earlyStreamClose) return false;
   const latestUserInput = turn?.items?.findLast(
@@ -1043,7 +1098,9 @@ function mergeTurn(old, next) {
         : item,
     );
   }
-  return { ...old, ...next, items: [...items.values()] };
+  const merged = { ...old, ...next, items: [...items.values()] };
+  if (next.status === "failed" && !next.error && conversationBlock(old?.error)) merged.error = old.error;
+  return merged;
 }
 
 function updateItem(method, params, item) {
@@ -7478,7 +7535,7 @@ export function createAgentClient({
 
   async function createSession(
     cwd,
-    { forkFrom, lastTurnId, summary, projectId } = {},
+    { forkFrom, lastTurnId, beforeTurnId, summary, projectId } = {},
   ) {
     if (singleThreadId) throw new Error(fixedWindow);
     if (state.connection !== "connected")
@@ -7505,6 +7562,7 @@ export function createAgentClient({
             ? {
                 threadId: forkFrom,
                 ...(lastTurnId !== undefined && { lastTurnId }),
+                ...(beforeTurnId !== undefined && { beforeTurnId }),
                 excludeTurns: true,
               }
             : {
@@ -7593,7 +7651,7 @@ export function createAgentClient({
       })
       .catch(async (error) => {
         if (!current()) return null;
-        if (lastTurnId !== undefined && state.selectedId === forkFrom) {
+        if ((lastTurnId !== undefined || beforeTurnId !== undefined) && state.selectedId === forkFrom) {
           // A rejected fork releases the bridge’s attachment to the parent.
           loadedHistoryAccount = null;
           try {
@@ -9142,6 +9200,10 @@ export function createAgentClient({
         )
       )
         return;
+      const failed = state.turns.find(turn => turn.id === p.turnId);
+      if (failed && conversationBlock(p.error)) {
+        state.turns = replaceById(state.turns, { ...failed, error: p.error });
+      }
       state.error = p.error.message;
     } else {
       return;
@@ -9473,6 +9535,10 @@ export function createAgentClient({
     );
   }
 
+  function canForkBeforeTurn() {
+    return canForkThroughTurn() && daemonVersionAtLeast(daemonVersion, 145);
+  }
+
   function directorySourceAttached(id) {
     return Boolean(id && !singleThreadId && !filePreviewOnly && !directoryContinuationUnsupported &&
       state.mainId === id && state.selectedId === id && subscription === id &&
@@ -9565,7 +9631,7 @@ export function createAgentClient({
   }
 
   // Scope the confirmation to the same visit and the same observed end of history.
-  function checkpointScope() {
+  function checkpointScope({ includeToolTurns = false } = {}) {
     if (!canRevert()) return null;
     const threadId = state.selectedId,
       expectedLatestTurnId = state.turns.at(-1).id,
@@ -9589,7 +9655,8 @@ export function createAgentClient({
           state.historyTurn?.id === beforeTurnId
             ? state.historyTurn
             : state.turns.find((t) => t.id === beforeTurnId);
-        if (!valid() || !checkpointPrompt(turn))
+        const finished = ["completed", "failed", "interrupted"].includes(turn?.status);
+        if (!valid() || !(includeToolTurns ? finished : checkpointPrompt(turn)))
           throw new Error(
             "Session history changed. Choose a checkpoint again.",
           );
@@ -10064,6 +10131,15 @@ export function createAgentClient({
     canContinueDirectory,
     directoryScope,
     canForkThroughTurn,
+    canForkBeforeTurn,
+    sessionVisit,
+    async forkBeforeTurn(beforeTurnId, threadId) {
+      if (writableThread() !== threadId || !canForkBeforeTurn() ||
+          !beforeTurnId || ![state.historyTurn, ...state.turns].some(turn => turn?.id === beforeTurnId)) {
+        throw new Error("Choose a turn in the open session to fork before.");
+      }
+      return createSession(undefined, { forkFrom: threadId, beforeTurnId });
+    },
     canRevert,
     checkpointScope,
     async forkSession(lastTurnId, threadId = state.selectedId) {
