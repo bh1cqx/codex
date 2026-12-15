@@ -1,10 +1,9 @@
-import { spawnedSessionParent } from "./daemon.js";
+import { recordedAgentPath, spawnedSessionParent } from "./daemon.js";
 import { isCompositionKey, markCatalogMatch } from "./navigation.js";
 export { spawnedSessionParent } from "./daemon.js";
 
 export function agentName(thread) {
-  const path = thread?.source?.subAgent?.thread_spawn?.agent_path;
-  return (typeof path === "string" && path) || thread?.agentNickname || "";
+  return recordedAgentPath(thread) || thread?.agentNickname || "";
 }
 
 const childProblems = ["Failed", "Interrupted", "Stopped", "Unavailable", "Unknown"];
