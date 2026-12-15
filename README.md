@@ -167,6 +167,8 @@ If a text search matches a parent session alone, expand **Browse child agents** 
 
 Choose **Group sessions → Collapse agent branches** to fold the agent families in the current view. This also folds nested branches you opened earlier, including those beneath a closed parent. Your search, filters and catalog group headings stay in place.
 
+From a session row or an agent branch, press **Shift+Left** to fold the list and focus its top-level session. When the toolbar has scrolled offscreen, **Fold agents** beside **Filters** folds the branches and keeps a nearby family in view.
+
 The session list shows **Last active**. Hover over a time to see the exact local date and time. **New session** lists recent directories by the last activity in each one.
 
 With its search field empty, **Find a session** stays in sync with the session list across windows. A session stays selected when it moves or changes name. If you archive it, the picker selects the next session from the previous order, or the preceding one at the end.
