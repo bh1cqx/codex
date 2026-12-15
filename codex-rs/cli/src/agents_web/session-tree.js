@@ -168,7 +168,7 @@ export function installSessionTree({ list, el, icon, reconcile, title, activate,
           toggle.setAttribute("aria-controls", list.id);
           activate(toggle, () => {
             const folded = toggle.getAttribute("aria-expanded") === "true";
-            if (lastScope) {
+            if (panel.revealsMatches) {
               if (folded) foldedMatches.add(id); else foldedMatches.delete(id);
             } else if (folded) expanded.delete(id); else expanded.add(id);
             refresh();
@@ -178,7 +178,9 @@ export function installSessionTree({ list, el, icon, reconcile, title, activate,
           view.changed();
         }
         const toggle = panel.firstElementChild, list = panel.lastElementChild;
-        const open = view.scope ? !foldedMatches.has(id) : expanded.has(id);
+        // A parent shown only as context reveals the agents that passed the filter.
+        panel.revealsMatches = Boolean(view.scope) && (view.searching || !match);
+        const open = panel.revealsMatches ? !foldedMatches.has(id) : expanded.has(id);
         list.toggleAttribute("data-compact", !view.scope);
         const summary = agentBranchSummary(children.map(child => view.agentStates.get(child.id)?.outcome));
         const [progress, issues] = toggle.lastElementChild.children;
