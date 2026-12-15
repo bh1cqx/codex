@@ -5574,7 +5574,7 @@ function reconcile(container, entries) {
       const focused = document.activeElement;
       const keepFocus =
         focused?.matches(
-          ".row-pin, .row-more, .row-terminal, .session-row, .agent-branch-toggle, .group-row button, .group-select input",
+          ".row-pin, .row-more, .row-terminal, .session-row, .agent-branch-toggle, .agent-bell-open, .group-row button, .group-select input",
         ) && record.node.contains(focused);
       container.insertBefore(record.node, next);
       if (keepFocus && document.activeElement !== focused)
@@ -6388,6 +6388,19 @@ function agentActivityRevision(turns) {
 const catalogAgentTree = installSessionTree({
   list: $("session-list"), el, icon, reconcile, title: threadTitle, activate: activateOnEnterRelease,
   refresh() { catalogOptions = null; renderCatalog(); },
+  openRingingTerminal(toggle, target, current) {
+    if (frame) renderCatalog();
+    if (current() !== target.bellId || !catalogTerminalState(sessionById(target.threadId))) return;
+    const account = state.catalogAccount, visit = state.selectedId, fallback = captureTerminalCatalogFocus(toggle);
+    workspaceTerminal.show(toggle, {
+      existingFor: target.threadId, bellId: target.bellId,
+      returnFocus() {
+        if (accountResetting || state.catalogAccount !== account || state.selectedId !== visit || !catalogIsShown()) return;
+        if (frame) renderCatalog();
+        return toggle.isConnected && toggle.getClientRects().length ? toggle : fallback?.() ?? activeCatalogFilter();
+      },
+    });
+  },
 });
 const collapsedFilteredGroups = new Set();
 let previousFoldScope = "";
@@ -8053,6 +8066,7 @@ function renderCatalog(calendarChanged = false) {
   const uncheckedDrafts = moreToCheck ? draftCandidateIds() : null;
   const terminalIds = workspaceTerminal.sessionIdsWithTerminals;
   const ringingIds = workspaceTerminal.sessionIdsWithBells;
+  const ringingOwners = ringingIds.length && !accountResetting && catalogOwner === state.catalogAccount ? new Map() : null;
   const uncheckedRinging = ringingIds.length && (filter === "ringing" ? moreToCheck : state.hasMoreThreads)
     ? new Set(ringingIds) : null;
   const uncheckedTerminals = terminalIds.length && (filter === "terminals" ? moreToCheck : state.hasMoreThreads)
@@ -8081,7 +8095,11 @@ function renderCatalog(calendarChanged = false) {
     if (draft) counts.drafts++;
     if (lastTurnFailed) counts.failed++;
     const terminal = workspaceTerminal.hasSessionTerminal(thread.id);
-    const ringing = terminal && workspaceTerminal.sessionBell(thread.id) !== undefined;
+    const bellId = terminal ? workspaceTerminal.sessionBell(thread.id) : undefined;
+    const ringing = bellId !== undefined;
+    if (ringing && ringingOwners && (state.connection !== "connected" || client.hasCatalogMembership(thread.id))) {
+      ringingOwners.set(thread.id, { threadId: thread.id, bellId, title: agentName(thread) || threadTitle(thread) });
+    }
     if (terminal) counts.terminals++;
     if (ringing) counts.ringing++;
     if (!catalogShown || !matchesStatusFilter(group, unread, draft, lastTurnFailed, terminal, ringing)) continue;
@@ -8404,9 +8422,7 @@ function renderCatalog(calendarChanged = false) {
     account: state.catalogAccount,
     scope: filtered ? JSON.stringify([query, filter, catalogColor, catalogDirectory]) : "",
     searching: Boolean(query), otherAgents,
-    preferred, match, agentStates,
-    ringingOwners: ringingIds.length && !accountResetting && catalogOwner === state.catalogAccount
-      ? new Set(ringingIds.filter(id => state.connection !== "connected" || client.hasCatalogMembership(id))) : undefined,
+    preferred, match, agentStates, ringingOwners,
     changed() { visibilityChanged = true; },
   });
   const structureChanged = reconcile(list, catalogEntries(tree, grouping, folds, exactId, preferred));
