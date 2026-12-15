@@ -610,6 +610,27 @@ fn bounded_forks_require_a_supported_daemon_and_the_current_writable_main_attach
         tab
     };
     let params = json!({"threadId":parent,"lastTurnId":turn,"excludeTurns":true});
+    let before = json!({"threadId":parent,"beforeTurnId":turn,"excludeTurns":true});
+    for (agent, mode, allowed) in [
+        ("codex/0.144.6", "legacy", false),
+        ("codex/0.145.0", "legacy", true),
+        ("codex/0.145.0", "paginated", false),
+        ("codex/0.146.0", "paginated", true),
+    ] {
+        assert_eq!(
+            fork(
+                &mut attached(agent, json!({"historyMode":mode})),
+                before.clone()
+            )
+            .is_ok(),
+            allowed,
+        );
+    }
+    for bad in [Value::Null, json!(""), json!("turn\n")] {
+        let mut invalid = before.clone();
+        invalid["beforeTurnId"] = bad;
+        assert!(fork(&mut attached("codex/0.177.4", json!({})), invalid).is_err());
+    }
     for (agent, allowed) in [
         ("", false),
         ("codex/development", false),
