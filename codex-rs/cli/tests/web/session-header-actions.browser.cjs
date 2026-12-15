@@ -393,6 +393,7 @@ async function verify(browser, mobile) {
       "Turn outline",
       "Terminal",
       "Background commands",
+      "Review recovery points…",
       "Fork",
       "Continue in another directory…",
       "Archive",
