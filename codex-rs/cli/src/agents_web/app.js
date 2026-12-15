@@ -1,5 +1,5 @@
 import { installDirectoryPicker } from "./directory-picker.js";
-import { agentName, installSessionTree, spawnedSessionParent } from "./session-tree.js";
+import { agentName, agentOutcomeText, installSessionTree, spawnedSessionParent } from "./session-tree.js";
 import { activateOnEnterRelease, installWorkspaceTerminal } from "./terminal-panel.js";
 import {
   activityOrder,
@@ -8374,10 +8374,19 @@ function renderCatalog(calendarChanged = false) {
       if (parent === state.selectedId && state.thread?.id === parent) {
         selectedAgents ??= new Map(childAgentRows(state.thread, state.turns, threads, savedChildren)
           .map(agent => [agent.id, agent.status]));
-        if (selectedAgents.has(child.id)) return selectedAgents.get(child.id);
+        const observed = selectedAgents.get(child.id);
+        if (observed) {
+          if (child.hasPendingAsyncQuestion && canAcceptCatalogInput(child) && ["Completed", "Idle", "Saved"].includes(observed))
+            return "Needs input";
+          return observed;
+        }
       }
-      if (child.status?.type === "active") return "Running";
-      if (child.status?.type === "systemError") return "Failed";
+      const runtime = status(child);
+      const [key] = canAcceptCatalogInput(child) ? catalogStatus(child, runtime) : runtime;
+      if (key === "approval") return "Waiting for approval";
+      if (key === "input") return "Needs input";
+      if (key === "working") return "Running";
+      if (key === "error") return "Failed";
       return childTurnStatuses[child.latestTurn?.status] || null;
     },
   });
@@ -11845,13 +11854,6 @@ const childTurnStatuses = {
   interrupted: "Interrupted",
   failed: "Failed",
 };
-const childProblems = [
-  "Failed",
-  "Interrupted",
-  "Stopped",
-  "Unavailable",
-  "Unknown",
-];
 const childSnapshots = {
   idle: "Idle",
   active: "Running",
@@ -12188,10 +12190,7 @@ function renderChildAgents(reset) {
     ? `${counts.get("Completed") || 0} of ${rows.length} ${rows.length === 1 ? "agent" : "agents"} completed`
     : "Child agents";
   const outcomes = $("child-outcomes");
-  outcomes.textContent = childProblems
-    .filter((s) => counts.has(s))
-    .map((s) => `${counts.get(s)} ${s.toLowerCase()}`)
-    .join(" · ");
+  outcomes.textContent = agentOutcomeText(counts);
   outcomes.toggleAttribute("data-failed", counts.has("Failed"));
   reconcile(
     $("child-agent-list"),
