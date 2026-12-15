@@ -8403,6 +8403,7 @@ function renderCatalog(calendarChanged = false) {
   const tree = link ? visible : catalogAgentTree.render(visible, threads, {
     account: state.catalogAccount,
     scope: filtered ? JSON.stringify([query, filter, catalogColor, catalogDirectory]) : "",
+    searching: Boolean(query),
     preferred, match, agentStates,
     changed() { visibilityChanged = true; },
   });
