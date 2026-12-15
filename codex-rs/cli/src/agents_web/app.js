@@ -239,6 +239,7 @@ const browsedTerminalOwners = new Map();
 const workspaceTerminal = installWorkspaceTerminal({
   enabled: terminalEnabled,
   connect: connectConsole,
+  prepareSession: id => client.prepareTerminalSession(id),
   beforeOpen: keepCatalogSessionVisible,
   captureReturnFocus: captureTerminalCatalogFocus,
   copyText,
