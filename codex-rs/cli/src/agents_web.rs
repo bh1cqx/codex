@@ -98,6 +98,9 @@ mod async_replies;
 #[path = "agents_web/catalog_membership.rs"]
 mod catalog_membership;
 
+#[path = "agents_web/catalog_preview.rs"]
+mod catalog_preview;
+
 #[path = "agents_web/catalog_projects.rs"]
 mod catalog_projects;
 
@@ -1359,8 +1362,7 @@ async fn relay(
                             state.answers.forget_thread(previous.id);
                             previous.forget_queue(&mut browser).await?;
                             for wire_id in &previous.requests {
-                                if let Some(id) = terminal_browser_id(wire_id) {
-                                    tab.terminal_reads.remove(&id);
+                                if let Some(id) = tab.interrupted_read_id(wire_id) {
                                     browser.send(BrowserMessage::text(rpc_error(Some(&id),-32602,"The selected session changed."))).await?;
                                 }
                             }
@@ -2049,7 +2051,7 @@ fn client_message(
         JSONRPCMessage::Request(req)
             if tab.saved_searches.contains(&req.id)
                 || tab.terminal_reads.contains_key(&req.id)
-                || matches!(&req.id, RequestId::String(id) if id.starts_with(TERMINAL_REQUEST_PREFIX)) =>
+                || matches!(&req.id, RequestId::String(id) if id.starts_with(TERMINAL_REQUEST_PREFIX) || id.starts_with(catalog_preview::PREFIX)) =>
         {
             return Err(rpc_error(
                 Some(&req.id),
@@ -2603,8 +2605,13 @@ fn archive_search_sources(params: &serde_json::Value) -> bool {
 
 fn allow_client_request(req: &JSONRPCRequest) -> bool {
     let fields: &[&str] = match req.method.as_str() {
-        "thread/list" | "thread/loaded/list" | "thread/turns/list" | "thread/items/list"
-        | "thread/unsubscribe" | "thread/read" => return true,
+        "thread/list"
+        | "thread/loaded/list"
+        | "thread/turns/list"
+        | "thread/items/list"
+        | catalog_preview::METHOD
+        | "thread/unsubscribe"
+        | "thread/read" => return true,
         "thread/start" if req.params.is_none() => return true,
         "thread/start" => {
             if let Some(config) = req.params.as_ref().and_then(|p| p.get("config")) {
@@ -2867,14 +2874,23 @@ struct ThreadView {
 
 const TERMINAL_REQUEST_PREFIX: &str = "web-background-list:";
 
-fn terminal_browser_id(wire_id: &RequestId) -> Option<RequestId> {
+fn prefixed_browser_id(wire_id: &RequestId, prefix: &str) -> Option<RequestId> {
     let RequestId::String(wire_id) = wire_id else {
         return None;
     };
-    serde_json::from_str(wire_id.strip_prefix(TERMINAL_REQUEST_PREFIX)?).ok()
+    serde_json::from_str(wire_id.strip_prefix(prefix)?).ok()
 }
 
 impl BrowserTab {
+    fn interrupted_read_id(&mut self, wire_id: &RequestId) -> Option<RequestId> {
+        if let Some(id) = prefixed_browser_id(wire_id, TERMINAL_REQUEST_PREFIX) {
+            self.terminal_reads.remove(&id);
+            Some(id)
+        } else {
+            prefixed_browser_id(wire_id, catalog_preview::PREFIX)
+        }
+    }
+
     fn owns_readable_thread(&self, id: &str) -> bool {
         self.readable_selection
             && self.readable_thread(id).is_some_and(|thread| {
@@ -2896,7 +2912,7 @@ impl BrowserTab {
         if envelope.method.is_some() {
             return None;
         }
-        let id = terminal_browser_id(&envelope.id?)?;
+        let id = prefixed_browser_id(&envelope.id?, TERMINAL_REQUEST_PREFIX)?;
         let (owner, generation) = self.terminal_reads.remove(&id)?;
         if generation != self.selection_generation || !self.owns_readable_thread(&owner) {
             return Some(rpc_error(
@@ -3053,6 +3069,9 @@ impl BrowserTab {
     }
 
     fn prepare_request(&mut self, req: &mut JSONRPCRequest) -> Result<(), &'static str> {
+        if req.method == catalog_preview::METHOD {
+            catalog_preview::prepare(req)?;
+        }
         let params = req.params.as_ref();
         let thread_id = params.and_then(|p| p["threadId"].as_str());
         match req.method.as_str() {
@@ -3471,6 +3490,14 @@ fn browser_daemon_message<'a>(
     main_connection: bool,
 ) -> Option<Cow<'a, str>> {
     let envelope: DaemonEnvelope<'_> = serde_json::from_str(text).ok()?;
+    if envelope.method.is_none()
+        && let Some(id) = envelope
+            .id
+            .as_ref()
+            .and_then(|id| prefixed_browser_id(id, catalog_preview::PREFIX))
+    {
+        return Some(Cow::Owned(catalog_preview::response(&id, text)));
+    }
     if main_connection && let (None, Some(id)) = (envelope.method, &envelope.id) {
         tab.saved_searches.remove(id);
     }
