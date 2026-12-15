@@ -13,6 +13,7 @@ import {
   recalledPluginPrompt,
   catalogOperationLabel,
   checkpointPrompt,
+  conversationBlock,
   commandSummary,
   goalBudgetValue,
   goalTokenCount,
@@ -78,6 +79,7 @@ import {
   isAsyncQuestionOnly,
   installDecisionInbox,
   isQuestionOutput,
+  parseQuestionReply,
   observedRows,
   questionDetails,
   questionProjection,
@@ -178,11 +180,22 @@ function showError(error) {
     }
     message.textContent = text;
   } else {
-    $("notice").querySelector("span").textContent = text;
+    const reported = state?.turns?.findLast(turn => turn.error?.message === text && conversationBlock(turn.error));
+    const block = conversationBlock(reported?.error ?? error);
+    $("notice-recovery")?.remove();
+    if (block && state?.selectedId) {
+      const visit = client.sessionVisit(state.selectedId);
+      const review = button("Review history", "secondary", () => {
+        if (visit()) showConversationRecovery(reported?.id, block);
+      });
+      review.id = "notice-recovery";
+      $("notice").querySelector('[aria-label="Dismiss notice"]').before(review);
+    }
+    $("notice").querySelector("span").textContent = block ? "This conversation cannot be continued." : text;
     $("notice").hidden = false;
   }
 }
-$("notice").querySelector("button").onclick = () => {
+$("notice").querySelector('[aria-label="Dismiss notice"]').onclick = () => {
   $("notice").hidden = true;
 };
 
@@ -13486,11 +13499,21 @@ function renderHistory(changedThread) {
       const message =
         turn.error?.message ||
         (turn.status === "interrupted" ? "Turn interrupted" : "Turn failed");
+      const block = conversationBlock(turn.error);
+      const owner = state.selectedId;
       resultIndex = entries.length;
       entries.push({
         key: `status/${turn.id}`,
-        version: message,
-        build: () => el("p", "turn-error", message),
+        version: [message, block?.field, block?.detail, owner],
+        build: () => {
+          if (!block) return el("p", "turn-error", message);
+          const box = el("div", "turn-error conversation-block");
+          box.append(el("strong", "", "This conversation cannot be continued."),
+            button("Review history and recover…", "secondary", () => {
+              if (state.selectedId === owner) showConversationRecovery(turn.id, block);
+            }));
+          return box;
+        },
       });
     }
   }
@@ -19051,8 +19074,250 @@ function checkpointText(prompt) {
     .map((part) => part.text)
     .join("");
 }
-function showCheckpointDialog(turnId) {
-  const scope = client.checkpointScope();
+
+function recoveryContents(turn) {
+  const contents = [];
+  for (const item of turn.items ?? []) {
+    if (item.type === "reasoning") continue;
+    if (item.type === "userMessage") {
+      if (parseQuestionReply(item)) {
+        contents.push(["Question response", ""]);
+        continue;
+      }
+      const text = (item.content ?? [])
+        .map((part) =>
+          part.type === "text"
+            ? part.text
+            : part.name ||
+              (part.type === "localImage"
+                ? part.path
+                : readableType(part.type)),
+        )
+        .filter(Boolean)
+        .join("\n");
+      contents.push(["You", text]);
+    } else if (item.type === "agentMessage") {
+      contents.push(["Assistant", fullCatalogMessageText(item, false)]);
+    } else if (item.type === "commandExecution") {
+      contents.push([
+        "Command",
+        [item.command, item.aggregatedOutput].filter(Boolean).join("\n"),
+      ]);
+    } else if (item.type === "fileChange") {
+      contents.push([
+        "Files",
+        (item.changes ?? [])
+          .flatMap((change) => [change.path, change.diff])
+          .filter(Boolean)
+          .join("\n"),
+      ]);
+    } else if (item.type === "mcpToolCall" || item.type === "dynamicToolCall") {
+      const parts = item.result?.content ?? item.contentItems;
+      const output = Array.isArray(parts)
+        ? parts
+            .map((part) => part?.text)
+            .filter((text) => typeof text === "string")
+        : [];
+      contents.push([
+        "Tool",
+        [toolTitle(item), item.error?.message, ...output]
+          .filter(Boolean)
+          .join("\n"),
+      ]);
+    } else if (
+      item.type === "functionCallOutput" &&
+      !isQuestionOutput(item) &&
+      typeof item.output === "string"
+    ) {
+      contents.push(["Tool output", item.output]);
+    } else {
+      contents.push([toolLabel(item), toolTitle(item)]);
+    }
+  }
+  return contents;
+}
+
+function showConversationRecovery(reportedId, block) {
+  const owner = state.selectedId;
+  if (!owner || state.thread?.id !== owner) return;
+  const visit = client.sessionVisit(owner, { allowOffline: true });
+  const modal = $("dialog"),
+    body = el("div", "checkpoint-dialog recovery-dialog");
+  const filter = el("input", "answer-field");
+  filter.type = "search";
+  const filterLabel = el("label", "", "Find text in loaded turns");
+  filterLabel.append(filter);
+  const select = el("select", "answer-field");
+  const selectLabel = el("label", "", "First turn to exclude");
+  selectLabel.append(select);
+  const preview = el("div", "recovery-preview"),
+    status = el("p");
+  status.setAttribute("role", "status");
+  if (block) {
+    body.append(el("code", "", "conversation_blocked"), el("p", "", block.field
+      ? "Review the reported field and the conversation leading up to the error."
+      : "The provider did not identify a specific message. Review the saved turns to choose where to resume."));
+    if (block.field) body.append(el("strong", "", "Provider field"), el("code", "", block.field));
+    if (block.detail) body.append(el("strong", "", "Provider detail"), el("p", "", block.detail));
+  }
+  const older = button("Load earlier turns", "secondary", () =>
+    busy(older, () => client.loadOlderTurns(undefined, visit)),
+  );
+  const inspect = button("View full turn in conversation", "secondary", () => {
+    if (visit() && select.value)
+      busy(inspect, () =>
+        jumpToTurn(owner, { turnId: select.value }, visit, () => modal.close()),
+      );
+  });
+  body.append(filterLabel, selectLabel, status, older, preview, inspect);
+  if (sessionWindow) {
+    const main = el("a", "", "Open in main console");
+    main.href = sessionUrl(state.mainId, owner === state.mainId ? null : owner).href;
+    body.append(main);
+  }
+  const cancel = button("Cancel", "secondary", () => modal.close());
+  const fork = button("Fork before this turn", "primary", () => {
+    if (!visit() || !select.value) return;
+    const turnId = select.value;
+    modal.close();
+    busy(fork, async () => {
+      if (!visit()) return;
+      const id = await client.forkBeforeTurn(turnId, owner);
+      if (id && state.selectedId === id) updateUrl(id);
+    });
+  });
+  const revert = button(
+    "Roll back before this turn…",
+    "secondary danger",
+    () => {
+      if (visit() && select.value && client.canRevert())
+        showCheckpointDialog(select.value, true);
+    },
+  );
+  const fresh = button("Start empty session", "primary", () => {
+    if (!visit()) return;
+    const cwd = state.thread.cwd;
+    modal.close();
+    busy(fresh, async () => {
+      if (!visit()) return;
+      const id = await client.createSession(cwd);
+      if (id && state.selectedId === id) updateUrl(id);
+    });
+  });
+  const entries = new WeakMap();
+  function content(turn) {
+    if (!entries.has(turn)) entries.set(turn, recoveryContents(turn));
+    return entries.get(turn);
+  }
+  let previousTurns,
+    previousEarlier,
+    previousQuery,
+    previewed,
+    previewQuery,
+    selected;
+  function refresh() {
+    if (!visit()) {
+      modal.close();
+      return;
+    }
+    const query = filter.value.trim().toLowerCase();
+    if (
+      state.turns !== previousTurns ||
+      state.historyTurn !== previousEarlier ||
+      query !== previousQuery
+    ) {
+      const choice = select.value || reportedId;
+      let turns = checkpointTurns();
+      if (reportedId) {
+        const end = turns.findIndex((turn) => turn.id === reportedId);
+        turns = end < 0 ? [] : turns.slice(0, end + 1);
+      }
+      const options = [];
+      for (const turn of turns.toReversed()) {
+        if (!turn.id) continue;
+        const parts = content(turn);
+        if (
+          query && !turn.id.toLowerCase().includes(query) &&
+          !parts.some(([label, text]) =>
+            (label + " " + text).toLowerCase().includes(query),
+          )
+        )
+          continue;
+        const title =
+          parts.find(([label]) => label === "You")?.[1] ||
+          parts[0]?.[1] ||
+          readableType(turn.status);
+        const time = turn.startedAt
+          ? new Date(turn.startedAt * 1000).toLocaleString()
+          : "";
+        options.push(
+          new Option(
+            [
+              turn.id === reportedId ? "Reported here" : "",
+              title.trim().replace(/\s+/g, " ").slice(0, 96),
+              time,
+            ]
+              .filter(Boolean)
+              .join(" · "),
+            turn.id,
+          ),
+        );
+      }
+      select.replaceChildren(...options);
+      if (options.some((option) => option.value === choice))
+        select.value = choice;
+      previousTurns = state.turns;
+      previousEarlier = state.historyTurn;
+      previousQuery = query;
+    }
+    selected = checkpointTurns().find((turn) => turn.id === select.value);
+    if (selected !== previewed || query !== previewQuery) {
+      preview.replaceChildren();
+      if (selected) preview.append(el("strong", "", "Turn ID"), el("pre", "", selected.id));
+      const pattern = sessionSearchPattern(query);
+      for (const [label, text] of selected ? content(selected) : []) {
+        const excerpt = el("pre");
+        const parts =
+          query && text && catalogMatchParts(text, pattern, "words");
+        if (parts) appendSearchMatch(excerpt, parts);
+        else
+          excerpt.textContent =
+            text?.length > 1600 ? text.slice(0, 1600) + "…" : text || "";
+        preview.append(el("strong", "", label), excerpt);
+      }
+      previewed = selected;
+      previewQuery = query;
+    }
+    older.hidden = !state.hasOlderTurns;
+    fork.hidden = !client.canForkBeforeTurn();
+    revert.hidden = !client.canRevert();
+    fresh.hidden =
+      sessionWindow ||
+      diffWindow ||
+      fileWindow ||
+      (Boolean(select.options.length) && (!fork.hidden || !revert.hidden));
+    fresh.disabled = state.connection !== "connected";
+    inspect.disabled = !selected;
+    fork.disabled = !selected || sending.has(owner);
+    revert.disabled = !["completed", "failed", "interrupted"].includes(selected?.status) || sending.has(owner);
+    status.textContent = selected
+      ? "A fork keeps the original session. Both actions exclude the selected turn and all later turns."
+      : query
+        ? "No loaded turns match."
+        : "No saved turn is available at this point.";
+  }
+  filter.oninput = select.onchange = refresh;
+  dialog(
+    block ? "Recover blocked conversation" : "Review recovery points",
+    body,
+    [cancel, revert, fresh, fork],
+    state.catalogAccount,
+  );
+  refreshDialog = refresh;
+  refresh();
+}
+function showCheckpointDialog(turnId, includeToolTurns = false) {
+  const scope = client.checkpointScope({ includeToolTurns });
   if (!scope || sending.has(scope.threadId)) return;
   const turns = checkpointTurns();
   const modal = $("dialog");
@@ -19118,9 +19383,9 @@ function showCheckpointDialog(turnId) {
   }
   const turn = turns.find((row) => row.id === turnId);
   const prompt = checkpointPrompt(turn);
-  if (!prompt) return;
-  const text = checkpointText(prompt);
-  const mixed = prompt.content.some(
+  if (!turn || (!prompt && (!includeToolTurns || !["completed", "failed", "interrupted"].includes(turn.status)))) return;
+  const text = prompt ? checkpointText(prompt) : "";
+  const mixed = prompt?.content.some(
     (part) =>
       part.type !== "text" ||
       part.text_elements?.length ||
@@ -19144,7 +19409,7 @@ function showCheckpointDialog(turnId) {
     ),
   );
   body.append(
-    el("blockquote", "checkpoint-quote", text.trim() || "Attached input"),
+    el("blockquote", "checkpoint-quote", text.trim() || (prompt ? "Attached input" : "Turn " + turn.id)),
   );
   const restore = el("input");
   restore.type = "checkbox";
@@ -19538,6 +19803,11 @@ const syncHeaderActions = installHeaderActions({
   canShowOutline,
   canBrowseWorking: thread => status(thread)[0] === "working",
   canChangeDirectory: directoryActionAvailable,
+  canReviewRecovery: () => {
+    if (sessionWindow || sideSelected())
+      return Boolean(conversationBlock(state.error) || checkpointTurns().some(turn => conversationBlock(turn.error)));
+    return Boolean(state.turns.length || state.historyTurn || conversationBlock(state.error));
+  },
   canRevert: () =>
     client.canRevert() &&
     (state.hasOlderTurns || checkpointTurns().some(checkpointPrompt)),
@@ -19587,6 +19857,9 @@ const syncHeaderActions = installHeaderActions({
       busy(item, () => {
         if (state.selectedId === thread.id) return forkSelectedSession();
       });
+    } else if (action === "recover-history") {
+      const reported = checkpointTurns().findLast(turn => conversationBlock(turn.error));
+      showConversationRecovery(reported?.id, conversationBlock(reported?.error) || conversationBlock(state.error));
     } else if (action === "revert") {
       showCheckpointDialog();
     } else if (action === "goal") {
