@@ -743,6 +743,11 @@ export function spawnedSessionParent(thread) {
   return recordedAgentParent(thread);
 }
 
+export function recordedAgentPath(thread) {
+  const path = thread?.source?.subAgent?.thread_spawn?.agent_path;
+  return typeof path === "string" ? path : "";
+}
+
 export function canAcceptCatalogInput(thread) {
   // A stored spawned agent omits the live v1/v2 input capability.
   if (thread.source?.subAgent?.thread_spawn)
