@@ -87,7 +87,9 @@ async function verify(browser, phone) {
       peer = request.peer;
       const send = (result) => peer.send(JSON.stringify({ id, result }));
       const i = ids.indexOf(params?.threadId);
-      if (method === "thread/list") {
+      if (method === "initialize") {
+        send({ userAgent: phone ? "test/0.178.0" : "test/0.177.4" });
+      } else if (method === "thread/list") {
         const data =
           params.sectionId || params.sourceKinds?.length ? [] : threads;
         const readStates = Object.fromEntries(
@@ -107,6 +109,8 @@ async function verify(browser, phone) {
           nextCursor: null,
         });
       } else if (method === "thread/items/list") {
+        assert.equal(params.webCatalogPreview, true);
+        assert.equal(params.deferImages, phone ? true : undefined);
         (readDetail ? detailReads : reads).push([method, i]);
         const body = replies[i];
         const deliver = () =>
