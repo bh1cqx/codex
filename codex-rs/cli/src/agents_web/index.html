@@ -1698,11 +1698,21 @@
       <dl>
         <div data-folder-kind="reported" hidden>
           <dt>Last reported folder</dt>
-          <dd><bdi dir="auto"></bdi><button type="button" class="secondary" aria-label="Copy reported folder">Copy</button></dd>
+          <dd><bdi dir="auto"></bdi>
+            <span class="terminal-folder-actions">
+              <button type="button" class="secondary" data-copy-folder aria-label="Copy reported folder">Copy</button>
+              <button type="button" class="secondary" data-new-session-folder aria-label="New session in reported folder" aria-haspopup="dialog" aria-controls="dialog" hidden>New session…</button>
+            </span>
+          </dd>
         </div>
         <div data-folder-kind="starting" hidden>
           <dt>Starting folder</dt>
-          <dd><bdi dir="auto"></bdi><button type="button" class="secondary" aria-label="Copy starting folder">Copy</button></dd>
+          <dd><bdi dir="auto"></bdi>
+            <span class="terminal-folder-actions">
+              <button type="button" class="secondary" data-copy-folder aria-label="Copy starting folder">Copy</button>
+              <button type="button" class="secondary" data-new-session-folder aria-label="New session in starting folder" aria-haspopup="dialog" aria-controls="dialog" hidden>New session…</button>
+            </span>
+          </dd>
         </div>
       </dl>
       <p id="terminal-folder-unavailable" hidden>Folder unavailable</p>
