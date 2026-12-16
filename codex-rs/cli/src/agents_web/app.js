@@ -13644,6 +13644,7 @@ const commands = [
   ],
   ["btw", "Ask in a side conversation (alias for /side)"],
   ["model", "Choose a model and reasoning effort"],
+  ["persistent", "Toggle Persistent reasoning for this session"],
   ["skills", "Mention an enabled skill from this workspace"],
   ["mention", "Mention a file from this workspace"],
   ["diff", "Show all file changes recorded in this session"],
@@ -13958,6 +13959,15 @@ function updatePicker() {
         state.thread.cwd,
         state.skillsRevision,
         Boolean(state.activeTurnId),
+        ...(context.kind === "command"
+          ? [
+              state.catalogAccount,
+              state.thread.modelProvider,
+              state.thread.model,
+              state.thread.reasoningEffort,
+              state.thread.collaborationMode?.mode,
+            ]
+          : []),
         context,
       ])
     : "";
@@ -14069,7 +14079,36 @@ function updatePicker() {
     const ranked = matching(options);
     const exact = ranked.findIndex((option) => option.name === query);
     if (exact > 0) ranked.unshift(...ranked.splice(exact, 1));
-    showOptions(ranked, "No matching commands");
+    const ordinary = ranked.filter((option) => option.name !== "persistent");
+    if (
+      ordinary.length === ranked.length ||
+      state.sessionUnavailable ||
+      state.thread.model === "gpt-reserve"
+    ) {
+      showOptions(ordinary, "No matching commands");
+      return;
+    }
+    if (state.thread.reasoningEffort === "persistent") {
+      showOptions(ranked, "No matching commands");
+      return;
+    }
+    showOptions(ordinary, "No matching commands");
+    const current = client.modelSelection();
+    client
+      .listModels()
+      .then((models) => {
+        if (
+          pickerContext !== context ||
+          $("composer-picker").hidden ||
+          !current() ||
+          !models.some(supportsPersistent)
+        )
+          return;
+        const selectedOption = pickerOptions[pickerIndex];
+        showOptions(ranked, "No matching commands");
+        if (selectedOption) markOption(ranked.indexOf(selectedOption), false);
+      })
+      .catch(() => {});
     return;
   }
   showOptions([], "Loading skills…");
@@ -15050,18 +15089,73 @@ function availableModelTiers(model, modes) {
   );
 }
 
-async function modelCommand(args) {
+function supportsPersistent(model) {
+  return (
+    model.model !== "gpt-reserve" &&
+    model.supportedReasoningEfforts?.some(
+      (choice) => choice.reasoningEffort === "persistent",
+    )
+  );
+}
+
+const effortBeforePersistent = new Map();
+
+async function modelCommand(args, togglePersistent = false) {
   const thread = state.thread;
   const currentSession = client.modelSelection();
   function requireCurrentSession() {
     if (!currentSession())
       throw new Error("The session or its model settings changed.");
   }
-  const models = await client.listModels();
+  let models = await client.listModels();
   requireCurrentSession();
-  const modes = models.some((m) => m.serviceTiers?.length)
-    ? await client.serviceTierModes().catch(() => null)
-    : null;
+  const effortScope = JSON.stringify([
+    state.catalogAccount,
+    thread.id,
+    thread.modelProvider,
+    thread.collaborationMode?.mode || "default",
+  ]);
+  async function setModel(model, effort, tier) {
+    requireCurrentSession();
+    await client.setModel(model, effort, tier);
+    if (
+      effort === "persistent" &&
+      thread.reasoningEffort &&
+      thread.reasoningEffort !== "persistent"
+    )
+      effortBeforePersistent.set(effortScope, thread.reasoningEffort);
+    else if (effort && effort !== "persistent")
+      effortBeforePersistent.delete(effortScope);
+  }
+  if (togglePersistent) {
+    if (thread.model === "gpt-reserve")
+      throw new Error("Persistent reasoning is unavailable for this model.");
+    const active = models.find((entry) => entry.model === thread.model);
+    if (thread.reasoningEffort === "persistent") {
+      const levels =
+        active?.supportedReasoningEfforts?.map(
+          (choice) => choice.reasoningEffort,
+        ) || [];
+      const previous = effortBeforePersistent.get(effortScope);
+      const next = levels.includes(previous)
+        ? previous
+        : [active?.defaultReasoningEffort, ...levels].find(
+            (level) => level && level !== "persistent",
+          );
+      if (!next)
+        throw new Error("This model has no other reasoning effort available.");
+      return setModel(active.model, next);
+    }
+    if (active && supportsPersistent(active))
+      return setModel(active.model, "persistent");
+    models = models.filter(supportsPersistent);
+    if (!models.length)
+      throw new Error("This provider has no models with Persistent reasoning.");
+  }
+  const modes =
+    !togglePersistent && models.some((m) => m.serviceTiers?.length)
+      ? await client.serviceTierModes().catch(() => null)
+      : null;
   requireCurrentSession();
   if (!models.length) throw new Error("The daemon did not return any models.");
   const current =
@@ -15096,13 +15190,8 @@ async function modelCommand(args) {
           "That service tier is no longer available. Reopen the model picker.",
         );
     }
-    requireCurrentSession();
     const serviceTier = tier === "default" ? null : tier;
-    await client.setModel(
-      target.model,
-      effort,
-      changedTier ? serviceTier : undefined,
-    );
+    await setModel(target.model, effort, changedTier ? serviceTier : undefined);
   }
   if (args) {
     const match = /^(?:(?!-)(\S+))?(?:\s*--reasoning(?:=|\s+)(\S+))?$/.exec(
@@ -15163,7 +15252,12 @@ async function modelCommand(args) {
       [...effort.options].some((o) => o.value === thread.reasoningEffort)
         ? thread.reasoningEffort
         : target.defaultReasoningEffort;
-    second.hidden = !effort.options.length;
+    second.hidden = togglePersistent || !effort.options.length;
+    if (togglePersistent) {
+      effort.value = "persistent";
+      tierLabel.hidden = tierNote.hidden = true;
+      return;
+    }
     const tiers = availableModelTiers(target, modes);
     const selected = preferredTier(target);
     tier.replaceChildren(new Option("Standard", "default"));
@@ -15206,24 +15300,33 @@ async function modelCommand(args) {
   }
   updateChoices();
   model.onchange = updateChoices;
-  const save = el("button", "primary", "Use model");
+  const save = el(
+    "button",
+    "primary",
+    togglePersistent ? "Use Persistent mode" : "Use model",
+  );
   save.type = "submit";
   $("dialog-form").onsubmit = (event) => {
     event.preventDefault();
     busy(save, async () => {
       const target = models.find((m) => m.model === model.value);
-      await applyModel(
-        target,
-        effort.value || undefined,
-        tierLabel.hidden ? preferredTier(target) : tier.value,
-      );
+      if (togglePersistent) await setModel(target.model, "persistent");
+      else
+        await applyModel(
+          target,
+          effort.value || undefined,
+          tierLabel.hidden ? preferredTier(target) : tier.value,
+        );
       if (body.isConnected) $("dialog").close();
     });
   };
-  dialog("Model and reasoning", body, [
-    button("Cancel", "secondary", () => $("dialog").close()),
-    save,
-  ]);
+  dialog(
+    togglePersistent
+      ? "Choose a model for Persistent mode"
+      : "Model and reasoning",
+    body,
+    [button("Cancel", "secondary", () => $("dialog").close()), save],
+  );
   refreshDialog = () => {
     if (!currentSession()) $("dialog").close();
   };
@@ -15433,7 +15536,8 @@ async function runCommand(name, args, manual = false, parts, deliveryId) {
         ? client.startReview({ type: "custom", instructions: args })
         : reviewDialog();
     case "model":
-      return modelCommand(args);
+    case "persistent":
+      return modelCommand(args, name === "persistent");
     case "compact":
       return client.compact();
     case "pwd":
