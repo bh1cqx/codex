@@ -2,6 +2,7 @@
 
 use super::*;
 use anyhow::ensure;
+use codex_app_server_protocol::THREAD_DIRECTORY_INTEGRATIONS_STARTING;
 use codex_app_server_protocol::ThreadDirectoryPreview;
 use serde::Serialize;
 use serde_json::Value;
@@ -39,6 +40,17 @@ pub(super) fn accept_internal(
 const STALE: &str = "The selected session or directory review changed. Review the directory again.";
 pub(super) fn error(id: &RequestId, error: anyhow::Error) -> String {
     let message = error.root_cause().to_string();
+    if message == THREAD_DIRECTORY_INTEGRATIONS_STARTING {
+        return json!({
+            "id": id,
+            "error": {
+                "code": -32000,
+                "message": message,
+                "data": { "reason": "integrationsStarting" }
+            }
+        })
+        .to_string();
+    }
     let stale = message == STALE
         || message == "The source or destination settings changed. Review the directory again.";
     rpc_error(
@@ -460,6 +472,30 @@ pub(super) async fn check(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn identifies_integration_startup_separately_from_other_directory_errors() -> anyhow::Result<()>
+    {
+        let id = RequestId::Integer(3);
+        let waiting: Value = serde_json::from_str(&error(
+            &id,
+            anyhow::anyhow!(THREAD_DIRECTORY_INTEGRATIONS_STARTING),
+        ))?;
+        assert_eq!(
+            waiting["error"]["message"],
+            THREAD_DIRECTORY_INTEGRATIONS_STARTING
+        );
+        assert_eq!(waiting["error"]["code"], -32000);
+        assert_eq!(
+            waiting["error"]["data"],
+            json!({"reason":"integrationsStarting"})
+        );
+        for message in [STALE, "The destination directory is unavailable."] {
+            let result: Value = serde_json::from_str(&error(&id, anyhow::anyhow!(message)))?;
+            assert!(result["error"].get("data").is_none());
+        }
+        Ok(())
+    }
 
     fn receipt() -> Receipt {
         let source = ThreadId::new();

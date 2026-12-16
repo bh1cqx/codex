@@ -1,6 +1,7 @@
 //! Resolve a saved session's directory transition against this daemon's effective configuration.
 
 use super::*;
+use codex_app_server_protocol::THREAD_DIRECTORY_INTEGRATIONS_STARTING;
 use codex_app_server_protocol::ThreadDirectoryAction;
 use codex_app_server_protocol::ThreadDirectoryParams;
 use codex_app_server_protocol::ThreadDirectoryPermissions;
@@ -160,9 +161,7 @@ impl ThreadRequestProcessor {
             .values()
             .any(|s| matches!(s, codex_protocol::mcp::McpServerConnectionStatus::Starting))
         {
-            return Err(invalid_request(
-                "Wait for session integrations to finish loading before continuing.",
-            ));
+            return Err(invalid_request(THREAD_DIRECTORY_INTEGRATIONS_STARTING));
         }
         self.directory_idle(id, queue).await?;
         let from = snapshot.cwd().to_path_buf();
