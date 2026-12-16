@@ -331,6 +331,8 @@ async fn selected(
 #[serde(deny_unknown_fields)]
 pub(super) struct DirectoryLocation {
     path: Option<PathBuf>,
+    #[serde(default, rename = "nearestParent")]
+    nearest_parent: bool,
 }
 
 pub(super) async fn directories(
@@ -353,6 +355,12 @@ pub(super) async fn directories(
     }
     let path =
         codex_utils_absolute_path::AbsolutePathBuf::from_absolute_path(path)?.into_path_buf();
+    if location.nearest_parent && path.parent().is_none() {
+        return Err(Failure(
+            StatusCode::BAD_REQUEST,
+            "This directory has no parent.",
+        ));
+    }
     let _permit = state.downloads.workers.try_acquire().map_err(|_| busy())?;
     // Read through the same app server that receives the working directory in thread/start.
     let request = async {
@@ -364,29 +372,37 @@ pub(super) async fn directories(
                     "The session host is unavailable.",
                 )
             })?;
-        let result = peer
-            .call("fs/readDirectory", json!({"path": path}))
-            .await
-            .map_err(|error| {
-                if error
-                    .downcast_ref::<super::DaemonError>()
-                    .is_some_and(|error| error.code == -32601)
-                {
-                    Failure(
-                        StatusCode::NOT_IMPLEMENTED,
-                        "This session host does not support directory browsing.",
-                    )
-                } else {
-                    Failure(
-                        StatusCode::BAD_REQUEST,
-                        "This directory could not be opened on the session host.",
-                    )
+        for candidate in path.ancestors().skip(usize::from(location.nearest_parent)) {
+            match peer
+                .call("fs/readDirectory", json!({"path": candidate}))
+                .await
+            {
+                Ok(result) => {
+                    let listing: codex_app_server_protocol::FsReadDirectoryResponse =
+                        serde_json::from_value(result).map_err(|_| internal())?;
+                    return Ok(Some((candidate, listing)));
                 }
-            })?;
-        serde_json::from_value::<codex_app_server_protocol::FsReadDirectoryResponse>(result)
-            .map_err(|_| internal())
+                Err(error) => match error.downcast_ref::<super::DaemonError>().map(|e| e.code) {
+                    Some(-32601) => {
+                        return Err(Failure(
+                            StatusCode::NOT_IMPLEMENTED,
+                            "This session host does not support directory browsing.",
+                        ));
+                    }
+                    Some(-32602 | -32603) if location.nearest_parent => continue,
+                    Some(-32602 | -32603) => break,
+                    _ => {
+                        return Err(Failure(
+                            StatusCode::BAD_REQUEST,
+                            "This directory could not be opened on the session host.",
+                        ));
+                    }
+                },
+            }
+        }
+        Ok::<_, Failure>(None)
     };
-    let listing = tokio::time::timeout(Duration::from_secs(20), request)
+    let result = tokio::time::timeout(Duration::from_secs(20), request)
         .await
         .map_err(|_| {
             Failure(
@@ -394,6 +410,21 @@ pub(super) async fn directories(
                 "The directory request timed out.",
             )
         })??;
+    let Some((path, listing)) = result else {
+        let message = if location.nearest_parent {
+            "No parent directory could be opened on the session host."
+        } else {
+            "This directory could not be opened on the session host."
+        };
+        return Ok((
+            StatusCode::BAD_REQUEST,
+            Json(json!({
+                "error": message,
+                "canBrowseParent": !location.nearest_parent && path.parent().is_some(),
+            })),
+        )
+            .into_response());
+    };
     let mut names: Vec<_> = listing
         .entries
         .into_iter()
