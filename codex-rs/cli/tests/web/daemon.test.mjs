@@ -8271,6 +8271,49 @@ test("catalog refresh keeps an observed operation until its item or turn finishe
   assert(!peer.messages.some(request => ["thread/resume", "turn/start", "turn/steer"].includes(request.method)));
 });
 
+test("catalog excerpts request full text for the chosen message and preserve an open reader on refresh", async (t) => {
+  const rec = row("00000000-0000-4000-8000-000000045679");
+  const text = "A long report with a saved ending. ".repeat(24);
+  let expanded = [];
+  const reads = [], observed = [];
+  const history = turn("report", [user("prompt", text), assistant("reply", text)]);
+  const { client } = await fixture(t, catalogHistory([rec], new Map([[rec.id, [history]]]), (peer, request) => {
+    if (request.method === "initialize") {
+      assert.equal(request.params.webCatalogMessageExcerpts, true);
+      peer.respond(request, { userAgent: "test/0.178.0", webCatalogMessageExcerpts: true });
+      return true;
+    }
+    if (request.method !== "thread/items/list") return false;
+    const full = request.params.webCatalogPreview?.fullMessageIds ?? [];
+    reads.push(request.params.webCatalogPreview);
+    const items = history.items.toReversed().map((item) => {
+      if (full.includes(item.id)) return item;
+      const excerpt = text.slice(0, 256);
+      return { ...(item.type === "userMessage" ? user(item.id, excerpt) : assistant(item.id, excerpt)), webCatalogTextDeferred: true };
+    });
+    peer.respond(request, { data: items.map(item => ({ turnId: history.id, item })), nextCursor: null });
+    return true;
+  }), {
+    expandedCatalogMessageIds: () => expanded,
+    observeCatalogMessage: (_owner, _turn, item) => observed.push(item.id),
+  });
+  const owner = () => client.state.threads[0];
+  await until(() => owner()?.latestTurn?.id === history.id);
+  assert.deepEqual(reads.at(-1), { fullMessageIds: [] });
+  assert.deepEqual(observed, []);
+  for (const role of ["reply", "prompt"]) {
+    const target = client.catalogMessagePage(owner(), role);
+    assert.equal(await client.readCatalogMessage(rec.id, role, target, () => true), text);
+    assert.deepEqual(reads.at(-1), { fullMessageIds: [role] });
+  }
+  expanded = ["reply"];
+  rec.updatedAt++;
+  await client.refresh();
+  await until(() => observed.includes("reply"));
+  assert.deepEqual(reads.at(-1), { fullMessageIds: ["reply"] });
+  assert(!observed.includes("prompt"));
+});
+
 test("a pending catalog preview honors a saved completion for a tool whose start arrives during the read", async (t) => {
   const rec = row("catalog-order", 1, { status: { type: "active", activeFlags: [] } });
   const live = { ...turn("report", [user("prompt", "Check the report")], "inProgress"), startedAt: 120 };
