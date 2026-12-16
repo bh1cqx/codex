@@ -7296,6 +7296,13 @@ dialog h2 {
 .recovery-content > button { margin-inline-start: 8px; }
 .recovery-preview pre, .recovery-dialog code { white-space: pre-wrap; overflow-wrap: anywhere; }
 .recovery-preview pre { margin: 3px 0 12px; font: inherit; }
+.recovery-preview .recovery-full-text {
+  max-block-size: min(18rem, 36vh, var(--recovery-reader-space, 100vh));
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+.recovery-matches { display: inline-flex; align-items: center; gap: 4px; margin-inline-start: 8px; }
+.recovery-matches [role="status"] { font-variant-numeric: tabular-nums; }
 .recovery-dialog > button { justify-self: start; }
 #notice-recovery { flex: none; font-size: inherit; text-decoration: underline; }
 @media (pointer: coarse) {
