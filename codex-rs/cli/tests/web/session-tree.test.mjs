@@ -117,6 +117,22 @@ test("a parent-only match retains its direct agent identities for browsing", () 
   assert.deepEqual(roots[0].hiddenChildIds, [id(2), id(4)]);
 });
 
+test("waiting agents are counted along their visible ancestry without changing the family shape", () => {
+  const rows = [row(1), row(2, 1), row(3, 2), row(4, 3), row(5, 1), row(6)];
+  const waiting = new Map([[id(4), "Waiting for approval"], [id(5), "Needs input"]]);
+  const [parent, separate] = sessionForest(entries(rows), rows, false, null, waiting);
+  assert.deepEqual(parent.waiting, {
+    first: id(4), inputs: 1, approvals: 1, nestedInputs: 0, nestedApprovals: 1,
+  });
+  assert.equal(parent.children.length, 2);
+  assert.equal(parent.children[0].waiting.approvals, 1);
+  assert.equal(separate.waiting, undefined);
+  const [filtered] = sessionForest(entries([rows[3]]), rows, true, null, waiting);
+  assert.deepEqual(filtered.waiting, {
+    first: id(4), inputs: 0, approvals: 1, nestedInputs: 0, nestedApprovals: 1,
+  });
+});
+
 test("out-of-order children and matches retain their direct ancestors", () => {
   const threads = [row(3, 2), row(4, 1), row(2, 1), row(1), row(5)];
   assert.deepEqual(shape(sessionForest(entries(threads), threads)), [[id(1), [[id(2), [[id(3), []]]], [id(4), []]]], [id(5), []]]);
