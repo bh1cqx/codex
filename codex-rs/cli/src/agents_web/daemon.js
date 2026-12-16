@@ -10229,7 +10229,7 @@ export function createAgentClient({
     listSkills,
     modelSelection() {
       const threadId = writableThread(),
-        { modelProvider, model, serviceTier, cwd } = state.thread,
+        { modelProvider, model, serviceTier, cwd, collaborationMode } = state.thread,
         effort = sessionReasoningEffort(state.thread),
         peer = socket,
         visit = selection,
@@ -10245,6 +10245,7 @@ export function createAgentClient({
         state.thread?.model === model &&
         state.thread?.serviceTier === serviceTier &&
         state.thread?.cwd === cwd &&
+        state.thread?.collaborationMode?.mode === collaborationMode?.mode &&
         sessionReasoningEffort(state.thread) === effort &&
         selection === visit &&
         account === catalogAccount;
