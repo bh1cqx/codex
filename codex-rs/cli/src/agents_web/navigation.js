@@ -1741,6 +1741,7 @@ export function installRowMenu(
     clippedTitle,
     colorOptions,
     menu = byId("row-menu"),
+    rowOrder,
     rowAttribute = "data-thread-id",
     moreSelector = ".row-more",
     fallbackFocus = byId("query"),
@@ -1886,13 +1887,35 @@ export function installRowMenu(
   }
   function captureRowPosition() {
     if (!rowAnchor || !triggerBox) return;
-    const box = triggerFor(currentRow())?.getBoundingClientRect();
+    const row = currentRow();
+    const box = triggerFor(row)?.getBoundingClientRect();
     if (
       box &&
       Math.abs(box.top - triggerBox.top) < 1 &&
       Math.abs(box.left - triggerBox.left) < 1
-    )
-      return { anchor: rowAnchor, top: scrollRoot.scrollTop };
+    ) {
+      const parent = entryFor(row).parentElement;
+      return { anchor: rowAnchor, top: scrollRoot.scrollTop, parent, order: rowOrder?.(parent) };
+    }
+  }
+  function keptCatalogPosition(before, entry) {
+    if (!before?.order?.has(id) || entry.parentElement !== before.parent) return false;
+    const next = rowOrder(before.parent);
+    if (!next?.has(id)) return false;
+    // Compare the surviving sessions on either side of the opener across this list update.
+    const preceding = new Set();
+    let oldGroup, newGroup;
+    for (const key of before.order.keys()) {
+      if (key === id) break;
+      if (key.startsWith("group/")) oldGroup = key;
+      else if (next.has(key)) preceding.add(key);
+    }
+    for (const key of next.keys()) {
+      if (key === id) break;
+      if (key.startsWith("group/")) newGroup = key;
+      else if (before.order.has(key) && !preceding.delete(key)) return false;
+    }
+    return !preceding.size && (!oldGroup || !newGroup || oldGroup === newGroup);
   }
   function finishRowLayout(before) {
     if (before && rowAnchor === before.anchor)
@@ -1926,12 +1949,12 @@ export function installRowMenu(
       keyboardAnchor.left === scrollRoot.scrollLeft;
     const entry = row && entryFor(row);
     const contentTop = visible && box.top - view.top + scrollRoot.scrollTop;
-    // A list update can move the opener on screen while it stays between the same rows.
+    // A session can stay in place while previews load or neighboring sessions appear and disappear.
     const rowLayout =
       rowAnchor &&
       rowAnchor.pinned === entry?.hasAttribute("data-pinned") &&
-      rowAnchor.before === entry.previousElementSibling?.id &&
-      rowAnchor.after === entry.nextElementSibling?.id &&
+      ((rowAnchor.before === entry.previousElementSibling?.id &&
+        rowAnchor.after === entry.nextElementSibling?.id) || keptCatalogPosition(beforeLayout, entry)) &&
       (beforeLayout ||
         (followLayout && openedWhileChecking &&
           rowAnchor.top === scrollRoot.scrollTop && rowAnchor.left === scrollRoot.scrollLeft) ||
@@ -1941,6 +1964,10 @@ export function installRowMenu(
       (resized || !moved || (followLayout && sameKeyboardAnchor) || rowLayout)
     ) {
       if (rowAnchor) rowAnchor.contentTop = contentTop;
+      if (beforeLayout && rowLayout) {
+        rowAnchor.before = entry.previousElementSibling?.id;
+        rowAnchor.after = entry.nextElementSibling?.id;
+      }
       if (resized || moved) {
         triggerBox = box;
         // Keep the open action under the pointer while catalog rows change height.
