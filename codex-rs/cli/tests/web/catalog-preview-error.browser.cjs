@@ -358,6 +358,7 @@ async function check(browser, phone) {
     assert(deferred.length > 0);
     assert(await reason.isHidden());
     assert(await lastFailure.getByText(liveError, { exact: true }).isVisible());
+    assert(await lastFailure.getByRole("button", { name: "Review failed turn…", exact: true }).isVisible());
     assert(!(await row(1).innerText()).includes(liveError));
     emit("turn/completed", { turn: {
       id: "superseded", status: "failed", startedAt: 1,
@@ -365,12 +366,14 @@ async function check(browser, phone) {
     } });
     await nextPaint();
     assert(await lastFailure.getByText(liveError, { exact: true }).isVisible());
+    assert(await lastFailure.getByRole("button", { name: "Review failed turn…", exact: true }).isVisible());
     assert(!(await preview.textContent()).includes("Superseded failure"));
     // Another list at the same newer version still has no answer about the latest turn.
     sessions[1].name = "Still checking retry history";
     await page.locator("#refresh").dispatchEvent("click");
     await preview.getByText("Still checking retry history", { exact: true }).waitFor();
     assert(await lastFailure.getByText(liveError, { exact: true }).isVisible());
+    assert(await lastFailure.getByRole("button", { name: "Review failed turn…", exact: true }).isVisible());
     await use(preview.getByRole("button", { name: "Next session", exact: true }));
     await preview.getByText("Delivery summary", { exact: true }).waitFor();
     assert(await lastFailure.isHidden());
