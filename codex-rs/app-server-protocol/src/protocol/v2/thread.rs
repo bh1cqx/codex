@@ -78,6 +78,9 @@ pub struct ThreadDirectoryParams {
     pub expected_revision: Option<String>,
 }
 
+pub const THREAD_DIRECTORY_INTEGRATIONS_STARTING: &str =
+    "Wait for session integrations to finish loading before continuing.";
+
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, JsonSchema, TS)]
 #[serde(rename_all = "camelCase")]
 #[ts(export_to = "v2/")]
