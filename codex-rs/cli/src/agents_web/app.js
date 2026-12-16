@@ -7125,6 +7125,8 @@ function catalogFocusTarget(list, order, id, control = ".session-row") {
     return list.querySelector(
       `.group-toggle[aria-controls~="${CSS.escape(entry.id)}"]`,
     );
+  if (control === ".agent-waiting-open" && entry?.agentBranch)
+    return entry.agentBranch.waitingButton || entry.agentBranch.firstElementChild;
   return (
     entry?.querySelector(control) ||
     entry?.querySelector(".session-row") ||
@@ -7135,6 +7137,7 @@ function catalogFocusTarget(list, order, id, control = ".session-row") {
 
 function catalogRowControl(opener) {
   if (opener?.matches(".agent-branch-toggle")) return ".agent-branch-toggle";
+  if (opener?.matches(".agent-waiting-open")) return ".agent-waiting-open";
   if (opener?.matches(".session-terminals-toggle")) return ".session-terminals-toggle";
   if (opener?.matches(".session-terminal-pair")) return ".session-terminal-pair";
   const terminal = opener?.dataset.terminalMatch;
@@ -8208,6 +8211,7 @@ function renderCatalog(calendarChanged = false) {
   if (catalogShown) catalogDirectoryLabels();
   const globalActivity = { working: 0, attention: 0 };
   const visible = [], otherAgents = [], agentStates = new Map();
+  const waitingAgents = new Map();
   const agentState = catalogAgentOutcomes();
   let visibilityChanged = false;
   let earliest;
@@ -8230,7 +8234,11 @@ function renderCatalog(calendarChanged = false) {
     const [key, label] = displayStatus;
     const lastTurnFailed = hasFailedLastTurn(thread, key);
     const child = catalogShown && !link && agentState(thread, runtime, key, lastTurnFailed);
-    if (child) agentStates.set(thread.id, child);
+    if (child) {
+      agentStates.set(thread.id, child);
+      if (child.outcome === "Needs input" || child.outcome === "Waiting for approval")
+        waitingAgents.set(thread.id, child.outcome);
+    }
     const showFailureBadge =
       lastTurnFailed && (key !== "error" || Boolean(match?.test(failedTurnLabel)));
     const group = statusGroup(key);
@@ -8576,7 +8584,7 @@ function renderCatalog(calendarChanged = false) {
     account: state.catalogAccount,
     scope: filtered ? JSON.stringify([query, filter, catalogColor, catalogDirectory]) : "",
     searching: Boolean(query), otherAgents,
-    preferred, match, agentStates, ringingOwners, bellActions,
+    preferred, match, agentStates, ringingOwners, bellActions, waitingAgents,
     changed() { visibilityChanged = true; },
   });
   const structureChanged = reconcile(list, catalogEntries(tree, grouping, folds, exactId, preferred));
