@@ -8271,6 +8271,83 @@ test("catalog refresh keeps an observed operation until its item or turn finishe
   assert(!peer.messages.some(request => ["thread/resume", "turn/start", "turn/steer"].includes(request.method)));
 });
 
+test("a pending catalog preview honors a saved completion for a tool whose start arrives during the read", async (t) => {
+  const rec = row("catalog-order", 1, { status: { type: "active", activeFlags: [] } });
+  const live = { ...turn("report", [user("prompt", "Check the report")], "inProgress"), startedAt: 120 };
+  const item = { type: "dynamicToolCall", id: "check", tool: "check", status: "inProgress", startedAtMs: 120020 };
+  let hold = false, deliver;
+  const { client, peer } = await fixture(t, catalogHistory([rec], new Map([[rec.id, [live]]]), (p, q) => {
+    if (!hold || q.method !== "thread/items/list") return false;
+    deliver = () => p.respond(q, { data: [
+      { turnId: live.id, item: { ...item, status: "completed" }, completedAtMs: 120600 },
+      { turnId: live.id, item: live.items[0] },
+    ], nextCursor: null });
+    return true;
+  }));
+  const owner = () => client.state.threads[0];
+  await until(() => owner()?.latestTurn?.id === live.id);
+  peer.notify("turn/started", { threadId: rec.id, turn: live });
+  await setImmediate();
+  hold = true;
+  rec.updatedAt++;
+  const refresh = client.refresh();
+  await until(() => deliver);
+  peer.notify("item/started", { threadId: rec.id, turnId: live.id, item });
+  assert.equal(owner().currentOperation?.label, "Running check");
+  deliver();
+  await refresh;
+  await setImmediate();
+  assert.equal(owner().latestTurn.status, "inProgress");
+  assert.equal(owner().currentOperation, null);
+});
+
+test("a delayed tool start respects a completion that the catalog already read", async (t) => {
+  const rec = row("catalog-saved-completion", 1, { status: { type: "active", activeFlags: [] } });
+  const tool = { type: "dynamicToolCall", id: "check", tool: "check", status: "completed" };
+  const live = turn("report", [user("prompt", "Check the report"), tool], "inProgress");
+  const { client, peer } = await fixture(t, catalogHistory([rec], new Map([[rec.id, [live]]])));
+  const owner = () => client.state.threads[0];
+  await until(() => owner()?.latestTurn?.id === live.id);
+  assert.equal(owner().currentOperation, null);
+  peer.notify("item/started", { threadId: rec.id, turnId: live.id, item: { ...tool, status: "inProgress" } });
+  assert.equal(owner().currentOperation, null);
+});
+
+test("a late tool start cannot replace a saved finished or newer turn", async (t) => {
+  for (const newer of [false, true]) await t.test(newer ? "new turn" : "completed turn", async t => {
+    const rec = row("catalog-turn-order", 1, { status: { type: "active", activeFlags: [] } });
+    const live = { ...turn("report", [user("prompt", "Check the report")], "inProgress"), startedAt: 10 };
+    const following = { ...turn("next", [user("next-prompt", "Continue")], "inProgress"), startedAt: 20 };
+    const history = [live];
+    let hold = false, release;
+    const { client, peer } = await fixture(t, catalogHistory([rec], new Map([[rec.id, history]]), (p, q) => {
+      if (!hold || q.method !== "thread/turns/list") return false;
+      release = () => { hold = false; p.respond(q, { data: [{ ...history.at(-1), items: [] }], nextCursor: null }); };
+      return true;
+    }));
+    const owner = () => client.state.threads[0];
+    await until(() => owner()?.latestTurn?.id === live.id);
+    peer.notify("turn/started", { threadId: rec.id, turn: live });
+    await setImmediate();
+    hold = true;
+    rec.updatedAt++;
+    const refresh = client.refresh();
+    await until(() => release);
+    peer.notify("item/started", { threadId: rec.id, turnId: live.id, item: {
+      id: "check", type: "dynamicToolCall", tool: "check", status: "inProgress",
+    } });
+    assert.equal(owner().currentOperation?.id, "check");
+    if (newer) history.push(following);
+    else live.status = "completed";
+    release();
+    await refresh;
+    await setImmediate();
+    assert.equal(owner().currentOperation, null);
+    assert.equal(owner().latestTurn.id, history.at(-1).id);
+    assert.equal(owner().latestTurn.status, history.at(-1).status);
+  });
+});
+
 test("catalog operations keep only a bounded label from the newest item page and respect completions during a read", async (t) => {
   const rec = row("op", 1, { status: { type: "active", activeFlags: [] } });
   const running = {
