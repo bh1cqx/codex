@@ -1,0 +1,255 @@
+//! Keep saved tool output available by item ID when sending ordinary conversation snapshots.
+use super::JSONRPCRequest;
+use codex_app_server_protocol::ThreadItemOutputDeferral;
+use codex_app_server_protocol::ThreadItemPayload;
+use serde::Deserialize;
+use serde_json::Value;
+use serde_json::json;
+
+pub(super) enum Projection {
+    Resume,
+    Turns,
+    Items {
+        turn_id: String,
+        item_ids: Vec<String>,
+    },
+}
+
+impl Projection {
+    pub(super) fn take(req: &mut JSONRPCRequest) -> Result<Option<Self>, &'static str> {
+        let resume = req.method == "thread/resume";
+        if !resume && req.method != "thread/turns/list" {
+            return Ok(None);
+        }
+        let page = req.params.as_mut().and_then(|params| {
+            if resume {
+                params.get_mut("initialTurnsPage")
+            } else {
+                Some(params)
+            }
+        });
+        let mode = page
+            .and_then(Value::as_object_mut)
+            .and_then(|p| p.remove("webToolOutput"));
+        match mode {
+            None | Some(Value::Bool(false)) => Ok(None),
+            Some(Value::Bool(true)) => Ok(Some(if resume { Self::Resume } else { Self::Turns })),
+            Some(value) if !resume => {
+                #[derive(Deserialize)]
+                #[serde(rename_all = "camelCase", deny_unknown_fields)]
+                struct Items {
+                    turn_id: String,
+                    item_ids: Vec<String>,
+                }
+                let invalid = "Expected a turn and its saved item IDs.";
+                let items = Items::deserialize(value).map_err(|_| invalid)?;
+                if items.turn_id.is_empty()
+                    || !(1..=100).contains(&items.item_ids.len())
+                    || items.item_ids.iter().any(String::is_empty)
+                {
+                    return Err(invalid);
+                }
+                Ok(Some(Self::Items {
+                    turn_id: items.turn_id,
+                    item_ids: items.item_ids,
+                }))
+            }
+            Some(_) => Err("Invalid saved output option."),
+        }
+    }
+
+    pub(super) fn response(&self, text: &str) -> Option<String> {
+        if !matches!(self, Self::Items { .. })
+            && !text.contains("\"commandExecution\"")
+            && !text.contains("\"mcpToolCall\"")
+        {
+            return None;
+        }
+        let mut reply: Value = serde_json::from_str(text).ok()?;
+        let result = reply.get_mut("result")?;
+        if let Self::Items { turn_id, item_ids } = self {
+            let turn = result
+                .get("data")?
+                .as_array()?
+                .iter()
+                .find(|turn| turn["id"].as_str() == Some(turn_id));
+            let mut data = Vec::new();
+            if let Some(items) = turn
+                .and_then(|turn| turn.get("items"))
+                .and_then(Value::as_array)
+            {
+                for item in items {
+                    if matches!(
+                        item["type"].as_str(),
+                        Some("commandExecution" | "mcpToolCall")
+                    ) && item["id"]
+                        .as_str()
+                        .is_some_and(|id| item_ids.iter().any(|wanted| wanted == id))
+                    {
+                        data.push(json!({"turnId":turn_id,"item":item}));
+                    }
+                }
+            }
+            *result =
+                json!({"data":data,"matchedTurn":turn.is_some(),"nextCursor":result["nextCursor"]});
+            return Some(reply.to_string());
+        }
+        let turns = match self {
+            Self::Resume if result["thread"]["ephemeral"] != true => {
+                result.get_mut("initialTurnsPage")?.get_mut("data")?
+            }
+            Self::Turns => result.get_mut("data")?,
+            _ => return None,
+        };
+        let mut changed = false;
+        for turn in turns.as_array_mut()? {
+            // A settled legacy turn can contain a completed tool without an item timestamp.
+            if !matches!(
+                turn["status"].as_str(),
+                Some("completed" | "failed" | "interrupted")
+            ) {
+                continue;
+            }
+            if let Some(items) = turn.get_mut("items").and_then(Value::as_array_mut) {
+                for item in items {
+                    changed |= defer_output(item);
+                }
+            }
+        }
+        changed.then(|| reply.to_string())
+    }
+}
+
+fn defer_output(value: &mut Value) -> bool {
+    if !matches!(
+        value["type"].as_str(),
+        Some("commandExecution" | "mcpToolCall")
+    ) {
+        return false;
+    }
+    // The activity summary already reads the last 2,048 characters of a command.
+    const PREVIEW_LENGTH: usize = 2048;
+    let command_tail = if value["type"] == "commandExecution" {
+        let Some(output) = value["aggregatedOutput"].as_str() else {
+            return false;
+        };
+        let Some((offset, _)) = output.char_indices().rev().nth(PREVIEW_LENGTH - 1) else {
+            return false;
+        };
+        if offset == 0 {
+            return false;
+        }
+        Some(output[offset..].to_owned())
+    } else {
+        let Some(blocks) = value["result"]["content"].as_array() else {
+            return false;
+        };
+        if blocks
+            .iter()
+            .filter_map(|block| block["text"].as_str())
+            .map(str::len)
+            .sum::<usize>()
+            <= PREVIEW_LENGTH
+        {
+            return false;
+        }
+        None
+    };
+    let Ok(mut item) = ThreadItemPayload::deserialize(&*value) else {
+        return false;
+    };
+    let options = ThreadItemOutputDeferral {
+        command_execution: true,
+        mcp_tool_call: true,
+    };
+    if !options.defer_output(&mut item) {
+        return false;
+    }
+    // Only replace the output field. A newer daemon can return additional item metadata.
+    if let Some(tail) = command_tail {
+        value["aggregatedOutput"] = Value::Null;
+        value["webOutputTail"] = tail.into();
+    } else {
+        value["result"]["content"] = json!([]);
+    }
+    value["webOutputDeferred"] = true.into();
+    true
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::agents_web::BrowserTab;
+    use crate::agents_web::browser_daemon_message;
+
+    fn command(id: &str, status: &str, output: &str) -> Value {
+        json!({"type":"commandExecution","id":id,"command":"echo report","cwd":"/project",
+            "commandActions":[],"status":status,"exitCode":if status=="completed" {0}else{1},
+            "aggregatedOutput":output,"completedAtMs":45,"additionalMetadata":"kept"})
+    }
+
+    #[test]
+    fn saved_output_resumes_atomically_and_only_defers_eligible_results() {
+        let mut tab = BrowserTab::default();
+        let mut request: JSONRPCRequest = serde_json::from_value(json!({"id":4,"method":"thread/resume","params":{
+            "threadId":"session","excludeTurns":true,"initialTurnsPage":{"itemsView":"full","webToolOutput":true}}})).unwrap();
+        tab.prepare_request(&mut request).unwrap();
+        assert_eq!(
+            request.params.unwrap()["initialTurnsPage"],
+            json!({"itemsView":"full"})
+        );
+        let output = "line of saved output\n".repeat(300);
+        let tool = json!({"type":"mcpToolCall","id":"m","server":"fixture","tool":"read","status":"completed",
+            "arguments":{},"result":{"content":[{"type":"text","text":output}]},"completedAtMs":null});
+        let mut rich = tool.clone();
+        rich["result"]["structuredContent"] = json!({"result":"rich"});
+        let ok = command("ok", "completed", &output);
+        let failed = command("error", "failed", &output);
+        let short = command("short", "completed", "done");
+        let turns = json!([{"id":"saved","status":"completed","items":[ok,failed,short,tool,rich]},
+            {"id":"live","status":"inProgress","items":[ok]}]);
+        let reply=json!({"id":4,"result":{"thread":{"id":"session","cwd":"/project","ephemeral":false},"initialTurnsPage":{"data":turns,"nextCursor":"older"}}}).to_string();
+        let wire = browser_daemon_message(&reply, &mut tab, true).unwrap();
+        let received: Value = serde_json::from_str(&wire).unwrap();
+        let page = &received["result"]["initialTurnsPage"];
+        let items = &page["data"][0]["items"];
+        assert_eq!(page["nextCursor"], "older");
+        assert_eq!(items[0]["webOutputDeferred"], true);
+        assert_eq!(items[0]["additionalMetadata"], "kept");
+        assert_eq!(items[0]["aggregatedOutput"], Value::Null);
+        assert!(output.ends_with(items[0]["webOutputTail"].as_str().unwrap()));
+        assert_eq!(items[1], failed);
+        assert_eq!(items[2], short);
+        assert_eq!(items[3]["webOutputDeferred"], true);
+        assert_eq!(items[3]["result"]["content"], json!([]));
+        assert_eq!(items[4], rich);
+        assert_eq!(page["data"][1], turns[1]);
+        assert!(tab.output_reads.is_empty());
+        assert_eq!(
+            browser_daemon_message(&reply, &mut tab, true).unwrap(),
+            reply
+        );
+    }
+
+    #[test]
+    fn saved_output_reads_only_the_requested_legacy_items_in_their_turn() {
+        let mut req: JSONRPCRequest =
+            serde_json::from_value(json!({"id":"read","method":"thread/turns/list","params":{
+          "cursor":"older","webToolOutput":{"turnId":"t","itemIds":["a"]}}}))
+            .unwrap();
+        let plan = Projection::take(&mut req).unwrap().unwrap();
+        assert_eq!(req.params.unwrap(), json!({"cursor":"older"}));
+        let item = command("a", "completed", "original");
+        let raw = json!({"id":"read","result":{"data":[{"id":"other","items":[command("a","completed","other")]},{"id":"t","items":[item,command("b","completed","unrequested")]}],"nextCursor":"more"}});
+        let projected: Value =
+            serde_json::from_str(&plan.response(&raw.to_string()).unwrap()).unwrap();
+        assert_eq!(
+            projected,
+            json!({"id":"read","result":{"matchedTurn":true,"data":[{"turnId":"t","item":item}],"nextCursor":"more"}})
+        );
+        assert!(
+            plan.response(r#"{"id":"read","error":{"code":-1,"message":"Unavailable"}}"#)
+                .is_none()
+        );
+    }
+}
