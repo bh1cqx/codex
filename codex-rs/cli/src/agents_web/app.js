@@ -4655,6 +4655,7 @@ const syncSessionDivider = sessionWindow
     });
 const rowMenu = installRowMenu($("session-list"), {
   icon,
+  rowOrder: (parent) => renderedLists.get(parent),
   clippedTitle(row) {
     const text = row.querySelector(".row-title > bdi");
     if (!text) return;
@@ -8608,10 +8609,10 @@ function renderCatalog(calendarChanged = false) {
   visibleCatalogEntries = undefined;
   if (catalogPreview) catalogPreview.visibleIds = undefined;
   if (previewAnchor) settlePreviewReadingRow(previewAnchor);
-  rowMenu.finishRowLayout(menuBeforeLayout);
   client.setCatalogPreviewPriority(preferred);
   if (document.hidden) client.setFocusedPreview(null);
   refreshCatalogTimes();
+  rowMenu.finishRowLayout(menuBeforeLayout);
   const noGroupChoice = catalogGroupChoices.length < 2;
   const groupAction = $("choose-catalog-group");
   if (groupAction.disabled !== noGroupChoice) {
