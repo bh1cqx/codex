@@ -263,6 +263,10 @@ const workspaceTerminal = installWorkspaceTerminal({
   addToDraft: addTerminalSelection,
   openFile,
   openSession: openTerminalConversation,
+  newSessionInFolder: sessionWindow ? undefined : (cwd, finished) => {
+    if (state?.connection === "connected" && !accountResetting && !draftScope.pending)
+      editDialog("create", { cwd }, undefined, finished);
+  },
   onSessionStateChange(change) {
     if (change === "labels" && !browsedTerminalOwners.size && filter !== "ringing" && (filter !== "terminals" || !catalogQueryText().trim())) return;
     for (const id of browsedTerminalOwners.keys())
@@ -2532,8 +2536,10 @@ async function fileRequest(operation, target, { signal } = {}) {
     const error = new Error(
       result?.error || `The file request failed (HTTP ${response.status}).`,
     );
-    if (operation === "directories" && result?.canBrowseParent === true)
-      error.canBrowseParent = true;
+    if (operation === "directories") {
+      error.status = response.status;
+      if (result?.canBrowseParent === true) error.canBrowseParent = true;
+    }
     throw error;
   }
   return response.json();
@@ -19210,7 +19216,7 @@ $("filter-directory").onclick = () => {
   };
   refreshDialog();
 };
-function editDialog(mode, target = state?.thread, project) {
+function editDialog(mode, target = state?.thread, project, terminalFolderFinished) {
   const sideArchive = mode === "archive-side";
   if (sessionWindow && mode !== "rename" && !sideArchive) return;
   const id = target?.id;
@@ -19318,6 +19324,15 @@ function editDialog(mode, target = state?.thread, project) {
   let pending = false;
   const ownsDialog = () =>
     body.parentElement === $("dialog-body") && $("dialog").open;
+  let folderCheck;
+  if (terminalFolderFinished) {
+    field.addEventListener("input", () => folderCheck?.abort());
+    $("dialog").addEventListener("close", () => {
+      folderCheck?.abort();
+      if (!$("dialog").open && account === state.catalogAccount && body.parentElement === $("dialog-body"))
+        terminalFolderFinished?.(false);
+    }, { once: true });
+  }
   $("dialog-form").onsubmit = async (event) => {
     event.preventDefault();
     if (pending || account !== state.catalogAccount) return;
@@ -19327,13 +19342,38 @@ function editDialog(mode, target = state?.thread, project) {
       if (!creating && !sideArchive && !sessionById(id))
         throw new Error("This session is no longer available.");
       if (creating) {
-        const created = await client.createSession(pathInput.value(), {
+        let cwd = pathInput.value();
+        if (terminalFolderFinished && cwd === target.cwd) {
+          const check = new AbortController();
+          const value = field.value;
+          const current = () =>
+            !check.signal.aborted && ownsDialog() && account === state.catalogAccount && field.value === value;
+          folderCheck = check;
+          try {
+            const directory = await fileRequest("directories", { path: cwd }, { signal: check.signal });
+            if (typeof directory.path !== "string" || !directory.path)
+              throw new Error("The session host returned an invalid directory.");
+            cwd = directory.path;
+          } catch (error) {
+            if (!current()) return;
+            // Hosts without directory browsing still support ordinary session creation.
+            if (error.status !== 501) throw error;
+          } finally {
+            folderCheck = undefined;
+          }
+          if (!current()) return;
+        }
+        const created = await client.createSession(cwd, {
           summary: summary.value,
           projectId: project?.id,
         });
         if (!created || created !== state.selectedId) return;
         updateUrl(created);
         const unconfirmed = project && state.thread?.projectId !== project.id;
+        if (terminalFolderFinished) {
+          terminalFolderFinished(true);
+          terminalFolderFinished = undefined;
+        }
         if (ownsDialog()) $("dialog").close();
         requestAnimationFrame(() => {
           if (account !== state.catalogAccount || created !== state.selectedId)
@@ -21341,6 +21381,7 @@ function render() {
     return;
   }
   $("new-session").disabled = !online;
+  workspaceTerminal.setSessionCreationEnabled(online && !accountResetting && !draftScope.pending);
   $("saved-views").disabled = !online;
   $("refresh").disabled = !online || pendingButtons.has($("refresh"));
   if (changedThread) $("notice").hidden = true;
