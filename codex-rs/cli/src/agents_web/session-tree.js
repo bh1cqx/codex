@@ -92,7 +92,7 @@ function setBellLabel(button, label) {
 }
 
 // Include the ancestry of matches, even when a parent is outside the current catalog page.
-export function sessionForest(entries, threads, includeHiddenChildren = false, ringingOwners) {
+export function sessionForest(entries, threads, includeHiddenChildren = false, ringingOwners, waitingAgents) {
   const known = new Map(threads.map(thread => [thread.id, thread]));
   const matches = new Map(entries.map(entry => [entry.thread.id, entry]));
   const nodes = new Map(), resolved = new Set(), roots = [];
@@ -119,20 +119,38 @@ export function sessionForest(entries, threads, includeHiddenChildren = false, r
       resolved.add(child.id);
     }
   }
-  if (ringingOwners?.size) {
+  if (ringingOwners?.size || waitingAgents?.size) {
     // Count from the leaves up so each reachable agent contributes once to its ancestors.
     const ordered = roots.slice();
     for (const branch of ordered) for (const child of branch.children) ordered.push(child);
     for (const branch of ordered.reverse()) {
       branch.agentsWithBells = 0;
+      let inputs = 0, approvals = 0, nestedInputs = 0, nestedApprovals = 0, first;
       for (const child of branch.children) {
+        const outcome = child.match && waitingAgents?.get(child.id);
+        if (outcome === "Needs input") {
+          inputs++;
+          first ??= child.id;
+        } else if (outcome === "Waiting for approval") {
+          approvals++;
+          first ??= child.id;
+        }
+        if (child.waiting) {
+          nestedInputs += child.waiting.inputs;
+          nestedApprovals += child.waiting.approvals;
+          first ??= child.waiting.first;
+        }
         branch.agentsWithBells += child.agentsWithBells;
         branch.nextAgentBell = earlierBell(branch.nextAgentBell, child.nextAgentBell);
-        if (child.match && ringingOwners.has(child.id)) {
+        if (child.match && ringingOwners?.has(child.id)) {
           branch.agentsWithBells++;
           branch.nextAgentBell = earlierBell(branch.nextAgentBell, ringingOwners.get?.(child.id));
         }
       }
+      if (first) branch.waiting = {
+        first, inputs: inputs + nestedInputs, approvals: approvals + nestedApprovals,
+        nestedInputs, nestedApprovals,
+      };
     }
   }
   if (includeHiddenChildren && nodes.size) {
@@ -229,6 +247,68 @@ export function installSessionTree({ list, el, icon, reconcile, title, activate,
     return added;
   }
 
+  function updateWaitingAction(panel, family, name, view, reveal) {
+    const waiting = family.waiting;
+    const toggle = panel.firstElementChild;
+    let button = panel.waitingButton;
+    if (!waiting) {
+      if (!button) return false;
+      if (document.activeElement === button)
+        toggle.focus({ preventScroll: true });
+      button.remove();
+      panel.waitingButton = panel.waitingKey = panel.revealWaiting = null;
+      panel.removeAttribute("data-waiting");
+      return true;
+    }
+    const count = waiting.inputs + waiting.approvals;
+    const label =
+      count === 1
+        ? `Show waiting agent in ${name}`
+        : `Show ${count} waiting agents in ${name}`;
+    panel.waitingKey = JSON.stringify([
+      view.account,
+      view.scope,
+      family.id,
+      waiting.first,
+      waiting.inputs,
+      waiting.approvals,
+    ]);
+    panel.revealWaiting = reveal;
+    const added = !button;
+    if (added) {
+      button = panel.waitingButton = el(
+        "button",
+        "agent-waiting-open",
+        "Show waiting",
+      );
+      button.type = "button";
+      const current = () =>
+        button.isConnected &&
+        !button.closest("[hidden], [inert], [data-swipe-stage]") &&
+        panel.waitingKey;
+      activate(
+        button,
+        () => {
+          const owner = current();
+          if (!owner) return;
+          refresh();
+          if (current() === owner) panel.revealWaiting();
+        },
+        current,
+      );
+      panel.insertBefore(
+        button,
+        panel.bellButton?.parentElement || panel.lastElementChild,
+      );
+      panel.dataset.waiting = "";
+    }
+    if (button.title !== label) {
+      button.title = label;
+      button.setAttribute("aria-label", label);
+    }
+    return added;
+  }
+
   function render(entries, threads, view) {
     if (account !== view.account) {
       account = view.account;
@@ -240,13 +320,13 @@ export function installSessionTree({ list, el, icon, reconcile, title, activate,
       foldedMatches.clear();
       browsed.clear();
     }
-    const roots = sessionForest(entries, threads, Boolean(view.scope), view.ringingOwners);
+    const roots = sessionForest(entries, threads, Boolean(view.scope), view.ringingOwners, view.waitingAgents);
     // Offer complete families only under rows already present in the search results.
     let families;
     function familyFor(id) {
       if (!families) {
         families = new Map();
-        const pending = sessionForest([...entries, ...view.otherAgents], threads, true, view.ringingOwners);
+        const pending = sessionForest([...entries, ...view.otherAgents], threads, true, view.ringingOwners, view.waitingAgents);
         for (const node of pending) {
           if (!node.children.length) continue;
           families.set(node.id, node);
@@ -266,6 +346,30 @@ export function installSessionTree({ list, el, icon, reconcile, title, activate,
       const open = revealsMatches ? !folds.has(branch.id) : folds.has(branch.id);
       return { family, wholeFamily, browseFamily, folds, open };
     }
+    function revealWaiting(branch, browsing, first) {
+      const pending = [{ branch, browsing }];
+      for (const entry of pending) {
+        const { family, folds, browseFamily } = branchState(
+          entry.branch,
+          entry.browsing,
+        );
+        if (folds === foldedMatches) folds.delete(family.id);
+        else folds.add(family.id);
+        for (const child of family.children) {
+          if (child.waiting)
+            pending.push({ branch: child, browsing: browseFamily });
+        }
+      }
+      refresh();
+      const target = document
+        .getElementById("session-entry-" + first)
+        ?.querySelector(":scope > .session-face > .session-row");
+      if (target && list.contains(target) && !target.closest("[hidden], [inert]")) {
+        target.focus({ preventScroll: true });
+        target.scrollIntoView({ block: "nearest", inline: "nearest" });
+      }
+    }
+
     // A folded ancestor can still remember an open branch below it.
     openBranches.length = 0;
     if (view.scope || expanded.size || browsed.size) {
@@ -310,7 +414,7 @@ export function installSessionTree({ list, el, icon, reconcile, title, activate,
           panel = node.agentBranch = el("div", "agent-branch");
           const toggle = el("button", "agent-branch-toggle"), label = el("span", "agent-branch-label");
           label.append(el("span"), " ", el("small", "agent-branch-results"), " ", el("span", "agent-branch-issues"),
-            " ", el("small", "agent-branch-bell"));
+            " ", el("small", "agent-branch-bell"), " ", el("small", "agent-nested-wait"));
           toggle.type = "button";
           toggle.setAttribute("aria-keyshortcuts", "ArrowLeft ArrowRight");
           toggle.append(icon("chevron"), label);
@@ -344,7 +448,7 @@ export function installSessionTree({ list, el, icon, reconcile, title, activate,
           const noun = children.length === 1 ? "child" : "children";
           resultCount = `${children.length} ${noun} ${browsing ? "in this view" : "in results"}`;
         }
-        const [progress, results, issues, bell] = toggle.lastElementChild.children;
+        const [progress, results, issues, bell, nestedWait] = toggle.lastElementChild.children;
         if (progress.textContent !== summary.progress) progress.textContent = summary.progress;
         if (results.textContent !== resultCount) results.textContent = resultCount;
         results.hidden = !resultCount;
@@ -355,8 +459,19 @@ export function installSessionTree({ list, el, icon, reconcile, title, activate,
           : agentsWithBells ? `${agentsWithBells} agents with terminal bells` : "";
         if (bell.textContent !== bellText) bell.textContent = bellText;
         bell.hidden = !bellText;
+        const { nestedInputs = 0, nestedApprovals = 0 } = family.waiting || {};
+        const nestedText = [
+          nestedInputs && (nestedInputs === 1 ? "1 nested agent needs input" : `${nestedInputs} nested agents need input`),
+          nestedApprovals && (nestedApprovals === 1 ? "1 nested agent awaiting approval" : `${nestedApprovals} nested agents awaiting approval`),
+        ].filter(Boolean).join(" · ");
+        if (nestedWait.textContent !== nestedText) nestedWait.textContent = nestedText;
+        nestedWait.hidden = !nestedText;
         if (updateBellAction(panel, family, name, shown && view.bellActions)) view.changed();
-        const description = [summary.progress, resultCount, summary.issues, bellText].filter(Boolean).join(", ");
+        if (family.waiting || panel.waitingButton) {
+          const show = () => revealWaiting(branch, browsing, family.waiting.first);
+          if (updateWaitingAction(panel, family, name, view, show)) view.changed();
+        }
+        const description = [summary.progress, resultCount, summary.issues, nestedText, bellText].filter(Boolean).join(", ");
         toggle.setAttribute("aria-label", description + " · " + name);
         toggle.setAttribute("aria-expanded", String(open));
         list.setAttribute("aria-label", "Agents spawned by " + name);
