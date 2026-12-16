@@ -7,6 +7,7 @@ use super::rpc_error;
 use serde::Deserialize;
 use serde_json::Value;
 use serde_json::json;
+use std::collections::HashMap;
 
 pub(super) const METHOD: &str = "web/catalog/latestTurnPreview";
 pub(super) const PREFIX: &str = "web-catalog-preview:";
@@ -34,21 +35,39 @@ pub(super) fn browser_id(wire_id: &RequestId) -> Option<(RequestId, Projection)>
     None
 }
 
-pub(super) fn prepare(request: &mut JSONRPCRequest) -> Result<(), &'static str> {
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct MessageExcerpts {
+    full_message_ids: Vec<String>,
+}
+
+pub(super) fn prepare(
+    request: &mut JSONRPCRequest,
+    excerpts: &mut HashMap<RequestId, Vec<String>>,
+) -> Result<(), &'static str> {
     if request.method != METHOD {
         let prefix = match request.method.as_str() {
             "thread/turns/list" => TURN_PAGE_PREFIX,
             "thread/items/list" => ITEM_PAGE_PREFIX,
             _ => return Ok(()),
         };
-        if request
+        let mode = request
             .params
             .as_mut()
             .and_then(Value::as_object_mut)
-            .and_then(|params| params.remove("webCatalogPreview"))
-            == Some(Value::Bool(true))
-        {
-            request.id = RequestId::String(format!("{prefix}{}", json!(request.id)));
+            .and_then(|params| params.remove("webCatalogPreview"));
+        let full = match mode {
+            Some(Value::Bool(true)) => None,
+            Some(value @ Value::Object(_)) => Some(
+                MessageExcerpts::deserialize(value)
+                    .map_err(|_| "Expected catalog message IDs.")?
+                    .full_message_ids,
+            ),
+            _ => return Ok(()),
+        };
+        request.id = RequestId::String(format!("{prefix}{}", json!(request.id)));
+        if let Some(full) = full {
+            excerpts.insert(request.id.clone(), full);
         }
         return Ok(());
     }
@@ -57,6 +76,7 @@ pub(super) fn prepare(request: &mut JSONRPCRequest) -> Result<(), &'static str> 
     #[serde(rename_all = "camelCase", deny_unknown_fields)]
     struct Params {
         thread_id: String,
+        full_message_ids: Option<Vec<String>>,
     }
     let invalid = "Expected a saved session ID for the catalog preview.";
     let params =
@@ -66,20 +86,33 @@ pub(super) fn prepare(request: &mut JSONRPCRequest) -> Result<(), &'static str> 
         return Err(invalid);
     }
     request.id = RequestId::String(format!("{PREFIX}{}", json!(request.id)));
+    if let Some(full) = params.full_message_ids {
+        excerpts.insert(request.id.clone(), full);
+    }
     request.method = "thread/turns/list".to_owned();
     request.params =
         Some(json!({"threadId":id,"limit":1,"sortDirection":"desc","itemsView":"full"}));
     Ok(())
 }
 
-pub(super) fn response(id: &RequestId, text: &str, projection: Projection) -> String {
-    project(id, text, projection).map_or_else(
+pub(super) fn response(
+    id: &RequestId,
+    text: &str,
+    projection: Projection,
+    full: Option<&[String]>,
+) -> String {
+    project(id, text, projection, full).map_or_else(
         || rpc_error(Some(id), -32603, "Invalid catalog turn preview."),
         |reply| reply.to_string(),
     )
 }
 
-fn project(id: &RequestId, text: &str, projection: Projection) -> Option<Value> {
+fn project(
+    id: &RequestId,
+    text: &str,
+    projection: Projection,
+    full: Option<&[String]>,
+) -> Option<Value> {
     let mut reply: Value = serde_json::from_str(text).ok()?;
     let envelope = reply.as_object_mut()?;
     envelope.insert("id".to_owned(), json!(id));
@@ -93,12 +126,12 @@ fn project(id: &RequestId, text: &str, projection: Projection) -> Option<Value> 
     }
     for row in rows {
         if projection == Projection::ItemPage {
-            project_item(row.get_mut("item")?, projection)?;
+            project_item(row.get_mut("item")?, projection, full)?;
         } else {
             let turn = row.as_object_mut()?;
             turn.remove("itemsView");
             for item in turn.get_mut("items")?.as_array_mut()? {
-                project_item(item, projection)?;
+                project_item(item, projection, full)?;
             }
         }
     }
@@ -106,7 +139,7 @@ fn project(id: &RequestId, text: &str, projection: Projection) -> Option<Value> 
     Some(reply)
 }
 
-fn project_item(item: &mut Value, projection: Projection) -> Option<()> {
+fn project_item(item: &mut Value, projection: Projection, full: Option<&[String]>) -> Option<()> {
     if projection == Projection::LatestTurn {
         let fields = item.as_object_mut()?;
         let kind = fields.get("type")?.as_str()?;
@@ -116,6 +149,12 @@ fn project_item(item: &mut Value, projection: Projection) -> Option<()> {
             fields.retain(|key, _| key == "id" || key == "type");
             return Some(());
         }
+    }
+    if let Some(full) = full
+        && let Some(id) = item["id"].as_str()
+        && !full.iter().any(|saved| saved == id)
+    {
+        excerpt_message(item);
     }
     if item["type"] == "userMessage" {
         if let Some(content) = item.get_mut("content").and_then(Value::as_array_mut) {
@@ -143,6 +182,79 @@ fn project_item(item: &mut Value, projection: Projection) -> Option<()> {
         omit_tool_bodies(fields);
     }
     Some(())
+}
+
+// The client caches 240 UTF-16 units and checks the following grapheme and word boundary.
+const MESSAGE_PREFIX_CHARS: usize = 256;
+
+fn excerpt_message(item: &mut Value) {
+    match item["type"].as_str() {
+        Some("agentMessage") => {
+            let Some(Value::String(text)) = item.get_mut("text") else {
+                return;
+            };
+            let Some((end, _)) = text.char_indices().nth(MESSAGE_PREFIX_CHARS) else {
+                return;
+            };
+            // A follow-up label near the start can depend on markup beyond the visible prefix.
+            if text[..end].contains(":codex-followup[") {
+                return;
+            }
+            text.truncate(end);
+        }
+        Some("userMessage") => {
+            let Some(content) = item.get_mut("content").and_then(Value::as_array_mut) else {
+                return;
+            };
+            // The browser parses structured answers from the complete question reply envelope.
+            if content
+                .iter()
+                .filter_map(|part| part["text"].as_str())
+                .any(|text| {
+                    text.trim_end_matches(|c: char| c.is_whitespace() || c == '\u{feff}')
+                        .ends_with("</send_user_message_question_reply>")
+                })
+            {
+                return;
+            }
+            let mut remaining = MESSAGE_PREFIX_CHARS;
+            let mut first = true;
+            let mut has_text = false;
+            let mut shortened = false;
+            for part in content {
+                if part["type"] != "text" {
+                    continue;
+                }
+                let Some(Value::String(text)) = part.get_mut("text") else {
+                    continue;
+                };
+                // Match the browser’s String.trim when classifying whitespace beside an image.
+                has_text |= text
+                    .chars()
+                    .any(|c| c == '\u{0085}' || (!c.is_whitespace() && c != '\u{feff}'));
+                if !first {
+                    remaining = remaining.saturating_sub(1);
+                }
+                first = false;
+                if let Some((end, _)) = text.char_indices().nth(remaining) {
+                    text.truncate(end);
+                    remaining = 0;
+                    shortened = true;
+                    if let Some(fields) = part.as_object_mut() {
+                        fields.remove("text_elements");
+                    }
+                } else {
+                    remaining -= text.chars().count();
+                }
+            }
+            if !shortened {
+                return;
+            }
+            item["webCatalogHasText"] = has_text.into();
+        }
+        _ => return,
+    }
+    item["webCatalogTextDeferred"] = true.into();
 }
 
 fn omit_tool_bodies(fields: &mut serde_json::Map<String, Value>) {
@@ -204,6 +316,147 @@ mod tests {
     use super::super::browser_daemon_message;
     use super::super::client_message;
     use super::*;
+
+    #[test]
+    fn catalog_excerpt_capability_is_returned_only_to_requesting_clients() {
+        for requested in [false, true] {
+            let mut tab = BrowserTab::default();
+            let mut params = json!({});
+            if requested {
+                params["webCatalogMessageExcerpts"] = true.into();
+            }
+            let request = json!({"id":7,"method":"initialize","params":params});
+            let Ok(Some(BrowserRequest::Forward(wire))) =
+                client_message(&request.to_string(), &mut tab, "/project")
+            else {
+                panic!("expected a daemon handshake");
+            };
+            let wire: Value = serde_json::from_str(&wire).unwrap();
+            assert!(wire["params"].get("webCatalogMessageExcerpts").is_none());
+            let native = json!({"id":7,"result":{"userAgent":"codex/0.178.0"}});
+            let frame = native.to_string();
+            let result: Value =
+                serde_json::from_str(&browser_daemon_message(&frame, &mut tab, true).unwrap())
+                    .unwrap();
+            let mut expected = native;
+            if requested {
+                expected["result"]["webCatalogMessageExcerpts"] = true.into();
+            }
+            assert_eq!(result, expected);
+        }
+    }
+
+    #[test]
+    fn catalog_message_excerpts_keep_complete_text_only_for_requested_items() {
+        let id = ThreadId::new();
+        let prompt = "A long prompt. ".repeat(400);
+        let reply = "A long reply. ".repeat(400);
+        for (method, page) in [
+            ("thread/items/list", Projection::ItemPage),
+            ("thread/turns/list", Projection::TurnPage),
+            (METHOD, Projection::LatestTurn),
+        ] {
+            for full in [Vec::<&str>::new(), vec!["prompt"], vec!["reply"]] {
+                let mut tab = BrowserTab::default();
+                let mut params = json!({"threadId":id});
+                if method == METHOD {
+                    params["fullMessageIds"] = json!(full);
+                } else {
+                    params["webCatalogPreview"] = json!({"fullMessageIds":full});
+                    if page == Projection::ItemPage {
+                        params["turnId"] = json!("turn");
+                    } else {
+                        params["itemsView"] = json!("full");
+                    }
+                }
+                let request = json!({"id":7,"method":method,"params":params});
+                let Ok(Some(BrowserRequest::Forward(wire))) =
+                    client_message(&request.to_string(), &mut tab, "/project")
+                else {
+                    panic!("expected a catalog read");
+                };
+                let wire: Value = serde_json::from_str(&wire).unwrap();
+                assert!(wire["params"].get("fullMessageIds").is_none());
+                assert!(wire["params"].get("webCatalogPreview").is_none());
+                let messages = [
+                    json!({"id":"prompt","type":"userMessage","content":[{"type":"text","text":prompt}]}),
+                    json!({"id":"reply","type":"agentMessage","text":reply}),
+                ];
+                let data = if page == Projection::ItemPage {
+                    json!(messages.map(|item| json!({"turnId":"turn","item":item})))
+                } else {
+                    json!([{"id":"turn","status":"completed","items":messages}])
+                };
+                let response =
+                    json!({"id":wire["id"],"result":{"data":data,"nextCursor":null}}).to_string();
+                let frame = browser_daemon_message(&response, &mut tab, true).unwrap();
+                let output: Value = serde_json::from_str(&frame).unwrap();
+                assert_eq!(output["id"], 7);
+                let data = &output["result"]["data"];
+                for (i, original) in [&prompt, &reply].into_iter().enumerate() {
+                    let item = if page == Projection::ItemPage {
+                        &data[i]["item"]
+                    } else {
+                        &data[0]["items"][i]
+                    };
+                    let value = if i == 0 {
+                        &item["content"][0]["text"]
+                    } else {
+                        &item["text"]
+                    };
+                    let text = value.as_str().unwrap();
+                    if full.contains(&item["id"].as_str().unwrap()) {
+                        assert_eq!(text, original);
+                        assert!(item.get("webCatalogTextDeferred").is_none());
+                    } else {
+                        assert!(text.len() > 240 && text.len() < 512 && original.starts_with(text));
+                        assert_eq!(item["webCatalogTextDeferred"], true);
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn message_excerpts_preserve_question_replies_followup_labels_and_image_only_prompts() {
+        let answer = format!(
+            "<send_user_message_question_reply>{}</send_user_message_question_reply>",
+            "x".repeat(900)
+        );
+        let followup = format!(
+            "Try :codex-followup[Read details]{{prompt=\"{}\"}}",
+            "abc".repeat(900)
+        );
+        for original in [
+            json!({"type":"userMessage","content":[{"type":"text","text":answer}]}),
+            json!({"type":"agentMessage","text":followup}),
+        ] {
+            let mut item = original.clone();
+            excerpt_message(&mut item);
+            assert_eq!(item, original);
+        }
+        let prefix = "🧵".repeat(140);
+        let mut prompt = json!({"type":"userMessage","content":[
+            {"type":"text","text":prefix},{"type":"image"},{"type":"text","text":"語".repeat(300)}]});
+        excerpt_message(&mut prompt);
+        assert_eq!(prompt["content"][0]["text"], prefix);
+        assert_eq!(
+            prompt["content"][2]["text"]
+                .as_str()
+                .unwrap()
+                .chars()
+                .count(),
+            115
+        );
+        assert_eq!(prompt["webCatalogHasText"], true);
+        for (suffix, has_text) in [("", false), ("end", true), ("\u{0085}", true)] {
+            let mut item = json!({"type":"userMessage","content":[
+                {"type":"text","text":format!("{}{suffix}", "\u{feff}".repeat(320))},{"type":"image"}]});
+            excerpt_message(&mut item);
+            assert_eq!(item["webCatalogHasText"], has_text);
+            assert_eq!(item["webCatalogTextDeferred"], true);
+        }
+    }
 
     #[test]
     fn catalog_preview_preserves_messages_and_turn_status_without_tool_payloads() {
@@ -361,7 +614,13 @@ mod tests {
                 }
             };
             let native = json!({"id":"wire","result":{"data":page(&items),"nextCursor":"next"}});
-            let reply = project(&RequestId::Integer(7), &native.to_string(), projection).unwrap();
+            let reply = project(
+                &RequestId::Integer(7),
+                &native.to_string(),
+                projection,
+                None,
+            )
+            .unwrap();
             assert_eq!(
                 reply,
                 json!({"id":7,"result":{"data":page(&expected),"nextCursor":"next","catalogPreview":true}})
@@ -399,6 +658,7 @@ mod tests {
             &RequestId::Integer(12),
             &failed.to_string(),
             Projection::LatestTurn,
+            None,
         ))
         .unwrap();
         assert_eq!(error, json!({"id":12,"error":failed["error"]}));
@@ -410,6 +670,7 @@ mod tests {
                 &RequestId::Integer(12),
                 &invalid.to_string(),
                 Projection::LatestTurn,
+                None,
             ))
             .unwrap();
             assert_eq!(error["id"], 12);
