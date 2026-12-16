@@ -1427,6 +1427,7 @@ export function createAgentClient({
   onQueueSnapshot = () => {},
   onRequestResolved,
   observeCatalogMessage,
+  expandedCatalogMessageIds,
   observeCatalogFailure,
   onSideArchived = () => {},
   onCommandCompleted,
@@ -2492,6 +2493,7 @@ export function createAgentClient({
   let details = new Map();
   const liveCatalogTurns = new Map();
   let catalogPreviewUnsupported = false;
+  let catalogMessageExcerptsSupported = false;
   let previewQueue = [];
   let preferredPreviewIds,
     focusedPreviewId,
@@ -3104,11 +3106,21 @@ export function createAgentClient({
     return summary;
   }
 
+  function catalogMessageProjection(threadId, fullMessageIds) {
+    return catalogMessageExcerptsSupported
+      ? { fullMessageIds: fullMessageIds ?? expandedCatalogMessageIds?.(threadId) ?? [] }
+      : true;
+  }
+
   async function readAgentPreview(row, current, read) {
     if (!current()) return null;
     let page;
     try {
-      page = await read("web/catalog/latestTurnPreview", { threadId: row.id });
+      const messages = catalogMessageProjection(row.id);
+      page = await read("web/catalog/latestTurnPreview", {
+        threadId: row.id,
+        ...(messages !== true && messages),
+      });
     } catch (error) {
       if (error.code !== -32601) throw error;
     }
@@ -3119,7 +3131,7 @@ export function createAgentClient({
     return null;
   }
 
-  function catalogItemPageParams(threadId, turnId, cursor) {
+  function catalogItemPageParams(threadId, turnId, cursor, fullMessageIds) {
     return {
       threadId,
       turnId,
@@ -3128,7 +3140,7 @@ export function createAgentClient({
       cursor,
       deferOutput: { commandExecution: true, mcpToolCall: true },
       ...(daemonVersionAtLeast(daemonVersion, 178) && { deferImages: true }),
-      webCatalogPreview: true,
+      webCatalogPreview: catalogMessageProjection(threadId, fullMessageIds),
     };
   }
 
@@ -3177,7 +3189,7 @@ export function createAgentClient({
         limit: turnCursor ? HISTORY.limit : 1,
         sortDirection: "desc",
         itemsView: legacy ? "full" : "notLoaded",
-        ...(legacy && { webCatalogPreview: true }),
+        ...(legacy && { webCatalogPreview: catalogMessageProjection(row.id) }),
         cursor: turnCursor,
       });
       firstPage = null;
@@ -3235,7 +3247,7 @@ export function createAgentClient({
           }
           for (const { item, completedAtMs } of page.data) {
             const streaming = turn.status === "inProgress" && (completedAtMs ?? item.completedAtMs) == null;
-            if (item.type === "agentMessage" || item.type === "userMessage")
+            if (!item.webCatalogTextDeferred && (item.type === "agentMessage" || item.type === "userMessage"))
               observeCatalogMessage?.(row.id, turn.id, item, streaming);
             const revised = changedItems.delete(
               JSON.stringify([turn.id, item.id]),
@@ -3252,7 +3264,7 @@ export function createAgentClient({
               !parseQuestionReply(item)
             ) {
               const text = fullCatalogMessageText(item);
-              const imageCount = text.trim()
+              const imageCount = (item.webCatalogHasText ?? Boolean(text.trim()))
                 ? 0
                 : item.content.filter(
                     (part) => part.type === "image" || part.type === "localImage",
@@ -3401,7 +3413,7 @@ export function createAgentClient({
         sortDirection: "desc",
         limit: 1,
         itemsView: role === "reason" ? "notLoaded" : "full",
-        ...(legacy && role !== "reason" && { webCatalogPreview: true }),
+        ...(legacy && role !== "reason" && { webCatalogPreview: catalogMessageProjection(id, [target.id]) }),
       });
       const latest = result.data[0];
       if (role === "reason") {
@@ -3423,7 +3435,7 @@ export function createAgentClient({
       while (current()) {
         const result = await request(
           "thread/items/list",
-          catalogItemPageParams(id, turn.id, cursor),
+          catalogItemPageParams(id, turn.id, cursor, [target.id]),
         );
         entry = result.data.find((part) => part.turnId === turn.id && part.item.id === target.id);
         if (entry) break;
@@ -3433,7 +3445,7 @@ export function createAgentClient({
         seen.add(cursor);
       }
     }
-    if (!current() || !entry) throw new Error(stale);
+    if (!current() || !entry || entry.item.webCatalogTextDeferred) throw new Error(stale);
     const item = entry.item;
     if ((role === "prompt" && item.type === "userMessage" && !parseQuestionReply(item)) ||
         (role === "reply" && item.type === "agentMessage"))
@@ -9782,6 +9794,7 @@ export function createAgentClient({
     acceptsListIds = true;
     verifyLoadedMembership = false;
     daemonVersion = null;
+    catalogMessageExcerptsSupported = false;
     projectListing = null;
     confirmedCatalogIds = null;
     clearCatalogSearch(false);
@@ -9862,9 +9875,11 @@ export function createAgentClient({
         const initialized = await request("initialize", {
           clientInfo: { name: "codex_agents_web", version: "1" },
           capabilities: { experimentalApi: true, requiredHumanApproval: true },
+          webCatalogMessageExcerpts: true,
         });
         if (peer !== socket) return;
         // Earlier daemons silently ignore these request filters.
+        catalogMessageExcerptsSupported = initialized?.webCatalogMessageExcerpts === true;
         daemonVersion = /^[^\s/]+\/(\d+)\.(\d+)\.(\d+)(-[^\s(]+)?(?=\s|$)/.exec(
           initialized?.userAgent ?? "",
         );
