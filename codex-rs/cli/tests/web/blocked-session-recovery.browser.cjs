@@ -92,6 +92,14 @@ async function check(
       text: "Notice one. NOTICE two.",
     });
   }
+  if (action === "item-filter") {
+    turns[1].items[1].aggregatedOutput =
+      "Review [A] <draft>\n" + "Saved line. ".repeat(180) + "Review [A] <draft>";
+    turns[1].items.push(
+      { id: "note", type: "agentMessage", text: "Context for the report." },
+      { id: "summary", type: "agentMessage", text: "See REVIEW [A] <DRAFT>." },
+    );
+  }
   if (action === "layout") {
     turns[1].items[0].content[0].text +=
       " Review the next entry in the report.".repeat(110);
@@ -259,6 +267,56 @@ async function check(
       select = dialog.getByLabel("First turn to exclude"),
       search = dialog.getByRole("searchbox");
     await expect(select).toHaveValue(turns[2].id);
+    if (action === "item-filter") {
+      const preview = dialog.locator(".recovery-preview");
+      const only = dialog.getByRole("checkbox", { name: /Show only matching items/ });
+      const labels = preview.locator("strong:visible");
+      await search.fill("review [a] <draft>");
+      await expect(select).toHaveValue(turns[1].id);
+      await expect(only).toHaveAccessibleName("Show only matching items (2 of 4)");
+      await expect(only).toBeChecked();
+      await expect(labels).toHaveText(["Command", "Assistant", "Turn ID"]);
+      await expect(preview).not.toContainText("Context for the report.", { useInnerText: true });
+      assert.equal(await preview.locator("draft").count(), 0);
+      const command = preview.getByRole("group", { name: "Command", exact: true });
+      await hit(command.getByRole("button", { name: "Show full text" }));
+      await hit(command.getByRole("button", { name: "Next match" }));
+      await expect(command.getByRole("status")).toHaveText("2 of 2");
+      if (touch) {
+        const label = only.locator("xpath=..");
+        assert((await label.boundingBox()).height >= 44);
+        await hit(label);
+      } else {
+        await only.focus();
+        await page.keyboard.press("Space");
+      }
+      await expect(only).not.toBeChecked();
+      await expect(labels).toHaveText(["You", "Command", "Assistant", "Assistant", "Turn ID"]);
+      await expect(command.getByRole("status")).toHaveText("2 of 2");
+      await search.fill("assistant");
+      await expect(only).not.toBeChecked();
+      if (touch) await only.tap();
+      else await only.press("Space");
+      await expect(only).toBeChecked();
+      await expect(labels).toHaveText(["Assistant", "Assistant", "Turn ID"]);
+      await expect(preview.locator("strong mark:visible")).toHaveCount(2);
+      await search.fill(turns[1].id);
+      await expect(only).toBeHidden();
+      await expect(labels).toHaveCount(5);
+      await search.fill("No such saved content");
+      await expect(only).toBeHidden();
+      await expect(select.locator("option")).toHaveCount(0);
+      await search.fill("review [a] <draft>");
+      await expect(only).toBeChecked();
+      await expect(select).toHaveValue(turns[1].id);
+      await hit(dialog.getByRole("button", { name: "Roll back before this turn…" }));
+      const confirm = page.getByRole("dialog", { name: "Roll back session?", exact: true });
+      await expect(confirm).toContainText("Read the build report");
+      await hit(confirm.getByRole("button", { name: "Cancel" }));
+      assert.deepEqual(calls, []);
+      assert.deepEqual(errors, []);
+      return;
+    }
     if (action === "full-text") {
       await select.selectOption(turns[1].id);
       const prompt = dialog.getByRole("group", { name: "You", exact: true });
@@ -574,6 +632,7 @@ async function check(
   try {
     for (const width of [1200, 390])
       for (const action of [
+        "item-filter",
         "fork",
         "rollback",
         "first",
