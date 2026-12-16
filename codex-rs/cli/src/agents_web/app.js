@@ -700,6 +700,27 @@ function hasFailedLastTurn(thread, statusKey) {
     thread.latestTurn?.status === "failed"
   );
 }
+function reviewableFailureId(thread) {
+  if (
+    !thread ||
+    state.connection !== "connected" ||
+    draftScope.pending ||
+    accountResetting ||
+    catalogOwner !== state.catalogAccount ||
+    !client.hasCatalogMembership(thread.id)
+  )
+    return null;
+  const key = catalogStatus(thread)[0];
+  const last = hasFailedLastTurn(thread, key) ? thread.latestTurn : null;
+  if (
+    key === "error" &&
+    !last?.errorMessage &&
+    thread.lastConfirmedFailure?.errorMessage
+  )
+    return thread.lastConfirmedFailure.id;
+  return last?.id ?? null;
+}
+
 function catalogFailureReason(thread, statusKey) {
   const message = thread.latestTurn?.errorMessage;
   return message && hasFailedLastTurn(thread, statusKey ?? catalogStatus(thread)[0])
@@ -3422,6 +3443,16 @@ function actionsFor(id) {
       : [];
   if (state.connection !== "connected")
     return [...terminalOutput, ...directory, ...links, copy];
+  const failedTurnId = listed && reviewableFailureId(thread);
+  if (failedTurnId) {
+    links.unshift({
+      key: "review-failed-turn",
+      label: failedTurnId === thread.latestTurn?.id ? "Review failed turn…" : "Review last confirmed failure…",
+      icon: "search",
+      dialog: "dialog",
+      revision: { account: state.catalogAccount, turnId: failedTurnId },
+    });
+  }
   const parent = listed && client.catalogAgentParent(id);
   const listedTerminal = listed && !accountResetting && !thread.archived && client.hasCatalogMembership(id);
   return [
@@ -3591,6 +3622,7 @@ async function runRowAction(id, key, revision) {
   const thread = sessionById(id);
   if (!thread || !actionsFor(id).some((a) => a.key === key)) return;
   if (key === "preview") return openCatalogPreview(id);
+  if (key === "review-failed-turn") return reviewCatalogFailure(id, revision);
   if (key === "review-decision")
     return reviewCatalogDecision(id, null, $(`session-entry-${id}`)?.querySelector(".row-more"));
   if (key === "agent-parent") {
@@ -3941,6 +3973,7 @@ const previewPanel = $("catalog-preview");
 const previewMark = $("catalog-preview-mark");
 const previewUnread = $("catalog-preview-unread");
 const previewOpen = $("catalog-preview-open");
+const previewFailure = $("catalog-preview-review-failure");
 const previewTab = $("catalog-preview-tab");
 const previewCopy = $("catalog-preview-copy-link");
 const previewLastActive = $("catalog-preview-last-active");
@@ -4223,6 +4256,12 @@ function syncCatalogPreview(calendarChanged = false) {
   if (branchField.textContent !== (branch ?? ""))
     branchField.replaceChildren(...(branch ? [recordedBranchBadge(branch)] : []));
   branchField.hidden = !branch;
+  const turnId = reviewableFailureId(thread);
+  if (turnId !== view.failure?.turnId || id !== view.failure?.id)
+    view.failure = turnId ? { id, turnId, account: view.account } : null;
+  if (!turnId && document.activeElement === previewFailure)
+    previewOpen.focus({ preventScroll: true });
+  previewFailure.hidden = !turnId;
   const failed = hasFailedLastTurn(thread, runtime[0]);
   $("catalog-preview-failed").hidden = !failed || runtime[0] === "error";
   const reason = catalogFailureReason(thread, runtime[0]);
@@ -4422,6 +4461,16 @@ previewMark.onclick = previewUnread.onclick = async (event) => {
   syncCatalogPreview();
   view.pendingMark = null;
 };
+activateOnEnterRelease(
+  previewFailure,
+  () => {
+    const target = currentCatalogPreview()?.failure;
+    if (!target || previewFailure.hidden || !previewPanel.open) return;
+    closeCatalogPreview(false);
+    void reviewCatalogFailure(target.id, target);
+  },
+  () => catalogPreview?.failure,
+);
 $("catalog-preview-close").onclick = () => closeCatalogPreview();
 $("catalog-preview-prev").onclick = () => stepCatalogPreview(-1);
 $("catalog-preview-next").onclick = () => stepCatalogPreview(1);
@@ -19563,6 +19612,45 @@ async function openSessionOrigin(child, kind, target, fromList = false) {
     clearTimeout(progress);
   }
 }
+async function reviewCatalogFailure(id, revision) {
+  if (
+    !revision ||
+    revision.account !== state.catalogAccount ||
+    reviewableFailureId(sessionById(id)) !== revision.turnId
+  )
+    return;
+  if (
+    state.mainId !== id ||
+    state.selectedId !== id ||
+    state.thread?.id !== id ||
+    state.loadingThread
+  ) {
+    const opening = openThread(id);
+    const activation = linkActivation;
+    await opening;
+    if (activation !== linkActivation) return;
+  }
+  const visit = client.sessionVisit(id);
+  const current = () =>
+    visit() &&
+    revision.account === state.catalogAccount &&
+    state.thread?.id === id &&
+    !state.loadingThread &&
+    !document.querySelector("dialog[open]");
+  if (!current()) return;
+  const turn = () => checkpointTurns().find((t) => t.id === revision.turnId);
+  try {
+    if (!turn()) await client.locateTurn(id, revision.turnId, null, current);
+    if (!current()) return;
+    const failed = turn();
+    if (failed?.status === "failed")
+      showConversationRecovery(failed.id, conversationBlock(failed.error));
+    else showError("This failed turn is no longer available in the session.");
+  } catch (error) {
+    if (current()) showError(error);
+  }
+}
+
 function checkpointTurns() {
   return state.historyTurn ? [state.historyTurn, ...state.turns] : state.turns;
 }
@@ -20046,7 +20134,7 @@ function showConversationRecovery(reportedId, block) {
         options.push(
           new Option(
             [
-              turn.id === reportedId ? "Reported here" : "",
+              turn.id === reportedId ? (block ? "Reported here" : "Failed here") : "",
               title.trim().replace(/\s+/g, " ").slice(0, 96),
               time,
             ]
