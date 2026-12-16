@@ -638,16 +638,17 @@ function installSessionTerminalPair(ownedTerminals, preferredPair, showPair) {
   return { open, update, close };
 }
 
-function installTerminalFolders(button, currentSession, copyText) {
+function installTerminalFolders(button, currentSession, copyText, newSessionInFolder) {
   const dialog = document.getElementById("terminal-folders-dialog");
   const name = document.getElementById("terminal-folder-name"), owner = document.getElementById("terminal-folder-owner");
   const closeButton = document.getElementById("terminal-folders-close");
   const unavailable = document.getElementById("terminal-folder-unavailable");
   const fields = [...dialog.querySelectorAll("[data-folder-kind]")].map(group => ({
     kind: group.dataset.folderKind, group, label: group.querySelector("dt"),
-    value: group.querySelector("bdi"), button: group.querySelector("button"),
+    value: group.querySelector("bdi"), button: group.querySelector("[data-copy-folder]"),
+    create: group.querySelector("[data-new-session-folder]"),
   }));
-  let view;
+  let view, canCreate = false;
   function update(session) {
     if (!view || view.session !== session) return;
     name.textContent = session.caption.textContent;
@@ -660,9 +661,12 @@ function installTerminalFolders(button, currentSession, copyText) {
       if (field.action?.path !== path || field.action?.view !== view) field.action = path ? { path, view } : null;
       if (field.value.textContent !== (path || "")) field.value.textContent = path || "";
       field.group.hidden = !path;
+      field.create.hidden = !newSessionInFolder;
+      field.create.disabled = !canCreate;
     }
     unavailable.hidden = fields.some(field => field.action);
-    if (fields.some(field => field.button === focused && field.group.hidden))
+    if (fields.some(field => (field.button === focused || field.create === focused) && field.group.hidden) ||
+        fields.some(field => field.create === focused && field.create.disabled))
       (fields.find(field => field.action)?.button ?? closeButton).focus({ preventScroll: true });
   }
   function close(session, restore = false) {
@@ -695,11 +699,31 @@ function installTerminalFolders(button, currentSession, copyText) {
       if (dialog.open && action) void copyText(action.path, "Terminal folder copied", "Copy terminal folder", false,
         () => dialog.open && field.action === action);
     }, () => field.action);
+    const createTarget = () => canCreate && dialog.open && field.action;
+    activateOnEnterRelease(field.create, () => {
+      const action = createTarget();
+      if (!action) return;
+      newSessionInFolder(action.path, created => {
+        if (view !== action.view) return;
+        if (created) close();
+        else if (dialog.open && !document.querySelector("dialog[open]:not(#terminal-folders-dialog)")) {
+          const target = canCreate && field.action === action && !field.group.hidden
+            ? field.create : fields.find(item => item.action)?.button ?? closeButton;
+          target.focus({ preventScroll: true });
+        }
+      });
+    }, createTarget);
+  }
+  function setCreationEnabled(enabled) {
+    const next = Boolean(enabled && newSessionInFolder);
+    if (next === canCreate) return;
+    canCreate = next;
+    if (view) update(view.session);
   }
   activateOnEnterRelease(button, () => open(currentSession()), currentSession);
   closeButton.onclick = () => dialog.close();
   dialog.onclose = () => { if (!dialog.open) close(undefined, true); };
-  return { open, update, close };
+  return { open, update, close, setCreationEnabled };
 }
 
 function installTerminalFileOpener(openFile) {
@@ -1247,7 +1271,7 @@ function installOutputReader(readButton, { currentSession, currentDraft, copyTex
   };
 }
 
-export function installWorkspaceTerminal({ enabled, connect, prepareSession, beforeOpen, captureReturnFocus, copyText, addToDraft, openFile, openSession, onSessionStateChange }) {
+export function installWorkspaceTerminal({ enabled, connect, prepareSession, beforeOpen, captureReturnFocus, copyText, addToDraft, openFile, openSession, newSessionInFolder, onSessionStateChange }) {
   const byId = (id) => document.getElementById(id);
   const panel = byId("workspace-terminal"),
     launch = byId("toggle-workspace-terminal");
@@ -1316,13 +1340,13 @@ export function installWorkspaceTerminal({ enabled, connect, prepareSession, bef
     drag;
   launch.disabled = !enabled;
   if (!enabled) return {
-    show() {}, reset() {}, restoreDock() {}, setDraftTarget() {}, readSessionOutput() {}, searchTerminals: () => false,
+    show() {}, reset() {}, restoreDock() {}, setDraftTarget() {}, setSessionCreationEnabled() {}, readSessionOutput() {}, searchTerminals: () => false,
     canReadSessionOutput: () => false, sessionBell: () => undefined, sessionFolderNumber: () => undefined, showSessionFolders() {},
     singleTerminalNumber: () => undefined, renameSessionTerminal() {}, sessionPairKey: () => undefined, chooseSessionPair() {},
     hasSessionTerminal: () => false, sessionTerminalState: () => undefined, sessionTerminalCount: () => 0, terminalsByOwner: () => new Map(), catalogOwnerIds: () => sessionIdsWithTerminals, sessionIdsWithTerminals, sessionIdsWithBells,
   };
   const files = openFile && installTerminalFileOpener(openFile);
-  const folders = installTerminalFolders(folderButton, () => active, copyText);
+  const folders = installTerminalFolders(folderButton, () => active, copyText, newSessionInFolder);
   const actions = installTerminalActions(panel, () => active, placeSessionControls);
   const pairChooser = installSessionTerminalPair(ownedTerminals, preferredOwnerPair, (chosen, options) => {
     if (chosen.some(session => !session.catalogLabel || sessions.get(session.number) !== session)) return;
@@ -3176,7 +3200,7 @@ export function installWorkspaceTerminal({ enabled, connect, prepareSession, bef
     active.term.focus();
   };
   return {
-    show, reset, restoreDock, setDraftTarget, terminalsByOwner, catalogOwnerIds, searchTerminals: switcher.open,
+    show, reset, restoreDock, setDraftTarget, setSessionCreationEnabled: folders.setCreationEnabled, terminalsByOwner, catalogOwnerIds, searchTerminals: switcher.open,
     sessionPairKey: id => terminalPairKey(ownedTerminals(id)), chooseSessionPair: pairChooser.open,
     canReadSessionOutput: id => Boolean(sessionTerminal(id, { withOutput: true })),
     readSessionOutput(id, options) {
