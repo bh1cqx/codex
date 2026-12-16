@@ -5539,6 +5539,9 @@ approval-command[data-wrap] code {
     padding: 1px 5px;
   }
 }
+.prompt-image-caption {
+  font-style: italic;
+}
 /* Compact lists wrap between excerpts when the two messages cannot fit on one line. */
 .paired-preview {
   flex-wrap: wrap;
