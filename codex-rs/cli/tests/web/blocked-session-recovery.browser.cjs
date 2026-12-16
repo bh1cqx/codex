@@ -86,6 +86,11 @@ async function check(
   });
   if (action === "full-text") {
     turns[1].items[0].content[0].text += " Review the recorded change.".repeat(100) + " Last <entry> in the request.";
+    turns[1].items.push({
+      id: "short-reply",
+      type: "agentMessage",
+      text: "Notice one. NOTICE two.",
+    });
   }
   if (action === "layout") {
     turns[1].items[0].content[0].text +=
@@ -291,6 +296,80 @@ async function check(
         .toBe(true);
       await expect(search).toHaveValue("Distinctive report");
       await expect(select).toHaveValue(turns[1].id);
+      await expect(
+        command.getByRole("button", { name: "Next match" }),
+      ).toHaveCount(0);
+      await search.fill("EARLIER OUTPUT");
+      await hit(expand(command));
+      const matches = command.getByRole("group", {
+        name: "Search matches (Command)",
+      });
+      const position = matches.getByRole("status");
+      const previous = matches.getByRole("button", { name: "Previous match" });
+      const next = matches.getByRole("button", { name: "Next match" });
+      const fullText = command.getByRole("region", {
+        name: "Full text (Command)",
+      });
+      await expect(position).toHaveText("1 of 200");
+      if (touch && width === 390) {
+        await page.setViewportSize({ width: 568, height: 320 });
+        await expect
+          .poll(() =>
+            command.evaluate(
+              (group) =>
+                group.getBoundingClientRect().height <=
+                document.getElementById("dialog-body").clientHeight + 1,
+            ),
+          )
+          .toBe(true);
+      }
+      await hit(previous);
+      await expect(position).toHaveText("200 of 200");
+      await expect(fullText.locator("mark")).toHaveText("Earlier output");
+      assert.equal(
+        await fullText
+          .locator("mark")
+          .evaluate((mark) => mark.previousSibling.textContent.length),
+        commandText.lastIndexOf("Earlier output"),
+      );
+      assert.equal(await fullText.textContent(), commandText);
+      const layout = await fullText.evaluate((pre) => {
+        const box = pre.getBoundingClientRect(),
+          panel = document
+            .getElementById("dialog-body")
+            .getBoundingClientRect(),
+          hit = pre.querySelector("mark").getBoundingClientRect();
+        return {
+          scroll: pre.scrollTop,
+          maxScroll: pre.scrollHeight - pre.clientHeight,
+          top: Math.max(box.top, panel.top),
+          bottom: Math.min(box.bottom, panel.bottom),
+          hitTop: hit.top,
+          hitBottom: hit.bottom,
+        };
+      });
+      assert(
+        layout.scroll > 0 &&
+          layout.hitTop >= layout.top - 1 &&
+          layout.hitBottom <= layout.bottom + 1,
+        JSON.stringify({ width, height, layout }),
+      );
+      await hit(next);
+      await expect(position).toHaveText("1 of 200");
+      await hit(next);
+      await expect(position).toHaveText("2 of 200");
+      await expect(select).toHaveValue(turns[1].id);
+      await hit(collapse(command));
+      await expect(matches).toHaveCount(0);
+      await expect(search).toHaveValue("EARLIER OUTPUT");
+      await search.fill("notice");
+      const shortReply = dialog
+        .locator(".recovery-preview pre")
+        .filter({ hasText: "Notice one. NOTICE two." });
+      await expect(shortReply.locator("mark")).toHaveText(["Notice", "NOTICE"]);
+      await expect(
+        dialog.getByRole("button", { name: "Next match" }),
+      ).toHaveCount(0);
       assert.deepEqual(calls, []);
       await search.fill("");
       await select.selectOption(turns[2].id);
@@ -505,6 +584,7 @@ async function check(
         "popout",
       ])
         await check(b, width, action);
+    await check(b, 568, "full-text", 320, true);
     for (const [width, height, touch] of [
       [1200, 800, false],
       [390, 790, true],
