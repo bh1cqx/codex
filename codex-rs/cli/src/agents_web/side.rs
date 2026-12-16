@@ -29,6 +29,10 @@ pub(super) struct ParentSettings {
 }
 
 impl ParentSettings {
+    pub(super) fn workspace_roots(&self) -> Option<&[String]> {
+        self.runtime_workspace_roots.as_deref()
+    }
+
     pub(super) fn update(&mut self, settings: &Value) {
         if let Some(tier) = settings.get("serviceTier") {
             self.service_tier = tier.as_str().map(str::to_owned);
