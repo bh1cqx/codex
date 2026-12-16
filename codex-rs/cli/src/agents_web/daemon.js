@@ -2481,7 +2481,8 @@ export function createAgentClient({
     }
   }
   let olderCursor, olderRequest, initialHistory;
-  const outputCursors = new WeakMap();
+  const savedItemPages = new WeakMap();
+  const savedImages = new WeakMap();
   const outputReads = new WeakMap();
   const visitedHistoryCursors = new Set();
   let details = new Map();
@@ -8255,9 +8256,7 @@ export function createAgentClient({
             "Codex returned a repeated history cursor. Retry loading earlier turns.",
           );
         const loaded = new Set(state.turns.map((turn) => turn.id));
-        for (const turn of page.data)
-          for (const item of turn.items)
-            if (item.webOutputDeferred) outputCursors.set(item, cursor);
+        rememberSavedPage(page, cursor);
         state.turns = [
           ...page.data
             .toReversed()
@@ -8327,54 +8326,60 @@ export function createAgentClient({
     return verify;
   }
 
-  function conversationPage(page, storage) {
+  function rememberSavedPage(page, cursor, sortDirection = "desc") {
+    const location = { cursor, sortDirection };
+    for (const turn of page.data)
+      for (const item of turn.items)
+        if (
+          item.webOutputDeferred ||
+          item.imageRef ||
+          (item.type === "userMessage" &&
+            item.content?.some((part) => part.imageRef))
+        )
+          savedItemPages.set(item, location);
+  }
+
+  function conversationPage(page, storage, deferOutput = true) {
     return storage !== "temporary" && daemonVersionAtLeast(daemonVersion, 178)
-      ? { ...page, webToolOutput: true }
+      ? {
+          ...page,
+          ...(deferOutput && { webToolOutput: true }),
+          webSavedImages: true,
+        }
       : page;
   }
 
-  async function readLegacyOutput(threadId, turnId, itemIds, start, current) {
-    // The legacy store supplies turn cursors but has no item-by-ID method.
-    const seen = new Set();
-    let cursor = start;
-    do {
-      current();
-      const page = await request("thread/turns/list", {
-        threadId,
-        ...HISTORY,
-        cursor,
-        webToolOutput: { turnId, itemIds },
-      });
-      current();
-      if (typeof page.matchedTurn === "boolean") {
-        if (page.matchedTurn) return page.data;
-      } else {
-        // An older gateway can return the ordinary full turn page.
-        const turn = page.data.find((row) => row.id === turnId);
-        if (turn)
-          return turn.items
-            .filter((item) => itemIds.includes(item.id))
-            .map((item) => ({ turnId, item }));
-      }
-      seen.add(cursor);
-      cursor = page.nextCursor;
-      if (cursor && seen.has(cursor))
-        throw new Error("The session returned a repeated history cursor.");
-    } while (cursor);
-    return null;
-  }
-
-  async function savedTurnOutputs(threadId, turnId, ids, start, current) {
+  async function readSavedTurn(threadId, turnId, projection, start, current) {
+    // A saved legacy turn can move onto a different page while the conversation is open.
+    async function scan(cursor, sortDirection = "desc") {
+      const seen = new Set();
+      do {
+        current();
+        const page = await request("thread/turns/list", {
+          threadId,
+          ...HISTORY,
+          cursor,
+          sortDirection,
+          ...projection,
+        });
+        current();
+        if (typeof page.matchedTurn === "boolean") {
+          if (page.matchedTurn) return page;
+        } else {
+          const turn = page.data.find((row) => row.id === turnId);
+          if (turn) return { turn };
+        }
+        seen.add(cursor);
+        cursor = page.nextCursor;
+        if (cursor && seen.has(cursor))
+          throw new Error("The session returned a repeated history cursor.");
+      } while (cursor);
+      return null;
+    }
     if (start) {
       try {
-        const rows = await readLegacyOutput(
-          threadId,
-          turnId,
-          ids,
-          start,
-          current,
-        );
-        if (rows) return rows;
+        const page = await scan(start.cursor, start.sortDirection);
+        if (page) return page;
       } catch (error) {
         if (
           !/cursor/i.test(error.message) ||
@@ -8384,9 +8389,140 @@ export function createAgentClient({
         current();
       }
     }
-    return (
-      (await readLegacyOutput(threadId, turnId, ids, undefined, current)) ?? []
+    return scan(undefined);
+  }
+
+  async function savedTurnOutputs(threadId, turnId, ids, start, current) {
+    const page = await readSavedTurn(
+      threadId,
+      turnId,
+      { webToolOutput: { turnId, itemIds: ids } },
+      start,
+      current,
     );
+    return page?.turn
+      ? page.turn.items
+          .filter((item) => ids.includes(item.id))
+          .map((item) => ({ turnId, item }))
+      : (page?.data ?? []);
+  }
+
+  function imageFromSavedItem(item, ref) {
+    if (item?.id !== ref.itemId) return;
+    if (
+      item.type === "imageGeneration" &&
+      ref.index === 0 &&
+      ref.sourceKey == null
+    )
+      return { result: item.result };
+    if (item.type !== "userMessage") return;
+    const part = item.content?.[ref.index];
+    if (part?.type !== "image") return;
+    if (ref.sourceKey != null) {
+      const position = item.content
+        .slice(0, ref.index)
+        .filter(
+          (input) => input.type === "image" || input.type === "localImage",
+        ).length;
+      if (!item.clientId || ref.sourceKey !== `${item.clientId}:${position}`)
+        return;
+    }
+    return { url: part.url };
+  }
+
+  async function readSavedImage(threadId, item, ref, refresh = false) {
+    function checkItem() {
+      const turn =
+        state.turns.find((row) => row.id === ref.turnId) ??
+        (state.historyTurn?.id === ref.turnId ? state.historyTurn : null);
+      if (
+        state.thread?.id !== threadId ||
+        state.selectedId !== threadId ||
+        state.loadingThread ||
+        !turn?.items.includes(item) ||
+        ref.itemId !== item.id ||
+        !Number.isSafeInteger(ref.index) ||
+        ref.index < 0 ||
+        (item.type === "imageGeneration"
+          ? item.imageRef !== ref || ref.index !== 0
+          : item.content?.[ref.index]?.imageRef !== ref)
+      )
+        throw new Error(
+          "The saved image changed. Reopen it in its conversation.",
+        );
+    }
+    checkItem();
+    const cached = savedImages.get(ref);
+    if (cached?.value !== undefined && !refresh) return cached.value;
+    if (cached?.job && cached.peer === socket && cached.visit === selection)
+      return cached.job;
+    if (state.connection !== "connected")
+      throw new Error("Reconnect to load this saved image.");
+    const current = historyAccess(
+      threadId,
+      "The session changed. Reopen its saved image.",
+    );
+    const { turnId, itemId, index, sourceKey } = ref;
+    const image = {
+      turnId,
+      itemId,
+      index,
+      ...(sourceKey != null && { sourceKey }),
+    };
+    const job = (async () => {
+      let response;
+      if (state.thread.historyMode === "paginated") {
+        try {
+          response = await request("thread/images/read", { threadId, ...image });
+        } catch (error) {
+          if (error.code !== -32601) throw error;
+          current();
+          checkItem();
+          const page = await request("thread/items/read", {
+            threadId,
+            turnId,
+            itemIds: [itemId],
+          });
+          response = imageFromSavedItem(
+            page.data.find(
+              (row) => row.turnId === turnId && row.item?.id === itemId,
+            )?.item,
+            ref,
+          );
+        }
+      } else {
+        const page = await readSavedTurn(
+          threadId,
+          turnId,
+          { webSavedImages: image },
+          savedItemPages.get(item),
+          current,
+        );
+        response = page?.turn
+          ? imageFromSavedItem(
+              page.turn.items.find((row) => row.id === itemId),
+              ref,
+            )
+          : page?.image;
+      }
+      current();
+      checkItem();
+      const value =
+        item.type === "imageGeneration" ? response?.result : response?.url;
+      if (typeof value !== "string" || !value.length)
+        throw new Error("This saved image is unavailable.");
+      return value;
+    })();
+    const entry = { peer: socket, visit: selection, job };
+    savedImages.set(ref, entry);
+    try {
+      const value = await job;
+      if (savedImages.get(ref) === entry) savedImages.set(ref, { value });
+      return value;
+    } catch (error) {
+      if (savedImages.get(ref) === entry) savedImages.delete(ref);
+      throw error;
+    }
   }
 
   async function readSavedToolOutputs(threadId, turnId, items) {
@@ -8408,7 +8544,7 @@ export function createAgentClient({
             threadId,
             turnId,
             ids,
-            outputCursors.get(items[0]),
+            savedItemPages.get(items[0]),
             current,
           );
     current();
@@ -8476,11 +8612,12 @@ export function createAgentClient({
         verify();
         const page = await readScanPage(
           "thread/turns/list",
-          { ...HISTORY, threadId, cursor },
+          { ...conversationPage(HISTORY, activeSideStorage, false), threadId, cursor },
           signal,
         );
         verify();
         signal.throwIfAborted();
+        rememberSavedPage(page, cursor);
         const data = page.data.map((turn) => {
           const saved = safeTurn(turn);
           readTurns.add(saved);
@@ -8593,11 +8730,12 @@ export function createAgentClient({
     const page = await request("thread/turns/list", {
       threadId,
       sortDirection: "asc",
-      itemsView: "full",
+      ...conversationPage({ itemsView: "full" }, activeSideStorage, false),
       limit: 1,
     });
     current();
     if (!isCurrent() || !page.data[0]) return null;
+    rememberSavedPage(page, undefined, "asc");
     const first = page.data[0];
     if (!state.turns.some((turn) => turn.id === first.id)) {
       state.historyTurn = safeTurn(first);
@@ -8672,12 +8810,13 @@ export function createAgentClient({
             threadId,
             cursor: targetCursor,
             limit: 1,
-            itemsView: "full",
+            ...conversationPage({ itemsView: "full" }, activeSideStorage, false),
             sortDirection: "desc",
           });
           if (!current()) return false;
           const found = full.data.find((turn) => turn.id === turnId);
           if (!found) return false;
+          rememberSavedPage(full, targetCursor);
           state.historyTurn = state.turns.some((turn) => turn.id === turnId)
             ? null
             : safeTurn(found);
@@ -8692,10 +8831,11 @@ export function createAgentClient({
       threadId,
       cursor: turnCursor,
       limit: 1,
-      itemsView: "full",
+      ...conversationPage({ itemsView: "full" }, activeSideStorage, false),
       sortDirection: "desc",
     });
     if (!current() || page.data[0]?.id !== turnId) return false;
+    rememberSavedPage(page, turnCursor);
     state.historyTurn = state.turns.some((turn) => turn.id === turnId)
       ? null
       : safeTurn(page.data[0]);
@@ -10350,6 +10490,7 @@ export function createAgentClient({
     loadOlderTurns,
     recoveryHistorySource,
     loadSavedToolOutputs,
+    readSavedImage,
     get initialHistory() {
       return initialHistory;
     },
