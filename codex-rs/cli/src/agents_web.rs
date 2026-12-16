@@ -138,6 +138,9 @@ mod processes;
 #[path = "agents_web/resources.rs"]
 mod resources;
 
+#[path = "agents_web/saved_images.rs"]
+mod saved_images;
+
 #[path = "agents_web/saved_output.rs"]
 mod saved_output;
 
@@ -2543,6 +2546,21 @@ fn client_message(
             }
         }
         JSONRPCMessage::Request(req)
+            if saved_images::is_image_read(req)
+                && (tab.opening.is_some()
+                    || !req
+                        .params
+                        .as_ref()
+                        .and_then(|p| p["threadId"].as_str())
+                        .is_some_and(|id| tab.owns_readable_thread(id))) =>
+        {
+            return Err(rpc_error(
+                Some(&req.id),
+                -32602,
+                "Open this session to read its saved images.",
+            ));
+        }
+        JSONRPCMessage::Request(req)
             if matches!(
                 req.method.as_str(),
                 "thread/searchOccurrences" | "thread/items/read"
@@ -2782,6 +2800,9 @@ fn allow_client_request(req: &JSONRPCRequest) -> bool {
         "thread/compact/start" => &["threadId"],
         "thread/name/set" => &["threadId", "name"],
         "thread/searchOccurrences" => &["threadId", "searchTerm", "cursor", "limit"],
+        "thread/images/read" if saved_images::valid_image_request(req) => {
+            &["threadId", "turnId", "itemId", "index", "sourceKey"]
+        }
         "thread/items/read" => {
             if req
                 .params
