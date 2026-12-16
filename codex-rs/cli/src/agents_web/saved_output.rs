@@ -1,5 +1,6 @@
 //! Keep saved tool output available by item ID when sending ordinary conversation snapshots.
 use super::JSONRPCRequest;
+use super::saved_images;
 use codex_app_server_protocol::ThreadItemOutputDeferral;
 use codex_app_server_protocol::ThreadItemPayload;
 use serde::Deserialize;
@@ -7,8 +8,12 @@ use serde_json::Value;
 use serde_json::json;
 
 pub(super) enum Projection {
-    Resume,
-    Turns,
+    Snapshot {
+        resume: bool,
+        output: bool,
+        images: bool,
+    },
+    Image(saved_images::Selection),
     Items {
         turn_id: String,
         item_ids: Vec<String>,
@@ -28,13 +33,32 @@ impl Projection {
                 Some(params)
             }
         });
-        let mode = page
-            .and_then(Value::as_object_mut)
-            .and_then(|p| p.remove("webToolOutput"));
-        match mode {
-            None | Some(Value::Bool(false)) => Ok(None),
-            Some(Value::Bool(true)) => Ok(Some(if resume { Self::Resume } else { Self::Turns })),
-            Some(value) if !resume => {
+        let Some(fields) = page.and_then(Value::as_object_mut) else {
+            return Ok(None);
+        };
+        let output = fields.remove("webToolOutput");
+        let images = fields.remove("webSavedImages");
+        let images = match images {
+            Some(value @ Value::Object(_)) if !resume && output.is_none() => {
+                return saved_images::Selection::parse(value).map(|image| Some(Self::Image(image)));
+            }
+            None | Some(Value::Bool(false)) => false,
+            Some(Value::Bool(true)) => true,
+            _ => return Err("Invalid saved image option."),
+        };
+        match output {
+            None | Some(Value::Bool(false)) if !images => Ok(None),
+            None | Some(Value::Bool(false)) => Ok(Some(Self::Snapshot {
+                resume,
+                output: false,
+                images,
+            })),
+            Some(Value::Bool(true)) => Ok(Some(Self::Snapshot {
+                resume,
+                output: true,
+                images,
+            })),
+            Some(value) if !resume && !images => {
                 #[derive(Deserialize)]
                 #[serde(rename_all = "camelCase", deny_unknown_fields)]
                 struct Items {
@@ -59,14 +83,19 @@ impl Projection {
     }
 
     pub(super) fn response(&self, text: &str) -> Option<String> {
-        if !matches!(self, Self::Items { .. })
-            && !text.contains("\"commandExecution\"")
-            && !text.contains("\"mcpToolCall\"")
+        if let Self::Snapshot { output, images, .. } = self
+            && !(*output
+                && (text.contains("\"commandExecution\"") || text.contains("\"mcpToolCall\"")))
+            && !(*images && (text.contains("\"image\"") || text.contains("\"imageGeneration\"")))
         {
             return None;
         }
         let mut reply: Value = serde_json::from_str(text).ok()?;
         let result = reply.get_mut("result")?;
+        if let Self::Image(selection) = self {
+            *result = selection.read_page(result)?;
+            return Some(reply.to_string());
+        }
         if let Self::Items { turn_id, item_ids } = self {
             let turn = result
                 .get("data")?
@@ -94,12 +123,21 @@ impl Projection {
                 json!({"data":data,"matchedTurn":turn.is_some(),"nextCursor":result["nextCursor"]});
             return Some(reply.to_string());
         }
-        let turns = match self {
-            Self::Resume if result["thread"]["ephemeral"] != true => {
-                result.get_mut("initialTurnsPage")?.get_mut("data")?
+        let Self::Snapshot {
+            resume,
+            output,
+            images,
+        } = self
+        else {
+            return None;
+        };
+        let turns = if *resume {
+            if result["thread"]["ephemeral"] == true {
+                return None;
             }
-            Self::Turns => result.get_mut("data")?,
-            _ => return None,
+            result.get_mut("initialTurnsPage")?.get_mut("data")?
+        } else {
+            result.get_mut("data")?
         };
         let mut changed = false;
         for turn in turns.as_array_mut()? {
@@ -110,9 +148,17 @@ impl Projection {
             ) {
                 continue;
             }
+            let Some(turn_id) = turn["id"].as_str().map(str::to_owned) else {
+                continue;
+            };
             if let Some(items) = turn.get_mut("items").and_then(Value::as_array_mut) {
                 for item in items {
-                    changed |= defer_output(item);
+                    if *output {
+                        changed |= defer_output(item);
+                    }
+                    if *images {
+                        changed |= saved_images::project(&turn_id, item);
+                    }
                 }
             }
         }

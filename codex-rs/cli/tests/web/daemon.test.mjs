@@ -4293,6 +4293,126 @@ test("tracks the latest activity without reordering parallel tools", async (t) =
   });
 });
 
+test("loads the requested image once and checks its attachment slot on older gateways", async (t) => {
+  const ref = {
+    turnId: "t",
+    itemId: "u",
+    index: 2,
+    width: 1,
+    height: 1,
+    sourceKey: "client:1",
+  };
+  const content = [
+    { type: "localImage", path: "/project/earlier.png" },
+    { type: "text", text: "Review" },
+    { type: "image", imageRef: ref },
+  ];
+  const item = { id: "u", type: "userMessage", clientId: "client", content };
+  const reads = [];
+  let held,
+    correct = false;
+  const { client, peer } = await fixture(t, (p, q) => {
+    if (q.method === "initialize") p.respond(q, { userAgent: "test/0.178.0" });
+    else if (q.method === "thread/resume") {
+      assert.equal(q.params.initialTurnsPage.webSavedImages, true);
+      p.respond(q, {
+        thread: row(q.params.threadId),
+        initialTurnsPage: page([turn("t", [item])]),
+      });
+    } else if (q.method === "thread/images/read") {
+      reads.push(q.params);
+      held = q;
+    } else if (q.method === "thread/items/read")
+      p.respond(q, {
+        data: [
+          {
+            turnId: "t",
+            item: {
+              ...item,
+              clientId: correct ? "client" : "other",
+              content: [
+                ...content.slice(0, 2),
+                { type: "image", url: "data:image/png;base64,YQ==" },
+              ],
+            },
+          },
+        ],
+      });
+    else return false;
+    return true;
+  });
+  await client.openThread("one");
+  const saved = client.state.turns[0].items[0];
+  const read = () =>
+    client.readSavedImage("one", saved, saved.content[2].imageRef);
+  const a = read(),
+    b = read();
+  const rejected = Promise.all([
+    assert.rejects(a, /unavailable/),
+    assert.rejects(b, /unavailable/),
+  ]);
+  await until(() => held);
+  assert.deepEqual(reads, [
+    {
+      threadId: "one",
+      turnId: "t",
+      itemId: "u",
+      index: 2,
+      sourceKey: "client:1",
+    },
+  ]);
+  const unsupported = () =>
+    peer.receive({
+      id: held.id,
+      error: { code: -32601, message: "Unsupported browser request" },
+    });
+  unsupported();
+  await rejected;
+  correct = true;
+  held = null;
+  const retry = read();
+  await until(() => held);
+  unsupported();
+  assert.equal(await retry, "data:image/png;base64,YQ==");
+  assert.equal(await read(), "data:image/png;base64,YQ==");
+  assert.equal(reads.length, 2);
+  await client.openThread("two");
+  await assert.rejects(read(), /image changed/);
+});
+
+test("discards a pending image when the reader switches conversations", async (t) => {
+  let held;
+  const { client, peer } = await fixture(t, (p, q) => {
+    if (q.method === "thread/resume")
+      p.respond(q, {
+        thread: row(q.params.threadId),
+        initialTurnsPage: page([
+          turn("t", [
+            {
+              type: "imageGeneration",
+              id: "g",
+              imageRef: { turnId: "t", itemId: "g", index: 0 },
+            },
+          ]),
+        ]),
+      });
+    else if (q.method === "thread/images/read") held = q;
+    else return false;
+    return true;
+  });
+  await client.openThread("one");
+  const image = client.state.turns[0].items[0];
+  const pending = assert.rejects(
+    client.readSavedImage("one", image, image.imageRef),
+    /session changed/i,
+  );
+  await until(() => held);
+  await client.openThread("two");
+  peer.respond(held, { result: "cHJpb3I=" });
+  await pending;
+  assert.equal(client.state.turns[0].items[0].result, undefined);
+});
+
 test("deduplicates saved output reads and discards a result after switching sessions", async (t) => {
   const saved = {
     type: "commandExecution",
