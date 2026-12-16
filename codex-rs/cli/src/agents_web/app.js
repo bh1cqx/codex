@@ -220,7 +220,8 @@ function launchToken() {
 }
 const token = launchToken();
 const hostDirectoryPicker = installDirectoryPicker({
-  list: (path, signal) => fileRequest("directories", { path }, { signal }),
+  list: (path, signal, nearestParent) =>
+    fileRequest("directories", { path, nearestParent }, { signal }),
   displayPath: directoryPathText,
   activate: activateOnEnterRelease,
   icon,
@@ -2521,15 +2522,19 @@ async function fileRequest(operation, target, { signal } = {}) {
     },
     body: JSON.stringify({
       path: target.path,
+      ...(operation === "directories" && target.nearestParent && { nearestParent: true }),
       ...(target.lineHash !== undefined && { regularFile: true }),
     }),
     signal,
   });
   if (!response.ok) {
     const result = await response.json().catch(() => null);
-    throw new Error(
+    const error = new Error(
       result?.error || `The file request failed (HTTP ${response.status}).`,
     );
+    if (operation === "directories" && result?.canBrowseParent === true)
+      error.canBrowseParent = true;
+    throw error;
   }
   return response.json();
 }
