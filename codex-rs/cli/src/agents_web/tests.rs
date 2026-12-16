@@ -568,6 +568,171 @@ fn account_header_can_read_quotas_without_enabling_billing_actions() -> anyhow::
     Ok(())
 }
 
+fn attached_fork_tab(
+    parent: &str,
+    agent: &str,
+    metadata: Value,
+    flat_roots: Option<Value>,
+) -> BrowserTab {
+    let mut tab = BrowserTab::default();
+    client_message(
+        r#"{"id":1,"method":"initialize","params":{}}"#,
+        &mut tab,
+        "/fixture",
+    )
+    .unwrap();
+    forward_daemon(
+        &json!({"id":1,"result":{"userAgent":agent}}).to_string(),
+        &mut tab,
+    );
+    client_message(
+        &json!({"id":2,"method":"thread/resume","params":{"threadId":parent}}).to_string(),
+        &mut tab,
+        "/fixture",
+    )
+    .unwrap();
+    let mut thread =
+        json!({"id":parent,"cwd":"/fixture","ephemeral":false,"canAcceptDirectInput":true});
+    thread
+        .as_object_mut()
+        .unwrap()
+        .extend(metadata.as_object().unwrap().clone());
+    let mut result = json!({"thread":thread});
+    if let Some(roots) = flat_roots {
+        result["runtimeWorkspaceRoots"] = roots;
+    }
+    forward_daemon(&json!({"id":2,"result":result}).to_string(), &mut tab);
+    tab
+}
+
+#[test]
+fn forks_inherit_the_attached_daemons_local_workspace_folders() -> anyhow::Result<()> {
+    let parent = ThreadId::new().to_string();
+    let local = json!({"environmentId":"local","runtimeWorkspaceRoots":["/project/Inputs","/project/Reports"]});
+    let remote = json!({"environmentId":"other","runtimeWorkspaceRoots":["/other/folder"]});
+    let roots = json!(["/project/Inputs", "/project/Reports"]);
+    let forward = |tab: &mut BrowserTab, params: Value| -> anyhow::Result<Value> {
+        let message = json!({"id":3,"method":"thread/fork","params":params}).to_string();
+        let Some(BrowserRequest::Forward(text)) =
+            client_message(&message, tab, "/fixture").map_err(anyhow::Error::msg)?
+        else {
+            anyhow::bail!("Expected a forwarded fork");
+        };
+        Ok(serde_json::from_str::<Value>(&text)?["params"].clone())
+    };
+    let base = json!({"threadId":parent,"excludeTurns":true});
+    for boundary in [None, Some("lastTurnId"), Some("beforeTurnId")] {
+        let mut tab = attached_fork_tab(
+            &parent,
+            "codex/0.178.0",
+            json!({"historyMode":"paginated","environments":[remote,local]}),
+            Some(json!(["/other/folder"])),
+        );
+        let mut request = base.clone();
+        if let Some(field) = boundary {
+            request[field] = json!("saved-turn");
+        }
+        let mut expected = request.clone();
+        expected["runtimeWorkspaceRoots"] = roots.clone();
+        assert_eq!(forward(&mut tab, request)?, expected);
+    }
+
+    for (metadata, flat, expected) in [
+        (json!({}), Some(roots.clone()), Some(roots.clone())),
+        (
+            json!({"environments":null}),
+            Some(roots.clone()),
+            Some(roots.clone()),
+        ),
+        (
+            json!({"environments":[]}),
+            Some(roots.clone()),
+            Some(json!([])),
+        ),
+        (
+            json!({"environments":[{"environmentId":"local","runtimeWorkspaceRoots":[]}]}),
+            None,
+            Some(json!([])),
+        ),
+        (
+            json!({"environments":[remote]}),
+            Some(json!(["/other/folder"])),
+            None,
+        ),
+        (json!({}), None, None),
+    ] {
+        let mut tab = attached_fork_tab(&parent, "codex/0.178.0", metadata, flat);
+        assert_eq!(
+            forward(&mut tab, base.clone())?.get("runtimeWorkspaceRoots"),
+            expected.as_ref()
+        );
+    }
+    let note = |tab: &mut BrowserTab, owner: &str, settings: Value| {
+        forward_daemon(&json!({"method":"thread/settings/updated","params":{"threadId":owner,"threadSettings":settings}}).to_string(),tab)
+    };
+    let mut tab = attached_fork_tab(
+        &parent,
+        "codex/0.178.0",
+        json!({}),
+        Some(json!(["/project/old"])),
+    );
+    note(&mut tab, &parent, json!({"environments":[local]}));
+    note(&mut tab, "another-session", json!({"environments":[]}));
+    assert_eq!(
+        forward(&mut tab, base.clone())?["runtimeWorkspaceRoots"],
+        roots
+    );
+
+    let mut tab = attached_fork_tab(&parent, "codex/0.178.0", json!({}), Some(roots.clone()));
+    note(&mut tab, &parent, json!({"cwd":"/new/project"}));
+    assert_eq!(forward(&mut tab, base.clone())?, base);
+
+    let mut tab = attached_fork_tab(
+        &parent,
+        "codex/0.178.0",
+        json!({"environments":[local]}),
+        None,
+    );
+    let mut supplied = base.clone();
+    supplied["runtimeWorkspaceRoots"] = json!(["/project/Inputs"]);
+    assert!(forward(&mut tab, supplied).is_err());
+    let other = json!({"threadId":ThreadId::new().to_string(),"excludeTurns":true});
+    assert_eq!(forward(&mut tab, other.clone())?, other);
+
+    let mut tab = attached_fork_tab(
+        &parent,
+        "codex/0.178.0",
+        json!({"environments":[local,local]}),
+        None,
+    );
+    assert!(forward(&mut tab, base.clone()).is_err());
+    assert!(tab.permission_thread(&parent).is_some());
+    let mut tab = attached_fork_tab(&parent, "codex/0.178.0", json!({}), Some(roots.clone()));
+    note(&mut tab, &parent, json!({"runtimeWorkspaceRoots":[]}));
+    assert_eq!(
+        forward(&mut tab, base.clone())?["runtimeWorkspaceRoots"],
+        json!([])
+    );
+
+    let mut tab = attached_fork_tab(
+        &parent,
+        "codex/0.178.0",
+        json!({"environments":[local]}),
+        Some(roots),
+    );
+    note(&mut tab, &parent, json!({"environments":null}));
+    assert_eq!(forward(&mut tab, base.clone())?, base);
+
+    let mut tab = attached_fork_tab(
+        &parent,
+        "codex/0.178.0",
+        json!({"environments":[{"environmentId":"local"}]}),
+        None,
+    );
+    assert!(forward(&mut tab, base).is_err());
+    Ok(())
+}
+
 #[test]
 fn bounded_forks_require_a_supported_daemon_and_the_current_writable_main_attachment() {
     let parent = ThreadId::new().to_string();
@@ -579,36 +744,7 @@ fn bounded_forks_require_a_supported_daemon_and_the_current_writable_main_attach
             "/fixture",
         )
     };
-    let attached = |agent: &str, metadata: Value| {
-        let mut tab = BrowserTab::default();
-        client_message(
-            r#"{"id":1,"method":"initialize","params":{}}"#,
-            &mut tab,
-            "/fixture",
-        )
-        .unwrap();
-        forward_daemon(
-            &json!({"id":1,"result":{"userAgent":agent}}).to_string(),
-            &mut tab,
-        );
-        client_message(
-            &json!({"id":2,"method":"thread/resume","params":{"threadId":parent}}).to_string(),
-            &mut tab,
-            "/fixture",
-        )
-        .unwrap();
-        let mut thread =
-            json!({"id":parent,"cwd":"/fixture","ephemeral":false,"canAcceptDirectInput":true});
-        thread
-            .as_object_mut()
-            .unwrap()
-            .extend(metadata.as_object().unwrap().clone());
-        forward_daemon(
-            &json!({"id":2,"result":{"thread":thread}}).to_string(),
-            &mut tab,
-        );
-        tab
-    };
+    let attached = |agent: &str, metadata: Value| attached_fork_tab(&parent, agent, metadata, None);
     let params = json!({"threadId":parent,"lastTurnId":turn,"excludeTurns":true});
     let before = json!({"threadId":parent,"beforeTurnId":turn,"excludeTurns":true});
     for (agent, mode, allowed) in [
