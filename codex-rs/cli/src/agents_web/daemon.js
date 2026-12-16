@@ -8367,19 +8367,33 @@ export function createAgentClient({
         ?.items?.find((item) => item.id === hit.itemId);
       group.set(hit.itemId, loaded?.type ?? null);
     }
+    let deferImages = daemonVersionAtLeast(daemonVersion, 178);
     for (const [turnId, group] of types) {
       const itemIds = [...group].filter(([, type]) => !type).map(([id]) => id);
       if (!itemIds.length) continue;
       current();
-      const reply = await request("thread/items/read", {
-        threadId,
-        turnId,
-        itemIds,
-      });
+      const params = { threadId, turnId, itemIds };
+      let reply;
+      try {
+        reply = await request(
+          "thread/items/read",
+          deferImages ? { ...params, deferImages: true } : params,
+        );
+      } catch (error) {
+        if (
+          !deferImages ||
+          error.code !== -32601 ||
+          error.message !== "Unsupported browser request"
+        )
+          throw error;
+        // An open tab can reconnect to an older web gateway on the same daemon version.
+        current();
+        deferImages = false;
+        reply = await request("thread/items/read", params);
+      }
       current();
       for (const { item, turnId: owner } of reply.data)
-        if (owner === turnId && group.has(item.id))
-          group.set(item.id, item.type);
+        if (owner === turnId && group.has(item.id)) group.set(item.id, item.type);
     }
     return {
       ...page,
