@@ -121,6 +121,25 @@ async function check(browser, width, touch) {
     await row(2).press("ArrowRight");
     await expect(toggle(2)).toHaveAttribute("aria-expanded", "true");
     await expect(row(2)).toBeFocused();
+    if (touch) {
+      await hit(entry(2).locator(":scope > .session-face > .row-more"));
+      await hit(page.getByRole("menuitem", { name: "Preview session", exact: true }));
+    } else {
+      await row(2).press("p");
+    }
+    const preview = page.getByRole("dialog", { name: "Session preview" });
+    const title = preview.locator("#catalog-preview-title");
+    await expect(title).toHaveText("Research");
+    await hit(preview.getByRole("button", { name: "Previous session" }));
+    await expect(title).toHaveText("Release notes");
+    const next = preview.getByRole("button", { name: "Next session" });
+    await hit(next);
+    await expect(title).toHaveText("Research");
+    await hit(next);
+    await expect(title).toHaveText("Details");
+    await hit(preview.getByRole("button", { name: "Close", exact: true }));
+    await expect(row(4)).toBeFocused();
+    await row(2).focus();
     await row(2).press("ArrowRight");
     await expect(row(4)).toBeFocused();
     await row(4).press("ArrowLeft");
@@ -147,6 +166,16 @@ async function check(browser, width, touch) {
     await row(3).press("ArrowLeft");
     await expect(toggle(1)).toBeFocused();
     await expect(row(3)).toHaveAttribute("aria-pressed", "true");
+    await hit(row(2));
+    await hit(page.locator("#selection-actions"));
+    await hit(page.getByRole("menuitem", { name: "Preview selected sessions", exact: true }));
+    const selected = page.getByRole("dialog", { name: "Selected sessions", exact: true });
+    await expect(selected.locator("#catalog-preview-position")).toHaveText("1 of 2");
+    const first = await selected.locator("#catalog-preview-title").innerText();
+    await hit(selected.getByRole("button", { name: "Next session" }));
+    const second = await selected.locator("#catalog-preview-title").innerText();
+    assert.deepEqual([first, second].sort(), ["Research", "Review"]);
+    await hit(selected.getByRole("button", { name: "Close", exact: true }));
     await hit(select);
     await row(1).press("ArrowLeft");
     await expect(row(1)).toBeFocused();
