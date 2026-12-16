@@ -2779,7 +2779,17 @@ fn allow_client_request(req: &JSONRPCRequest) -> bool {
         "thread/compact/start" => &["threadId"],
         "thread/name/set" => &["threadId", "name"],
         "thread/searchOccurrences" => &["threadId", "searchTerm", "cursor", "limit"],
-        "thread/items/read" => &["threadId", "turnId", "itemIds"],
+        "thread/items/read" => {
+            if req
+                .params
+                .as_ref()
+                .and_then(|params| params.get("deferImages"))
+                .is_some_and(|value| !value.is_boolean())
+            {
+                return false;
+            }
+            &["threadId", "turnId", "itemIds", "deferImages"]
+        }
         "thread/search"
             if req.params.as_ref().is_some_and(|p| {
                 p["currentAccountOnly"] == true
