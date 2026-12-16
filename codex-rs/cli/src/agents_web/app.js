@@ -9633,7 +9633,51 @@ function appendMcpResult(body, { content, structuredContent, ...details }) {
   else if (!content.length && structuredContent == null)
     body.append(el("p", "tool-result-text", "No output."));
 }
-function toolContent(item) {
+function savedOutputControl(item, turnId) {
+  const owner = state.selectedId;
+  const panel = el("div", "saved-output");
+  const status = el("span");
+  status.setAttribute("role", "status");
+  const load = button("Load saved output", "secondary", async () => {
+    if (load.disabled || !load.isConnected || state.selectedId !== owner)
+      return;
+    const visit = client.sessionVisit(owner);
+    if (!visit()) {
+      status.textContent = "Reconnect to load saved output.";
+      return;
+    }
+    const focused = document.activeElement === load;
+    load.disabled = true;
+    load.textContent = "Loading saved output…";
+    status.textContent = "";
+    try {
+      await client.loadSavedToolOutputs(owner, turnId, [item]);
+      if (focused)
+        requestAnimationFrame(() => {
+          if (visit() && document.activeElement === document.body) {
+            $("messages")
+              .querySelector(
+                `.tool[data-turn-id="${CSS.escape(turnId)}"][data-item-id="${CSS.escape(item.id)}"] > summary`,
+              )
+              ?.focus({ preventScroll: true });
+          }
+        });
+    } catch (error) {
+      if (load.isConnected && state.selectedId === owner) {
+        status.textContent =
+          state.connection === "connected"
+            ? error.message
+            : "Reconnect to load saved output.";
+        load.textContent = "Retry saved output";
+        load.disabled = false;
+      }
+    }
+  });
+  panel.append(load, status);
+  return panel;
+}
+
+function toolContent(item, turnId) {
   const body = el("div", "tool-content");
   if (item.type === "hookPrompt") {
     const runs = el("dl", "hook-prompt");
@@ -9662,7 +9706,8 @@ function toolContent(item) {
       body.append(directory);
     }
     if (item.command) body.append(toolCode(item.command, "sh", "command"));
-    if (item.aggregatedOutput) appendCommandOutput(body, item.aggregatedOutput);
+    if (item.webOutputDeferred) body.append(savedOutputControl(item, turnId));
+    else if (item.aggregatedOutput) appendCommandOutput(body, item.aggregatedOutput);
   } else if (item.type === "mcpToolCall" || item.type === "dynamicToolCall") {
     const result = item.error ?? item.result ?? item.contentItems;
     const dynamic = item.type === "dynamicToolCall";
@@ -9672,7 +9717,8 @@ function toolContent(item) {
     }
     if (result != null || (dynamic && failed)) {
       body.append(el("div", "tool-field", failed ? "Error" : "Output"));
-      if (
+      if (item.webOutputDeferred) body.append(savedOutputControl(item, turnId));
+      else if (
         item.type === "mcpToolCall" &&
         !item.error &&
         Array.isArray(result.content)
@@ -10066,7 +10112,7 @@ function renderItem(
     () =>
       item.type === "fileChange"
         ? fileChanges(item, turn.id)
-        : toolContent(item),
+        : toolContent(item, turn?.id ?? item.turnId),
     [toolStatus(item), durationText(duration)].filter(Boolean).join(" · "),
   );
   details.dataset.itemId = item.id;
@@ -11648,7 +11694,7 @@ function activityPreview(item) {
       item.content?.findLast((part) => part?.trim());
     title = lastActivityLine(text).replace(/^#+\s*|\*\*|__|`/g, "");
   } else if (item.type === "commandExecution") {
-    output = lastActivityLine(item.aggregatedOutput ?? "");
+    output = lastActivityLine(item.aggregatedOutput ?? item.webOutputTail ?? "");
   } else if (item.type === "fileChange") {
     const file = item.changes?.at(-1);
     title = file?.kind?.move_path || file?.kind?.movePath || file?.path;
@@ -11781,6 +11827,7 @@ function patchCommandOutput(node, old, item) {
     old?.type !== "commandExecution" ||
     item?.type !== old.type ||
     old.aggregatedOutput === item.aggregatedOutput ||
+    old.webOutputDeferred !== item.webOutputDeferred ||
     old.command !== item.command ||
     old.commandActions !== item.commandActions ||
     old.cwd !== item.cwd ||
@@ -19634,7 +19681,13 @@ function showConversationRecovery(reportedId, block) {
       jumpToTurn(owner, { turnId: select.value }, visit, () => modal.close()),
     );
   });
-  body.append(filterLabel, selectLabel, status, older, preview, inspect);
+  let readingOutput = false, outputError = "";
+  const retryOutput = button("Retry saved output", "secondary", () => {
+    outputError = "";
+    refresh();
+  });
+  retryOutput.hidden = true;
+  body.append(filterLabel, selectLabel, status, retryOutput, older, preview, inspect);
   if (sessionWindow) {
     const main = el("a", "", "Open in main console");
     main.href = sessionUrl(
@@ -19781,6 +19834,15 @@ function showConversationRecovery(reportedId, block) {
       modal.close();
       return;
     }
+    // Recovery searches the saved item bodies as well as prompts and replies.
+    const pendingOutput = checkpointTurns().find((turn) => turn.items.some((item) => item.webOutputDeferred));
+    if (pendingOutput && !readingOutput && !outputError && owns() && state.connection === "connected") {
+      readingOutput = true;
+      client.loadSavedToolOutputs(owner, pendingOutput.id, pendingOutput.items.filter((item) => item.webOutputDeferred).slice(0, 100))
+        .catch((error) => { if (owns()) outputError = error.message; })
+        .finally(() => { readingOutput = false; if (owns()) refresh(); });
+    }
+    retryOutput.hidden = !outputError || state.connection !== "connected";
     const query = queryText();
     if (
       state.turns !== previousTurns ||
@@ -19877,6 +19939,8 @@ function showConversationRecovery(reportedId, block) {
       !["completed", "failed", "interrupted"].includes(selected?.status) ||
       sending.has(owner);
     const message =
+      outputError || (readingOutput && "Loading saved tool output…") ||
+      (pendingOutput && state.connection !== "connected" && "Reconnect to load saved tool output.") ||
       progress ||
       (selected
         ? "A fork keeps the original session. Both actions exclude the selected turn and all later turns."
