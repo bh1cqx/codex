@@ -398,44 +398,56 @@ async fn pseudo_files_and_magic_paths_are_unavailable() -> anyhow::Result<()> {
 }
 
 #[cfg(unix)]
-#[tokio::test]
-async fn working_directory_picker_uses_the_session_hosts_listing() -> anyhow::Result<()> {
+async fn serve_directory_probes(
+    listener: &tokio::net::UnixListener,
+    expected: Vec<(PathBuf, Value)>,
+) -> anyhow::Result<()> {
     use futures::{SinkExt, StreamExt};
     use tokio_tungstenite::tungstenite::Message;
 
+    let (socket, _) = listener.accept().await?;
+    let mut peer = tokio_tungstenite::accept_async(socket).await?;
+    let mut replies = expected.into_iter().peekable();
+    while let Some(frame) = peer.next().await {
+        let request: Value = serde_json::from_str(frame?.to_text()?)?;
+        let mut response = match request["method"].as_str() {
+            Some("initialize") => json!({"result":{}}),
+            Some("initialized") => continue,
+            Some("fs/readDirectory") => {
+                let (path, response) = replies.next().expect("unexpected directory probe");
+                assert_eq!(request["params"], json!({"path":path}));
+                response
+            }
+            method => panic!("unexpected request {method:?}"),
+        };
+        response["id"] = request["id"].clone();
+        peer.send(Message::text(response.to_string())).await?;
+        if replies.peek().is_none() {
+            break;
+        }
+    }
+    assert!(replies.next().is_none());
+    Ok(())
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn working_directory_picker_uses_the_session_hosts_listing() -> anyhow::Result<()> {
     let fixture = Fixture::new().await?;
     let listener = tokio::net::UnixListener::bind(&fixture.state.socket)?;
     let cwd = fixture.home.path().to_owned();
     let expected = cwd.clone();
     let daemon = tokio::spawn(async move {
-        let (socket, _) = listener.accept().await?;
-        let mut peer = tokio_tungstenite::accept_async(socket).await?;
-        while let Some(frame) = peer.next().await {
-            let request: Value = serde_json::from_str(frame?.to_text()?)?;
-            let id = &request["id"];
-            match request["method"].as_str() {
-                Some("initialize") => {
-                    peer.send(Message::text(json!({"id":id,"result":{}}).to_string()))
-                        .await?
-                }
-                Some("initialized") => {}
-                Some("fs/readDirectory") => {
-                    assert_eq!(request["params"], json!({"path":expected}));
-                    let entries = json!([
-                        {"fileName":"unseen folder","isDirectory":true,"isFile":false},
-                        {"fileName":"notes.txt","isDirectory":false,"isFile":true},
-                        {"fileName":".settings","isDirectory":true,"isFile":false}
-                    ]);
-                    peer.send(Message::text(
-                        json!({"id":id,"result":{"entries":entries}}).to_string(),
-                    ))
-                    .await?;
-                    break;
-                }
-                method => panic!("unexpected request {method:?}"),
-            }
-        }
-        anyhow::Ok(())
+        let entries = json!([
+            {"fileName":"unseen folder","isDirectory":true,"isFile":false},
+            {"fileName":"notes.txt","isDirectory":false,"isFile":true},
+            {"fileName":".settings","isDirectory":true,"isFile":false}
+        ]);
+        serve_directory_probes(
+            &listener,
+            vec![(expected, json!({"result":{"entries":entries}}))],
+        )
+        .await
     });
     let url = format!("{}/local-file/directories", fixture.origin);
     let request = || {
@@ -473,5 +485,67 @@ async fn working_directory_picker_uses_the_session_hosts_listing() -> anyhow::Re
             "directories":[{"name":".settings","path":cwd.join(".settings")},{"name":"unseen folder","path":cwd.join("unseen folder")}]
         })
     );
+    Ok(())
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn missing_directories_find_the_first_readable_parent_on_request() -> anyhow::Result<()> {
+    let fixture = Fixture::new().await?;
+    let listener = tokio::net::UnixListener::bind(&fixture.state.socket)?;
+    let parent = fixture.home.path().join("reports");
+    let removed = parent.join("old checkout");
+    let requested = removed.join("working");
+    let unavailable = json!({"error":{"code":-32603,"message":"Directory unavailable"}});
+    let unsupported = json!({"error":{"code":-32601,"message":"Unsupported method"}});
+    let unexpected = json!({"error":{"code":-32000,"message":"Service unavailable"}});
+    let listing =
+        json!({"result":{"entries":[{"fileName":"current","isDirectory":true,"isFile":false}]}});
+    let probes = vec![
+        vec![(requested.clone(), unavailable.clone())],
+        vec![(removed.clone(), unavailable), (parent.clone(), listing)],
+        vec![(removed.clone(), unsupported)],
+        vec![(removed, unexpected)],
+    ];
+    let daemon = tokio::spawn(async move {
+        for expected in probes {
+            serve_directory_probes(&listener, expected).await?;
+        }
+        anyhow::Ok(())
+    });
+    let url = format!("{}/local-file/directories", fixture.origin);
+    let post = |body: Value| {
+        fixture
+            .client
+            .post(&url)
+            .header(header::ORIGIN, &fixture.origin)
+            .bearer_auth(TOKEN)
+            .json(&body)
+    };
+    let failed = post(json!({"path": requested})).send().await?;
+    assert_eq!(failed.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(failed.json::<Value>().await?["canBrowseParent"], true);
+    let nearest = json!({"path":requested,"nearestParent":true});
+    let opened = post(nearest.clone())
+        .send()
+        .await?
+        .error_for_status()?
+        .json::<Value>()
+        .await?;
+    assert_eq!(opened["path"], json!(parent));
+    assert_eq!(
+        opened["directories"],
+        json!([{"name":"current","path":parent.join("current")}])
+    );
+    for status in [StatusCode::NOT_IMPLEMENTED, StatusCode::BAD_REQUEST] {
+        let failed = post(nearest.clone()).send().await?;
+        assert_eq!(failed.status(), status);
+        assert!(failed.json::<Value>().await?["canBrowseParent"].is_null());
+    }
+    daemon.await??;
+    let root = post(json!({"path":"/","nearestParent":true}))
+        .send()
+        .await?;
+    assert_eq!(root.status(), StatusCode::BAD_REQUEST);
     Ok(())
 }
