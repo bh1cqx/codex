@@ -2490,6 +2490,7 @@ export function createAgentClient({
   const outputReads = new WeakMap();
   const visitedHistoryCursors = new Set();
   let details = new Map();
+  const liveCatalogTurns = new Map();
   let catalogPreviewUnsupported = false;
   let previewQueue = [];
   let preferredPreviewIds,
@@ -3131,6 +3132,16 @@ export function createAgentClient({
     };
   }
 
+  function currentCatalogTool(live, saved = null) {
+    let current = saved?.turnId === live.turn.id && !live.finished.has(saved.id) ? saved : null;
+    for (const tool of live.running.values()) {
+      if (current?.startedAtMs != null && tool.startedAtMs != null && current.startedAtMs > tool.startedAtMs)
+        continue;
+      current = tool;
+    }
+    return current;
+  }
+
   async function latestExchange(row, current, job, read = request) {
     const legacy = row.historyMode === "legacy";
     // Legacy rollouts support turn reads but do not have a paginated item index.
@@ -3138,6 +3149,8 @@ export function createAgentClient({
     const saved = details.get(row.id);
     const turnCursors = new Set();
     const changedItems = new Set(saved?.changedItems);
+    const liveAtStart = liveCatalogTurns.get(row.id);
+    const finishedTools = new Set();
     let latestPrompt, lastMessage, turnCursor, head, operation;
     const canAnswer = canAcceptCatalogInput(row);
     const compact = legacy && !canAnswer && !catalogPreviewUnsupported &&
@@ -3185,6 +3198,7 @@ export function createAgentClient({
             for (const entry of page.data.slice(0, 16)) {
               const item = entry.item,
                 started = entry.startedAtMs ?? item.startedAtMs;
+              if (liveAtStart?.turn.id === turn.id && liveAtStart.finished.has(item.id)) continue;
               if (
                 !isExecutingTool(
                   item,
@@ -3192,8 +3206,11 @@ export function createAgentClient({
                   started,
                   entry.completedAtMs ?? item.completedAtMs,
                 )
-              )
+              ) {
+                if (executableTools.has(item.type) && (entry.completedAtMs != null || item.completedAtMs != null || item.exitCode != null || toolOutcome(item)))
+                  finishedTools.add(item.id);
                 continue;
+              }
               if (
                 !operation ||
                 (Number.isFinite(started) &&
@@ -3297,6 +3314,23 @@ export function createAgentClient({
         throw new Error("Codex returned a repeated turn cursor.");
       turnCursors.add(turnCursor);
     } while (turnCursor && !complete());
+    if (!current()) return null;
+    const live = liveCatalogTurns.get(row.id);
+    if (live && row.status.type === "active") {
+      const latest = job.latestTurn;
+      if (latest?.id === live.turn.id && latest.status === "inProgress") {
+        // An in-progress snapshot can omit a tool whose start this tab already saw.
+        for (const id of finishedTools) {
+          if (live.running.delete(id)) live.finished.add(id);
+        }
+        operation = currentCatalogTool(live, operation);
+      } else if (latest && live === liveAtStart) {
+        if (latest.id !== live.turn.id && latest.startedAt != null && latest.startedAt < live.turn.startedAt) {
+          job.latestTurn = live.turn;
+          operation = currentCatalogTool(live);
+        } else liveCatalogTurns.delete(row.id);
+      }
+    }
     return {
       head,
       messageTurn: job.latestTurn?.id,
@@ -3393,6 +3427,7 @@ export function createAgentClient({
 
   function forgetPreviews() {
     details.clear();
+    liveCatalogTurns.clear();
     catalogPreviewUnsupported = false;
     previewQueue = [];
     preferredPreviewIds = focusedPreviewId = null;
@@ -3426,10 +3461,13 @@ export function createAgentClient({
       return;
     const row = state.threads.find((thread) => thread.id === p.threadId);
     if (!row) return;
+    const live = liveCatalogTurns.get(row.id);
+    if (method === "thread/reverted" || (statusEvent && p.status?.type !== "active"))
+      liveCatalogTurns.delete(row.id);
     let fields;
     if (turnEvent) {
       const turn = p.turn;
-      const latest = row.latestTurn ?? row.lastConfirmedFailure;
+      const latest = live?.turn ?? row.latestTurn ?? row.lastConfirmedFailure;
       if (
         method === "turn/started" &&
         latest &&
@@ -3455,6 +3493,10 @@ export function createAgentClient({
         currentOperation: null,
         latestTurn: catalogTurn(row.id, turn),
       };
+      if (method === "turn/started") {
+        if (live?.turn.id === turn.id) fields.currentOperation = currentCatalogTool(live);
+        else liveCatalogTurns.set(row.id, { turn: fields.latestTurn, running: new Map(), finished: new Set() });
+      } else liveCatalogTurns.delete(row.id);
       if (method === "turn/completed" && turn.status === "failed")
         fields.latestTurn.liveFailure = true;
       if (
@@ -3469,40 +3511,36 @@ export function createAgentClient({
         });
       }
     } else if (itemEvent) {
-      if (
-        row.latestTurn?.id !== p.turnId ||
-        row.latestTurn.status !== "inProgress"
-      )
-        return;
+      const turn = live?.turn ?? row.latestTurn;
+      if (turn?.id !== p.turnId || turn.status !== "inProgress") return;
+      const observed = live ?? { turn, running: new Map(), finished: new Set() };
+      liveCatalogTurns.set(row.id, observed);
       const item = p.item;
       if (
         method === "item/started" &&
         isExecutingTool(item, method, p.startedAtMs ?? item.startedAtMs)
       ) {
         const started = p.startedAtMs ?? item.startedAtMs;
-        if (
-          row.currentOperation?.startedAtMs != null &&
-          started != null &&
-          started < row.currentOperation.startedAtMs
-        )
-          return;
-        fields = {
-          currentOperation: {
-            id: item.id,
-            turnId: p.turnId,
-            startedAtMs: started,
-            label: catalogOperationLabel(item),
-          },
-        };
-      } else if (row.currentOperation?.id === item.id)
-        fields = { currentOperation: null };
+        if (observed.finished.has(item.id)) return;
+        observed.running.set(item.id, {
+          id: item.id, turnId: p.turnId, startedAtMs: started, label: catalogOperationLabel(item),
+        });
+        fields = { latestTurn: turn, currentOperation: currentCatalogTool(observed, row.currentOperation) };
+      } else {
+        observed.running.delete(item.id);
+        observed.finished.add(item.id);
+        if (row.currentOperation?.id === item.id)
+          fields = { currentOperation: currentCatalogTool(observed) };
+      }
     } else if (statusEvent && p.status?.type === "active") {
       // Other clients can start a retry without sending this connection turn/started.
       if (
         row.lastConfirmedFailure ||
         (row.status?.type !== "active" && row.latestTurn?.status === "failed")
-      )
+      ) {
+        liveCatalogTurns.delete(row.id);
         fields = { latestTurn: null, currentOperation: null };
+      }
     } else if (method === "thread/reverted") {
       fields = { latestTurn: null, currentOperation: null };
     } else if (statusEvent && p.status?.type !== "systemError" && row.lastConfirmedFailure) {
@@ -3661,14 +3699,17 @@ export function createAgentClient({
       .catch(() => {
         if (current()) {
           const saved = details.get(row.id);
+          const live = liveCatalogTurns.get(row.id);
+          const turn = job.latestTurn ?? live?.turn;
+          const observed = row.status.type === "active" && turn?.status === "inProgress" && turn.id === live?.turn.id;
           const snippet = {
             ...saved?.snippet,
             latestPromptImageCount:
               job.latestTurn && job.latestTurn.id !== saved?.messageTurn
                 ? 0
                 : saved?.snippet.latestPromptImageCount,
-            latestTurn: job.latestTurn,
-            currentOperation: null,
+            latestTurn: turn,
+            currentOperation: observed ? currentCatalogTool(live) : null,
             hasPendingAsyncQuestion: undefined,
             pendingQuestionTitles: undefined,
             pendingQuestionStartedAtMs: undefined,
@@ -6280,6 +6321,12 @@ export function createAgentClient({
               delete entry.pendingQuestionTitles;
               delete entry.pendingQuestionStartedAtMs;
             }
+            const live = liveCatalogTurns.get(row.id);
+            if (live && entry.status.type === "active" && (!entry.latestTurn || entry.latestTurn.id === live.turn.id)) {
+              entry.latestTurn ??= live.turn;
+              if (entry.latestTurn.status === "inProgress")
+                entry.currentOperation = currentCatalogTool(live, entry.currentOperation);
+            }
             rows.set(row.id, entry);
           }
         }
@@ -6313,6 +6360,8 @@ export function createAgentClient({
         for (const id of unreadPages.keys())
           if (!unreadRows.has(id)) unreadPages.delete(id);
         details = new Map([...details].filter(([id]) => rows.has(id)));
+        for (const id of liveCatalogTurns.keys())
+          if (rows.get(id)?.status.type !== "active") liveCatalogTurns.delete(id);
         previewQueue = state.threads.filter(needsPreview);
         changed();
         loadPreviews();
@@ -9338,6 +9387,7 @@ export function createAgentClient({
       method === "thread/name/updated" ||
       method === "thread/unarchived"
     ) {
+      if (method === "thread/archived" || method === "thread/deleted") liveCatalogTurns.delete(id);
       historyChanged = true;
       if (method !== "thread/name/updated") filterPage.checked.delete(id);
     }
