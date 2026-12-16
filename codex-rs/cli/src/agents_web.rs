@@ -156,6 +156,9 @@ mod session_revert;
 #[path = "agents_web/side.rs"]
 mod side;
 
+#[path = "agents_web/statusline.rs"]
+mod statusline;
+
 #[path = "agents_web/worktree_diff.rs"]
 mod worktree_diff;
 
@@ -185,6 +188,7 @@ impl ThreadLocks {
 
 struct WebState {
     socket: PathBuf,
+    statusline_changes: tokio::sync::watch::Sender<()>,
     cwd: String,
     authority: String,
     origin: String,
@@ -235,6 +239,7 @@ impl WebState {
         let preferences = preferences::Store::new(codex_home);
         let resources = resources::Resources::start(preferences.subscribe());
         Ok(Self {
+            statusline_changes: tokio::sync::watch::channel(()).0,
             socket: socket.to_owned(),
             cwd: cwd
                 .to_str()
@@ -340,7 +345,9 @@ const STYLESHEET: &str = concat!(
     "\n",
     include_str!("agents_web/xterm.css"),
     "\n",
-    include_str!("agents_web/terminal-panel.css")
+    include_str!("agents_web/terminal-panel.css"),
+    "\n",
+    include_str!("agents_web/statusline.css")
 );
 const UI_REVISION_HEADER: &str = "x-codex-web-revision";
 const JS_MODULES: &[(&str, &str)] = &[
@@ -389,6 +396,7 @@ const JS_MODULES: &[(&str, &str)] = &[
         "/xterm-search.js",
         include_str!("agents_web/xterm-search.js"),
     ),
+    ("/statusline.js", include_str!("agents_web/statusline.js")),
     ("/app.js", include_str!("agents_web/app.js")),
     ("/daemon.js", include_str!("agents_web/daemon.js")),
 ];
@@ -671,6 +679,9 @@ async fn relay(
     let mut snapshots = tokio::task::JoinSet::new();
     let mut permission_jobs = tokio::task::JoinSet::<PermissionReply>::new();
     let mut service_tier_reads = tokio::task::JoinSet::new();
+    let statusline_client = Arc::new(statusline::Connection::default());
+    let mut statusline_jobs = tokio::task::JoinSet::new();
+    let mut statusline_changes = state.statusline_changes.subscribe();
     let mut tmux_jobs = tokio::task::JoinSet::<String>::new();
     let mut process_reads = tokio::task::JoinSet::new();
     let mut worktree_jobs = tokio::task::JoinSet::new();
@@ -781,6 +792,15 @@ async fn relay(
                             let archive=matches!(request,side::Request::Archive{..});
                             // Dropping a JoinHandle detaches it. A disconnect must not interrupt a fork between creation and its boundary or rollback.
                             side_mutation=Some(tokio::spawn(async move{(id,selected,generation,account_generation,archive,side::run(service,home,request,local,settings).await)}));
+                        }
+                    }
+                    Ok(Some(BrowserRequest::StatusLine(id, request))) => {
+                        if statusline_jobs.len() >= 4 {
+                            browser.send(BrowserMessage::text(rpc_error(Some(&id), -32000, "Status line requests are busy."))).await?;
+                        } else {
+                            let socket=state.socket.clone();let pool=Arc::clone(&statusline_client);
+                            let generation=(tab.selection_generation,account_generation);let owner=request.owner.clone();
+                            statusline_jobs.spawn(async move {(id, owner, generation, request.execute(&socket,&pool).await)});
                         }
                     }
                     Ok(Some(BrowserRequest::ServiceTiers(id, thread))) => {
@@ -1129,6 +1149,20 @@ async fn relay(
             }
             Some(done) = durable_answers.join_next(), if !durable_answers.is_empty() => {
                 if let Ok(Ok(confirmed)) = done { state.answers.release(&confirmed); }
+            }
+            Ok(()) = statusline_changes.changed() => {
+                browser.send(BrowserMessage::text(json!({"method":"web/statusLine/changed","params":{}}).to_string())).await?;
+            }
+            Some(done)=statusline_jobs.join_next(), if !statusline_jobs.is_empty() => {
+                let (id,owner,generation,result)=done?;
+                if matches!(&result,Ok((_,true))) {state.statusline_changes.send_replace(());}
+                let reply=if generation!=(tab.selection_generation,account_generation) || !tab.owns_readable_thread(&owner){
+                    rpc_error(Some(&id),-32602,"The selected session changed.")
+                } else {match result{
+                    Ok((value,_))=>json!({"id":id,"result":value}).to_string(),
+                    Err(error)=>rpc_error(Some(&id),-32000,&error.to_string()),
+                }};
+                browser.send(BrowserMessage::text(reply)).await?;
             }
             Some(done) = service_tier_reads.join_next(), if !service_tier_reads.is_empty() => {
                 let (id, thread, generation, account, modes) = done?;
@@ -1520,6 +1554,7 @@ enum BrowserRequest {
     Side(RequestId, side::Request, PathBuf),
     PermissionModes(RequestId, ThreadScope, PermissionRequest),
     ServiceTiers(RequestId, String),
+    StatusLine(RequestId, statusline::Request),
     Preferences(RequestId, preferences::Operation),
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     Tmux(RequestId, tmux::Request),
@@ -2579,6 +2614,16 @@ fn client_message(
                 "Open the session before searching its messages.",
             ));
         }
+        JSONRPCMessage::Request(req)
+            if matches!(
+                req.method.as_str(),
+                "web/statusLine/list" | "web/statusLine/read" | "web/statusLine/select"
+            ) =>
+        {
+            let request = statusline::Request::parse(req, tab)
+                .map_err(|e| rpc_error(Some(&req.id), -32602, e))?;
+            return Ok(Some(BrowserRequest::StatusLine(req.id.clone(), request)));
+        }
         JSONRPCMessage::Request(req) if req.method == "web/queue/edit" => {
             let edit = queue_edit::Edit::parse(req, tab)
                 .map_err(|message| rpc_error(Some(&req.id), -32602, message))?;
@@ -2888,6 +2933,7 @@ struct ThreadReference {
 struct BrowserTab {
     received_message: bool,
     selection_generation: u64,
+    statusline_lifetime: Option<tokio::sync::watch::Sender<()>>,
     checkpoint_activity: u64,
     queue_turn_activity: u64,
     catalog_membership: catalog_membership::LoadedSessions,
@@ -3199,6 +3245,7 @@ impl BrowserTab {
     }
 
     fn invalidate_selection(&mut self) {
+        self.statusline_lifetime = None;
         self.selection_generation += 1;
         self.confirmed_agent_parent = None;
         self.readable_selection = false;

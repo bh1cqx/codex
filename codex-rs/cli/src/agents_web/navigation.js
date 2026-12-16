@@ -1456,6 +1456,7 @@ export function installHeaderActions({
   getGoalLabel,
   canChangeDirectory,
   canReviewRecovery,
+  canChooseStatusLine,
   canRevert,
   canShowOutline,
   canBrowseWorking,
@@ -1529,6 +1530,10 @@ export function installHeaderActions({
       }
       if (action === "working-sessions") {
         item.hidden = !thread || sessionWindow || linkOnly() || !canBrowseWorking(thread);
+        continue;
+      }
+      if (action === "statusline") {
+        item.hidden = !thread || !canChooseStatusLine?.();
         continue;
       }
       if (action === "recover-history") {

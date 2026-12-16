@@ -1,0 +1,93 @@
+#provider-statusline:not([hidden]) {
+  display: block;
+  max-height: min(8em, 24dvh);
+  overflow: auto;
+  overflow-wrap: anywhere;
+  white-space: pre-line;
+  padding: 0.25rem 0.5rem;
+  font-size: 0.875em;
+  line-height: 1.3;
+}
+#provider-statusline .footer-horizontal,
+#provider-statusline .footer-vertical {
+  display: flex;
+  min-width: 0;
+}
+.footer-horizontal {
+  flex-direction: row;
+  align-items: baseline;
+}
+.footer-vertical {
+  flex-direction: column;
+}
+.footer-horizontal > *,
+.footer-vertical > * {
+  min-width: 0;
+}
+.footer-spacer {
+  flex: 1 1 0;
+}
+.footer-clamp {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+.footer-icon,
+.footer-badge {
+  white-space: nowrap;
+}
+.footer-code {
+  font-family: var(--mono, monospace);
+}
+.footer-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3ch;
+  padding-inline: 0.4em;
+  border-radius: 4px;
+  color: var(--muted);
+  background: var(--subtle);
+}
+.footer-badge[data-tone="success"] {
+  color: var(--success);
+}
+.footer-badge[data-tone="info"] {
+  color: var(--accent);
+}
+.footer-badge[data-tone="warning"] {
+  color: var(--attention);
+}
+.footer-badge[data-tone="danger"] {
+  color: var(--error);
+}
+.footer-list {
+  margin: 0;
+  padding-inline-start: 2ch;
+}
+.footer-list.footer-unmarked {
+  list-style: none;
+  padding-inline-start: 0;
+}
+#statusline-picker {
+  max-width: min(32rem, 94vw);
+}
+#statusline-picker label,
+#statusline-provider {
+  display: block;
+  width: 100%;
+}
+#statusline-provider {
+  margin-block: 0.4rem;
+}
+#statusline-picker-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 0.5rem;
+}
+@media (pointer: coarse) {
+  #statusline-picker button,
+  #statusline-provider {
+    min-height: 44px;
+  }
+}

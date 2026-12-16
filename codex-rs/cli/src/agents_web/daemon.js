@@ -1448,6 +1448,7 @@ export function createAgentClient({
       return catalogAccount;
     },
     preferences: null,
+    statusLineRevision: 0,
     preferencesError: null,
     hostResources: null,
     wakes: {},
@@ -1679,8 +1680,11 @@ export function createAgentClient({
           socket === peer &&
           receiptVersion === version &&
           reply.thread?.id === id
-        )
+        ) {
+          if (state.thread?.id === id && !state.thread.name && reply.thread.name)
+            state.thread = { ...state.thread, name: reply.thread.name };
           updateReceipt(id, readReceipt(reply.readState));
+        }
       })
       .catch(() => {});
   }
@@ -8929,6 +8933,11 @@ export function createAgentClient({
         previewWatch.onChange();
       return;
     }
+    if (method === "web/statusLine/changed") {
+      state.statusLineRevision++;
+      changed();
+      return;
+    }
     if (method === "web/preferences/changed") {
       try {
         applyPreferences(p);
@@ -10491,6 +10500,19 @@ export function createAgentClient({
     recoveryHistorySource,
     loadSavedToolOutputs,
     readSavedImage,
+    get canUseStatusLine() { return daemonVersionAtLeast(daemonVersion, 178); },
+    listStatusLines(threadId) {
+      historyAccess(threadId, "Reopen the session to choose its status line.");
+      return request("web/statusLine/list", { threadId });
+    },
+    selectStatusLine(threadId, provider) {
+      historyAccess(threadId, "Reopen the session to choose its status line.");
+      return request("web/statusLine/select", { threadId, provider });
+    },
+    readStatusLine(threadId, snapshot) {
+      historyAccess(threadId, "Reopen the session to read its status line.");
+      return request("web/statusLine/read", { threadId, snapshot });
+    },
     get initialHistory() {
       return initialHistory;
     },
