@@ -3105,6 +3105,19 @@ export function createAgentClient({
     return null;
   }
 
+  function catalogItemPageParams(threadId, turnId, cursor) {
+    return {
+      threadId,
+      turnId,
+      limit: 16,
+      sortDirection: "desc",
+      cursor,
+      deferOutput: { commandExecution: true, mcpToolCall: true },
+      ...(daemonVersionAtLeast(daemonVersion, 178) && { deferImages: true }),
+      webCatalogPreview: true,
+    };
+  }
+
   async function latestExchange(row, current, job, read = request) {
     const legacy = row.historyMode === "legacy";
     // Legacy rollouts support turn reads but do not have a paginated item index.
@@ -3131,6 +3144,7 @@ export function createAgentClient({
         limit: turnCursor ? HISTORY.limit : 1,
         sortDirection: "desc",
         itemsView: legacy ? "full" : "notLoaded",
+        ...(legacy && { webCatalogPreview: true }),
         cursor: turnCursor,
       });
       firstPage = null;
@@ -3144,14 +3158,10 @@ export function createAgentClient({
           if (!current()) return null;
           const page = legacy
             ? { data: turn.items.toReversed().map((item) => ({ item })) }
-            : await read("thread/items/list", {
-                threadId: row.id,
-                turnId: turn.id,
-                limit: 16,
-                sortDirection: "desc",
-                cursor,
-                deferOutput: { commandExecution: true, mcpToolCall: true },
-              });
+            : await read(
+                "thread/items/list",
+                catalogItemPageParams(row.id, turn.id, cursor),
+              );
           // Limit operation discovery to the page already needed for the newest turn.
           if (
             latest &&
@@ -3309,7 +3319,11 @@ export function createAgentClient({
     const legacy = row.historyMode === "legacy";
     if (legacy || role === "reason") {
       const result = await request("thread/turns/list", {
-        threadId: id, sortDirection: "desc", limit: 1, itemsView: role === "reason" ? "notLoaded" : "full",
+        threadId: id,
+        sortDirection: "desc",
+        limit: 1,
+        itemsView: role === "reason" ? "notLoaded" : "full",
+        ...(legacy && role !== "reason" && { webCatalogPreview: true }),
       });
       const latest = result.data[0];
       if (role === "reason") {
@@ -3329,10 +3343,10 @@ export function createAgentClient({
       let cursor = target.cursor;
       let retryFromHead = Boolean(cursor);
       while (current()) {
-        const result = await request("thread/items/list", {
-          threadId: id, turnId: turn.id, limit: 16, sortDirection: "desc", cursor,
-          deferOutput: { commandExecution: true, mcpToolCall: true },
-        });
+        const result = await request(
+          "thread/items/list",
+          catalogItemPageParams(id, turn.id, cursor),
+        );
         entry = result.data.find((part) => part.turnId === turn.id && part.item.id === target.id);
         if (entry) break;
         cursor = retryFromHead ? undefined : result.nextCursor;
