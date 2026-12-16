@@ -407,8 +407,9 @@ body:has(#workspace-terminal[data-maximized]) > :is(#workspace, #workspace-bar, 
 #terminal-folders-dialog dl { min-height: 0; overflow: auto; overscroll-behavior: contain; margin: 12px 0; }
 #terminal-folders-dialog dl > div + div:not([hidden]) { margin-top: 10px; }
 #terminal-folders-dialog dt { color: var(--muted); font-size: .875em; }
-#terminal-folders-dialog dd { display: flex; align-items: start; gap: 8px; margin: 3px 0 0; }
-#terminal-folders-dialog dd bdi { flex: 1; min-width: 0; white-space: pre-wrap; overflow-wrap: anywhere; font-family: var(--mono); }
+#terminal-folders-dialog dd { display: flex; flex-wrap: wrap; align-items: start; gap: 4px 8px; margin: 3px 0 0; }
+#terminal-folders-dialog dd bdi { flex: 1 1 12rem; min-width: 0; white-space: pre-wrap; overflow-wrap: anywhere; font-family: var(--mono); }
+.terminal-folder-actions { display: inline-flex; flex-wrap: wrap; gap: 4px; max-width: 100%; }
 #terminal-folders-dialog dd button { flex: none; }
 #terminal-folders-dialog .actions { flex: none; justify-content: end; }
 .terminal-toolbar button,
