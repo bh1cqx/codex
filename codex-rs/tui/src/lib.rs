@@ -273,6 +273,9 @@ mod tui;
 mod turn_tip;
 mod ui_consts;
 mod ui_tree;
+
+pub mod web_statusline;
+
 mod unarchive_prompt;
 pub(crate) mod update_action;
 mod worktree_startup;
