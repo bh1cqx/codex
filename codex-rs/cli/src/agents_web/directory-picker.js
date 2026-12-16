@@ -84,7 +84,7 @@ export function installDirectoryPicker({ list, displayPath, activate, icon }) {
   const byId = id => document.getElementById("host-directory-" + id);
   const dialog = byId("dialog"), address = byId("path"), up = byId("up"), launch = byId("launch");
   const filter = byId("filter"), folders = byId("folders"), status = byId("status"), use = byId("use");
-  const retry = byId("retry");
+  const retry = byId("retry"), findParent = byId("existing-parent");
   const paging = byId("paging"), rangeText = byId("range"), rows = folders.getElementsByClassName("host-directory-row");
   const goTo = byId("go-to"), pathDialog = byId("go-dialog"), pathField = byId("go-path");
   const back = byId("back"), forward = byId("forward");
@@ -375,8 +375,8 @@ export function installDirectoryPicker({ list, displayPath, activate, icon }) {
     if (target < 0) filter.focus(); else focusFolder(target);
   }
 
-  async function readDirectory(path, signal) {
-    const result = await list(path, signal);
+  async function readDirectory(path, signal, nearestParent = false) {
+    const result = await list(path, signal, nearestParent);
     if (typeof result?.path !== "string" || !result.path ||
         (result.parent !== null && typeof result.parent !== "string") ||
         !Array.isArray(result.directories) ||
@@ -385,7 +385,7 @@ export function installDirectoryPicker({ list, displayPath, activate, icon }) {
     return result;
   }
 
-  async function navigate(path, { parent, select = false, fromChild, confirmed, position, historyIndex } = {}) {
+  async function navigate(path, { parent, select = false, fromChild, confirmed, position, historyIndex, nearestParent = false } = {}) {
     const owner = visit;
     if (!owner || !owner.current()) { close(false); return; }
     closePath(false);
@@ -404,7 +404,8 @@ export function installDirectoryPicker({ list, displayPath, activate, icon }) {
     owner.data = null;
     owner.listing = null;
     owner.path = path;
-    retry.hidden = true;
+    owner.nearestParent = nearestParent;
+    retry.hidden = findParent.hidden = true;
     owner.fromChild = fromChild;
     // An ancestor reached through a different child starts a fresh listing.
     const saved = fromChild && owner.positions.get(path);
@@ -417,13 +418,14 @@ export function installDirectoryPicker({ list, displayPath, activate, icon }) {
     folders.replaceChildren();
     paging.hidden = true;
     folders.scrollTop = 0;
-    message(select ? "Checking directory…" : "Loading folders…");
+    message(nearestParent ? "Looking for an available parent folder…" :
+      select ? "Checking directory…" : "Loading folders…");
     // Removing the focused row or disabling a history button can move focus to the document.
-    if (document.activeElement === document.body || document.activeElement?.disabled) {
+    if (document.activeElement === document.body || document.activeElement?.disabled || document.activeElement?.hidden) {
       byId("title").focus({ preventScroll: true });
     }
     try {
-      const result = confirmed || await readDirectory(path, request.signal);
+      const result = confirmed || await readDirectory(path, request.signal, nearestParent);
       if (visit !== owner || request.signal.aborted) return;
       if (!owner.current()) { close(false); return; }
       if (select) {
@@ -472,14 +474,22 @@ export function installDirectoryPicker({ list, displayPath, activate, icon }) {
       message(error.message || "Could not list this directory.");
       goTo.disabled = false;
       retry.hidden = false;
+      findParent.hidden = error.canBrowseParent !== true;
       if (document.activeElement === byId("title")) retry.focus({ preventScroll: true });
     }
   }
 
   up.onclick = () => { if (visit?.parentPath) void navigate(visit.parentPath, { fromChild: visit.data?.path ?? visit.path }); };
   launch.onclick = () => { if (visit) void navigate(null); };
+  activate(findParent, () => {
+    if (visit && !findParent.hidden) void navigate(visit.path, { nearestParent: true });
+  }, () => !findParent.hidden && visit?.request);
   retry.onclick = () => {
     if (!visit) return;
+    if (visit.nearestParent) {
+      void navigate(visit.path, { nearestParent: true });
+      return;
+    }
     const entry = visit.history[visit.historyIndex];
     if (!visit.unlistedLocation && entry?.path === visit.path) void navigate(entry.path, { historyIndex: visit.historyIndex });
     else void navigate(visit.path, { parent: visit.parentPath, fromChild: visit.fromChild });
