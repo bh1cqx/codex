@@ -912,6 +912,12 @@ export function excerptDisplayEnd(prefix, following) {
   return end;
 }
 
+export function catalogPromptImageLabel(thread) {
+  const count = thread.latestPromptImageCount;
+  if (thread.latestPrompt !== "" || !count) return "";
+  return count === 1 ? "1 image attached" : `${count} images attached`;
+}
+
 export function fullCatalogMessageText(item, streaming) {
   if (item.type === "agentMessage") return assistantPreviewSource(item.text, streaming, Infinity);
   return isStreamRetry(item)
@@ -3213,8 +3219,20 @@ export function createAgentClient({
               latestPrompt === undefined &&
               item.type === "userMessage" &&
               !parseQuestionReply(item)
-            )
-              latestPrompt = { ...catalogExcerpt(fullCatalogMessageText(item)), id: item.id, cursor };
+            ) {
+              const text = fullCatalogMessageText(item);
+              const imageCount = text.trim()
+                ? 0
+                : item.content.filter(
+                    (part) => part.type === "image" || part.type === "localImage",
+                  ).length;
+              latestPrompt = {
+                ...catalogExcerpt(imageCount ? "" : text),
+                imageCount,
+                id: item.id,
+                cursor,
+              };
+            }
             if (latest && lastMessage === undefined && item.type === "agentMessage") {
               const excerpt = catalogExcerpt(
                 assistantPreviewSource(
@@ -3238,6 +3256,7 @@ export function createAgentClient({
                 if (!latestPrompt && saved.snippet.latestPrompt !== undefined) {
                   latestPrompt = {
                     text: saved.snippet.latestPrompt,
+                    imageCount: saved.snippet.latestPromptImageCount,
                     end: saved.snippet.promptExcerptEnd,
                     ...saved.promptPage,
                   };
@@ -3282,6 +3301,7 @@ export function createAgentClient({
         latestTurn: job.latestTurn ?? null,
         currentOperation: operation ?? null,
         latestPrompt: latestPrompt?.text ?? "",
+        latestPromptImageCount: latestPrompt?.imageCount ?? 0,
         lastMessage: lastMessage?.text ?? "",
         promptExcerptEnd: latestPrompt?.end,
         replyExcerptEnd: lastMessage?.end,
@@ -3636,6 +3656,10 @@ export function createAgentClient({
           const saved = details.get(row.id);
           const snippet = {
             ...saved?.snippet,
+            latestPromptImageCount:
+              job.latestTurn && job.latestTurn.id !== saved?.messageTurn
+                ? 0
+                : saved?.snippet.latestPromptImageCount,
             latestTurn: job.latestTurn,
             currentOperation: null,
             hasPendingAsyncQuestion: undefined,

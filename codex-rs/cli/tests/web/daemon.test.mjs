@@ -4035,6 +4035,64 @@ test("lists recent sessions, loaded children, current last interactions, and old
   assert.equal(previewCalls.filter((id) => id === "interactive").length, 1);
 });
 
+test("refreshes image-only prompt counts without changing the saved prompt text", async (t) => {
+  let revision = 1;
+  let fail = false;
+  const responses = [
+    [
+      { type: "image", imageRef: "reference" },
+      { type: "localImage", path: "/project/chart.png" },
+    ],
+    [{ type: "text", text: "Checking both images" }, { type: "image" }],
+  ];
+  const { client } = await fixture(t, (peer, q) => {
+    if (q.method === "thread/list") {
+      peer.respond(
+        q,
+        page(q.params.sourceKinds?.length ? [] : [row("images", revision)]),
+      );
+    } else if (q.method === "thread/turns/list") {
+      peer.respond(q, page([turn(String(revision))]));
+    } else if (q.method === "thread/items/list") {
+      if (fail)
+        peer.receive({ id: q.id, error: { code: -1, message: "Unavailable" } });
+      else
+        peer.respond(
+          q,
+          page([
+            { item: assistant("reply", "Saved reply") },
+            {
+              item: {
+                type: "userMessage",
+                id: "prompt",
+                content: responses[revision === 1 ? 0 : 1],
+              },
+            },
+          ]),
+        );
+    } else return false;
+    return true;
+  });
+  const latest = () => client.state.threads[0];
+  await until(() => latest()?.latestPromptImageCount === 2);
+  assert.equal(latest().latestPrompt, "");
+  await client.refresh();
+  assert.equal(latest().latestPromptImageCount, 2);
+  revision++;
+  fail = true;
+  await client.refresh(true);
+  await until(
+    () =>
+      latest().latestTurn?.id === String(revision) &&
+      latest().latestPromptImageCount === 0,
+  );
+  revision++;
+  fail = false;
+  await client.refresh(true);
+  await until(() => latest().latestPrompt === "Checking both images");
+  assert.equal(latest().latestPromptImageCount, 0);
+});
+
 test("delivers native image inputs for new turns, steering, and queued follow-ups", async (t) => {
   const { client, peer } = await fixture(t, (p, q) => {
     if (q.method === "thread/resume")
