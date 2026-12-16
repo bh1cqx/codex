@@ -273,6 +273,14 @@ async function test(browser, width, scenario) {
       await expect(dialog.locator(".recovery-preview mark")).toHaveText(
         /compiler output/i,
       );
+      const items = dialog.getByRole("checkbox", { name: "Show only matching items (1 of 2)" });
+      const preview = dialog.locator(".recovery-preview");
+      await expect(items).toBeChecked();
+      await expect(preview.locator("strong:visible")).toHaveText(["Command", "Turn ID"]);
+      if (touch) await items.tap();
+      else await items.press("Space");
+      await expect(preview).toContainText("Ordinary question 4", { useInnerText: true });
+      await expect(sel).toHaveValue(history[4].id);
       assert.deepEqual(reads, [
         "before/30",
         "before/22",
