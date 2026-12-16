@@ -64,7 +64,8 @@ async function check(browser, phone) {
         savedPeer = peer;
         calls.push({ method, params });
         const send = (result) => peer.send(JSON.stringify({ id, result }));
-        if (method === "initialize") send({ userAgent: "test/0.174.0" });
+        if (method === "initialize")
+          send({ userAgent: phone ? "test/0.178.0" : "test/0.174.0" });
         else if (method === "web/preferences/get" && phone)
           send({
             colorScheme: "light",
@@ -99,6 +100,7 @@ async function check(browser, phone) {
             hold = false;
           } else complete();
         } else if (method === "thread/items/read") {
+          assert.equal(params.deferImages, phone ? true : undefined);
           send({ data: [{ turnId: older.id, item: older.items[0] }] });
         } else if (method === "thread/searchOccurrences") {
           if (params.threadId === first.id) {
