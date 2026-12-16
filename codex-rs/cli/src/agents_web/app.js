@@ -18182,10 +18182,11 @@ function showContinueDirectoryDialog({
   const accept = button("", "primary", () => void submit());
   accept.hidden = true;
   body.append(source, directoryFieldRow(label, field, path.value, thread.cwd, chooseFolder, current), hint, choices, review, feedback);
-  let prepared, version = 0, pending = false, attempted = false;
+  let prepared, retryTimer, version = 0, pending = false, attempted = false;
   const attached = () => modal.open && body.parentNode === $("dialog-body");
   const valid = () => attached() && current();
   function clearReview() {
+    clearTimeout(retryTimer);
     version++;
     prepared = null;
     attempted = false;
@@ -18259,16 +18260,33 @@ function showContinueDirectoryDialog({
     const request = version;
     reviewButton.disabled = true;
     feedback.textContent = "Checking directory…";
-    try {
-      const result = await prepare(path.value());
+    let directory;
+    let retryDelayMs = 250;
+    async function preview() {
       if (!valid() || request !== version) return;
-      present(result);
-      feedback.textContent = "";
-    } catch (error) {
-      if (!valid() || request !== version) return;
-      clearReview();
-      feedback.textContent = error.message || "Could not check this directory.";
+      try {
+        directory ??= path.value();
+        const result = await prepare(directory);
+        if (!valid() || request !== version) return;
+        present(result);
+        feedback.textContent = "";
+      } catch (error) {
+        if (!valid() || request !== version) return;
+        if (
+          error.code === -32000 &&
+          error.data?.reason === "integrationsStarting"
+        ) {
+          const waiting = "Waiting for session integrations…";
+          if (feedback.textContent !== waiting) feedback.textContent = waiting;
+          retryTimer = setTimeout(preview, retryDelayMs);
+          retryDelayMs = Math.min(retryDelayMs * 2, 4000);
+          return;
+        }
+        clearReview();
+        feedback.textContent = error.message || "Could not check this directory.";
+      }
     }
+    await preview();
   }
   async function submit() {
     if (!valid() || pending || !prepared || accept.hidden) return;
@@ -18319,6 +18337,7 @@ function showContinueDirectoryDialog({
     if (!prepared && !pending) void check();
   };
   dialog("Continue in another directory", body, [cancel, reviewButton, accept], account);
+  modal.addEventListener("close", () => clearTimeout(retryTimer), { once: true });
   refreshDialog = () => { if (attached() && !current()) modal.close(); };
   clearReview();
   field.focus();
