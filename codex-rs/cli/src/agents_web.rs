@@ -2474,6 +2474,10 @@ fn client_message(
         }
         JSONRPCMessage::Request(req) if req.method == "initialize" => {
             tab.initializing = Some(req.id.clone());
+            tab.requested_catalog_excerpts = req
+                .params
+                .as_ref()
+                .is_some_and(|params| params["webCatalogMessageExcerpts"] == true);
             tab.daemon_release = None;
             req.params = Some(json!({
                 "clientInfo": {"name": "codex_agents_web", "version": env!("CARGO_PKG_VERSION")},
@@ -2950,6 +2954,8 @@ struct BrowserTab {
     pending: HashMap<RequestId, ReplyRule>,
     saved_searches: HashSet<RequestId>,
     output_reads: HashMap<RequestId, saved_output::Projection>,
+    catalog_message_excerpts: HashMap<RequestId, Vec<String>>,
+    requested_catalog_excerpts: bool,
     goal_reads: HashMap<RequestId, (String, u64)>,
     terminal_reads: HashMap<RequestId, (String, u64)>,
     readable_selection: bool,
@@ -3108,6 +3114,7 @@ impl BrowserTab {
             self.terminal_reads.remove(&id);
             Some(id)
         } else {
+            self.catalog_message_excerpts.remove(wire_id);
             catalog_preview::browser_id(wire_id).map(|(id, _)| id)
         }
     }
@@ -3303,7 +3310,7 @@ impl BrowserTab {
     }
 
     fn prepare_request(&mut self, req: &mut JSONRPCRequest) -> Result<(), &'static str> {
-        catalog_preview::prepare(req)?;
+        catalog_preview::prepare(req, &mut self.catalog_message_excerpts)?;
         let params = req.params.as_ref();
         let thread_id = params.and_then(|p| p["threadId"].as_str());
         match req.method.as_str() {
@@ -3736,15 +3743,36 @@ fn browser_daemon_message<'a>(
 ) -> Option<Cow<'a, str>> {
     let envelope: DaemonEnvelope<'_> = serde_json::from_str(text).ok()?;
     if envelope.method.is_none()
-        && let Some((id, projection)) = envelope.id.as_ref().and_then(catalog_preview::browser_id)
+        && let Some(wire_id) = envelope.id.as_ref()
+        && let Some((id, projection)) = catalog_preview::browser_id(wire_id)
     {
-        return Some(Cow::Owned(catalog_preview::response(&id, text, projection)));
+        let full = tab.catalog_message_excerpts.remove(wire_id);
+        return Some(Cow::Owned(catalog_preview::response(
+            &id,
+            text,
+            projection,
+            full.as_deref(),
+        )));
     }
     if main_connection && let (None, Some(id)) = (envelope.method, &envelope.id) {
         tab.saved_searches.remove(id);
     }
     tab.catalog_membership.observe(&envelope, text);
+    let initialized = main_connection
+        && tab.requested_catalog_excerpts
+        && envelope.method.is_none()
+        && envelope.id.is_some()
+        && tab.initializing == envelope.id;
     tab.observe_directory(&envelope, text);
+    if initialized
+        && let Ok(mut wire) = serde_json::from_str::<serde_json::Value>(text)
+        && let Some(result) = wire
+            .get_mut("result")
+            .and_then(serde_json::Value::as_object_mut)
+    {
+        result.insert("webCatalogMessageExcerpts".to_owned(), true.into());
+        return Some(Cow::Owned(wire.to_string()));
+    }
     if main_connection
         && let (None, Some(id)) = (envelope.method, &envelope.id)
         && let Some(projection) = tab.output_reads.remove(id)
