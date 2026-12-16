@@ -3,6 +3,36 @@ const { chromium, webkit, expect } = require("playwright/test");
 const { fixture, origin } = require("./row-actions.browser.cjs");
 const id = n => "00000000-0000-4000-8000-" + String(n).padStart(12, "0");
 
+async function checkProgressHierarchy(entry, touch) {
+  const layout = await entry.evaluate((element) => {
+    const title = element.querySelector(":scope > .session-face .row-title > bdi");
+    const toggle = element.querySelector(":scope > .agent-branch > button");
+    const progress = toggle.querySelector(".agent-branch-label > span");
+    const icon = toggle.querySelector(".icon");
+    const dir = getComputedStyle(element).direction;
+    const start = (node) => {
+      const bounds = node.getBoundingClientRect();
+      return dir === "rtl" ? -bounds.right : bounds.left;
+    };
+    return {
+      title: start(title),
+      icon: start(icon),
+      progress: start(progress),
+      titleSize: parseFloat(getComputedStyle(title).fontSize),
+      progressSize: parseFloat(getComputedStyle(progress).fontSize),
+      titleWeight: Number(getComputedStyle(title).fontWeight),
+      progressWeight: Number(getComputedStyle(progress).fontWeight),
+      targetHeight: toggle.getBoundingClientRect().height,
+      fits: element.scrollWidth <= element.clientWidth + 1,
+    };
+  });
+  assert(layout.icon >= layout.title - 1 && layout.progress > layout.icon);
+  assert(layout.progressSize <= layout.titleSize * 0.85);
+  assert(layout.progressWeight < layout.titleWeight);
+  assert(layout.fits);
+  if (touch) assert(layout.targetHeight >= 44);
+}
+
 async function check(browser, width, touch) {
   const page = await browser.newPage({ viewport: { width, height: 780 }, hasTouch: touch, isMobile: touch });
   const rows = [], writes = [], errors = [], scans = [];
@@ -30,6 +60,13 @@ async function check(browser, width, touch) {
     await fixture([], ({ id: seq, method, params, peer }) => {
       const send = result => peer.send(JSON.stringify({ id: seq, result }));
       if (method === "initialize") { socket = peer; send({ userAgent: "codex/0.177.4" }); }
+      else if (method === "web/preferences/get") {
+        send({
+          sessionColorStyle: "marker",
+          sessionColors: { [id(1)]: "rose" },
+          ...(width === 320 && { mobileFontSizes: { other: 22 } }),
+        });
+      }
       else if (method === "thread/list") {
         const kinds = params.sourceKinds || [];
         if (kinds.includes("subAgentThreadSpawn")) {
@@ -58,6 +95,7 @@ async function check(browser, width, touch) {
     await expect(top).toHaveCount(2);
     await expect(toggle(1)).toHaveAttribute("aria-expanded", "false");
     await expect(toggle(1)).toContainText("3 agents");
+    await checkProgressHierarchy(entry(1), touch);
     assert(scans.includes("older-agents"));
     await expect(entry(2)).toHaveCount(0);
     // Horizontal arrows navigate the family from session rows without opening a conversation.
@@ -120,6 +158,7 @@ async function check(browser, width, touch) {
     await expect(entry(1).locator(":scope > .agent-branch > ul > .session-entry")).toHaveCount(3);
     await expect(entry(2).locator(".row-title").first()).toHaveText("/root/research");
     await expect(toggle(2)).toHaveAttribute("aria-expanded", "false");
+    await checkProgressHierarchy(entry(2), touch);
     await expect(toggle(6)).toHaveAttribute("aria-expanded", "false");
     await toggle(6).press("ArrowRight");
     await expect(entry(7)).toBeVisible();
