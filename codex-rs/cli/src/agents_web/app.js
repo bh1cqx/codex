@@ -13954,6 +13954,8 @@ function showOptions(options, empty) {
 }
 function updatePicker() {
   const context = completionAtCaret();
+  const goalControlsAvailable =
+    context?.kind === "command" && Boolean(client.goalScope());
   const key = context
     ? JSON.stringify([
         selected,
@@ -13962,6 +13964,7 @@ function updatePicker() {
         Boolean(state.activeTurnId),
         ...(context.kind === "command"
           ? [
+              goalControlsAvailable,
               state.catalogAccount,
               state.thread.modelProvider,
               state.thread.model,
@@ -14058,7 +14061,6 @@ function updatePicker() {
   if (command) {
     const options = commands
       .filter(([name]) => !sessionWindow || !otherSessionCommands.has(name))
-      .filter(([name]) => name !== "goal" || client.goalScope())
       .filter(([name]) => name !== "cd" || directoryActionAvailable(state.selectedId))
       .filter(
         ([name]) =>
@@ -14077,37 +14079,51 @@ function updatePicker() {
     const uses = (option) => counts.get(primaryCommand(option.name)) ?? 0;
     // Stable sorts keep usage within the existing prefix and description match tiers.
     options.sort((a, b) => uses(b) - uses(a));
-    const ranked = matching(options);
-    const exact = ranked.findIndex((option) => option.name === query);
-    if (exact > 0) ranked.unshift(...ranked.splice(exact, 1));
-    const ordinary = ranked.filter((option) => option.name !== "persistent");
-    if (
-      ordinary.length === ranked.length ||
-      state.sessionUnavailable ||
-      state.thread.model === "gpt-reserve"
-    ) {
-      showOptions(ordinary, "No matching commands");
-      return;
+    function rankedCommands(persistent) {
+      const goalDetail =
+        state.thread.reasoningEffort === "persistent"
+          ? "Keep Persistent reasoning enabled for this session"
+          : "Enable Persistent reasoning for this session";
+      const available = options
+        .filter((option) => option.name !== "persistent" || persistent)
+        .filter(
+          (option) =>
+            option.name !== "goal" || goalControlsAvailable || persistent,
+        )
+        .map((option) => {
+          if (!persistent || !["goal", "persistent"].includes(option.name))
+            return option;
+          return {
+            ...option,
+            persistentCommand: true,
+            detail: option.name === "goal" ? goalDetail : option.detail,
+          };
+        });
+      const ranked = matching(available);
+      const exact = ranked.findIndex((option) => option.name === query);
+      if (exact > 0) ranked.unshift(...ranked.splice(exact, 1));
+      return ranked;
     }
-    if (state.thread.reasoningEffort === "persistent") {
-      showOptions(ranked, "No matching commands");
-      return;
-    }
-    showOptions(ordinary, "No matching commands");
-    const current = client.modelSelection();
-    client
-      .listModels()
-      .then((models) => {
+    const selectable = canSelectPersistent();
+    const active = selectable && state.thread.reasoningEffort === "persistent";
+    showOptions(rankedCommands(active), "No matching commands");
+    if (active || !selectable) return;
+    const eligible = rankedCommands(true);
+    if (!eligible.some((option) => option.persistentCommand)) return;
+    persistentAvailable()
+      .then((available) => {
         if (
+          !available ||
           pickerContext !== context ||
-          $("composer-picker").hidden ||
-          !current() ||
-          !models.some(supportsPersistent)
+          $("composer-picker").hidden
         )
           return;
-        const selectedOption = pickerOptions[pickerIndex];
-        showOptions(ranked, "No matching commands");
-        if (selectedOption) markOption(ranked.indexOf(selectedOption), false);
+        const selectedName = pickerOptions[pickerIndex]?.name;
+        showOptions(eligible, "No matching commands");
+        const selectedIndex = eligible.findIndex(
+          (option) => option.name === selectedName,
+        );
+        if (selectedIndex >= 0) markOption(selectedIndex, false);
       })
       .catch(() => {});
     return;
@@ -14177,7 +14193,7 @@ function beginMention(kind, replaceCommand = false) {
       : "";
   replaceRange(marker + suffix, start, end, start + marker.length);
 }
-function chooseOption(completeOnly) {
+async function chooseOption(completeOnly) {
   const option = pickerOptions[pickerIndex],
     context = pickerContext;
   if (!option || !context) return;
@@ -14199,10 +14215,35 @@ function chooseOption(completeOnly) {
     dismissPicker();
     return;
   }
+  const tail = messageBox.value.slice(context.end);
+  let persistentCommand = option.persistentCommand;
+  if (
+    context.kind === "command" &&
+    option.name === "goal" &&
+    !persistentCommand &&
+    !completeOnly &&
+    !context.manual &&
+    tail.trim() &&
+    canSelectPersistent()
+  ) {
+    const draft = messageBox.value;
+    try {
+      persistentCommand = await persistentAvailable();
+    } catch (error) {
+      if (pickerContext === context) showError(error);
+      return;
+    }
+    if (
+      pickerContext !== context ||
+      $("composer-picker").hidden ||
+      messageBox.value !== draft ||
+      pickerOptions[pickerIndex]?.name !== option.name
+    )
+      return;
+  }
   dismissPicker();
   if (context.kind !== "command" || (completeOnly && !context.manual)) {
     const insert = option.insert || option.label;
-    const tail = messageBox.value.slice(context.end);
     const existingSpace = tail.startsWith(" ");
     const separator =
       existingSpace || !tail || !/^[\s,.;!?)]/.test(tail) ? " " : "";
@@ -14211,6 +14252,26 @@ function chooseOption(completeOnly) {
       context.start,
       context.end + Number(existingSpace),
     );
+  } else if (
+    (persistentCommand || (context.manual && option.name === "goal")) &&
+    (context.manual || tail.trim())
+  ) {
+    const id = state.selectedId;
+    if (sending.has(id)) return;
+    if (!context.manual) {
+      const prefix =
+        !tail.startsWith(" ") && tail.trimStart().startsWith("/") ? " " : "";
+      replaceRange(prefix, context.start, context.end);
+      dismissPicker();
+    }
+    sending.set(id, "command");
+    composerState();
+    runSlashCommand(option.name, "", true)
+      .catch(showError)
+      .finally(() => {
+        sending.delete(id);
+        composerState();
+      });
   } else if (context.manual) {
     runSlashCommand(option.name, "", true).catch(showError);
   } else {
@@ -15099,6 +15160,25 @@ function supportsPersistent(model) {
   );
 }
 
+function canSelectPersistent() {
+  return (
+    !sideSelected() &&
+    !state.sessionUnavailable &&
+    state.thread.model !== "gpt-reserve"
+  );
+}
+
+async function persistentAvailable() {
+  if (!canSelectPersistent()) return false;
+  const current = client.modelSelection();
+  const available =
+    state.thread.reasoningEffort === "persistent" ||
+    (await client.listModels().catch(() => [])).some(supportsPersistent);
+  if (!current())
+    throw new Error("The session or its model settings changed.");
+  return available;
+}
+
 const effortBeforePersistent = new Map();
 
 async function modelCommand(args, togglePersistent = false) {
@@ -15468,6 +15548,11 @@ async function runCommand(name, args, manual = false, parts, deliveryId) {
     );
   switch (name) {
     case "goal":
+      if (!args && (await persistentAvailable())) {
+        if (state.thread.reasoningEffort !== "persistent")
+          return modelCommand("", true);
+        return;
+      }
       return runGoalCommand(args);
     case "side":
     case "btw": {
@@ -16275,7 +16360,26 @@ $("composer").onsubmit = async (event) => {
     ((name === "plan" || name === "review") && Boolean(args));
   sending.set(id, command && !submitsPrompt ? "command" : "delivery");
   try {
-    if (!command) {
+    let literal = !command;
+    if (
+      args &&
+      (name === "persistent" ||
+        (name === "goal" &&
+          !goalArguments.some(({ label }) => label === args.toLowerCase())))
+    ) {
+      composerState();
+      literal = await persistentAvailable();
+      const currentImages = attachmentsFor(id);
+      if (
+        state.selectedId !== id ||
+        messageBox.value !== text ||
+        currentImages.length !== images.length ||
+        images.some((image, i) => image !== currentImages[i])
+      )
+        return;
+      if (literal) sending.set(id, "delivery");
+    }
+    if (literal) {
       await deliverDraft(id, text, images, (parts, key, plugins) =>
         queue ? client.queue(text, parts, key, plugins) : client.send(text, parts, key, plugins),
       );
