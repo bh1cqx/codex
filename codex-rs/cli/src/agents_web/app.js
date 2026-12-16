@@ -5767,7 +5767,8 @@ function catalogOperation(thread, status, selectedTool) {
       thread.currentOperation?.label;
   if (state.thread?.id === thread.id) {
     turn = state.turns.findLast((t) => t.id === state.activeTurnId);
-    text = selectedTool && catalogOperationLabel(selectedTool);
+    if (selectedTool) text = catalogOperationLabel(selectedTool);
+    else if (thread.currentOperation?.turnId !== turn?.id) text = null;
   }
   if (!text || turn?.status !== "inProgress") return null;
   const now = Date.now();
@@ -8103,7 +8104,7 @@ function renderCatalog(calendarChanged = false) {
   const selectedTool =
     active && selectedStatus === "working" ? latestExecutingTool(active) : null;
   const selectedOperation = state.thread
-    ? catalogOperation(state.thread, selectedStatus, selectedTool)
+    ? catalogOperation(client.catalogSessionById(state.thread.id) ?? state.thread, selectedStatus, selectedTool)
     : null;
   const catalogShown = catalogIsShown();
   const agentRevision = state.thread && (catalogShown || $("navigator").open)
