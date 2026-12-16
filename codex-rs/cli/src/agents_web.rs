@@ -3037,7 +3037,7 @@ impl BrowserTab {
             self.terminal_reads.remove(&id);
             Some(id)
         } else {
-            prefixed_browser_id(wire_id, catalog_preview::PREFIX)
+            catalog_preview::browser_id(wire_id).map(|(id, _)| id)
         }
     }
 
@@ -3231,9 +3231,7 @@ impl BrowserTab {
     }
 
     fn prepare_request(&mut self, req: &mut JSONRPCRequest) -> Result<(), &'static str> {
-        if req.method == catalog_preview::METHOD {
-            catalog_preview::prepare(req)?;
-        }
+        catalog_preview::prepare(req)?;
         let params = req.params.as_ref();
         let thread_id = params.and_then(|p| p["threadId"].as_str());
         match req.method.as_str() {
@@ -3663,12 +3661,9 @@ fn browser_daemon_message<'a>(
 ) -> Option<Cow<'a, str>> {
     let envelope: DaemonEnvelope<'_> = serde_json::from_str(text).ok()?;
     if envelope.method.is_none()
-        && let Some(id) = envelope
-            .id
-            .as_ref()
-            .and_then(|id| prefixed_browser_id(id, catalog_preview::PREFIX))
+        && let Some((id, projection)) = envelope.id.as_ref().and_then(catalog_preview::browser_id)
     {
-        return Some(Cow::Owned(catalog_preview::response(&id, text)));
+        return Some(Cow::Owned(catalog_preview::response(&id, text, projection)));
     }
     if main_connection && let (None, Some(id)) = (envelope.method, &envelope.id) {
         tab.saved_searches.remove(id);
