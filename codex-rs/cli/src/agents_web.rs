@@ -2601,6 +2601,19 @@ fn client_message(
                     return Ok(Some(BrowserRequest::ProjectStart(req.clone())));
                 }
             }
+            // Apply the selected daemon session’s folders after validating the browser request.
+            if req.method == "thread/fork"
+                && tab.account_attached
+                && let Some(params) = req.params.as_mut()
+                && let Some(thread) = params["threadId"]
+                    .as_str()
+                    .and_then(|id| tab.permission_thread(id))
+            {
+                thread
+                    .fork_roots
+                    .apply(&thread.side_settings, params)
+                    .map_err(|message| rpc_error(Some(&req.id), -32602, message))?;
+            }
             tab.prepare_request(req)
                 .map_err(|message| rpc_error(Some(&req.id), -32602, message))?;
         }
@@ -2873,10 +2886,96 @@ struct BrowserTab {
     temporary_owner: Option<(String, String)>,
 }
 
+#[derive(Default, Deserialize)]
+#[serde(from = "serde_json::Value")]
+enum ForkWorkspaceRoots {
+    #[default]
+    TopLevel,
+    Local(Vec<String>),
+    Unavailable,
+    Invalid,
+}
+
+impl From<serde_json::Value> for ForkWorkspaceRoots {
+    fn from(value: serde_json::Value) -> Self {
+        if value.is_null() {
+            return Self::TopLevel;
+        }
+        let Some(environments) = value.as_array() else {
+            return Self::Invalid;
+        };
+        if environments.is_empty() {
+            return Self::Local(Vec::new());
+        }
+        let mut local = environments
+            .iter()
+            .filter(|env| env["environmentId"] == codex_exec_server::LOCAL_ENVIRONMENT_ID);
+        let Some(environment) = local.next() else {
+            return Self::Unavailable;
+        };
+        if local.next().is_some() {
+            return Self::Invalid;
+        }
+        match environment
+            .get("runtimeWorkspaceRoots")
+            .filter(|roots| !roots.is_null())
+        {
+            Some(roots) => serde_json::from_value(roots.clone()).map_or(Self::Invalid, Self::Local),
+            None => Self::Invalid,
+        }
+    }
+}
+
+impl ForkWorkspaceRoots {
+    fn update(&mut self, settings: &serde_json::Value, cwd_changed: bool) {
+        if let Some(environments) = settings.get("environments").filter(|v| !v.is_null()) {
+            *self = Self::from(environments.clone());
+        } else if let Some(flat) = settings.get("runtimeWorkspaceRoots") {
+            // A flat update identifies the primary environment on legacy daemons.
+            if !matches!(self, Self::TopLevel) || flat.is_null() {
+                *self = Self::Unavailable;
+            } else if !flat
+                .as_array()
+                .is_some_and(|roots| roots.iter().all(serde_json::Value::is_string))
+            {
+                *self = Self::Invalid;
+            }
+        } else if cwd_changed || settings.get("environments").is_some() {
+            *self = Self::Unavailable;
+        }
+    }
+
+    fn apply(
+        &self,
+        settings: &side::ParentSettings,
+        params: &mut serde_json::Value,
+    ) -> Result<(), &'static str> {
+        const INVALID: &str = "The source session reported invalid workspace folders.";
+        let roots = match self {
+            Self::TopLevel => settings.workspace_roots(),
+            Self::Local(roots) => Some(roots.as_slice()),
+            Self::Unavailable => None,
+            Self::Invalid => return Err(INVALID),
+        };
+        if let Some(roots) = roots {
+            if roots
+                .iter()
+                .any(|root| root.is_empty() || root.contains('\0'))
+            {
+                return Err(INVALID);
+            }
+            params["runtimeWorkspaceRoots"] = json!(roots);
+        }
+        Ok(())
+    }
+}
+
 #[derive(Deserialize)]
 struct ThreadDirectory {
     #[serde(skip)]
     side_settings: side::ParentSettings,
+    #[serde(default, rename = "environments")]
+    fork_roots: ForkWorkspaceRoots,
     #[serde(rename = "historyMode")]
     history_mode: Option<String>,
     #[serde(rename = "canAcceptDirectInput")]
@@ -3434,9 +3533,13 @@ impl BrowserTab {
             && note.params["threadId"].as_str() == Some(thread.id.as_str())
         {
             let settings = &note.params["threadSettings"];
+            let cwd_changed = settings["cwd"]
+                .as_str()
+                .is_some_and(|cwd| thread.cwd != Path::new(cwd));
+            thread.fork_roots.update(settings, cwd_changed);
             thread.side_settings.update(settings);
             if let Some(cwd) = settings["cwd"].as_str() {
-                if thread.cwd != Path::new(cwd) {
+                if cwd_changed {
                     self.selection_generation += 1;
                     self.fresh_terminal = None;
                 }
