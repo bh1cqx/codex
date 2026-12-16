@@ -57,6 +57,7 @@ import {
   rasterUrl,
   wrapReadingPlace,
 } from "./file-preview.js";
+import { installStatusLine } from "./statusline.js";
 import { inlineImage, installDraftScope, TabAttachmentDrafts } from "./attachment-drafts.js";
 import {
   followupLabels,
@@ -13882,8 +13883,17 @@ const commands = [
   ["agents", "Return to the session list"],
   ["copy", "Copy the latest visible reply"],
   ["status", "Show session settings and token usage"],
+  ["statusline", "Choose the built-in footer or a local MCP status line"],
   ["pwd", "Show the working directory"],
 ];
+const browserStatusLine = installStatusLine({
+  client,
+  getState: () => state,
+  getContext: contextWindow,
+  active: () => Boolean(state?.thread?.id && state.selectedId === state.thread.id &&
+    state.connection === "connected" && !state.loadingThread && !state.thread.ephemeral &&
+    !fileWindow && !diffWindow && client.canUseStatusLine),
+});
 const commandUsageKey = "codex-web-command-usage";
 const knownCommands = new Set(commands.map(([name]) => name));
 const commandHistoryLimit = 50;
@@ -13928,6 +13938,7 @@ const sideCommands = new Set([
   "pwd",
   "skills",
   "status",
+  "statusline",
 ]);
 const messageBox = $("message");
 const undoComposerEdit = $("undo-recall");
@@ -15847,6 +15858,8 @@ async function runCommand(name, args, manual = false, parts, deliveryId) {
       return showFacts("Working directory", [["Directory", thread.cwd]]);
     case "status":
       return showSessionStatus();
+    case "statusline":
+      return browserStatusLine.openPicker();
     case "terminal": {
       const switching = /^(switch|read)(?:\s+([\s\S]*))?$/i.exec(args);
       if (switching) {
@@ -20622,6 +20635,7 @@ const syncHeaderActions = installHeaderActions({
   canShowOutline,
   canBrowseWorking: thread => status(thread)[0] === "working",
   canChangeDirectory: directoryActionAvailable,
+  canChooseStatusLine: () => client.canUseStatusLine && !state.thread?.ephemeral,
   canReviewRecovery: () => {
     if (sessionWindow || sideSelected())
       return Boolean(conversationBlock(state.error) || checkpointTurns().some(turn => conversationBlock(turn.error)));
@@ -20676,6 +20690,8 @@ const syncHeaderActions = installHeaderActions({
       busy(item, () => {
         if (state.selectedId === thread.id) return forkSelectedSession();
       });
+    } else if (action === "statusline") {
+      browserStatusLine.openPicker();
     } else if (action === "recover-history") {
       const reported = checkpointTurns().findLast(turn => conversationBlock(turn.error));
       showConversationRecovery(reported?.id, conversationBlock(reported?.error) || conversationBlock(state.error));
@@ -21097,6 +21113,7 @@ function showWindowStatus(message) {
 }
 
 function render() {
+  browserStatusLine.sync();
   frame = 0;
   scheduleSlackPicker();
   if (!state || accountResetting) return;
