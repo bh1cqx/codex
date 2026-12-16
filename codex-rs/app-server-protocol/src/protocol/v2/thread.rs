@@ -2216,6 +2216,60 @@ pub struct ThreadItemOutputDeferral {
     pub mcp_tool_call: bool,
 }
 
+impl ThreadItemOutputDeferral {
+    /// Omit eligible saved output and report whether the original item must be read on demand.
+    pub fn defer_output(&self, item: &mut super::ThreadItemPayload) -> bool {
+        match item {
+            super::ThreadItemPayload::CommandExecution {
+                status: super::CommandExecutionStatus::Completed,
+                exit_code: Some(0),
+                aggregated_output,
+                ..
+            } if self.command_execution
+                && aggregated_output
+                    .as_ref()
+                    .is_some_and(|output| !output.is_empty()) =>
+            {
+                *aggregated_output = None;
+            }
+            super::ThreadItemPayload::McpToolCall {
+                server,
+                status: super::McpToolCallStatus::Completed,
+                result: Some(result),
+                error: None,
+                app_context,
+                mcp_app_resource_uri: None,
+                mcp_app_ui: None,
+                ..
+            } if self.mcp_tool_call
+                && server != "codex_app"
+                && app_context
+                    .as_ref()
+                    .is_none_or(|ctx| ctx.resource_uri.is_none())
+                && is_deferrable_mcp_result(result) =>
+            {
+                result.content.clear();
+            }
+            _ => return false,
+        }
+        true
+    }
+}
+
+fn is_deferrable_mcp_result(result: &super::McpToolCallResult) -> bool {
+    if result.structured_content.is_some() || result.meta.is_some() {
+        return false;
+    }
+    let mut has_text = false;
+    for block in &result.content {
+        let Some(text) = codex_protocol::mcp::plain_output_text(block) else {
+            return false;
+        };
+        has_text |= !text.is_empty();
+    }
+    has_text
+}
+
 /// Starting position for an item-history page.
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, JsonSchema, TS)]
 #[serde(untagged)]
