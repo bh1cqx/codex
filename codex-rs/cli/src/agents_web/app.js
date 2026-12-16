@@ -19849,6 +19849,7 @@ function appendRecoveryText(preview, label, value, pattern, index) {
   const summary = text.length > 1600 ? text.slice(0, 1600) + "…" : text;
   const truncated = parts ? parts.join("") !== text : summary !== text;
   const heading = el("strong", "", label);
+  if (pattern) markCatalogMatch(heading, label, pattern);
   const excerpt = el("pre");
   excerpt.id = "recovery-text-" + index;
   const showExcerpt = () => {
@@ -19922,6 +19923,15 @@ function showConversationRecovery(reportedId, block) {
   selectLabel.append(select);
   const preview = el("div", "recovery-preview"),
     status = el("p");
+  preview.id = "recovery-preview";
+  const itemFilter = el("label", "recovery-item-filter");
+  const matchesOnly = el("input");
+  matchesOnly.type = "checkbox";
+  matchesOnly.checked = true;
+  matchesOnly.setAttribute("aria-controls", preview.id);
+  const matchCount = el("span");
+  itemFilter.append(matchesOnly, matchCount);
+  itemFilter.hidden = true;
   status.setAttribute("role", "status");
   if (block) {
     body.append(
@@ -19998,7 +20008,7 @@ function showConversationRecovery(reportedId, block) {
     refresh();
   });
   retryOutput.hidden = true;
-  body.append(filterLabel, selectLabel, status, retryOutput, older, preview, inspect);
+  body.append(filterLabel, selectLabel, status, retryOutput, older, itemFilter, preview, inspect);
   if (sessionWindow) {
     const main = el("a", "", "Open in main console");
     main.href = sessionUrl(
@@ -20048,13 +20058,14 @@ function showConversationRecovery(reportedId, block) {
     if (!entries.has(turn)) entries.set(turn, recoveryContents(turn));
     return entries.get(turn);
   }
+  function itemMatches([label, text], query) {
+    return (label + " " + text).toLowerCase().includes(query);
+  }
   function matches(turn, query) {
     return (
       !query ||
       turn.id.toLowerCase().includes(query) ||
-      content(turn).some(([label, text]) =>
-        (label + " " + text).toLowerCase().includes(query),
-      )
+      content(turn).some((item) => itemMatches(item, query))
     );
   }
   async function searchEarlier() {
@@ -20139,6 +20150,18 @@ function showConversationRecovery(reportedId, block) {
     previewed,
     previewQuery,
     selected;
+  let otherItems = [];
+  function updateItemVisibility() {
+    const pattern = sessionSearchPattern(previewQuery);
+    for (const [container, index] of otherItems) {
+      if (!matchesOnly.checked && !container.firstChild) {
+        const [label, text] = content(selected)[index];
+        appendRecoveryText(container, label, text, pattern, index);
+      }
+      container.hidden = matchesOnly.checked;
+    }
+  }
+  matchesOnly.onchange = updateItemVisibility;
   function refresh() {
     if (!visit()) {
       stopSearch();
@@ -20211,16 +20234,33 @@ function showConversationRecovery(reportedId, block) {
       earlierMatches.get(select.value)?.turn;
     if (selected !== previewed || query !== previewQuery) {
       preview.replaceChildren();
-      if (selected)
-        preview.append(el("strong", "", "Turn ID"), el("pre", "", selected.id));
+      otherItems = [];
+      const items = selected ? content(selected) : [];
+      const hits = query ? items.map((item) => itemMatches(item, query)) : [];
+      const count = hits.filter(Boolean).length;
+      const canFilter = count > 0 && count < items.length;
+      if (!canFilter && document.activeElement === matchesOnly)
+        (selected ? select : filter).focus({ preventScroll: true });
+      itemFilter.hidden = !canFilter;
+      if (canFilter)
+        matchCount.textContent = `Show only matching items (${count} of ${items.length})`;
       const pattern = sessionSearchPattern(query);
+      items.forEach(([label, text], index) => {
+        if (canFilter && !hits[index]) {
+          // Keep each item's place so showing context preserves the open readers and their matches.
+          const container = el("div");
+          preview.append(container);
+          otherItems.push([container, index]);
+        } else appendRecoveryText(preview, label, text, pattern, index);
+      });
       if (selected) {
-        content(selected).forEach(([label, text], index) =>
-          appendRecoveryText(preview, label, text, pattern, index),
-        );
+        const identifier = [el("strong", "", "Turn ID"), el("pre", "", selected.id)];
+        if (canFilter) preview.append(...identifier);
+        else preview.prepend(...identifier);
       }
       previewed = selected;
       previewQuery = query;
+      updateItemVisibility();
     }
     const focusedOlder = document.activeElement === older;
     const olderLabel = run
