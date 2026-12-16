@@ -9257,13 +9257,63 @@ const fullImage = imageArea.querySelector("img");
 const imageSizeButton = $("recorded-image-size");
 const imagePrevious = $("recorded-image-prev");
 const imageNext = $("recorded-image-next");
+const imageState = $("recorded-image-state");
+const imageRetry = $("recorded-image-retry");
+let galleryRequest = 0;
+imageRetry.onclick = () => {
+  if (activeRecordedImage) showRecordedImage(activeRecordedImage.opener);
+};
+const visibleImages = new Set();
+let activeThumbnailReads = 0;
+function loadVisibleImages() {
+  while (activeThumbnailReads < 3 && visibleImages.size) {
+    const loader = visibleImages.values().next().value;
+    visibleImages.delete(loader);
+    if (!loader.isConnected || loader.hidden) continue;
+    thumbnailVisibility.unobserve(loader);
+    activeThumbnailReads++;
+    loader
+      .load()
+      .catch(() => {})
+      .finally(() => {
+        activeThumbnailReads--;
+        loadVisibleImages();
+      });
+  }
+}
+const thumbnailVisibility = new IntersectionObserver((entries) => {
+  for (const { target, isIntersecting, intersectionRect } of entries) {
+    if (
+      isIntersecting &&
+      intersectionRect.width > 0 &&
+      intersectionRect.height > 0 &&
+      target.isConnected
+    )
+      visibleImages.add(target);
+    else visibleImages.delete(target);
+  }
+  loadVisibleImages();
+});
+customElements.define(
+  "saved-image-loader",
+  class extends HTMLElement {
+    connectedCallback() {
+      if (!this.hidden) thumbnailVisibility.observe(this);
+    }
+    disconnectedCallback() {
+      thumbnailVisibility.unobserve(this);
+      visibleImages.delete(this);
+    }
+  },
+);
+
 function recordedImagesInMessage() {
   const active = activeRecordedImage;
   if (!active || !active.current(state, active.opener)) return [];
   const message = active.opener.parentElement;
   return [...message.querySelectorAll(":scope > .attachment-opener")].filter(opener => {
     const image = opener.firstElementChild;
-    return image.complete && image.naturalWidth > 0;
+    return opener.loadSavedImage || (image.complete && image.naturalWidth > 0);
   });
 }
 function syncRecordedImageNavigation() {
@@ -9282,7 +9332,30 @@ function syncRecordedImageNavigation() {
 function showRecordedImage(opener) {
   activeRecordedImage.opener = opener;
   const thumbnail = opener.firstElementChild;
+  const request = ++galleryRequest;
+  const current = () => request === galleryRequest && activeRecordedImage?.opener === opener &&
+    activeRecordedImage.current(state, opener);
   fitRecordedImage();
+  if (document.activeElement === imageRetry) $("recorded-image-close").focus({ preventScroll: true });
+  imageRetry.hidden = true;
+  if (opener.loadSavedImage && !thumbnail.naturalWidth) {
+    fullImage.removeAttribute("src");
+    fullImage.hidden = imageSizeButton.hidden = true;
+    imageState.hidden = false;
+    imageState.firstElementChild.textContent = "Loading image…";
+    syncRecordedImageNavigation();
+    opener.loadSavedImage().then(() => {
+      if (current()) showRecordedImage(opener);
+    }).catch(error => {
+      if (current()) {
+        imageState.firstElementChild.textContent = error.message;
+        imageRetry.hidden = false;
+      }
+    });
+    return;
+  }
+  fullImage.hidden = false;
+  imageState.hidden = true;
   const fits = thumbnail.naturalWidth <= imageArea.clientWidth &&
     thumbnail.naturalHeight <= imageArea.clientHeight;
   if (fits && document.activeElement === imageSizeButton)
@@ -9347,6 +9420,9 @@ function closeRecordedImage(restore = true) {
   const active = activeRecordedImage;
   if (!active) return;
   activeRecordedImage = null;
+  galleryRequest++;
+  imageState.hidden = imageRetry.hidden = true;
+  fullImage.hidden = false;
   imagePrevious.hidden = imageNext.hidden = true;
   recordedResize.disconnect();
   recordedHistory.disconnect();
@@ -9367,29 +9443,49 @@ imageDialog.oncancel = (event) => {
 imageDialog.onclose = () => {
   if (!imageDialog.open) closeRecordedImage();
 };
-function recordedThumbnail(body, url, label, position) {
+function generatedImageUrl(result) {
+  if (typeof result !== "string" || !result) return null;
+  if (inlineImage.test(result)) return result;
+  try {
+    const header = atob(result.slice(0, 24));
+    const mime =
+      rasterMime(header) ||
+      (header.slice(4, 8) === "ftyp" &&
+        /^(avif|avis)$/.test(header.slice(8, 12)) &&
+        "image/avif");
+    return mime ? `data:${mime};base64,${result}` : null;
+  } catch {
+    return null;
+  }
+}
+function recordedThumbnail(body, source, label, position, item) {
   const caption = position ? `${label} ${position}` : label;
   const owner = state.selectedId,
     account = state.catalogAccount;
   const thumbnail = el("img", "attachment");
+  const deferred = typeof source === "object";
   const current = (s, target) =>
     !accountResetting &&
     !draftScope.pending &&
-    target.isConnected && target.parentElement === body &&
+    target.isConnected &&
+    target.parentElement === body &&
     s?.catalogAccount === account &&
     s.selectedId === owner &&
     s.thread?.id === owner &&
     !s.sessionUnavailable &&
     ["online", "offline"].includes(client.historyAvailability(owner));
   const opener = button("", "attachment-opener", () => {
-    if (!current(state, opener) || document.querySelector("dialog[open]")) return;
+    if (!current(state, opener) || document.querySelector("dialog[open]"))
+      return;
     activeRecordedImage = { opener, current };
     opener.focus({ preventScroll: true });
     showRecordedImage(opener);
     imageDialog.showModal();
     recordedResize.observe(imageArea);
     recordedHistory.observe($("messages"), { childList: true, subtree: true });
-    for (const image of body.querySelectorAll(":scope > .attachment-opener > img")) {
+    for (const image of body.querySelectorAll(
+      ":scope > .attachment-opener > img",
+    )) {
       if (!image.complete) image.loading = "eager";
     }
     syncRecordedImageSize();
@@ -9401,19 +9497,79 @@ function recordedThumbnail(body, url, label, position) {
   thumbnail.loading = "lazy";
   thumbnail.decoding = "async";
   thumbnail.onload = () => {
-    if (activeRecordedImage?.opener.parentElement === body) syncRecordedImageNavigation();
+    if (activeRecordedImage?.opener.parentElement === body)
+      syncRecordedImageNavigation();
   };
   thumbnail.onerror = () => {
+    if (deferred) return;
     if (activeRecordedImage?.opener === opener) closeRecordedImage(false);
     opener.replaceWith(thumbnail);
-    if (activeRecordedImage?.opener.parentElement === body) syncRecordedImageNavigation();
+    if (activeRecordedImage?.opener.parentElement === body)
+      syncRecordedImageNavigation();
   };
-  thumbnail.src = url;
   opener.append(thumbnail);
+  if (!deferred) {
+    thumbnail.src = source;
+    return opener;
+  }
+  const loader = el("saved-image-loader", "", "Load image");
+  const sized =
+    Number.isInteger(source.width) &&
+    source.width > 0 &&
+    Number.isInteger(source.height) &&
+    source.height > 0;
+  const scale = sized
+    ? Math.min(1, 420 / source.width, 240 / source.height)
+    : 1;
+  thumbnail.width = sized ? Math.max(1, Math.round(source.width * scale)) : 144;
+  thumbnail.height = sized
+    ? Math.max(1, Math.round(source.height * scale))
+    : 80;
+  let loading,
+    retry = false;
+  opener.loadSavedImage = loader.load = () => {
+    if (loading) return loading;
+    if (!current(state, opener))
+      return Promise.reject(new Error("Reopen the image in its conversation."));
+    loader.textContent = "Loading image…";
+    loading = client
+      .readSavedImage(owner, item, source, retry)
+      .then(async (value) => {
+        if (!current(state, opener)) throw new Error("The session changed.");
+        const url =
+          item.type === "imageGeneration" ? generatedImageUrl(value) : value;
+        if (!url || !inlineImage.test(url))
+          throw new Error("This image format cannot be displayed.");
+        thumbnail.loading = "eager";
+        thumbnail.src = url;
+        try {
+          await thumbnail.decode();
+        } catch {
+          throw new Error("This saved image could not be displayed.");
+        }
+        if (!current(state, opener)) throw new Error("The session changed.");
+        loader.hidden = true;
+        opener.title = `Open ${caption.toLowerCase()}`;
+        opener.setAttribute("aria-label", opener.title);
+      })
+      .catch((error) => {
+        loading = null;
+        retry = true;
+        if (current(state, opener)) {
+          loader.textContent = "Retry image";
+          opener.title = error.message;
+          opener.setAttribute("aria-label", `Retry ${caption.toLowerCase()}`);
+        }
+        throw error;
+      });
+    return loading;
+  };
+  opener.append(loader);
   return opener;
 }
+
 function isRecordedImage(part) {
-  return part.type === "image" && inlineImage.test(part.url || "");
+  return part.type === "image" && (inlineImage.test(part.url || "") || Boolean(part.imageRef));
 }
 function userAttachment(part, inputs) {
   if (part.type === "skill" || part.type === "mention")
@@ -9421,7 +9577,7 @@ function userAttachment(part, inputs) {
       ? null
       : { label: part.name };
   if (isRecordedImage(part))
-    return { label: "Attached image", image: part.url };
+    return { label: "Attached image", image: part.url, reference: part.imageRef };
   const label =
     { image: "Image", localImage: "Image", audio: "Audio", localAudio: "Audio" }[
       part.type
@@ -9432,7 +9588,7 @@ function userAttachment(part, inputs) {
     (/^https?:\/\//i.test(part.url || "") && part.url);
   return { label, target };
 }
-function userContent(inputs = []) {
+function userContent(inputs = [], item) {
   const body = el("div", "rich user-content");
   const images = inputs.filter(isRecordedImage).length;
   let index = 0;
@@ -9445,12 +9601,12 @@ function userContent(inputs = []) {
     }
     const attachment = userAttachment(part, inputs);
     if (!attachment) continue;
-    const { label, image, target } = attachment;
+    const { label, image, reference, target } = attachment;
     if (part.type === "skill" || part.type === "mention") {
       body.append(el("code", "", label));
-    } else if (image) {
+    } else if (image || (reference && item)) {
       const position = images > 1 ? `${++index} of ${images}` : "";
-      body.append(recordedThumbnail(body, image, label, position));
+      body.append(recordedThumbnail(body, image || reference, label, position, item));
     } else {
       const entry = el("p", "file-path", label);
       if (target) entry.append(" · ", part.path ? pathLink(part.path) : target);
@@ -9733,13 +9889,13 @@ function toolContent(item, turnId) {
         appendDynamicResult(body, result, failed);
       else body.append(toolCode(result));
     }
+  } else if (item.type === "imageGeneration") {
+    const description = item.savedPath || item.revisedPrompt || item.status;
+    if (description) body.append(toolCode(description));
+    const source = item.imageRef || generatedImageUrl(item.result);
+    if (source) body.append(recordedThumbnail(body, source, "Generated image", "", item));
   } else {
-    const value =
-      item.type === "functionCallOutput"
-        ? item.output
-        : item.type === "imageGeneration"
-          ? item.savedPath || item.revisedPrompt || item.status
-          : item;
+    const value = item.type === "functionCallOutput" ? item.output : item;
     body.append(toolCode(value ?? "No output"));
   }
   return body;
@@ -10052,12 +10208,12 @@ function renderItem(
         );
       if (user && item.content.some((part) => part.type !== "text"))
         article.append(
-          userContent(item.content.filter((part) => part.type !== "text")),
+          userContent(item.content.filter((part) => part.type !== "text"), item),
         );
     } else
       article.append(
         user
-          ? userContent(item.content)
+          ? userContent(item.content, item)
           : assistantMarkdown(item.text, liveProse),
       );
     const body = article.querySelector(":scope > .rich");
