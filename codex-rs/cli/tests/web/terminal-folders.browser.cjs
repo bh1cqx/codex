@@ -12,7 +12,7 @@ async function check(browser, touch) {
   const folder = panel.getByRole("button", { name: "Show terminal folders" }), header = panel.locator("#terminal-directory");
   const dialog = page.getByRole("dialog", { name: "Terminal folders", exact: true });
   const reported = dialog.locator('[data-folder-kind="reported"]'), starting = dialog.locator('[data-folder-kind="starting"]');
-  const copyReported = reported.getByRole("button"), copyStart = starting.getByRole("button");
+  const copyReported = reported.getByRole("button", {name:"Copy reported folder",exact:true}), copyStart = starting.getByRole("button", {name:"Copy starting folder",exact:true});
   const shells = [], writes = [], turns = [], errors = [];
   const send = (i, method, params) => shells[i].send(JSON.stringify({ method, params }));
   const output = (i, text) => send(i, "web/terminal/output", { data: Buffer.from(text).toString("base64") });
