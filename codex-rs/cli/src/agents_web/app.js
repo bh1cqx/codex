@@ -9,6 +9,7 @@ import {
   canAcceptCatalogInput,
   editableQueueText,
   fullCatalogMessageText,
+  catalogPromptImageLabel,
   editPluginBindings,
   recalledPluginPrompt,
   catalogOperationLabel,
@@ -3978,9 +3979,12 @@ $("catalog-preview-path-copy").onclick = () => {
     previewPathDetails.open && previewPanel.open && previewDirectory.textContent === path;
   if (path && current()) void copyText(path, "Working directory copied", "Copy this working directory", false, current);
 };
-function previewMember(id) {
+function visiblePreviewEntry(id) {
   const entry = $(`session-entry-${id}`);
-  return entry && !entry.hidden && catalogOwner === state.catalogAccount
+  return $("session-list").contains(entry) && !entry.closest("[hidden]") ? entry : null;
+}
+function previewMember(id) {
+  return catalogOwner === state.catalogAccount && visiblePreviewEntry(id)
     ? client.catalogSessionById(id)
     : null;
 }
@@ -4073,6 +4077,7 @@ function openCatalogPreview(id, selection) {
   previewPanel.toggleAttribute("data-paging", ids.length > 1);
   $("catalog-preview-heading").textContent = selection ? "Selected sessions" : "Session preview";
   syncCatalogPreview();
+  if (!catalogPreview) return;
   previewPanel.querySelector(".catalog-preview-body").scrollTop = 0;
   previewPanel.showModal();
   fitPreviewDirectory();
@@ -4081,11 +4086,10 @@ function openCatalogPreview(id, selection) {
 function previewEntries() {
   const view = catalogPreview;
   if (!view.selected && view.visibleIds) return view.visibleIds;
-  const list = $("session-list");
   const ids = view.ids.filter((id) => {
-    const entry = $(`session-entry-${id}`);
+    const entry = visiblePreviewEntry(id);
     return (
-      entry?.parentElement === list && !entry.hidden &&
+      entry &&
       (!view.selected || (entry.hasAttribute("data-selected") && client.hasCatalogMembership(id)))
     );
   });
@@ -4241,7 +4245,12 @@ function syncCatalogPreview(calendarChanged = false) {
   if (!showUnread && document.activeElement === previewUnread)
     (previewMark.hidden ? previewOpen : previewMark).focus({ preventScroll: true });
   previewUnread.hidden = !showUnread;
-  const prompt = thread.latestPrompt;
+  const imageLabel = catalogPromptImageLabel(thread);
+  const prompt = imageLabel || thread.latestPrompt;
+  $("catalog-preview-prompt").classList.toggle(
+    "prompt-image-caption",
+    Boolean(imageLabel),
+  );
   const reply = thread.lastMessage;
   const available = prompt !== undefined || reply !== undefined;
   const errors = [];
@@ -6187,6 +6196,7 @@ function updateCatalogRowSearch(node, thread, search) {
     previous.preview === search.preview &&
     previous.operation === operation &&
     previous.latestPrompt === search.latestPrompt &&
+    previous.promptImageLabel === search.promptImageLabel &&
     previous.lastMessage === search.lastMessage &&
     previous.pairedPreview === search.pairedPreview &&
     previous.projectName === search.projectName &&
@@ -6374,7 +6384,7 @@ function updateCatalogRowSearch(node, thread, search) {
     snippet.append(progress);
   }
   for (const [label, text] of [
-    ["You", thread.latestPrompt],
+    ["You", search.promptImageLabel || thread.latestPrompt],
     ["Codex", thread.lastMessage],
   ]) {
     if (
@@ -6389,6 +6399,8 @@ function updateCatalogRowSearch(node, thread, search) {
       `snippet-line ${label === "You" ? "user" : "agent"}`,
     );
     const preview = el("bdi");
+    if (label === "You" && search.promptImageLabel)
+      preview.classList.add("prompt-image-caption");
     const found = catalogTextMatch(text, match, "compact-words");
     if (found) {
       appendSavedExcerpt(preview, text, found);
@@ -8244,6 +8256,7 @@ function renderCatalog(calendarChanged = false) {
       : match ? searchableShells?.filter(item => match.test(item.name) || match.test(item.program)) : undefined;
     if (terminalNumber !== null && !matchingShells?.length) continue;
     const visibleShells = matchingShells?.length ? matchingShells : ringingShells;
+    const promptImageLabel = catalogPromptImageLabel(thread);
     const outsideSearch = match &&
       !question &&
       !matchingShells?.length &&
@@ -8258,7 +8271,7 @@ function renderCatalog(calendarChanged = false) {
         agentName(thread),
         thread.id,
         thread.cwd,
-        thread.latestPrompt,
+        promptImageLabel || thread.latestPrompt,
         thread.lastMessage,
         operation,
         lastTurnFailed && failedTurnLabel,
@@ -8279,13 +8292,14 @@ function renderCatalog(calendarChanged = false) {
       preview: savedMatch === "title" && thread.preview,
       operation,
       latestPrompt: thread.latestPrompt,
+      promptImageLabel,
       lastMessage: thread.lastMessage,
       pairedPreview: Boolean(
         !match &&
           !draft &&
           !lastTurnFailed &&
           (key === "idle" || key === "saved") &&
-          thread.latestPrompt &&
+          (thread.latestPrompt || promptImageLabel) &&
           thread.lastMessage,
       ),
       directoryLabel: rowDirectorySuffixes.get(thread.cwd),
