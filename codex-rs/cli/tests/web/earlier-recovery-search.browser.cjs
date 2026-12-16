@@ -49,6 +49,7 @@ async function test(browser, width, scenario) {
   const history = makeHistory(),
     sessions = new Map([[owner, history]]),
     reads = [],
+    pages = [],
     writes = [],
     errors = [];
   let socket,
@@ -96,6 +97,7 @@ async function test(browser, width, scenario) {
           params.cursor,
           params.itemsView,
         );
+        pages.push({ view: params.itemsView, ids: data.data.map(turn => turn.id) });
         if (
           params.cursor &&
           params.itemsView === "full" &&
@@ -238,11 +240,16 @@ async function test(browser, width, scenario) {
     } else if (scenario === "cutoff") {
       await field.fill("shared label");
       await expect(sel.locator("option")).toHaveCount(0);
+      pages.length = 0;
       await hit(search);
       await expect(sel).toHaveValue(history[3].id);
       await expect(sel.locator("option")).toHaveCount(1);
       await expect(search).toBeHidden();
       assert.equal(await mounted(), before);
+      const bodies = pages.filter(page => page.view === "full").flatMap(page => page.ids);
+      assert(bodies.includes(history[3].id));
+      assert(bodies.every(id => history.findIndex(turn => turn.id === id) < 12),
+        "Searching before a reported failure must skip later saved bodies.");
     } else if (scenario === "retry") {
       await field.fill("absent content");
       invalid = 2;
