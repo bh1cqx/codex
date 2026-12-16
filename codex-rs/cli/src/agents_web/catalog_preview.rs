@@ -139,8 +139,62 @@ fn project_item(item: &mut Value, projection: Projection) -> Option<()> {
         && let Some(fields) = item.as_object_mut()
     {
         fields.remove("result");
+    } else if let Some(fields) = item.as_object_mut() {
+        omit_tool_bodies(fields);
     }
     Some(())
+}
+
+fn omit_tool_bodies(fields: &mut serde_json::Map<String, Value>) {
+    match fields.get("type").and_then(Value::as_str) {
+        Some("commandExecution") => {
+            fields.remove("aggregatedOutput");
+            fields.remove("webOutputTail");
+        }
+        Some("mcpToolCall") => {
+            fields.remove("arguments");
+            if let Some(result) = fields.get_mut("result")
+                && !result.is_null()
+            {
+                // The activity label uses the failure flag. Opening the conversation reads the full result.
+                let is_error = result.get("isError").and_then(Value::as_bool);
+                *result = json!({"content":[]});
+                if let Some(is_error) = is_error {
+                    result["isError"] = is_error.into();
+                }
+            }
+            if let Some(error) = fields.get_mut("error").and_then(Value::as_object_mut) {
+                error.remove("message");
+                error.remove("data");
+            }
+        }
+        Some("dynamicToolCall") => {
+            fields.remove("arguments");
+            fields.remove("contentItems");
+        }
+        Some("functionCallOutput") => {
+            fields.remove("output");
+        }
+        Some("fileChange") => {
+            if let Some(changes) = fields.get_mut("changes").and_then(Value::as_array_mut) {
+                for change in changes.iter_mut().filter_map(Value::as_object_mut) {
+                    change.remove("diff");
+                }
+            }
+        }
+        Some("collabAgentToolCall") => {
+            fields.remove("prompt");
+            if let Some(agents) = fields
+                .get_mut("agentsStates")
+                .and_then(Value::as_object_mut)
+            {
+                for agent in agents.values_mut().filter_map(Value::as_object_mut) {
+                    agent.remove("message");
+                }
+            }
+        }
+        _ => {}
+    }
 }
 
 #[cfg(test)]
@@ -265,6 +319,59 @@ mod tests {
             );
             let full = json!({"id":8,"result":original}).to_string();
             assert_eq!(browser_daemon_message(&full, &mut tab, true).unwrap(), full);
+        }
+    }
+
+    #[test]
+    fn catalog_pages_omit_tool_payloads_and_keep_activity_metadata() {
+        let expected = json!([
+            {"type":"commandExecution","id":"c","command":"cargo test","commandActions":[],"status":"inProgress","startedAtMs":20,"exitCode":null},
+            {"type":"mcpToolCall","id":"m","server":"reports","tool":"read","status":"failed","result":{"isError":true,"content":[]},"error":{}},
+            {"type":"dynamicToolCall","id":"d","namespace":"local","tool":"check","status":"completed","success":false},
+            {"type":"functionCallOutput","id":"o","name":"request_user_input","namespace":null},
+            {"type":"fileChange","id":"f","changes":[{"path":"notes.md","kind":{"type":"update"}}],"status":"inProgress"},
+            {"type":"collabAgentToolCall","id":"a","tool":"spawnAgent","status":"completed","receiverThreadIds":["child"],"agentsStates":{"child":{"status":"completed"}}}
+        ]);
+        let mut items = expected.clone();
+        items[0]["aggregatedOutput"] = json!("saved command output");
+        items[0]["webOutputTail"] = json!("saved command tail");
+        items[1]["arguments"] = json!({"input":"saved input"});
+        items[1]["result"] = json!({"content":[{"type":"text","text":"saved tool output"},{"type":"image","data":"encoded"}],"structuredContent":{"report":"saved report"},"_meta":{"body":"saved metadata"},"isError":true});
+        items[1]["error"] = json!({"message":"saved tool error"});
+        items[2]["arguments"] = json!(["saved argument"]);
+        items[2]["contentItems"] = json!([{"type":"inputText","text":"saved result"}]);
+        items[3]["output"] = json!([{"type":"inputText","text":"saved answer"}]);
+        items[4]["changes"][0]["diff"] = json!("saved diff");
+        items[5]["prompt"] = json!("saved agent prompt");
+        items[5]["agentsStates"]["child"]["message"] = json!("saved agent result");
+
+        for projection in [Projection::TurnPage, Projection::ItemPage] {
+            let page = |items: &Value| {
+                if projection == Projection::TurnPage {
+                    json!([{"id":"turn","status":"failed","error":{"message":"turn failure"},"items":items}])
+                } else {
+                    Value::Array(
+                        items
+                            .as_array()
+                            .unwrap()
+                            .iter()
+                            .map(|item| json!({"turnId":"turn","item":item,"startedAtMs":20}))
+                            .collect(),
+                    )
+                }
+            };
+            let native = json!({"id":"wire","result":{"data":page(&items),"nextCursor":"next"}});
+            let reply = project(&RequestId::Integer(7), &native.to_string(), projection).unwrap();
+            assert_eq!(
+                reply,
+                json!({"id":7,"result":{"data":page(&expected),"nextCursor":"next","catalogPreview":true}})
+            );
+            let mut tab = BrowserTab::default();
+            let ordinary = json!({"id":8,"result":native["result"]}).to_string();
+            assert_eq!(
+                browser_daemon_message(&ordinary, &mut tab, true).unwrap(),
+                ordinary
+            );
         }
     }
 
