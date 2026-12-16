@@ -25,7 +25,7 @@ function preview(threadId, directory, n, trust="trusted", mode="fork") {
     permissions:{profile:trust==="trusted"?"Workspace write":"Read only",profileId:trust==="trusted"?":workspace":":read-only",
       approvalPolicy:trust==="untrusted"?"untrusted":"on-request",approvalsReviewer:"user",workspaceRoots:[directory],networkAccess:trust==="trusted"}};
 }
-async function run(browser,engine,width,font,out) {
+async function run(browser,engine,width,font,out,readinessOnly=false) {
   const phone=width<500;
   const ctx=await browser.newContext({viewport:{width,height:780},isMobile:phone,hasTouch:phone,locale:"en-US",reducedMotion:"reduce"});
   const page=await ctx.newPage();page.setDefaultTimeout(7500);
@@ -37,7 +37,7 @@ async function run(browser,engine,width,font,out) {
     const {method:m,params,id:requestId}=request;peer=request.peer;
     if(!m){writes.push("server response");return true;}
     const respond=result=>request.peer.send(JSON.stringify({id:requestId,result}));
-    const reject=(message,code=-32000)=>request.peer.send(JSON.stringify({id:requestId,error:{code,message}}));
+    const reject=(message,code=-32000,data)=>request.peer.send(JSON.stringify({id:requestId,error:{code,message,data}}));
     if(m.startsWith(method)){
       calls.push({method:m,params});waiting.push({method:m,params,respond,reject});return true;
     }
@@ -101,10 +101,79 @@ async function run(browser,engine,width,font,out) {
           hit:n.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))};})};
     });
   }
+  async function checkReadiness() {
+    const loading = (request) =>
+      request.reject("Integrations are starting.", -32000, {
+        reason: "integrationsStarting",
+      });
+    const status = modal.locator(".directory-feedback");
+    const previews = () =>
+      calls.filter((c) => c.method === method + "preview").length;
+    const priorConfirms = confirmed().length;
+    await entry();
+    await field.fill(destination);
+    await activate(review);
+    loading(await take("preview"));
+    await expect(status).toHaveText("Waiting for session integrations…");
+    await field.fill(otherDirectory);
+    const editedCount = previews();
+    await page.waitForTimeout(600);
+    assert.equal(previews(), editedCount);
+    await expect(panel).toBeHidden();
+    await expect(review).toBeEnabled();
+    await activate(review);
+    const editedPreview = await take("preview");
+    assert.equal(editedPreview.params.directory, otherDirectory);
+    editedPreview.reject("This directory is unavailable.", -32000);
+    await expect(status).toHaveText("This directory is unavailable.");
+    const errorCount = previews();
+    await page.waitForTimeout(600);
+    assert.equal(previews(), errorCount);
+    await activate(review);
+    loading(await take("preview"));
+    await expect(status).toHaveText("Waiting for session integrations…");
+    await activate(cancel);
+    const closedCount = previews();
+    await page.waitForTimeout(600);
+    assert.equal(previews(), closedCount);
+    assert.deepEqual(writes, []);
+    assert.deepEqual(errors, []);
+    await entry();
+    await field.fill(destination);
+    await activate(review);
+    const initial = await take("preview");
+    loading(initial);
+    await expect(status).toHaveText("Waiting for session integrations…");
+    await expect(review).toBeDisabled();
+    await expect(field).toBeEditable();
+    const secondPreview = await take("preview");
+    assert.deepEqual(secondPreview.params, initial.params);
+    loading(secondPreview);
+    const thirdPreview = await take("preview");
+    assert.deepEqual(thirdPreview.params, initial.params);
+    thirdPreview.respond(preview(source, destination, ++sequence, "trusted"));
+    await expect(panel).toBeVisible();
+    assert.equal(confirmed().length, priorConfirms);
+    await activate(create);
+    loading(await take("confirm"));
+    await expect(
+      modal.getByRole("button", { name: "Check request again" }),
+    ).toBeEnabled();
+    await page.waitForTimeout(600);
+    assert.equal(confirmed().length, priorConfirms + 1);
+    await activate(cancel);
+
+    assert.deepEqual(writes, []);
+    assert.deepEqual(errors, []);
+  }
   try {
     await page.goto(origin+"/?thread="+source+"#token=fixture");
     await page.getByRole("heading",{name:"Gallery inventory",exact:true}).waitFor();
     await expect(page.locator("#message")).toBeEnabled();
+    if (readinessOnly) {
+      await checkReadiness();
+      return;
+    }
     await entry();await expect(review).toBeDisabled();
     await expect(modal.getByLabel("Full paths")).toBeChecked();
     await expect(modal.getByRole("button",{name:destination,exact:true})).toBeVisible();
@@ -245,5 +314,6 @@ async function run(browser,engine,width,font,out) {
       rows.push(await run(b,engine,w,f,out));
       if(out)fs.writeFileSync(path.join(out,engine+".json"),JSON.stringify(rows,null,2)+"\n");
     }
+    for (const width of [1360, 320]) await run(b, engine, width, 0, null, true);
   }finally{await b.close();}
 })().catch(e=>{console.error(e);process.exitCode=1;});
