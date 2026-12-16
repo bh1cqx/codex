@@ -138,6 +138,9 @@ mod processes;
 #[path = "agents_web/resources.rs"]
 mod resources;
 
+#[path = "agents_web/saved_output.rs"]
+mod saved_output;
+
 #[path = "agents_web/queue_edit.rs"]
 mod queue_edit;
 
@@ -2879,6 +2882,7 @@ struct BrowserTab {
     terminal_start_generation: u64,
     pending: HashMap<RequestId, ReplyRule>,
     saved_searches: HashSet<RequestId>,
+    output_reads: HashMap<RequestId, saved_output::Projection>,
     goal_reads: HashMap<RequestId, (String, u64)>,
     terminal_reads: HashMap<RequestId, (String, u64)>,
     readable_selection: bool,
@@ -3405,6 +3409,9 @@ impl BrowserTab {
             }
             _ => (),
         }
+        if let Some(projection) = saved_output::Projection::take(req)? {
+            self.output_reads.insert(req.id.clone(), projection);
+        }
         Ok(())
     }
 
@@ -3670,6 +3677,13 @@ fn browser_daemon_message<'a>(
     }
     tab.catalog_membership.observe(&envelope, text);
     tab.observe_directory(&envelope, text);
+    if main_connection
+        && let (None, Some(id)) = (envelope.method, &envelope.id)
+        && let Some(projection) = tab.output_reads.remove(id)
+        && let Some(projected) = projection.response(text)
+    {
+        return Some(Cow::Owned(projected));
+    }
     match (envelope.method, envelope.id) {
         (Some("fs/changed" | "web/filePreview/changed" | "web/filePreview/watchEnded"), _) => {
             return None;
