@@ -8217,6 +8217,60 @@ function catalogHistory(threads, histories, intercept) {
   };
 }
 
+test("catalog refresh keeps an observed operation until its item or turn finishes", async (t) => {
+  const rec = row("live-report", 1, { status: { type: "active", activeFlags: [] } });
+  const live = { ...turn("review", [user("prompt", "Review the report")], "inProgress"), startedAt: 100 };
+  const history = [live], index = new Map([[rec.id, history]]);
+  let pages = 0;
+  const { client, peer } = await fixture(t, catalogHistory([rec], index, (_, request) => {
+    if (request.method === "thread/items/list") pages++;
+  }));
+  const current = () => client.state.threads[0];
+  const op = () => current()?.currentOperation;
+  const first = { id: "one", type: "dynamicToolCall", tool: "check", status: "inProgress", startedAtMs: 100100 };
+  const next = { ...first, id: "two", tool: "compare", startedAtMs: 100200 };
+  const notify = (method, item, turnId = live.id) =>
+    peer.notify("item/" + method, { threadId: rec.id, turnId, item });
+  async function refresh() {
+    const count = pages;
+    rec.updatedAt++;
+    await client.refresh();
+    await until(() => pages > count && current()?.latestTurn?.id === history.at(-1).id);
+    await setImmediate();
+  }
+  await until(() => current()?.latestTurn?.id === live.id);
+  notify("started", first);
+  assert.equal(op().label, "Running check");
+  await refresh();
+  assert.equal(op()?.id, first.id);
+  notify("started", next);
+  await refresh();
+  assert.equal(op()?.id, next.id);
+  notify("completed", { ...next, status: "completed" });
+  assert.equal(op()?.id, first.id);
+  notify("started", next);
+  assert.equal(op()?.id, first.id);
+  const third = { ...next, id: "three", startedAtMs: 100300 };
+  notify("started", third);
+  notify("completed", { ...first, status: "completed" });
+  assert.equal(op()?.id, third.id);
+  live.items.push({ ...third, status: "completed", completedAtMs: 101000 });
+  await refresh();
+  assert.equal(op(), null);
+  notify("started", { ...next, id: "later" });
+  await refresh();
+  assert.equal(op()?.id, "later");
+  history.push({ ...turn("new-turn", [user("new", "Next report")], "inProgress"), startedAt: 105 });
+  await refresh();
+  assert.equal(op(), null);
+  notify("started", first);
+  assert.equal(op(), null);
+  notify("started", next, "new-turn");
+  peer.notify("turn/completed", { threadId: rec.id, turn: { ...history.at(-1), status: "interrupted" } });
+  assert.equal(op(), null);
+  assert(!peer.messages.some(request => ["thread/resume", "turn/start", "turn/steer"].includes(request.method)));
+});
+
 test("catalog operations keep only a bounded label from the newest item page and respect completions during a read", async (t) => {
   const rec = row("op", 1, { status: { type: "active", activeFlags: [] } });
   const running = {
