@@ -7300,7 +7300,8 @@ dialog h2 {
   max-height: min(25vh, 10em);
   overflow: auto;
 }
-#dialog-body .checkpoint-restore {
+#dialog-body .checkpoint-restore,
+#dialog-body .recovery-item-filter {
   display: flex;
   align-items: center;
   gap: 8px;
@@ -7324,7 +7325,7 @@ dialog h2 {
 .recovery-dialog > button { justify-self: start; }
 #notice-recovery { flex: none; font-size: inherit; text-decoration: underline; }
 @media (pointer: coarse) {
-  .conversation-block button, .recovery-dialog button { min-height: 44px; }
+  .conversation-block button, .recovery-dialog button, .recovery-item-filter { min-height: 44px; }
 }
 .new-session-options {
   margin-block-start: 12px;
