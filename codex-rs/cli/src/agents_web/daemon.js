@@ -8612,14 +8612,25 @@ export function createAgentClient({
     const readTurns = new WeakSet();
     return {
       cursor: olderCursor,
-      async read(cursor, signal) {
+      async read(cursor, signal, throughTurnId) {
         verify();
-        const page = await readScanPage(
-          "thread/turns/list",
-          { ...conversationPage(HISTORY, activeSideStorage, false), threadId, cursor },
-          signal,
-        );
+        const params = throughTurnId
+          ? { ...HISTORY, itemsView: "notLoaded", threadId, cursor }
+          : { ...conversationPage(HISTORY, activeSideStorage, false), threadId, cursor };
+        let page = await readScanPage("thread/turns/list", params, signal);
         verify();
+        if (throughTurnId) {
+          const index = page.data.findIndex((turn) => turn.id === throughTurnId);
+          if (index >= 0 && index < page.data.length - 1) {
+            // Get the opaque cursor immediately after the reported turn using headers alone.
+            page = await readScanPage("thread/turns/list", { ...params, limit: index + 1 }, signal);
+            verify();
+            if (page.data.at(-1)?.id !== throughTurnId)
+              throw new Error("The saved history changed. Search earlier turns again.");
+          }
+          signal.throwIfAborted();
+          return { data: page.data, nextCursor: page.nextCursor };
+        }
         signal.throwIfAborted();
         rememberSavedPage(page, cursor);
         const data = page.data.map((turn) => {
