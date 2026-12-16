@@ -10514,6 +10514,64 @@ test("unconfirmed temporary side drafts follow their original owner through hidd
   assert.equal(events.filter((e) => e.status === "recover").length, 1);
 });
 
+test("author filters use a compatible item read when an older web gateway declines image references", async (t) => {
+  const hits = ["first", "second"].map((turnId) => ({ turnId, itemId: "u" }));
+  const reads = [];
+  let error = { code: -32601, message: "Unsupported browser request" },
+    held;
+  const { client, peer } = await fixture(t, (p, q) => {
+    if (q.method === "initialize") p.respond(q, { userAgent: "test/0.178.0" });
+    else if (q.method === "thread/resume")
+      p.respond(q, {
+        thread: row(q.params.threadId),
+        initialTurnsPage: page([
+          turn("latest", [user("latest-user", "Latest")]),
+        ]),
+      });
+    else if (q.method === "thread/searchOccurrences") p.respond(q, page(hits));
+    else if (q.method === "thread/items/read") {
+      reads.push(q.params);
+      if (q.params.deferImages && !error) held = q;
+      else if (q.params.deferImages) p.receive({ id: q.id, error });
+      else
+        p.respond(q, {
+          data: [{ turnId: q.params.turnId, item: user("u", "Text") }],
+        });
+    } else return false;
+    return true;
+  });
+  await client.openThread("one");
+  const params = (turnId) => ({ threadId: "one", turnId, itemIds: ["u"] });
+  const search = () =>
+    client.searchMessages("one", "Text", null, "userMessage");
+  assert.deepEqual((await search()).data, hits);
+  assert.deepEqual(reads, [
+    { ...params("first"), deferImages: true },
+    params("first"),
+    params("second"),
+  ]);
+
+  reads.length = 0;
+  error = {
+    code: -32602,
+    message: "Open the session before searching its messages.",
+  };
+  await assert.rejects(search(), /Open the session/);
+  assert.equal(reads.length, 1);
+
+  reads.length = 0;
+  error = null;
+  const abandoned = search();
+  await until(() => held);
+  await client.openThread("two");
+  peer.receive({
+    id: held.id,
+    error: { code: -32601, message: "Unsupported browser request" },
+  });
+  await assert.rejects(abandoned, /session changed/);
+  assert.equal(reads.length, 1);
+});
+
 test("historical search jumps validate the inclusive cursor, preserve the live suffix, and discard stale owners", async (t) => {
   const old = turn("old", [assistant("match", "old match")]),
     latest = turn("latest", [user("latest-u", "Latest")]);
