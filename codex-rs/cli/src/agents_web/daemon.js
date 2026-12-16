@@ -3132,6 +3132,13 @@ export function createAgentClient({
     };
   }
 
+  function catalogTurnSupersedes(next, prior) {
+    if (!next || !prior) return false;
+    if (next.id === prior.id)
+      return prior.status === "inProgress" && ["completed", "failed", "interrupted"].includes(next.status);
+    return Number.isFinite(next.startedAt) && Number.isFinite(prior.startedAt) && next.startedAt > prior.startedAt;
+  }
+
   function currentCatalogTool(live, saved = null) {
     let current = saved?.turnId === live.turn.id && !live.finished.has(saved.id) ? saved : null;
     for (const tool of live.running.values()) {
@@ -3315,20 +3322,30 @@ export function createAgentClient({
       turnCursors.add(turnCursor);
     } while (turnCursor && !complete());
     if (!current()) return null;
-    const live = liveCatalogTurns.get(row.id);
-    if (live && row.status.type === "active") {
-      const latest = job.latestTurn;
-      if (latest?.id === live.turn.id && latest.status === "inProgress") {
-        // An in-progress snapshot can omit a tool whose start this tab already saw.
-        for (const id of finishedTools) {
-          if (live.running.delete(id)) live.finished.add(id);
+    let live = liveCatalogTurns.get(row.id);
+    const latest = job.latestTurn;
+    if (row.status.type === "active" && latest) {
+      if (live && live.turn.id !== latest.id && catalogTurnSupersedes(live.turn, latest)) {
+        job.latestTurn = live.turn;
+        operation = currentCatalogTool(live);
+      } else {
+        if (live && (latest.id !== live.turn.id || latest.status !== "inProgress") &&
+            (live === liveAtStart || catalogTurnSupersedes(latest, live.turn))) {
+          liveCatalogTurns.delete(row.id);
+          live = null;
         }
-        operation = currentCatalogTool(live, operation);
-      } else if (latest && live === liveAtStart) {
-        if (latest.id !== live.turn.id && latest.startedAt != null && latest.startedAt < live.turn.startedAt) {
-          job.latestTurn = live.turn;
-          operation = currentCatalogTool(live);
-        } else liveCatalogTurns.delete(row.id);
+        if (!live && latest.status === "inProgress" && finishedTools.size) {
+          live = { turn: latest, running: new Map(), finished: new Set() };
+          liveCatalogTurns.set(row.id, live);
+        }
+        if (latest.status === "inProgress" && live?.turn.id === latest.id) {
+          // Keep saved completions even if their start notifications are still in flight.
+          for (const id of finishedTools) {
+            live.running.delete(id);
+            live.finished.add(id);
+          }
+          operation = currentCatalogTool(live, operation);
+        }
       }
     }
     return {
@@ -3672,12 +3689,20 @@ export function createAgentClient({
         if (!exchange || !current()) return;
         if (job.operationFields) {
           const observed = job.operationFields;
-          if (
+          const savedTurn = exchange.snippet.latestTurn;
+          if (!catalogTurnSupersedes(savedTurn, observed.latestTurn) && (
             observed.latestTurn ||
             !observed.currentOperation ||
-            observed.currentOperation.turnId === exchange.snippet.latestTurn?.id
-          )
+            observed.currentOperation.turnId === savedTurn?.id
+          )) {
+            const savedTool = exchange.snippet.currentOperation;
             Object.assign(exchange.snippet, observed);
+            // The reply can already contain the completion for a start received during this read.
+            const tool = observed.currentOperation;
+            const live = tool && liveCatalogTurns.get(row.id);
+            if (tool && live?.turn.id === tool.turnId && live.finished.has(tool.id))
+              exchange.snippet.currentOperation = savedTool;
+          }
         }
         // Recency has second precision. Recheck recent/active rows to catch changes in the same second.
         const recent =
