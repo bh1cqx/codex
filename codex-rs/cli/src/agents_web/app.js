@@ -384,6 +384,14 @@ const client = createAgentClient({
       newHistoryMessages.add(`${turn}/${item}`);
   },
   observeCatalogMessage,
+  expandedCatalogMessageIds(owner) {
+    if (catalogPreview?.id !== owner) return [];
+    return ["prompt", "reply"].flatMap((role) => {
+      const target = $(`catalog-preview-${role}-read`).messageTarget;
+      return target?.owner === owner && target.item && (target.loading || target.text !== undefined)
+        ? [target.item] : [];
+    });
+  },
   observeCatalogFailure(owner, turn, message) {
     if (catalogPreview?.id !== owner) return;
     const target = $("catalog-preview-reason-read").messageTarget;
