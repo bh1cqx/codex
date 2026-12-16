@@ -1,7 +1,8 @@
-//! Keep legacy catalog message previews independent of tool output sizes.
+//! Project saved history into session-list previews without changing conversation reads.
 use super::JSONRPCRequest;
 use super::RequestId;
 use super::ThreadId;
+use super::prefixed_browser_id;
 use super::rpc_error;
 use serde::Deserialize;
 use serde_json::Value;
@@ -10,7 +11,48 @@ use serde_json::json;
 pub(super) const METHOD: &str = "web/catalog/latestTurnPreview";
 pub(super) const PREFIX: &str = "web-catalog-preview:";
 
+const TURN_PAGE_PREFIX: &str = "web-catalog-preview:turns:";
+const ITEM_PAGE_PREFIX: &str = "web-catalog-preview:items:";
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Projection {
+    LatestTurn,
+    TurnPage,
+    ItemPage,
+}
+
+pub(super) fn browser_id(wire_id: &RequestId) -> Option<(RequestId, Projection)> {
+    for (prefix, projection) in [
+        (TURN_PAGE_PREFIX, Projection::TurnPage),
+        (ITEM_PAGE_PREFIX, Projection::ItemPage),
+        (PREFIX, Projection::LatestTurn),
+    ] {
+        if let Some(id) = prefixed_browser_id(wire_id, prefix) {
+            return Some((id, projection));
+        }
+    }
+    None
+}
+
 pub(super) fn prepare(request: &mut JSONRPCRequest) -> Result<(), &'static str> {
+    if request.method != METHOD {
+        let prefix = match request.method.as_str() {
+            "thread/turns/list" => TURN_PAGE_PREFIX,
+            "thread/items/list" => ITEM_PAGE_PREFIX,
+            _ => return Ok(()),
+        };
+        if request
+            .params
+            .as_mut()
+            .and_then(Value::as_object_mut)
+            .and_then(|params| params.remove("webCatalogPreview"))
+            == Some(Value::Bool(true))
+        {
+            request.id = RequestId::String(format!("{prefix}{}", json!(request.id)));
+        }
+        return Ok(());
+    }
+
     #[derive(Deserialize)]
     #[serde(rename_all = "camelCase", deny_unknown_fields)]
     struct Params {
@@ -30,14 +72,14 @@ pub(super) fn prepare(request: &mut JSONRPCRequest) -> Result<(), &'static str> 
     Ok(())
 }
 
-pub(super) fn response(id: &RequestId, text: &str) -> String {
-    project(id, text).map_or_else(
+pub(super) fn response(id: &RequestId, text: &str, projection: Projection) -> String {
+    project(id, text, projection).map_or_else(
         || rpc_error(Some(id), -32603, "Invalid catalog turn preview."),
         |reply| reply.to_string(),
     )
 }
 
-fn project(id: &RequestId, text: &str) -> Option<Value> {
+fn project(id: &RequestId, text: &str, projection: Projection) -> Option<Value> {
     let mut reply: Value = serde_json::from_str(text).ok()?;
     let envelope = reply.as_object_mut()?;
     envelope.insert("id".to_owned(), json!(id));
@@ -45,25 +87,60 @@ fn project(id: &RequestId, text: &str) -> Option<Value> {
         return (error.is_object() && !envelope.contains_key("result")).then_some(reply);
     }
     let result = envelope.get_mut("result")?.as_object_mut()?;
-    let turns = result.get_mut("data")?.as_array_mut()?;
-    if turns.len() > 1 {
+    let rows = result.get_mut("data")?.as_array_mut()?;
+    if projection == Projection::LatestTurn && rows.len() > 1 {
         return None;
     }
-    for turn in turns {
-        let turn = turn.as_object_mut()?;
-        turn.remove("itemsView");
-        for item in turn.get_mut("items")?.as_array_mut()? {
-            let item = item.as_object_mut()?;
-            let kind = item.get("type")?.as_str()?;
-            item.get("id")?.as_str()?;
-            if !matches!(kind, "userMessage" | "agentMessage") {
-                // The catalog also uses the last item's identity to invalidate cached snippets.
-                item.retain(|key, _| key == "id" || key == "type");
+    for row in rows {
+        if projection == Projection::ItemPage {
+            project_item(row.get_mut("item")?, projection)?;
+        } else {
+            let turn = row.as_object_mut()?;
+            turn.remove("itemsView");
+            for item in turn.get_mut("items")?.as_array_mut()? {
+                project_item(item, projection)?;
             }
         }
     }
     result.insert("catalogPreview".to_owned(), true.into());
     Some(reply)
+}
+
+fn project_item(item: &mut Value, projection: Projection) -> Option<()> {
+    if projection == Projection::LatestTurn {
+        let fields = item.as_object_mut()?;
+        let kind = fields.get("type")?.as_str()?;
+        fields.get("id")?.as_str()?;
+        if !matches!(kind, "userMessage" | "agentMessage") {
+            // The catalog uses the last item's identity to invalidate cached snippets.
+            fields.retain(|key, _| key == "id" || key == "type");
+            return Some(());
+        }
+    }
+    if item["type"] == "userMessage" {
+        if let Some(content) = item.get_mut("content").and_then(Value::as_array_mut) {
+            for part in content {
+                if part["type"] == "image"
+                    && part["url"]
+                        .as_str()
+                        .and_then(|url| url.split_once(':'))
+                        .is_some_and(|(scheme, _)| scheme.eq_ignore_ascii_case("data"))
+                    && let Some(image) = part.as_object_mut()
+                {
+                    // Keep the image entry when classifying mixed-content prompts.
+                    image.remove("url");
+                }
+            }
+        }
+    } else if item["type"] == "imageGeneration"
+        && item["result"]
+            .as_str()
+            .is_some_and(|result| !result.is_empty())
+        && let Some(fields) = item.as_object_mut()
+    {
+        fields.remove("result");
+    }
+    Some(())
 }
 
 #[cfg(test)]
@@ -91,7 +168,8 @@ mod tests {
             wire["params"],
             json!({"threadId":id,"limit":1,"sortDirection":"desc","itemsView":"full"})
         );
-        let first = json!({"type":"userMessage","id":"u1","content":[{"type":"text","text":"Original request"}]});
+        let first = json!({"type":"userMessage","id":"u1","content":[{"type":"text","text":"Original request"},{"type":"image","url":"DATA:image/png;base64,Y2hhcnQ="}]});
+        let preview_first = json!({"type":"userMessage","id":"u1","content":[{"type":"text","text":"Original request"},{"type":"image"}]});
         let steer = json!({"type":"userMessage","id":"u2","content":[{"type":"text","text":"Revised request"}]});
         let answer =
             json!({"type":"agentMessage","id":"a","text":"Latest reply","phase":"final_answer"});
@@ -108,7 +186,7 @@ mod tests {
         assert_eq!(
             projected,
             json!({"id":original,"result":{"catalogPreview":true,"nextCursor":"older",
-            "data":[{"id":"turn","status":"failed","error":outcome,"completedAt":12,"items":[first,
+            "data":[{"id":"turn","status":"failed","error":outcome,"completedAt":12,"items":[preview_first,
                 {"type":"commandExecution","id":"c"},steer,{"type":"mcpToolCall","id":"m"},answer,{"type":"reasoning","id":"r"}]}]}})
         );
         let normal = json!({"id":9,"result":{"data":[turn],"nextCursor":"older"}}).to_string();
@@ -116,6 +194,78 @@ mod tests {
             browser_daemon_message(&normal, &mut tab, true).unwrap(),
             normal
         );
+    }
+
+    #[test]
+    fn catalog_turn_and_item_pages_omit_image_bytes_and_preserve_other_fields() {
+        let mut tab = BrowserTab::default();
+        let id = ThreadId::new();
+        let text = json!({"type":"text","text":"The chart is ready."});
+        let image =
+            json!({"type":"image","url":"data:image/png;base64,Y2hhcnQ=","detail":"original"});
+        let linked = json!({"type":"image","url":"https://example.invalid/chart.png"});
+        let reference = json!({"type":"image","imageRef":{"turnId":"t","itemId":"user","index":3}});
+        let user = json!({"type":"userMessage","id":"user","content":[text,image,linked,reference],"clientId":"client"});
+        let generated = json!({"type":"imageGeneration","id":"output","status":"completed","result":"cGF5bG9hZA=="});
+        let running = json!({"type":"commandExecution","id":"command","command":"build","status":"inProgress"});
+        let projected_user = json!({"type":"userMessage","id":"user","content":[text,{"type":"image","detail":"original"},linked,reference],"clientId":"client"});
+        let projected_output = json!({"type":"imageGeneration","id":"output","status":"completed"});
+        for method in ["thread/turns/list", "thread/items/list"] {
+            let params = json!({"threadId":id,"cursor":"next","limit":8,"sortDirection":"desc"});
+            let mut selected = params.clone();
+            selected["webCatalogPreview"] = true.into();
+            let request = json!({"id":7,"method":method,"params":selected});
+            let Ok(Some(BrowserRequest::Forward(forwarded))) =
+                client_message(&request.to_string(), &mut tab, "/tmp")
+            else {
+                panic!("expected the original history method");
+            };
+            let wire: Value = serde_json::from_str(&forwarded).unwrap();
+            assert_eq!(wire["method"], method);
+            assert_eq!(wire["params"], params);
+            let wire_id: RequestId = serde_json::from_value(wire["id"].clone()).unwrap();
+            assert_eq!(
+                tab.interrupted_read_id(&wire_id),
+                Some(RequestId::Integer(7))
+            );
+            let page = |user: &Value, output: &Value, projected: bool| {
+                let rows = if method == "thread/items/list" {
+                    json!([{"turnId":"t","item":user,"completedAtMs":5},{"turnId":"t","item":output},{"turnId":"t","item":running}])
+                } else {
+                    let mut turn =
+                        json!({"id":"t","status":"inProgress","items":[user,output,running]});
+                    if !projected {
+                        turn["itemsView"] = "full".into();
+                    }
+                    json!([turn,{"id":"earlier","items":[]}])
+                };
+                let mut result =
+                    json!({"data":rows,"nextCursor":"next page","backwardsCursor":"previous"});
+                if projected {
+                    result["catalogPreview"] = true.into();
+                }
+                result
+            };
+            let original = page(&user, &generated, false);
+            let reply = json!({"id":wire["id"],"result":original}).to_string();
+            let text = browser_daemon_message(&reply, &mut tab, true).unwrap();
+            let preview: Value = serde_json::from_str(&text).unwrap();
+            assert_eq!(
+                preview,
+                json!({"id":7,"result":page(&projected_user,&projected_output,true)})
+            );
+            let failed = json!({"id":wire["id"],"error":{"code":-32000,"message":"Read failed"}})
+                .to_string();
+            let error: Value =
+                serde_json::from_str(&browser_daemon_message(&failed, &mut tab, true).unwrap())
+                    .unwrap();
+            assert_eq!(
+                error,
+                json!({"id":7,"error":{"code":-32000,"message":"Read failed"}})
+            );
+            let full = json!({"id":8,"result":original}).to_string();
+            assert_eq!(browser_daemon_message(&full, &mut tab, true).unwrap(), full);
+        }
     }
 
     #[test]
@@ -138,16 +288,23 @@ mod tests {
         let forbidden = json!({"id":wire,"method":"thread/list","params":{}});
         assert!(client_message(&forbidden.to_string(), &mut tab, "/tmp").is_err());
         let failed = json!({"id":wire,"error":{"code":-32000,"message":"Read failed"}});
-        let error: Value =
-            serde_json::from_str(&response(&RequestId::Integer(12), &failed.to_string())).unwrap();
+        let error: Value = serde_json::from_str(&response(
+            &RequestId::Integer(12),
+            &failed.to_string(),
+            Projection::LatestTurn,
+        ))
+        .unwrap();
         assert_eq!(error, json!({"id":12,"error":failed["error"]}));
         for invalid in [
             json!({"id":wire,"result":{"data":[{"items":[{"unrelated":"payload"}]}]}}),
             json!({"id":wire,"error":failed["error"],"result":{"data":[]}}),
         ] {
-            let error: Value =
-                serde_json::from_str(&response(&RequestId::Integer(12), &invalid.to_string()))
-                    .unwrap();
+            let error: Value = serde_json::from_str(&response(
+                &RequestId::Integer(12),
+                &invalid.to_string(),
+                Projection::LatestTurn,
+            ))
+            .unwrap();
             assert_eq!(error["id"], 12);
             assert_eq!(error["error"]["code"], -32603);
         }
