@@ -967,6 +967,7 @@
                     questions. You handle approvals and secrets.</small
                   >
                 </button>
+                <button type="button" role="menuitem" tabindex="-1" data-action="statusline" aria-haspopup="dialog">Status line…</button>
                 <button type="button" role="menuitem" tabindex="-1" data-action="recover-history"
                   aria-haspopup="dialog" hidden>Review recovery points…</button>
                 <button
@@ -1472,6 +1473,7 @@
               </button>
             </div>
           </form>
+          <div id="provider-statusline" class="reading-width" role="region" aria-label="Custom status line" hidden></div>
         </div>
       </section>
       <section id="duo-diff" aria-label="Diff" hidden></section>
@@ -2767,6 +2769,17 @@
         <button id="reconnect-proceed" type="button" class="primary">
           Discard and reconnect
         </button>
+      </div>
+    </dialog>
+    <dialog id="statusline-picker" aria-labelledby="statusline-title">
+      <h2 id="statusline-title">Status line</h2>
+      <label for="statusline-provider">Footer provider</label>
+      <select id="statusline-provider" class="answer-field"></select>
+      <p id="statusline-picker-message" role="status"></p>
+      <div id="statusline-picker-actions">
+        <button id="statusline-refresh" class="secondary" type="button">Refresh providers</button>
+        <button id="statusline-cancel" class="secondary" type="button">Cancel</button>
+        <button id="statusline-apply" class="primary" type="button" disabled>Use status line</button>
       </div>
     </dialog>
     <dialog id="recorded-image" aria-labelledby="recorded-image-title">
