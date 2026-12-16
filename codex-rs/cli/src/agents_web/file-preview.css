@@ -380,6 +380,31 @@
   background: transparent;
   cursor: zoom-in;
 }
+.attachment-opener:has(saved-image-loader) {
+  position: relative;
+}
+.attachment-opener > img[width][height] {
+  height: auto;
+}
+.attachment-opener:has(saved-image-loader:not([hidden])) > img {
+  visibility: hidden;
+}
+saved-image-loader:not([hidden]) {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  border-radius: 4px;
+  background: var(--subtle);
+  color: var(--muted);
+}
+#recorded-image-area > img[hidden] {
+  display: none;
+}
+#recorded-image-state {
+  margin: auto;
+  padding: 1rem;
+}
 #recorded-image[open] {
   display: grid;
   grid-template-rows: auto minmax(0, 1fr);
