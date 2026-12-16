@@ -910,6 +910,10 @@ fn transcript_search_and_item_reads_require_the_selected_thread() -> anyhow::Res
             "thread/items/read",
             json!({"threadId":"selected", "turnId":"turn", "itemIds":["item"]}),
         ),
+        (
+            "thread/items/read",
+            json!({"threadId":"selected", "turnId":"turn", "itemIds":["item"], "deferImages":true}),
+        ),
     ] {
         let request = |params: Value| json!({"id":1,"method":method,"params":params}).to_string();
         assert!(matches!(
@@ -923,6 +927,11 @@ fn transcript_search_and_item_reads_require_the_selected_thread() -> anyhow::Res
         extra["includeHidden"] = json!(true);
         assert!(client_message(&request(extra), &mut tab, "/fixture").is_err());
     }
+    let bad_image_option = json!({
+        "id": 2, "method": "thread/items/read",
+        "params": {"threadId":"selected", "turnId":"turn", "itemIds":["item"], "deferImages":"yes"}
+    });
+    assert!(client_message(&bad_image_option.to_string(), &mut tab, "/fixture").is_err());
     Ok(())
 }
 
