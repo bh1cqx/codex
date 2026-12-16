@@ -20002,9 +20002,10 @@ function showConversationRecovery(reportedId, block) {
       jumpToTurn(owner, { turnId: select.value }, visit, () => modal.close()),
     );
   });
-  let readingOutput = false, outputError = "";
+  let readingOutput = false;
+  const outputErrors = new Map();
   const retryOutput = button("Retry saved output", "secondary", () => {
-    outputError = "";
+    outputErrors.clear();
     refresh();
   });
   retryOutput.hidden = true;
@@ -20095,7 +20096,7 @@ function showConversationRecovery(reportedId, block) {
         progress = `Searching earlier turns… ${scan.checked} checked.`;
         refresh();
         const cursor = scan.cursor;
-        const page = await source.read(cursor, controller.signal);
+        const page = await source.read(cursor, controller.signal, scan.skipToReport ? reportedId : null);
         if (!current()) return;
         if (
           page.nextCursor &&
@@ -20168,16 +20169,11 @@ function showConversationRecovery(reportedId, block) {
       modal.close();
       return;
     }
-    // Recovery searches the saved item bodies as well as prompts and replies.
-    const pendingOutput = checkpointTurns().find((turn) => turn.items.some((item) => item.webOutputDeferred));
-    if (pendingOutput && !readingOutput && !outputError && owns() && state.connection === "connected") {
-      readingOutput = true;
-      client.loadSavedToolOutputs(owner, pendingOutput.id, pendingOutput.items.filter((item) => item.webOutputDeferred).slice(0, 100))
-        .catch((error) => { if (owns()) outputError = error.message; })
-        .finally(() => { readingOutput = false; if (owns()) refresh(); });
-    }
-    retryOutput.hidden = !outputError || state.connection !== "connected";
     const query = queryText();
+    const loaded = checkpointTurns();
+    const turns = reportedId
+      ? loaded.slice(0, loaded.findIndex((turn) => turn.id === reportedId) + 1)
+      : loaded;
     if (
       state.turns !== previousTurns ||
       state.historyTurn !== previousEarlier ||
@@ -20185,11 +20181,6 @@ function showConversationRecovery(reportedId, block) {
       previousMatches !== earlierMatches.size
     ) {
       const choice = select.value || reportedId;
-      let turns = checkpointTurns();
-      if (reportedId) {
-        const end = turns.findIndex((turn) => turn.id === reportedId);
-        turns = end < 0 ? [] : turns.slice(0, end + 1);
-      }
       const options = [];
       const loadedIds = new Set(turns.map((turn) => turn.id));
       const saved = [...earlierMatches.values()]
@@ -20230,8 +20221,23 @@ function showConversationRecovery(reportedId, block) {
       previousMatches = earlierMatches.size;
     }
     selected =
-      checkpointTurns().find((turn) => turn.id === select.value) ??
+      turns.find((turn) => turn.id === select.value) ??
       earlierMatches.get(select.value)?.turn;
+    // Read the preview first. A text search also needs output from the other eligible turns.
+    const needsOutput = (turn) => turn.items.some((item) => item.webOutputDeferred);
+    const pending = query ? turns.filter((turn) => turn !== selected && needsOutput(turn)).reverse() : [];
+    if (selected && needsOutput(selected)) pending.unshift(selected);
+    const next = pending.find((turn) => !outputErrors.has(turn.id));
+    const failed = pending.find((turn) => outputErrors.has(turn.id));
+    const outputError = failed && outputErrors.get(failed.id);
+    if (next && !readingOutput && owns() && state.connection === "connected") {
+      readingOutput = true;
+      const batch = next.items.filter((item) => item.webOutputDeferred).slice(0, 100);
+      client.loadSavedToolOutputs(owner, next.id, batch)
+        .catch((error) => { if (owns()) outputErrors.set(next.id, error?.message || "Could not read saved tool output."); })
+        .finally(() => { readingOutput = false; if (owns()) refresh(); });
+    }
+    retryOutput.hidden = !outputError || state.connection !== "connected";
     if (selected !== previewed || query !== previewQuery) {
       preview.replaceChildren();
       otherItems = [];
@@ -20290,8 +20296,8 @@ function showConversationRecovery(reportedId, block) {
       !["completed", "failed", "interrupted"].includes(selected?.status) ||
       sending.has(owner);
     const message =
-      outputError || (readingOutput && "Loading saved tool output…") ||
-      (pendingOutput && state.connection !== "connected" && "Reconnect to load saved tool output.") ||
+      outputError || (next && readingOutput && "Loading saved tool output…") ||
+      (pending.length && state.connection !== "connected" && "Reconnect to load saved tool output.") ||
       progress ||
       (selected
         ? "A fork keeps the original session. Both actions exclude the selected turn and all later turns."
