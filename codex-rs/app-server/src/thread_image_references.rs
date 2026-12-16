@@ -142,7 +142,8 @@ fn image_ref(
     }
 }
 
-fn project_item(turn_id: &str, item: ThreadItem) -> ThreadListItem {
+/// Project eligible inline images into the saved references used by the history API.
+pub fn project_item(turn_id: &str, item: ThreadItem) -> ThreadListItem {
     let payload = match item.payload {
         ThreadItemPayload::UserMessage {
             id,
@@ -264,7 +265,8 @@ pub(crate) fn project_summaries(
     }
 }
 
-pub(crate) fn read_image(
+/// Read one upload or generated result at its saved content position.
+pub fn read_image(
     item: ThreadItemPayload,
     index: usize,
     key: Option<&str>,
