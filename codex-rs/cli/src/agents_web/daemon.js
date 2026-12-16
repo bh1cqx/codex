@@ -2481,6 +2481,8 @@ export function createAgentClient({
     }
   }
   let olderCursor, olderRequest, initialHistory;
+  const outputCursors = new WeakMap();
+  const outputReads = new WeakMap();
   const visitedHistoryCursors = new Set();
   let details = new Map();
   let catalogPreviewUnsupported = false;
@@ -7354,7 +7356,7 @@ export function createAgentClient({
             {
               threadId: id,
               excludeTurns: true,
-              ...(!filePreviewOnly && { initialTurnsPage: history }),
+              ...(!filePreviewOnly && { initialTurnsPage: conversationPage(history, sideStorage) }),
             },
             (result) => {
               if (socket !== peer || (fromOrigin && account !== catalogAccount))
@@ -7435,7 +7437,7 @@ export function createAgentClient({
           verify(metadata.thread);
           const page = filePreviewOnly
             ? null
-            : await request("thread/turns/list", { threadId: id, ...history });
+            : await request("thread/turns/list", { threadId: id, ...conversationPage(history, sideStorage) });
           if (!current() || (fromOrigin && !(await fromOrigin.verifyRead())))
             return;
           show(
@@ -7664,7 +7666,7 @@ export function createAgentClient({
           try {
             page = await request("thread/turns/list", {
               threadId: id,
-              ...HISTORY,
+              ...conversationPage(HISTORY),
             });
           } catch (error) {
             if (!current()) return null;
@@ -8234,7 +8236,7 @@ export function createAgentClient({
     job.promise = request("thread/turns/list", {
       threadId: state.selectedId,
       cursor,
-      ...HISTORY,
+      ...conversationPage(HISTORY, activeSideStorage),
       limit,
     })
       .then((page) => {
@@ -8253,6 +8255,9 @@ export function createAgentClient({
             "Codex returned a repeated history cursor. Retry loading earlier turns.",
           );
         const loaded = new Set(state.turns.map((turn) => turn.id));
+        for (const turn of page.data)
+          for (const item of turn.items)
+            if (item.webOutputDeferred) outputCursors.set(item, cursor);
         state.turns = [
           ...page.data
             .toReversed()
@@ -8320,6 +8325,146 @@ export function createAgentClient({
     };
     verify();
     return verify;
+  }
+
+  function conversationPage(page, storage) {
+    return storage !== "temporary" && daemonVersionAtLeast(daemonVersion, 178)
+      ? { ...page, webToolOutput: true }
+      : page;
+  }
+
+  async function readLegacyOutput(threadId, turnId, itemIds, start, current) {
+    // The legacy store supplies turn cursors but has no item-by-ID method.
+    const seen = new Set();
+    let cursor = start;
+    do {
+      current();
+      const page = await request("thread/turns/list", {
+        threadId,
+        ...HISTORY,
+        cursor,
+        webToolOutput: { turnId, itemIds },
+      });
+      current();
+      if (typeof page.matchedTurn === "boolean") {
+        if (page.matchedTurn) return page.data;
+      } else {
+        // An older gateway can return the ordinary full turn page.
+        const turn = page.data.find((row) => row.id === turnId);
+        if (turn)
+          return turn.items
+            .filter((item) => itemIds.includes(item.id))
+            .map((item) => ({ turnId, item }));
+      }
+      seen.add(cursor);
+      cursor = page.nextCursor;
+      if (cursor && seen.has(cursor))
+        throw new Error("The session returned a repeated history cursor.");
+    } while (cursor);
+    return null;
+  }
+
+  async function savedTurnOutputs(threadId, turnId, ids, start, current) {
+    if (start) {
+      try {
+        const rows = await readLegacyOutput(
+          threadId,
+          turnId,
+          ids,
+          start,
+          current,
+        );
+        if (rows) return rows;
+      } catch (error) {
+        if (
+          !/cursor/i.test(error.message) ||
+          ![-32600, -32602].includes(error.code)
+        )
+          throw error;
+        current();
+      }
+    }
+    return (
+      (await readLegacyOutput(threadId, turnId, ids, undefined, current)) ?? []
+    );
+  }
+
+  async function readSavedToolOutputs(threadId, turnId, items) {
+    const current = historyAccess(
+      threadId,
+      "The session changed. Reopen the saved output.",
+    );
+    const turn =
+      state.turns.find((row) => row.id === turnId) ??
+      (state.historyTurn?.id === turnId ? state.historyTurn : null);
+    if (!turn || items.some((item) => !turn.items.includes(item)))
+      throw new Error("The saved item changed. Reopen its output.");
+    const ids = items.map((item) => item.id);
+    const rows =
+      state.thread.historyMode === "paginated"
+        ? (await request("thread/items/read", { threadId, turnId, itemIds: ids }))
+            .data
+        : await savedTurnOutputs(
+            threadId,
+            turnId,
+            ids,
+            outputCursors.get(items[0]),
+            current,
+          );
+    current();
+    const replacements = new Map();
+    for (const before of items) {
+      const full = rows.find(
+        (row) => row.turnId === turnId && row.item?.id === before.id,
+      )?.item;
+      if (
+        full?.type !== before.type ||
+        full.completedAtMs !== before.completedAtMs ||
+        (full.type === "commandExecution"
+          ? typeof full.aggregatedOutput !== "string"
+          : !Array.isArray(full.result?.content))
+      )
+        throw new Error(
+          "The saved output is unavailable. Reopen the session to refresh its history.",
+        );
+      const { webOutputDeferred, webOutputTail, ...after } = before;
+      if (full.type === "commandExecution")
+        after.aggregatedOutput = full.aggregatedOutput;
+      else after.result = full.result;
+      replacements.set(before, after);
+    }
+    function replace(turn) {
+      if (
+        turn?.id !== turnId ||
+        !turn.items.some((item) => replacements.has(item))
+      )
+        return turn;
+      return {
+        ...turn,
+        items: turn.items.map((item) => replacements.get(item) ?? item),
+      };
+    }
+    state.turns = state.turns.map(replace);
+    state.historyTurn = replace(state.historyTurn);
+    changed();
+  }
+
+  async function loadSavedToolOutputs(threadId, turnId, items) {
+    const missing = items.filter(
+      (item) => item.webOutputDeferred && !outputReads.has(item),
+    );
+    const jobs = new Set(
+      items.map((item) => outputReads.get(item)).filter(Boolean),
+    );
+    for (let start = 0; start < missing.length; start += 100) {
+      const page = missing.slice(start, start + 100);
+      const job = readSavedToolOutputs(threadId, turnId, page).finally(() => {
+        for (const item of page) outputReads.delete(item);
+      });
+      for (const item of page) outputReads.set(item, job);
+      jobs.add(job);
+    }
+    await Promise.all(jobs);
   }
 
   function recoveryHistorySource(threadId) {
@@ -10204,6 +10349,7 @@ export function createAgentClient({
     archiveSideConversation,
     loadOlderTurns,
     recoveryHistorySource,
+    loadSavedToolOutputs,
     get initialHistory() {
       return initialHistory;
     },
