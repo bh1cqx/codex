@@ -4113,6 +4113,12 @@ pre {
   padding: 1px 9px 7px;
   min-width: 0;
 }
+.saved-output {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+}
 .tool-content pre {
   margin: 3px 0;
 }

@@ -4293,6 +4293,98 @@ test("tracks the latest activity without reordering parallel tools", async (t) =
   });
 });
 
+test("deduplicates saved output reads and discards a result after switching sessions", async (t) => {
+  const saved = {
+    type: "commandExecution",
+    id: "cmd",
+    completedAtMs: 500,
+    aggregatedOutput: null,
+    webOutputDeferred: true,
+  };
+  const reads = [];
+  const { client, peer } = await fixture(t, (p, q) => {
+    if (q.method === "initialize") p.respond(q, { userAgent: "test/0.178.0" });
+    else if (q.method === "thread/resume") {
+      assert.equal(q.params.initialTurnsPage.webToolOutput, true);
+      p.respond(q, {
+        thread: row(q.params.threadId),
+        initialTurnsPage: page([turn("turn", [saved])]),
+      });
+    } else if (q.method === "thread/items/read") reads.push(q);
+    else return false;
+    return true;
+  });
+  await client.openThread("one");
+  const item = client.state.turns[0].items[0];
+  const first = client.loadSavedToolOutputs("one", "turn", [item]);
+  const second = client.loadSavedToolOutputs("one", "turn", [item]);
+  await until(() => reads.length === 1);
+  const stale = Promise.all([
+    assert.rejects(first, /session changed/i),
+    assert.rejects(second, /session changed/i),
+  ]);
+  await client.openThread("two");
+  peer.respond(reads[0], {
+    data: [
+      {
+        turnId: "turn",
+        item: { ...saved, aggregatedOutput: "Prior session output" },
+      },
+    ],
+  });
+  await stale;
+  assert.equal(client.state.turns[0].items[0].aggregatedOutput, null);
+  await assert.rejects(
+    client.loadSavedToolOutputs("two", "turn", [item]),
+    /item changed/,
+  );
+  assert.equal(reads.length, 1);
+});
+
+test("loads a deferred legacy output from an ordinary older gateway turn page", async (t) => {
+  const pending = {
+    type: "mcpToolCall",
+    id: "tool",
+    result: { content: [] },
+    webOutputDeferred: true,
+  };
+  const full = {
+    ...pending,
+    result: { content: [{ type: "text", text: "Saved report" }] },
+  };
+  const reads = [];
+  const { client } = await fixture(t, (p, q) => {
+    if (q.method === "thread/resume")
+      p.respond(q, {
+        thread: row("one", 1, { historyMode: "legacy" }),
+        initialTurnsPage: page([turn("target", [pending])]),
+      });
+    else if (
+      q.method === "thread/turns/list" &&
+      q.params.webToolOutput?.itemIds
+    ) {
+      reads.push(q.params.cursor);
+      p.respond(
+        q,
+        q.params.cursor === "earlier"
+          ? page([turn("target", [full])])
+          : page([turn("newer")], "earlier"),
+      );
+    } else return false;
+    return true;
+  });
+  await client.openThread("one");
+  await client.loadSavedToolOutputs("one", "target", [
+    client.state.turns[0].items[0],
+  ]);
+  assert.deepEqual(reads, [undefined, "earlier"]);
+  assert.deepEqual(
+    client.state.turns[0].items[0].result.content,
+    full.result.content,
+  );
+  assert.equal(client.state.turns[0].items[0].webOutputDeferred, undefined);
+});
+
 test("stops a cycle in earlier history and resumes from the same page on retry", async (t) => {
   let retry = false;
   const { client } = await fixture(t, (peer, q) => {
