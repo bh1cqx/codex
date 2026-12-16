@@ -100,6 +100,7 @@ import {
   installDiffNavigation,
   installHeaderActions,
   installNavigator,
+  literalSearchRanges,
   localDateLabel,
   localTimeLabel,
   loadedMessageMatch,
@@ -19281,6 +19282,72 @@ function recoveryContents(turn) {
   return contents;
 }
 
+function fitRecoveryReader(excerpt) {
+  const groupHeight = excerpt.parentElement.getBoundingClientRect().height;
+  const readerHeight = excerpt.getBoundingClientRect().height;
+  const controlsHeight = groupHeight - readerHeight;
+  const available = Math.max(
+    1,
+    Math.floor($("dialog-body").clientHeight - controlsHeight),
+  );
+  excerpt.style.setProperty("--recovery-reader-space", `${available}px`);
+}
+
+function showExpandedRecoveryText(excerpt, text, needle, label) {
+  if (!needle) {
+    excerpt.textContent = text;
+    fitRecoveryReader(excerpt);
+    excerpt.parentElement.scrollIntoView({ block: "nearest" });
+    return;
+  }
+  const { starts, ends } = literalSearchRanges(text, needle);
+  const total = starts.length;
+  let current = 0,
+    position,
+    controls;
+  function show(index, opening = false) {
+    current = (index + total) % total;
+    const start = starts[current],
+      end = ends[current];
+    excerpt.replaceChildren();
+    appendSearchMatch(excerpt, [
+      text.slice(0, start),
+      text.slice(start, end),
+      text.slice(end),
+    ]);
+    if (position) position.textContent = `${current + 1} of ${total}`;
+    if (opening) {
+      fitRecoveryReader(excerpt);
+      excerpt.parentElement.scrollIntoView({ block: "nearest" });
+    }
+    excerpt
+      .querySelector("mark")
+      .scrollIntoView({ block: "nearest", inline: "nearest" });
+  }
+  if (total > 1) {
+    controls = el("span", "recovery-matches");
+    controls.setAttribute("role", "group");
+    controls.setAttribute("aria-label", `Search matches (${label})`);
+    position = el("span");
+    position.setAttribute("role", "status");
+    controls.append(position);
+    for (const [name, direction, step] of [
+      ["Previous match", "arrow-up", -1],
+      ["Next match", "arrow-down", 1],
+    ]) {
+      const move = button("", "icon-button", () => show(current + step));
+      move.title = name;
+      move.setAttribute("aria-label", name);
+      move.setAttribute("aria-controls", excerpt.id);
+      move.append(icon(direction));
+      controls.append(move);
+    }
+    excerpt.before(controls);
+  }
+  show(0, true);
+  return controls;
+}
+
 function appendRecoveryText(preview, label, value, pattern, index) {
   const text = value || "";
   const parts = pattern && catalogMatchParts(text, pattern, "words");
@@ -19288,6 +19355,7 @@ function appendRecoveryText(preview, label, value, pattern, index) {
   const truncated = parts ? parts.join("") !== text : summary !== text;
   const heading = el("strong", "", label);
   const excerpt = el("pre");
+  excerpt.id = "recovery-text-" + index;
   const showExcerpt = () => {
     excerpt.replaceChildren();
     if (parts) appendSearchMatch(excerpt, parts);
@@ -19295,6 +19363,21 @@ function appendRecoveryText(preview, label, value, pattern, index) {
   };
   showExcerpt();
   if (!truncated) {
+    if (parts) {
+      const { starts, ends } = literalSearchRanges(text, parts[1]);
+      if (starts.length > 1) {
+        excerpt.replaceChildren();
+        let offset = 0;
+        for (const [i, start] of starts.entries()) {
+          excerpt.append(
+            text.slice(offset, start),
+            el("mark", "", text.slice(start, ends[i])),
+          );
+          offset = ends[i];
+        }
+        excerpt.append(text.slice(offset));
+      }
+    }
     preview.append(heading, excerpt);
     return;
   }
@@ -19302,13 +19385,21 @@ function appendRecoveryText(preview, label, value, pattern, index) {
   const group = el("div", "recovery-content");
   group.setAttribute("role", "group");
   group.setAttribute("aria-label", label);
-  excerpt.id = "recovery-text-" + index;
+  let controls;
   const toggle = button("Show full text", "secondary", () => {
     const expand = toggle.getAttribute("aria-expanded") === "false";
     if (expand) {
-      markCatalogMatch(excerpt, text, pattern);
-      excerpt.querySelector("mark")?.scrollIntoView({ block: "nearest" });
+      excerpt.classList.add("recovery-full-text");
+      excerpt.tabIndex = 0;
+      excerpt.setAttribute("role", "region");
+      excerpt.setAttribute("aria-label", `Full text (${label})`);
+      controls = showExpandedRecoveryText(excerpt, text, parts?.[1], label);
     } else {
+      controls?.remove();
+      excerpt.classList.remove("recovery-full-text");
+      excerpt.removeAttribute("tabindex");
+      excerpt.removeAttribute("role");
+      excerpt.removeAttribute("aria-label");
       showExcerpt();
       toggle.scrollIntoView({ block: "nearest" });
     }
@@ -19677,6 +19768,13 @@ function showConversationRecovery(reportedId, block) {
     [cancel, revert, fresh, fork],
     state.catalogAccount,
   );
+  const resize = new ResizeObserver(() => {
+    if (body.isConnected)
+      body.querySelectorAll(".recovery-full-text").forEach(fitRecoveryReader);
+    else resize.disconnect();
+  });
+  resize.observe($("dialog-body"));
+  modal.addEventListener("close", () => resize.disconnect(), { once: true });
   refreshDialog = refresh;
   refresh();
 }
