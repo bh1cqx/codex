@@ -51,14 +51,14 @@ async function verify(browser, width) {
     await messages.getByText("Read the sample.", { exact: true }).waitFor();
     const send = (method, params) =>
       peer.send(JSON.stringify({ method, params: { threadId, ...params } }));
-    const notify = (method, id, status, entries, turn = turnId) =>
+    const notify = (method, id, status, entries, turn = turnId, statusMessage = "Sample verification") =>
       send(method, {
         turnId: turn,
         run: {
           id,
           eventName: "preToolUse",
           status,
-          statusMessage: "Sample verification",
+          statusMessage,
           entries,
         },
       });
@@ -80,6 +80,22 @@ async function verify(browser, width) {
       .locator("summary")
       .getByText("Running", { exact: true })
       .waitFor();
+    const current = page.locator("#turn-state-label");
+    const initial = current.getByText("Pre-tool check · Sample verification", { exact: true });
+    await initial.waitFor();
+    notify("hook/started", "wide", "running", [], turnId, "W".repeat(180));
+    await page.waitForFunction(() => document.querySelector("#turn-state-label").textContent.endsWith("…"));
+    const layout = await current.evaluate((el) => {
+      const r = el.getBoundingClientRect();
+      const bar = el.parentElement.getBoundingClientRect();
+      return { length: el.textContent.length, left: r.left, right: r.right, height: r.height,
+        barLeft: bar.left, barRight: bar.right, viewport: innerWidth, page: document.documentElement.scrollWidth };
+    });
+    assert.equal(layout.length, 88);
+    assert(layout.height < 32 && layout.left >= layout.barLeft - 1 && layout.right <= layout.barRight + 1);
+    assert(layout.page <= layout.viewport + 1);
+    notify("hook/completed", "wide", "completed", []);
+    await initial.waitFor();
     const entries = [
       { kind: "error", text: "Sample verifier exited with code 1." },
       { kind: "feedback", text: "Reject <b>sample</b> before execution." },
@@ -93,6 +109,7 @@ async function verify(browser, width) {
       .getByText("Tool blocked", { exact: true })
       .waitFor();
     assert.equal(await blocked.count(), 1);
+    assert(!(await current.textContent()).includes("Sample verification"));
     await open(blocked);
     const detail = blocked.locator(".tool-content");
     await detail.getByText(entries[1].text, { exact: true }).waitFor();
