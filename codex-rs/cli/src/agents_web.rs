@@ -815,9 +815,10 @@ async fn relay(
                     Ok(Some(BrowserRequest::ModelRead(id, thread, read))) => {
                         let (busy, unavailable) = match &read {
                             ModelRead::ServiceTiers => ("Service tier discovery is busy.", "Could not read service tiers for this session."),
-                            ModelRead::Trial(_) => ("Model discovery is busy.", "Could not check the model invitation for this session."),
+                            ModelRead::Trial(_, _) => ("Model discovery is busy.", "Could not check the model invitation for this session."),
                         };
-                        let trial = matches!(&read, ModelRead::Trial(_));
+                        let trial = matches!(&read, ModelRead::Trial(_, _));
+                        let restore_activity = matches!(&read, ModelRead::Trial(_, Some(_))).then_some(tab.checkpoint_activity);
                         let pending = if trial { pending_trials } else { model_reads.len() - pending_trials };
                         if pending >= 4 {
                             browser.send(BrowserMessage::text(rpc_error(Some(&id), -32000, busy))).await?;
@@ -829,10 +830,10 @@ async fn relay(
                                 let result = tokio::time::timeout(Duration::from_secs(8), async {
                                     match read {
                                         ModelRead::ServiceTiers => service_tier_modes(&socket, &thread).await,
-                                        ModelRead::Trial(view) => model_trial::read(&socket, &thread, view).await,
+                                        ModelRead::Trial(view, home) => model_trial::read(&socket, &thread, view, home.as_deref()).await,
                                     }
                                 }).await;
-                                (id, thread, generation, account_generation, result, unavailable, trial)
+                                (id, thread, generation, account_generation, result, unavailable, trial, restore_activity)
                             });
                         }
                     }
@@ -1199,9 +1200,13 @@ async fn relay(
                 browser.send(BrowserMessage::text(reply)).await?;
             }
             Some(done) = model_reads.join_next(), if !model_reads.is_empty() => {
-                let (id, thread, generation, account, result, unavailable, trial) = done?;
+                let (id, thread, generation, account, result, unavailable, trial, restore_activity) = done?;
                 pending_trials -= usize::from(trial);
-                let message = if generation != tab.selection_generation || account != account_generation || tab.model_settings_thread(&thread).is_none() {
+                let message = if generation != tab.selection_generation
+                    || account != account_generation
+                    || restore_activity.is_some_and(|before| before != tab.checkpoint_activity)
+                    || tab.model_settings_thread(&thread).is_none()
+                {
                     rpc_error(Some(&id), -32602, "The selected session changed.")
                 } else if let Ok(Ok(value)) = result {
                     json!({"id":id,"result":value}).to_string()
@@ -1588,7 +1593,7 @@ fn answer_conflict(id: &RequestId, phase: async_replies::Phase) -> String {
 
 enum ModelRead {
     ServiceTiers,
-    Trial(model_trial::TrialView),
+    Trial(model_trial::TrialView, Option<PathBuf>),
 }
 
 enum BrowserRequest {
@@ -2349,7 +2354,13 @@ fn client_message(
             })?;
             return Ok(Some(BrowserRequest::Side(req.id.clone(), side, home)));
         }
-        JSONRPCMessage::Request(req) if req.method == "web/modelTrial/read" => {
+        JSONRPCMessage::Request(req)
+            if matches!(
+                req.method.as_str(),
+                "web/modelTrial/read" | "web/modelRestore/read"
+            ) =>
+        {
+            let restoring = req.method == "web/modelRestore/read";
             let request = req
                 .params
                 .clone()
@@ -2357,6 +2368,8 @@ fn client_message(
                 .filter(|r| {
                     tab.daemon_release >= Some((0, 178, 0, true))
                         && tab.model_settings_thread(&r.thread_id).is_some()
+                        && (!restoring
+                            || (tab.resumed_here && r.view.resumed && tab.home.is_some()))
                 })
                 .ok_or_else(|| {
                     rpc_error(
@@ -2368,7 +2381,10 @@ fn client_message(
             return Ok(Some(BrowserRequest::ModelRead(
                 req.id.clone(),
                 request.thread_id,
-                ModelRead::Trial(request.view),
+                ModelRead::Trial(
+                    request.view,
+                    if restoring { tab.home.clone() } else { None },
+                ),
             )));
         }
         JSONRPCMessage::Request(req) if req.method == "web/serviceTiers/read" => {
@@ -3059,6 +3075,7 @@ struct BrowserTab {
     daemon_release: Option<(u32, u32, u32, bool)>,
     confirmed_agent_parent: Option<agent_parent::Relation>,
     started_here: bool,
+    resumed_here: bool,
     fresh_terminal: Option<Arc<fresh_terminal::Directory>>,
     terminal_registry: fresh_terminal::Directories,
     terminal_start_generation: u64,
@@ -3378,6 +3395,7 @@ impl BrowserTab {
         self.readable_selection = false;
         self.account_attached = false;
         self.started_here = false;
+        self.resumed_here = false;
         self.fresh_terminal = None;
         self.goal_owner = None;
         self.pending
@@ -3532,6 +3550,7 @@ impl BrowserTab {
                 self.opening = Some(req.id.clone());
                 self.reading = None;
                 self.started_here = req.method == "thread/start";
+                self.resumed_here = req.method == "thread/resume";
                 if self.started_here {
                     self.terminal_start_generation = self.terminal_registry.generation();
                 }
