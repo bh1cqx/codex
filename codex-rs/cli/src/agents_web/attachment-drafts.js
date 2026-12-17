@@ -359,7 +359,8 @@ export function installDraftScope(readOwner, saveOwner, reset, redraw) {
       inUse = true;
       if (!active && !identifying) check();
     },
-    async ready() {
+    async ready({ waitForCurrentCheck = false } = {}) {
+      if (waitForCurrentCheck && pending && verification) await verification;
       if (pending || reloading || !available) return false;
       inUse = true;
       if (!active && !identifying) check();
