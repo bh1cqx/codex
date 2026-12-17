@@ -196,6 +196,31 @@ pub struct Model {
     pub is_default: bool,
 }
 
+impl codex_protocol::openai_models::trials::TrialModel for Model {
+    fn trial_details(&self) -> codex_protocol::openai_models::trials::TrialDetails<'_> {
+        codex_protocol::openai_models::trials::TrialDetails {
+            id: &self.model,
+            display_name: &self.display_name,
+            visible: !self.hidden,
+            is_default: self.is_default,
+            has_upgrade: self.upgrade.is_some(),
+            has_announcement: self.availability_nux.is_some(),
+            specialized: self.model_specialty.is_some(),
+            default_effort: &self.default_reasoning_effort,
+            default_tier: self.default_service_tier.as_deref(),
+        }
+    }
+    fn effort_named(&self, name: &str) -> Option<ReasoningEffort> {
+        self.supported_reasoning_efforts
+            .iter()
+            .find(|option| option.reasoning_effort.as_str() == name)
+            .map(|option| option.reasoning_effort.clone())
+    }
+    fn offers_tier(&self, id: &str) -> bool {
+        self.service_tiers.iter().any(|tier| tier.id == id)
+    }
+}
+
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, JsonSchema, TS)]
 #[serde(rename_all = "camelCase")]
 #[ts(export_to = "v2/")]

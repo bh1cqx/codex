@@ -15454,6 +15454,94 @@ function showSessionStatus() {
   refreshDialog = refresh;
 }
 $("session-runtime").onclick = showSessionStatus;
+const modelTrialPanel = $("model-trial");
+const modelTrialAccept = $("model-trial-accept");
+const seenModelTrials = new Set();
+let modelTrialView;
+
+function canShowModelTrial() {
+  const id = state?.selectedId;
+  return Boolean(id && !diffWindow && !fileWindow && canCompose() &&
+    client.canCheckModelTrial() && !state.sessionUnavailable && !state.activeTurnId &&
+    !state.queued.length && !state.queueStartingId && !state.requests.length && !sending.has(id) &&
+    !(client.modelTrialSurface() === "welcome" && state.turns.length) &&
+    document.visibilityState === "visible" && !document.querySelector("dialog[open]") &&
+    $("composer-picker").hidden && !$("workspace-terminal").contains(document.activeElement) &&
+    window.getSelection()?.isCollapsed !== false);
+}
+
+function syncModelTrial() {
+  if (modelTrialView && !modelTrialView.current()) modelTrialView = null;
+  if (state.activeTurnId && modelTrialView) modelTrialView.dismissed = true;
+  if (!canShowModelTrial()) {
+    modelTrialPanel.hidden = true;
+    return;
+  }
+  if (!modelTrialView) {
+    const view = { current: client.modelSelection(), surface: client.modelTrialSurface() };
+    modelTrialView = view;
+    client.readModelTrial().then(offer => {
+      if (!view.current() || modelTrialView !== view || !offer) return;
+      view.key = JSON.stringify([state.catalogAccount, state.thread.modelProvider, view.surface, offer.target]);
+      if (!seenModelTrials.has(view.key)) view.offer = offer;
+      schedule();
+    }).catch(error => {
+      view.retryable = error.code !== -32601 && error.code !== -32602;
+    });
+  }
+  const view = modelTrialView;
+  modelTrialPanel.hidden = !view.offer || view.dismissed === true;
+  if (!modelTrialPanel.hidden) {
+    const name = view.offer.name;
+    if ($("model-trial-name").textContent !== name) $("model-trial-name").textContent = name;
+    modelTrialAccept.disabled = Boolean(view.applying);
+    seenModelTrials.add(view.key);
+  }
+}
+
+$("model-trial-dismiss").onclick = event => {
+  if (modelTrialView) modelTrialView.dismissed = true;
+  modelTrialPanel.hidden = true;
+  if (!event.detail) messageBox.focus({ preventScroll: true });
+};
+modelTrialAccept.onclick = event => {
+  const view = modelTrialView;
+  if (!view?.offer || view.applying || modelTrialPanel.hidden || !view.current() || !canShowModelTrial()) return;
+  const visit = client.sessionVisit(state.selectedId);
+  const keyboard = !event.detail;
+  view.applying = true;
+  modelTrialAccept.disabled = true;
+  const same = () => modelTrialView === view && !view.dismissed && view.current() && canShowModelTrial();
+  const apply = async () => {
+    const latest = await client.readModelTrial();
+    if (!same()) return;
+    if (!latest || ["source", "target", "name", "effort", "otherEffort"].some(key => latest[key] !== view.offer[key])) {
+      view.dismissed = true;
+      rowFeedback("The model invitation changed. Open the model picker to see current choices.");
+      return;
+    }
+    await client.applyModelTrial(latest);
+    view.dismissed = true;
+    if (visit() && state.thread?.model === latest.target) {
+      rowFeedback("Using " + latest.name + " in this thread.");
+      if (keyboard && (modelTrialPanel.contains(document.activeElement) || document.activeElement === document.body))
+        messageBox.focus({ preventScroll: true });
+    }
+  };
+  apply().catch(error => { if (same()) showError(error); }).finally(() => {
+    view.applying = false;
+    schedule();
+  });
+};
+function revisitModelTrial() {
+  if (modelTrialView?.retryable) modelTrialView = null;
+  schedule();
+}
+document.addEventListener("close", revisitModelTrial, true);
+document.addEventListener("visibilitychange", revisitModelTrial);
+document.addEventListener("focusin", () => { if (modelTrialView?.offer) schedule(); });
+document.addEventListener("selectionchange", () => { if (modelTrialView?.offer) schedule(); });
+
 function availableModelTiers(model, modes) {
   if (!Array.isArray(model.serviceTiers)) return null;
   if (model.serviceTiers.length && !modes) return null;
@@ -21686,6 +21774,7 @@ function render() {
   }
   renderQueue();
   composerState();
+  syncModelTrial();
   if (turnChangeAnchor && !followingLatest)
     restoreHistoryReadingAnchor(turnChangeAnchor);
   if (
