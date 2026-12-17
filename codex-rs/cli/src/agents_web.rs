@@ -138,6 +138,9 @@ mod processes;
 #[path = "agents_web/resources.rs"]
 mod resources;
 
+#[path = "agents_web/model_defaults.rs"]
+mod model_defaults;
+
 #[path = "agents_web/model_launch.rs"]
 mod model_launch;
 
@@ -685,6 +688,8 @@ async fn relay(
     let mut snapshots = tokio::task::JoinSet::new();
     let mut permission_jobs = tokio::task::JoinSet::<PermissionReply>::new();
     let mut model_reads = tokio::task::JoinSet::new();
+    let mut default_checks = tokio::task::JoinSet::new();
+    let mut default_writes = tokio::task::JoinSet::new();
     let mut pending_trials = 0usize;
     let statusline_client = Arc::new(statusline::Connection::default());
     let mut statusline_jobs = tokio::task::JoinSet::new();
@@ -810,6 +815,18 @@ async fn relay(
                             let socket=state.socket.clone();let pool=Arc::clone(&statusline_client);
                             let generation=(tab.selection_generation,account_generation);let owner=request.owner.clone();
                             statusline_jobs.spawn(async move {(id, owner, generation, request.execute(&socket,&pool).await)});
+                        }
+                    }
+                    Ok(Some(BrowserRequest::ModelDefault(id, thread, request))) => {
+                        if default_checks.len() >= 4 {
+                            browser.send(BrowserMessage::text(rpc_error(Some(&id), -32000, "Model preferences are busy. Try again."))).await?;
+                        } else {
+                            let socket = state.socket.clone();
+                            let scope = (tab.selection_generation, account_generation, tab.checkpoint_activity);
+                            default_checks.spawn(async move {
+                                let result = tokio::time::timeout(Duration::from_secs(8), request.check(&socket)).await;
+                                (id, thread, scope, result)
+                            });
                         }
                     }
                     Ok(Some(BrowserRequest::ModelRead(id, thread, read))) => {
@@ -1199,6 +1216,37 @@ async fn relay(
                 }};
                 browser.send(BrowserMessage::text(reply)).await?;
             }
+            Some(done) = default_checks.join_next(), if !default_checks.is_empty() => {
+                let (id, thread, scope, result) = done?;
+                let selected = tab.model_settings_thread(&thread).is_some_and(|owner| {
+                    result.as_ref().ok().and_then(|checked| checked.as_ref().ok()).is_none_or(|step| step.belongs_to(owner))
+                });
+                let reply = if scope != (tab.selection_generation, account_generation, tab.checkpoint_activity) || !selected {
+                    rpc_error(Some(&id), -32602, "The selected session or account changed.")
+                } else {
+                    match result {
+                        Ok(Ok(model_defaults::Step::Preview(ticket, grant))) => {
+                            let value = ticket.as_ref().map(|ticket| ticket.response(grant));
+                            if grant { tab.default_ticket = ticket; }
+                            json!({"id":id,"result":value}).to_string()
+                        }
+                        Ok(Ok(model_defaults::Step::Write(write))) => {
+                            default_writes.spawn(async move { (id, write.commit().await) });
+                            continue;
+                        }
+                        _ => rpc_error(Some(&id), -32000, "Could not verify the saved model preferences. Check the current settings.")
+                    }
+                };
+                browser.send(BrowserMessage::text(reply)).await?;
+            }
+            Some(done) = default_writes.join_next(), if !default_writes.is_empty() => {
+                let (id, result) = done?;
+                let reply = match result {
+                    Ok(status) => json!({"id":id,"result":status}).to_string(),
+                    Err(error) => rpc_error(Some(&id), -32000, model_defaults::write_error(&error)),
+                };
+                browser.send(BrowserMessage::text(reply)).await?;
+            }
             Some(done) = model_reads.join_next(), if !model_reads.is_empty() => {
                 let (id, thread, generation, account, result, unavailable, trial, restore_activity) = done?;
                 pending_trials -= usize::from(trial);
@@ -1521,6 +1569,7 @@ async fn relay(
                                     auto_answer_owner = None;
                                     state.fresh_terminals.clear();
                                     tab.account_attached = false;
+                                    tab.default_ticket = None;
                                     if let Some(temp) = temporary.take() {
                                         temp.disconnected(&state, &mut tab, &mut browser).await?;
                                     }
@@ -1609,6 +1658,7 @@ enum BrowserRequest {
     Side(RequestId, side::Request, PathBuf),
     PermissionModes(RequestId, ThreadScope, PermissionRequest),
     ModelRead(RequestId, String, ModelRead),
+    ModelDefault(RequestId, String, model_defaults::Request),
     StatusLine(RequestId, statusline::Request),
     Preferences(RequestId, preferences::Operation),
     #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -1920,6 +1970,7 @@ fn permission_modes(
 #[derive(Debug)]
 struct DaemonError {
     code: i64,
+    config_write_error: Option<codex_app_server_protocol::ConfigWriteErrorCode>,
     message: String,
 }
 
@@ -2029,6 +2080,10 @@ async fn daemon_rpc(
                 return Err(anyhow::Error::new(DaemonError {
                     code: message["error"]["code"].as_i64().unwrap_or(-32603),
                     message: reason.to_owned(),
+                    config_write_error: serde_json::from_value(
+                        message["error"]["data"]["config_write_error_code"].clone(),
+                    )
+                    .ok(),
                 })
                 .context(method.to_owned()));
             }
@@ -2353,6 +2408,64 @@ fn client_message(
                 )
             })?;
             return Ok(Some(BrowserRequest::Side(req.id.clone(), side, home)));
+        }
+        JSONRPCMessage::Request(req) if req.method == "web/modelTrial/defaultPreview" => {
+            let request = req
+                .params
+                .clone()
+                .and_then(|p| serde_json::from_value::<model_defaults::PreviewRequest>(p).ok())
+                .filter(|r| {
+                    tab.daemon_release >= Some((0, 178, 0, true))
+                        && tab.model_settings_thread(&r.thread_id).is_some_and(|t| {
+                            model_defaults::matches_view(
+                                t,
+                                r.view.mode,
+                                r.view.service_tier.as_deref(),
+                            )
+                        })
+                        && (r.view.resumed || tab.started_here)
+                });
+            let (Some(request), Some(home)) = (request, tab.home.clone()) else {
+                return Err(rpc_error(
+                    Some(&req.id),
+                    -32602,
+                    "Open a writable session to check its model default.",
+                ));
+            };
+            if request.prepare {
+                tab.default_ticket = None;
+            }
+            return Ok(Some(BrowserRequest::ModelDefault(
+                req.id.clone(),
+                request.thread_id.clone(),
+                model_defaults::Request::Preview(request, home),
+            )));
+        }
+        JSONRPCMessage::Request(req) if req.method == "web/modelTrial/saveDefault" => {
+            let request = req
+                .params
+                .clone()
+                .and_then(|p| serde_json::from_value::<model_defaults::SaveRequest>(p).ok())
+                .filter(|r| {
+                    tab.model_settings_thread(&r.thread_id).is_some()
+                        && tab
+                            .default_ticket
+                            .as_ref()
+                            .is_some_and(|t| t.owner == r.thread_id && t.id == r.ticket)
+                });
+            let Some(request) = request else {
+                return Err(rpc_error(
+                    Some(&req.id),
+                    -32602,
+                    "The model default must be checked again in the selected session.",
+                ));
+            };
+            let ticket = tab.default_ticket.take().expect("validated model choice");
+            return Ok(Some(BrowserRequest::ModelDefault(
+                req.id.clone(),
+                request.thread_id,
+                model_defaults::Request::Save(ticket),
+            )));
         }
         JSONRPCMessage::Request(req)
             if matches!(
@@ -3085,6 +3198,7 @@ struct BrowserTab {
     catalog_message_excerpts: HashMap<RequestId, Vec<String>>,
     requested_catalog_excerpts: bool,
     requested_model_launch: bool,
+    default_ticket: Option<model_defaults::Ticket>,
     goal_reads: HashMap<RequestId, (String, u64)>,
     terminal_reads: HashMap<RequestId, (String, u64)>,
     readable_selection: bool,
@@ -3190,6 +3304,8 @@ impl ForkWorkspaceRoots {
 struct ThreadDirectory {
     #[serde(skip)]
     side_settings: side::ParentSettings,
+    #[serde(skip)]
+    collaboration_mode: Option<String>,
     #[serde(default, rename = "environments")]
     fork_roots: ForkWorkspaceRoots,
     #[serde(rename = "historyMode")]
@@ -3220,6 +3336,7 @@ struct ThreadViewReply {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct ThreadView {
+    collaboration_mode: Option<serde_json::Value>,
     #[serde(flatten)]
     side_settings: side::ParentSettings,
     thread: ThreadDirectory,
@@ -3396,6 +3513,7 @@ impl BrowserTab {
         self.account_attached = false;
         self.started_here = false;
         self.resumed_here = false;
+        self.default_ticket = None;
         self.fresh_terminal = None;
         self.goal_owner = None;
         self.pending
@@ -3703,6 +3821,9 @@ impl BrowserTab {
                 self.read_state = result.read_state;
                 let mut thread = result.thread;
                 thread.side_settings = result.side_settings;
+                thread.collaboration_mode = result
+                    .collaboration_mode
+                    .and_then(|m| m["mode"].as_str().map(str::to_owned));
                 if result.model.is_some() {
                     thread.model = result.model;
                 }
@@ -3767,6 +3888,9 @@ impl BrowserTab {
                 .is_some_and(|cwd| thread.cwd != Path::new(cwd));
             thread.fork_roots.update(settings, cwd_changed);
             thread.side_settings.update(settings);
+            if let Some(mode) = settings.get("collaborationMode") {
+                thread.collaboration_mode = mode["mode"].as_str().map(str::to_owned);
+            }
             if let Some(cwd) = settings["cwd"].as_str() {
                 if cwd_changed {
                     self.selection_generation += 1;
