@@ -41,6 +41,11 @@ pub struct TrialSession<'a> {
     pub plan_preset: Option<Option<ReasoningEffort>>,
 }
 
+pub enum TrialContext {
+    Invitation(i64),
+    Restore,
+}
+
 pub struct TrialCatalog(Vec<Model>);
 
 impl TrialCatalog {
@@ -55,21 +60,33 @@ impl TrialCatalog {
         view: TrialView,
         config: &Config,
         features: &Features,
-        now: i64,
+        context: TrialContext,
     ) -> Option<ModelTrial> {
         let models = &self.0;
         let target = target::announced_model(models)?;
         let source = session.model;
-        if target.model == source
-            || (view.resumed && source.ends_with("-sol"))
-            || (target.model == target::ASTRA && !target::eligible(models, source, now))
-            || config
-                .additional
-                .get("tui")
-                .and_then(|t| t["show_tooltips"].as_bool())
-                == Some(false)
-        {
+        if target.model == source || (view.resumed && source.ends_with("-sol")) {
             return None;
+        }
+        match context {
+            TrialContext::Restore
+                if !view.resumed
+                    || target.model != target::ASTRA
+                    || !target::older_astra(source) =>
+            {
+                return None;
+            }
+            TrialContext::Invitation(now)
+                if (target.model == target::ASTRA && !target::eligible(models, source, now))
+                    || config
+                        .additional
+                        .get("tui")
+                        .and_then(|t| t["show_tooltips"].as_bool())
+                        == Some(false) =>
+            {
+                return None;
+            }
+            _ => {}
         }
 
         let programs: Option<ModelAccessPrograms> =
