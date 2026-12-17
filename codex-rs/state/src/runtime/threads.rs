@@ -1576,7 +1576,7 @@ fn push_thread_filters_with_preview<'a>(
     relation_filter: Option<crate::ThreadRelationFilter>,
 ) {
     let ThreadFilterOptions {
-        included_thread_ids: _,
+        included_thread_ids,
         archived_only,
         allowed_sources,
         model_providers,
@@ -1594,7 +1594,8 @@ fn push_thread_filters_with_preview<'a>(
     } else {
         builder.push(" AND threads.archived = 0");
     }
-    if !archived_only && !matches!(section, Some(Some(_))) {
+    // An explicitly requested thread can have a saved draft before its first message.
+    if included_thread_ids.is_none() && !archived_only && !matches!(section, Some(Some(_))) {
         match relation_filter {
             None => {
                 builder.push(" AND threads.preview <> ''");

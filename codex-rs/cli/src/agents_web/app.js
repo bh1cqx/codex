@@ -367,6 +367,11 @@ let diffReviewAccount;
 const reconnectInputs = installReconnectInputs();
 let activeSearchSources = null;
 const client = createAgentClient({
+  async draftThreadIds(checkedAllPages) {
+    const ids = checkedAllPages ? new Set([...drafts.keys(), ...attachmentDrafts.keys()]) : emptyDrafts;
+    if (!ids.size || accountResetting || !(await draftScope.ready({ waitForCurrentCheck: true }))) return [];
+    return [...ids].filter(isCatalogDraft);
+  },
   singleThreadId,
   filePreviewOnly,
   monitorHost: !diffWindow && !fileWindow,
@@ -996,13 +1001,16 @@ function offsetPlugins(bindings, offset) {
   );
 }
 const draftOrderKey = draftScope.prefix + "codex-draft-edit-order";
+const emptyDraftPrefix = draftScope.prefix + "codex-empty-draft:";
+const emptyDrafts = new Set();
 const draftEdits = new Map();
 let editSequence = 0;
 let draftOrderUnsaved = false;
 try {
-  for (const key of Object.keys(sessionStorage))
-    if (key.startsWith(draftPrefix))
-      drafts.set(key.slice(draftPrefix.length), null);
+  for (const key of Object.keys(sessionStorage)) {
+    if (key.startsWith(draftPrefix)) drafts.set(key.slice(draftPrefix.length), null);
+    else if (key.startsWith(emptyDraftPrefix)) emptyDrafts.add(key.slice(emptyDraftPrefix.length));
+  }
   const order = JSON.parse(sessionStorage.getItem(draftOrderKey) || "[]");
   if (Array.isArray(order))
     for (const id of order)
@@ -13869,6 +13877,13 @@ function catalogDraftIds() {
 function updateDraftCatalog(id, hadDraft, excerptChanged = false) {
   if (hadDraft !== hasDraft(id)) {
     draftSessionIds = null;
+    if (hadDraft) {
+      emptyDrafts.delete(id);
+      try { sessionStorage.removeItem(emptyDraftPrefix + id); } catch {}
+    } else if (state?.thread?.id === id && !state.thread.ephemeral && state.thread.preview === "") {
+      emptyDrafts.add(id);
+      try { sessionStorage.setItem(emptyDraftPrefix + id, "1"); } catch {}
+    }
     if (hadDraft && filter === "drafts")
       checkClearedDrafts =
         !draftsWithAttachments ||

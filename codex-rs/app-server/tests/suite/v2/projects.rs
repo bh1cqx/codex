@@ -735,6 +735,112 @@ async fn fresh_thread_project_reads_follow_reassignment_and_clear() -> Result<()
 }
 
 #[tokio::test]
+async fn retained_empty_project_threads_survive_restart_and_scoped_id_lookup() -> Result<()> {
+    let codex_home = TempDir::new()?;
+    std::fs::write(
+        codex_home.path().join("config.toml"),
+        "[features]\nsqlite = true\n",
+    )?;
+    let mut ordinary = TestAppServer::builder()
+        .with_codex_home(codex_home.path())
+        .build_initialized()
+        .await?;
+    let lazy = ordinary
+        .start_thread(ThreadStartParams::default())
+        .await?
+        .thread
+        .id;
+    drop(ordinary);
+    let mut server = TestAppServer::builder()
+        .with_codex_home(codex_home.path())
+        .build()
+        .await?;
+    let initialized = server
+        .initialize_with_client_info(codex_app_server_protocol::ClientInfo {
+            name: "codex_agents_web".to_owned(),
+            title: None,
+            version: "1".to_owned(),
+        })
+        .await?;
+    assert!(matches!(initialized, JSONRPCMessage::Response(_)));
+    let project: ProjectCreateResponse = server
+        .request(|request_id| ClientRequest::ProjectCreate {
+            request_id,
+            params: ProjectCreateParams {
+                name: "Draft notes".to_owned(),
+                roots: Vec::new(),
+                metadata: None,
+                idempotency_key: "draft-notes".to_owned(),
+            },
+        })
+        .await?;
+    let project_id = project.project.id;
+    let mut retained = Vec::new();
+    for mode in [ThreadHistoryMode::Legacy, ThreadHistoryMode::Paginated] {
+        let started = server
+            .start_thread(ThreadStartParams {
+                project_id: Some(project_id.clone()),
+                history_mode: Some(mode),
+                ..Default::default()
+            })
+            .await?;
+        retained.push(started.thread.id);
+    }
+    let transient = server
+        .start_thread(ThreadStartParams {
+            ephemeral: Some(true),
+            ..Default::default()
+        })
+        .await?
+        .thread
+        .id;
+    drop(server);
+    let mut server = TestAppServer::builder()
+        .with_codex_home(codex_home.path())
+        .build_initialized()
+        .await?;
+    for id in &retained {
+        let saved: ThreadReadResponse = server
+            .request(|request_id| ClientRequest::ThreadRead {
+                request_id,
+                params: ThreadReadParams {
+                    thread_id: id.to_owned(),
+                    include_turns: false,
+                },
+            })
+            .await?;
+        assert_eq!(
+            saved.thread.project_id.as_deref(),
+            Some(project_id.as_str())
+        );
+        assert!(saved.thread.preview.is_empty());
+    }
+    let mut requested = retained.clone();
+    requested.extend([transient, lazy]);
+    for (ids, archived, expected) in [
+        (None, false, Vec::new()),
+        (Some(requested.clone()), true, Vec::new()),
+        (Some(requested), false, retained),
+    ] {
+        let params: ThreadListParams = serde_json::from_value(serde_json::json!({
+            "includedThreadIds": ids,
+            "archived": archived,
+            "currentAccountOnly": true,
+            "useStateDbOnly": true,
+        }))?;
+        let listed: ThreadListResponse = server
+            .request(|request_id| ClientRequest::ThreadList { request_id, params })
+            .await?;
+        let mut actual: Vec<_> = listed.data.into_iter().map(|thread| thread.id).collect();
+        let mut expected = expected;
+        actual.sort();
+        expected.sort();
+        assert_eq!(actual, expected);
+    }
+    Ok(())
+}
+
+#[tokio::test]
 async fn deleted_project_is_dropped_before_first_durable_thread_persistence() -> Result<()> {
     let responses = create_mock_responses_server_repeating_assistant("Done").await;
     let codex_home = TempDir::new()?;
