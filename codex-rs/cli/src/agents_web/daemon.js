@@ -1607,6 +1607,7 @@ export function createAgentClient({
   let historyChanged = false;
   let selection = 0;
   let newThreadSelection;
+  let modelRestoreSelection;
   let receivedTrialTurn = false;
   let respondingTurnId = null;
   let loadedHistoryAccount;
@@ -7301,6 +7302,7 @@ export function createAgentClient({
 
   function clearThread() {
     newThreadSelection = undefined;
+    modelRestoreSelection = undefined;
     receivedTrialTurn = false;
     childAgentVisit = null;
     previousAttachedId = unavailableParent = null;
@@ -7486,6 +7488,13 @@ export function createAgentClient({
             }
             return;
           }
+          if (
+            resumed &&
+            !readOnlyError &&
+            !sideStorage &&
+            history === INITIAL_HISTORY
+          )
+            modelRestoreSelection = selection;
           olderCursor = page.nextCursor;
           state.turns = page.data.toReversed().map(safeTurn);
           loadedHistoryAccount = account;
@@ -10943,22 +10952,42 @@ export function createAgentClient({
     modelTrialSurface() {
       return selection === newThreadSelection ? "welcome" : "resume";
     },
-    async readModelTrial() {
+    takeModelRestore() {
+      if (modelRestoreSelection !== selection) return false;
+      modelRestoreSelection = undefined;
+      return state.thread?.modelProvider === "openai";
+    },
+    async readModelTrial({ restore = false } = {}) {
       const current = this.modelSelection();
       const thread = state.thread;
       const efforts = rememberedTrialEfforts(thread);
-      const offer = await request("web/modelTrial/read", {
-        threadId: thread.id,
-        view: {
-          resumed: this.modelTrialSurface() === "resume",
-          mode: thread.collaborationMode?.mode || "default",
-          serviceTier: thread.serviceTier ?? null,
-          defaultEffort: efforts?.default ?? null,
-          planEffort: efforts?.plan ?? null,
+      const result = await request(
+        restore ? "web/modelRestore/read" : "web/modelTrial/read",
+        {
+          threadId: thread.id,
+          view: {
+            resumed: this.modelTrialSurface() === "resume",
+            mode: thread.collaborationMode?.mode || "default",
+            serviceTier: thread.serviceTier ?? null,
+            defaultEffort: efforts?.default ?? null,
+            planEffort: efforts?.plan ?? null,
+          },
         },
-      });
-      if (!current() || offer?.source !== thread.model || !offer.target || !offer.name || !offer.effort) return null;
-      return offer;
+      );
+      if (!current()) return null;
+      if (restore && result?.action === "keep") return { action: "keep" };
+      const offer = restore
+        ? result?.action === "upgrade" && result.offer
+        : result;
+      if (
+        !offer ||
+        offer.source !== thread.model ||
+        !offer.target ||
+        !offer.name ||
+        !offer.effort
+      )
+        return null;
+      return restore ? { action: "upgrade", offer } : offer;
     },
     async applyModelTrial(offer) {
       const thread = state.thread;
