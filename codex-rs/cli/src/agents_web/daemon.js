@@ -10059,6 +10059,7 @@ export function createAgentClient({
           clientInfo: { name: "codex_agents_web", version: "1" },
           capabilities: { experimentalApi: true, requiredHumanApproval: true },
           webCatalogMessageExcerpts: true,
+          webModelLaunchDefaults: true,
         });
         if (peer !== socket) return;
         // Earlier daemons silently ignore these request filters.
