@@ -52,14 +52,7 @@ impl ServerServiceTiers {
     }
 }
 
-pub(crate) fn configured_service_tier(
-    tier: Option<&str>,
-    fast_default_opt_out: Option<bool>,
-) -> Option<String> {
-    tier.map(str::to_owned).or_else(|| {
-        (fast_default_opt_out == Some(true)).then(|| SERVICE_TIER_DEFAULT_REQUEST_VALUE.to_string())
-    })
-}
+pub(crate) use codex_protocol::openai_models::trials::configured_service_tier;
 
 /// Without a selected model, keep omission and an explicit reset distinct.
 pub(crate) fn launch_service_tier(
@@ -82,24 +75,11 @@ pub(crate) fn effective_service_tier(
     model: &str,
     models: &[ModelPreset],
 ) -> Option<String> {
-    let configured = configured_service_tier(tier, fast_default_opt_out);
-    if configured.as_deref() == Some(ServiceTier::Flex.request_value()) {
-        return configured;
-    }
-    let Some(preset) = models.iter().find(|preset| preset.model == model) else {
-        return configured.filter(|tier| features.service_tier_enabled(tier));
-    };
-
-    match configured.as_deref() {
-        Some(service_tier) if service_tier == SERVICE_TIER_DEFAULT_REQUEST_VALUE => configured,
-        Some(service_tier) if model_supports_service_tier(preset, service_tier) => configured,
-        Some(_) => None,
-        None => preset
-            .default_service_tier
-            .clone()
-            .filter(|service_tier| model_supports_service_tier(preset, service_tier)),
-    }
-    .filter(|tier| features.service_tier_enabled(tier))
+    codex_protocol::openai_models::trials::effective_service_tier(
+        configured_service_tier(tier, fast_default_opt_out),
+        models.iter().find(|preset| preset.model == model),
+        |tier| features.service_tier_enabled(tier),
+    )
 }
 
 pub(crate) fn service_tier_update_for_core(
@@ -123,13 +103,6 @@ pub(crate) fn service_tier_update_for_core(
     }
 
     Some(Some(SERVICE_TIER_DEFAULT_REQUEST_VALUE.to_string()))
-}
-
-pub(crate) fn model_supports_service_tier(model: &ModelPreset, service_tier: &str) -> bool {
-    model
-        .service_tiers
-        .iter()
-        .any(|tier| tier.id == service_tier)
 }
 
 pub(crate) fn normalize_tier(tier: &str) -> String {
