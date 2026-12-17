@@ -2389,22 +2389,9 @@ impl ThreadRequestProcessor {
             let _thread_list_state_permit = self.acquire_thread_list_state_permit().await?;
             let previous_project_id = if project_update.is_some() {
                 Some(
-                    self.thread_store
-                        .read_thread(StoreReadThreadParams {
-                            thread_id: thread_uuid,
-                            include_archived: true,
-                            include_history: false,
-                        })
+                    self.read_thread_view(thread_uuid, /*include_turns*/ false)
                         .await
-                        .map_err(|err| match err {
-                            ThreadStoreError::ThreadNotFound { .. } => {
-                                invalid_request(format!("thread not found: {thread_id}"))
-                            }
-                            ThreadStoreError::Unsupported { operation } => {
-                                unsupported_thread_store_operation(operation)
-                            }
-                            err => internal_error(format!("failed to read thread metadata: {err}")),
-                        })?
+                        .map_err(thread_read_view_error)?
                         .project_id,
                 )
             } else {
@@ -3523,17 +3510,23 @@ impl ThreadRequestProcessor {
         thread_id: ThreadId,
         include_turns: bool,
     ) -> Result<Thread, ThreadReadViewError> {
-        let pending_preference =
-            PendingDaybreakPreference::read(self.thread_store.as_ref(), thread_id)
-                .await
-                .map_err(|err| {
-                    ThreadReadViewError::Internal(format!(
-                        "failed to read pending thread metadata: {err}"
-                    ))
-                })?;
+        // Capture the pending assignment before persistence consumes it.
+        let pending_metadata = self
+            .thread_store
+            .read_pending_thread_metadata(thread_id)
+            .await
+            .map_err(|err| {
+                ThreadReadViewError::Internal(format!(
+                    "failed to read pending thread metadata: {err}"
+                ))
+            })?;
+        let pending_preference = PendingDaybreakPreference::from_patch(pending_metadata.as_ref());
+        let pending_project = pending_metadata
+            .as_ref()
+            .and_then(|patch| patch.project_id.as_ref()?.as_deref());
         let loaded_thread = self.thread_manager.get_thread(thread_id).await.ok();
         let mut thread = if let Some(loaded_thread) = loaded_thread.as_ref() {
-            self.load_live_thread_view(thread_id, include_turns, loaded_thread)
+            self.load_live_thread_view(thread_id, include_turns, loaded_thread, pending_project)
                 .await?
         } else {
             self.load_persisted_thread_for_read(thread_id, include_turns)
@@ -3637,6 +3630,7 @@ impl ThreadRequestProcessor {
         thread_id: ThreadId,
         include_turns: bool,
         loaded_thread: &CodexThread,
+        pending_project: Option<&str>,
     ) -> Result<Thread, ThreadReadViewError> {
         if loaded_thread.config().await.ephemeral {
             if include_turns {
@@ -3676,8 +3670,22 @@ impl ThreadRequestProcessor {
             }
             thread
         } else {
-            build_thread_from_loaded_snapshot(loaded_thread, &config_snapshot)
-                .map_err(ThreadReadViewError::JsonRpc)?
+            let mut thread = build_thread_from_loaded_snapshot(loaded_thread, &config_snapshot)
+                .map_err(ThreadReadViewError::JsonRpc)?;
+            // A project can be deleted while its first member still has no durable history.
+            if let Some(project) = pending_project {
+                thread.project_id = self
+                    .thread_store
+                    .read_project(project.to_owned())
+                    .await
+                    .map_err(|err| {
+                        ThreadReadViewError::Internal(format!(
+                            "failed to read the project for thread {thread_id} ({err})"
+                        ))
+                    })?
+                    .map(|project| project.id);
+            }
+            thread
         };
         self.attach_thread_name(thread_id, &mut thread).await;
         if include_turns {
