@@ -666,6 +666,75 @@ async fn projects_persist_and_assign_threads() -> Result<()> {
 }
 
 #[tokio::test]
+async fn fresh_thread_project_reads_follow_reassignment_and_clear() -> Result<()> {
+    use codex_app_server_protocol::ThreadHistoryMode;
+    let codex_home = TempDir::new()?;
+    std::fs::write(
+        codex_home.path().join("config.toml"),
+        "[features]\nsqlite = true\n",
+    )?;
+    let mut server = TestAppServer::builder()
+        .with_codex_home(codex_home.path())
+        .build_initialized()
+        .await?;
+    let mut projects = Vec::new();
+    for name in ["Original", "Second"] {
+        let created: ProjectCreateResponse = server
+            .request(|request_id| ClientRequest::ProjectCreate {
+                request_id,
+                params: ProjectCreateParams {
+                    name: name.to_owned(),
+                    roots: Vec::new(),
+                    metadata: None,
+                    idempotency_key: name.to_owned(),
+                },
+            })
+            .await?;
+        projects.push(created.project.id);
+    }
+    for mode in [ThreadHistoryMode::Legacy, ThreadHistoryMode::Paginated] {
+        let started = server
+            .start_thread(ThreadStartParams {
+                project_id: Some(projects[0].clone()),
+                history_mode: Some(mode),
+                ..Default::default()
+            })
+            .await?;
+        for (change, expected) in [
+            (None, Some(projects[0].as_str())),
+            (Some(projects[1].as_str()), Some(projects[1].as_str())),
+            (Some(""), None),
+        ] {
+            if let Some(project) = change {
+                let moved: ThreadMetadataUpdateResponse = server
+                    .request(|request_id| ClientRequest::ThreadMetadataUpdate {
+                        request_id,
+                        params: ThreadMetadataUpdateParams {
+                            thread_id: started.thread.id.clone(),
+                            project_id: Some(project.to_owned()),
+                            daybreak_enabled: None,
+                            git_info: None,
+                        },
+                    })
+                    .await?;
+                assert_eq!(moved.thread.project_id.as_deref(), expected);
+            }
+            let current: ThreadReadResponse = server
+                .request(|request_id| ClientRequest::ThreadRead {
+                    request_id,
+                    params: ThreadReadParams {
+                        thread_id: started.thread.id.clone(),
+                        include_turns: false,
+                    },
+                })
+                .await?;
+            assert_eq!(current.thread.project_id.as_deref(), expected);
+        }
+    }
+    Ok(())
+}
+
+#[tokio::test]
 async fn deleted_project_is_dropped_before_first_durable_thread_persistence() -> Result<()> {
     let responses = create_mock_responses_server_repeating_assistant("Done").await;
     let codex_home = TempDir::new()?;
@@ -696,6 +765,20 @@ async fn deleted_project_is_dropped_before_first_durable_thread_persistence() ->
         })
         .await?;
     let _: serde_json::Value = server.read_notification("thread/started").await?;
+
+    let before_first_turn: ThreadReadResponse = server
+        .request(|request_id| ClientRequest::ThreadRead {
+            request_id,
+            params: ThreadReadParams {
+                thread_id: started.thread.id.clone(),
+                include_turns: false,
+            },
+        })
+        .await?;
+    assert_eq!(
+        before_first_turn.thread.project_id.as_deref(),
+        Some(project.project.id.as_str())
+    );
 
     server.clear_message_buffer();
     let _: ProjectDeleteResponse = server
