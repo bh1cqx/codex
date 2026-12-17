@@ -12,7 +12,7 @@ use serde::Deserialize;
 use serde::Serialize;
 
 /// The active tab owns the distinction between a newly created and a resumed conversation.
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct TrialView {
     pub resumed: bool,
@@ -22,7 +22,7 @@ pub struct TrialView {
     pub plan_effort: Option<ReasoningEffort>,
 }
 
-#[derive(Serialize)]
+#[derive(Clone, Deserialize, Serialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct ModelTrial {
     pub source: String,

@@ -278,6 +278,25 @@ impl LaunchRouting<'_> {
     }
 }
 
+/// Resolve the ordinary saved effort when a conversation uses a temporary Ultra effort.
+pub fn ordinary_saved_effort<'a>(
+    configured: Option<&ReasoningEffort>,
+    default: &ReasoningEffort,
+    mut supported: impl Iterator<Item = &'a ReasoningEffort> + Clone,
+) -> Option<ReasoningEffort> {
+    configured
+        .filter(|effort| {
+            **effort != ReasoningEffort::Ultra && supported.clone().any(|option| option == *effort)
+        })
+        .cloned()
+        .or_else(|| (*default != ReasoningEffort::Ultra).then(|| default.clone()))
+        .or_else(|| {
+            supported
+                .find(|option| **option != ReasoningEffort::Ultra)
+                .cloned()
+        })
+}
+
 /// A trial changes the model shared by Default and Plan. Each mode keeps its compatible effort.
 pub struct ModeEfforts {
     pub mode: ModeKind,
