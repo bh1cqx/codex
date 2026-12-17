@@ -2,7 +2,6 @@
 use super::DaemonRpc;
 use super::service_tier_flags;
 use anyhow::Context as _;
-use anyhow::ensure;
 use codex_app_server_protocol::Model;
 use codex_features::Feature;
 use codex_features::Features;
@@ -14,7 +13,6 @@ pub(super) use policy::TrialView;
 use serde::Deserialize;
 use serde_json::Value;
 use serde_json::json;
-use std::collections::HashSet;
 use std::path::Path;
 
 #[derive(Deserialize)]
@@ -22,35 +20,6 @@ use std::path::Path;
 pub(super) struct Request {
     pub(super) thread_id: String,
     pub(super) view: TrialView,
-}
-
-async fn read_pages(
-    rpc: &mut DaemonRpc,
-    method: &str,
-    mut params: Value,
-) -> anyhow::Result<Vec<Value>> {
-    let mut values = Vec::new();
-    let mut cursors = HashSet::new();
-    params["limit"] = json!(100);
-    loop {
-        let mut page = rpc.call(method, params.clone()).await?;
-        values.append(
-            page["data"]
-                .as_array_mut()
-                .context("Missing catalog entries")?,
-        );
-        if page["nextCursor"].is_null() {
-            return Ok(values);
-        }
-        let cursor = page["nextCursor"]
-            .as_str()
-            .context("Invalid catalog cursor")?;
-        ensure!(
-            !cursor.is_empty() && cursors.insert(cursor.to_owned()),
-            "Invalid or repeated catalog cursor"
-        );
-        params["cursor"] = json!(cursor);
-    }
 }
 
 pub(super) async fn read(socket: &Path, id: &str, view: TrialView) -> anyhow::Result<Value> {
@@ -73,12 +42,12 @@ pub(super) async fn read(socket: &Path, id: &str, view: TrialView) -> anyhow::Re
     let provider = thread["modelProvider"]
         .as_str()
         .context("Missing model provider")?;
-    let models = read_pages(
-        &mut rpc,
-        "model/list",
-        json!({"modelProvider":provider,"includeHidden":true}),
-    )
-    .await?;
+    let models = rpc
+        .read_catalog_pages(
+            "model/list",
+            json!({"modelProvider":provider,"includeHidden":true}),
+        )
+        .await?;
     let models = models
         .into_iter()
         .map(serde_json::from_value::<Model>)
@@ -93,7 +62,9 @@ pub(super) async fn read(socket: &Path, id: &str, view: TrialView) -> anyhow::Re
         .call("config/read", json!({"cwd":cwd,"includeLayers":false}))
         .await?;
     let config = serde_json::from_value(config["config"].clone())?;
-    let flags = read_pages(&mut rpc, "experimentalFeature/list", json!({"threadId":id})).await?;
+    let flags = rpc
+        .read_catalog_pages("experimentalFeature/list", json!({"threadId":id}))
+        .await?;
     let tiers = service_tier_flags(&flags)?;
     let mut features = Features::with_defaults();
     features.set_enabled(Feature::FastMode, tiers["fast"] == true);
