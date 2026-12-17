@@ -5778,7 +5778,13 @@ function catalogOperation(thread, status, selectedTool) {
     if (selectedTool) text = catalogOperationLabel(selectedTool);
     else if (thread.currentOperation?.turnId !== turn?.id) text = null;
   }
-  if (!text || turn?.status !== "inProgress") return null;
+  if (turn?.status !== "inProgress") return null;
+  if (!text) {
+    const check = client.catalogPreToolCheck(thread.id, turn.id);
+    if (!check) return null;
+    if (check.lastObserved) return check.label;
+    text = check.label;
+  }
   const now = Date.now();
   const start = turn.startedAt,
     valid = Number.isFinite(start) && start > 0 && start * 1000 <= now;
@@ -16345,13 +16351,17 @@ function renderTurnStatus() {
     thread && state.connection === "connected" && !state.loadingThread
       ? status(thread)[0]
       : "";
+  const check = kind === "working" && client.catalogPreToolCheck(thread.id, active);
+  const liveCheck = check && !check.lastObserved ? check.label : "";
   const label =
     {
       approval: "Waiting for approval",
       input: "Waiting for your input",
-      working: state?.waitingForResponse ? responseWaitLabel : "Working",
+      working: liveCheck || (state?.waitingForResponse ? responseWaitLabel : "Working"),
     }[kind] ?? "";
   const bar = $("turn-status");
+  bar.toggleAttribute("data-pre-tool-check", Boolean(liveCheck));
+  $("turn-state-label").title = liveCheck;
   bar.hidden = !label;
   bar.dataset.status = kind;
   if ($("turn-state-label").textContent !== label)
