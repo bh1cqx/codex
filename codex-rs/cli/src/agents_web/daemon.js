@@ -1081,6 +1081,10 @@ export function catalogOperationLabel(item) {
       sleep: "Waiting",
     }[item.type];
   }
+  return compactOperationLabel(text);
+}
+
+function compactOperationLabel(text) {
   const clean = text?.replace(/\s+/g, " ").trim();
   return clean?.length > 88 ? `${clean.slice(0, 87)}…` : clean;
 }
@@ -3151,6 +3155,46 @@ export function createAgentClient({
     return Number.isFinite(next.startedAt) && Number.isFinite(prior.startedAt) && next.startedAt > prior.startedAt;
   }
 
+  function runningPreToolCheck(id, turnId) {
+    return state.hookRuns.findLast((run) =>
+      run.threadId === id && run.turnId === turnId && run.status === "running",
+    );
+  }
+
+  function preToolCheckLabel(check, lastObserved) {
+    const message = check.statusMessage.trim();
+    if (!message) return lastObserved ? "Last observed pre-tool check" : "Running pre-tool check";
+    return compactOperationLabel(`${lastObserved ? "Last observed check" : "Pre-tool check"} · ${message}`);
+  }
+
+  function catalogPreToolCheck(id, turnId) {
+    if (!turnId) return null;
+    if (subscription === id && state.thread?.id === id && state.activeTurnId === turnId) {
+      const current = runningPreToolCheck(id, turnId);
+      if (current) return { label: preToolCheckLabel(current, false), lastObserved: false };
+    }
+    const live = liveCatalogTurns.get(id);
+    return live?.turn.id === turnId ? live.lastCheck ?? null : null;
+  }
+
+  function rememberDepartingPreToolCheck() {
+    const id = state.thread?.id;
+    if (!id || subscription !== id || !state.activeTurnId) return;
+    const check = runningPreToolCheck(id, state.activeTurnId);
+    if (!check) return;
+    const turn = state.turns.findLast((entry) => entry.id === state.activeTurnId);
+    if (turn?.status !== "inProgress" || !state.threads.some((row) => row.id === id && row.status.type === "active")) return;
+    let live = liveCatalogTurns.get(id);
+    if (live && live.turn.id !== turn.id) return;
+    if (!live) {
+      live = { turn: catalogTurn(id, turn), running: new Map(), finished: new Set() };
+      liveCatalogTurns.set(id, live);
+    }
+    // Unsubscribing stops hook notifications. Keep only the last check the tab actually saw.
+    live.lastCheck = { id: check.id, label: preToolCheckLabel(check, true), lastObserved: true };
+    state.catalogMetadataRevision++;
+  }
+
   function currentCatalogTool(live, saved = null) {
     let current = saved?.turnId === live.turn.id && !live.finished.has(saved.id) ? saved : null;
     for (const tool of live.running.values()) {
@@ -3356,6 +3400,10 @@ export function createAgentClient({
             live.running.delete(id);
             live.finished.add(id);
           }
+          if (operation && live.lastCheck) {
+            delete live.lastCheck;
+            state.catalogMetadataRevision++;
+          }
           operation = currentCatalogTool(live, operation);
         }
       }
@@ -3481,6 +3529,17 @@ export function createAgentClient({
       (method === "item/started" || method === "item/completed") &&
       executableTools.has(p.item?.type);
     const statusEvent = method === "thread/status/changed";
+    const observed = liveCatalogTurns.get(p.threadId);
+    if (observed?.lastCheck && observed.turn.id === p.turnId && (
+      itemEvent ||
+      ((method === "item/started" || method === "item/completed") && p.item?.type === "agentMessage") ||
+      (method === "hook/completed" && p.run?.eventName === "preToolUse" &&
+        p.run.id === observed.lastCheck.id && ["completed", "failed", "blocked", "stopped"].includes(p.run.status))
+    )) {
+      delete observed.lastCheck;
+      state.catalogMetadataRevision++;
+      changed();
+    }
     if (
       !turnEvent &&
       !itemEvent &&
@@ -7561,6 +7620,7 @@ export function createAgentClient({
   }
 
   function selectThread(id, sideStorage = null) {
+    rememberDepartingPreToolCheck();
     state.sessionUnavailable = null;
     selection++;
     clearThread();
@@ -9565,6 +9625,11 @@ export function createAgentClient({
       state.hookRuns = prior
         ? state.hookRuns.with(state.hookRuns.indexOf(prior), item)
         : [...state.hookRuns, item].slice(-256);
+      const catalog = liveCatalogTurns.get(id);
+      if (started && catalog?.lastCheck && catalog.turn.id === turnId) {
+        delete catalog.lastCheck;
+        state.catalogMetadataRevision++;
+      }
       changed();
       return;
     }
@@ -10531,6 +10596,7 @@ export function createAgentClient({
     setCatalogFilter,
     narrowCatalogSearch,
     catalogSessionById,
+    catalogPreToolCheck,
     catalogMessagePage,
     readCatalogMessage,
     catalogPendingQuestionKeys(row) {
