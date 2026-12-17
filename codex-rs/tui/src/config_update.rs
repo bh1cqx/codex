@@ -89,19 +89,7 @@ pub(crate) fn build_model_selection_edits(
     model: &str,
     effort: Option<impl ToString>,
 ) -> Vec<ConfigEdit> {
-    let effort_edit = effort.map_or_else(
-        || clear_config_value("model_reasoning_effort"),
-        |effort| {
-            replace_config_value(
-                "model_reasoning_effort",
-                serde_json::json!(effort.to_string()),
-            )
-        },
-    );
-    vec![
-        replace_config_value("model", serde_json::json!(model)),
-        effort_edit,
-    ]
+    ConfigEdit::model_selection(model, effort)
 }
 
 pub(crate) fn build_service_tier_selection_edits(service_tier: Option<&str>) -> Vec<ConfigEdit> {
