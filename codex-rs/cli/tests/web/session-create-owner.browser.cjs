@@ -33,8 +33,11 @@ async function verify(
     socket,
     complete;
   const writes = [];
+  let requestedLaunchDefaults = false;
   try {
     await setup([], ({ id, peer, method, params }) => {
+      if (method === "initialize")
+        requestedLaunchDefaults = params.webModelLaunchDefaults === true;
       if (
         method === "thread/list" &&
         !params.sourceKinds?.length &&
@@ -74,6 +77,10 @@ async function verify(
     const editor = page.locator("#message");
     const tap = (button) => (phone ? button.tap() : button.click());
     await entry(first).waitFor();
+    assert(
+      requestedLaunchDefaults,
+      "New sessions request the daemon’s launch defaults",
+    );
     if (action === "dialog") {
       await tap(page.locator("#new-session"));
       await tap(
