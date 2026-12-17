@@ -881,9 +881,8 @@ export function isStreamRetryError(turn, message) {
 }
 
 let catalogGraphemes;
-function catalogExcerpt(text) {
-  let end = CATALOG_EXCERPT_LENGTH;
-  if (text.length <= end) return { text };
+function catalogPrefix(text, limit) {
+  let end = limit;
   const head = text.slice(0, end + 2);
   // Inspect the next code point before cutting a grapheme at the cache boundary.
   if (/[^\x20-\x7e]/u.test(head.slice(end - 1, end + 1))) {
@@ -896,10 +895,15 @@ function catalogExcerpt(text) {
       while (end && !plain.test(head.slice(end - 1, end + 1))) end--;
     }
   }
-  const prefix = text.slice(0, end);
+  return text.slice(0, end);
+}
+
+function catalogExcerpt(text) {
+  if (text.length <= CATALOG_EXCERPT_LENGTH) return { text };
+  const prefix = catalogPrefix(text, CATALOG_EXCERPT_LENGTH);
   return {
     text: prefix,
-    end: excerptDisplayEnd(prefix, text.slice(end, end + 2)),
+    end: excerptDisplayEnd(prefix, text.slice(prefix.length, prefix.length + 2)),
   };
 }
 
@@ -1086,7 +1090,7 @@ export function catalogOperationLabel(item) {
 
 function compactOperationLabel(text) {
   const clean = text?.replace(/\s+/g, " ").trim();
-  return clean?.length > 88 ? `${clean.slice(0, 87)}…` : clean;
+  return clean?.length > 88 ? `${catalogPrefix(clean, 87)}…` : clean;
 }
 
 function replaceById(items, item) {
