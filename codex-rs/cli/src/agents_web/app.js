@@ -15623,13 +15623,16 @@ async function modelCommand(args, togglePersistent = false) {
   const first = el("label", "", "Model"),
     second = el("label", "", "Reasoning effort"),
     tierLabel = el("label", "", "Service tier"),
+    effortNote = el("p", "context-note"),
     tierNote = el("p", "context-note");
   first.append(model);
   second.append(effort);
   tierLabel.append(tier);
+  effortNote.id = "model-effort-note";
+  effort.setAttribute("aria-describedby", effortNote.id);
   tierNote.id = "model-tier-note";
   tier.setAttribute("aria-describedby", tierNote.id);
-  body.append(first, second, tierLabel, tierNote);
+  body.append(first, second, effortNote, tierLabel, tierNote);
   for (const entry of models) {
     const name = entry.displayName || entry.model;
     const label = entry.isDefault === true ? `${name} (provider default)` : name;
@@ -15649,6 +15652,16 @@ async function modelCommand(args, togglePersistent = false) {
         ? thread.reasoningEffort
         : target.defaultReasoningEffort;
     second.hidden = togglePersistent || !effort.options.length;
+    effort.onchange = () => {
+      const choice = target.supportedReasoningEfforts.find(
+        (option) => option.reasoningEffort === effort.value,
+      );
+      effortNote.textContent = second.hidden
+        ? ""
+        : choice?.description?.trim() || "";
+      effortNote.hidden = !effortNote.textContent;
+    };
+    effort.onchange();
     if (togglePersistent) {
       effort.value = "persistent";
       tierLabel.hidden = tierNote.hidden = true;
