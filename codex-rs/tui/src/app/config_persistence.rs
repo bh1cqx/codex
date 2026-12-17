@@ -1183,22 +1183,14 @@ impl App {
             .ok()?
             .into_iter()
             .find(|preset| preset.model == model)?;
-        let supported = &preset.supported_reasoning_efforts;
-
-        configured_effort
-            .filter(|effort| **effort != ReasoningEffortConfig::Ultra)
-            .filter(|effort| supported.iter().any(|option| option.effort == **effort))
-            .cloned()
-            .or_else(|| {
-                (preset.default_reasoning_effort != ReasoningEffortConfig::Ultra)
-                    .then_some(preset.default_reasoning_effort)
-            })
-            .or_else(|| {
-                supported
-                    .iter()
-                    .find(|option| option.effort != ReasoningEffortConfig::Ultra)
-                    .map(|option| option.effort.clone())
-            })
+        codex_protocol::openai_models::trials::ordinary_saved_effort(
+            configured_effort,
+            &preset.default_reasoning_effort,
+            preset
+                .supported_reasoning_efforts
+                .iter()
+                .map(|option| &option.effort),
+        )
     }
 
     pub(super) fn resume_model_settings(
