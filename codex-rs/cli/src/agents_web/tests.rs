@@ -1877,6 +1877,47 @@ fn service_tier_reads_and_writes_require_the_selected_writable_thread() {
 }
 
 #[test]
+fn a_model_trial_read_belongs_to_the_open_writable_session() {
+    let mut tab = BrowserTab {
+        daemon_release: Some((0, 178, 0, true)),
+        ..Default::default()
+    };
+    let request = |tab: &mut BrowserTab, owner, view| {
+        client_message(
+            &json!({"id":2,"method":"web/modelTrial/read","params":{"threadId":owner,"view":view}})
+                .to_string(),
+            tab,
+            "/project",
+        )
+    };
+    let view = json!({"resumed":true,"mode":"default"});
+    assert!(request(&mut tab, "one", view.clone()).is_err());
+    for writable in [false, true] {
+        assert!(
+            client_message(
+                r#"{"id":1,"method":"thread/resume","params":{"threadId":"one"}}"#,
+                &mut tab,
+                "/project"
+            )
+            .is_ok()
+        );
+        forward_daemon(&json!({"id":1,"result":{"thread":{"id":"one","cwd":"/project","canAcceptDirectInput":writable}}}).to_string(), &mut tab);
+        assert_eq!(request(&mut tab, "one", view.clone()).is_ok(), writable);
+        assert!(request(&mut tab, "two", view.clone()).is_err());
+    }
+    assert!(
+        request(
+            &mut tab,
+            "one",
+            json!({"resumed":true,"mode":"default","cwd":"/other"})
+        )
+        .is_err()
+    );
+    tab.daemon_release = Some((0, 177, 3, true));
+    assert!(request(&mut tab, "one", view).is_err());
+}
+
+#[test]
 fn web_plan_mode_preserves_native_developer_instructions() -> anyhow::Result<()> {
     let mut req = json!({"method":"thread/settings/update","id":1,"params":{"threadId":"t","collaborationMode":{"mode":"plan","settings":{"model":"current","reasoning_effort":"high","developer_instructions":null}}}});
     assert!(allow_client_request(&serde_json::from_value(req.clone())?));
