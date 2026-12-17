@@ -1429,6 +1429,7 @@ export function createAgentClient({
   filePreviewOnly = false,
   monitorHost = true,
   hostResourcesVisible = () => true,
+  draftThreadIds,
   hostProcessRequest = () => null,
   onHostProcesses = () => {},
   onSideDraft = () => {},
@@ -6369,6 +6370,23 @@ export function createAgentClient({
             current,
           );
           if (!current()) return;
+        }
+        if (catalogCandidateIds === null && draftThreadIds && verifyLoadedMembership && acceptsListIds) {
+          const checkedAllPages = stored.size <= visible && pages.every((page) => !page.more);
+          const draftsInTab = await draftThreadIds(checkedAllPages);
+          if (!currentListing() || batch.filterPage !== filterPage) return;
+          const missingDrafts = draftsInTab.filter((id) => !candidates.has(id));
+          if (missingDrafts.length) {
+            const drafts = await lookupFilterRows(missingDrafts, peer, currentListing);
+            if (!currentListing() || batch.filterPage !== filterPage) return;
+            for (const [id, row] of drafts || []) {
+              // Older conversations with previews follow ordinary list pagination.
+              if (row.preview !== "" || row.ephemeral || !visibleThread(row)) continue;
+              candidates.set(id, row);
+              fresh.add(id);
+              listed.add(id);
+            }
+          }
         }
         await includeCatalogFamilies(candidates, stored, listed, fresh, peer, currentListing);
         if (!currentListing() || batch.filterPage !== filterPage) return;
