@@ -1314,10 +1314,29 @@
             </details>
           </div>
           <form id="composer" class="composer reading-width">
-            <div id="model-trial" role="group" aria-labelledby="model-trial-name" hidden>
+            <div
+              id="model-trial"
+              role="group"
+              aria-labelledby="model-trial-name"
+              hidden
+            >
               <span id="model-trial-name"></span>
-              <button type="button" id="model-trial-accept">Try in this thread</button>
-              <button type="button" id="model-trial-dismiss" aria-label="Dismiss model invitation" title="Dismiss model invitation">×</button>
+              <div id="model-trial-options">
+                <button type="button" id="model-trial-accept">
+                  Try in this thread
+                </button>
+                <button type="button" id="model-trial-default" hidden>
+                  Use and set as default
+                </button>
+              </div>
+              <button
+                type="button"
+                id="model-trial-dismiss"
+                aria-label="Dismiss model invitation"
+                title="Dismiss model invitation"
+              >
+                ×
+              </button>
             </div>
             <div id="composer-picker" class="composer-picker" hidden>
               <div class="composer-picker-heading">
