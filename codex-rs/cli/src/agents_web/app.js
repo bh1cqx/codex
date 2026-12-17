@@ -15470,30 +15470,140 @@ function canShowModelTrial() {
     window.getSelection()?.isCollapsed !== false);
 }
 
+function canRestoreModel() {
+  return (
+    canShowModelTrial() &&
+    messageBox.checkVisibility({ visibilityProperty: true }) &&
+    !Array.from(
+      document.querySelectorAll(
+        '[role="menu"]:not([hidden]), [popover]:not([hidden])',
+      ),
+    ).some((node) => node.checkVisibility({ visibilityProperty: true })) &&
+    (document.activeElement === messageBox ||
+      !document.activeElement?.matches(
+        "input, textarea, select, [contenteditable=true]",
+      )) &&
+    followingLatest &&
+    selected === state.selectedId &&
+    !messageBox.value.length &&
+    !readDraft(selected).length &&
+    !attachmentDrafts.has(selected)
+  );
+}
+
+async function discoverModelTrial(view, restore) {
+  const current = () =>
+    modelTrialView === view && view.current() && !view.dismissed;
+  if (restore && canRestoreModel()) {
+    view.checkingRestore = true;
+    const result = await client
+      .readModelTrial({ restore: true })
+      .catch(() => null);
+    view.checkingRestore = false;
+    if (!current()) return;
+    if (result?.action === "keep") {
+      view.dismissed = true;
+      return;
+    }
+    if (
+      result?.action === "upgrade" &&
+      !view.restoreCancelled &&
+      canRestoreModel()
+    ) {
+      const visit = client.sessionVisit(state.selectedId);
+      try {
+        await client.applyModelTrial(result.offer);
+        view.dismissed = true;
+        if (visit() && state.thread?.model === result.offer.target)
+          rowFeedback(
+            "Upgraded this thread to " +
+              result.offer.name +
+              ". Use /model to change it.",
+          );
+        return;
+      } catch {
+        if (!current()) return;
+      }
+    }
+  }
+  if (!current()) return;
+  const offer = await client.readModelTrial();
+  if (!current() || !offer) return;
+  view.key = JSON.stringify([
+    state.catalogAccount,
+    state.thread.modelProvider,
+    view.surface,
+    offer.target,
+  ]);
+  if (!seenModelTrials.has(view.key)) view.offer = offer;
+}
+
+function cancelPendingModelRestore() {
+  if (modelTrialView?.checkingRestore) modelTrialView.restoreCancelled = true;
+}
+messageBox.addEventListener("input", cancelPendingModelRestore);
+document.addEventListener("contextmenu", cancelPendingModelRestore, true);
+document.addEventListener(
+  "click",
+  (event) => {
+    if (
+      modelTrialView?.checkingRestore &&
+      event.target?.closest?.('[aria-haspopup="menu"]')
+    )
+      cancelPendingModelRestore();
+  },
+  true,
+);
+document.addEventListener(
+  "beforetoggle",
+  (event) => {
+    if (
+      event.newState === "open" &&
+      event.target?.matches?.("dialog, [popover]")
+    )
+      cancelPendingModelRestore();
+  },
+  true,
+);
+function checkPendingModelRestore() {
+  if (modelTrialView?.checkingRestore && !canRestoreModel())
+    cancelPendingModelRestore();
+}
+for (const event of ["focusin", "selectionchange", "visibilitychange"])
+  document.addEventListener(event, checkPendingModelRestore, true);
+
 function syncModelTrial() {
   if (modelTrialView && !modelTrialView.current()) modelTrialView = null;
   if (state.activeTurnId && modelTrialView) modelTrialView.dismissed = true;
+  const restore =
+    !state.loadingThread &&
+    !draftScope.pending &&
+    state.thread?.id === selected &&
+    client.takeModelRestore?.();
+  if (modelTrialView?.checkingRestore && !canRestoreModel())
+    modelTrialView.restoreCancelled = true;
   if (!canShowModelTrial()) {
     modelTrialPanel.hidden = true;
     return;
   }
   if (!modelTrialView) {
-    const view = { current: client.modelSelection(), surface: client.modelTrialSurface() };
+    const view = {
+      current: client.modelSelection(),
+      surface: client.modelTrialSurface(),
+    };
     modelTrialView = view;
-    client.readModelTrial().then(offer => {
-      if (!view.current() || modelTrialView !== view || !offer) return;
-      view.key = JSON.stringify([state.catalogAccount, state.thread.modelProvider, view.surface, offer.target]);
-      if (!seenModelTrials.has(view.key)) view.offer = offer;
-      schedule();
-    }).catch(error => {
-      view.retryable = error.code !== -32601 && error.code !== -32602;
-    });
+    discoverModelTrial(view, restore)
+      .catch((error) => {
+        view.retryable = error.code !== -32601 && error.code !== -32602;
+      })
+      .finally(schedule);
   }
   const view = modelTrialView;
   modelTrialPanel.hidden = !view.offer || view.dismissed === true;
   if (!modelTrialPanel.hidden) {
     const name = view.offer.name;
-    if ($("model-trial-name").textContent !== name) $("model-trial-name").textContent = name;
+    if ($("model-trial-name").textContent !== name)
+      $("model-trial-name").textContent = name;
     modelTrialAccept.disabled = Boolean(view.applying);
     seenModelTrials.add(view.key);
   }
