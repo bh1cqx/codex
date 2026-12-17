@@ -8272,6 +8272,80 @@ test("catalog refresh keeps an observed operation until its item or turn finishe
   assert(!peer.messages.some(request => ["thread/resume", "turn/start", "turn/steer"].includes(request.method)));
 });
 
+test("blocked recovery reads headers through the first consecutive failure and only opens that full turn", async (t) => {
+  const id = "00000000-0000-4000-8000-000000001970";
+  const blocked = { message: JSON.stringify({ error: { code: "conversation_blocked", message: "this conversation cannot be continued" } }) };
+  const turns = Array.from({ length: 42 }, (_, i) => ({
+    ...turn("t" + i, [user("u" + i, "Review " + i)], i === 1 || i >= 3 ? "failed" : "completed"),
+    error: i === 1 || i >= 3 ? blocked : null,
+  }));
+  const reads = [];
+  const { client, peer } = await fixture(t, (p, req) => {
+    if (req.method === "thread/resume") {
+      p.respond(req, { thread: row(id), initialTurnsPage: page(turns.slice(-2).reverse(), "2") });
+      return true;
+    }
+    if (req.method !== "thread/turns/list") return false;
+    const v = req.params, start = Number(v.cursor ?? 0), selected = turns.toReversed().slice(start, start + v.limit);
+    reads.push({ ...v, result: selected.map(r => r.id) });
+    p.respond(req, { ...page(v.itemsView === "notLoaded" ? selected.map(r => ({ ...r, items: [] })) : selected,
+      start + selected.length < turns.length ? String(start + selected.length) : null), itemsRevision: "same" });
+    return true;
+  });
+  await client.openThread(id);
+  const source = client.recoveryHistorySource(id);
+  const result = await source.firstBlocked(turns.at(-1).id, new AbortController().signal);
+  assert.equal(result.count, 39);
+  assert.equal(result.turn.id, "t3");
+  assert.deepEqual(result.turn.items[0].content, turns[3].items[0].content);
+  assert.deepEqual(reads.filter(r => r.itemsView === "full").map(r => r.result), [["t3"]]);
+  source.open(result.turn);
+  assert.equal(client.state.historyTurn.id, "t3");
+  const older = await source.firstBlocked("t5", new AbortController().signal);
+  assert.deepEqual([older.count, older.turn.id], [3, "t3"]);
+  const isolated = await source.firstBlocked("t1", new AbortController().signal);
+  assert.deepEqual([isolated.count, isolated.turn.id], [1, "t1"]);
+  await assert.rejects(source.firstBlocked("t2", new AbortController().signal), /blocked turn is no longer/);
+  assert(!peer.messages.some(r => ["thread/fork", "thread/rollback", "web/thread/revert", "turn/start"].includes(r.method)));
+});
+
+test("blocked recovery cancels a pending header read and refuses a changed history", async (t) => {
+  for (const mode of ["cancel", "changed revision", "overlapping page"]) {
+    await t.test(mode, async (t) => {
+      const id = "00000000-0000-4000-8000-000000001971";
+      const failed = { ...turn("latest", [], "failed"), error: { message: JSON.stringify({ error: { code: "conversation_blocked", message: "this conversation cannot be continued" } }) } };
+      let release;
+      const { client, peer } = await fixture(t, (p, req) => {
+        if (req.method === "thread/resume") {
+          p.respond(req, { thread: row(id), initialTurnsPage: page([failed]) });
+          return true;
+        }
+        if (req.method !== "thread/turns/list") return false;
+        if (!req.params.cursor) {
+          const reply = () => p.respond(req, { ...page([failed], "older"), itemsRevision: "original" });
+          if (mode === "cancel") release = reply;
+          else reply();
+        } else {
+          const older = mode === "overlapping page" ? failed : { ...failed, id: "previous" };
+          p.respond(req, { ...page([older]), itemsRevision: mode === "changed revision" ? "replacement" : "original" });
+        }
+        return true;
+      });
+      await client.openThread(id);
+      const controller = new AbortController();
+      const lookup = client.recoveryHistorySource(id).firstBlocked(failed.id, controller.signal);
+      if (mode === "cancel") {
+        await until(() => release);
+        controller.abort();
+        await assert.rejects(lookup);
+        release();
+      } else await assert.rejects(lookup, /history changed/i);
+      assert(!client.state.historyTurn);
+      assert(!peer.messages.some(r => r.method === "thread/turns/list" && r.params.itemsView === "full"));
+    });
+  }
+});
+
 test("compact catalog activity labels preserve graphemes at the length limit", () => {
   const format = (tool) => catalogOperationLabel({ type: "dynamicToolCall", tool });
   assert.equal(format("a".repeat(80)), "Running " + "a".repeat(80));
