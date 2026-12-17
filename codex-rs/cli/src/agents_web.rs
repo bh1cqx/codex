@@ -138,6 +138,9 @@ mod processes;
 #[path = "agents_web/resources.rs"]
 mod resources;
 
+#[path = "agents_web/model_launch.rs"]
+mod model_launch;
+
 #[path = "agents_web/model_trial.rs"]
 mod model_trial;
 
@@ -697,6 +700,8 @@ async fn relay(
     let mut catalog_lookups = tokio::task::JoinSet::new();
     let mut project_lookup: Option<catalog_projects::Lookup> = None;
     let mut project_start: Option<catalog_projects::Start> = None;
+    let mut model_starts = futures::stream::FuturesOrdered::new();
+    let launch_slots = Arc::new(tokio::sync::Semaphore::new(4));
     let mut catalog_views = tokio::task::JoinSet::new();
     let mut view_request = None;
     let mut side_lookups = tokio::task::JoinSet::new();
@@ -974,13 +979,26 @@ async fn relay(
                             });
                         }
                     }
+                    Ok(Some(BrowserRequest::ModelStart(mut req, home))) => {
+                        let socket = state.socket.clone();
+                        let slots = Arc::clone(&launch_slots);
+                        model_starts.push_back(async move {
+                            if let Some(params) = req.params.as_mut()
+                                && let Some(cwd) = params["cwd"].as_str()
+                                && let Some(choice) = model_launch::for_start(&socket, Some(&home), cwd, &slots).await
+                            {
+                                choice.apply(params);
+                            }
+                            (account_generation, req)
+                        });
+                    }
                     Ok(Some(BrowserRequest::ProjectStart(req))) => {
                         if tab.account_lookup == catalog_membership::AccountLookup::Unavailable {
                             browser.send(BrowserMessage::text(rpc_error(Some(&req.id), -32601, "This daemon cannot verify session projects."))).await?;
                         } else if project_start.is_some() {
                             browser.send(BrowserMessage::text(rpc_error(Some(&req.id), -32000, "Another project session is being verified."))).await?;
                         } else {
-                            project_start = Some(catalog_projects::Start::new(req, state.socket.clone(), tab.selection_generation));
+                            project_start = Some(catalog_projects::Start::new(req, state.socket.clone(), tab.selection_generation, tab.model_launch_home().map(Path::to_path_buf), Arc::clone(&launch_slots)));
                         }
                     }
                     Ok(Some(BrowserRequest::ProjectNames(id, ids))) => {
@@ -1222,9 +1240,19 @@ async fn relay(
                 let excluded = if account == account_generation { result.unwrap_or_default() } else { Vec::new() };
                 browser.send(BrowserMessage::text(json!({"id":id,"result":{"excludedThreadIds":excluded}}).to_string())).await?;
             }
-            allowed = async { project_start.as_mut().expect("guarded project start").allowed.as_mut().await }, if project_start.is_some() => {
+            Some((account, req)) = model_starts.next(), if !model_starts.is_empty() => {
+                if account != account_generation {
+                    browser.send(BrowserMessage::text(rpc_error(Some(&req.id), -32000, "The active account changed before starting the session."))).await?;
+                } else {
+                    daemon.send(DaemonMessage::text(serde_json::to_string(&req)?)).await?;
+                }
+            }
+            (allowed, choice) = async { project_start.as_mut().expect("guarded project start").allowed.as_mut().await }, if project_start.is_some() => {
                 let start = project_start.take().expect("completed project start");
                 let mut req = start.request;
+                if let (Some(choice), Some(params)) = (choice, req.params.as_mut()) {
+                    choice.apply(params);
+                }
                 let error = if tab.selection_generation != start.selection {
                     Some("The selected session changed. Retry creating the session.")
                 } else if !allowed {
@@ -1590,6 +1618,7 @@ enum BrowserRequest {
     CatalogMembership(RequestId, Vec<ThreadId>),
     ProjectNames(RequestId, Vec<String>),
     ProjectStart(JSONRPCRequest),
+    ModelStart(JSONRPCRequest, PathBuf),
     CatalogViews(RequestId, catalog_views::Operation, PathBuf),
     LinkedSide(RequestId, ThreadId, ThreadId, PathBuf),
     AgentParent(RequestId, agent_parent::Relation),
@@ -1943,6 +1972,34 @@ impl DaemonRpc {
         )
         .await
         .context("The daemon request timed out")?
+    }
+    async fn read_catalog_pages(
+        &mut self,
+        method: &str,
+        mut params: serde_json::Value,
+    ) -> anyhow::Result<Vec<serde_json::Value>> {
+        let mut values = Vec::new();
+        let mut cursors = HashSet::new();
+        params["limit"] = json!(100);
+        loop {
+            let mut page = self.call(method, params.clone()).await?;
+            values.append(
+                page["data"]
+                    .as_array_mut()
+                    .context("Missing catalog entries")?,
+            );
+            if page["nextCursor"].is_null() {
+                return Ok(values);
+            }
+            let cursor = page["nextCursor"]
+                .as_str()
+                .context("Invalid catalog cursor")?;
+            anyhow::ensure!(
+                !cursor.is_empty() && cursors.insert(cursor.to_owned()),
+                "Invalid or repeated catalog cursor"
+            );
+            params["cursor"] = json!(cursor);
+        }
     }
 }
 
@@ -2523,6 +2580,10 @@ fn client_message(
                 .params
                 .as_ref()
                 .is_some_and(|params| params["webCatalogMessageExcerpts"] == true);
+            tab.requested_model_launch = req
+                .params
+                .as_ref()
+                .is_some_and(|params| params["webModelLaunchDefaults"] == true);
             tab.daemon_release = None;
             req.params = Some(json!({
                 "clientInfo": {"name": "codex_agents_web", "version": env!("CARGO_PKG_VERSION")},
@@ -2714,6 +2775,11 @@ fn client_message(
                 }
                 if params.get("projectId").is_some() {
                     return Ok(Some(BrowserRequest::ProjectStart(req.clone())));
+                }
+                if let Some(home) = tab.model_launch_home().map(Path::to_path_buf) {
+                    tab.prepare_request(req)
+                        .map_err(|message| rpc_error(Some(&req.id), -32602, message))?;
+                    return Ok(Some(BrowserRequest::ModelStart(req.clone(), home)));
                 }
             }
             // Apply the selected daemon session’s folders after validating the browser request.
@@ -3001,6 +3067,7 @@ struct BrowserTab {
     output_reads: HashMap<RequestId, saved_output::Projection>,
     catalog_message_excerpts: HashMap<RequestId, Vec<String>>,
     requested_catalog_excerpts: bool,
+    requested_model_launch: bool,
     goal_reads: HashMap<RequestId, (String, u64)>,
     terminal_reads: HashMap<RequestId, (String, u64)>,
     readable_selection: bool,
@@ -3286,6 +3353,14 @@ impl BrowserTab {
                 && t.id == id
                 && t.cwd.is_absolute()
         })
+    }
+
+    fn model_launch_home(&self) -> Option<&Path> {
+        if self.requested_model_launch && self.daemon_release >= Some((0, 178, 0, true)) {
+            self.home.as_deref()
+        } else {
+            None
+        }
     }
 
     fn model_settings_thread(&self, id: &str) -> Option<&ThreadDirectory> {
