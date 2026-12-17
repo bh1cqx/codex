@@ -1308,6 +1308,24 @@ pub struct ConfigEdit {
     pub merge_strategy: MergeStrategy,
 }
 
+impl ConfigEdit {
+    /// Set the model and replace or clear its ordinary reasoning effort in the same batch.
+    pub fn model_selection(model: &str, effort: Option<impl ToString>) -> Vec<Self> {
+        vec![
+            Self {
+                key_path: "model".into(),
+                value: JsonValue::String(model.into()),
+                merge_strategy: MergeStrategy::Replace,
+            },
+            Self {
+                key_path: "model_reasoning_effort".into(),
+                value: effort.map_or(JsonValue::Null, |e| JsonValue::String(e.to_string())),
+                merge_strategy: MergeStrategy::Replace,
+            },
+        ]
+    }
+}
+
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, JsonSchema, TS)]
 #[serde(rename_all = "camelCase")]
 #[ts(export_to = "v2/")]
