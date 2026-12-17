@@ -4736,6 +4736,22 @@ approval-command[data-wrap] code {
   border-radius: 4px;
   font-weight: 600;
 }
+#turn-status[data-pre-tool-check] {
+  min-width: 0;
+  max-width: 100%;
+}
+#turn-status[data-pre-tool-check] #turn-state-label {
+  display: block;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+#turn-status[data-pre-tool-check] #turn-state-label::before {
+  display: inline-block;
+  margin-inline-end: 6px;
+  vertical-align: 0.1em;
+}
 #turn-status[data-status="approval"] #turn-state-label {
   color: var(--attention);
   background: var(--attention-bg);
