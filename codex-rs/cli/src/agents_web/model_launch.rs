@@ -1,6 +1,7 @@
 //! Select optional launch overrides from the daemon's account, catalog and configuration.
 use super::DaemonRpc;
 use codex_app_server_protocol::Config;
+use codex_app_server_protocol::ConfigLayer;
 use codex_app_server_protocol::ConfigLayerSource;
 use codex_app_server_protocol::ConfigReadResponse;
 use codex_app_server_protocol::ConfigRequirements;
@@ -106,33 +107,11 @@ fn declined_upgrade(config: &Config, source: &str) -> bool {
         == Some(trials::ASTRA)
 }
 
-fn choose(
-    plan: PlanType,
-    config: &ConfigReadResponse,
+fn launch_features(
+    cfg: &Config,
     policy: &ConfigRequirementsReadResponse,
-    catalog: &[Model],
-) -> anyhow::Result<Option<Choice>> {
-    let cfg = &config.config;
+) -> anyhow::Result<Features> {
     let extra = &cfg.additional;
-    let notice = extra.get("notice");
-    let source = cfg.model.as_deref();
-    let declined = source.is_some_and(|id| declined_upgrade(cfg, id));
-    let plan_effort: Option<ReasoningEffort> = serde_json::from_value(
-        extra
-            .get("plan_mode_reasoning_effort")
-            .cloned()
-            .unwrap_or(Value::Null),
-    )?;
-    let Some((target, effort)) = trials::new_chat_model(
-        catalog,
-        Some(plan),
-        source,
-        cfg.model_reasoning_effort.clone(),
-        plan_effort.as_ref(),
-        declined,
-    ) else {
-        return Ok(None);
-    };
     let configured = extra
         .get("features")
         .filter(|v| !v.is_null())
@@ -167,6 +146,63 @@ fn choose(
             features.disable(Feature::UltrafastMode);
         }
     }
+    Ok(features)
+}
+
+/// Device defaults must also be safe after temporary speed and access overrides disappear.
+fn temporary_routing(config: &ConfigReadResponse) -> bool {
+    config.layers.as_ref().is_none_or(|layers| {
+        layers
+            .iter()
+            .filter(|l| l.disabled_reason.is_none())
+            .any(|layer| {
+                !matches!(layer.name, ConfigLayerSource::User { profile: None, .. })
+                    && [
+                        "service_tier",
+                        "notice.fast_default_opt_out",
+                        "daybreak",
+                        "features.fast_mode",
+                        "features.ultrafast_mode",
+                        "features.cli_daybreak",
+                    ]
+                    .iter()
+                    .any(|key| {
+                        key.split('.')
+                            .try_fold(&layer.config, |value, key| value.get(key))
+                            .is_some()
+                    })
+            })
+    })
+}
+
+fn choose(
+    plan: PlanType,
+    config: &ConfigReadResponse,
+    policy: &ConfigRequirementsReadResponse,
+    catalog: &[Model],
+) -> anyhow::Result<Option<Choice>> {
+    let cfg = &config.config;
+    let extra = &cfg.additional;
+    let notice = extra.get("notice");
+    let source = cfg.model.as_deref();
+    let declined = source.is_some_and(|id| declined_upgrade(cfg, id));
+    let plan_effort: Option<ReasoningEffort> = serde_json::from_value(
+        extra
+            .get("plan_mode_reasoning_effort")
+            .cloned()
+            .unwrap_or(Value::Null),
+    )?;
+    let Some((target, effort)) = trials::new_chat_model(
+        catalog,
+        Some(plan),
+        source,
+        cfg.model_reasoning_effort.clone(),
+        plan_effort.as_ref(),
+        declined,
+    ) else {
+        return Ok(None);
+    };
+    let features = launch_features(cfg, policy)?;
     let tier = cfg
         .service_tier
         .as_deref()
@@ -249,6 +285,74 @@ impl LaunchPolicy {
             requirements,
             config,
         }))
+    }
+
+    pub(super) async fn for_saved_model(
+        rpc: &mut DaemonRpc,
+        home: &Path,
+        cwd: &Path,
+    ) -> anyhow::Result<Option<Self>> {
+        let Some(policy) = Self::read(rpc, home, cwd, None).await? else {
+            return Ok(None);
+        };
+        if policy
+            .requirements
+            .requirements
+            .as_ref()
+            .and_then(|r| r.models.as_ref())
+            .and_then(|m| m.new_thread.as_ref())
+            .is_some()
+            || temporary_routing(&policy.config)
+            || home != cwd && temporary_routing(&read_config(rpc, home).await?)
+        {
+            return Ok(None);
+        }
+        Ok(Some(policy))
+    }
+
+    pub(super) fn account_identity(&self) -> Value {
+        json!({"account":self.account["account"],"userId":self.account["userId"]})
+    }
+
+    pub(super) fn user_layer(&self) -> Option<&ConfigLayer> {
+        self.config.layers.as_ref()?.iter().find(|l| {
+            l.disabled_reason.is_none()
+                && matches!(l.name, ConfigLayerSource::User { profile: None, .. })
+        })
+    }
+
+    pub(super) fn compatible_saved_model(
+        &self,
+        catalog: &[Model],
+        target: &Model,
+    ) -> anyhow::Result<bool> {
+        let user = self.user_layer().map(|l| &l.config);
+        let saved = |key: &str| user.and_then(|v| v.get(key)).and_then(Value::as_str);
+        let cfg = &self.config.config;
+        let features = launch_features(cfg, &self.requirements)?;
+        let tier = saved("service_tier")
+            .map(|id| ServiceTier::from_request_value(id).map_or(id, |tier| tier.request_value()));
+        let routing = trials::LaunchRouting {
+            source: saved("model"),
+            tier,
+            saving_for: Some(self.plan),
+            fast_default_opt_out: cfg
+                .additional
+                .get("notice")
+                .and_then(|n| n["fast_default_opt_out"].as_bool()),
+            daybreak_configured: cfg
+                .additional
+                .get("daybreak")
+                .and_then(Value::as_bool)
+                .unwrap_or(false),
+            daybreak_feature: features.enabled(Feature::CliDaybreak),
+        };
+        let programs = target.available_access_programs.clone().map(Into::into);
+        Ok(
+            routing.compatible(catalog, target, programs.as_ref(), |id| {
+                features.service_tier_enabled(id)
+            }),
+        )
     }
 
     pub(super) fn allows_restore(&self, source: &str) -> bool {
@@ -361,6 +465,33 @@ mod tests {
                 explicit,
                 Some(vec![regular.clone()])
             )));
+        }
+    }
+
+    #[test]
+    fn saved_defaults_recheck_temporary_routing_in_enabled_non_user_layers() {
+        let user = json!({"type":"user","file":"/home/test/config.toml","profile":null});
+        let flags = json!({"type":"sessionFlags"});
+        for values in [
+            json!({"service_tier":"default"}),
+            json!({"daybreak":false}),
+            json!({"notice":{"fast_default_opt_out":true}}),
+            json!({"features":{"fast_mode":true}}),
+            json!({"features":{"ultrafast_mode":false}}),
+            json!({"features":{"cli_daybreak":false}}),
+        ] {
+            let ordinary = config(
+                values.clone(),
+                Some(vec![layer(user.clone(), values.clone())]),
+            );
+            assert!(!temporary_routing(&ordinary));
+            let mut pinned = layer(flags.clone(), values);
+            assert!(temporary_routing(&config(
+                json!({}),
+                Some(vec![pinned.clone()])
+            )));
+            pinned["disabledReason"] = json!("Disabled layer");
+            assert!(!temporary_routing(&config(json!({}), Some(vec![pinned]))));
         }
     }
 
