@@ -75,6 +75,10 @@ async function check(
     sessions = new Map([[parent, turns]]),
     calls = [],
     errors = [];
+  if (action === "blocked-run") {
+    turns[1].status = "failed";
+    turns[1].error = { ...turns[2].error };
+  }
   turns[1].items.push({
     id: "command-result",
     type: "commandExecution",
@@ -225,9 +229,10 @@ async function check(
         (action === "popout" ? "&view=session" : "") +
         "#token=test",
     );
-    const open = page.getByRole("button", {
+    const recoveryActions = page.getByRole("button", {
       name: "Review history and recover…",
     });
+    const open = action === "blocked-run" ? recoveryActions.last() : recoveryActions;
     if (action === "menu") {
       await expect(page.locator("#messages .turn-error")).toHaveText(
         "Different request error",
@@ -267,6 +272,20 @@ async function check(
       select = dialog.getByLabel("First turn to exclude"),
       search = dialog.getByRole("searchbox");
     await expect(select).toHaveValue(turns[2].id);
+    if (action === "blocked-run") {
+      const first = dialog.getByRole("button", { name: "Select first blocked attempt", exact: true });
+      await expect(select).toHaveValue(turns[2].id);
+      await hit(first);
+      await expect(select).toHaveValue(turns[1].id);
+      await expect(dialog.getByRole("status")).toContainText("first of 2 consecutive blocked attempts");
+      await expect(dialog.locator(".recovery-preview")).toContainText("Read the build report");
+      assert.deepEqual(calls, []);
+      await hit(dialog.getByRole("button", { name: "Fork before this turn", exact: true }));
+      await expect.poll(() => new URL(page.url()).searchParams.get("thread")).toBe(child);
+      assert.deepEqual(sessions.get(child), [turns[0]]);
+      assert.equal(sessions.get(parent).length, 3);
+      return;
+    }
     if (action === "item-filter") {
       const preview = dialog.locator(".recovery-preview");
       const only = dialog.getByRole("checkbox", { name: /Show only matching items/ });
@@ -633,6 +652,7 @@ async function check(
     for (const width of [1200, 390])
       for (const action of [
         "item-filter",
+        "blocked-run",
         "fork",
         "rollback",
         "first",
