@@ -4636,6 +4636,38 @@ approval-command[data-wrap] code {
   background: var(--surface);
   box-shadow: var(--soft-shadow);
 }
+#model-trial:not([hidden]) {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto auto;
+  grid-column: 1 / -1;
+  align-items: center;
+  gap: 0.35rem;
+  padding-bottom: 0.3rem;
+  border-bottom: 1px solid var(--line);
+}
+#model-trial-name {
+  overflow-wrap: anywhere;
+  font-weight: 600;
+}
+#model-trial button {
+  min-height: 2rem;
+}
+#model-trial-accept {
+  padding-inline: 0.6rem;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--subtle);
+  color: var(--accent);
+}
+#model-trial-dismiss {
+  width: 2rem;
+  color: var(--muted);
+  font-size: 1.25rem;
+}
+@media (pointer: coarse) {
+  #model-trial button { min-height: 44px; }
+  #model-trial-dismiss { width: 44px; }
+}
 .composer textarea {
   min-width: 0;
   width: 100%;

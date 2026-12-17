@@ -9,6 +9,7 @@ use codex_protocol::account::PlanType;
 
 pub(super) use super::target::ASTRA;
 use super::target::older_astra;
+use super::target::same_effort;
 const SOL: &str = "gpt-6.2-sol";
 const PLAN_EFFORT: &str = "plan_mode_reasoning_effort";
 const SETTINGS: [&str; 3] = ["model", "model_reasoning_effort", PLAN_EFFORT];
@@ -55,24 +56,6 @@ fn visible<'a>(models: &'a [ModelPreset], id: &str) -> Option<&'a ModelPreset> {
 
 fn supported(m: &ModelPreset, e: &ReasoningEffort) -> bool {
     m.supported_reasoning_efforts.iter().any(|l| &l.effort == e)
-}
-
-pub(super) fn same_effort(
-    models: &[ModelPreset],
-    source: &str,
-    effort: Option<ReasoningEffort>,
-    target: &ModelPreset,
-) -> Option<ReasoningEffort> {
-    let previous = models.iter().find(|m| m.model == source);
-    if previous.is_some_and(|m| m.model_specialty.is_some()) {
-        return None;
-    }
-    let effort = effort.or_else(|| {
-        let previous = previous?;
-        let default = &previous.default_reasoning_effort;
-        (!matches!(default, ReasoningEffort::Max | ReasoningEffort::Ultra)).then(|| default.clone())
-    })?;
-    supported(target, &effort).then_some(effort)
 }
 
 pub(in crate::app) fn skipped_upgrade(models: &[ModelPreset], model: &str) -> Option<&'static str> {
