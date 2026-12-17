@@ -96,6 +96,13 @@ async function verify(browser, width) {
     assert(layout.page <= layout.viewport + 1);
     notify("hook/completed", "wide", "completed", []);
     await initial.waitFor();
+    const prefix = "Pre-tool check · ";
+    const name = "w".repeat(86 - prefix.length);
+    notify("hook/started", "unicode", "running", [], turnId, name + "👩🏽‍💻" + "x".repeat(40));
+    await current.getByText(prefix + name + "…", { exact: true }).waitFor();
+    assert.equal(await current.getAttribute("title"), prefix + name + "…");
+    notify("hook/completed", "unicode", "completed", []);
+    await initial.waitFor();
     const entries = [
       { kind: "error", text: "Sample verifier exited with code 1." },
       { kind: "feedback", text: "Reject <b>sample</b> before execution." },
