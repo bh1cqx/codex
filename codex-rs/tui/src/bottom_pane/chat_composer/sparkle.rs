@@ -85,9 +85,7 @@ impl Default for Sparkle {
 
 impl BottomPane {
     pub(crate) fn is_sparkle_model(model: &str) -> bool {
-        model
-            .split(|ch: char| !ch.is_alphanumeric() && ch != '_')
-            .any(|part| part.eq_ignore_ascii_case("astra"))
+        codex_protocol::openai_models::trials::is_astra_model(model)
     }
 
     pub(crate) fn mark_fresh_task_for_sparkle(&mut self, model: &str, settings: &Tui) {
