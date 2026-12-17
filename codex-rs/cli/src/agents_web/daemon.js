@@ -2495,6 +2495,7 @@ export function createAgentClient({
   }
   let olderCursor, olderRequest, initialHistory;
   const savedItemPages = new WeakMap();
+  const checkpointImpacts = new WeakMap();
   const savedImages = new WeakMap();
   const outputReads = new WeakMap();
   const visitedHistoryCursors = new Set();
@@ -8778,56 +8779,107 @@ export function createAgentClient({
     return safeTurn(found);
   }
 
+  function rememberCheckpointImpact(turn, { latest, later, completed }) {
+    const counts = { later, completed };
+    checkpointImpacts.set(turn, {
+      latestId: latest.id,
+      latestStatus: latest.status,
+      counts,
+    });
+    return counts;
+  }
+
+  // Check available revisions and count later turns from the newest header.
+  function savedHeaderScan(threadId, signal, current, changedMessage) {
+    let revision;
+    const read = async (method, params) => {
+      current();
+      const page = await readScanPage(method, params, signal);
+      current();
+      if (page.itemsRevision != null) {
+        if (revision != null && page.itemsRevision !== revision)
+          throw new Error(changedMessage);
+        revision = page.itemsRevision;
+      }
+      return page;
+    };
+    async function* turns() {
+      let cursor,
+        latest,
+        later = 0,
+        completed = 0;
+      const cursors = new Set(),
+        ids = new Set();
+      do {
+        if (cursors.has(cursor))
+          throw new Error("Codex returned a repeated turn cursor.");
+        cursors.add(cursor);
+        const page = await read("thread/turns/list", {
+          threadId,
+          cursor,
+          limit: 32,
+          itemsView: "notLoaded",
+          sortDirection: "desc",
+        });
+        latest ??= page.data[0];
+        for (const [index, turn] of page.data.entries()) {
+          if (ids.has(turn.id)) throw new Error(changedMessage);
+          ids.add(turn.id);
+          yield { turn, page, cursor, index, latest, later, completed };
+          later++;
+          if (turn.status === "completed") completed++;
+        }
+        cursor = page.nextCursor;
+      } while (cursor);
+    }
+    return { read, turns };
+  }
+
   function recoveryHistorySource(threadId) {
     const verify = historyAccess(threadId);
     const readTurns = new WeakSet();
     return {
       cursor: olderCursor,
       async firstBlocked(reportedId, signal) {
-        const changed = "The saved history changed. Check the blocked attempts again.";
+        const changed =
+          "The saved history changed. Check the blocked attempts again.";
         const current = () => {
           verify();
           signal.throwIfAborted();
           return true;
         };
-        let revision;
-        const read = async (method, params) => {
-          current();
-          const page = await readScanPage(method, params, signal);
-          current();
-          if (page.itemsRevision != null) {
-            if (revision != null && page.itemsRevision !== revision) throw new Error(changed);
-            revision = page.itemsRevision;
-          }
-          return page;
-        };
-        let cursor, first, ordinal = 0, count = 0;
-        const cursors = new Set(), ids = new Set();
-        scan: do {
-          if (cursors.has(cursor)) throw new Error("Codex returned a repeated turn cursor.");
-          cursors.add(cursor);
-          const page = await read("thread/turns/list", {
-            threadId, cursor, limit: 32, itemsView: "notLoaded", sortDirection: "desc",
-          });
-          for (const [index, turn] of page.data.entries()) {
-            if (ids.has(turn.id)) throw new Error(changed);
-            ids.add(turn.id);
-            const order = ordinal++;
-            if (!count && turn.id !== reportedId) continue;
-            if (turn.status !== "failed" || !conversationBlock(turn.error)) break scan;
-            first = { id: turn.id, cursor, page, index, order };
-            count++;
-          }
-          cursor = page.nextCursor;
-        } while (cursor);
-        if (!first) throw new Error("The reported blocked turn is no longer in the saved history.");
-        const turn = state.turns.find((item) => item.id === first.id) ??
-          (state.historyTurn?.id === first.id ? state.historyTurn : null) ??
-          await turnFromHeaders(threadId, first.page, first.cursor, first.index, current, read);
+        const scan = savedHeaderScan(threadId, signal, current, changed);
+        let first,
+          count = 0;
+        for await (const location of scan.turns()) {
+          const { turn } = location;
+          if (!count && turn.id !== reportedId) continue;
+          if (turn.status !== "failed" || !conversationBlock(turn.error)) break;
+          first = location;
+          count++;
+        }
+        if (!first)
+          throw new Error(
+            "The reported blocked turn is no longer in the saved history.",
+          );
+        const id = first.turn.id;
+        const turn =
+          state.turns.find((item) => item.id === id) ??
+          (state.historyTurn?.id === id ? state.historyTurn : null) ??
+          (await turnFromHeaders(
+            threadId,
+            first.page,
+            first.cursor,
+            first.index,
+            current,
+            scan.read,
+          ));
         current();
-        if (turn?.status !== "failed" || !conversationBlock(turn.error)) throw new Error(changed);
+        if (turn?.status !== "failed" || !conversationBlock(turn.error))
+          throw new Error(changed);
         readTurns.add(turn);
-        return { turn, count, order: first.order - state.turns.length };
+        rememberCheckpointImpact(turn, first);
+        return { turn, count, order: first.later - state.turns.length };
       },
       async read(cursor, signal, throughTurnId) {
         verify();
@@ -10244,6 +10296,42 @@ export function createAgentClient({
     return {
       threadId,
       valid,
+      async impact(turn, signal) {
+        const changed = "Session history changed. Choose a checkpoint again.";
+        const check = () => {
+          signal.throwIfAborted();
+          if (!valid()) throw new Error(changed);
+        };
+        check();
+        const index = state.turns.findIndex((row) => row.id === turn.id);
+        if (index >= 0) {
+          const later = state.turns.slice(index + 1);
+          return {
+            later: later.length,
+            completed: later.filter((row) => row.status === "completed").length,
+          };
+        }
+        const saved = checkpointImpacts.get(turn);
+        const latestStatus = state.turns.at(-1).status;
+        if (
+          saved?.latestId === expectedLatestTurnId &&
+          saved.latestStatus === latestStatus
+        ) {
+          return saved.counts;
+        }
+        const scan = savedHeaderScan(threadId, signal, check, changed);
+        for await (const location of scan.turns()) {
+          if (
+            location.latest.id !== expectedLatestTurnId ||
+            location.latest.status !== latestStatus
+          ) {
+            throw new Error(changed);
+          }
+          if (location.turn.id === turn.id)
+            return rememberCheckpointImpact(turn, location);
+        }
+        throw new Error(changed);
+      },
       async revert(beforeTurnId) {
         const turn =
           state.historyTurn?.id === beforeTurnId

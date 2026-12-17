@@ -20487,22 +20487,25 @@ function showCheckpointDialog(turnId, includeToolTurns = false) {
       part.textElements?.length,
   );
   const name = sideSelected() ? selectedSideTitle() : threadTitle(state.thread);
-  const count = state.turns.length - state.turns.indexOf(turn);
-  const removed =
-    state.historyTurn === turn
-      ? "this turn and all later turns"
-      : count === 1
-        ? "this turn"
-        : count === 2
-          ? "this turn and one later turn"
-          : `this turn and ${count - 1} later turns`;
-  body.append(
-    el(
-      "p",
-      "",
-      `Permanently remove ${removed} from “${name}”. Workspace files stay as they are.`,
-    ),
-  );
+  const impactText = el("p");
+  impactText.setAttribute("aria-live", "polite");
+  function describeImpact(impact) {
+    const later = impact?.later;
+    let removed = "this turn and all later turns";
+    if (later === 0) removed = "this turn";
+    else if (later === 1) removed = "this turn and one later turn";
+    else if (later > 1) removed = `this turn and ${later} later turns`;
+    let completed = "";
+    if (impact?.completed) {
+      completed =
+        later === 1
+          ? " That later turn completed."
+          : ` ${impact.completed} of those later turns completed.`;
+    }
+    return `Permanently remove ${removed} from “${name}”.${completed} Workspace files stay as they are.`;
+  }
+  impactText.textContent = describeImpact(null);
+  body.append(impactText);
   body.append(
     el("blockquote", "checkpoint-quote", text.trim() || (prompt ? "Attached input" : "Turn " + turn.id)),
   );
@@ -20531,10 +20534,12 @@ function showCheckpointDialog(turnId, includeToolTurns = false) {
   let pending = false;
   const ownsDialog = () =>
     modal.open && body.parentElement === $("dialog-body");
+  const impactRead = new AbortController();
   $("dialog-form").onsubmit = async (event) => {
     event.preventDefault();
     if (!ownsDialog() || pending || !scope.valid() || sending.has(scope.threadId)) return;
     pending = submit.disabled = true;
+    impactRead.abort();
     submit.textContent = "Rolling back…";
     cancel.textContent = "Close";
     restore.disabled = true;
@@ -20561,6 +20566,20 @@ function showCheckpointDialog(turnId, includeToolTurns = false) {
     }
   };
   dialog("Roll back session?", body, [cancel, submit], account, cancel);
+  modal.addEventListener("close", () => impactRead.abort(), {
+    once: true,
+    signal: impactRead.signal,
+  });
+  scope
+    .impact(turn, impactRead.signal)
+    .then((impact) => {
+      if (ownsDialog() && !pending && scope.valid())
+        impactText.textContent = describeImpact(impact);
+    })
+    .catch(() => {
+      // Keep the full rollback warning if the count could not be verified.
+    })
+    .finally(() => impactRead.abort());
   $("dialog-body").scrollTop = 0;
   refreshDialog = () => {
     if (!pending && (!scope.valid() || sending.has(scope.threadId)))
