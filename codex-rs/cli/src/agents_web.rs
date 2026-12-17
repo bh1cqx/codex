@@ -138,6 +138,9 @@ mod processes;
 #[path = "agents_web/resources.rs"]
 mod resources;
 
+#[path = "agents_web/model_trial.rs"]
+mod model_trial;
+
 #[path = "agents_web/saved_images.rs"]
 mod saved_images;
 
@@ -678,7 +681,8 @@ async fn relay(
     let mut auto_answer_owner: Option<String> = None;
     let mut snapshots = tokio::task::JoinSet::new();
     let mut permission_jobs = tokio::task::JoinSet::<PermissionReply>::new();
-    let mut service_tier_reads = tokio::task::JoinSet::new();
+    let mut model_reads = tokio::task::JoinSet::new();
+    let mut pending_trials = 0usize;
     let statusline_client = Arc::new(statusline::Connection::default());
     let mut statusline_jobs = tokio::task::JoinSet::new();
     let mut statusline_changes = state.statusline_changes.subscribe();
@@ -803,15 +807,27 @@ async fn relay(
                             statusline_jobs.spawn(async move {(id, owner, generation, request.execute(&socket,&pool).await)});
                         }
                     }
-                    Ok(Some(BrowserRequest::ServiceTiers(id, thread))) => {
-                        if service_tier_reads.len() >= 4 {
-                            browser.send(BrowserMessage::text(rpc_error(Some(&id), -32000, "Service tier discovery is busy."))).await?;
+                    Ok(Some(BrowserRequest::ModelRead(id, thread, read))) => {
+                        let (busy, unavailable) = match &read {
+                            ModelRead::ServiceTiers => ("Service tier discovery is busy.", "Could not read service tiers for this session."),
+                            ModelRead::Trial(_) => ("Model discovery is busy.", "Could not check the model invitation for this session."),
+                        };
+                        let trial = matches!(&read, ModelRead::Trial(_));
+                        let pending = if trial { pending_trials } else { model_reads.len() - pending_trials };
+                        if pending >= 4 {
+                            browser.send(BrowserMessage::text(rpc_error(Some(&id), -32000, busy))).await?;
                         } else {
+                            pending_trials += usize::from(trial);
                             let socket = state.socket.clone();
                             let generation = tab.selection_generation;
-                            service_tier_reads.spawn(async move {
-                                let modes = tokio::time::timeout(Duration::from_secs(8), service_tier_modes(&socket, &thread)).await;
-                                (id, thread, generation, account_generation, modes)
+                            model_reads.spawn(async move {
+                                let result = tokio::time::timeout(Duration::from_secs(8), async {
+                                    match read {
+                                        ModelRead::ServiceTiers => service_tier_modes(&socket, &thread).await,
+                                        ModelRead::Trial(view) => model_trial::read(&socket, &thread, view).await,
+                                    }
+                                }).await;
+                                (id, thread, generation, account_generation, result, unavailable, trial)
                             });
                         }
                     }
@@ -1164,14 +1180,15 @@ async fn relay(
                 }};
                 browser.send(BrowserMessage::text(reply)).await?;
             }
-            Some(done) = service_tier_reads.join_next(), if !service_tier_reads.is_empty() => {
-                let (id, thread, generation, account, modes) = done?;
-                let message = if generation != tab.selection_generation || account != account_generation || tab.service_tier_thread(&thread).is_none() {
+            Some(done) = model_reads.join_next(), if !model_reads.is_empty() => {
+                let (id, thread, generation, account, result, unavailable, trial) = done?;
+                pending_trials -= usize::from(trial);
+                let message = if generation != tab.selection_generation || account != account_generation || tab.model_settings_thread(&thread).is_none() {
                     rpc_error(Some(&id), -32602, "The selected session changed.")
-                } else if let Ok(Ok(modes)) = modes {
-                    json!({"id":id,"result":modes}).to_string()
+                } else if let Ok(Ok(value)) = result {
+                    json!({"id":id,"result":value}).to_string()
                 } else {
-                    rpc_error(Some(&id), -32000, "Could not read service tiers for this session.")
+                    rpc_error(Some(&id), -32000, unavailable)
                 };
                 browser.send(BrowserMessage::text(message)).await?;
             }
@@ -1541,6 +1558,11 @@ fn answer_conflict(id: &RequestId, phase: async_replies::Phase) -> String {
     json!({"id":id,"error":{"code":-32600,"message":message,"data":{"reason":reason}}}).to_string()
 }
 
+enum ModelRead {
+    ServiceTiers,
+    Trial(model_trial::TrialView),
+}
+
 enum BrowserRequest {
     WorkspaceTerminal(workspace_terminal::Open),
     PrepareTerminal(RequestId, ThreadId),
@@ -1553,7 +1575,7 @@ enum BrowserRequest {
     AutoAnswer(RequestId, auto_answer_control::Operation),
     Side(RequestId, side::Request, PathBuf),
     PermissionModes(RequestId, ThreadScope, PermissionRequest),
-    ServiceTiers(RequestId, String),
+    ModelRead(RequestId, String, ModelRead),
     StatusLine(RequestId, statusline::Request),
     Preferences(RequestId, preferences::Operation),
     #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -2270,6 +2292,28 @@ fn client_message(
             })?;
             return Ok(Some(BrowserRequest::Side(req.id.clone(), side, home)));
         }
+        JSONRPCMessage::Request(req) if req.method == "web/modelTrial/read" => {
+            let request = req
+                .params
+                .clone()
+                .and_then(|params| serde_json::from_value::<model_trial::Request>(params).ok())
+                .filter(|r| {
+                    tab.daemon_release >= Some((0, 178, 0, true))
+                        && tab.model_settings_thread(&r.thread_id).is_some()
+                })
+                .ok_or_else(|| {
+                    rpc_error(
+                        Some(&req.id),
+                        -32602,
+                        "Select a writable session to check its model invitation.",
+                    )
+                })?;
+            return Ok(Some(BrowserRequest::ModelRead(
+                req.id.clone(),
+                request.thread_id,
+                ModelRead::Trial(request.view),
+            )));
+        }
         JSONRPCMessage::Request(req) if req.method == "web/serviceTiers/read" => {
             let thread = req
                 .params
@@ -2277,7 +2321,7 @@ fn client_message(
                 .and_then(|p| p.as_object())
                 .filter(|p| p.len() == 1)
                 .and_then(|p| p.get("threadId")?.as_str())
-                .and_then(|id| tab.service_tier_thread(id))
+                .and_then(|id| tab.model_settings_thread(id))
                 .ok_or_else(|| {
                     rpc_error(
                         Some(&req.id),
@@ -2285,9 +2329,10 @@ fn client_message(
                         "Service tiers require a writable session on Codex 0.133.0 or later.",
                     )
                 })?;
-            return Ok(Some(BrowserRequest::ServiceTiers(
+            return Ok(Some(BrowserRequest::ModelRead(
                 req.id.clone(),
                 thread.id.clone(),
+                ModelRead::ServiceTiers,
             )));
         }
         JSONRPCMessage::Request(req)
@@ -3243,7 +3288,7 @@ impl BrowserTab {
         })
     }
 
-    fn service_tier_thread(&self, id: &str) -> Option<&ThreadDirectory> {
+    fn model_settings_thread(&self, id: &str) -> Option<&ThreadDirectory> {
         // 0.133.0 supports both thread-scoped feature reads and persisted tier updates.
         if !self.account_attached || self.daemon_release < Some((0, 133, 0, true)) {
             return None;
@@ -3316,7 +3361,7 @@ impl BrowserTab {
         match req.method.as_str() {
             "thread/settings/update" if params.is_some_and(|p| p.get("serviceTier").is_some()) => {
                 if thread_id
-                    .and_then(|id| self.service_tier_thread(id))
+                    .and_then(|id| self.model_settings_thread(id))
                     .is_none()
                 {
                     return Err("Select a writable session to change its service tier.");
