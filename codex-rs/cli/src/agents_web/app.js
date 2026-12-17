@@ -15456,6 +15456,7 @@ function showSessionStatus() {
 $("session-runtime").onclick = showSessionStatus;
 const modelTrialPanel = $("model-trial");
 const modelTrialAccept = $("model-trial-accept");
+const modelTrialDefault = $("model-trial-default");
 const seenModelTrials = new Set();
 let modelTrialView;
 
@@ -15488,6 +15489,16 @@ function canRestoreModel() {
     !messageBox.value.length &&
     !readDraft(selected).length &&
     !attachmentDrafts.has(selected)
+  );
+}
+
+function sameModelTrial(first, second) {
+  return Boolean(
+    first &&
+      second &&
+      ["source", "target", "name", "effort", "otherEffort"].every(
+        (key) => first[key] === second[key],
+      ),
   );
 }
 
@@ -15535,7 +15546,17 @@ async function discoverModelTrial(view, restore) {
     view.surface,
     offer.target,
   ]);
-  if (!seenModelTrials.has(view.key)) view.offer = offer;
+  if (seenModelTrials.has(view.key)) return;
+  view.offer = offer;
+  schedule();
+  if (
+    modelTrialDefault &&
+    state.thread?.modelProvider === "openai" &&
+    client.readDefaultModelTrial
+  ) {
+    const preview = await client.readDefaultModelTrial().catch(() => null);
+    if (current() && sameModelTrial(preview?.offer, offer)) view.savable = true;
+  }
 }
 
 function cancelPendingModelRestore() {
@@ -15605,6 +15626,10 @@ function syncModelTrial() {
     if ($("model-trial-name").textContent !== name)
       $("model-trial-name").textContent = name;
     modelTrialAccept.disabled = Boolean(view.applying);
+    if (modelTrialDefault) {
+      modelTrialDefault.hidden = !view.savable;
+      modelTrialDefault.disabled = Boolean(view.applying);
+    }
     seenModelTrials.add(view.key);
   }
 }
@@ -15614,35 +15639,94 @@ $("model-trial-dismiss").onclick = event => {
   modelTrialPanel.hidden = true;
   if (!event.detail) messageBox.focus({ preventScroll: true });
 };
-modelTrialAccept.onclick = event => {
+function acceptModelTrial(event, saveDefault) {
   const view = modelTrialView;
-  if (!view?.offer || view.applying || modelTrialPanel.hidden || !view.current() || !canShowModelTrial()) return;
-  const visit = client.sessionVisit(state.selectedId);
+  if (
+    !view?.offer ||
+    view.applying ||
+    modelTrialPanel.hidden ||
+    !view.current() ||
+    !canShowModelTrial() ||
+    (saveDefault &&
+      (!view.savable || !modelTrialDefault || modelTrialDefault.hidden))
+  )
+    return;
+  const id = state.selectedId,
+    visit = client.sessionVisit(id);
   const keyboard = !event.detail;
   view.applying = true;
   modelTrialAccept.disabled = true;
-  const same = () => modelTrialView === view && !view.dismissed && view.current() && canShowModelTrial();
+  if (modelTrialDefault) modelTrialDefault.disabled = true;
+  const same = () =>
+    modelTrialView === view &&
+    !view.dismissed &&
+    view.current() &&
+    canShowModelTrial();
   const apply = async () => {
-    const latest = await client.readModelTrial();
+    const prepared = saveDefault
+      ? await client.readDefaultModelTrial(true)
+      : null;
+    const latest = saveDefault
+      ? prepared?.offer
+      : await client.readModelTrial();
     if (!same()) return;
-    if (!latest || ["source", "target", "name", "effort", "otherEffort"].some(key => latest[key] !== view.offer[key])) {
-      view.dismissed = true;
-      rowFeedback("The model invitation changed. Open the model picker to see current choices.");
+    if (!sameModelTrial(latest, view.offer)) {
+      if (saveDefault) view.savable = false;
+      else view.dismissed = true;
+      rowFeedback(
+        "The model invitation changed. Open the model picker to see current choices.",
+      );
       return;
     }
-    await client.applyModelTrial(latest);
+    const applied = await client.applyModelTrial(latest);
     view.dismissed = true;
-    if (visit() && state.thread?.model === latest.target) {
-      rowFeedback("Using " + latest.name + " in this thread.");
-      if (keyboard && (modelTrialPanel.contains(document.activeElement) || document.activeElement === document.body))
+    if (!visit() || state.thread?.model !== latest.target) return;
+    let message = "Using " + latest.name + " in this thread.";
+    if (saveDefault) {
+      if (!applied) {
+        rowFeedback(
+          "The session settings changed before its model could be saved as the default.",
+        );
+        return;
+      }
+      try {
+        const status = await client.saveModelTrialDefault(id, prepared.ticket);
+        message =
+          status === "okOverridden"
+            ? "Saved " +
+              latest.name +
+              " as the default. A higher-priority setting overrides it."
+            : "Saved " + latest.name + " as the default for new sessions.";
+      } catch (error) {
+        message =
+          "This session uses " +
+          latest.name +
+          ". Saving the default failed. " +
+          error.message;
+      }
+    }
+    if (visit()) {
+      rowFeedback(message);
+      if (
+        keyboard &&
+        (modelTrialPanel.contains(document.activeElement) ||
+          document.activeElement === document.body)
+      )
         messageBox.focus({ preventScroll: true });
     }
   };
-  apply().catch(error => { if (same()) showError(error); }).finally(() => {
-    view.applying = false;
-    schedule();
-  });
-};
+  apply()
+    .catch((error) => {
+      if (same()) showError(error);
+    })
+    .finally(() => {
+      view.applying = false;
+      schedule();
+    });
+}
+modelTrialAccept.onclick = (event) => acceptModelTrial(event, false);
+if (modelTrialDefault)
+  modelTrialDefault.onclick = (event) => acceptModelTrial(event, true);
 function revisitModelTrial() {
   if (modelTrialView?.retryable) modelTrialView = null;
   schedule();
