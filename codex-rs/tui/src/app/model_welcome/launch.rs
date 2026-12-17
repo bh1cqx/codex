@@ -112,38 +112,6 @@ pub(super) fn compatible(
     )
 }
 
-/// A later switch back is a per-thread opt-out, even before a turn is sent.
-/// Fall back to the offer for missing, partial, compressed, or expensive histories.
-fn previously_upgraded(path: &std::path::Path, id: ThreadId) -> Option<bool> {
-    use codex_protocol::protocol::EventMsg;
-    use codex_rollout::RolloutItem;
-    use std::io::Read;
-
-    const LIMIT: u64 = 16 * 1024 * 1024;
-    if !std::fs::metadata(path).is_ok_and(|m| m.is_file() && m.len() < LIMIT) {
-        return None;
-    }
-    let history = std::io::read_to_string(std::fs::File::open(path).ok()?.take(LIMIT)).ok()?;
-    if history.len() as u64 == LIMIT || !history.ends_with('\n') {
-        return None;
-    }
-    let mut lines = history.lines();
-    let head = codex_rollout::parse_rollout_line(lines.next()?).ok()?;
-    if !matches!(head.item, RolloutItem::SessionMeta(m) if m.meta.id == id && m.meta.history_base.is_none())
-    {
-        return None;
-    }
-    for line in lines.filter(|l| l.contains("thread_settings_applied")) {
-        let item = codex_rollout::parse_rollout_line(line).ok()?.item;
-        if matches!(item, RolloutItem::EventMsg { event: EventMsg::ThreadSettingsApplied(e), .. }
-            if e.thread_id.is_none_or(|owner| owner == id) && e.thread_settings.model == ASTRA)
-        {
-            return Some(true);
-        }
-    }
-    Some(false)
-}
-
 impl super::ModelWelcome {
     pub(crate) const TARGET: &str = ASTRA;
     pub(crate) fn protected(r: &codex_app_server_protocol::ConfigRequirements) -> bool {
@@ -203,7 +171,9 @@ impl App {
             && let Some(path) = widget.rollout_path()
         {
             let thread = change.thread.thread_id;
-            let history = tokio::task::spawn_blocking(move || previously_upgraded(&path, thread));
+            let history = tokio::task::spawn_blocking(move || {
+                codex_rollout::recorded_model_selection(&path, thread, ASTRA)
+            });
             let timeout = super::Duration::from_millis(250);
             let Ok(Ok(Some(tried))) = tokio::time::timeout(timeout, history).await else {
                 return;
