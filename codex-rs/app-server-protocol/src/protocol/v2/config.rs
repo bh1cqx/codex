@@ -318,6 +318,18 @@ pub struct Config {
     pub additional: HashMap<String, JsonValue>,
 }
 
+impl Config {
+    /// Automatic model selection uses the built-in provider's ordinary catalog and endpoint.
+    pub fn has_builtin_launch_catalog(&self, provider: &str) -> bool {
+        self.model_provider
+            .as_deref()
+            .is_none_or(|id| id == provider)
+            && ["openai_base_url", "model_catalog_json"]
+                .iter()
+                .all(|key| self.additional.get(*key).is_none_or(JsonValue::is_null))
+    }
+}
+
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, JsonSchema, TS)]
 #[serde(rename_all = "camelCase")]
 #[ts(export_to = "v2/")]
@@ -472,6 +484,23 @@ pub struct ConfigRequirements {
     pub allow_login_shell: Option<bool>,
     pub feedback: Option<FeedbackRequirements>,
     pub otel: Option<OtelRequirements>,
+}
+
+impl ConfigRequirements {
+    /// These settings take precedence over a client's automatic new-chat model selection.
+    pub fn protects_model_launch(&self, model: &str) -> bool {
+        self.model_catalog_json.is_some()
+            || self
+                .models
+                .as_ref()
+                .and_then(|m| m.new_thread.as_ref())
+                .is_some_and(|d| d.model.is_some() || d.model_reasoning_effort.is_some())
+            || self
+                .auto_review
+                .as_ref()
+                .and_then(|p| p.required_on_models.as_ref())
+                .is_some_and(|ids| ids.iter().any(|id| id == model))
+    }
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq, JsonSchema, TS)]
