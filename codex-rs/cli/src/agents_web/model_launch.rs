@@ -1,5 +1,6 @@
 //! Select optional launch overrides from the daemon's account, catalog and configuration.
 use super::DaemonRpc;
+use codex_app_server_protocol::Config;
 use codex_app_server_protocol::ConfigLayerSource;
 use codex_app_server_protocol::ConfigReadResponse;
 use codex_app_server_protocol::ConfigRequirements;
@@ -96,6 +97,15 @@ fn managed_allows_launch(policy: &ConfigRequirements) -> bool {
         && !policy.protects_model_launch(trials::ASTRA)
 }
 
+fn declined_upgrade(config: &Config, source: &str) -> bool {
+    config
+        .additional
+        .get("notice")
+        .and_then(|n| n["model_migrations"].get(source))
+        .and_then(Value::as_str)
+        == Some(trials::ASTRA)
+}
+
 fn choose(
     plan: PlanType,
     config: &ConfigReadResponse,
@@ -106,12 +116,7 @@ fn choose(
     let extra = &cfg.additional;
     let notice = extra.get("notice");
     let source = cfg.model.as_deref();
-    let declined = source.is_some_and(|id| {
-        notice
-            .and_then(|n| n["model_migrations"].get(id))
-            .and_then(Value::as_str)
-            == Some(trials::ASTRA)
-    });
+    let declined = source.is_some_and(|id| declined_upgrade(cfg, id));
     let plan_effort: Option<ReasoningEffort> = serde_json::from_value(
         extra
             .get("plan_mode_reasoning_effort")
@@ -195,34 +200,67 @@ async fn read_config(rpc: &mut DaemonRpc, cwd: &Path) -> anyhow::Result<ConfigRe
     )?)
 }
 
+#[derive(PartialEq)]
+pub(super) struct LaunchPolicy {
+    account: Value,
+    plan: PlanType,
+    requirements: ConfigRequirementsReadResponse,
+    pub(super) config: ConfigReadResponse,
+}
+
+impl LaunchPolicy {
+    pub(super) async fn read(
+        rpc: &mut DaemonRpc,
+        home: &Path,
+        cwd: &Path,
+        previous: Option<&Self>,
+    ) -> anyhow::Result<Option<Self>> {
+        let account = rpc
+            .call("account/read", json!({"refreshToken":false}))
+            .await?;
+        if account["account"]["type"] != "chatgpt"
+            || previous.is_some_and(|p| {
+                p.account["account"] != account["account"]
+                    || p.account["userId"] != account["userId"]
+            })
+        {
+            return Ok(None);
+        }
+        let plan: PlanType = serde_json::from_value(account["account"]["planType"].clone())?;
+        if !(trials::consumer_or_business(plan) || plan.is_workspace_account()) {
+            return Ok(None);
+        }
+        let requirements: ConfigRequirementsReadResponse =
+            serde_json::from_value(rpc.call("configRequirements/read", Value::Null).await?)?;
+        if requirements
+            .requirements
+            .as_ref()
+            .is_some_and(|p| !managed_allows_launch(p))
+        {
+            return Ok(None);
+        }
+        if home != cwd && !allows_launch(&read_config(rpc, home).await?) {
+            return Ok(None);
+        }
+        let config = read_config(rpc, cwd).await?;
+        Ok(allows_launch(&config).then_some(Self {
+            account,
+            plan,
+            requirements,
+            config,
+        }))
+    }
+
+    pub(super) fn allows_restore(&self, source: &str) -> bool {
+        trials::consumer_or_business(self.plan) && !declined_upgrade(&self.config.config, source)
+    }
+}
+
 async fn discover(socket: &Path, home: &Path, cwd: &Path) -> anyhow::Result<Option<Choice>> {
     let mut rpc = DaemonRpc::new(socket, "codex_agents_web_model_launch").await?;
-    let account = rpc
-        .call("account/read", json!({"refreshToken":false}))
-        .await?;
-    if account["account"]["type"] != "chatgpt" {
+    let Some(policy) = LaunchPolicy::read(&mut rpc, home, cwd, None).await? else {
         return Ok(None);
-    }
-    let plan: PlanType = serde_json::from_value(account["account"]["planType"].clone())?;
-    if !(trials::consumer_or_business(plan) || plan.is_workspace_account()) {
-        return Ok(None);
-    }
-    let policy: ConfigRequirementsReadResponse =
-        serde_json::from_value(rpc.call("configRequirements/read", Value::Null).await?)?;
-    if policy
-        .requirements
-        .as_ref()
-        .is_some_and(|p| !managed_allows_launch(p))
-    {
-        return Ok(None);
-    }
-    if home != cwd && !allows_launch(&read_config(&mut rpc, home).await?) {
-        return Ok(None);
-    }
-    let config = read_config(&mut rpc, cwd).await?;
-    if !allows_launch(&config) {
-        return Ok(None);
-    }
+    };
     let rows = rpc
         .read_catalog_pages(
             "model/list",
@@ -233,36 +271,14 @@ async fn discover(socket: &Path, home: &Path, cwd: &Path) -> anyhow::Result<Opti
         .into_iter()
         .map(serde_json::from_value::<Model>)
         .collect::<Result<Vec<_>, _>>()?;
-    let choice = choose(plan, &config, &policy, &models)?;
-    if choice.is_some() {
-        // A project or user preference can change while the catalog is being read.
-        let latest_account = rpc
-            .call("account/read", json!({"refreshToken":false}))
-            .await?;
-        if latest_account["account"] != account["account"]
-            || latest_account["userId"] != account["userId"]
-        {
-            return Ok(None);
-        }
-        let latest_policy: ConfigRequirementsReadResponse =
-            serde_json::from_value(rpc.call("configRequirements/read", Value::Null).await?)?;
-        if latest_policy
-            .requirements
-            .as_ref()
-            .is_some_and(|p| !managed_allows_launch(p))
-        {
-            return Ok(None);
-        }
-        if home != cwd && !allows_launch(&read_config(&mut rpc, home).await?) {
-            return Ok(None);
-        }
-        let fresh = read_config(&mut rpc, cwd).await?;
-        if !allows_launch(&fresh) {
-            return Ok(None);
-        }
-        return choose(plan, &fresh, &latest_policy, &models);
+    if choose(policy.plan, &policy.config, &policy.requirements, &models)?.is_none() {
+        return Ok(None);
     }
-    Ok(None)
+    // A project or user preference can change while the catalog is being read.
+    let Some(latest) = LaunchPolicy::read(&mut rpc, home, cwd, Some(&policy)).await? else {
+        return Ok(None);
+    };
+    choose(latest.plan, &latest.config, &latest.requirements, &models)
 }
 
 pub(super) async fn for_start(
