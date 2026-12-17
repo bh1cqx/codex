@@ -642,6 +642,86 @@ test("checkpoint confirmations belong to one idle session visit and tail", async
   );
 });
 
+test("checkpoint impact counts only later turns from the same saved history", async (t) => {
+  const id = "00000000-0000-4000-8000-000000001972";
+  const recent = Array.from({ length: 8 }, (_, i) =>
+    turn("recent-" + i, [], i % 2 ? "failed" : "completed"),
+  );
+  const selected = turn("selected", [user("prompt", "Earlier question")]);
+  let mode, held;
+  const { client, peer } = await fixture(t, (p, req) => {
+    if (req.method === "thread/resume") {
+      p.respond(req, {
+        thread: row(id, 1, { canAcceptDirectInput: true }),
+        initialTurnsPage: page(recent.toReversed(), "earlier"),
+      });
+      return true;
+    }
+    if (req.method !== "thread/turns/list") return false;
+    const { cursor, itemsView } = req.params;
+    if (itemsView === "full" && cursor === "focus") {
+      p.respond(req, page([selected]));
+    } else if (itemsView === "notLoaded") {
+      if (!cursor) {
+        const newest = recent.toReversed();
+        if (mode === "changed tail") newest[0] = turn("other");
+        p.respond(req, {
+          ...page(newest, "earlier"),
+          itemsRevision: "original",
+        });
+      } else {
+        const middle =
+          mode === "overlap"
+            ? recent[0]
+            : turn("interrupted", [], "interrupted");
+        const finish = () =>
+          p.respond(req, {
+            ...page([middle, selected]),
+            itemsRevision:
+              mode === "changed revision" ? "replacement" : "original",
+          });
+        if (mode === "cancel") held = finish;
+        else finish();
+      }
+    } else assert.fail("An impact lookup must use saved turn headers.");
+    return true;
+  });
+  await client.openThread(id);
+  assert(await client.locateTurn(id, selected.id, "focus"));
+  const scope = client.checkpointScope();
+  const current = client.state.historyTurn;
+  const count = (signal = new AbortController().signal) =>
+    scope.impact(current, signal);
+  const reads = () =>
+    peer.messages.filter((req) => req.method === "thread/turns/list").length;
+  const start = reads();
+  assert.deepEqual(
+    await scope.impact(client.state.turns[0], new AbortController().signal),
+    { later: 7, completed: 3 },
+  );
+  assert.equal(reads(), start);
+  for (mode of ["changed tail", "changed revision", "overlap"]) {
+    await assert.rejects(count(), /history changed/i);
+  }
+  mode = "cancel";
+  const controller = new AbortController();
+  const pending = count(controller.signal);
+  await until(() => held);
+  controller.abort();
+  await assert.rejects(pending);
+  held();
+  mode = "valid";
+  assert.deepEqual(await count(), { later: 9, completed: 4 });
+  const beforeRepeat = reads();
+  assert.deepEqual(await count(), { later: 9, completed: 4 });
+  assert.equal(reads(), beforeRepeat);
+  assert(
+    !peer.messages.some((req) =>
+      ["web/thread/revert", "thread/fork", "turn/start"].includes(req.method),
+    ),
+  );
+});
+
 test("an acknowledged checkpoint reloads history even without a notification", async (t) => {
   let history = [
     turn("kept", [user("p1", "A")]),
