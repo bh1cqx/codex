@@ -8271,6 +8271,63 @@ test("catalog refresh keeps an observed operation until its item or turn finishe
   assert(!peer.messages.some(request => ["thread/resume", "turn/start", "turn/steer"].includes(request.method)));
 });
 
+test("catalog pre-tool checks distinguish the subscribed session from its last observed check", async (t) => {
+  const owner = "00000000-0000-4000-8000-000000073202";
+  const rec = row(owner, 20, { status: { type: "active", activeFlags: [] } });
+  const active = { ...turn("work", [user("prompt", "Read the report")], "inProgress"), startedAt: 20 };
+  const { client, peer } = await fixture(t, catalogHistory([rec], new Map([[owner, [active]]]), (peer, request) => {
+    if (request.method !== "thread/resume") return false;
+    peer.respond(request, { thread: rec, initialTurnsPage: page([active]) });
+    return true;
+  }));
+  await until(() => client.state.threads[0]?.latestTurn?.id === active.id);
+  await client.openThread(owner);
+  peer.notify("turn/started", { threadId: owner, turn: active });
+  const hook = (method, id, status, label, turnId = active.id) => peer.notify(method, {
+    threadId: owner, turnId, run: { id, status, statusMessage: label, eventName: "preToolUse", entries: [{ kind: "context", text: "Only in the transcript." }] },
+  });
+  const check = () => client.catalogPreToolCheck(owner, active.id);
+  hook("hook/started", "one", "running", "Checking   the local report");
+  assert.equal(check()?.label, "Pre-tool check · Checking the local report");
+  assert.equal(check()?.lastObserved, false);
+  hook("hook/started", "two", "running", "x".repeat(500));
+  assert(check().label.length <= 88);
+  hook("hook/completed", "two", "completed", "");
+  hook("hook/started", "two", "running", "Late duplicate");
+  assert.equal(check().label, "Pre-tool check · Checking the local report");
+  await client.openThread(null);
+  assert.equal(check()?.label, "Last observed check · Checking the local report");
+  assert.equal(check()?.lastObserved, true);
+  assert.equal(client.catalogPreToolCheck("other-session", active.id), null);
+  assert.equal(client.catalogPreToolCheck(owner, "other-turn"), null);
+  assert.deepEqual(Object.keys(check()).sort(), ["id", "label", "lastObserved"]);
+  rec.updatedAt++;
+  await client.refresh();
+  assert.equal(check()?.lastObserved, true);
+  hook("hook/completed", "one", "completed", "", "another-turn");
+  assert.equal(check()?.lastObserved, true);
+  hook("hook/completed", "one", "completed", "");
+  assert.equal(check(), null);
+  assert.equal(peer.messages.filter(request => request.method === "thread/resume").length, 1);
+  assert.equal(peer.messages.filter(request => request.method === "thread/unsubscribe").length, 1);
+
+  await client.openThread(owner);
+  hook("hook/started", "brief", "running", "");
+  assert.equal(check().label, "Running pre-tool check");
+  await client.openThread(null);
+  await client.openThread(owner);
+  // A new subscription cannot confirm that the previously seen check is still running.
+  assert.equal(check()?.label, "Last observed pre-tool check");
+  hook("hook/started", "fresh", "running", "New check");
+  assert.equal(check()?.lastObserved, false);
+  hook("hook/completed", "fresh", "blocked", "");
+  assert.equal(check(), null);
+  hook("hook/started", "final", "running", "Final check");
+  await client.openThread(null);
+  peer.notify("turn/completed", { threadId: owner, turn: { ...active, status: "completed" } });
+  assert.equal(check(), null);
+});
+
 test("catalog excerpts request full text for the chosen message and preserve an open reader on refresh", async (t) => {
   const rec = row("00000000-0000-4000-8000-000000045679");
   const text = "A long report with a saved ending. ".repeat(24);
