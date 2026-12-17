@@ -3,21 +3,14 @@ use super::*;
 use crate::app::model_defaults::DefaultSave;
 use crate::config_update::replace_config_value;
 use crate::local_settings::LocalSettings;
-use crate::service_tier_resolution::effective_service_tier;
 use codex_model_provider_info::OPENAI_PROVIDER_ID;
 use codex_protocol::account::PlanType;
 
 pub(super) use super::target::ASTRA;
+use super::target::consumer_or_business;
 use super::target::older_astra;
-use super::target::same_effort;
-const SOL: &str = "gpt-6.2-sol";
 const PLAN_EFFORT: &str = "plan_mode_reasoning_effort";
 const SETTINGS: [&str; 3] = ["model", "model_reasoning_effort", PLAN_EFFORT];
-
-fn consumer_or_business(plan: PlanType) -> bool {
-    use PlanType::*;
-    plan.is_team_like() || matches!(plan, Free | Go | Plus | Pro | ProLite | ProMax | Business)
-}
 
 /// Project and launch pins block promotion. Keep an explicitly saved opt-out.
 fn user_defaults(config: &Config, save: Option<&str>) -> bool {
@@ -46,20 +39,8 @@ fn user_defaults(config: &Config, save: Option<&str>) -> bool {
         })
 }
 
-fn visible<'a>(models: &'a [ModelPreset], id: &str) -> Option<&'a ModelPreset> {
-    if id == ASTRA && target::superseded(models) {
-        return None;
-    }
-    let mut visible = models.iter().filter(|m| m.show_in_picker);
-    visible.find(|m| m.model == id && m.model_specialty.is_none())
-}
-
-fn supported(m: &ModelPreset, e: &ReasoningEffort) -> bool {
-    m.supported_reasoning_efforts.iter().any(|l| &l.effort == e)
-}
-
 pub(in crate::app) fn skipped_upgrade(models: &[ModelPreset], model: &str) -> Option<&'static str> {
-    (older_astra(model) && visible(models, ASTRA).is_some()).then_some(ASTRA)
+    (older_astra(model) && target::visible_model(models, ASTRA).is_some()).then_some(ASTRA)
 }
 
 fn declined(settings: &LocalSettings, source: &str) -> bool {
@@ -74,29 +55,21 @@ pub(in crate::app) fn new_thread(
     models: &[ModelPreset],
     plan: Option<PlanType>,
 ) {
-    let plan = plan.filter(|p| consumer_or_business(*p) || p.is_workspace_account());
-    let (Some(plan), Some(astra)) = (plan, visible(models, ASTRA)) else {
-        return;
-    };
-    let pinned = choices.model.is_some() || choices.effort.is_some();
-    if pinned || !user_defaults(config, /*save*/ None) {
+    if choices.model.is_some()
+        || choices.effort.is_some()
+        || !user_defaults(config, /*save*/ None)
+    {
         return;
     }
-    let effort = config.model_reasoning_effort.clone();
-    let upgrade = |e| (astra, e);
-    let selected = match config.model.as_deref() {
-        Some(old) if older_astra(old) && !declined(settings, old) => {
-            same_effort(models, old, effort, astra).map(upgrade)
-        }
-        Some(_) => return,
-        None if consumer_or_business(plan) => effort.or_else(|| target::light(astra)).map(upgrade),
-        None => visible(models, SOL).map(|m| (m, effort.unwrap_or(ReasoningEffort::Medium))),
-    };
-    let plan = config.plan_mode_reasoning_effort.as_ref();
-    if let Some((target, effort)) = selected
-        && compatible(config, settings, models, target, /*saving_for*/ None)
-        && supported(target, &effort)
-        && plan.is_none_or(|p| supported(target, p))
+    let source = config.model.as_deref();
+    if let Some((target, effort)) = target::new_chat_model(
+        models,
+        plan,
+        source,
+        config.model_reasoning_effort.clone(),
+        config.plan_mode_reasoning_effort.as_ref(),
+        source.is_some_and(|model| declined(settings, model)),
+    ) && compatible(config, settings, models, target, /*saving_for*/ None)
     {
         config.model = Some(target.model.clone());
         choices.model.clone_from(&config.model);
@@ -113,8 +86,6 @@ pub(super) fn compatible(
     target: &ModelPreset,
     saving_for: Option<PlanType>,
 ) -> bool {
-    let default = models.iter().find(|m| m.is_default);
-    let fallback = default.or_else(|| models.first()).map_or(SOL, |m| &m.model);
     // Switching tasks can replace App's tier with the restored thread's explicit Standard.
     let user = config.config_layer_stack.get_active_user_layer();
     let saved = |key: &str| user?.config.get(key)?.as_str();
@@ -124,21 +95,21 @@ pub(super) fn compatible(
     } else {
         (config.model.as_deref(), config.service_tier.as_deref())
     };
-    let (opt_out, features) = (settings.notices.fast_default_opt_out, config.features.get());
-    let speed = |id: &str, tier, opt| effective_service_tier(tier, opt, features, id, models);
-    let daybreak = config.daybreak_enabled && features.enabled(Feature::CliDaybreak);
-    let accessible = match &target.available_access_programs {
-        Some(p) if p.daybreak().is_some() => daybreak || p.standard().is_some(),
-        _ => !config.daybreak_enabled,
-    };
-    // Enterprise can start on Standard Sol even if the picker defaults to Fast.
-    let enterprise = target.model == SOL || saving_for.is_some_and(|p| !consumer_or_business(p));
-    let standard_sol = enterprise && speed(SOL, tier, opt_out).is_none();
-    let source = source.unwrap_or(if standard_sol { SOL } else { fallback });
-    let next = speed(&target.model, tier, opt_out);
-    // Core can drop an unsupported preference, exposing a paid default.
-    let stable = next.is_some() || speed(&target.model, None, None).is_none();
-    accessible && stable && speed(source, tier, opt_out) == next
+    let features = config.features.get();
+    target::LaunchRouting {
+        source,
+        tier,
+        fast_default_opt_out: settings.notices.fast_default_opt_out,
+        daybreak_configured: config.daybreak_enabled,
+        daybreak_feature: features.enabled(Feature::CliDaybreak),
+        saving_for,
+    }
+    .compatible(
+        models,
+        target,
+        target.available_access_programs.as_ref(),
+        |tier| features.service_tier_enabled(tier),
+    )
 }
 
 /// A later switch back is a per-thread opt-out, even before a turn is sent.
@@ -176,19 +147,13 @@ fn previously_upgraded(path: &std::path::Path, id: ThreadId) -> Option<bool> {
 impl super::ModelWelcome {
     pub(crate) const TARGET: &str = ASTRA;
     pub(crate) fn protected(r: &codex_app_server_protocol::ConfigRequirements) -> bool {
-        let policy = r.auto_review.as_ref();
-        let defaults = r.models.as_ref().and_then(|m| m.new_thread.as_ref());
-        r.model_catalog_json.is_some()
-            || defaults.is_some_and(|d| d.model.is_some() || d.model_reasoning_effort.is_some())
-            || policy.is_some_and(|p| p.required_on_models.iter().flatten().any(|id| id == ASTRA))
+        r.protects_model_launch(ASTRA)
     }
 
     pub(crate) fn can_promote(response: &crate::config_update::EffectiveConfig) -> bool {
-        let config = &response.config;
-        let custom = |k: &str| config.additional.get(k).is_some_and(|v| !v.is_null());
-        let provider = config.model_provider.as_deref();
-        provider.is_none_or(|id| id == OPENAI_PROVIDER_ID)
-            && !(custom("openai_base_url") || custom("model_catalog_json"))
+        response
+            .config
+            .has_builtin_launch_catalog(OPENAI_PROVIDER_ID)
             && response.layers.as_ref().is_some_and(|layers| {
                 layers.iter().all(|l| {
                     !l["disabledReason"].is_null()

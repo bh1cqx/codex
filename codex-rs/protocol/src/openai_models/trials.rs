@@ -1,6 +1,8 @@
 //! Catalog rules shared by clients that offer a model change for one conversation.
+use super::ModelAccessPrograms;
 use super::ModelPreset;
 use super::ReasoningEffort;
+use crate::account::PlanType;
 use crate::config_types::ModeKind;
 use crate::config_types::SERVICE_TIER_DEFAULT_REQUEST_VALUE;
 
@@ -55,6 +57,51 @@ pub fn is_astra_model(model: &str) -> bool {
 }
 
 pub const ASTRA: &str = "gpt-6.3-astra";
+const SOL: &str = "gpt-6.2-sol";
+
+pub fn consumer_or_business(plan: PlanType) -> bool {
+    use PlanType::*;
+    plan.is_team_like() || matches!(plan, Free | Go | Plus | Pro | ProLite | ProMax | Business)
+}
+
+pub fn visible_model<'a, M: TrialModel>(models: &'a [M], id: &str) -> Option<&'a M> {
+    if id == ASTRA && superseded(models) {
+        return None;
+    }
+    models.iter().find(|model| {
+        let info = model.trial_details();
+        info.id == id && info.visible && !info.specialized
+    })
+}
+
+/// Choose the initial model and effort from the catalog after checking configuration ownership.
+pub fn new_chat_model<'a, M: TrialModel>(
+    models: &'a [M],
+    plan: Option<PlanType>,
+    configured: Option<&str>,
+    effort: Option<ReasoningEffort>,
+    plan_effort: Option<&ReasoningEffort>,
+    declined_upgrade: bool,
+) -> Option<(&'a M, ReasoningEffort)> {
+    let plan = plan.filter(|p| consumer_or_business(*p) || p.is_workspace_account())?;
+    let astra = visible_model(models, ASTRA)?;
+    let (target, effort) = match configured {
+        Some(old) if older_astra(old) && !declined_upgrade => {
+            (astra, same_effort(models, old, effort, astra)?)
+        }
+        Some(_) => return None,
+        None if consumer_or_business(plan) => (astra, effort.or_else(|| light(astra))?),
+        None => (
+            visible_model(models, SOL)?,
+            effort.unwrap_or(ReasoningEffort::Medium),
+        ),
+    };
+    target.effort_named(effort.as_str())?;
+    if let Some(plan_effort) = plan_effort {
+        target.effort_named(plan_effort.as_str())?;
+    }
+    Some((target, effort))
+}
 
 /// A newer general-purpose model or a catalog upgrade retires the 6.3 launch.
 pub fn superseded<M: TrialModel>(models: &[M]) -> bool {
@@ -182,6 +229,53 @@ pub fn effective_service_tier<M: TrialModel>(
             .map(str::to_owned),
     }
     .filter(|tier| enabled(tier))
+}
+
+/// Compare the target with the routing preferences that future threads will inherit.
+pub struct LaunchRouting<'a> {
+    pub source: Option<&'a str>,
+    pub tier: Option<&'a str>,
+    pub fast_default_opt_out: Option<bool>,
+    pub daybreak_configured: bool,
+    pub daybreak_feature: bool,
+    pub saving_for: Option<PlanType>,
+}
+
+impl LaunchRouting<'_> {
+    pub fn compatible<M: TrialModel>(
+        &self,
+        models: &[M],
+        target: &M,
+        programs: Option<&ModelAccessPrograms>,
+        enabled: impl Fn(&str) -> bool,
+    ) -> bool {
+        let daybreak = self.daybreak_configured && self.daybreak_feature;
+        let accessible = match programs {
+            Some(p) if p.daybreak().is_some() => daybreak || p.standard().is_some(),
+            _ => !self.daybreak_configured,
+        };
+        let fallback = models
+            .iter()
+            .find(|m| m.trial_details().is_default)
+            .or_else(|| models.first())
+            .map_or(SOL, |m| m.trial_details().id);
+        let speed = |id: &str, tier: Option<&str>, opt_out| {
+            effective_service_tier(
+                configured_service_tier(tier, opt_out),
+                models.iter().find(|m| m.trial_details().id == id),
+                &enabled,
+            )
+        };
+        let id = target.trial_details().id;
+        let enterprise = id == SOL || self.saving_for.is_some_and(|p| !consumer_or_business(p));
+        let standard_sol = enterprise && speed(SOL, self.tier, self.fast_default_opt_out).is_none();
+        let source = self
+            .source
+            .unwrap_or(if standard_sol { SOL } else { fallback });
+        let next = speed(id, self.tier, self.fast_default_opt_out);
+        let stable = next.is_some() || speed(id, None, None).is_none();
+        accessible && stable && speed(source, self.tier, self.fast_default_opt_out) == next
+    }
 }
 
 /// A trial changes the model shared by Default and Plan. Each mode keeps its compatible effort.
