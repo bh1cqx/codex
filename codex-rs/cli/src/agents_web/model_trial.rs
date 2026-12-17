@@ -11,7 +11,7 @@ use codex_protocol::ThreadId;
 use codex_protocol::openai_models::trials;
 #[path = "model_trial/policy.rs"]
 mod policy;
-use policy::ModelTrial;
+pub(super) use policy::ModelTrial;
 use policy::TrialCatalog;
 use policy::TrialContext;
 use policy::TrialSession;
