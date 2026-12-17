@@ -4652,7 +4652,14 @@ approval-command[data-wrap] code {
 #model-trial button {
   min-height: 2rem;
 }
-#model-trial-accept {
+#model-trial-options {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.35rem;
+  min-width: 0;
+}
+#model-trial-accept,
+#model-trial-default {
   padding-inline: 0.6rem;
   border: 1px solid var(--line);
   border-radius: 6px;
@@ -4664,9 +4671,31 @@ approval-command[data-wrap] code {
   color: var(--muted);
   font-size: 1.25rem;
 }
+@media (max-width: 800px) {
+  #model-trial:has(#model-trial-default:not([hidden])) {
+    grid-template-columns: minmax(0, 1fr) auto;
+  }
+  #model-trial:has(#model-trial-default:not([hidden])) #model-trial-options {
+    grid-column: 1 / -1;
+    grid-row: 2;
+  }
+  #model-trial:has(#model-trial-default:not([hidden])) #model-trial-dismiss {
+    grid-column: 2;
+    grid-row: 1;
+  }
+  #model-trial:has(#model-trial-default:not([hidden]))
+    #model-trial-options
+    button {
+    flex: 1 1 7rem;
+  }
+}
 @media (pointer: coarse) {
-  #model-trial button { min-height: 44px; }
-  #model-trial-dismiss { width: 44px; }
+  #model-trial button {
+    min-height: 44px;
+  }
+  #model-trial-dismiss {
+    width: 44px;
+  }
 }
 .composer textarea {
   min-width: 0;
