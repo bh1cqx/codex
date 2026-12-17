@@ -1,5 +1,6 @@
 const assert = require("node:assert/strict");
 const { chromium, webkit } = require("playwright");
+const { expect } = require("playwright/test");
 const { fixture, origin } = require("./row-actions.browser.cjs");
 
 const id = "00000000-0000-4000-8000-000000000091";
@@ -7,21 +8,27 @@ const tier = (id, name) => ({ id, name, description: name + " routing" });
 const fast = tier("priority", "Fast"),
   ultra = tier("ultrafast", "Ultra Fast"),
   flex = tier("flex", "Flex");
-const model = (name, tiers, preferred) => ({
+const model = (name, tiers, preferred, descriptions = {}) => ({
   id: name,
   model: name,
   displayName: name,
-  supportedReasoningEfforts: [
-    { reasoningEffort: "low" },
-    { reasoningEffort: "high" },
-  ],
+  supportedReasoningEfforts: ["low", "high"].map((reasoningEffort) => ({
+    reasoningEffort,
+    description: descriptions[reasoningEffort],
+  })),
   defaultReasoningEffort: "low",
   serviceTiers: tiers,
   defaultServiceTier: preferred,
 });
 const catalog = [
-  model("first", [fast, ultra, flex], "priority"),
-  model("second", [flex], "flex"),
+  model("first", [fast, ultra, flex], "priority", {
+    low: "Give a quick response.",
+    high: "Spend more time checking details.",
+  }),
+  model("second", [flex], "flex", {
+    low: "Start with a short review.",
+    high: " ",
+  }),
   model("plain", [], null),
 ];
 
@@ -117,6 +124,8 @@ async function check(browser, touch) {
       await dialog.waitFor({ state: "hidden" });
     };
     await open();
+    await expect(effort).toHaveAccessibleDescription("Give a quick response.");
+    await dialog.getByText("Give a quick response.", { exact: true }).waitFor();
     assert.deepEqual(await tiers.locator("option").allTextContents(), [
       "Standard",
       "Ultra Fast",
@@ -125,6 +134,19 @@ async function check(browser, touch) {
     ]);
     assert.equal(await tiers.inputValue(), "priority");
     assert(await tiers.locator('option[value="priority"]').isDisabled());
+    await effort.selectOption("high");
+    await expect(effort).toHaveAccessibleDescription(
+      "Spend more time checking details.",
+    );
+    await models.selectOption("second");
+    await expect(effort).toHaveAccessibleDescription(
+      "Start with a short review.",
+    );
+    await effort.selectOption("high");
+    await expect(effort).toHaveAccessibleDescription("");
+    await expect(dialog.getByText("Start with a short review.")).toBeHidden();
+    assert.deepEqual(writes, []);
+    await models.selectOption("first");
     await effort.selectOption("high");
     await save();
     assert.deepEqual(writes.at(-1), {
@@ -157,6 +179,7 @@ async function check(browser, touch) {
     await open();
     assert.equal(await tiers.inputValue(), "flex");
     await models.selectOption("plain");
+    await expect(effort).toHaveAccessibleDescription("");
     assert.equal(await tiers.inputValue(), "default");
     await save();
     assert.deepEqual(writes.at(-1), {
