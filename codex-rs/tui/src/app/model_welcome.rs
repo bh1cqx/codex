@@ -2,7 +2,7 @@
 
 pub(super) mod launch;
 mod star;
-pub(super) mod target;
+pub(super) use codex_protocol::openai_models::trials as target;
 #[cfg(test)]
 #[path = "model_welcome_tests.rs"]
 mod tests;
@@ -169,15 +169,9 @@ impl App {
             && self.can_choose_launch_default((!automatic).then_some(model))
             && (automatic
                 || launch::compatible(&self.config, &self.local_settings, models, target, plan));
-        let same_effort = upgrading && target::older_astra(source);
-        let smaller = !resumed && upgrading && target::SMALLER.contains(&source);
-        if resumed && upgrading && !same_effort {
-            return None;
-        }
         let (effort, other_effort) = if active {
             (None, None)
         } else {
-            // Trying a model must not enable or disable a saved preference.
             let supported = crate::daybreak::available(std::slice::from_ref(target));
             if !widget.can_retry_with_model(model)
                 || (widget.daybreak_enabled && !supported)
@@ -185,39 +179,19 @@ impl App {
             {
                 return None;
             }
-            // Both modes share the model. Keep their separate efforts when supported.
-            let choose = |effort| {
-                if same_effort {
-                    launch::same_effort(models, source, effort, target)
-                } else if smaller {
-                    target::light(target)
-                } else {
-                    target::trial_effort(source, effort, target)
-                }
+            let efforts = target::ModeEfforts {
+                mode: widget.active_mode_kind(),
+                current: widget.current_reasoning_effort(),
+                default: widget.current_collaboration_mode().reasoning_effort(),
+                plan: widget.config_ref().plan_mode_reasoning_effort.clone(),
+                plan_preset: widget
+                    .model_catalog()
+                    .collaboration_modes
+                    .iter()
+                    .find(|m| m.mode == Some(ModeKind::Plan))
+                    .and_then(|m| m.reasoning_effort.clone()),
             };
-            let effort = choose(widget.current_reasoning_effort())?;
-            let other = if smaller || source.ends_with("-sol") {
-                Some(effort.clone())
-            } else if widget.active_mode_kind() == ModeKind::Plan {
-                // An unset Default effort uses the target's default. Check it before switching.
-                let default = widget.current_collaboration_mode().reasoning_effort();
-                let resolved = choose(default.clone())?;
-                (same_effort || default.is_some()).then_some(resolved)
-            } else if let Some(plan) = &widget.config_ref().plan_mode_reasoning_effort {
-                Some(choose(Some(plan.clone()))?)
-            } else if let Some(preset) = widget
-                .model_catalog()
-                .collaboration_modes
-                .iter()
-                .find(|m| m.mode == Some(ModeKind::Plan))
-                .and_then(|m| m.reasoning_effort.as_ref())
-            {
-                // Override a discovered preset only if the new model cannot use it.
-                let valid = choose(preset.clone())?;
-                matches!(preset, Some(e) if *e != valid).then_some(valid)
-            } else {
-                None
-            };
+            let (effort, other) = efforts.for_trial(models, source, target, resumed)?;
             (Some(effort), other)
         };
         let empty = composer == ComposerState::Empty && widget.composer_is_empty();
