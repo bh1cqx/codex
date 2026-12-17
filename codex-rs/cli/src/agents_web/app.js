@@ -19986,11 +19986,64 @@ function showConversationRecovery(reportedId, block) {
     skipToReport,
     scan,
     run,
+    boundaryLookup,
     progress = "";
   function stopSearch() {
     run?.abort();
     run = null;
+    boundaryLookup?.abort();
+    boundaryLookup = null;
   }
+  function historySource() {
+    if (!source) {
+      source = client.recoveryHistorySource(owner);
+      // A turn opened from a link can sit before a gap in the loaded history.
+      skipToReport = Boolean(reportedId && !state.turns.some((turn) => turn.id === reportedId));
+    }
+    return source;
+  }
+  const isBlocked = (turn) => turn?.status === "failed" && Boolean(conversationBlock(turn.error));
+  const firstBlocked = button("Select first blocked attempt", "secondary", async () => {
+    if (!owns() || !reportedId) return;
+    if (boundaryLookup) {
+      stopSearch();
+      progress = "Stopped checking earlier attempts.";
+      refresh();
+      return;
+    }
+    stopSearch();
+    const controller = new AbortController();
+    boundaryLookup = controller;
+    const current = () => boundaryLookup === controller && owns() && !queryText();
+    progress = "Checking earlier blocked attempts…";
+    refresh();
+    try {
+      const at = state.turns.findIndex((turn) => turn.id === reportedId);
+      let first = at;
+      while (first > 0 && isBlocked(state.turns[first - 1])) first--;
+      const loaded = at >= 0 && isBlocked(state.turns[at]) && (first > 0 || !state.hasOlderTurns);
+      const result = loaded
+        ? { turn: state.turns[first], count: at - first + 1 }
+        : await historySource().firstBlocked(reportedId, controller.signal);
+      if (!current()) return;
+      if (!checkpointTurns().some((turn) => turn.id === result.turn.id)) {
+        earlierMatches.set(result.turn.id, { turn: result.turn, order: result.order });
+        previousMatches = -1;
+      }
+      refresh();
+      select.value = result.turn.id;
+      progress = result.count === 1 ? "This is the first blocked attempt in this sequence."
+        : `Selected the first of ${result.count} consecutive blocked attempts.`;
+    } catch (error) {
+      if (current()) progress = error.message || "Could not check earlier blocked attempts.";
+    } finally {
+      controller.abort();
+      if (boundaryLookup === controller) {
+        boundaryLookup = null;
+        if (owns()) refresh();
+      }
+    }
+  });
   function useSelection() {
     stopSearch();
     const match = earlierMatches.get(select.value);
@@ -20002,6 +20055,7 @@ function showConversationRecovery(reportedId, block) {
     older,
     () => {
       if (!owns()) return;
+      if (boundaryLookup) stopSearch();
       if (run) {
         stopSearch();
         progress = `Search stopped after ${scan.checked} earlier turns.`;
@@ -20016,9 +20070,10 @@ function showConversationRecovery(reportedId, block) {
   );
   const inspect = button("View full turn in conversation", "secondary", () => {
     if (!owns() || !select.value) return;
+    const turnId = select.value;
     useSelection();
     busy(inspect, () =>
-      jumpToTurn(owner, { turnId: select.value }, visit, () => modal.close()),
+      jumpToTurn(owner, { turnId }, visit, () => modal.close()),
     );
   });
   let readingOutput = false;
@@ -20028,7 +20083,7 @@ function showConversationRecovery(reportedId, block) {
     refresh();
   });
   retryOutput.hidden = true;
-  body.append(filterLabel, selectLabel, status, retryOutput, older, itemFilter, preview, inspect);
+  body.append(filterLabel, selectLabel, firstBlocked, status, retryOutput, older, itemFilter, preview, inspect);
   if (sessionWindow) {
     const main = el("a", "", "Open in main console");
     main.href = sessionUrl(
@@ -20057,8 +20112,9 @@ function showConversationRecovery(reportedId, block) {
     "secondary danger",
     () => {
       if (owns() && select.value && client.canRevert()) {
+        const turnId = select.value;
         useSelection();
-        showCheckpointDialog(select.value, true);
+        showCheckpointDialog(turnId, true);
       }
     },
   );
@@ -20098,13 +20154,7 @@ function showConversationRecovery(reportedId, block) {
     };
     modal.addEventListener("close", onClose, { signal: controller.signal });
     try {
-      if (!source) {
-        source = client.recoveryHistorySource(owner);
-        // A turn opened from a link can sit before a gap in the loaded history.
-        skipToReport = Boolean(
-          reportedId && !state.turns.some((turn) => turn.id === reportedId),
-        );
-      }
+      historySource();
       scan ??= {
         cursor: source.cursor,
         checked: 0,
@@ -20189,6 +20239,11 @@ function showConversationRecovery(reportedId, block) {
       return;
     }
     const query = queryText();
+    const reportedIndex = state.turns.findIndex((turn) => turn.id === reportedId);
+    const preceding = reportedIndex > 0 && state.turns[reportedIndex - 1];
+    firstBlocked.hidden = !block || !reportedId || Boolean(query) ||
+      (preceding ? !isBlocked(preceding) : reportedIndex === 0 && !state.hasOlderTurns);
+    firstBlocked.textContent = boundaryLookup ? "Stop checking blocked attempts" : "Select first blocked attempt";
     const loaded = checkpointTurns();
     const turns = reportedId
       ? loaded.slice(0, loaded.findIndex((turn) => turn.id === reportedId) + 1)
@@ -20334,6 +20389,7 @@ function showConversationRecovery(reportedId, block) {
     refresh();
   };
   select.onchange = () => {
+    if (boundaryLookup) stopSearch();
     if (!run) progress = "";
     refresh();
   };
@@ -20351,7 +20407,7 @@ function showConversationRecovery(reportedId, block) {
     else resize.disconnect();
   });
   resize.observe($("dialog-body"));
-  modal.addEventListener("close", () => resize.disconnect(), { once: true });
+  modal.addEventListener("close", () => { if (!owns()) stopSearch(); resize.disconnect(); }, { once: true });
   refreshDialog = refresh;
   refresh();
 }
