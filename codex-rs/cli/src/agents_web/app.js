@@ -15630,8 +15630,11 @@ async function modelCommand(args, togglePersistent = false) {
   tierNote.id = "model-tier-note";
   tier.setAttribute("aria-describedby", tierNote.id);
   body.append(first, second, tierLabel, tierNote);
-  for (const m of models)
-    model.append(new Option(m.displayName || m.model, m.model));
+  for (const entry of models) {
+    const name = entry.displayName || entry.model;
+    const label = entry.isDefault === true ? `${name} (provider default)` : name;
+    model.append(new Option(label, entry.model));
+  }
   model.value = current.model;
   function updateChoices() {
     const target = models.find((m) => m.model === model.value);
