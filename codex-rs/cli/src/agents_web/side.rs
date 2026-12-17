@@ -29,6 +29,10 @@ pub(super) struct ParentSettings {
 }
 
 impl ParentSettings {
+    pub(super) fn service_tier(&self) -> Option<&str> {
+        self.service_tier.as_deref()
+    }
+
     pub(super) fn workspace_roots(&self) -> Option<&[String]> {
         self.runtime_workspace_roots.as_deref()
     }
