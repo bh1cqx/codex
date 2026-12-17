@@ -1606,7 +1606,8 @@ export function createAgentClient({
   let storedPages = new Map();
   let historyChanged = false;
   let selection = 0;
-  let freshTerminalSelection;
+  let newThreadSelection;
+  let receivedTrialTurn = false;
   let respondingTurnId = null;
   let loadedHistoryAccount;
   let linkLookup = 0;
@@ -1618,6 +1619,7 @@ export function createAgentClient({
   let removed = null;
   let archivedRoot = null;
   const modelCatalogs = new Map();
+  const trialEfforts = new Map();
   let scopedModels = false;
   let settingsRevision = 0;
   let permissionsRevision = 0;
@@ -2274,7 +2276,25 @@ export function createAgentClient({
     return true;
   }
 
+  function rememberedTrialEfforts(thread) {
+    const saved = trialEfforts.get(thread.id);
+    if (!saved) return null;
+    if (saved.model === thread.model && saved.provider === thread.modelProvider) return saved;
+    trialEfforts.delete(thread.id);
+    return null;
+  }
+
   function applySettings(settings) {
+    const saved = trialEfforts.get(state.thread.id);
+    if (saved) {
+      if ((settings.model && saved.model !== settings.model) ||
+          (settings.modelProvider && saved.provider !== settings.modelProvider)) {
+        trialEfforts.delete(state.thread.id);
+      } else if (Object.hasOwn(settings, "reasoningEffort")) {
+        const mode = settings.collaborationMode?.mode || state.thread.collaborationMode?.mode || "default";
+        saved[mode] = settings.reasoningEffort;
+      }
+    }
     updateCatalogModel(state.thread.id, settings);
     if (
       (Object.hasOwn(settings, "model") &&
@@ -7280,7 +7300,8 @@ export function createAgentClient({
   }
 
   function clearThread() {
-    freshTerminalSelection = undefined;
+    newThreadSelection = undefined;
+    receivedTrialTurn = false;
     childAgentVisit = null;
     previousAttachedId = unavailableParent = null;
     cancelOriginLookup();
@@ -7717,7 +7738,7 @@ export function createAgentClient({
   }
 
   async function prepareTerminalSession(threadId) {
-    if (selection !== freshTerminalSelection || threadId !== state.selectedId || threadId !== state.thread?.id ||
+    if (selection !== newThreadSelection || threadId !== state.selectedId || threadId !== state.thread?.id ||
         state.thread.ephemeral || state.thread.attachedToThreadId)
       return null;
     const peer = socket, account = catalogAccount, visit = selection;
@@ -7777,7 +7798,7 @@ export function createAgentClient({
             if (!current()) return;
             adopted = true;
             clearThread();
-            if (!forkFrom) freshTerminalSelection = generation;
+            if (!forkFrom) newThreadSelection = generation;
             setMain(id);
             activeSideStorage = null;
             subscription = id;
@@ -9272,6 +9293,7 @@ export function createAgentClient({
       if (!filePreviewOnly && state.selectedId)
         void refreshQueue(state.selectedId);
       modelCatalogs.clear();
+      trialEfforts.clear();
       catalogMarks.clear();
       holdUnread = false;
       catalogPeer = null;
@@ -9764,6 +9786,7 @@ export function createAgentClient({
         return;
       state.waitingForResponse = p.showBufferingUi;
     } else if (method === "turn/started" || method === "turn/completed") {
+      receivedTrialTurn = true;
       const turn = safeTurn(p.turn);
       state.turns = replaceById(
         state.turns,
@@ -10888,7 +10911,7 @@ export function createAgentClient({
     listSkills,
     modelSelection() {
       const threadId = writableThread(),
-        { modelProvider, model, serviceTier, cwd, collaborationMode } = state.thread,
+        { modelProvider, model, serviceTier, cwd, collaborationMode, daybreakEnabled } = state.thread,
         effort = sessionReasoningEffort(state.thread),
         peer = socket,
         visit = selection,
@@ -10903,11 +10926,54 @@ export function createAgentClient({
         state.thread?.modelProvider === modelProvider &&
         state.thread?.model === model &&
         state.thread?.serviceTier === serviceTier &&
+        state.thread?.daybreakEnabled === daybreakEnabled &&
         state.thread?.cwd === cwd &&
         state.thread?.collaborationMode?.mode === collaborationMode?.mode &&
         sessionReasoningEffort(state.thread) === effort &&
         selection === visit &&
         account === catalogAccount;
+    },
+    canCheckModelTrial() {
+      const thread = state.thread;
+      return !receivedTrialTurn && daemonVersionAtLeast(daemonVersion, 178) && thread?.id === state.selectedId &&
+        state.mainId === state.selectedId && /^gpt-\d/.test(thread?.model || "") &&
+        !thread.parentThreadId && !thread.attachedToThreadId && thread.canAcceptDirectInput === true;
+    },
+    modelTrialSurface() {
+      return selection === newThreadSelection ? "welcome" : "resume";
+    },
+    async readModelTrial() {
+      const current = this.modelSelection();
+      const thread = state.thread;
+      const efforts = rememberedTrialEfforts(thread);
+      const offer = await request("web/modelTrial/read", {
+        threadId: thread.id,
+        view: {
+          resumed: this.modelTrialSurface() === "resume",
+          mode: thread.collaborationMode?.mode || "default",
+          serviceTier: thread.serviceTier ?? null,
+          defaultEffort: efforts?.default ?? null,
+          planEffort: efforts?.plan ?? null,
+        },
+      });
+      if (!current() || offer?.source !== thread.model || !offer.target || !offer.name || !offer.effort) return null;
+      return offer;
+    },
+    async applyModelTrial(offer) {
+      const thread = state.thread;
+      if (!thread || thread.model !== offer.source || state.activeTurnId || state.queued.length)
+        throw new Error("The session changed. Check its model invitation again.");
+      const visit = this.sessionVisit(thread.id);
+      const mode = thread.collaborationMode?.mode || "default";
+      await this.setModel(offer.target, offer.effort);
+      if (visit() && state.thread.model === offer.target &&
+          state.thread.modelProvider === thread.modelProvider &&
+          (state.thread.collaborationMode?.mode || "default") === mode &&
+          sessionReasoningEffort(state.thread) === offer.effort)
+        trialEfforts.set(thread.id, {
+          model: offer.target, provider: thread.modelProvider,
+          [mode]: offer.effort, [mode === "plan" ? "default" : "plan"]: offer.otherEffort,
+        });
     },
     listModels,
     async serviceTierModes() {
@@ -11001,12 +11067,20 @@ export function createAgentClient({
         selection === generation &&
         settingsRevision === revision
       ) {
+        const currentMode = state.thread.collaborationMode;
+        const nextEffort = effort ?? sessionReasoningEffort(state.thread);
         applySettings({
           model,
+          ...(currentMode?.settings && {
+            collaborationMode: {
+              ...currentMode,
+              settings: { ...currentMode.settings, model, reasoning_effort: nextEffort },
+            },
+          }),
           ...(serviceTier !== undefined && {
             serviceTier: serviceTier ?? "default",
           }),
-          reasoningEffort: effort ?? sessionReasoningEffort(state.thread),
+          reasoningEffort: nextEffort,
         });
       }
     },
@@ -11039,7 +11113,8 @@ export function createAgentClient({
         state.activeTurnId
       )
         throw new Error("Session changed before switching modes.");
-      const model = preset.model || state.thread.model;
+      const retained = rememberedTrialEfforts(state.thread);
+      const model = retained?.model || preset.model || state.thread.model;
       if (!model)
         throw new Error("The daemon did not return a model for this session.");
       const collaborationMode = {
@@ -11047,7 +11122,7 @@ export function createAgentClient({
         settings: {
           model,
           reasoning_effort:
-            preset.reasoning_effort ?? state.thread.reasoningEffort ?? null,
+            retained?.[kind] ?? preset.reasoning_effort ?? state.thread.reasoningEffort ?? null,
           developer_instructions: null,
         },
       };
