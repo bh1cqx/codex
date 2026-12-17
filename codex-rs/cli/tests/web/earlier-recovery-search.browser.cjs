@@ -306,6 +306,9 @@ async function test(browser, width, scenario) {
         assert.equal(sessions.get(forkId).length, 4);
         assert.equal(sessions.get(owner).length, 38);
       } else {
+        const fullPagesBeforeConfirmation = pages.filter(
+          (page) => page.view === "full",
+        ).length;
         await hit(
           dialog.getByRole("button", { name: "Roll back before this turn…" }),
         );
@@ -314,6 +317,12 @@ async function test(browser, width, scenario) {
         });
         await expect(confirm.locator(".checkpoint-quote")).toContainText(
           "Ordinary question 4",
+        );
+        await expect(confirm).toContainText("this turn and 33 later turns");
+        await expect(confirm).toContainText("31 of those later turns completed.");
+        assert.equal(
+          pages.filter((page) => page.view === "full").length,
+          fullPagesBeforeConfirmation,
         );
         assert.deepEqual(writes, []);
         await hit(
