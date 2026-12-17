@@ -185,7 +185,12 @@ impl PendingDaybreakPreference {
     /// Read staging before the stored row: materialization can consume the staged metadata.
     pub async fn read(store: &dyn ThreadStore, thread_id: ThreadId) -> ThreadStoreResult<Self> {
         let pending = store.read_pending_thread_metadata(thread_id).await?;
-        Ok(Self(pending.and_then(|patch| patch.daybreak_enabled)))
+        Ok(Self::from_patch(pending.as_ref()))
+    }
+
+    /// Resolve the preference from a pending snapshot already read for this thread.
+    pub fn from_patch(pending: Option<&ThreadMetadataPatch>) -> Self {
+        Self(pending.and_then(|patch| patch.daybreak_enabled))
     }
 
     /// A stored choice, including explicit Off, takes precedence over the staged snapshot.
