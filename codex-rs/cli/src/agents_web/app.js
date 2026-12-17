@@ -20216,6 +20216,7 @@ function showConversationRecovery(reportedId, block) {
       }
     }
   }
+  let rememberedTurnId;
   let previousTurns,
     previousEarlier,
     previousQuery,
@@ -20257,7 +20258,9 @@ function showConversationRecovery(reportedId, block) {
       query !== previousQuery ||
       previousMatches !== earlierMatches.size
     ) {
-      const choice = select.value || reportedId;
+      // Remember the boundary before a search replaces the available options.
+      if (query && !previousQuery && select.value) rememberedTurnId = select.value;
+      const choice = select.value || rememberedTurnId || reportedId;
       const options = [];
       const loadedIds = new Set(turns.map((turn) => turn.id));
       const saved = [...earlierMatches.values()]
@@ -20392,6 +20395,7 @@ function showConversationRecovery(reportedId, block) {
     refresh();
   };
   select.onchange = () => {
+    if (select.value) rememberedTurnId = select.value;
     if (boundaryLookup) stopSearch();
     if (!run) progress = "";
     refresh();

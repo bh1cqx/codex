@@ -279,6 +279,11 @@ async function check(
       await expect(select).toHaveValue(turns[1].id);
       await expect(dialog.getByRole("status")).toContainText("first of 2 consecutive blocked attempts");
       await expect(dialog.locator(".recovery-preview")).toContainText("Read the build report");
+      await search.fill("No matching recovery item");
+      await expect(select.locator("option")).toHaveCount(0);
+      await search.fill("");
+      await expect(select).toHaveValue(turns[1].id);
+      await expect(dialog.locator(".recovery-preview")).toContainText("Read the build report");
       assert.deepEqual(calls, []);
       await hit(dialog.getByRole("button", { name: "Fork before this turn", exact: true }));
       await expect.poll(() => new URL(page.url()).searchParams.get("thread")).toBe(child);
@@ -338,6 +343,17 @@ async function check(
     }
     if (action === "full-text") {
       await select.selectOption(turns[1].id);
+      await search.fill(turns[0].id);
+      await expect(select).toHaveValue(turns[0].id);
+      await search.fill("");
+      await expect(select).toHaveValue(turns[0].id);
+      await search.fill(turns[0].id.slice(0, -2));
+      await select.selectOption(turns[1].id);
+      await search.fill("No matching recovery item");
+      await expect(select.locator("option")).toHaveCount(0);
+      await search.fill("");
+      await expect(select).toHaveValue(turns[1].id);
+      assert.deepEqual(calls, []);
       const prompt = dialog.getByRole("group", { name: "You", exact: true });
       const command = dialog.getByRole("group", { name: "Command", exact: true });
       const promptText = turns[1].items[0].content[0].text;
