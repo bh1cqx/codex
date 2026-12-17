@@ -116,6 +116,27 @@ async fn stage_pending_thread_metadata(
     Ok(Some(thread_id))
 }
 
+async fn retain_new_thread(
+    store: &dyn ThreadStore,
+    thread: &CodexThread,
+    thread_id: ThreadId,
+) -> Result<(), ThreadStoreError> {
+    if let Some(local) = store.as_any().downcast_ref::<LocalThreadStore>()
+        && local.state_db().await.is_some()
+    {
+        local.persist_indexed_thread_header(thread_id).await?;
+    } else {
+        store
+            .persist_thread(thread_id, PersistContext::Standard)
+            .await?;
+    }
+    // Apply staged creation metadata to the newly materialized thread under the store's lock.
+    thread
+        .update_thread_metadata(StoreThreadMetadataPatch::default(), false)
+        .await?;
+    Ok(())
+}
+
 async fn remove_pending_thread_metadata(
     thread_store: &dyn ThreadStore,
     thread_id: Option<ThreadId>,
@@ -1902,6 +1923,8 @@ impl ThreadRequestProcessor {
             Some("ready"),
         );
 
+        // Web tabs keep unsent drafts locally and need the same session after a daemon restart.
+        let retain_for_web_draft = app_server_client_name.as_deref() == Some("codex_agents_web");
         Self::set_app_server_client_info(
             thread.as_ref(),
             app_server_client_name,
@@ -1954,6 +1977,21 @@ impl ThreadRequestProcessor {
                     "The new session has no resumable history file.",
                 ));
             }
+        } else if retain_for_web_draft
+            && !config_snapshot.ephemeral
+            && let Err(error) = retain_new_thread(thread_store.as_ref(), &thread, thread_id).await
+        {
+            let _ = thread.shutdown_and_wait().await;
+            listener_task_context
+                .thread_manager
+                .remove_thread_if_matches(&thread_id, &thread)
+                .await;
+            listener_task_context
+                .thread_state_manager
+                .remove_thread_state(thread_id)
+                .await;
+            remove_pending_thread_metadata(thread_store.as_ref(), Some(thread_id)).await;
+            return Err(thread_store_mutation_error("save the new thread", error));
         }
         let mut thread = build_thread_from_loaded_snapshot(&thread, &config_snapshot)?;
         thread.project_id = project_id.clone();
