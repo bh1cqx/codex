@@ -8757,11 +8757,78 @@ export function createAgentClient({
     await Promise.all(jobs);
   }
 
+  async function turnFromHeaders(threadId, page, cursor, index, current, read = request) {
+    const turnId = page.data[index].id;
+    if (index > 0) {
+      const prefix = await read("thread/turns/list", {
+        threadId, cursor, limit: index, itemsView: "notLoaded", sortDirection: "desc",
+      });
+      if (!current() || !prefix.nextCursor || prefix.data.at(-1)?.id !== page.data[index - 1].id)
+        return null;
+      cursor = prefix.nextCursor;
+    }
+    const full = await read("thread/turns/list", {
+      threadId, cursor, limit: 1, sortDirection: "desc",
+      ...conversationPage({ itemsView: "full" }, activeSideStorage, false),
+    });
+    if (!current()) return null;
+    const found = full.data.find((turn) => turn.id === turnId);
+    if (!found) return null;
+    rememberSavedPage(full, cursor);
+    return safeTurn(found);
+  }
+
   function recoveryHistorySource(threadId) {
     const verify = historyAccess(threadId);
     const readTurns = new WeakSet();
     return {
       cursor: olderCursor,
+      async firstBlocked(reportedId, signal) {
+        const changed = "The saved history changed. Check the blocked attempts again.";
+        const current = () => {
+          verify();
+          signal.throwIfAborted();
+          return true;
+        };
+        let revision;
+        const read = async (method, params) => {
+          current();
+          const page = await readScanPage(method, params, signal);
+          current();
+          if (page.itemsRevision != null) {
+            if (revision != null && page.itemsRevision !== revision) throw new Error(changed);
+            revision = page.itemsRevision;
+          }
+          return page;
+        };
+        let cursor, first, ordinal = 0, count = 0;
+        const cursors = new Set(), ids = new Set();
+        scan: do {
+          if (cursors.has(cursor)) throw new Error("Codex returned a repeated turn cursor.");
+          cursors.add(cursor);
+          const page = await read("thread/turns/list", {
+            threadId, cursor, limit: 32, itemsView: "notLoaded", sortDirection: "desc",
+          });
+          for (const [index, turn] of page.data.entries()) {
+            if (ids.has(turn.id)) throw new Error(changed);
+            ids.add(turn.id);
+            const order = ordinal++;
+            if (!count && turn.id !== reportedId) continue;
+            if (turn.status !== "failed" || !conversationBlock(turn.error)) break scan;
+            first = { id: turn.id, cursor, page, index, order };
+            count++;
+          }
+          cursor = page.nextCursor;
+        } while (cursor);
+        if (!first) throw new Error("The reported blocked turn is no longer in the saved history.");
+        const turn = state.turns.find((item) => item.id === first.id) ??
+          (state.historyTurn?.id === first.id ? state.historyTurn : null) ??
+          await turnFromHeaders(threadId, first.page, first.cursor, first.index, current, read);
+        current();
+        if (turn?.status !== "failed" || !conversationBlock(turn.error)) throw new Error(changed);
+        readTurns.add(turn);
+        return { turn, count, order: first.order - state.turns.length };
+      },
       async read(cursor, signal, throughTurnId) {
         verify();
         const params = throughTurnId
@@ -8952,39 +9019,11 @@ export function createAgentClient({
           sortDirection: "desc",
         });
         if (!current()) return false;
-        if (page.data.some((turn) => turn.id === turnId)) {
-          const before = page.data.findIndex((turn) => turn.id === turnId);
-          let targetCursor = cursor;
-          if (before) {
-            const prefix = await request("thread/turns/list", {
-              threadId,
-              cursor,
-              limit: before,
-              itemsView: "notLoaded",
-              sortDirection: "desc",
-            });
-            if (
-              !current() ||
-              !prefix.nextCursor ||
-              prefix.data.at(-1)?.id !== page.data[before - 1].id
-            )
-              return false;
-            targetCursor = prefix.nextCursor;
-          }
-          const full = await request("thread/turns/list", {
-            threadId,
-            cursor: targetCursor,
-            limit: 1,
-            ...conversationPage({ itemsView: "full" }, activeSideStorage, false),
-            sortDirection: "desc",
-          });
-          if (!current()) return false;
-          const found = full.data.find((turn) => turn.id === turnId);
-          if (!found) return false;
-          rememberSavedPage(full, targetCursor);
-          state.historyTurn = state.turns.some((turn) => turn.id === turnId)
-            ? null
-            : safeTurn(found);
+        const index = page.data.findIndex((turn) => turn.id === turnId);
+        if (index >= 0) {
+          const found = await turnFromHeaders(threadId, page, cursor, index, current);
+          if (!found || !current()) return false;
+          state.historyTurn = state.turns.some((turn) => turn.id === turnId) ? null : found;
           changed();
           return true;
         }
