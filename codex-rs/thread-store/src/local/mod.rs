@@ -342,15 +342,23 @@ impl LocalThreadStore {
             .store(enabled, Ordering::Relaxed);
     }
 
-    /// Persist and index an explicitly retained empty session before another client paginates it.
-    pub async fn retain_empty_session(&self, thread_id: ThreadId) -> ThreadStoreResult<()> {
+    /// Materialize a new thread and index its header before it has a user turn.
+    pub async fn persist_indexed_thread_header(
+        &self,
+        thread_id: ThreadId,
+    ) -> ThreadStoreResult<()> {
         self.persist_thread(thread_id, PersistContext::Standard)
             .await?;
         let path = live_writer::rollout_path(self, thread_id).await?;
         let state = self.state_db().await.ok_or(ThreadStoreError::Unsupported {
             operation: "retain_empty_session",
         })?;
-        live_writer::index_rollout_header(self, &state, &path).await?;
+        live_writer::index_rollout_header(self, &state, &path).await
+    }
+
+    /// Persist and index an explicitly retained empty session before another client paginates it.
+    pub async fn retain_empty_session(&self, thread_id: ThreadId) -> ThreadStoreResult<()> {
+        self.persist_indexed_thread_header(thread_id).await?;
         let page = self
             .list_turns(ListTurnsParams {
                 thread_id,
