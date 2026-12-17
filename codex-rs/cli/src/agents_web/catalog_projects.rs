@@ -50,23 +50,37 @@ pub(super) fn project_ids(params: Option<&Value>) -> Option<Vec<String>> {
 pub(super) struct Start {
     pub(super) request: JSONRPCRequest,
     pub(super) selection: u64,
-    pub(super) allowed: BoxFuture<'static, bool>,
+    pub(super) allowed: BoxFuture<'static, (bool, Option<super::model_launch::Choice>)>,
 }
 
 impl Start {
-    pub(super) fn new(request: JSONRPCRequest, socket: PathBuf, selection: u64) -> Self {
+    pub(super) fn new(
+        request: JSONRPCRequest,
+        socket: PathBuf,
+        selection: u64,
+        home: Option<PathBuf>,
+        slots: std::sync::Arc<tokio::sync::Semaphore>,
+    ) -> Self {
         let project = request
             .params
             .as_ref()
             .and_then(|p| p["projectId"].as_str())
             .expect("validated project ID")
             .to_owned();
+        let cwd = request
+            .params
+            .as_ref()
+            .and_then(|p| p["cwd"].as_str())
+            .unwrap_or_default()
+            .to_owned();
         let allowed = Box::pin(async move {
             let deadline = Instant::now() + Duration::from_secs(20);
-            read_names(&socket, std::slice::from_ref(&project), deadline)
-                .await
-                .names
-                .contains_key(&project)
+            let ids = std::slice::from_ref(&project);
+            let (names, choice) = tokio::join!(
+                read_names(&socket, ids, deadline),
+                super::model_launch::for_start(&socket, home.as_deref(), &cwd, &slots)
+            );
+            (names.names.contains_key(&project), choice)
         });
         Self {
             request,
