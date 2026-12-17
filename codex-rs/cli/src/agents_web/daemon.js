@@ -2285,6 +2285,17 @@ export function createAgentClient({
     return null;
   }
 
+  function modelTrialView(thread) {
+    const efforts = rememberedTrialEfforts(thread);
+    return {
+      resumed: selection !== newThreadSelection,
+      mode: thread.collaborationMode?.mode || "default",
+      serviceTier: thread.serviceTier ?? null,
+      defaultEffort: efforts?.default ?? null,
+      planEffort: efforts?.plan ?? null,
+    };
+  }
+
   function applySettings(settings) {
     const saved = trialEfforts.get(state.thread.id);
     if (saved) {
@@ -10960,18 +10971,11 @@ export function createAgentClient({
     async readModelTrial({ restore = false } = {}) {
       const current = this.modelSelection();
       const thread = state.thread;
-      const efforts = rememberedTrialEfforts(thread);
       const result = await request(
         restore ? "web/modelRestore/read" : "web/modelTrial/read",
         {
           threadId: thread.id,
-          view: {
-            resumed: this.modelTrialSurface() === "resume",
-            mode: thread.collaborationMode?.mode || "default",
-            serviceTier: thread.serviceTier ?? null,
-            defaultEffort: efforts?.default ?? null,
-            planEffort: efforts?.plan ?? null,
-          },
+          view: modelTrialView(thread),
         },
       );
       if (!current()) return null;
@@ -10989,21 +10993,70 @@ export function createAgentClient({
         return null;
       return restore ? { action: "upgrade", offer } : offer;
     },
+    async readDefaultModelTrial(prepare = false) {
+      const thread = state.thread;
+      if (thread?.modelProvider !== "openai" || !this.canCheckModelTrial())
+        return null;
+      const current = this.modelSelection();
+      const result = await request("web/modelTrial/defaultPreview", {
+        threadId: thread.id,
+        view: modelTrialView(thread),
+        prepare,
+      });
+      const offer = result?.offer;
+      if (
+        !current() ||
+        !offer ||
+        offer.source !== thread.model ||
+        !offer.target ||
+        !offer.name ||
+        !offer.effort ||
+        (prepare && typeof result.ticket !== "string")
+      )
+        return null;
+      return result;
+    },
+    async saveModelTrialDefault(threadId, ticket) {
+      if (writableThread() !== threadId)
+        throw new Error("The selected session changed before saving.");
+      const response = await request("web/modelTrial/saveDefault", {
+        threadId,
+        ticket,
+      });
+      if (!["ok", "okOverridden"].includes(response?.status))
+        throw new Error("The daemon did not confirm the saved default.");
+      return response.status;
+    },
     async applyModelTrial(offer) {
       const thread = state.thread;
-      if (!thread || thread.model !== offer.source || state.activeTurnId || state.queued.length)
-        throw new Error("The session changed. Check its model invitation again.");
+      if (
+        !thread ||
+        thread.model !== offer.source ||
+        state.activeTurnId ||
+        state.queued.length
+      )
+        throw new Error(
+          "The session changed. Check its model invitation again.",
+        );
       const visit = this.sessionVisit(thread.id);
       const mode = thread.collaborationMode?.mode || "default";
       await this.setModel(offer.target, offer.effort);
-      if (visit() && state.thread.model === offer.target &&
-          state.thread.modelProvider === thread.modelProvider &&
-          (state.thread.collaborationMode?.mode || "default") === mode &&
-          sessionReasoningEffort(state.thread) === offer.effort)
+      if (
+        visit() &&
+        state.thread.model === offer.target &&
+        state.thread.modelProvider === thread.modelProvider &&
+        (state.thread.collaborationMode?.mode || "default") === mode &&
+        sessionReasoningEffort(state.thread) === offer.effort
+      ) {
         trialEfforts.set(thread.id, {
-          model: offer.target, provider: thread.modelProvider,
-          [mode]: offer.effort, [mode === "plan" ? "default" : "plan"]: offer.otherEffort,
+          model: offer.target,
+          provider: thread.modelProvider,
+          [mode]: offer.effort,
+          [mode === "plan" ? "default" : "plan"]: offer.otherEffort,
         });
+        return true;
+      }
+      return false;
     },
     listModels,
     async serviceTierModes() {
