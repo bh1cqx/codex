@@ -2437,6 +2437,146 @@ async fn session_terminal_uses_the_current_catalog_directory_before_starting() -
 }
 
 #[test]
+fn browser_model_launch_discovery_is_opt_in_and_accepts_only_ordinary_start_parameters()
+-> anyhow::Result<()> {
+    for (opt_in, version, enabled) in [
+        (true, "0.178.0", true),
+        (false, "0.178.0", false),
+        (true, "0.177.3", false),
+    ] {
+        let mut tab = BrowserTab::default();
+        let init = json!({"id":1,"method":"initialize","params":{"webModelLaunchDefaults":opt_in}});
+        let Some(BrowserRequest::Forward(forwarded)) =
+            client_message(&init.to_string(), &mut tab, "/work").map_err(anyhow::Error::msg)?
+        else {
+            bail!("expected initialization")
+        };
+        assert!(
+            serde_json::from_str::<Value>(&forwarded)?["params"]
+                .get("webModelLaunchDefaults")
+                .is_none()
+        );
+        forward_daemon(&json!({"id":1,"result":{"userAgent":format!("codex/{version}"),"codexHome":"/home/test"}}).to_string(),&mut tab);
+        for params in [
+            json!({"model":"caller-model"}),
+            json!({"config":{"model_reasoning_effort":"high"}}),
+        ] {
+            assert!(
+                client_message(
+                    &json!({"id":2,"method":"thread/start","params":params}).to_string(),
+                    &mut tab,
+                    "/work"
+                )
+                .is_err()
+            );
+        }
+        let request = json!({"id":3,"method":"thread/start","params":{"config":{"model_reasoning_summary":"concise"}}});
+        let start =
+            client_message(&request.to_string(), &mut tab, "/work").map_err(anyhow::Error::msg)?;
+        if enabled {
+            let Some(BrowserRequest::ModelStart(req, home)) = start else {
+                bail!("missing launch discovery")
+            };
+            assert_eq!(home, Path::new("/home/test"));
+            assert_eq!(
+                req.params,
+                Some(json!({"cwd":"/work","config":{"model_reasoning_summary":"concise"}}))
+            );
+        } else {
+            assert!(matches!(start, Some(BrowserRequest::Forward(_))));
+        }
+    }
+    Ok(())
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn model_discovery_keeps_starts_in_order_and_cancels_a_changed_account() -> anyhow::Result<()>
+{
+    async fn discovery(
+        listener: &tokio::net::UnixListener,
+    ) -> anyhow::Result<(WebSocketStream<tokio::net::UnixStream>, Value)> {
+        let mut reader = tokio_tungstenite::accept_async(
+            tokio::time::timeout(Duration::from_secs(3), listener.accept())
+                .await??
+                .0,
+        )
+        .await?;
+        let init = next(&mut reader).await?;
+        reader
+            .send(DaemonMessage::text(
+                json!({"id":init["id"],"result":{"userAgent":"codex/0.178.0"}}).to_string(),
+            ))
+            .await?;
+        assert_eq!(next(&mut reader).await?["method"], "initialized");
+        let request = next(&mut reader).await?;
+        assert_eq!(request["method"], "account/read");
+        Ok((reader, request["id"].clone()))
+    }
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("launch.sock");
+    let listener = tokio::net::UnixListener::bind(&path)?;
+    let addr = start_web(&path).await?;
+    let (browser, native) = tokio::join!(tab(addr), async {
+        Ok::<_, anyhow::Error>(tokio_tungstenite::accept_async(listener.accept().await?.0).await?)
+    });
+    let mut browser = browser?;
+    let mut native = native?;
+    browser
+        .send(DaemonMessage::text(
+            r#"{"id":1,"method":"initialize","params":{"webModelLaunchDefaults":true}}"#,
+        ))
+        .await?;
+    assert_eq!(next(&mut native).await?["method"], "initialize");
+    let init = json!({"id":1,"result":{"userAgent":"codex/0.178.0","codexHome":"/home/test"}});
+    native.send(DaemonMessage::text(init.to_string())).await?;
+    assert_eq!(next(&mut browser).await?, init);
+    let start = |id| json!({"id":id,"method":"thread/start","params":{"cwd":"/work"}});
+    browser
+        .send(DaemonMessage::text(start(2).to_string()))
+        .await?;
+    let (mut first, id1) = discovery(&listener).await?;
+    browser
+        .send(DaemonMessage::text(start(3).to_string()))
+        .await?;
+    let (mut second, id2) = discovery(&listener).await?;
+    let ineligible =
+        |id| json!({"id":id,"result":{"account":{"type":"apiKey"},"requiresOpenaiAuth":true}});
+    second
+        .send(DaemonMessage::text(ineligible(id2).to_string()))
+        .await?;
+    let list = json!({"id":4,"method":"thread/list","params":{"limit":1}});
+    browser.send(DaemonMessage::text(list.to_string())).await?;
+    assert_eq!(next(&mut native).await?["method"], "thread/list");
+    first
+        .send(DaemonMessage::text(ineligible(id1).to_string()))
+        .await?;
+    assert_eq!(next(&mut native).await?, start(2));
+    assert_eq!(next(&mut native).await?, start(3));
+    browser
+        .send(DaemonMessage::text(start(5).to_string()))
+        .await?;
+    let (mut stale, id3) = discovery(&listener).await?;
+    let account = json!({"method":"account/updated","params":{"reason":"login"}});
+    native
+        .send(DaemonMessage::text(account.to_string()))
+        .await?;
+    assert_eq!(next(&mut browser).await?, account);
+    stale
+        .send(DaemonMessage::text(ineligible(id3).to_string()))
+        .await?;
+    let rejected = next(&mut browser).await?;
+    assert_eq!(rejected["id"], 5);
+    assert!(rejected.get("error").is_some());
+    assert!(
+        tokio::time::timeout(Duration::from_millis(30), native.next())
+            .await
+            .is_err()
+    );
+    Ok(())
+}
+
+#[test]
 fn project_start_requires_an_exact_id_and_preserves_the_ordinary_start_contract()
 -> anyhow::Result<()> {
     let mut tab = BrowserTab::default();
