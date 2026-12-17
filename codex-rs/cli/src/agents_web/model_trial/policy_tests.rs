@@ -48,7 +48,7 @@ fn trial(
         view,
         &serde_json::from_value(config).unwrap(),
         &features,
-        now,
+        TrialContext::Invitation(now),
     )
 }
 
@@ -109,4 +109,39 @@ fn smaller_and_sol_models_receive_the_light_trial_only_on_new_chats() {
         assert_eq!(fresh.other_effort, Some(ReasoningEffort::Low));
         assert!(trial(catalog(), source, true, target::END - 1, json!({}), false).is_none());
     }
+}
+
+#[test]
+fn automatic_restore_uses_the_announced_model_independently_of_invitation_preferences() {
+    let candidate = |source: &str, resumed| {
+        let rows = vec![model(source, false), model(NEW, true)];
+        let catalog = TrialCatalog::from_models(rows)?;
+        let view = TrialView {
+            resumed,
+            mode: ModeKind::Default,
+            service_tier: None,
+            default_effort: None,
+            plan_effort: None,
+        };
+        let session = TrialSession {
+            model: source,
+            provider: "openai",
+            effort: Some(ReasoningEffort::High),
+            daybreak: false,
+            authenticated: true,
+            plan_preset: None,
+        };
+        catalog.offer(
+            session,
+            view,
+            &serde_json::from_value(json!({"tui":{"show_tooltips":false}})).unwrap(),
+            &Features::with_defaults(),
+            TrialContext::Restore,
+        )
+    };
+    let choice = candidate(OLD, true).unwrap();
+    assert_eq!(choice.target, NEW);
+    assert_eq!(choice.effort, ReasoningEffort::High);
+    assert!(candidate(OLD, false).is_none());
+    assert!(candidate("gpt-6.2-sol", true).is_none());
 }
