@@ -1877,6 +1877,45 @@ fn service_tier_reads_and_writes_require_the_selected_writable_thread() {
 }
 
 #[test]
+fn restore_decisions_require_a_confirmed_writable_resume_and_daemon_home() {
+    let mut tab = BrowserTab {
+        daemon_release: Some((0, 178, 0, true)),
+        home: Some(PathBuf::from("/home/test")),
+        ..Default::default()
+    };
+    let check = |tab: &mut BrowserTab, owner: &str, resumed: bool| {
+        client_message(
+        &json!({"id":10,"method":"web/modelRestore/read","params":{"threadId":owner,"view":{"mode":"default","resumed":resumed}}}).to_string(),tab,"/project")
+    };
+    for (method, writable, allowed) in [
+        ("thread/start", true, false),
+        ("thread/fork", true, false),
+        ("thread/resume", false, false),
+        ("thread/resume", true, true),
+    ] {
+        let params = if method == "thread/start" {
+            json!({})
+        } else {
+            json!({"threadId":"one"})
+        };
+        assert!(
+            client_message(
+                &json!({"id":1,"method":method,"params":params}).to_string(),
+                &mut tab,
+                "/project"
+            )
+            .is_ok()
+        );
+        forward_daemon(&json!({"id":1,"result":{"thread":{"id":"one","cwd":"/project","canAcceptDirectInput":writable}}}).to_string(),&mut tab);
+        assert_eq!(check(&mut tab, "one", true).is_ok(), allowed);
+        assert!(check(&mut tab, "one", false).is_err());
+        assert!(check(&mut tab, "two", true).is_err());
+    }
+    tab.home = None;
+    assert!(check(&mut tab, "one", true).is_err());
+}
+
+#[test]
 fn a_model_trial_read_belongs_to_the_open_writable_session() {
     let mut tab = BrowserTab {
         daemon_release: Some((0, 178, 0, true)),
