@@ -4,6 +4,7 @@ import test from "node:test";
 import {
   activityOrder,
   checkpointPrompt,
+  catalogOperationLabel,
   createAgentClient,
   earlyStreamClose,
   exactSessionId,
@@ -8269,6 +8270,36 @@ test("catalog refresh keeps an observed operation until its item or turn finishe
   peer.notify("turn/completed", { threadId: rec.id, turn: { ...history.at(-1), status: "interrupted" } });
   assert.equal(op(), null);
   assert(!peer.messages.some(request => ["thread/resume", "turn/start", "turn/steer"].includes(request.method)));
+});
+
+test("compact catalog activity labels preserve graphemes at the length limit", () => {
+  const format = (tool) => catalogOperationLabel({ type: "dynamicToolCall", tool });
+  assert.equal(format("a".repeat(80)), "Running " + "a".repeat(80));
+  for (const [cluster, kept] of [["🧵", 1], ["e\u0301", 1], ["🇩🇪", 2], ["👩🏽‍💻", 3]]) {
+    const part = "a".repeat(87 - "Running ".length - kept);
+    assert.equal(format(part + cluster + "z".repeat(90)), "Running " + part + "…");
+    const fit = "a".repeat(87 - "Running ".length - cluster.length);
+    assert.equal(format(fit + cluster + "zz"), "Running " + fit + cluster + "…");
+  }
+  const path = "p".repeat(86 - "Reading ".length) + "🧵/notes";
+  const read = catalogOperationLabel({ type: "commandExecution", command: "cat notes",
+    commandActions: [{ type: "read", name: path, path }] });
+  assert.equal(read, "Reading " + "p".repeat(86 - "Reading ".length) + "…");
+});
+
+test("compact catalog activity stays on safe boundaries without a grapheme segmenter", () => {
+  const descriptor = Object.getOwnPropertyDescriptor(Intl, "Segmenter");
+  const tool = "a".repeat(78) + "👩🏽‍💻" + "z".repeat(30);
+  const text = "Running " + tool;
+  const cuts = new Set(Array.from(new Intl.Segmenter().segment(text), entry => entry.index));
+  try {
+    Object.defineProperty(Intl, "Segmenter", { ...descriptor, value: undefined });
+    const label = catalogOperationLabel({ type: "dynamicToolCall", tool });
+    assert(label.endsWith("…") && label.length > 70 && label.length <= 88);
+    assert(text.startsWith(label.slice(0, -1)) && cuts.has(label.length - 1));
+  } finally {
+    Object.defineProperty(Intl, "Segmenter", descriptor);
+  }
 });
 
 test("catalog pre-tool checks distinguish the subscribed session from its last observed check", async (t) => {
