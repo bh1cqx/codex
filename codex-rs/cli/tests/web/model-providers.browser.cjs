@@ -2,14 +2,14 @@ const assert = require("node:assert/strict");
 const { chromium, webkit } = require("playwright");
 const { fixture, origin } = require("./row-actions.browser.cjs");
 const id = "00000000-0000-4000-8000-000000000023";
-function model(name, effort) {
+function model(name, effort, isDefault) {
   return {
     id: name,
     model: name,
     displayName: name,
     defaultReasoningEffort: effort,
     supportedReasoningEfforts: [{ reasoningEffort: effort }],
-    isDefault: name === "shared",
+    isDefault,
   };
 }
 async function check(browser, mobile) {
@@ -53,7 +53,7 @@ async function check(browser, mobile) {
       else if (method === "model/list") {
         const name = params.modelProvider;
         reads.push(name);
-        if (!["first", "second"].includes(name))
+        if (!["first", "second", "unmarked"].includes(name))
           server.send(
             JSON.stringify({
               id: seq,
@@ -63,7 +63,11 @@ async function check(browser, mobile) {
         else {
           const effort = name === "first" ? "low" : "high";
           reply({
-            data: [model("shared", effort), model(`${name}-only`, effort)],
+            data: [
+              model("shared", effort, name === "first"),
+              model(`${name}-only`, effort, name === "second"),
+              { ...model("hidden", effort, name === "unmarked"), hidden: true },
+            ],
             nextCursor: null,
           });
         }
@@ -90,9 +94,11 @@ async function check(browser, mobile) {
     await open();
     await dlg.waitFor();
     assert.deepEqual(await models.locator("option").allTextContents(), [
-      "shared",
+      "shared (provider default)",
       "first-only",
     ]);
+    assert.equal(await models.inputValue(), "shared");
+    assert.deepEqual(writes, []);
     assert.deepEqual(await effort.locator("option").allTextContents(), ["low"]);
     provider = "second";
     peer.send(
@@ -106,8 +112,10 @@ async function check(browser, mobile) {
     await dlg.waitFor();
     assert.deepEqual(await models.locator("option").allTextContents(), [
       "shared",
-      "second-only",
+      "second-only (provider default)",
     ]);
+    assert.equal(await models.inputValue(), "shared");
+    assert.deepEqual(writes, []);
     assert.deepEqual(await effort.locator("option").allTextContents(), [
       "high",
     ]);
@@ -117,6 +125,25 @@ async function check(browser, mobile) {
     assert.deepEqual(writes, [
       { threadId: id, model: "second-only", effort: "high" },
     ]);
+    provider = "unmarked";
+    peer.send(
+      JSON.stringify({
+        method: "thread/settings/updated",
+        params: { threadId: id, threadSettings: settings("low") },
+      }),
+    );
+    await p
+      .locator("#session-model")
+      .filter({ hasText: "shared" })
+      .waitFor({ state: "attached" });
+    await open();
+    await dlg.waitFor();
+    assert.deepEqual(await models.locator("option").allTextContents(), [
+      "shared",
+      "unmarked-only",
+    ]);
+    await dlg.getByRole("button", { name: "Cancel" }).click();
+    await dlg.waitFor({ state: "hidden" });
     provider = "unconfigured";
     peer.send(
       JSON.stringify({
@@ -135,7 +162,7 @@ async function check(browser, mobile) {
       .waitFor();
     assert(!(await dlg.isVisible()));
     assert.equal(writes.length, 1);
-    assert.deepEqual(reads, ["first", "second", "unconfigured"]);
+    assert.deepEqual(reads, ["first", "second", "unmarked", "unconfigured"]);
   } finally {
     await ctx.close();
   }
