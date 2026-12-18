@@ -5,7 +5,9 @@ const path = require("node:path");
 const { chromium, webkit } = require("playwright");
 
 const assets = path.resolve(__dirname, "../../src/agents_web");
-function mockDaemon() {
+const fixturePatch =
+  "@@ -1,3 +1,4 @@\r\n context\r\n more context\n-old 🪴\r\n+new 🪴\r\n+newer";
+function mockDaemon(patch) {
   const status = [
     "active",
     "active",
@@ -74,7 +76,7 @@ function mockDaemon() {
         {
           path: "result.txt",
           kind: { type: "update" },
-          diff: "@@ -1 +1 @@\n-old\n+new\n",
+          diff: patch,
         },
       ],
     },
@@ -236,7 +238,7 @@ async function serveFixture(page) {
       }[ext],
     });
   });
-  await page.addInitScript(mockDaemon);
+  await page.addInitScript(mockDaemon, fixturePatch);
 }
 
 async function verifyRecallUndo(browser, width) {
@@ -470,11 +472,16 @@ async function verify(browser, width, colorScheme) {
     await command.getByText("No such file", { exact: true }).waitFor();
     const file = page.locator('[data-item-id="f"]');
     await file.locator("summary").click();
-    assert.equal(
-      await file.locator("pre.diff").textContent(),
-      "@@ -1 +1 @@\n-old\n+new\n",
+    assert.equal(await file.locator("pre.diff").textContent(), fixturePatch);
+    const runs = await file.locator("pre.diff > span").evaluateAll((nodes) =>
+      nodes.map((node) => [node.className, node.textContent]),
     );
-    assert.equal(await file.locator(".added").textContent(), "+new\n");
+    assert.deepEqual(runs, [
+      ["hunk", "@@ -1,3 +1,4 @@\r\n"],
+      ["", " context\r\n more context\n"],
+      ["removed", "-old 🪴\r\n"],
+      ["added", "+new 🪴\r\n+newer"],
+    ]);
     const answer = page.locator('[data-item-id="a"]');
     const messageStyle = (node) => {
       const style = getComputedStyle(node);
@@ -670,10 +677,7 @@ async function verify(browser, width, colorScheme) {
       .getByRole("heading", { name: "result.txt", exact: true })
       .waitFor();
     await diff.getByText("Update", { exact: true }).waitFor();
-    assert.equal(
-      await diff.locator("pre.diff").textContent(),
-      "@@ -1 +1 @@\n-old\n+new\n",
-    );
+    assert.equal(await diff.locator("pre.diff").textContent(), fixturePatch);
     await page.evaluate(() =>
       peer.deliver({
         method: "turn/diff/updated",
