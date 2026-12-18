@@ -333,6 +333,8 @@ Select text in a session or diff and right-click the selection. **Copy raw text*
 
 Choose **Copy** on a code or diff block to copy its contents. If the browser cannot write to the clipboard, it selects that block’s text in a dialog for manual copying.
 
+To save a conversation, choose **Session actions → Export conversation** or enter `/export`. The host prepares Markdown from the saved history, including earlier turns, and labels image attachments. Choose **Copy Markdown** or **Download Markdown**. The download uses the same `codex-session-<thread ID>.md` filename as the CLI.
+
 The current tool opens as it runs. Commands show highlighted shell input and live output. The running command’s output follows its newest line. Scroll up to read earlier lines and scroll back to the bottom to resume following. When the call ends, its details fold into a row with the outcome. Open or close a row yourself to keep that choice while updates arrive. Reasoning summaries, commands and file changes stay in conversation order. Consecutive activities share a summary with counts by kind, any failures and the latest activity.
 
 In an expanded command, choose **Copy command output** to copy its current output in your preferred format. When a line extends beyond the pane, choose **Wrap lines** beside Copy to read it without horizontal scrolling. Wrapping applies to that command and preserves the original text when you copy it. From the keyboard, Tab into the output and press **⌘A** on macOS or **Ctrl+A** on Windows and Linux, then use your usual copy shortcut.
