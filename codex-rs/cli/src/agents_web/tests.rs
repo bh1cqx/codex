@@ -58,6 +58,62 @@ async fn idle_restart_waits_for_work_that_outlives_a_browser_connection() -> any
 }
 
 #[tokio::test]
+async fn a_managed_restart_requires_every_tab_to_agree_and_disconnect() -> anyhow::Result<()> {
+    let home = tempfile::tempdir()?;
+    let state = Arc::new(WebState::new(
+        &home.path().join("daemon.sock"),
+        1,
+        TEST_TOKEN,
+        home.path(),
+        home.path(),
+    )?);
+    let start = || {
+        let service = Arc::clone(&state);
+        tokio::spawn(async move { service.restart_if_idle(true).await })
+    };
+    let first = state.admit_request().context("first tab")?;
+    let second = state.admit_request().context("second tab")?;
+    let mut a = state.restarts.subscribe();
+    let mut b = state.restarts.subscribe();
+    assert!(!state.restart_if_idle(false).await);
+    let terminal = state.admit_request().context("terminal")?;
+    assert!(!state.restart_if_idle(true).await);
+    drop(terminal);
+    let attempt = start();
+    let Restart::Check(_, vote) = a.recv().await? else {
+        bail!("expected check")
+    };
+    vote.send(true)?;
+    let Restart::Check(_, vote) = b.recv().await? else {
+        bail!("expected check")
+    };
+    vote.send(false)?;
+    assert!(!attempt.await?);
+    let attempt = start();
+    let Restart::Check(round, vote) = a.recv().await? else {
+        bail!("expected check")
+    };
+    vote.send(true)?;
+    let Restart::Check(b_round, vote) = b.recv().await? else {
+        bail!("expected check")
+    };
+    assert_eq!(b_round, round);
+    vote.send(true)?;
+    assert!(matches!(a.recv().await?, Restart::Close(id) if id == round));
+    assert!(matches!(b.recv().await?, Restart::Close(id) if id == round));
+    assert!(state.admit_request().is_none());
+    // A request already accepted by this browser can outlive its connection.
+    let worker = first.task_tracker().token();
+    drop((first, second));
+    tokio::task::yield_now().await;
+    assert!(!attempt.is_finished());
+    drop(worker);
+    assert!(attempt.await?);
+    assert!(state.admit_request().is_none());
+    Ok(())
+}
+
+#[tokio::test]
 async fn browser_assets_report_the_same_revision_in_each_window() -> anyhow::Result<()> {
     let css = static_asset("/style.css".parse()?, HeaderMap::new()).await;
     let revision = css.headers()[UI_REVISION_HEADER].to_str()?;
