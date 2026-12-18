@@ -2870,6 +2870,7 @@ export function installNavigator({
   restorePrompt,
   jumpToTurn,
   turnOutline,
+  loadedMessageText,
 }) {
   const dialog = byId("navigator");
   const input = byId("navigator-search");
@@ -4158,46 +4159,43 @@ export function installNavigator({
     );
   }
 
-  function loadedMessages(term, role) {
-    const query = term.toLocaleLowerCase();
-    const rows = [];
+  function* loadedMessages(query, role) {
+    if (!query) return;
     const turns = client.state.historyTurn
       ? [client.state.historyTurn, ...client.state.turns]
       : client.state.turns;
-    for (const turn of turns) {
+    for (let t = turns.length - 1; t >= 0; t--) {
+      const turn = turns[t];
       const turnId = turnViewId(turn);
-      for (const item of turn.items || []) {
+      for (let i = (turn.items?.length ?? 0) - 1; i >= 0; i--) {
+        const item = turn.items[i];
         if (
           !["userMessage", "agentMessage"].includes(item.type) ||
           isStreamRetry(item) ||
           (role !== "all" && item.type !== role)
         )
           continue;
-        const text =
-          item.type === "userMessage"
-            ? (item.content ?? [])
-                .filter((p) => p.type === "text")
-                .map((p) => p.text)
-                .join(" ")
-            : previewText(item, turn);
-        const hit = loadedMessageMatch(text, query);
-        if (!hit || !text.trim()) continue;
-        rows.push({
-          id: JSON.stringify([turnId, item.id]),
-          itemId: item.id,
-          turnId,
-          ...(client.state.thread.historyMode === "legacy" && {
-            nativeTurnId: turn.id,
-            loadedItem: item,
-            openingItem: turn.items[0],
-          }),
-          loadedQuery: query,
-          ...messageExcerpt(text, hit.start, hit.end - hit.start),
-          detail: item.type === "userMessage" ? "You" : "Codex",
-        });
+        const text = loadedMessageText(turnId, item.id);
+        if (!text) continue;
+        let occurrence = 0;
+        for (const hit of indexedMessageMatches(text, query)) {
+          yield {
+            id: JSON.stringify([turnId, item.id, occurrence]),
+            itemId: item.id,
+            turnId,
+            ...(client.state.thread.historyMode === "legacy" && {
+              nativeTurnId: turn.id,
+              loadedItem: item,
+              openingItem: turn.items[0],
+            }),
+            indexedQuery: query,
+            occurrence: occurrence++,
+            ...messageExcerpt(text, hit.start, hit.end - hit.start),
+            detail: item.type === "userMessage" ? "You" : "Codex",
+          };
+        }
       }
     }
-    return rows.reverse();
   }
 
   function currentMessagePoint(row) {
@@ -4209,7 +4207,7 @@ export function installNavigator({
     );
     if (!turn) return null;
     const turnId = turnViewId(turn);
-    return { ...row, turnId, id: JSON.stringify([turnId, row.itemId]) };
+    return { ...row, turnId, id: JSON.stringify([turnId, row.itemId, row.occurrence]) };
   }
 
   function rememberMessageSearch(item) {
@@ -4246,6 +4244,7 @@ export function installNavigator({
       query: input.value,
       author: author.value,
       selected: item,
+      visibleMatches: localSearch && matches.length,
       page: !localSearch && {
         history: messageHistory,
         rows,
@@ -4258,12 +4257,22 @@ export function installNavigator({
     };
   }
 
-  function loadedResults(query, message, selectedId) {
-    localSearch = true;
-    const rows = loadedMessages(query, author.value);
+  function loadedResults(query, message, selectedId, limit = 25) {
+    const items = loadedMessages(query, author.value);
+    localSearch = { items, next: items.next(), message };
+    drawLoadedPage([], selectedId, limit);
+  }
+
+  function drawLoadedPage(rows, selectedId, limit = 25) {
+    const start = rows.length;
+    while (!localSearch.next.done && rows.length - start < Math.max(25, limit)) {
+      rows.push(localSearch.next.value);
+      localSearch.next = localSearch.items.next();
+    }
     const offline = historyAvailability === "offline";
-    more.hidden = offline || !client.state.hasOlderTurns;
-    more.textContent = "Load earlier turns";
+    more.hidden = localSearch.next.done && (offline || !client.state.hasOlderTurns);
+    more.textContent = localSearch.next.done ? "Load earlier turns" : "More matches";
+    let message = localSearch.message;
     if (offline)
       message = rows.length
         ? "Offline · Showing loaded messages."
@@ -4272,6 +4281,7 @@ export function installNavigator({
       rows,
       message || (rows.length ? "" : "No matches in loaded turns."),
       selectedId,
+      start,
     );
   }
 
@@ -4295,7 +4305,8 @@ export function installNavigator({
     let projected = projectedItems.get(key);
     if (projected === null) return null;
     if (!projected) {
-      const text = previewText(item, turn);
+      const text = loadedMessageText(turnViewId(turn), item.id);
+      if (text == null) return null;
       if (text === item.text) {
         projectedItems.set(key, null);
         return null;
@@ -5559,7 +5570,7 @@ export function installNavigator({
         projectedItems = page.projected;
         setMessagePage(page.cursor, saved.notice);
         draw(page.rows, saved.notice, saved.selected.id);
-      } else loadedResults(saved.query.trim(), saved.notice, currentMessagePoint(saved.selected)?.id);
+      } else loadedResults(saved.query.trim(), saved.notice, currentMessagePoint(saved.selected)?.id, saved.visibleMatches);
       highlightedOption?.scrollIntoView({ block: "nearest" });
     } else update("", initialGroup);
     keyboardTarget.focus();
@@ -5859,6 +5870,10 @@ export function installNavigator({
         await findMessages(generation, input.value.trim(), searchCursor);
         return;
       }
+      if (mode === "messages" && localSearch && !localSearch.next.done) {
+        drawLoadedPage(matches, matches[selected]?.id);
+        return;
+      }
       if (mode === "archived") {
         await loadArchived(generation, input.value.trim(), archiveCursor);
         return;
@@ -5868,6 +5883,9 @@ export function installNavigator({
         : client.loadMoreThreads());
       if (current(n)) {
         if (refreshLocalSessions) refreshLocalSessions();
+        else if (mode === "messages" && localSearch)
+          loadedResults(input.value.trim(), localSearch.message,
+            matches[selected] && currentMessagePoint(matches[selected])?.id, matches.length);
         else update();
       }
     } catch (error) {
@@ -5916,6 +5934,7 @@ export function installNavigator({
     generation++;
     clearTimeout(timer);
     if (mode === "messages") {
+      localSearch = null;
       projectedItems = new Map();
       seenSearchCursors = new Set();
       messageCounts = new Map();
