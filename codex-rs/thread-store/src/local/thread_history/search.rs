@@ -3,6 +3,7 @@ use std::collections::HashMap;
 
 use caseless::Caseless;
 use codex_app_server_protocol::ThreadItemPayload;
+use codex_app_server_protocol::ThreadSearchRole;
 use codex_app_server_protocol::UserInput;
 use codex_protocol::ThreadId;
 use codex_protocol::protocol::strip_user_message_prefix;
@@ -38,6 +39,8 @@ const SNIPPET_CONTEXT_AFTER_CHARS: usize = 96;
 struct SearchCursor {
     thread_id: ThreadId,
     search_term: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    role: Option<ThreadSearchRole>,
     next_rollout_ordinal: i64,
     // Raw-text cursors counted hidden destinations. Reject them instead of skipping visible hits.
     next_visible_occurrence_index: usize,
@@ -76,6 +79,7 @@ pub(in crate::local) async fn search_thread_occurrences(
         params.cursor.as_deref(),
         params.thread_id,
         &params.search_term,
+        params.role,
     )?;
     let matcher = LiteralMatcher::new(params.search_term.as_str());
     let lineage = store
@@ -115,7 +119,7 @@ pub(in crate::local) async fn search_thread_occurrences(
             .transpose()?
             .unwrap_or(i64::MAX);
         // Filter by kind before looking up turn metadata for each item in this ordinal range.
-        // An older writer can leave the kind empty on the selected final answer.
+        // Older writers can leave the indexed kind empty.
         let mut rows = sqlx::query(
             r#"
 SELECT
@@ -131,12 +135,11 @@ JOIN thread_turns AS turns
 WHERE items.thread_id = ?
   AND (items.item_type IN ('userMessage', 'agentMessage') OR items.item_type = '')
   AND (
-      items.item_type = 'userMessage'
-      OR items.item_id = turns.final_agent_item_id
-      OR (
-          items.item_type = 'agentMessage'
-          AND json_extract(items.item_json, '$.phase') = 'partial_answer'
-      )
+      (? AND (items.item_type = 'userMessage'
+              OR (items.item_type = '' AND json_extract(items.item_json, '$.type') = 'userMessage')))
+      OR (? AND (items.item_id = turns.final_agent_item_id
+                 OR (items.item_type IN ('agentMessage', '')
+                     AND json_extract(items.item_json, '$.phase') = 'partial_answer')))
   )
   AND items.rollout_ordinal >= ?
   AND items.rollout_ordinal < ?
@@ -146,6 +149,8 @@ ORDER BY items.rollout_ordinal ASC
         "#,
         )
         .bind(segment.rollout_id().to_string())
+        .bind(params.role != Some(ThreadSearchRole::Assistant))
+        .bind(params.role != Some(ThreadSearchRole::User))
         .bind(next_rollout_ordinal)
         .bind(end_rollout_ordinal)
         .bind(segment_start_ordinal)
@@ -161,9 +166,12 @@ ORDER BY items.rollout_ordinal ASC
                     message: format!("failed to deserialize stored thread item: {err}"),
                 },
             )?;
-            let Some(text) = searchable_text(&item) else {
+            let Some((role, text)) = searchable_message(&item) else {
                 continue;
             };
+            if params.role.is_some_and(|requested| requested != role) {
+                continue;
+            }
             let first_occurrence_index = cursor
                 .as_ref()
                 .filter(|cursor| cursor.next_rollout_ordinal == row.rollout_ordinal)
@@ -181,7 +189,13 @@ ORDER BY items.rollout_ordinal ASC
                 continue;
             }
             matching_occurrences += matches.len() - first_occurrence_index;
-            matching_rows.push((row, text.into_owned(), matches, first_occurrence_index));
+            matching_rows.push((
+                row,
+                role,
+                text.into_owned(),
+                matches,
+                first_occurrence_index,
+            ));
             if matching_occurrences
                 == params
                     .page_size
@@ -193,7 +207,7 @@ ORDER BY items.rollout_ordinal ASC
         }
         drop(rows);
 
-        for (row, text, matches, first_occurrence_index) in matching_rows {
+        for (row, role, text, matches, first_occurrence_index) in matching_rows {
             let turn_rollout_ordinal = if segment_index + 1 == lineage.segments().len() {
                 row.turn_rollout_ordinal
             } else if let Some(ordinal) = effective_turn_ordinals.get(&row.turn_id) {
@@ -220,6 +234,7 @@ ORDER BY items.rollout_ordinal ASC
                         next_cursor: Some(serialize_cursor_for_search(SearchCursor {
                             thread_id: params.thread_id,
                             search_term: params.search_term,
+                            role: params.role,
                             next_rollout_ordinal: row.rollout_ordinal,
                             next_visible_occurrence_index: occurrence_index,
                         })?),
@@ -228,6 +243,7 @@ ORDER BY items.rollout_ordinal ASC
                 items.push(occurrence_in_item(
                     row.turn_id.as_str(),
                     row.item_id.as_str(),
+                    role,
                     text.as_str(),
                     matched,
                     turn_cursor.as_str(),
@@ -263,6 +279,7 @@ fn parse_cursor(
     cursor: Option<&str>,
     thread_id: ThreadId,
     search_term: &str,
+    role: Option<ThreadSearchRole>,
 ) -> ThreadStoreResult<Option<SearchCursor>> {
     let Some(cursor) = cursor else {
         return Ok(None);
@@ -271,6 +288,7 @@ fn parse_cursor(
         serde_json::from_str(cursor).map_err(|_| invalid_cursor(cursor))?;
     if cursor_value.thread_id != thread_id
         || cursor_value.search_term != search_term
+        || cursor_value.role != role
         || cursor_value.next_rollout_ordinal < 0
     {
         return Err(invalid_cursor(cursor));
@@ -288,7 +306,7 @@ fn invalid_cursor(cursor: &str) -> ThreadStoreError {
     }
 }
 
-fn searchable_text(item: &ThreadItemPayload) -> Option<Cow<'_, str>> {
+fn searchable_message(item: &ThreadItemPayload) -> Option<(ThreadSearchRole, Cow<'_, str>)> {
     match item {
         ThreadItemPayload::UserMessage { content, .. } => {
             let mut text_parts = content
@@ -311,13 +329,13 @@ fn searchable_text(item: &ThreadItemPayload) -> Option<Cow<'_, str>> {
             };
             // Inline elements address byte ranges in the literal prompt.
             if content.iter().any(|part| matches!(part, UserInput::Text { text_elements, .. } if !text_elements.is_empty())) {
-                return Some(text);
+                return Some((ThreadSearchRole::User, text));
             }
-            Some(user_link_labels(text))
+            Some((ThreadSearchRole::User, user_link_labels(text)))
         }
         ThreadItemPayload::AgentMessage { text, .. } => {
             let text = markdown_to_search_text(text);
-            (!text.is_empty()).then_some(Cow::Owned(text))
+            (!text.is_empty()).then_some((ThreadSearchRole::Assistant, Cow::Owned(text)))
         }
         ThreadItemPayload::HookPrompt { .. }
         | ThreadItemPayload::FunctionCallOutput { .. }
@@ -470,6 +488,7 @@ impl LiteralMatcher {
 fn occurrence_in_item(
     turn_id: &str,
     item_id: &str,
+    role: ThreadSearchRole,
     text: &str,
     matched: std::ops::Range<usize>,
     turn_cursor: &str,
@@ -493,6 +512,7 @@ fn occurrence_in_item(
     StoredThreadOccurrence {
         turn_id: turn_id.to_string(),
         item_id: item_id.to_string(),
+        role: Some(role),
         snippet,
         snippet_match_range: SearchTextRange {
             start: snippet_match_start,
