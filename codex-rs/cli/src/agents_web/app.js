@@ -2752,6 +2752,7 @@ function currentWorktreeRegistry() {
   )
     return null;
   return (worktreeLinks ??= {
+    generation: Symbol(),
     id: state.thread.id,
     cwd: state.thread.cwd,
     candidates: new Set(),
@@ -9299,7 +9300,7 @@ class MarkdownTableScroll extends HTMLElement {
 }
 customElements.define("markdown-table-scroll", MarkdownTableScroll);
 
-function markdown(text, documentTarget, citations, ranges = false) {
+function markdown(text, documentTarget, citations, ranges = false, tail) {
   const inline = (parent, part) =>
     inlineText(parent, part, documentTarget, true, citations, ranges);
   const body = el("div", "rich");
@@ -9414,6 +9415,11 @@ function markdown(text, documentTarget, citations, ranges = false) {
     quote = null;
     if (!line.trim()) {
       paragraph = null;
+      // A terminated blank line outside a fence ends every open Markdown block.
+      if (tail && i < lines.length - 1) {
+        tail.line = i + 1;
+        tail.blocks = body.childElementCount;
+      }
       continue;
     }
     const heading = /^(#{1,6})\s+(.+?)(?:\s+#+)?$/.exec(line);
@@ -9440,13 +9446,14 @@ function markdown(text, documentTarget, citations, ranges = false) {
   }
   return body;
 }
-function assistantMarkdown(text, live = false) {
+function assistantMarkdown(text, live = false, tail) {
   const prepared = prepareAssistantDirectives(text, state?.thread?.cwd, live);
   const body = markdown(
     prepared?.text ?? text,
     undefined,
     prepared?.links,
     true,
+    tail,
   );
   if (prepared?.pending) body.dataset.pendingFollowup = "";
   return body;
@@ -10302,8 +10309,7 @@ function toolStatus(item) {
 }
 
 // Keep selected text and focused links in the unchanged prefix when later Markdown arrives.
-function updateMarkdownChildren(parent, fresh) {
-  let current = parent.firstChild;
+function updateMarkdownChildren(parent, fresh, current = parent.firstChild) {
   for (const next of [...fresh.childNodes]) {
     if (!current) {
       parent.append(next);
@@ -10357,12 +10363,27 @@ function patchReply(node, old, item) {
     return false;
   const body = node.lastElementChild;
   if (!body?.classList.contains("rich")) return false;
-  const fresh = assistantMarkdown(
-    item.text,
-    node.dataset.turnId === state.activeTurnId &&
-      item[itemLifecycle] !== "item/completed",
-  );
-  updateMarkdownChildren(body, fresh);
+  const live = node.dataset.turnId === state.activeTurnId &&
+    item[itemLifecycle] !== "item/completed";
+  // Directives may depend on reference definitions elsewhere in the reply.
+  const resumable = live && !item.text.includes(":codex-file-citation{") &&
+    !item.text.includes(":codex-followup[");
+  const cwd = state.thread?.cwd;
+  const previous = body.markdownTail;
+  const resume = resumable && previous?.cwd === cwd && previous?.route === location.href &&
+    previous.worktreeGeneration === worktreeLinks?.generation;
+  let offset = resume ? previous.offset : 0;
+  const blocks = resume ? previous.blocks : 0;
+  const tail = resumable ? { line: 0, blocks: 0 } : null;
+  const fresh = assistantMarkdown(item.text.slice(offset), live, tail);
+  updateMarkdownChildren(body, fresh, body.children[blocks] ?? null);
+  if (tail) {
+    for (let i = 0; i < tail.line; i++) offset = item.text.indexOf("\n", offset) + 1;
+    body.markdownTail = {
+      offset, blocks: blocks + tail.blocks, cwd, route: location.href,
+      worktreeGeneration: worktreeLinks?.generation,
+    };
+  } else delete body.markdownTail;
   body.toggleAttribute(
     "data-pending-followup",
     fresh.hasAttribute("data-pending-followup"),
