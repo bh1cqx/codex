@@ -4915,6 +4915,8 @@ const {
   linkedWindowUrl,
   newProjectSession: (id, label) => editDialog("create", null, { id, label }),
   openDecisionInbox: (query) => openDecisionInbox(true, query),
+  exportArchivedConversation: (id, name, visit) =>
+    openTranscriptExport({ threadId: id, archived: true }, name, visit),
   threadTitle,
   reconcile,
   catalogGroupChoices: () => catalogGroupChoices,
@@ -17280,12 +17282,19 @@ function showTranscriptExport() {
     showError(new Error("Open a saved conversation to export it."));
     return false;
   }
-  const id = state.selectedId, visit = client.sessionVisit(id);
-  const target = { threadId: id, ...(sideSelected() && { parentThreadId: state.mainId }) };
+  const id = state.selectedId;
+  openTranscriptExport(
+    { threadId: id, ...(sideSelected() && { parentThreadId: state.mainId }) },
+    state.thread.name,
+    client.sessionVisit(id),
+  );
+}
+function openTranscriptExport(target, name, visit) {
+  const id = target.threadId;
   const modal = $("dialog"), body = el("div");
   const status = el("p");
   status.setAttribute("role", "status");
-  body.append(el("bdi", "", state.thread.name || id), status);
+  body.append(el("bdi", "", name || id), status);
   const controller = new AbortController();
   const current = () => modal.open && body.isConnected && visit() && !controller.signal.aborted;
   let markdown;
@@ -17303,6 +17312,7 @@ function showTranscriptExport() {
     modal.close();
   });
   async function load() {
+    if (document.activeElement === retry) close.focus({ preventScroll: true });
     retry.hidden = true;
     copy.disabled = download.disabled = true;
     status.textContent = "Preparing Markdown…";
