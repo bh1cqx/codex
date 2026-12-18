@@ -1,9 +1,14 @@
 //! Keep saved tool output available by item ID when sending ordinary conversation snapshots.
 use super::JSONRPCRequest;
+use super::RequestId;
+use super::rpc_error;
 use super::saved_images;
 use codex_app_server_protocol::ThreadItemOutputDeferral;
 use codex_app_server_protocol::ThreadItemPayload;
+use codex_app_server_protocol::ThreadItemsReadResponse;
+use codex_app_server_protocol::rpc::JSONRPCError;
 use serde::Deserialize;
+use serde::Serialize;
 use serde_json::Value;
 use serde_json::json;
 
@@ -14,6 +19,7 @@ pub(super) enum Projection {
         images: bool,
     },
     Image(saved_images::Selection),
+    ItemTypes,
     Items {
         turn_id: String,
         item_ids: Vec<String>,
@@ -22,6 +28,18 @@ pub(super) enum Projection {
 
 impl Projection {
     pub(super) fn take(req: &mut JSONRPCRequest) -> Result<Option<Self>, &'static str> {
+        if req.method == "thread/items/read" {
+            return match req
+                .params
+                .as_mut()
+                .and_then(Value::as_object_mut)
+                .and_then(|params| params.remove("webItemTypes"))
+            {
+                Some(Value::Bool(true)) => Ok(Some(Self::ItemTypes)),
+                None | Some(Value::Bool(false)) => Ok(None),
+                _ => Err("Invalid saved item type option."),
+            };
+        }
         let resume = req.method == "thread/resume";
         if !resume && req.method != "thread/turns/list" {
             return Ok(None);
@@ -82,7 +100,10 @@ impl Projection {
         }
     }
 
-    pub(super) fn response(&self, text: &str) -> Option<String> {
+    pub(super) fn response(&self, id: &RequestId, text: &str) -> Option<String> {
+        if let Self::ItemTypes = self {
+            return Some(item_types(id, text));
+        }
         if let Self::Snapshot { output, images, .. } = self
             && !(*output
                 && (text.contains("\"commandExecution\"") || text.contains("\"mcpToolCall\"")))
@@ -163,6 +184,31 @@ impl Projection {
             }
         }
         changed.then(|| reply.to_string())
+    }
+}
+
+fn item_types(id: &RequestId, text: &str) -> String {
+    #[derive(Deserialize)]
+    struct Reply {
+        result: ThreadItemsReadResponse<Vec<Entry>>,
+    }
+    #[derive(Deserialize, Serialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Entry {
+        turn_id: String,
+        item: Item,
+    }
+    #[derive(Deserialize, Serialize)]
+    struct Item {
+        id: String,
+        r#type: String,
+    }
+    match serde_json::from_str::<Reply>(text) {
+        Ok(reply) => json!({"id":id,"result":reply.result}).to_string(),
+        Err(_) => match serde_json::from_str::<JSONRPCError>(text) {
+            Ok(error) => json!({"id":id,"error":error.error}).to_string(),
+            Err(_) => rpc_error(Some(id), -32603, "Invalid saved item types."),
+        },
     }
 }
 
@@ -288,14 +334,53 @@ mod tests {
         let item = command("a", "completed", "original");
         let raw = json!({"id":"read","result":{"data":[{"id":"other","items":[command("a","completed","other")]},{"id":"t","items":[item,command("b","completed","unrequested")]}],"nextCursor":"more"}});
         let projected: Value =
-            serde_json::from_str(&plan.response(&raw.to_string()).unwrap()).unwrap();
+            serde_json::from_str(&plan.response(&req.id, &raw.to_string()).unwrap()).unwrap();
         assert_eq!(
             projected,
             json!({"id":"read","result":{"matchedTurn":true,"data":[{"turnId":"t","item":item}],"nextCursor":"more"}})
         );
         assert!(
-            plan.response(r#"{"id":"read","error":{"code":-1,"message":"Unavailable"}}"#)
-                .is_none()
+            plan.response(
+                &req.id,
+                r#"{"id":"read","error":{"code":-1,"message":"Unavailable"}}"#
+            )
+            .is_none()
         );
+    }
+
+    #[test]
+    fn saved_item_types_only_send_identifiers_and_types() {
+        let mut tab = BrowserTab::default();
+        let mut req: JSONRPCRequest = serde_json::from_value(json!({
+            "id":"lookup","method":"thread/items/read",
+            "params":{"threadId":"s","turnId":"t","itemIds":["u","a"],"deferImages":true,"webItemTypes":true}
+        })).unwrap();
+        let native = json!({"threadId":"s","turnId":"t","itemIds":["u","a"],"deferImages":true});
+        let ids = json!([{"turnId":"t","item":{"id":"u","type":"userMessage"}},
+            {"turnId":"t","item":{"id":"a","type":"agentMessage"}}]);
+        let mut rows = ids.clone();
+        rows[0]["item"]["content"] = json!([{"type":"text","text":"full prompt"}]);
+        rows[1]["item"]["text"] = json!("full reply");
+        rows[1]["additionalMetadata"] = json!("unneeded");
+        let error = json!({"id":"lookup","error":{"code":-32602,"message":"No such turn"}});
+        for (reply, expected) in [
+            (
+                json!({"id":"lookup","result":{"data":rows}}),
+                json!({"id":"lookup","result":{"data":ids}}),
+            ),
+            (error.clone(), error),
+            (
+                json!({"id":"lookup","result":{"data":[{"item":{"text":"full reply"}}]}}),
+                json!({"id":"lookup","error":{"code":-32603,"message":"Invalid saved item types."}}),
+            ),
+        ] {
+            req.params.as_mut().unwrap()["webItemTypes"] = true.into();
+            tab.prepare_request(&mut req).unwrap();
+            assert_eq!(req.params.as_ref().unwrap(), &native);
+            let reply = reply.to_string();
+            let wire = browser_daemon_message(&reply, &mut tab, true).unwrap();
+            assert_eq!(serde_json::from_str::<Value>(&wire).unwrap(), expected);
+            assert!(tab.output_reads.is_empty());
+        }
     }
 }
