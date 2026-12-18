@@ -2756,6 +2756,7 @@ export function installNavigator({
   catalogQueryText,
   headerHasOutline,
   openDecisionInbox,
+  exportArchivedConversation,
   newProjectSession,
   catalogGroupChoices,
   jumpToGroup,
@@ -2789,6 +2790,7 @@ export function installNavigator({
   const previewPanel = byId("archive-preview");
   const previewHistory = byId("archive-preview-history");
   const previewMore = byId("archive-preview-more");
+  const previewExport = byId("archive-preview-export");
   const previewRestore = byId("archive-preview-restore");
   const previewRestoreError = byId("archive-preview-restore-error");
   const previewStatus = byId("archive-preview-status");
@@ -3006,7 +3008,7 @@ export function installNavigator({
     (Boolean(refreshLocalSessions) || client.state.selectedId === sourceThreadId);
   let archiveCursor = null;
   const archiveCursors = new Set();
-  let preferredArchiveId, archiveOnline, archivePreview, pressedArchiveRestore;
+  let preferredArchiveId, archiveOnline, archivePreview;
   let searchingArchiveMessages = false;
   let projectPage;
   let groupChoiceRemoved = false;
@@ -3270,6 +3272,7 @@ export function installNavigator({
     restoring = true;
     if (preview) {
       previewRestoreError.textContent = "";
+      previewExport.disabled = true;
       previewRestore.setAttribute("aria-disabled", "true");
       previewRestore.textContent = "Restoring…";
     }
@@ -3294,6 +3297,7 @@ export function installNavigator({
     } finally {
       restoring = false;
       if (preview && archivePreview === preview) {
+        previewExport.disabled = false;
         previewRestore.removeAttribute("aria-disabled");
         previewRestore.textContent = "Restore and open";
       }
@@ -3303,7 +3307,6 @@ export function installNavigator({
   function closeArchivePreview(restoreFocus = true) {
     const visit = archivePreview;
     archivePreview = null;
-    pressedArchiveRestore = null;
     visit?.controller.abort();
     if (previewPanel.open) previewPanel.close();
     previewHistory.replaceChildren();
@@ -3406,13 +3409,13 @@ export function installNavigator({
     return group;
   }
 
+  function currentArchivePreview(visit) {
+    return archivePreview === visit && previewPanel.open && current(visit.generation);
+  }
   async function loadArchivePreview() {
     const visit = archivePreview;
     if (!visit || visit.loading) return;
-    const valid = () =>
-      archivePreview === visit &&
-      previewPanel.open &&
-      current(visit.generation);
+    const valid = () => currentArchivePreview(visit);
     if (!valid()) return;
     const cursor = visit.cursor;
     visit.loading = true;
@@ -3516,32 +3519,47 @@ export function installNavigator({
     path.textContent = path.title = row.detail ?? "";
     previewHistory.replaceChildren();
     previewMore.hidden = true;
+    previewExport.disabled = false;
     previewPanel.showModal();
     previewHistory.scrollTop = 0;
     byId("archive-preview-close").focus({ preventScroll: true });
     void loadArchivePreview();
   }
   previewMore.onclick = loadArchivePreview;
-  // A native Space release can activate the same button after another preview opens.
-  previewRestore.onpointerdown = () => { pressedArchiveRestore = archivePreview; };
-  previewRestore.onpointercancel = () => { pressedArchiveRestore = null; };
-  previewRestore.onkeydown = (event) => {
-    if (event.key !== "Enter" && event.key !== " ") return;
-    if (event.repeat) event.preventDefault();
-    else pressedArchiveRestore = archivePreview;
-  };
-  previewRestore.onkeyup = (event) => {
-    if (event.key === " " && pressedArchiveRestore !== archivePreview)
-      event.preventDefault();
-  };
-  previewRestore.onclick = (event) => {
-    const preview = archivePreview;
-    const pressed = pressedArchiveRestore;
-    pressedArchiveRestore = undefined;
-    if (!preview || (event.detail && pressed !== preview)) return;
+  function bindPreviewAction(button, action) {
+    const press = () => { if (archivePreview) archivePreview.pressedAction = button; };
+    button.onpointerdown = press;
+    button.onpointercancel = () => {
+      if (archivePreview?.pressedAction === button) archivePreview.pressedAction = null;
+    };
+    button.onkeydown = (event) => {
+      if (event.key !== "Enter" && event.key !== " ") return;
+      if (event.repeat) event.preventDefault();
+      else press();
+    };
+    // A Space release can reach the same button after another preview opens.
+    button.onkeyup = (event) => {
+      if (event.key === " " && archivePreview?.pressedAction !== button) event.preventDefault();
+    };
+    button.onclick = (event) => {
+      const visit = archivePreview;
+      if (!visit) return;
+      const pressed = visit.pressedAction === button;
+      visit.pressedAction = null;
+      if (!event.detail || pressed) action(visit);
+    };
+  }
+  bindPreviewAction(previewExport, (visit) => {
+    const valid = () => currentArchivePreview(visit) && !restoring &&
+      client.state.connection === "connected" && client.hasArchivedSession(visit.id);
+    if (!valid()) return;
+    previewExport.focus({ preventScroll: true });
+    exportArchivedConversation(visit.id, byId("archive-preview-name").textContent, valid);
+  });
+  bindPreviewAction(previewRestore, (preview) => {
     const row = matches.find((item) => item.id === preview.id);
     if (row) void restoreArchived(row, preview);
-  };
+  });
   byId("archive-preview-close").onclick = () => closeArchivePreview();
   previewPanel.addEventListener("cancel", (event) => {
     event.preventDefault();
@@ -5788,7 +5806,9 @@ export function installNavigator({
     ) {
       event.preventDefault();
       if (sessionWindow) return;
-      if (previewPanel.open) closeArchivePreview();
+      const focusedDialog = event.target.closest?.("dialog[open]");
+      if (previewPanel.open && focusedDialog?.id === "dialog") focusedDialog.close();
+      else if (previewPanel.open) closeArchivePreview();
       else if (dialog.open) dialog.close();
       else show("sessions");
     }
