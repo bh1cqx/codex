@@ -97,6 +97,7 @@ import {
   catalogColorLabel,
   showSessionColor,
   catalogRowTop,
+  downloadTextFile,
   installCatalogColorFilter,
   installStatusFilters,
   installDiffNavigation,
@@ -283,6 +284,7 @@ function previewWithoutHistory(params) {
 }
 const filePreviewOnly = previewWithoutHistory(launchParams);
 let backgroundCommandView;
+let closeTranscriptExport;
 const loadedWebRevision = document.querySelector(
   'meta[name="codex-web-revision"]',
 )?.content;
@@ -2546,8 +2548,8 @@ function closeFile() {
     syncDiffRoute();
   }
 }
-async function fileRequest(operation, target, { signal } = {}) {
-  const response = await fetch(`/local-file/${operation}`, {
+function postHostJson(path, params, signal) {
+  return fetch(path, {
     method: "POST",
     mode: "same-origin",
     credentials: "same-origin",
@@ -2560,13 +2562,16 @@ async function fileRequest(operation, target, { signal } = {}) {
       "Content-Type": "application/json",
       "Authorization": `Bearer ${token}`,
     },
-    body: JSON.stringify({
-      path: target.path,
-      ...(operation === "directories" && target.nearestParent && { nearestParent: true }),
-      ...(target.lineHash !== undefined && { regularFile: true }),
-    }),
+    body: JSON.stringify(params),
     signal,
   });
+}
+async function fileRequest(operation, target, { signal } = {}) {
+  const response = await postHostJson(`/local-file/${operation}`, {
+    path: target.path,
+    ...(operation === "directories" && target.nearestParent && { nearestParent: true }),
+    ...(target.lineHash !== undefined && { regularFile: true }),
+  }, signal);
   if (!response.ok) {
     const result = await response.json().catch(() => null);
     const error = new Error(
@@ -14024,6 +14029,7 @@ const commands = [
   ["compact", "Summarize this conversation to free context"],
   ["agents", "Return to the session list"],
   ["copy", "Copy the latest visible reply"],
+  ["export", "Copy or download this saved conversation as Markdown"],
   ["status", "Show session settings and token usage"],
   ["statusline", "Choose the built-in footer or a local MCP status line"],
   ["pwd", "Show the working directory"],
@@ -14071,6 +14077,7 @@ const otherSessionCommands = new Set([
 ]);
 const sideCommands = new Set([
   "copy",
+  "export",
   "diff",
   "goal",
   "history",
@@ -14432,6 +14439,7 @@ function updatePicker() {
     const options = commands
       .filter(([name]) => !sessionWindow || !otherSessionCommands.has(name))
       .filter(([name]) => name !== "cd" || directoryActionAvailable(state.selectedId))
+      .filter(([name]) => name !== "export" || canExportConversation())
       .filter(
         ([name]) =>
           (!sideSelected() || sideCommands.has(name)) &&
@@ -16337,6 +16345,8 @@ async function runCommand(name, args, manual = false, parts, deliveryId) {
     }
     case "ps":
       return showBackgroundCommands();
+    case "export":
+      return showTranscriptExport();
     case "copy": {
       const hasReply = (item) => item.type === "agentMessage" && item.text;
       const turn = state.turns.findLast((turn) => turn.items.some(hasReply));
@@ -17262,8 +17272,73 @@ function showBackgroundCommands() {
   void load();
 }
 
+function canExportConversation() {
+  return state.connection === "connected" && canLinkTurn();
+}
+function showTranscriptExport() {
+  if (!canExportConversation()) {
+    showError(new Error("Open a saved conversation to export it."));
+    return false;
+  }
+  const id = state.selectedId, visit = client.sessionVisit(id);
+  const target = { threadId: id, ...(sideSelected() && { parentThreadId: state.mainId }) };
+  const modal = $("dialog"), body = el("div");
+  const status = el("p");
+  status.setAttribute("role", "status");
+  body.append(el("bdi", "", state.thread.name || id), status);
+  const controller = new AbortController();
+  const current = () => modal.open && body.isConnected && visit() && !controller.signal.aborted;
+  let markdown;
+  const close = button("Close", "secondary", () => modal.close());
+  const retry = button("Retry", "secondary", load);
+  const copy = button("Copy Markdown", "secondary", () => {
+    if (!current() || markdown === undefined) return;
+    const text = markdown;
+    modal.close();
+    void copyText(text, "Markdown copied", "Copy this Markdown transcript", true, visit);
+  });
+  const download = button("Download Markdown", "primary", () => {
+    if (!current() || markdown === undefined) return;
+    downloadTextFile(markdown, `codex-session-${id}.md`, "text/markdown;charset=utf-8");
+    modal.close();
+  });
+  async function load() {
+    retry.hidden = true;
+    copy.disabled = download.disabled = true;
+    status.textContent = "Preparing Markdown…";
+    try {
+      const response = await postHostJson("/transcript/export", target, controller.signal);
+      if (!response.ok) {
+        const result = await response.json().catch(() => null);
+        throw new Error(result?.error || `Could not export this conversation (HTTP ${response.status}).`);
+      }
+      if (response.headers.get("Content-Type")?.split(";")[0].trim().toLowerCase() !== "text/markdown")
+        throw new Error("The host returned an unreadable transcript.");
+      const text = await response.text();
+      if (!current()) return;
+      if (!text) throw new Error("There is no saved conversation content to export.");
+      markdown = text;
+      copy.disabled = download.disabled = false;
+      status.textContent = "Markdown is ready.";
+    } catch (error) {
+      if (!current()) return;
+      status.textContent = error.message || "Could not export this conversation.";
+      retry.hidden = false;
+    }
+  }
+  dialog("Export conversation", body, [download, copy, retry, close], state.catalogAccount, close);
+  $("dialog-form").onsubmit = (event) => event.preventDefault();
+  refreshDialog = () => { if (!visit()) modal.close(); };
+  closeTranscriptExport = () => {
+    controller.abort();
+    markdown = undefined;
+    closeTranscriptExport = null;
+  };
+  void load();
+}
 $("dialog").addEventListener("close", (event) => {
   if (!event.currentTarget.open) {
+    closeTranscriptExport?.();
     backgroundCommandView?.close();
     if ($("resource-details")) client.syncHostResourcePolling();
     if (duoLayout.tracksReading && !followingLatest && !duoReadingPlace) rememberDuoReading();
@@ -17271,6 +17346,7 @@ $("dialog").addEventListener("close", (event) => {
 });
 
 function dialog(title, body, buttons, account = null, initialFocus = null) {
+  closeTranscriptExport?.();
   hostDirectoryPicker.close(false);
   backgroundCommandView?.close();
   dialogAccount = account;
@@ -21276,6 +21352,7 @@ const syncHeaderActions = installHeaderActions({
   getGoalLabel: () =>
     client.goalScope() && (state.goal ? "Manage goal" : "Create goal…"),
   canShowOutline,
+  canExportConversation,
   canBrowseWorking: thread => status(thread)[0] === "working",
   canChangeDirectory: directoryActionAvailable,
   canChooseStatusLine: () => client.canUseStatusLine && !state.thread?.ephemeral,
@@ -21300,6 +21377,7 @@ const syncHeaderActions = installHeaderActions({
   canShowSessionTerminal: selectedSessionTerminalId,
   run(item, thread) {
     const action = item.dataset.action;
+    if (action === "export") return showTranscriptExport();
     if (action === "turn-outline") return showTurnOutline();
     if (action === "working-sessions") return showWorkingSessions();
     if (action === "copy-link") {
