@@ -826,6 +826,35 @@ async function verify(browser, width, capture = async () => {}) {
     assert.equal(valid.searchParams.get("sourceLines"), "1." + createHash("sha256").update("Complete first line").digest("hex"));
     assert(await detached.locator("#file-preview-problem").isHidden());
     assert(await truncatedNotice.isVisible());
+    if (!mobile) {
+      url.searchParams.set("file", data);
+      url.searchParams.delete("line");
+      await detached.goto(url.href);
+      const code = preview.locator(".preview-source > code");
+      const point = await code.evaluate((el) => {
+        const text = el.firstChild, start = text.data.indexOf("Québec"), range = new Range();
+        range.setStart(text, start);
+        range.setEnd(text, start + 3);
+        const box = range.getBoundingClientRect();
+        return { x: box.x + 4, y: box.y + box.height / 2 };
+      });
+      for (let i = 0; i < 2; i++) {
+        await detached.evaluate(() => { window.copiedSourceLink = null; });
+        await detached.mouse.click(point.x, point.y, { clickCount: 3 });
+        await share.click();
+        await detached.waitForFunction(() => window.copiedSourceLink);
+        const link = new URL(await detached.evaluate(() => window.copiedSourceLink));
+        assert.equal(link.searchParams.get("sourceLines"), "4." + createHash("sha256").update("Québec,4").digest("hex"));
+      }
+      await code.evaluate((el) => {
+        const text = el.firstChild, feedback = document.getElementById("row-feedback").firstChild;
+        getSelection().setBaseAndExtent(text, text.data.indexOf("Québec"), feedback, 2);
+        window.copiedSourceLink = null;
+      });
+      await share.click();
+      await detached.waitForFunction(() => window.copiedSourceLink);
+      assert.equal(new URL(await detached.evaluate(() => window.copiedSourceLink)).searchParams.has("sourceLines"), false);
+    }
     await detached.close();
     assert.equal(
       await page.evaluate(
