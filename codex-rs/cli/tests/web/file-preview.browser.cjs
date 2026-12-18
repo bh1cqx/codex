@@ -30,7 +30,7 @@ const texts = new Map([
   [outside, "# Published report\n\nThe recorded sample has **20 rows**."],
 ]);
 const originalData = Buffer.from("\uFEFF" + texts.get(data), "utf16le").swap16();
-const originalProse = Buffer.from("\uFEFF" + texts.get(plainMarkdown));
+const originalGuide = Buffer.from("\uFEFF" + texts.get(guide));
 const turn = {
   id: "report",
   status: "completed",
@@ -96,7 +96,7 @@ async function serve(context, origin, tickets) {
     const target = path.posix.resolve(raw);
     const name = path.posix.basename(target),
       text = texts.get(target);
-    const contents = target === data ? originalData : target === plainMarkdown ? originalProse : text;
+    const contents = target === data ? originalData : target === guide ? originalGuide : text;
     if (url.pathname === "/local-file/download") {
       const directory = target === folder,
         filename = directory ? "notes.tar" : name;
@@ -134,7 +134,7 @@ async function serve(context, origin, tickets) {
         kind: "text",
         size: Buffer.byteLength(contents),
         ...(target === data && { encoding: "utf-16be" }),
-        ...(target === plainMarkdown && { utf8Bom: true }),
+        ...(target === guide && { utf8Bom: true }),
         truncated: false,
         text,
       },
@@ -315,7 +315,7 @@ async function verify(browser, width, capture = async () => {}) {
         page,
         () => page.keyboard.press("Enter"),
         "guide.md",
-        texts.get(guide),
+        originalGuide,
       );
       await page.setViewportSize(currentSize);
       await local.evaluate((el) => {
@@ -740,14 +740,16 @@ async function verify(browser, width, capture = async () => {}) {
       ),
       [],
     );
-    const firstLine = originalProse.toString().split("\n")[0];
-    url.searchParams.set("file", plainMarkdown);
+    const firstLine = originalGuide.toString().split("\n")[0];
+    url.searchParams.set("file", guide);
     url.searchParams.set("line", "1");
     url.searchParams.set("lineHash", createHash("sha256").update(firstLine).digest("hex"));
     await detached.goto(url.href);
     const marked = preview.locator("[data-line-target]");
     await marked.waitFor();
     assert.equal(await marked.textContent(), firstLine);
+    await open(detached.locator("#file-preview-rendered"));
+    await guideHeading.waitFor();
     await detached.close();
     assert.equal(
       await page.evaluate(
