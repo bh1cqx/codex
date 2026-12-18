@@ -36,6 +36,8 @@ const initial = [
   "![A graph](graph.png)",
   "[Source file](src.js)",
   "",
+  "Labels: vein, sample_vein, 石vein, vein\u0301, VEIN, and vein.",
+  "",
   prose,
   "",
   `Second ${phrase.toUpperCase()}.`,
@@ -64,6 +66,7 @@ async function verify(browser, mobile, detached) {
   });
   let entries = [
       { name: "monthly-Q+決算.md", kind: "file" },
+      { name: "monthly-Q+決算額.md", kind: "file" },
       { name: "summary", kind: "directory" },
       { name: "weekly-Q+決算.md", kind: "file" },
     ],
@@ -154,6 +157,7 @@ async function verify(browser, mobile, detached) {
       }),
       query = panel.getByRole("textbox", { name: "Find in file", exact: true });
     const matchCase = panel.getByRole("checkbox", { name: "Match case", exact: true });
+    const wholeWords = panel.getByRole("checkbox", { name: "Whole words", exact: true });
     const previous = panel.getByRole("button", { name: "Previous match" }),
       next = panel.getByRole("button", { name: "Next match" }),
       close = panel.getByRole("button", { name: "Close find" });
@@ -181,6 +185,7 @@ async function verify(browser, mobile, detached) {
     assert.equal(await query.inputValue(), selectedTerm);
     await count("2 of 3 in preview");
     assert.equal(await matchCase.isChecked(), false);
+    assert.equal(await wholeWords.isChecked(), false);
     await hit(matchCase);
     await count("1 of 1 in preview");
     const highlighted = () => page.evaluate(() => {
@@ -333,6 +338,18 @@ async function verify(browser, mobile, detached) {
     peer.send(JSON.stringify({ method: "web/filePreview/changed", params: { watchId } }));
     await count("2 of 4 in preview");
     assert.match(await passage(), /^Second /);
+    await query.fill("vein");
+    await query.press("Shift+Enter");
+    await query.press("Shift+Enter");
+    await count("5 of 6 in preview");
+    await hit(wholeWords);
+    await count("2 of 3 in preview");
+    assert.equal(await highlighted(), "VEIN");
+    await wholeWords.press("Shift+Enter");
+    await count("1 of 3 in preview");
+    await query.fill("cobalt-marker");
+    await query.press("Enter");
+    await count("2 of 4 in preview");
     await hit(matchCase);
     await count("1 of 1 in preview");
     assert.match(await passage(), /^Another /);
@@ -365,6 +382,7 @@ async function verify(browser, mobile, detached) {
     );
     await hit(find);
     assert.equal(await matchCase.isChecked(), false);
+    assert.equal(await wholeWords.isChecked(), false);
     await query.fill("cobalt-marker");
     await count("1 of 4 in preview");
     await hit(close);
@@ -508,7 +526,9 @@ async function verify(browser, mobile, detached) {
       const filenames = panel.getByRole("textbox", { name: "Find in folder", exact: true });
       const initialReads = readCount;
       await filenames.fill("q+決算");
-      await panel.getByText("1 of 2 in preview", { exact: true }).waitFor();
+      await count("1 of 3 in preview");
+      await hit(wholeWords);
+      await count("1 of 2 in preview");
       await hit(matchCase);
       await count("No matches in preview");
       await filenames.fill("Q+決算");
