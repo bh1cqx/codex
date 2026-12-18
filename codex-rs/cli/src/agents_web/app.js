@@ -2437,7 +2437,7 @@ function diffUrl(path, turnId, scope = null, git = null) {
   return url;
 }
 
-const fileRouteKeys = ["file", "line", "endLine", "lineHash", "anchor", "encoding"];
+const fileRouteKeys = ["file", "line", "endLine", "lineHash", "sourceLines", "anchor", "encoding"];
 function clearFileTarget(url) {
   for (const key of fileRouteKeys) url.searchParams.delete(key);
 }
@@ -2452,13 +2452,21 @@ function fileTarget(url) {
   const target = { path };
   const encoding = url.searchParams.get("encoding");
   if (encoding !== null) target.encoding = encoding;
-  for (const key of ["line", "endLine"]) {
-    const value = Number(url.searchParams.get(key));
+  const sourceLines = url.searchParams.get("sourceLines");
+  const lineHash = url.searchParams.get("lineHash");
+  const fromPreview = sourceLines !== null && lineHash === null;
+  const selection = fromPreview && /^(\d+)(?:-(\d+))?\.([0-9a-f]{64})$/.exec(sourceLines);
+  for (const [i, key] of ["line", "endLine"].entries()) {
+    const value = Number(fromPreview ? selection?.[i + 1] : url.searchParams.get(key));
     if (Number.isSafeInteger(value) && value > 0) target[key] = value;
   }
-  const lineHash = url.searchParams.get("lineHash");
-  if (target.line && lineHash !== null)
+  if (fromPreview) {
+    target.fromPreview = true;
+    target.lineHash = selection && target.line && (!selection[2] || target.endLine >= target.line)
+      ? selection[3] : "";
+  } else if (lineHash !== null && (target.line || sourceLines !== null)) {
     target.lineHash = /^[0-9a-f]{64}$/.test(lineHash) ? lineHash : "";
+  }
   const anchor = url.searchParams.get("anchor");
   if (anchor) target.anchor = anchor;
   return target;
@@ -2482,7 +2490,14 @@ function fileHref(target) {
     else url.searchParams.delete("side");
   }
   url.searchParams.set("file", target.path);
-  for (const key of ["line", "endLine", "lineHash", "anchor", "encoding"])
+  if (target.fromPreview) {
+    const lines = [target.line, target.endLine].filter(Boolean).join("-");
+    url.searchParams.set("sourceLines", `${lines}.${target.lineHash}`);
+  } else {
+    for (const key of ["line", "endLine", "lineHash"])
+      if (target[key] != null) url.searchParams.set(key, target[key]);
+  }
+  for (const key of ["anchor", "encoding"])
     if (target[key] != null) url.searchParams.set(key, target[key]);
   url.hash = "";
   return url.href;
@@ -2583,7 +2598,7 @@ async function fileRequest(operation, target, { signal, previous } = {}) {
     path: target.path,
     ...(operation === "preview" && target.encoding && { encoding: target.encoding }),
     ...(operation === "directories" && target.nearestParent && { nearestParent: true }),
-    ...(target.lineHash !== undefined && { regularFile: true }),
+    ...(target.lineHash !== undefined && !target.fromPreview && { regularFile: true }),
   }, signal, headers);
   if (!response.ok) {
     const result = await response.json().catch(() => null);
