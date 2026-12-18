@@ -141,6 +141,14 @@ const SOURCES = [[], ["exec", "appServer", "subAgent"]];
 const NAMED_SOURCES = ["cli", "vscode", ...SOURCES[1]];
 const PINS_CHANGED =
   "Pinned sessions changed. Refresh their order and try again.";
+function rejectsPinQuery(error) {
+  if (![-32600, -32601, -32602].includes(error.code)) return false;
+  // Parser errors can mention supported fields after naming a different rejected argument.
+  const reason = error.message.toLowerCase().split(/,\s*expected\b/, 1)[0].replace(/[`'"]/g, "");
+  const argument = /\b(?:unknown|unrecognized|unsupported)\s+(?:(?:field|variant|sort key|parameter)\b:?\s*)?(\w+)/.exec(reason)?.[1];
+  if (["section_position", "sectionid", "section_id"].includes(argument)) return true;
+  return /\b(?:thread sections?|section[- ]ordered (?:thread )?list(?:ing)?|section_position|section_?id) (?:is |are )?(?:not supported|not enabled|unsupported|disabled|unavailable without sqlite state)\b/.test(reason);
+}
 export const THREAD_PAGE = 25;
 const AGENT_INDEX_PAGE = 100;
 const CATALOG_READ_TIMEOUT_MS = 30_000;
@@ -4431,9 +4439,7 @@ export function createAgentClient({
           pinned ? { sectionId: pinnedSectionId, sortKey: "section_position", sortDirection: "asc" } : sort,
         );
       } catch (error) {
-        if (pinned && !cursor && [-32600, -32601, -32602].includes(error.code) &&
-            /section_position|sectionId|section_id|thread sections?|section-ordered/i.test(error.message) &&
-            /unknown|unrecognized|not supported|unsupported|not enabled|unavailable/i.test(error.message)) return null;
+        if (pinned && !cursor && rejectsPinQuery(error)) return null;
         throw error;
       }
       if (socket !== peer) throw new Error("Disconnected from Codex.");
@@ -4635,7 +4641,7 @@ export function createAgentClient({
         if (!chunk.length) break;
         const page = await listIdPage(chunk, peer, kinds);
         if (!current()) return [];
-        if (!page) break;
+        if (!page) continue;
         for (const row of page.data) {
           if (visibleThread(row) && row.archived !== true && listedSource(row, kinds)) {
             found.set(row.id, { ...row, readState: readReceipt(page.readStates?.[row.id]) });
