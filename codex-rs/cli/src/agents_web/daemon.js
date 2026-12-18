@@ -2860,7 +2860,7 @@ export function createAgentClient({
       if (!current())
         throw new Error("The session catalog changed. Reopen Saved views.");
       const method = `web/catalogViews/${action}`;
-      if (action === "owner") return request(method, params);
+      if (action === "owner") return request(method, params, undefined, AbortSignal.timeout(CATALOG_READ_TIMEOUT_MS));
       const known =
         savedViewCapability?.peer === peer && savedViewCapability.account === account
           ? savedViewCapability
@@ -9458,9 +9458,9 @@ export function createAgentClient({
     }
     if (
       filePreviewOnly &&
+      method !== "account/updated" &&
       (!singleThreadId ||
         ![
-          "account/updated",
           "thread/settings/updated",
           "thread/archived",
           "thread/unarchived",
