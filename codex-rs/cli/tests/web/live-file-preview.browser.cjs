@@ -4,8 +4,11 @@ const { chromium, webkit } = require("playwright");
 const { fixture, origin } = require("./row-actions.browser.cjs");
 
 const threadId = "00000000-0000-4000-8000-000000000009";
+const otherThread = "00000000-0000-4000-8000-000000000010";
 const folder = "/project/notes";
 const path = `${folder}/guide.md`;
+const literalName = "two\tlines.txt";
+const literalPath = `${folder}/${literalName}`;
 
 function article(revision, prefix = "") {
   const lines = Array.from({ length: 360 }, (_, i) =>
@@ -27,6 +30,126 @@ async function within(promise, message) {
   }
 }
 
+async function verifyReconnect(browser) {
+  const ctx = await browser.newContext();
+  try {
+    let peer, owner = "a".repeat(64), holdOwner, busy = false;
+    let initialize = Promise.withResolvers();
+    const oldRead = Promise.withResolvers(),
+      releaseOldRead = Promise.withResolvers();
+    let holdFirstRead = false, oldRequest;
+    const reads = [];
+    await fixture([], (rpc) => {
+      peer = rpc.peer;
+      const reply = (result) => rpc.peer.send(JSON.stringify({ id: rpc.id, result }));
+      if (rpc.method === "initialize" && initialize) {
+        initialize.resolve(() => reply({}));
+      } else if (rpc.method === "web/catalogViews/owner") {
+        const identity = { owner, accountPrincipal: owner !== null };
+        if (holdOwner) {
+          holdOwner.resolve(() => reply(identity));
+          holdOwner = null;
+        } else reply(identity);
+      } else if (rpc.method === "web/filePreview/watch" || rpc.method === "web/filePreview/unwatch")
+        reply({});
+      else return false;
+      return true;
+    })(ctx);
+    const revision = "first-revision";
+    await ctx.route(origin + "/local-file/download", (route) =>
+      route.fulfill({ status: 503, json: { error: "Download failed before connecting." } }));
+    await ctx.route(origin + "/local-file/preview", async (route) => {
+      const known = route.request().headers()["x-codex-preview-revision"];
+      reads.push(known);
+      if (holdFirstRead) {
+        holdFirstRead = false;
+        oldRequest = route.request();
+        oldRead.resolve();
+        await releaseOldRead.promise;
+        return route.fulfill({ headers: { "X-Codex-Preview-Revision": "old" },
+          json: { kind: "text", name: "note.txt", path: "/note.txt", text: "Unverified late result.", size: 23 } });
+      }
+      if (busy) return route.fulfill({ status: 429, json: { error: "File host is busy." } });
+      const headers = { "X-Codex-Preview-Revision": revision };
+      return route.fulfill(known === revision ? { status: 204, headers } : {
+        headers, json: { kind: "text", name: "note.txt", path: "/note.txt", text: "Original words", size: 14 },
+      });
+    });
+    const page = await ctx.newPage();
+    const url = new URL(origin);
+    url.searchParams.set("view", "file");
+    url.searchParams.set("file", "/note.txt");
+    url.hash = "token=test";
+    await page.goto(url.href);
+    const dialog = page.locator("#file-preview"), body = dialog.locator("#file-preview-content");
+    await body.getByText("Original words").waitFor();
+    await dialog.getByRole("button", { name: "Download file" }).click();
+    await dialog.getByText("Download failed before connecting.").waitFor();
+    const start = await within(initialize.promise, "Initialize was not received");
+    busy = true;
+    initialize = null;
+    start();
+    const retry = dialog.getByRole("button", { name: "Retry" });
+    await retry.waitFor();
+    assert.equal(await body.textContent(), "");
+    assert(reads.every((known) => known === ""));
+    busy = false;
+    await retry.click();
+    await body.getByText("Original words").waitFor();
+    await retry.waitFor({ state: "hidden" });
+    const original = await body.locator("code").elementHandle();
+    await dialog.getByRole("button", { name: "Find in file" }).click();
+    const query = dialog.getByRole("textbox", { name: "Find in file" });
+    await query.fill("words");
+    for (const next of [owner, "b".repeat(64), null]) {
+      const shared = next !== null && next === owner;
+      const paused = Promise.withResolvers();
+      holdOwner = paused;
+      const before = reads.length;
+      busy = true;
+      await peer.close({ code: 1001, reason: "Reconnecting for test" });
+      owner = next;
+      await dialog.getByText("Reconnecting to verify file access…").waitFor();
+      const respond = await within(paused.promise, "File owner was not checked on reconnect");
+      assert(await body.isHidden());
+      assert(await query.isHidden());
+      assert.equal(reads.length, before);
+      const checked = page.waitForResponse((r) => r.status() === 429);
+      respond();
+      await checked;
+      const retry = dialog.getByRole("button", { name: "Retry" });
+      await retry.waitFor();
+      assert(reads.slice(before).every((known) => known === (shared ? revision : "")));
+      if (shared) {
+        assert(await original.evaluate((n) => n.isConnected));
+        assert.equal(await query.inputValue(), "words");
+        assert(await dialog.locator("#file-preview-stale").isVisible());
+      } else {
+        assert.equal(await body.textContent(), "");
+        assert(await dialog.locator("#file-preview-stale").isHidden());
+      }
+      busy = false;
+      await retry.click();
+      await body.getByText("Original words").waitFor();
+      await retry.waitFor({ state: "hidden" });
+    }
+    initialize = Promise.withResolvers();
+    const other = await ctx.newPage();
+    holdFirstRead = true;
+    await other.goto(url.href);
+    await within(oldRead.promise, "First HTTP preview did not start");
+    const cancelled = other.waitForEvent("requestfailed", { predicate: (req) => req === oldRequest });
+    busy = true;
+    (await within(initialize.promise, "Second initialize was not received"))();
+    await cancelled;
+    releaseOldRead.resolve();
+    await other.locator("#file-preview-error").getByText("File host is busy.").waitFor();
+    assert.equal(await other.locator("#file-preview-content").textContent(), "");
+  } finally {
+    await ctx.close();
+  }
+}
+
 async function verify(browser, width) {
   const mobile = width === 320;
   const ctx = await browser.newContext({
@@ -42,6 +165,7 @@ async function verify(browser, width) {
     const firstWatch = Promise.withResolvers();
     let peer,
       pendingRead,
+      failure,
       unsupported = false,
       revision;
     let text = article("Original"),
@@ -59,7 +183,7 @@ async function verify(browser, width) {
         },
       ],
     };
-    await fixture([threadId], (rpc) => {
+    await fixture([threadId, otherThread], (rpc) => {
       peer = rpc.peer;
       const reply = (response) =>
         rpc.peer.send(JSON.stringify({ id: rpc.id, ...response }));
@@ -67,7 +191,7 @@ async function verify(browser, width) {
         reply({
           result: {
             thread: {
-              id: threadId,
+              id: rpc.params.threadId,
               cwd: "/project",
               name: "Sample",
               status: { type: "idle" },
@@ -96,11 +220,15 @@ async function verify(browser, width) {
       assert.equal(req.headers().authorization, "Bearer test");
       assert(!Object.hasOwn(req.postDataJSON(), "encoding"));
       const target = req.postDataJSON().path;
-      assert([path, folder].includes(target));
+      assert([path, folder, literalPath].includes(target));
       reads.push(target);
       const known = req.headers()["x-codex-preview-revision"];
       if (reads.length === 1) assert.equal(known, "");
       if (reads.length === 2) assert.equal(known, mobile ? "" : revision);
+      if (target === literalPath) return route.fulfill({
+        json: { path: target, name: literalName, kind: "text", text: "Literal filename.", size: 17 },
+      });
+      const readFailure = failure;
       let response =
         target === folder
           ? {
@@ -136,6 +264,9 @@ async function verify(browser, width) {
         held.started.resolve();
         await held.release.promise;
       }
+      if (readFailure === "offline") return route.abort();
+      if (readFailure)
+        return route.fulfill({ status: readFailure, json: { error: `Preview failed (HTTP ${readFailure}).` } });
       await route.fulfill(response);
     });
     function holdRead() {
@@ -227,6 +358,63 @@ async function verify(browser, width) {
     await title("Ready").waitFor();
 
     await hit(dialog.getByRole("button", { name: "Source", exact: true }));
+    const problem = dialog.locator("#file-preview-problem");
+    const stale = problem.getByText("Could not refresh. Showing the last preview.");
+    const retry = problem.getByRole("button", { name: "Retry" });
+    const query = dialog.getByRole("textbox", { name: "Find in file" });
+    const count = dialog.locator("#file-preview-find-count");
+    const nextMatch = dialog.getByRole("button", { name: "Next match" });
+    await page.keyboard.press("Control+f");
+    await query.fill("Sample paragraph");
+    const code = await body.locator("code").elementHandle();
+    for (const outage of ["offline", 429]) {
+      const top = await body.evaluate((node) => node.scrollTop);
+      const matches = await count.textContent();
+      failure = outage;
+      await change(fileWatch);
+      await problem.waitFor();
+      assert(await code.evaluate((node) => node.isConnected), `Lost the open preview after ${outage}`);
+      await stale.waitFor();
+      assert.equal(await query.inputValue(), "Sample paragraph");
+      assert.equal(await count.textContent(), matches);
+      assert(await dialog.getByRole("button", { name: "Go to line", exact: true }).isVisible());
+      assert.equal(await body.evaluate((node) => node.scrollTop), top);
+      await hit(nextMatch);
+      const next = await count.textContent();
+      assert.notEqual(next, matches);
+      const nextTop = await body.evaluate((node) => node.scrollTop);
+      failure = undefined;
+      const response = page.waitForResponse((r) => r.url().endsWith("/local-file/preview"));
+      if (outage === "offline") await hit(retry);
+      else await change(fileWatch);
+      assert.equal((await response).status(), mobile ? 200 : 204);
+      await problem.waitFor({ state: "hidden" });
+      assert(await code.evaluate((node) => node.isConnected));
+      assert.equal(await body.evaluate((node) => node.scrollTop), nextTop);
+      assert.equal(await count.textContent(), next);
+    }
+    await query.press("Escape");
+    const replaced = holdRead();
+    failure = 503;
+    await change(fileWatch);
+    await replaced.started;
+    failure = 429;
+    const busyRead = holdRead();
+    await change(fileWatch);
+    replaced.release();
+    await busyRead.started;
+    await stale.waitFor();
+    assert(await code.evaluate((node) => node.isConnected));
+    failure = mobile ? 401 : 403;
+    await change(fileWatch);
+    busyRead.release();
+    await problem.getByText(`Preview failed (HTTP ${failure}).`).waitFor();
+    assert.equal(await body.textContent(), "");
+    assert(await stale.isHidden());
+    assert(await dialog.locator("#file-preview-find").isHidden());
+    failure = undefined;
+    await hit(retry);
+    await body.locator("code").waitFor();
     if (!mobile) {
       const copy = dialog.getByRole("button", { name: "Copy preview link", exact: true });
       await page.evaluate(() => {
@@ -417,11 +605,16 @@ async function verify(browser, width) {
     await change(fileWatch);
     await title("Rendered again").waitFor();
 
+    failure = 429;
+    await change(fileWatch);
+    await stale.waitFor();
+    failure = undefined;
     const oldFile = holdRead();
     await change(fileWatch);
     await oldFile.started;
     await hit(dialog.getByRole("link", { name: "Parent directory" }));
     await body.getByText("This folder is empty.").waitFor();
+    assert(await stale.isHidden());
     assert(unwatches.includes(fileWatch));
     oldFile.release();
     const folderWatch = watches.at(-1).watchId;
@@ -448,6 +641,60 @@ async function verify(browser, width) {
     await hit(opener);
     await title("Static preview").waitFor();
     assert(!(await dialog.locator("#file-preview-problem").isVisible()));
+
+    unsupported = false;
+    await hit(dialog.getByRole("button", { name: "Close", exact: true }));
+    await dialog.waitFor({ state: "hidden" });
+    const opened = reads.length;
+    const ready = page.waitForResponse((r) => r.url().endsWith("/local-file/preview") && reads.length >= opened + 2);
+    await hit(opener);
+    await title("Static preview").waitFor();
+    await ready;
+    for (const switchScope of ["session", "account"]) {
+      failure = 429;
+      await change(watches.at(-1).watchId);
+      await stale.waitFor();
+      const nextRead = page.waitForRequest((r) => r.url().endsWith("/local-file/preview"));
+      if (switchScope === "session") {
+        await page.evaluate((id) => {
+          const url = new URL(location.href);
+          url.searchParams.set("thread", id);
+          history.pushState({}, "", url);
+          dispatchEvent(new PopStateEvent("popstate"));
+        }, otherThread);
+      } else peer.send(JSON.stringify({ method: "account/updated", params: {} }));
+      assert.equal((await nextRead).headers()["x-codex-preview-revision"], "");
+      await problem.getByText("Preview failed (HTTP 429).").waitFor();
+      assert.equal(await body.textContent(), "");
+      assert(await stale.isHidden());
+      failure = undefined;
+      text = article(switchScope);
+      await hit(retry);
+      await title(switchScope).waitFor();
+    }
+    entries = [{ name: literalName, kind: "file" }];
+    await hit(dialog.getByRole("link", { name: "Parent directory" }));
+    await hit(body.getByRole("link", { name: /two\s+lines\.txt/ }));
+    await body.getByText("Literal filename.").waitFor();
+    assert.equal(new URL(page.url()).searchParams.get("file"), literalPath);
+    await page.evaluate(() => dispatchEvent(new PopStateEvent("popstate")));
+    assert(await body.getByText("Literal filename.").isVisible());
+    const direct = new URL(page.url());
+    direct.searchParams.set("file", path);
+    await page.goto(direct.href);
+    await title("account").waitFor();
+    const started = Promise.withResolvers(), finish = Promise.withResolvers();
+    await ctx.route(origin + "/local-file/download", async (route) => {
+      started.resolve();
+      await finish.promise;
+      await route.fulfill({ status: 503, json: { error: "Could not download the sample." } });
+    });
+    await hit(dialog.getByRole("button", { name: "Download file" }));
+    await started.promise;
+    await hit(dialog.getByRole("button", { name: "Close", exact: true }));
+    await dialog.waitFor({ state: "hidden" });
+    finish.resolve();
+    await page.locator("#notice").getByText("Could not download the sample.").waitFor();
     assert.deepEqual(errors, []);
   } finally {
     await ctx.close();
@@ -461,6 +708,7 @@ if (require.main === module)
     ).launch();
     try {
       for (const width of [1360, 320]) await verify(browser, width);
+      await verifyReconnect(browser);
     } finally {
       await browser.close();
     }
