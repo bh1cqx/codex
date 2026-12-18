@@ -1,0 +1,399 @@
+//! Exports a saved thread through the authenticated browser connection.
+
+use super::DaemonError;
+use super::DaemonRpc;
+use super::MAX_DAEMON_MESSAGE;
+use super::WebState;
+use super::catalog_membership::check_saved_membership;
+use super::connect_daemon_with_limit;
+use super::local_files;
+use anyhow::Context;
+use anyhow::ensure;
+use axum::Json;
+use axum::extract::State;
+use axum::extract::rejection::JsonRejection;
+use axum::response::IntoResponse;
+use axum::response::Response;
+use codex_app_server_protocol::ThreadHistoryMode;
+use codex_app_server_protocol::ThreadImageRef;
+use codex_app_server_protocol::ThreadItem;
+use codex_app_server_protocol::Turn;
+use codex_app_server_protocol::TurnItemsView;
+use codex_protocol::ThreadId;
+use http::HeaderMap;
+use http::StatusCode;
+use http::header;
+use serde::Deserialize;
+use serde_json::Value;
+use serde_json::json;
+use std::collections::HashMap;
+use std::collections::HashSet;
+use std::path::Path;
+use std::sync::Arc;
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(super) struct Selection {
+    thread_id: ThreadId,
+    parent_thread_id: Option<ThreadId>,
+}
+
+impl Selection {
+    async fn check(&self, peer: &mut DaemonRpc) -> anyhow::Result<()> {
+        if let Some(parent) = self.parent_thread_id {
+            check_saved_membership(peer, parent, None, None).await?;
+        }
+        let parent = self.parent_thread_id.map(|id| id.to_string());
+        check_saved_membership(peer, self.thread_id, parent.as_deref(), None).await
+    }
+
+    async fn read(&self, peer: &mut DaemonRpc, include_turns: bool) -> anyhow::Result<Value> {
+        let mut result = peer
+            .call(
+                "thread/read",
+                json!({"threadId":self.thread_id, "includeTurns":include_turns}),
+            )
+            .await?;
+        let thread = result
+            .get_mut("thread")
+            .context("Missing saved session.")?
+            .take();
+        ensure!(
+            thread["id"] == self.thread_id.to_string()
+                && thread["ephemeral"] == false
+                && thread["attachedToThreadId"] == json!(self.parent_thread_id),
+            "Open a saved conversation to export it."
+        );
+        Ok(thread)
+    }
+}
+
+#[derive(PartialEq)]
+struct HistoryBoundary {
+    last_turn: Option<String>,
+    revision: Option<String>,
+}
+
+async fn history_boundary(peer: &mut DaemonRpc, id: ThreadId) -> anyhow::Result<HistoryBoundary> {
+    let page = peer
+        .call(
+            "thread/turns/list",
+            json!({"threadId":id,"itemsView":"notLoaded","sortDirection":"desc","limit":1}),
+        )
+        .await?;
+    let rows = page["data"]
+        .as_array()
+        .context("Invalid saved turn list.")?;
+    ensure!(rows.len() <= 1, "Invalid saved turn list.");
+    let last = rows
+        .first()
+        .map(|t| t["id"].as_str().context("Missing saved turn ID."))
+        .transpose()?;
+    Ok(HistoryBoundary {
+        last_turn: last.map(str::to_owned),
+        revision: serde_json::from_value(page["itemsRevision"].clone())?,
+    })
+}
+
+struct HistoryReader<'a> {
+    peer: DaemonRpc,
+    socket: &'a Path,
+    selected: &'a Selection,
+    max_message: usize,
+}
+
+impl<'a> HistoryReader<'a> {
+    async fn open(
+        socket: &'a Path,
+        selected: &'a Selection,
+        max_message: usize,
+    ) -> anyhow::Result<Self> {
+        let (mut peer, _) = DaemonRpc::initialize(
+            connect_daemon_with_limit(socket, max_message).await?,
+            "codex_agents_web_export",
+            false,
+        )
+        .await?;
+        selected.check(&mut peer).await?;
+        Ok(Self {
+            peer,
+            socket,
+            selected,
+            max_message,
+        })
+    }
+
+    async fn pages(
+        &mut self,
+        method: &str,
+        mut params: Value,
+        mut consume: impl FnMut(Value) -> anyhow::Result<()>,
+    ) -> anyhow::Result<()> {
+        let mut limit = 32_u32;
+        let mut seen = HashSet::new();
+        params["cursor"] = Value::Null;
+        loop {
+            params["limit"] = json!(limit);
+            let mut page = match self.peer.call(method, params.clone()).await {
+                Err(error)
+                    if limit > 1
+                        && matches!(
+                            error.downcast_ref::<tokio_tungstenite::tungstenite::Error>(),
+                            Some(tokio_tungstenite::tungstenite::Error::Capacity(_))
+                        ) =>
+                {
+                    // The rejected frame ends this socket. Retry the same cursor on a verified connection.
+                    self.peer = Self::open(self.socket, self.selected, self.max_message)
+                        .await?
+                        .peer;
+                    limit /= 2;
+                    continue;
+                }
+                result => result?,
+            };
+            let rows = page
+                .get_mut("data")
+                .and_then(Value::as_array_mut)
+                .context("Missing saved history page.")?;
+            for row in rows.drain(..) {
+                consume(row)?;
+            }
+            let cursor = page
+                .get("nextCursor")
+                .context("Missing saved history cursor.")?;
+            if cursor.is_null() {
+                return Ok(());
+            }
+            let next = cursor
+                .as_str()
+                .filter(|s| !s.is_empty())
+                .context("Invalid saved history cursor.")?;
+            ensure!(
+                seen.insert(next.to_owned()),
+                "Repeated saved history cursor."
+            );
+            params["cursor"] = json!(next);
+        }
+    }
+
+    async fn turn_pages(&mut self, view: &str) -> anyhow::Result<Vec<Turn>> {
+        let mut turns = Vec::new();
+        let mut ids = HashSet::new();
+        self.pages(
+            "thread/turns/list",
+            json!({"threadId":self.selected.thread_id,"itemsView":view,"sortDirection":"asc"}),
+            |row| {
+                let turn: Turn = serde_json::from_value(row)
+                    .context("Could not read the saved turn contents.")?;
+                ensure!(
+                    !turn.id.is_empty() && ids.insert(turn.id.clone()),
+                    "Saved turns changed during export. Try again."
+                );
+                turns.push(turn);
+                Ok(())
+            },
+        )
+        .await?;
+        Ok(turns)
+    }
+
+    async fn paginated(&mut self) -> anyhow::Result<Vec<Turn>> {
+        let id = self.selected.thread_id;
+        let boundary = history_boundary(&mut self.peer, id).await?;
+        let mut turns = self.turn_pages("notLoaded").await?;
+        let positions: HashMap<_, _> = turns
+            .iter_mut()
+            .enumerate()
+            .map(|(index, turn)| {
+                turn.items.clear();
+                (turn.id.clone(), index)
+            })
+            .collect();
+        let mut item_ids = HashSet::new();
+        let entries = self
+            .pages(
+                "thread/items/list",
+                json!({"threadId":id, "sortDirection":"asc", "deferImages":true}),
+                |mut row| {
+                    let turn_id = row["turnId"]
+                        .as_str()
+                        .context("Missing saved item turn ID.")?
+                        .to_owned();
+                    let index = *positions
+                        .get(&turn_id)
+                        .context("Saved turns changed during export. Try again.")?;
+                    ensure!(
+                        row["outputDeferred"] != true,
+                        "The daemon omitted saved activity output."
+                    );
+                    let mut value = row.get_mut("item").context("Missing saved item.")?.take();
+                    project_image_labels(&turn_id, &mut value)?;
+                    let item: ThreadItem = serde_json::from_value(value)
+                        .context("Could not read a saved conversation item.")?;
+                    ensure!(
+                        !item.id().is_empty() && item_ids.insert((index, item.id().to_owned())),
+                        "Repeated saved conversation item."
+                    );
+                    turns[index].items.push(item);
+                    Ok(())
+                },
+            )
+            .await;
+        match entries {
+            Ok(()) => {
+                for turn in &mut turns {
+                    turn.items_view = TurnItemsView::Full;
+                }
+            }
+            Err(error) if method_unavailable(&error, "thread/items/list") => {
+                turns = self.turn_pages("full").await?;
+            }
+            Err(error) => return Err(error),
+        }
+        ensure!(
+            turns.last().map(|turn| turn.id.as_str()) == boundary.last_turn.as_deref()
+                && history_boundary(&mut self.peer, id).await? == boundary,
+            "Saved turns changed during export. Try again."
+        );
+        Ok(turns)
+    }
+
+    async fn saved_turns(&mut self, mode: ThreadHistoryMode) -> anyhow::Result<Vec<Turn>> {
+        match self.paginated().await {
+            Err(error)
+                if mode == ThreadHistoryMode::Legacy
+                    && method_unavailable(&error, "thread/turns/list") =>
+            {
+                let mut thread = self.selected.read(&mut self.peer, true).await?;
+                let turns = thread
+                    .get_mut("turns")
+                    .context("Missing saved conversation history.")?
+                    .take();
+                serde_json::from_value(turns).context("Could not read the saved turn contents.")
+            }
+            result => result,
+        }
+    }
+}
+
+fn method_unavailable(error: &anyhow::Error, method: &str) -> bool {
+    error.to_string() == method
+        && error.downcast_ref::<DaemonError>().is_some_and(|rpc| {
+            rpc.code == -32601
+                || (rpc.code == -32600
+                    && rpc
+                        .message
+                        .starts_with(&format!("Invalid request: unknown variant `{method}`")))
+        })
+}
+
+fn project_image_labels(turn: &str, item: &mut Value) -> anyhow::Result<()> {
+    let id = item["id"]
+        .as_str()
+        .context("Missing saved item ID.")?
+        .to_owned();
+    let check = |reference: Value, index: usize| -> anyhow::Result<()> {
+        let image: ThreadImageRef =
+            serde_json::from_value(reference).context("Invalid saved image reference.")?;
+        ensure!(
+            image.turn_id == turn && image.item_id == id && usize::try_from(image.index)? == index,
+            "Unexpected saved image reference."
+        );
+        Ok(())
+    };
+    // The Markdown formatter uses the attachment count and generated-image status, without raster bytes.
+    if item["type"] == "userMessage" {
+        if let Some(parts) = item.get_mut("content").and_then(Value::as_array_mut) {
+            for (index, part) in parts.iter_mut().enumerate() {
+                if part["type"] == "image"
+                    && let Some(reference) = part.get_mut("imageRef")
+                {
+                    check(reference.take(), index)?;
+                    part["url"] = Value::String(String::new());
+                }
+            }
+        }
+    } else if item["type"] == "imageGeneration"
+        && let Some(reference) = item.get_mut("imageRef")
+    {
+        check(reference.take(), 0)?;
+        item["result"] = Value::String(String::new());
+    }
+    Ok(())
+}
+
+pub(super) async fn markdown(
+    state: &WebState,
+    selected: &Selection,
+    max_message: usize,
+) -> anyhow::Result<String> {
+    let permit = Arc::clone(&state.downloads.workers)
+        .try_acquire_owned()
+        .context("Too many downloads are in progress. Try again shortly.")?;
+    let mut reader = HistoryReader::open(&state.socket, selected, max_message).await?;
+    let thread = selected.read(&mut reader.peer, false).await?;
+    let cwd = Path::new(
+        thread["cwd"]
+            .as_str()
+            .context("Missing saved session directory.")?,
+    )
+    .to_owned();
+    let mode = serde_json::from_value::<Option<ThreadHistoryMode>>(thread["historyMode"].clone())?
+        .unwrap_or_default();
+    let config = reader
+        .peer
+        .call("config/read", json!({"cwd":cwd, "includeLayers":false}))
+        .await?;
+    let settings = config["config"]
+        .as_object()
+        .context("Could not read transcript display settings.")?;
+    let raw_reasoning = settings
+        .get("show_raw_agent_reasoning")
+        .and_then(Value::as_bool)
+        .unwrap_or_default();
+    let turns = reader.saved_turns(mode).await?;
+    ensure!(
+        turns
+            .iter()
+            .all(|turn| turn.items_view == TurnItemsView::Full),
+        "The daemon returned incomplete saved turn contents."
+    );
+    let thread_id = selected.thread_id;
+    let markdown = tokio::task::spawn_blocking(move || {
+        let _permit = permit;
+        codex_tui::render_saved_transcript(thread_id, &cwd, turns, raw_reasoning)
+    })
+    .await?
+    .map_err(anyhow::Error::msg)?;
+    selected.check(&mut reader.peer).await?;
+    Ok(markdown)
+}
+
+pub(super) async fn export(
+    State(state): State<Arc<WebState>>,
+    headers: HeaderMap,
+    body: Result<Json<Selection>, JsonRejection>,
+) -> Response {
+    if let Err(error) = local_files::authorize(&state, &headers) {
+        return error.into_response();
+    }
+    let Ok(Json(selected)) = body else {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({"error":"Choose a saved conversation."})),
+        )
+            .into_response();
+    };
+    match markdown(&state, &selected, MAX_DAEMON_MESSAGE).await {
+        Ok(text) => (
+            [(header::CONTENT_TYPE, "text/markdown; charset=utf-8")],
+            text,
+        )
+            .into_response(),
+        Err(error) => (
+            StatusCode::UNPROCESSABLE_ENTITY,
+            Json(json!({"error":error.downcast_ref::<DaemonError>().map_or_else(|| error.to_string(), ToString::to_string)})),
+        )
+            .into_response(),
+    }
+}

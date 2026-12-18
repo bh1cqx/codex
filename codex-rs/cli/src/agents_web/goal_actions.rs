@@ -1,7 +1,6 @@
 use super::BrowserTab;
 use super::DaemonError;
 use super::DaemonRpc;
-use super::auto_answer_control::check_membership;
 use super::catalog_membership::AccountLookup;
 use super::goal_objective;
 use super::goal_objective::PreparedObjective;
@@ -18,10 +17,8 @@ use serde_json::Value;
 use serde_json::json;
 use sha2::Digest;
 use sha2::Sha256;
-use std::collections::HashSet;
 use std::path::Path;
 use std::path::PathBuf;
-use std::time::Duration;
 
 pub(super) const CHANGED: &str = "The goal changed. Review its current state and try again.";
 pub(super) const SELECT: &str = "Open a writable saved session to change its goal.";
@@ -266,20 +263,13 @@ impl Change {
         let (mut peer, init) =
             DaemonRpc::initialized(socket, "codex_agents_web_goal", false).await?;
         if !self.just_created {
-            match peer.account_lookup {
-                AccountLookup::Indexed => {
-                    check_membership(&mut peer, self.thread, self.parent.as_deref()).await?
-                }
-                AccountLookup::Paged => tokio::time::timeout(
-                    Duration::from_secs(30),
-                    self.check_paged_membership(&mut peer),
-                )
-                .await
-                .context("Checking this session’s account took too long. Try again.")??,
-                AccountLookup::Unavailable => {
-                    anyhow::bail!("This daemon cannot verify the session’s account.")
-                }
-            }
+            super::catalog_membership::check_saved_membership(
+                &mut peer,
+                self.thread,
+                self.parent.as_deref(),
+                Some(&self.cwd),
+            )
+            .await?;
         }
         let current = self.current(&mut peer).await?;
         let mut objective = None;
@@ -348,52 +338,6 @@ impl Change {
             );
         }
         Ok(current)
-    }
-
-    async fn check_paged_membership(&self, peer: &mut DaemonRpc) -> anyhow::Result<()> {
-        let thread = self.thread.to_string();
-        let mut params = json!({"archived":false,"cwd":self.cwd,"useStateDbOnly":true,"currentAccountOnly":true,"limit":100,"modelProviders":[]});
-        if let Some(parent) = &self.parent {
-            params["attachedToThreadId"] = json!(parent);
-        }
-        for sources in [
-            &[][..],
-            &["cli", "vscode", "exec", "appServer", "subAgent", "unknown"][..],
-        ] {
-            params["sourceKinds"] = json!(sources);
-            params["cursor"] = Value::Null;
-            let mut cursors = HashSet::new();
-            loop {
-                let page = peer.call("thread/list", params.clone()).await?;
-                let rows = page["data"]
-                    .as_array()
-                    .filter(|rows| rows.len() <= 100)
-                    .context("Invalid session list.")?;
-                if rows.iter().any(|row| {
-                    row["id"] == thread
-                        && row["attachedToThreadId"].as_str() == self.parent.as_deref()
-                }) {
-                    return Ok(());
-                }
-                let next = page.get("nextCursor").context("Invalid session cursor.")?;
-                if next.is_null() {
-                    break;
-                }
-                let cursor = next
-                    .as_str()
-                    .filter(|cursor| !cursor.is_empty())
-                    .context("Invalid session cursor.")?;
-                ensure!(
-                    cursors.insert(cursor.to_owned()),
-                    "Repeated session cursor."
-                );
-                params["cursor"] = json!(cursor);
-            }
-            if self.parent.is_some() {
-                break;
-            }
-        }
-        anyhow::bail!("This session is not in the active account’s saved session list.")
     }
 
     fn mutation(&self, objective: Option<&str>) -> Option<(&'static str, Value)> {
