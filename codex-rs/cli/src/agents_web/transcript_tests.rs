@@ -26,6 +26,9 @@ async fn exports_complete_saved_turns_and_refuses_changed_or_partial_history() -
         "paged",
         "rollout-paged",
         "rollout-unpaged",
+        "rollout-repeated",
+        "rollout-repeated-changed",
+        "indexed-repeated",
         "small-frames",
         "changed",
         "partial",
@@ -38,6 +41,11 @@ async fn exports_complete_saved_turns_and_refuses_changed_or_partial_history() -
         "archive-hidden-source",
     ] {
         let legacy = scenario.starts_with("rollout");
+        let first_id = if scenario.contains("repeated") {
+            "last"
+        } else {
+            "first"
+        };
         let archived = scenario.starts_with("archive");
         let params = if archived {
             json!({"threadId":session,"archived":true})
@@ -55,7 +63,7 @@ async fn exports_complete_saved_turns_and_refuses_changed_or_partial_history() -
         let extra = answer("extra", "continued first turn");
         let late = answer("late", "later answer");
         let turn = |id: &str, items: Vec<&Value>| json!({"id":id,"status":"completed","itemsView":"full","items":items});
-        let first = turn("first", vec![&image, &early, &extra]);
+        let first = turn(first_id, vec![&image, &early, &extra]);
         let last = turn("last", vec![&late]);
         image["content"][1] =
             json!({"type":"image","imageRef":{"turnId":"first","itemId":"image","index":1}});
@@ -160,16 +168,27 @@ async fn exports_complete_saved_turns_and_refuses_changed_or_partial_history() -
                             assert_eq!(p["threadId"], json!(session));
                             if p["sortDirection"] == "desc" {
                                 boundaries += 1;
-                                json!({"data":[{"id":"last"}],"itemsRevision":if boundaries == 2 && scenario == "changed" {"b"} else {"a"},"nextCursor":null})
+                                let anchor =
+                                    if boundaries == 2 && scenario == "rollout-repeated-changed" {
+                                        "new occurrence"
+                                    } else {
+                                        "last occurrence"
+                                    };
+                                json!({"data":[{"id":"last"}],"backwardsCursor":anchor,"itemsRevision":if boundaries == 2 && scenario == "changed" {"b"} else {"a"},"nextCursor":null})
                             } else if p["itemsView"] == "full" {
-                                assert_eq!(scenario, "rollout-paged");
+                                assert!(matches!(
+                                    scenario,
+                                    "rollout-paged"
+                                        | "rollout-repeated"
+                                        | "rollout-repeated-changed"
+                                ));
                                 if p["cursor"].is_null() {
                                     json!({"data":[&first],"nextCursor":"last"})
                                 } else {
                                     json!({"data":[&last],"nextCursor":null})
                                 }
                             } else {
-                                let headers = ["first","last"].map(|id|json!({"id":id,"status":"completed","itemsView":"notLoaded","items":[]}));
+                                let headers = [first_id,"last"].map(|id|json!({"id":id,"status":"completed","itemsView":"notLoaded","items":[]}));
                                 json!({"data":headers, "nextCursor":null})
                             }
                         }
@@ -230,6 +249,7 @@ async fn exports_complete_saved_turns_and_refuses_changed_or_partial_history() -
                     "paged"
                         | "rollout-paged"
                         | "rollout-unpaged"
+                        | "rollout-repeated"
                         | "archive-indexed"
                         | "archive-paged"
                 ) {
