@@ -1,4 +1,5 @@
 import { assistantPreviewSource } from "./file-citations.js";
+import { fileChangePaths } from "./diff.js";
 import { editDevicePins, mayHaveDevicePins, readDevicePins } from "./device-pins.js";
 import {
   asyncAnswerText,
@@ -1096,7 +1097,7 @@ export function catalogOperationLabel(item) {
     const files = item.changes?.length;
     text =
       files === 1
-        ? `Editing ${item.changes[0].path}`
+        ? `Editing ${fileChangePaths(item.changes[0]).filter(Boolean).map(ref => ref.path).join(" → ")}`
         : files
           ? `Editing ${files} files`
           : "Editing files";
