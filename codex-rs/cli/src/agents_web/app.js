@@ -9835,11 +9835,17 @@ function isRecordedImage(part) {
   return part.type === "image" && (inlineImage.test(part.url || "") || Boolean(part.imageRef));
 }
 
-const recordedAudioExtensions = {
-  wav: "wav", "x-wav": "wav", wave: "wav", "vnd.wave": "wav",
-  mpeg: "mp3", mp3: "mp3", mp4: "m4a", m4a: "m4a", "x-m4a": "m4a",
-  webm: "webm", ogg: "ogg",
-};
+const recordingFormats = [
+  { mime: "audio/wav", extension: "wav", aliases: ["audio/x-wav", "audio/wave", "audio/vnd.wave"] },
+  { mime: "audio/mpeg", extension: "mp3", aliases: ["audio/mp3"] },
+  { mime: "audio/mp4", extension: "m4a", aliases: ["audio/m4a", "audio/x-m4a"] },
+  { mime: "audio/webm", extension: "webm" },
+  { mime: "audio/ogg", extension: "ogg" },
+];
+
+function recordingFormat(mime) {
+  return recordingFormats.find(format => format.mime === mime || format.aliases?.includes(mime));
+}
 
 function userAttachment(part, inputs) {
   if (part.type === "skill" || part.type === "mention")
@@ -9852,9 +9858,9 @@ function userAttachment(part, inputs) {
     const comma = part.url.indexOf(",");
     if (comma > 0 && comma < part.url.length - 1) {
       const [mime, ...params] = part.url.slice(5, comma).toLowerCase().split(";");
-      const type = mime.slice(6);
-      if (mime.startsWith("audio/") && Object.hasOwn(recordedAudioExtensions, type) && params.includes("base64"))
-        return { label: "Audio recording", audio: part.url, extension: recordedAudioExtensions[type] };
+      const format = recordingFormat(mime);
+      if (format && params.includes("base64"))
+        return { label: "Audio recording", audio: part.url, format };
     }
   }
   const label =
@@ -9868,16 +9874,18 @@ function userAttachment(part, inputs) {
   return { label, target };
 }
 
-function recordingControls({ label, audio, extension }, number) {
+function recordingControls({ label, audio, format }, number) {
+  const prefix = `data:${format.mime};`;
+  const src = audio.startsWith(prefix) ? audio : prefix + audio.slice(audio.indexOf(";") + 1);
   const player = el("audio", "attachment");
   player.controls = true;
   player.preload = "none";
   player.setAttribute("aria-label", `${label} ${number}`);
-  player.src = audio;
+  player.src = src;
   const link = el("a", "", "Download recording");
   link.setAttribute("aria-label", `Download recording ${number}`);
-  link.download = `recording-${number}.${extension}`;
-  link.href = audio;
+  link.download = `recording-${number}.${format.extension}`;
+  link.href = src;
   const controls = document.createDocumentFragment();
   controls.append(player, link);
   return controls;
@@ -10001,16 +10009,30 @@ function toolResultText(text) {
   paragraph.dir = "auto";
   return paragraph;
 }
-function toolResultMedia(type, mimeType, data) {
+function toolResultMedia(type, mimeType, data, nextRecordingNumber) {
   const mime =
     typeof mimeType === "string" ? mimeType.trim().toLowerCase() : "";
   const label = `Returned ${type}${mime ? ` (${mime})` : ""}`;
   const fallback = toolResultText(label);
-  if (type !== "image" || !mime || typeof data !== "string") return fallback;
+  if (!mime || mime.includes(",") || typeof data !== "string") return fallback;
   const prefix = `data:${mime};base64,`;
   if (data.slice(0, 5).toLowerCase() === "data:") {
     if (data.slice(0, prefix.length).toLowerCase() !== prefix) return fallback;
     data = data.slice(prefix.length);
+  }
+  if (type === "audio") {
+    const format = recordingFormat(mime.split(";", 1)[0]);
+    if (!format) return fallback;
+    const payload = data.replace(/[\t\n\f\r ]/g, "");
+    const remainder = payload.length % 4;
+    if (
+      remainder === 1 ||
+      (remainder !== 0 && payload.endsWith("=")) ||
+      !/^[A-Za-z0-9+/]+={0,2}$/.test(payload)
+    ) return fallback;
+    const recording = { label, audio: prefix + payload, format };
+    fallback.append(recordingControls(recording, nextRecordingNumber()));
+    return fallback;
   }
   const src = rasterUrl(prefix + data);
   if (!src) return fallback;
@@ -10024,6 +10046,7 @@ function toolResultMedia(type, mimeType, data) {
 }
 function appendDynamicResult(body, blocks, failed) {
   const output = document.createDocumentFragment();
+  let recording = 0;
   for (const block of blocks ?? []) {
     let extra;
     if (block?.type === "inputText" && typeof block.text === "string") {
@@ -10035,8 +10058,8 @@ function appendDynamicResult(body, blocks, failed) {
       const { type, [`${media}Url`]: url, ...fields } = block;
       const mime =
         typeof url === "string" &&
-        /^data:([\w.+-]+\/[\w.+-]+);base64,/i.exec(url)?.[1];
-      output.append(toolResultMedia(media, mime, url));
+        /^data:([\w.+-]+\/[\w.+-]+(?:;[^,]*)?);base64,/i.exec(url)?.[1];
+      output.append(toolResultMedia(media, mime, url, () => ++recording));
       extra = fields;
     } else output.append(toolCode(block));
     if (extra && Object.keys(extra).length) output.append(toolCode(extra));
@@ -10049,6 +10072,7 @@ function appendDynamicResult(body, blocks, failed) {
   body.append(output);
 }
 function appendMcpResult(body, { content, structuredContent, ...details }) {
+  let recording = 0;
   for (const block of content) {
     let extra;
     if (block?.type === "text" && typeof block.text === "string") {
@@ -10057,7 +10081,7 @@ function appendMcpResult(body, { content, structuredContent, ...details }) {
       extra = fields;
     } else if (block?.type === "image" || block?.type === "audio") {
       const { type, mimeType, data, ...fields } = block;
-      body.append(toolResultMedia(type, mimeType, data));
+      body.append(toolResultMedia(type, mimeType, data, () => ++recording));
       extra = fields;
     } else if (
       block?.type === "resource" &&
