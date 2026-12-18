@@ -1,6 +1,6 @@
 import { selectionMarkdown } from "./copy-markdown.js";
 import { installFindSelection } from "./viewer-display.js";
-import { readPickLink } from "./diff-patch.js";
+import { readPickLink } from "./patch-view.js";
 import { assistantPreviewText } from "./file-citations.js";
 import { parseQuestionReply } from "./questions.js";
 import {
