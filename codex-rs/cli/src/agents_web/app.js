@@ -5059,6 +5059,7 @@ const {
   agentOutcomes: catalogAgentOutcomes,
   jumpToTurn,
   turnOutline,
+  loadedMessageText,
   readComposerSelection,
   restorePrompt,
 });
@@ -11777,6 +11778,33 @@ function turnOutline(query = "") {
     })
     .reverse();
 }
+function loadedMessageText(turnId, itemId) {
+  if (renderedThread !== state.selectedId) return;
+  if (previousTurns !== state.turns || previousHistoryTurn !== state.historyTurn)
+    renderHistory(false);
+  const article = renderedLists.get($("messages"))?.get(`${turnId}/${itemId}`)?.node;
+  if (article?.matches("article.message") && article.dataset.turnId === turnId && article.dataset.itemId === itemId)
+    return messageSearchText(article);
+}
+
+function messageSearchText(article, nodes) {
+  const walker = document.createTreeWalker(article, NodeFilter.SHOW_TEXT);
+  const user = article.dataset.itemType === "userMessage";
+  let text = "", block, node;
+  while ((node = walker.nextNode())) {
+    const parent = node.parentElement;
+    if (!node.length || parent.closest(
+      ".byline, button:not(.followup-suggestion), input, textarea, [aria-hidden=true], [hidden], .code-header, .worktree-diff-link",
+    ) || (user && !parent.closest(".user-content .plain"))) continue;
+    const next = parent.closest("p, li, blockquote, pre, td, th, h1, h2, h3, h4, h5, h6");
+    if (text && next !== block) text += " ";
+    nodes?.push({ node, start: text.length });
+    text += node.data;
+    block = next;
+  }
+  return text;
+}
+
 function highlightSearchHit(
   article,
   { range, occurrence = 0, loadedQuery, indexedQuery },
@@ -11789,20 +11817,8 @@ function highlightSearchHit(
     !article.classList.contains("message")
   )
     return;
-  const walker = document.createTreeWalker(article, NodeFilter.SHOW_TEXT);
   const nodes = [];
-  let text = "",
-    node;
-  while ((node = walker.nextNode())) {
-    if (
-      node.parentElement.closest(
-        ".byline, button:not(.followup-suggestion), input, textarea, [aria-hidden=true]",
-      )
-    )
-      continue;
-    nodes.push({ node, start: text.length });
-    text += node.data;
-  }
+  const text = messageSearchText(article, nodes);
   let start, end;
   if (loadedQuery) {
     const match = loadedMessageMatch(text, loadedQuery);
@@ -11817,12 +11833,12 @@ function highlightSearchHit(
     }
     ({ start, end } = match);
   }
-  const first = nodes.findLast((x) => x.start <= start),
+  const first = nodes.find((x) => x.start + x.node.length > start),
     last = nodes.findLast((x) => x.start < end);
   if (!first || !last) return;
   const found = new Range();
-  found.setStart(first.node, start - first.start);
-  found.setEnd(last.node, end - last.start);
+  found.setStart(first.node, Math.max(0, start - first.start));
+  found.setEnd(last.node, Math.min(last.node.length, end - last.start));
   CSS.highlights.set("conversation-find", new Highlight(found));
   return found;
 }
