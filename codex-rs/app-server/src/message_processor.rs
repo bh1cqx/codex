@@ -936,6 +936,13 @@ impl MessageProcessor {
             .await;
     }
 
+    pub(crate) fn shutdown_curated_repo_sync(&self) -> impl Future<Output = ()> + Send + use<> {
+        self.thread_processor
+            .thread_manager
+            .plugins_manager()
+            .shutdown_curated_repo_sync()
+    }
+
     pub(crate) async fn drain_background_tasks(&self) {
         self.models_refresh_worker.shutdown();
         if let Some(worker) = &self.turn_cost_worker {

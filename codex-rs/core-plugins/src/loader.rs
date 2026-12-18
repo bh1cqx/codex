@@ -410,6 +410,23 @@ pub fn refresh_curated_plugin_cache(
     plugin_version: &str,
     configured_curated_plugin_ids: &[PluginId],
 ) -> Result<bool, String> {
+    refresh_curated_plugin_cache_while(
+        codex_home,
+        plugin_version,
+        configured_curated_plugin_ids,
+        || true,
+    )
+}
+
+pub(crate) fn refresh_curated_plugin_cache_while(
+    codex_home: &Path,
+    plugin_version: &str,
+    configured_curated_plugin_ids: &[PluginId],
+    mut running: impl FnMut() -> bool,
+) -> Result<bool, String> {
+    if !running() {
+        return Ok(false);
+    }
     let cache_plugin_version = curated_plugin_cache_version(plugin_version);
     let store = PluginStore::try_new(codex_home.to_path_buf()).map_err(|err| err.to_string())?;
     let curated_marketplace_paths = curated_marketplace_paths_for_cache_refresh(codex_home)?;
@@ -450,7 +467,10 @@ pub fn refresh_curated_plugin_cache(
     }
 
     let mut cache_refreshed = false;
-    for plugin_id in configured_curated_plugin_ids {
+    for plugin_id in configured_curated_plugin_ids
+        .iter()
+        .take_while(|_| running())
+    {
         let plugin_key = plugin_id.as_key();
         if !marketplace_plugin_keys.contains(&plugin_key) {
             if !loaded_marketplace_names.contains(&plugin_id.marketplace_name) {
