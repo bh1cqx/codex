@@ -65,6 +65,53 @@ impl Fixture {
     }
 }
 
+#[tokio::test]
+async fn rechecks_the_rendered_preview_before_omitting_its_body() -> anyhow::Result<()> {
+    let fixture = Fixture::new().await?;
+    let path = fixture.home.path().join("notes");
+    fs::write(&path, b"pea")?;
+    let read = |revision: &str| {
+        fixture
+            .post("preview", &path)
+            .header(PREVIEW_REVISION_HEADER, revision)
+    };
+    let first = read("").send().await?;
+    assert_eq!(first.status(), StatusCode::OK);
+    let revision = first.headers()[PREVIEW_REVISION_HEADER]
+        .to_str()?
+        .to_owned();
+    assert_eq!(first.json::<Value>().await?["text"], "pea");
+    let same = read(&revision).send().await?;
+    assert_eq!(same.status(), StatusCode::NO_CONTENT);
+    assert_eq!(same.headers()[PREVIEW_REVISION_HEADER], revision);
+    assert!(same.bytes().await?.is_empty());
+
+    let encoded = read(&revision)
+        .json(&json!({"path":path, "encoding":"iso-8859-1"}))
+        .send()
+        .await?;
+    assert_eq!(encoded.status(), StatusCode::OK);
+    assert_eq!(encoded.json::<Value>().await?["encoding"], "iso-8859-1");
+    let stamp = fs::metadata(&path)?.modified()?;
+    fs::write(&path, b"fig")?;
+    File::options()
+        .write(true)
+        .open(&path)?
+        .set_modified(stamp)?;
+    assert_eq!(fs::metadata(&path)?.modified()?, stamp);
+    let edit = read(&revision).send().await?;
+    assert_eq!(edit.status(), StatusCode::OK);
+    assert_ne!(edit.headers()[PREVIEW_REVISION_HEADER], revision);
+    assert_eq!(edit.json::<Value>().await?["text"], "fig");
+
+    fs::remove_file(&path)?;
+    assert_eq!(
+        read(&revision).send().await?.status(),
+        StatusCode::NOT_FOUND
+    );
+    Ok(())
+}
+
 #[test]
 fn only_the_current_users_home_shorthand_is_expanded() -> anyhow::Result<()> {
     let home = tempfile::tempdir()?;
