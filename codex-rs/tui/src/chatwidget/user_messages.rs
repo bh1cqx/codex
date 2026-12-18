@@ -709,6 +709,7 @@ pub(super) fn merge_user_messages_with_history_record(
 
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct UserMessageDisplay {
+    pub(super) recorded_prompt: Option<Arc<str>>,
     pub(crate) message: String,
     // Keep distinct replies distinct when their visible question and answer text match.
     pub(super) replies: Vec<crate::async_question_reply::AsyncQuestionReply>,
@@ -1067,6 +1068,7 @@ impl ChatWidget {
             crate::user_prompt::extract_prompt_request_with_offset(&message);
         if let Some(replies) = replies.or_else(|| crate::async_question_reply::parse(message)) {
             return UserMessageDisplay {
+                recorded_prompt: None,
                 message: crate::async_question_reply::display_replies(&replies),
                 replies,
                 text_elements: Vec::new(),
@@ -1095,6 +1097,7 @@ impl ChatWidget {
             .collect();
 
         UserMessageDisplay {
+            recorded_prompt: None,
             message: message.to_string(),
             replies: Vec::new(),
             remote_image_urls,
@@ -1128,7 +1131,9 @@ impl ChatWidget {
     }
 
     pub(crate) fn user_message_display_from_inputs(items: &[UserInput]) -> UserMessageDisplay {
-        Self::display_with_recalled_spans(items, Vec::new(), &HashSet::new())
+        let mut display = Self::display_with_recalled_spans(items, Vec::new(), &HashSet::new());
+        display.recorded_prompt = crate::user_prompt::recorded_prompt_text(items).map(Arc::from);
+        display
     }
 
     fn display_with_recalled_spans(
@@ -1136,12 +1141,6 @@ impl ChatWidget {
         spans: Vec<TextElement>,
         unassigned: &HashSet<usize>,
     ) -> UserMessageDisplay {
-        if items
-            .iter()
-            .any(|item| matches!(item, UserInput::Audio { .. } | UserInput::LocalAudio { .. }))
-        {
-            tracing::warn!("audio user inputs are not supported by the TUI and will be omitted");
-        }
         // TODO(kc) preserve file-backed images when the TUI can resolve or replay them.
         if items.iter().any(|item| {
             matches!(
@@ -1191,8 +1190,8 @@ impl ChatWidget {
                     ..
                 } => {}
                 UserInput::LocalImage { path, .. } => local_images.push(path.clone()),
-                UserInput::Audio { .. } // TODO: Include audio inputs in the user message display.
-                | UserInput::LocalAudio { .. } // TODO: Include audio inputs in the user message display.
+                UserInput::Audio { .. }
+                | UserInput::LocalAudio { .. }
                 | UserInput::Skill { .. }
                 | UserInput::Mention { .. } => {}
             }
