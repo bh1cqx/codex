@@ -29,7 +29,7 @@ const main = {
   primary: primary(),
   secondary: secondary(),
 };
-function source(initial = main, additional = {}) {
+function source(initial = main, additional = {}, initialize) {
   const buckets = { codex: initial, ...additional };
   let prefs = { colorScheme: "dark", palette: "codex" },
     unsupported = false;
@@ -63,7 +63,8 @@ function source(initial = main, additional = {}) {
         peer.onClose(() => peers.delete(peer));
       }
       const reply = (result) => peer.send(JSON.stringify({ id, result }));
-      if (method === "account/rateLimits/read") {
+      if (method === "initialize" && initialize) reply(initialize());
+      else if (method === "account/rateLimits/read") {
         reads.push(method);
         if (unsupported || !buckets.codex)
           peer.send(
