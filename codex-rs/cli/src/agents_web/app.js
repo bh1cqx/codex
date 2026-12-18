@@ -3096,21 +3096,26 @@ function editDraft(id) {
   if (state.selectedId === id && !messageBox.disabled && !messageBox.readOnly)
     focusDraftEnd();
 }
-function visiblePinIds() {
+function pinLabel(thread, name = "") {
+  const verb = thread?.isPinned ? "Unpin" : "Pin";
+  return verb + (name ? ` ${name}` : "") + (client.pinTarget(thread?.id) === "device" ? " on this device" : "");
+}
+function visiblePinIds(id) {
+  const scope = client.pinTarget(id);
   return Array.from(
     $("session-list").querySelectorAll(
       ".session-entry[data-pinned]:not([hidden]) .session-row",
     ),
     (row) => row.dataset.threadId,
-  );
+  ).filter(pin => client.pinTarget(pin) === scope);
 }
 function neighboringPin(id, step) {
-  const pins = visiblePinIds();
+  const pins = visiblePinIds(id);
   const index = pins.indexOf(id);
   return index === -1 ? null : pins[index + step];
 }
 function pinMoveActions(id) {
-  const pins = visiblePinIds(),
+  const pins = visiblePinIds(id),
     index = pins.indexOf(id);
   if (index < 0) return [];
   const above = pins[index - 1],
@@ -3216,7 +3221,8 @@ function choosePinDestination(id) {
     if (rows === state.threads && previousTerm === term) return;
     rows = state.threads;
     previousTerm = term;
-    const pins = rows.filter((thread) => thread.isPinned);
+    const scope = client.pinTarget(id);
+    const pins = rows.filter(thread => thread.isPinned && client.pinTarget(thread.id) === scope);
     const source = pins.find((thread) => thread.id === id);
     if (!source) {
       modal.close();
@@ -3523,7 +3529,7 @@ function actionsFor(id) {
     ...(listed && client.canFindChildAgents(id)
       ? [{ key: "child-agents", label: "Find child agents", icon: "search" }]
       : []),
-    { key: "pin", label: thread.isPinned ? "Unpin" : "Pin", icon: "pin" },
+    ...(client.pinTarget(id) === "unavailable" ? [] : [{ key: "pin", label: pinLabel(thread), icon: "pin" }]),
     ...(listed && thread.isPinned ? pinMoveActions(id) : []),
     { key: "rename", label: "Rename", icon: "edit-name" },
     ...directory,
@@ -4747,13 +4753,15 @@ const rowMenu = installRowMenu($("session-list"), {
     const observed = threads.map((t) => snapshot?.reads.get(t.id)).filter(Boolean);
     const unread = observed.find((r) => r.firstUnread);
     const read = observed.find((r) => !r.firstUnread);
+    const pinActions = threads.filter(t => client.pinTarget(t.id) !== "unavailable");
+    const deviceOnly = pinActions.every(t => client.pinTarget(t.id) === "device");
     return [
       ...[unread, read].filter(Boolean).map(catalogReadAction),
-      ...(threads.some((t) => !t.isPinned)
-        ? [{ key: "pin", label: "Pin", icon: "pin" }]
+      ...(pinActions.some((t) => !t.isPinned)
+        ? [{ key: "pin", label: deviceOnly ? "Pin on this device" : "Pin", icon: "pin" }]
         : []),
-      ...(threads.some((t) => t.isPinned)
-        ? [{ key: "unpin", label: "Unpin", icon: "pin" }]
+      ...(pinActions.some((t) => t.isPinned)
+        ? [{ key: "unpin", label: deviceOnly ? "Unpin on this device" : "Unpin", icon: "pin" }]
         : []),
       ...(catalogOwner === state.catalogAccount && threads.some((thread) => client.hasCatalogMembership(thread.id))
         ? [{ key: "preview-selected", label: "Preview selected sessions", icon: "thought" }]
@@ -5991,6 +5999,7 @@ function sessionRow(thread, branchName, displayStatus, lastTurnFailed) {
   const li = el("li", "session-entry");
   li.id = `session-entry-${thread.id}`;
   li.toggleAttribute("data-pinned", Boolean(thread.isPinned));
+  if (thread.isPinned) li.dataset.pinScope = client.pinTarget(thread.id);
   const face = el("div", "session-face");
   const row = button("", "session-row", (event) => {
     const current = currentCatalogResult(row);
@@ -6012,7 +6021,8 @@ function sessionRow(thread, branchName, displayStatus, lastTurnFailed) {
   const title = el("span", "row-title");
   title.append(el("bdi"));
   if (hasDraft(thread.id)) title.prepend(draftMarker());
-  if (thread.isPinned) title.prepend(el("span", "sr-only", "Pinned. "));
+  if (thread.isPinned)
+    title.prepend(el("span", "sr-only", client.pinTarget(thread.id) === "device" ? "Pinned on this device. " : "Pinned. "));
   const project = el("span", "row-project");
   project.title = thread.cwd || thread.id;
   project.append(el("bdi"));
@@ -6040,9 +6050,9 @@ function sessionRow(thread, branchName, displayStatus, lastTurnFailed) {
   );
   const pin = button("", "row-pin", () => runRowAction(thread.id, "pin"));
   pin.setAttribute("aria-pressed", String(Boolean(thread.isPinned)));
-  pin.title = thread.isPinned
-    ? "Unpin session · Drag to reorder"
-    : "Pin session";
+  pin.disabled = client.pinTarget(thread.id) === "unavailable";
+  pin.title = pin.disabled ? "Pinning is unavailable for this account."
+    : pinLabel(thread, "session") + (thread.isPinned ? " · Drag to reorder" : "");
   if (thread.isPinned) {
     pin.setAttribute("aria-describedby", "pin-order-help");
     pin.setAttribute("aria-keyshortcuts", "Alt+ArrowUp Alt+ArrowDown");
@@ -6322,7 +6332,7 @@ function updateCatalogRowSearch(node, thread, search) {
     node.querySelector(".row-title").title = title;
     node.querySelector(".row-pin").setAttribute(
       "aria-label",
-      `${thread.isPinned ? "Unpin" : "Pin"} ${title}`,
+      pinLabel(thread, title),
     );
     node.querySelector(".row-more").setAttribute(
       "aria-label",
@@ -8442,6 +8452,7 @@ function renderCatalog(calendarChanged = false) {
         version: [
           state.catalogAccount,
           thread.isPinned,
+          client.pinTarget(thread.id),
           draft,
           filter === "drafts",
           thread.cwd,
@@ -21257,6 +21268,7 @@ function canShowOutline() {
 }
 const syncHeaderActions = installHeaderActions({
   colorOptions,
+  pinLabel: thread => client.pinTarget(thread?.id) !== "unavailable" && pinLabel(thread),
   getSessionOrigin: client.sessionOrigin,
   canFindChildAgents: client.canFindChildAgents,
   getAutoAnswer: selectedAutoAnswer,
