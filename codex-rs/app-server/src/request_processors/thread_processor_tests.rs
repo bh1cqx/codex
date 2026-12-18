@@ -649,6 +649,15 @@ mod thread_processor_behavior_tests {
         interrupt_other_turns(recovered.iter_mut(), Some(&active_turn.id));
         assert_eq!(recovered[0].status, TurnStatus::Interrupted);
         assert_eq!(recovered[1].status, TurnStatus::InProgress);
+        let mut recovered = Vec::from(recovered);
+        apply_live_turn_to_history(
+            &mut recovered,
+            Some(&active_turn.id),
+            Some(active_turn.clone()),
+        );
+        assert_eq!(recovered.len(), 2);
+        assert_eq!(recovered[0].status, TurnStatus::Interrupted);
+        assert_eq!(recovered[1], active_turn);
     }
 
     #[test]
