@@ -114,6 +114,7 @@ import {
   recordedGitBranch,
   resetLocalTimeFormats,
   resourceBytes,
+  revealListItem,
   installResourceMonitor,
   installRowMenu,
   installSelectionCopy,
@@ -284,7 +285,7 @@ function previewWithoutHistory(params) {
 }
 const filePreviewOnly = previewWithoutHistory(launchParams);
 let backgroundCommandView;
-let closeTranscriptExport;
+let cancelDialogRead;
 const loadedWebRevision = document.querySelector(
   'meta[name="codex-web-revision"]',
 )?.content;
@@ -14014,6 +14015,7 @@ const commands = [
   ["model", "Choose a model and reasoning effort"],
   ["persistent", "Toggle Persistent reasoning for this session"],
   ["skills", "Mention an enabled skill from this workspace"],
+  ["mcp", "Inspect this session’s MCP servers and tools"],
   ["mention", "Mention a file from this workspace"],
   ["diff", "Show all file changes recorded in this session"],
   ["ps", "List this session’s running background commands"],
@@ -14078,6 +14080,7 @@ const otherSessionCommands = new Set([
   "archive",
 ]);
 const sideCommands = new Set([
+  "mcp",
   "copy",
   "export",
   "diff",
@@ -14442,6 +14445,7 @@ function updatePicker() {
       .filter(([name]) => !sessionWindow || !otherSessionCommands.has(name))
       .filter(([name]) => name !== "cd" || directoryActionAvailable(state.selectedId))
       .filter(([name]) => name !== "export" || canExportConversation())
+      .filter(([name]) => name !== "mcp" || canShowMcpTools())
       .filter(
         ([name]) =>
           (!sideSelected() || sideCommands.has(name)) &&
@@ -16347,6 +16351,8 @@ async function runCommand(name, args, manual = false, parts, deliveryId) {
     }
     case "ps":
       return showBackgroundCommands();
+    case "mcp":
+      return showMcpTools();
     case "export":
       return showTranscriptExport();
     case "copy": {
@@ -17274,6 +17280,202 @@ function showBackgroundCommands() {
   void load();
 }
 
+const mcpLabels = {
+  notStarted: "Not started", starting: "Starting", connected: "Connected",
+  authenticationRequired: "Sign-in required", failed: "Failed", cancelled: "Cancelled",
+  disabled: "Disabled", unknown: "Unknown", unsupported: "Unsupported",
+  notLoggedIn: "Not logged in", bearerToken: "Bearer token", oAuth: "OAuth",
+};
+function mcpLabel(value) {
+  return Object.hasOwn(mcpLabels, value) ? mcpLabels[value] : value;
+}
+function sameMcpServer(a, b) {
+  return a.runtimeStatus === b.runtimeStatus && a.authStatus === b.authStatus &&
+    a.discoveryFailed === b.discoveryFailed && a.tools.length === b.tools.length &&
+    a.tools.every((tool, i) => tool.name === b.tools[i].name && tool.description === b.tools[i].description);
+}
+function mcpServerDetails(server, previous) {
+  const node = el("details", "mcp-server");
+  node.open = previous?.expanded ?? false;
+  const summary = el("summary");
+  summary.append(el("bdi", "mcp-server-name", server.name));
+  if (server.environmentId != null)
+    summary.append(el("bdi", "", `Environment ${server.environmentId}`));
+  summary.append(el("span", "", mcpLabel(server.runtimeStatus) || "Status unavailable"));
+  const count = el("span");
+  summary.append(count);
+  const auth = el("dl", "mcp-auth");
+  auth.append(el("dt", "", "Authentication"), el("dd", "", mcpLabel(server.authStatus)));
+  node.append(summary, auth);
+  if (server.discoveryFailed) node.append(el("p", "mcp-error", "Tool discovery failed."));
+  else if (!server.tools.length) node.append(el("p", "", "No tools reported."));
+  const tools = el("dl", "mcp-tool-list");
+  const more = button("Show more tools", "secondary", () => appendTools(true));
+  node.append(tools, more);
+  const batchSize = 50;
+  let query, matches = [], shown = 0, openBeforeFilter = node.open;
+  function appendTools(focus = false, size = batchSize) {
+    const batch = matches.slice(shown, shown + size);
+    const first = tools.childElementCount;
+    for (const tool of batch) {
+      tools.append(el("dt", "", tool.name));
+      if (tool.description) tools.append(el("dd", "", tool.description));
+    }
+    shown += batch.length;
+    more.hidden = shown >= matches.length;
+    if (focus && batch.length) {
+      const firstNew = tools.children[first];
+      firstNew.tabIndex = -1;
+      firstNew.focus();
+    }
+  }
+  node.ontoggle = () => {
+    if (node.open && !shown) appendTools();
+  };
+  return {
+    node, server,
+    view: () => ({ expanded: query ? openBeforeFilter : node.open, open: node.open, query, shown }),
+    focusTarget(element) {
+      if (!node.open) return summary;
+      if (element.tagName === "BUTTON" && !more.hidden) return more;
+      if (element.tagName === "DT") {
+        const index = matches.findIndex(tool => tool.name === element.textContent);
+        if (index >= 0) {
+          if (index >= shown) appendTools(false, index + 1 - shown);
+          const target = tools.querySelectorAll("dt")[index];
+          target.tabIndex = -1;
+          return target;
+        }
+      }
+      return summary;
+    },
+    filter(value) {
+      if (value === query) return !node.hidden;
+      if (!query) openBeforeFilter = node.open;
+      const serverMatch = !value || [server.name, server.environmentId].some(
+        part => part?.toLocaleLowerCase().includes(value),
+      );
+      matches = serverMatch ? server.tools : server.tools.filter(
+        tool => tool.name.toLocaleLowerCase().includes(value),
+      );
+      node.hidden = !serverMatch && !matches.length;
+      node.open = previous?.query === value ? previous.open : (value ? !node.hidden : openBeforeFilter);
+      query = value;
+      const total = server.tools.length;
+      const amount = matches.length === total ? String(total) : `${matches.length} of ${total}`;
+      count.textContent = `${amount} ${total === 1 ? "tool" : "tools"}`;
+      tools.replaceChildren();
+      shown = 0;
+      more.hidden = true;
+      if (node.open) appendTools(false, Math.max(batchSize, previous?.shown ?? 0));
+      previous = null;
+      return !node.hidden;
+    },
+  };
+}
+function canShowMcpTools() {
+  return client.canListMcpServers;
+}
+function showMcpTools() {
+  if (!canShowMcpTools()) {
+    showError(new Error("Open a connected session to inspect its MCP tools."));
+    return false;
+  }
+  const id = state.selectedId, visit = client.sessionVisit(id);
+  const modal = $("dialog"), body = el("section", "mcp-tools");
+  const filter = el("input", "answer-field");
+  filter.type = "search";
+  filter.placeholder = "Filter servers and tools";
+  filter.setAttribute("aria-label", filter.placeholder);
+  const status = el("p");
+  status.setAttribute("role", "status");
+  const list = el("div", "mcp-servers");
+  let rows = new Map();
+  const cursors = new Set();
+  const controller = new AbortController();
+  let next = null, loading = false, error = "", failedCursor;
+  const attached = () => visit() && canShowMcpTools();
+  const current = () => modal.open && body.isConnected && attached() && !controller.signal.aborted;
+  const more = button("Load more servers", "secondary", () => load(next));
+  const refresh = button("Refresh", "secondary", () => load(null));
+  const close = button("Close", "secondary", () => modal.close());
+  function paint() {
+    const term = filter.value.trim().toLocaleLowerCase();
+    let visible = 0;
+    for (const row of rows.values()) if (row.filter(term)) visible++;
+    const partial = next !== null ? " · more servers available" : "";
+    let caption = `${visible} ${visible === 1 ? "server" : "servers"}${partial}`;
+    if (!visible) caption = term
+      ? (next ? "No matches in the loaded servers." : "No matching servers or tools.")
+      : (next ? "More servers are available." : "No MCP servers reported for this session.");
+    status.textContent = error || (loading ? "Loading MCP servers…" : caption);
+    status.classList.toggle("mcp-error", Boolean(error));
+    more.hidden = next === null || failedCursor === null;
+    more.textContent = typeof failedCursor === "string" ? "Retry" : "Load more servers";
+    refresh.textContent = failedCursor === null ? "Retry" : "Refresh";
+    more.setAttribute("aria-disabled", String(loading));
+    refresh.setAttribute("aria-disabled", String(loading));
+  }
+  async function load(cursor) {
+    if (loading || !current()) return;
+    loading = true;
+    error = "";
+    failedCursor = undefined;
+    paint();
+    try {
+      const page = await client.listMcpServers(id, cursor, controller.signal);
+      if (!current()) return;
+      const incoming = new Map(page.data.map(server => [
+        JSON.stringify([server.name, server.environmentId]), server,
+      ]));
+      if (incoming.size !== page.data.length || (cursor !== null &&
+          (cursors.has(page.nextCursor) || [...incoming.keys()].some(key => rows.has(key))))) {
+        failedCursor = null;
+        throw new Error("The MCP server list changed. Retry to reload it.");
+      }
+      const focused = document.activeElement;
+      const focusedRow = list.contains(focused) && [...rows].find(([, row]) => row.node.contains(focused));
+      const top = list.scrollTop;
+      const updated = cursor === null ? new Map() : new Map(rows);
+      for (const [key, server] of incoming) {
+        const prior = rows.get(key);
+        updated.set(key, prior && sameMcpServer(prior.server, server)
+          ? prior : mcpServerDetails(server, prior?.view()));
+      }
+      rows = updated;
+      reconcile(list, [...rows].map(([key, row]) => ({ key, version: row, build: () => row.node })));
+      next = page.nextCursor;
+      if (cursor === null) cursors.clear();
+      if (next !== null) cursors.add(next);
+      paint();
+      list.scrollTop = top;
+      if (focusedRow && document.activeElement !== focused) {
+        const row = rows.get(focusedRow[0]);
+        const target = row && !row.node.hidden ? row.focusTarget(focused) : filter;
+        target.focus({ preventScroll: true });
+        if (target !== filter) revealListItem(list, target);
+      }
+    } catch (failure) {
+      if (!current()) return;
+      if (failedCursor === undefined) failedCursor = cursor;
+      error = failure.message || "Could not read the MCP tool inventory.";
+    } finally {
+      if (current()) {
+        loading = false;
+        const focusMore = document.activeElement === more;
+        paint();
+        if (focusMore && more.hidden) refresh.focus({ preventScroll: true });
+      }
+    }
+  }
+  filter.oninput = paint;
+  body.append(filter, status, list, more);
+  dialog("MCP tools", body, [refresh, close], state.catalogAccount, filter);
+  $("dialog-form").onsubmit = event => event.preventDefault();
+  refreshDialog = () => { if (!attached()) modal.close(); };
+  cancelDialogRead = () => controller.abort();
+  void load(null);
+}
 function canExportConversation() {
   return state.connection === "connected" && canLinkTurn();
 }
@@ -17339,16 +17541,16 @@ function openTranscriptExport(target, name, visit) {
   dialog("Export conversation", body, [download, copy, retry, close], state.catalogAccount, close);
   $("dialog-form").onsubmit = (event) => event.preventDefault();
   refreshDialog = () => { if (!visit()) modal.close(); };
-  closeTranscriptExport = () => {
+  cancelDialogRead = () => {
     controller.abort();
     markdown = undefined;
-    closeTranscriptExport = null;
   };
   void load();
 }
 $("dialog").addEventListener("close", (event) => {
   if (!event.currentTarget.open) {
-    closeTranscriptExport?.();
+    cancelDialogRead?.();
+    cancelDialogRead = null;
     backgroundCommandView?.close();
     if ($("resource-details")) client.syncHostResourcePolling();
     if (duoLayout.tracksReading && !followingLatest && !duoReadingPlace) rememberDuoReading();
@@ -17356,7 +17558,8 @@ $("dialog").addEventListener("close", (event) => {
 });
 
 function dialog(title, body, buttons, account = null, initialFocus = null) {
-  closeTranscriptExport?.();
+  cancelDialogRead?.();
+  cancelDialogRead = null;
   hostDirectoryPicker.close(false);
   backgroundCommandView?.close();
   dialogAccount = account;
@@ -21363,6 +21566,7 @@ const syncHeaderActions = installHeaderActions({
     client.goalScope() && (state.goal ? "Manage goal" : "Create goal…"),
   canShowOutline,
   canExportConversation,
+  canShowMcpTools,
   canBrowseWorking: thread => status(thread)[0] === "working",
   canChangeDirectory: directoryActionAvailable,
   canChooseStatusLine: () => client.canUseStatusLine && !state.thread?.ephemeral,
@@ -21388,6 +21592,7 @@ const syncHeaderActions = installHeaderActions({
   run(item, thread) {
     const action = item.dataset.action;
     if (action === "export") return showTranscriptExport();
+    if (action === "mcp-tools") return showMcpTools();
     if (action === "turn-outline") return showTurnOutline();
     if (action === "working-sessions") return showWorkingSessions();
     if (action === "copy-link") {
