@@ -16,6 +16,8 @@ async function verify(browser, touch) {
       { type: "localImage", path: "/project/chart.png" },
     ],
     [{ type: "image" }, { type: "text", text: "1 image attached" }],
+    [{ type: "audio" }, { type: "localAudio", path: "/project/bird.wav" }],
+    [{ type: "image" }, { type: "audio", fileId: "recording" }],
     [],
   ];
   const ids = inputs.map((_, i) => `00000000-0000-4000-8000-00000000000${i}`);
@@ -55,19 +57,21 @@ async function verify(browser, touch) {
       "1 image attached",
       "2 images attached",
       "1 image attached",
+      "2 audio recordings attached",
+      "1 image and 1 audio recording attached",
     ];
     for (const [i, caption] of captions.entries()) {
       const summary = entry(i).locator(".snippet-line.user bdi");
       await summary.getByText(caption, { exact: true }).waitFor();
       assert.equal(
         await summary.evaluate((el) =>
-          el.classList.contains("prompt-image-caption"),
+          el.classList.contains("prompt-attachment-caption"),
         ),
-        i < 2,
+        i !== 2 && i < captions.length,
       );
     }
-    await entry(3).getByText("Saved reply", { exact: true }).waitFor();
-    assert.equal(await entry(3).locator(".snippet-line.user").count(), 0);
+    await entry(captions.length).getByText("Saved reply", { exact: true }).waitFor();
+    assert.equal(await entry(captions.length).locator(".snippet-line.user").count(), 0);
     for (const [i, caption] of [
       ...captions,
       "No prompt text in the latest turn.",
@@ -83,29 +87,29 @@ async function verify(browser, touch) {
       await field.getByText(caption, { exact: true }).waitFor();
       assert.equal(
         await field.evaluate((el) =>
-          el.classList.contains("prompt-image-caption"),
+          el.classList.contains("prompt-attachment-caption"),
         ),
-        i < 2,
+        i !== 2 && i < captions.length,
       );
       assert(await page.locator("#catalog-preview-prompt-read").isHidden());
       await activate(page.locator("#catalog-preview-close"));
     }
     const query = page.locator("#query");
-    await query.fill(captions[1]);
+    await query.fill(captions[3]);
     await entry(0).waitFor({ state: "detached" });
     assert.equal(
-      await entry(1).locator(".snippet-line.user mark").innerText(),
-      captions[1],
+      await entry(3).locator(".snippet-line.user mark").innerText(),
+      captions[3],
     );
     await query.fill("");
     if (touch) await activate(page.locator("#switch-session"));
     else await page.keyboard.press("Control+k");
-    await page.locator("#navigator-search").fill(captions[1]);
+    await page.locator("#navigator-search").fill(captions[3]);
     const option = page.locator(
-      `.navigator-option[data-color-session="${ids[1]}"]`,
+      `.navigator-option[data-color-session="${ids[3]}"]`,
     );
     await option.getByText("Latest prompt", { exact: false }).waitFor();
-    assert.equal(await option.locator("mark").last().innerText(), captions[1]);
+    assert.equal(await option.locator("mark").last().innerText(), captions[3]);
     assert.deepEqual(actions, []);
   } finally {
     await page.close();
