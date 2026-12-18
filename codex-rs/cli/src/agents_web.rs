@@ -3970,7 +3970,12 @@ impl BrowserTab {
     }
 
     fn prepare_request(&mut self, req: &mut JSONRPCRequest) -> Result<(), &'static str> {
-        catalog_preview::prepare(req, &mut self.catalog_message_excerpts)?;
+        if catalog_preview::prepare(req, &mut self.catalog_message_excerpts)?
+            && self.matching_daemon_build
+            && let Some(params) = req.params.as_mut()
+        {
+            params["omitAudioData"] = true.into();
+        }
         let params = req.params.as_ref();
         let thread_id = params.and_then(|p| p["threadId"].as_str());
         match req.method.as_str() {
