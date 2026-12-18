@@ -47,6 +47,18 @@ test("same-named files on different executors keep separate patches and preview 
   ]);
 });
 
+test("unmatched aggregate files retain their name and only offer a preview when the turn has a local owner", () => {
+  const aggregate = patch("other.txt", "@@ -1 +1 @@\n-old\n+unrelated\n");
+  for (const owner of ["local", "build"]) {
+    const recorded = { ...change("same.txt", "add", "recorded"), pathUri: `env://${owner}/repo/same.txt` };
+    const { files, other } = sessionDiff([turn("t", [recorded], aggregate)], cwd);
+    assert.deepEqual(other, []);
+    const file = resolveDiffFile(files, "other.txt", cwd, true);
+    assert.equal(file.patches[0].text, aggregate);
+    assert.equal(file.canPreview !== false, owner === "local");
+  }
+});
+
 test("renames preserve each qualified endpoint and omit the matching legacy diff footer", () => {
   const hunk = "@@ -1 +1 @@\n-a\n+b\n";
   const rename = {
