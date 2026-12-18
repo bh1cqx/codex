@@ -342,6 +342,9 @@ struct AgentsCommand {
     cloud: codex_utils_cli::CloudOptions,
 
     /// Serve the command center in a browser using the shared local daemon.
+    ///
+    /// On Unix, SIGUSR1 stops an idle web server. An open browser connection,
+    /// pending download or auto-answer session keeps it running.
     #[arg(long, conflicts_with = "no_daemon")]
     web: bool,
 
