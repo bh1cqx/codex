@@ -56,6 +56,7 @@ async function check(browser, phone) {
   let pending,
     hold = false,
     holdOccurrence = false,
+    failThirdPage = true,
     savedPeer;
   try {
     await fixture(
@@ -107,6 +108,20 @@ async function check(browser, phone) {
             send({ data: [], nextCursor: null });
             return true;
           }
+          if (params.cursor === "third" && failThirdPage) {
+            failThirdPage = false;
+            peer.send(
+              JSON.stringify({
+                id,
+                error: { code: -32000, message: "Temporary page read failure" },
+              }),
+            );
+            return true;
+          }
+          if (params.cursor === "fourth") {
+            send({ data: [], nextCursor: phone ? "fourth" : "second" });
+            return true;
+          }
           const index = params.cursor === "third" ? 2 : params.cursor ? 1 : 0;
           const message = older.items[0];
           const lookingForPassage = params.searchTerm === passage;
@@ -131,7 +146,7 @@ async function check(browser, phone) {
               ],
               nextCursor: lookingForPassage
                 ? null
-                : ["second", "third", null][index],
+                : ["second", "third", "fourth"][index],
             });
           if (holdOccurrence) {
             pending = respond;
@@ -149,6 +164,10 @@ async function check(browser, phone) {
     const press = (el) => (phone ? el.tap() : el.click());
     const chooser = p.locator("#navigator[open]"),
       search = chooser.locator("#navigator-search");
+    const more = chooser.getByRole("button", {
+      name: "More matches",
+      exact: true,
+    });
     const query = p.locator("#query");
     const targetButton = () =>
       chooser
@@ -261,9 +280,7 @@ async function check(browser, phone) {
       .waitFor();
     assert.equal(await search.inputValue(), needle);
     assert(await search.evaluate((n) => n === document.activeElement));
-    await chooser
-      .getByRole("button", { name: "More matches", exact: true })
-      .waitFor();
+    await more.waitFor();
     assert.deepEqual(occurrences().at(-1).params, {
       threadId: target.id,
       searchTerm: needle,
@@ -272,9 +289,7 @@ async function check(browser, phone) {
     });
     const author = chooser.locator("#navigator-author select");
     await author.selectOption("agentMessage");
-    await press(
-      chooser.getByRole("button", { name: "More matches", exact: true }),
-    );
+    await press(more);
     await options.nth(1).waitFor();
     await press(options.nth(1));
     await chooser.waitFor({ state: "hidden" });
@@ -340,16 +355,45 @@ async function check(browser, phone) {
     assert.equal(await options.nth(1).getAttribute("aria-selected"), "true");
     assert.equal(occurrences().length, searches);
     assert.equal(authorReads(), reads);
-    await press(
-      chooser.getByRole("button", { name: "More matches", exact: true }),
-    );
+    const note = chooser.getByRole("status");
+    const retry = chooser.getByRole("button", { name: "Retry more matches" });
+    await press(more);
+    await note.filter({ hasText: "Temporary page read failure" }).waitFor();
+    assert.deepEqual(await options.locator("mark").allTextContents(), [
+      "Cerulean",
+      "CERULEAN",
+    ]);
+    assert.equal(await options.nth(1).getAttribute("aria-selected"), "true");
+    if (!phone)
+      assert(await retry.evaluate((el) => el === document.activeElement));
+    await press(options.nth(1));
+    await chooser.waitFor({ state: "hidden" });
+    await press(p.locator("#find-prompt"));
+    await note.filter({ hasText: "Temporary page read failure" }).waitFor();
+    await press(retry);
     await options.nth(2).waitFor();
-    assert.equal(occurrences().at(-1).params.cursor, "third");
+    assert.deepEqual(
+      occurrences().slice(searches).map((q) => q.params.cursor),
+      ["third", "third"],
+    );
+    assert.equal(await options.nth(1).getAttribute("aria-selected"), "true");
     assert.equal(await options.nth(2).locator("mark").textContent(), "cerULEan");
     assert(!(await options.nth(2).textContent()).includes("private notes"));
+    await press(more);
+    const stopped = note.filter({ hasText: "pointed back to a previous page" });
+    await stopped.waitFor();
+    assert(await chooser.locator("#navigator-more").isHidden());
+    assert.deepEqual(await options.locator("mark").allTextContents(), [
+      "Cerulean",
+      "CERULEAN",
+      "cerULEan",
+    ]);
+    assert.equal(await options.nth(1).getAttribute("aria-selected"), "true");
     await press(options.nth(2));
     await chooser.waitFor({ state: "hidden" });
     await press(p.locator("#find-prompt"));
+    await stopped.waitFor();
+    assert(await chooser.locator("#navigator-more").isHidden());
     assert.equal(await options.nth(2).getAttribute("aria-selected"), "true");
     await search.pressSequentially("fresh");
     assert.equal(await search.inputValue(), "fresh");
