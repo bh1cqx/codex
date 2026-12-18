@@ -4,7 +4,7 @@ import {
   renderPatch,
   patchExcerpt,
   patchSourceRange,
-} from "./diff-patch.js";
+} from "./patch-view.js";
 import { resolveLocalLink, worktreeComparisons, worktreeDiff } from "./diff.js";
 import { previewEncodingLabel, previewLineHash, previewSourceRange } from "./file-preview.js";
 import { compileLiteralSearch, downloadTextFile, isCompositionKey } from "./navigation.js";
