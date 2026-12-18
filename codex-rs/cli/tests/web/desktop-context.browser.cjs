@@ -36,7 +36,8 @@ const last = {
       id: "reply",
       type: "agentMessage",
       text:
-        "Reviewing the updated content. " +
+        "Reviewing the updated content. ".repeat(220) +
+        "\n\nInventory checkpoint.\n\n" +
         "A line of recorded conversation.\n\n".repeat(50),
     },
   ],
@@ -108,6 +109,7 @@ async function test(browser, mode) {
       colorScheme: "system",
       palette: "github",
       activityGroups: "auto",
+      sessionListWidth: 490,
     };
     await fixture([id, other], ({ peer: socket, id: rid, method, params }) => {
       peer = socket;
@@ -186,6 +188,45 @@ async function test(browser, mode) {
     const composer = await page.locator(".composer-area").boundingBox();
     assert(composer.y >= hist.y + hist.height - 2);
     await checkComposerEdges(page);
+    const maximize = page.getByRole("button", { name: "Maximize conversation", exact: true });
+    const restore = page.getByRole("button", { name: "Restore conversation layout", exact: true });
+    if (mode === "catalog") {
+      assert(await maximize.isVisible(), "The split view offers Maximize conversation");
+      const url = page.url();
+      const resumes = seen.filter((name) => name === "thread/resume").length;
+      const draft = page.locator("#message");
+      await draft.fill("Check this passage");
+      const passage = page.getByText("Inventory checkpoint.", { exact: true });
+      await passage.evaluate((node) => node.scrollIntoView({ block: "center", behavior: "instant" }));
+      await page.locator("#jump").waitFor();
+      const top = await passage.evaluate((node) =>
+        node.getBoundingClientRect().top - node.closest("#history").getBoundingClientRect().top);
+      const checkPassage = async () => {
+        await page.waitForFunction(({ node, top }) => {
+          const box = node.getBoundingClientRect();
+          return Math.abs(box.top - node.closest("#history").getBoundingClientRect().top - top) <= box.height;
+        }, { node: await passage.elementHandle(), top }, { timeout: 3_000 });
+      };
+      await maximize.press("Enter");
+      await restore.waitFor();
+      assert(await page.locator("#catalog").isHidden());
+      assert(await page.locator("#session-divider").isHidden());
+      assert(await panel.isHidden());
+      const full = await history.boundingBox();
+      assert(Math.abs(full.width - (await page.locator("#workspace").boundingBox()).width) <= 2);
+      await checkComposerEdges(page);
+      await checkPassage();
+      await restore.press("Space");
+      await maximize.waitFor();
+      assert(await page.locator("#session-divider").isVisible());
+      assert.equal(Math.round((await page.locator("#catalog").boundingBox()).width), 490);
+      assert(await panel.isVisible());
+      sameBounds(initialBounds, await bounds());
+      await checkPassage();
+      assert.equal(await draft.inputValue(), "Check this passage");
+      assert.equal(page.url(), url);
+      assert.equal(seen.filter((name) => name === "thread/resume").length, resumes);
+    }
     notify("turn/plan/updated", { explanation: "Live plan", plan: steps });
     await panel.getByRole("heading", { name: "Plan", exact: true }).waitFor();
     assert.equal(
@@ -307,6 +348,8 @@ async function test(browser, mode) {
     if (mode === "fixed") await checkComposerEdges(page);
     await page.setViewportSize({ width: 390, height: 844 });
     await panel.waitFor({ state: "hidden" });
+    await maximize.waitFor({ state: "hidden" });
+    assert(await restore.isHidden());
     assert(
       await page.evaluate(
         () => document.documentElement.scrollWidth <= innerWidth,
@@ -349,6 +392,10 @@ async function test(browser, mode) {
         await panel.locator("#context-files").waitFor();
         sameBounds(withContext, await bounds());
       });
+      await maximize.click();
+      await page.locator("#back").click();
+      await page.locator("#conversation").waitFor({ state: "hidden" });
+      assert(await page.locator(`.session-row[data-thread-id="${id}"]`).isVisible());
     }
   } finally {
     await ctx.close();
