@@ -104,10 +104,20 @@ async function verify(browser, width) {
     await page.waitForFunction(() => document.getElementById("message").value.includes("Recorded first session"));
     assert((await field.inputValue()).startsWith("Keep the existing draft."));
     assert.equal(new URL(page.url()).searchParams.has("diff"), false);
+    const fileUpdates = await page.locator("#diff-files").evaluateHandle(list => {
+      const changes = [];
+      const observer = new MutationObserver(records => changes.push(...records));
+      observer.observe(list, { attributes: true, childList: true, subtree: true });
+      return { changes, observer };
+    });
     peer.send(JSON.stringify({ method: "item/completed", params: {
       threadId: ids[0], turnId: "review", item: { id: "stream", type: "agentMessage", text: "New reply while reviewing." },
     } }));
     await page.locator('[data-item-id="stream"]').waitFor();
+    assert.equal(await fileUpdates.evaluate(({ changes, observer }) => {
+      observer.disconnect();
+      return changes.length;
+    }), 0);
     await menu("options");
     await page.locator("#diff-source").selectOption("/example/ledger");
     await menu("options");
