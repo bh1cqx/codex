@@ -6,7 +6,7 @@ import {
   patchSourceRange,
 } from "./diff-patch.js";
 import { resolveLocalLink, worktreeComparisons, worktreeDiff } from "./diff.js";
-import { previewLineHash } from "./file-preview.js";
+import { previewEncodingLabel, previewLineHash, previewSourceRange } from "./file-preview.js";
 import { compileLiteralSearch, downloadTextFile, isCompositionKey } from "./navigation.js";
 import { installFindSelection, installViewerDisplay, revealViewerRange } from "./viewer-display.js";
 
@@ -380,6 +380,7 @@ export function installDiffPanel({
   onSelect,
   onAsk,
   onOpenFile,
+  readSourcePreview,
   listWorktrees,
   directoryLabels,
   readWorktree,
@@ -895,6 +896,7 @@ export function installDiffPanel({
   }
 
   function clearPick(message = "Select lines in one patch.") {
+    picked?.sourceRead?.abort();
     ask.parentElement.toggleAttribute(
       "data-feedback",
       message !== "Select lines in one patch.",
@@ -1061,10 +1063,24 @@ export function installDiffPanel({
     );
     const range = target && patchSourceRange(info.patch, current.rows);
     if (!range) return;
+    const encodings = gitReview.sourceEncodings;
+    const encoding = encodings && Object.hasOwn(encodings, path) ? encodings[path] : undefined;
+    if (encoding !== undefined && !previewEncodingLabel(encoding)) return;
     const { text, ...position } = range;
-    const lineHash = await previewLineHash(text);
+    const file = { ...target, ...position, lineHash: await previewLineHash(text), ...(encoding && { encoding }) };
+    if (text.includes("$Id$") && Array.isArray(gitReview?.sourceIdentPaths) &&
+        gitReview.sourceIdentPaths.includes(path)) {
+      if (!readSourcePreview || picked !== current || !currentPick()) return;
+      const read = new AbortController();
+      current.sourceRead = read;
+      const data = await readSourcePreview(file, { signal: read.signal });
+      const source = previewSourceRange(data, position);
+      // Verify the Git form, then bind the link to the expanded working text.
+      if (!source || source.text.replace(/\$Id:[^$\n]*\$/g, "$Id$") !== text) return;
+      file.lineHash = await previewLineHash(source.text);
+    }
     if (picked === current && currentPick()) {
-      current.file = { ...target, ...position, lineHash };
+      current.file = file;
       openFile.hidden = false;
     }
   }
