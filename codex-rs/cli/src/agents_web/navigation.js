@@ -5650,6 +5650,14 @@ export function installNavigator({
     show("sessions", "", catalogQueryText().trim());
   const findPrompt = byId("find-prompt");
   const readMessageSelection = installFindSelection(byId("messages"), findPrompt);
+  byId("history").addEventListener("keydown", event => {
+    if (event.defaultPrevented || isCompositionKey(event) || event.altKey || event.shiftKey ||
+        event.ctrlKey === event.metaKey || event.key.toLowerCase() !== "f" ||
+        event.target.closest("input, textarea, select, [contenteditable]:not([contenteditable=false])") ||
+        !isRenderedSession(client.state.selectedId) || findPrompt.disabled || findPrompt.hidden) return;
+    event.preventDefault();
+    if (!event.repeat) findPrompt.click();
+  });
   let pressedMessageVisit;
   findPrompt.addEventListener("pointerdown", () => {
     pressedMessageVisit = client.sessionVisit(client.state.selectedId, { allowOffline: true });
