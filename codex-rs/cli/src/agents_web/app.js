@@ -52,6 +52,7 @@ import {
   caretAt,
   inlineImagePreview,
   installFilePreview,
+  previewEncodingLabel,
   previewLineHash as sha256Text,
   rasterMime,
   rasterUrl,
@@ -2436,7 +2437,7 @@ function diffUrl(path, turnId, scope = null, git = null) {
   return url;
 }
 
-const fileRouteKeys = ["file", "line", "endLine", "lineHash", "anchor"];
+const fileRouteKeys = ["file", "line", "endLine", "lineHash", "anchor", "encoding"];
 function clearFileTarget(url) {
   for (const key of fileRouteKeys) url.searchParams.delete(key);
 }
@@ -2449,6 +2450,8 @@ function fileTarget(url) {
   )
     return null;
   const target = { path };
+  const encoding = url.searchParams.get("encoding");
+  if (encoding !== null) target.encoding = encoding;
   for (const key of ["line", "endLine"]) {
     const value = Number(url.searchParams.get(key));
     if (Number.isSafeInteger(value) && value > 0) target[key] = value;
@@ -2479,7 +2482,7 @@ function fileHref(target) {
     else url.searchParams.delete("side");
   }
   url.searchParams.set("file", target.path);
-  for (const key of ["line", "endLine", "lineHash", "anchor"])
+  for (const key of ["line", "endLine", "lineHash", "anchor", "encoding"])
     if (target[key] != null) url.searchParams.set(key, target[key]);
   url.hash = "";
   return url.href;
@@ -2568,8 +2571,11 @@ function postHostJson(path, params, signal) {
   });
 }
 async function fileRequest(operation, target, { signal } = {}) {
+  if (operation === "preview" && target.encoding !== undefined && !previewEncodingLabel(target.encoding))
+    throw new Error("Unsupported file preview encoding.");
   const response = await postHostJson(`/local-file/${operation}`, {
     path: target.path,
+    ...(operation === "preview" && target.encoding && { encoding: target.encoding }),
     ...(operation === "directories" && target.nearestParent && { nearestParent: true }),
     ...(target.lineHash !== undefined && { regularFile: true }),
   }, signal);
@@ -2611,7 +2617,7 @@ const filePreview = installFilePreview({
   hrefFor: fileHref,
   onClose: closeFile,
   onPopOut: (target) => openFileTab(target, true),
-  renderMarkdown: (text, target) => markdown(text, target.path),
+  renderMarkdown: markdown,
   canReviewWorktree: discoverWorktree,
   onReviewWorktree: openWorktreeDiff,
   reportError: showError,
@@ -2928,6 +2934,7 @@ const diffPanel = installDiffPanel({
   },
   onAsk: askAboutDiff,
   onOpenFile: openFileTab,
+  readSourcePreview: readLocalPreview,
   onClose() {
     if (diffWindow) {
       window.close();
@@ -8999,13 +9006,13 @@ function reviewFollowup(control) {
   refreshDialog();
 }
 
-function followupSuggestion(suggestion, documentPath) {
+function followupSuggestion(suggestion, documentTarget) {
   const actionable = Boolean(suggestion.prompt?.trim());
   const node = el(
     actionable ? "button" : "span",
     actionable ? "followup-suggestion" : "",
   );
-  inlineText(node, suggestion.label, documentPath, !actionable);
+  inlineText(node, suggestion.label, documentTarget, !actionable);
   if (actionable) {
     node.type = "button";
     node.dir = "auto";
@@ -9023,7 +9030,7 @@ function followupSuggestion(suggestion, documentPath) {
 function inlineText(
   parent,
   text,
-  documentPath,
+  documentTarget,
   links = true,
   citations,
   ranges = false,
@@ -9075,7 +9082,7 @@ function inlineText(
       inlineText(
         span,
         match[5] || match[7],
-        documentPath,
+        documentTarget,
         links,
         citations,
         ranges &&
@@ -9091,7 +9098,7 @@ function inlineText(
       const image = match[8] === "!" && !citation;
       if (match[8] && citation) parent.append("!");
       if (citation?.followup) {
-        parent.append(followupSuggestion(citation, documentPath));
+        parent.append(followupSuggestion(citation, documentTarget));
         offset = match.index + match[0].length;
         continue;
       }
@@ -9109,7 +9116,9 @@ function inlineText(
         ["https:", "http:"].includes(url.protocol) &&
         (!image || (!url.username && !url.password));
       const local =
-        links && resolveLocalLink(target, state?.thread?.cwd, { documentPath });
+        links && resolveLocalLink(target, state?.thread?.cwd, { documentPath: documentTarget?.path });
+      if (local && documentTarget?.encoding && local.path === documentTarget.path)
+        local.encoding = documentTarget.encoding;
       const thread = links && !image && !citation && threadLinkId(target);
       const link = thread
         ? threadAnchor(thread)
@@ -9126,7 +9135,7 @@ function inlineText(
       }
       if (image) link.dataset.imageAlt = label;
       if (citation) link.textContent = label;
-      else if (label) inlineText(link, label, documentPath, false);
+      else if (label) inlineText(link, label, documentTarget, false);
       else
         link.textContent = image ? target.split("/").at(-1) || "Image" : target;
       if (image && local) {
@@ -9231,9 +9240,9 @@ class MarkdownTableScroll extends HTMLElement {
 }
 customElements.define("markdown-table-scroll", MarkdownTableScroll);
 
-function markdown(text, documentPath, citations, ranges = false) {
+function markdown(text, documentTarget, citations, ranges = false) {
   const inline = (parent, part) =>
-    inlineText(parent, part, documentPath, true, citations, ranges);
+    inlineText(parent, part, documentTarget, true, citations, ranges);
   const body = el("div", "rich");
   const lines = String(text || "").split(/\r?\n/);
   let paragraph, quote;
@@ -9251,7 +9260,7 @@ function markdown(text, documentPath, citations, ranges = false) {
         fencedCode(
           fence[2],
           code.join("\n") + (i < lines.length && code.length ? "\n" : ""),
-          !documentPath,
+          !documentTarget,
         ),
       );
       paragraph = quote = null;
