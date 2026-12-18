@@ -10,6 +10,7 @@ use cap_fs_ext::DirExt;
 use cap_fs_ext::MetadataExt;
 use cap_std::fs::Dir;
 use codex_app_server_client::TypedRequestError;
+use codex_app_server_protocol::PatchChangeKind;
 use codex_app_server_protocol::ThreadItemPayload;
 use codex_app_server_protocol::Turn;
 use codex_app_server_protocol::TurnItemsView;
@@ -195,8 +196,18 @@ fn export_activity_cell(item: &ThreadItemPayload) -> Option<PlainHistoryCell> {
             let mut lines =
                 vec![format!("file changes: {status:?} · {} changes", changes.len()).into()];
             for change in changes {
-                lines.push(format!("{:?}: {}", change.kind, change.path).into());
-                lines.extend(change.diff.lines().map(|line| line.to_string().into()));
+                let action = match change.kind {
+                    PatchChangeKind::Add => "Add",
+                    PatchChangeKind::Delete => "Delete",
+                    PatchChangeKind::Update { .. } => "Update",
+                };
+                lines.push(format!("{action}: {}", change.display_label(None)).into());
+                lines.extend(
+                    change
+                        .diff_body()
+                        .lines()
+                        .map(|line| line.to_string().into()),
+                );
             }
             lines
         }
