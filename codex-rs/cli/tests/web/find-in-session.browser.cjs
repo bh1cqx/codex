@@ -66,7 +66,7 @@ async function check(browser, phone) {
         calls.push({ method, params });
         const send = (result) => peer.send(JSON.stringify({ id, result }));
         if (method === "initialize")
-          send({ userAgent: phone ? "test/0.178.0" : "test/0.174.0" });
+          send({ userAgent: phone ? "test/0.178.0" : "test/0.174.0", webItemTypes: phone });
         else if (method === "web/preferences/get" && phone)
           send({
             colorScheme: "light",
@@ -102,13 +102,26 @@ async function check(browser, phone) {
           } else complete();
         } else if (method === "thread/items/read") {
           assert.equal(params.deferImages, phone ? true : undefined);
-          send({ data: [{ turnId: older.id, item: older.items[0] }] });
+          assert.equal(params.webItemTypes, phone ? true : undefined);
+          const item = older.items[0];
+          send({ data: [{ turnId: older.id, item: phone ? { id: item.id, type: item.type } : item }] });
         } else if (method === "thread/searchOccurrences") {
           if (params.threadId === first.id) {
             send({ data: [], nextCursor: null });
             return true;
           }
-          if (params.cursor === "third" && failThirdPage) {
+          if (params.role === "assistant" && !params.cursor) {
+            send({
+              data: [{ turnId: "old-prompt", itemId: "question", role: "user" }],
+              nextCursor: "first-answer",
+            });
+            return true;
+          }
+          if (params.cursor === "third") {
+            send({ data: [], nextCursor: "third-answer" });
+            return true;
+          }
+          if (params.cursor === "third-answer" && failThirdPage) {
             failThirdPage = false;
             peer.send(
               JSON.stringify({
@@ -122,7 +135,7 @@ async function check(browser, phone) {
             send({ data: [], nextCursor: phone ? "fourth" : "second" });
             return true;
           }
-          const index = params.cursor === "third" ? 2 : params.cursor ? 1 : 0;
+          const index = params.cursor === "third-answer" ? 2 : params.cursor === "second" ? 1 : 0;
           const message = older.items[0];
           const lookingForPassage = params.searchTerm === passage;
           const match = [
@@ -289,6 +302,8 @@ async function check(browser, phone) {
     });
     const author = chooser.locator("#navigator-author select");
     await author.selectOption("agentMessage");
+    await options.first().waitFor();
+    assert.deepEqual(occurrences().slice(-2).map((q) => q.params.cursor), [null, "first-answer"]);
     await press(more);
     await options.nth(1).waitFor();
     await press(options.nth(1));
@@ -374,7 +389,7 @@ async function check(browser, phone) {
     await options.nth(2).waitFor();
     assert.deepEqual(
       occurrences().slice(searches).map((q) => q.params.cursor),
-      ["third", "third"],
+      ["third", "third-answer", "third-answer"],
     );
     assert.equal(await options.nth(1).getAttribute("aria-selected"), "true");
     assert.equal(await options.nth(2).locator("mark").textContent(), "cerULEan");
