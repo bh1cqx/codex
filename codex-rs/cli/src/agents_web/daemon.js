@@ -9017,8 +9017,6 @@ export function createAgentClient({
       limit: 25,
     });
     current();
-    if (cursor && page.nextCursor === cursor)
-      throw new Error("Codex returned a repeated search cursor.");
     if (role === "all" || !page.data.length) return page;
     const types = new Map();
     for (const hit of page.data) {
