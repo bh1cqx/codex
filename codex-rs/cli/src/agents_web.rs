@@ -246,8 +246,9 @@ impl WebState {
             format!("127.0.0.1:{port}")
         };
         let map_hash = STANDARD.encode(Sha256::digest(ASSET_MANIFEST.import_map.as_bytes()));
+        let boot_hash = STANDARD.encode(Sha256::digest(BOOT_SCRIPT.as_bytes()));
         let content_policy = format!(
-            "default-src 'none'; script-src 'self' 'sha256-{map_hash}'; style-src 'self'; img-src 'self' data:; font-src 'self'; connect-src 'self' ws://{authority}; frame-ancestors 'none'; base-uri 'none'; form-action 'none'"
+            "default-src 'none'; script-src 'self' 'sha256-{map_hash}' 'sha256-{boot_hash}'; style-src 'self'; img-src 'self' data:; font-src 'self'; connect-src 'self' ws://{authority}; frame-ancestors 'none'; base-uri 'none'; form-action 'none'"
         ).parse()?;
         let auth = policy_from_settings(&WebsocketAuthSettings {
             config: Some(WebsocketAuthConfig::CapabilityToken {
@@ -364,6 +365,7 @@ fn routes(state: Arc<WebState>) -> Router {
 }
 
 const INDEX_HTML: &str = include_str!("agents_web/index.html");
+const BOOT_SCRIPT: &str = include_str!("agents_web/boot.js");
 const STYLESHEET: &str = concat!(
     include_str!("agents_web/style.css"),
     "\n",
@@ -493,6 +495,7 @@ static UI_REVISION: LazyLock<String> = LazyLock::new(|| {
         ("pinned-section", PINNED_THREAD_SECTION_ID),
         ("/style.css", STYLESHEET),
         ("import-map", ASSET_MANIFEST.import_map.as_str()),
+        ("boot", BOOT_SCRIPT),
     ]
     .into_iter()
     .chain(modules)
@@ -544,7 +547,7 @@ static HTML_ASSETS: LazyLock<[StaticAsset; 4]> = LazyLock::new(|| {
         .replace(
             r#"<script type="module" src="/app.js">"#,
             &format!(
-                r#"<script type="importmap">{}</script><script type="module" src="{}">"#,
+                r#"<script>{BOOT_SCRIPT}</script><script type="importmap">{}</script><script id="browser-app" type="module" src="{}">"#,
                 ASSET_MANIFEST.import_map, ASSET_MANIFEST.urls["/app.js"]
             ),
         );

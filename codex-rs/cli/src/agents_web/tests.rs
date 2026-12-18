@@ -41,7 +41,17 @@ async fn document_pins_its_stylesheet_and_module_graph() -> anyhow::Result<()> {
         .split_once("</script>")
         .context("import map end")?;
     let hash = STANDARD.encode(Sha256::digest(map));
-    assert!(csp.contains(&format!("script-src 'self' 'sha256-{hash}';")));
+    let boot = html
+        .split_once("<script>")
+        .context("boot script")?
+        .1
+        .split_once("</script>")
+        .context("boot script end")?
+        .0;
+    let boot_hash = STANDARD.encode(Sha256::digest(boot));
+    assert!(csp.contains(&format!(
+        "script-src 'self' 'sha256-{hash}' 'sha256-{boot_hash}';"
+    )));
     let map: Value = serde_json::from_str(map)?;
     let imports = map["imports"].as_object().context("module imports")?;
     assert_eq!(imports.len(), JS_MODULES.len());
