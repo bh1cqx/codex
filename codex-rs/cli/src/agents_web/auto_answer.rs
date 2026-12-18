@@ -51,6 +51,9 @@ pub(super) fn start(state: Arc<WebState>) -> JoinHandle<()> {
 }
 
 async fn watch(state: Arc<WebState>, thread: ThreadId, activation: &Run) {
+    let Some(worker) = state.admit_request() else {
+        return;
+    };
     let mut retry = Duration::from_secs(1);
     loop {
         let Ok(Some(mut run)) = state.auto_answers.get(thread) else {
@@ -60,7 +63,7 @@ async fn watch(state: Arc<WebState>, thread: ThreadId, activation: &Run) {
             return;
         }
         let connected = tokio::time::Instant::now();
-        if let Err(error) = listen(&state, thread, &mut run).await {
+        if let Err(error) = listen(&state, thread, &mut run, worker.task_tracker()).await {
             tracing::debug!(%thread, %error, "auto-answer subscription interrupted");
         }
         if connected.elapsed() >= Duration::from_secs(30) {
@@ -453,6 +456,7 @@ impl Session {
         run: &mut Run,
         peer: &mut DaemonRpc,
         raw: &str,
+        tasks: &TaskTracker,
     ) -> anyhow::Result<Step> {
         let env: DaemonEnvelope = serde_json::from_str(raw)?;
         let Some(method) = env.method else {
@@ -534,7 +538,7 @@ impl Session {
                             let service = Arc::clone(state);
                             let turn = turn.clone();
                             let item = item.clone();
-                            tokio::spawn(async move {
+                            tasks.spawn(async move {
                                 if let Ok(confirmed) = async_replies::verify_recorded(
                                     &service.socket,
                                     thread,
@@ -644,7 +648,12 @@ impl Session {
     }
 }
 
-async fn listen(state: &Arc<WebState>, thread: ThreadId, run: &mut Run) -> anyhow::Result<()> {
+async fn listen(
+    state: &Arc<WebState>,
+    thread: ThreadId,
+    run: &mut Run,
+    tasks: &TaskTracker,
+) -> anyhow::Result<()> {
     let mut peer = DaemonRpc::new_with_human_approval(&state.socket, CLIENT, false).await?;
     if answer_choices::read_owner(&mut peer).await? != run.owner {
         state.auto_answers.finish(thread, run)?;
@@ -721,7 +730,7 @@ async fn listen(state: &Arc<WebState>, thread: ThreadId, run: &mut Run) -> anyho
         let step = tokio::select! {
             biased;
             frame = peer.socket.next() => match frame.transpose()? {
-                Some(DaemonMessage::Text(raw)) => session.receive(state,run,&mut peer,&raw).await?,
+                Some(DaemonMessage::Text(raw)) => session.receive(state,run,&mut peer,&raw,tasks).await?,
                 None | Some(DaemonMessage::Close(_)) => Step::Reconnect,
                 _ => Step::Wait,
             },
