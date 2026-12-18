@@ -48,6 +48,33 @@ test("literal case-sensitive matches retain original Unicode offsets for short a
   assert.equal(literalSearchRanges(long, query).starts.length, 3);
 });
 
+test("whole words exclude Unicode identifier neighbors and respect Match case", () => {
+  for (const query of ["port", "port".repeat(513)]) {
+    const prefix = [
+      "re" + query, query + "_name", query + "2",
+      "𐐀" + query, query + "字", query + "\u0301", "\u0301" + query,
+    ].join(" ") + " 🙂";
+    const text = prefix + query + "." + query.toUpperCase();
+    const first = prefix.length, second = first + query.length + 1;
+    assert.deepEqual(literalSearchRanges(text, query, { wholeWords: true }), {
+      starts: [first, second], ends: [first + query.length, text.length],
+    });
+    assert.deepEqual(literalSearchRanges(text, query, { wholeWords: true, caseSensitive: true }), {
+      starts: [first], ends: [first + query.length],
+    });
+  }
+});
+
+test("a rejected whole-word candidate can overlap the next literal match", () => {
+  for (const query of ["a-a", "a-".repeat(128) + "a", "a-".repeat(1024) + "a"]) {
+    const text = "x" + query + "-a " + query + "-a";
+    const second = query.length + 4;
+    assert.deepEqual(literalSearchRanges(text, query, { wholeWords: true }), {
+      starts: [3, second], ends: [3 + query.length, second + query.length],
+    });
+  }
+});
+
 test("loaded matches map the first locale-lowercase match back to its original UTF-16 span", () => {
   const range = (text, query, locale = "en-US") =>
     loadedMessageMatch(text, query.toLocaleLowerCase(locale), locale);
