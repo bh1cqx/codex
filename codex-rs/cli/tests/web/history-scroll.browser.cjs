@@ -574,7 +574,24 @@ async function verifyAnswerNavigation(browser) {
     await menu.click();
     await page.getByRole("menuitem", { name: "Next answer", exact: true }).click();
     await history.locator('.message[data-item-id="final"]:focus').waitFor();
+    const filter = page.getByRole("menuitemcheckbox", { name: "Answers only" });
+    const full = page.getByRole("button", { name: "Show full history" });
+    await menu.click();
+    assert.equal(await filter.getAttribute("aria-checked"), "false");
+    await filter.click();
+    await full.waitFor();
+    assert.equal(await history.locator('[data-item-id="note"]').count(), 0);
+    assert.equal(await history.locator("[data-answer]").count(), 3);
+    await menu.click();
+    assert.equal(await filter.getAttribute("aria-checked"), "true");
+    await filter.press("Escape");
+    await history.focus();
+    await page.keyboard.press("Alt+a");
+    await history.locator('[data-item-id="note"]').waitFor();
+    assert(await full.isHidden());
     await page.locator("#message").focus();
+    await page.keyboard.press("Alt+a");
+    assert(await full.isHidden());
     await page.keyboard.press("Alt+k");
     assert(await page.locator("#message").evaluate(node => node === document.activeElement));
   } finally {
