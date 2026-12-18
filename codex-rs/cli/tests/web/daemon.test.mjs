@@ -4975,6 +4975,73 @@ test("a session owned by a separate daemon opens read-only with saved history", 
   await assert.rejects(client.send("test"), /read-only/);
 });
 
+test("reopening a saved session keeps its history until a verified replacement arrives", async (t) => {
+  const working = turn("active", [], "inProgress");
+  const stopped = turn("stopped", [], "interrupted");
+  let resume, ownerBusy = true, history = page([working, stopped]);
+  const { client, peer } = await fixture(t, (p, q) => {
+    if (q.method === "thread/resume") {
+      if (ownerBusy) p.receive({ id: q.id, error: { message: "thread a already has an active writer" } });
+      else resume = q;
+    } else if (q.method === "thread/turns/list") p.respond(q, history);
+    else return;
+    return true;
+  }, { singleThreadId: "a" });
+  await until(() => client.showingSavedHistory);
+  assert.equal(client.state.activeTurnId, null);
+  assert.match(client.state.error, /Another process has this session open/);
+  assert.deepEqual(client.state.turns, [stopped, working]);
+
+  history = { data: null, nextCursor: null };
+  await assert.rejects(client.reopenSavedHistory(), /valid session history/);
+  assert.deepEqual(client.state.turns, [stopped, working]);
+  assert.equal(client.state.sessionUnavailable, null);
+  assert.equal(client.state.loadingThread, false);
+  assert.ok(client.showingSavedHistory);
+
+  history = page([turn("active"), stopped]);
+  await client.reopenSavedHistory();
+  assert.deepEqual(client.state.turns, [stopped, turn("active")]);
+  assert.ok(client.showingSavedHistory);
+  await assert.rejects(client.send("unavailable"), /read-only/);
+
+  ownerBusy = false;
+  const reopened = client.reopenSavedHistory();
+  await until(() => resume);
+  assert.throws(() => client.reopenSavedHistory(), /connected saved session/);
+  assert.deepEqual(client.state.turns, [stopped, turn("active")]);
+  peer.respond(resume, { thread: row("a"), initialTurnsPage: page([turn("next", [], "inProgress"), ...history.data]) });
+  peer.notify("turn/completed", { threadId: "a", turn: turn("next") });
+  await reopened;
+  assert.ok(!client.showingSavedHistory);
+  assert.equal(client.state.error, null);
+  assert.equal(client.state.activeTurnId, null);
+  assert.deepEqual(client.state.turns, [stopped, turn("active"), turn("next")]);
+});
+
+test("an account change drops an outstanding saved history reopen", async (t) => {
+  let held, initial = true;
+  const { client, peer } = await fixture(t, (p, q) => {
+    if (q.method === "thread/resume") {
+      if (initial) p.receive({ id: q.id, error: { message: "External writer" } });
+      else held = q;
+    } else if (q.method === "thread/turns/list") p.respond(q, page([turn("first")]));
+    else return;
+    return true;
+  });
+  await client.openThread("a");
+  initial = false;
+  const reopen = client.reopenSavedHistory();
+  await until(() => held);
+  peer.notify("account/updated", {});
+  peer.respond(held, { thread: row("a"), initialTurnsPage: page([turn("stale")]) });
+  await reopen;
+  assert.equal(client.showingSavedHistory, false);
+  assert.equal(client.state.loadingThread, false);
+  assert.ok(!client.state.turns.some((item) => item.id === "stale"));
+  assert.throws(() => client.reopenSavedHistory(), /connected saved session/);
+});
+
 test("moves queued IDs across pages while preserving hidden slots and rejecting stale ownership", async (t) => {
   const retryId = "00000000-0000-4000-8000-000000000001";
   const rowFor = (id, text = id) => ({
