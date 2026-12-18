@@ -1361,8 +1361,9 @@ export function installFilePreview({
       }
       reading = true;
       try {
-        const data = await read(target, { signal: job.signal });
+        const data = await read(target, { signal: job.signal, previous: source });
         if (job.signal.aborted || !panel.open) return;
+        if (source && source === data) return;
         if (
           !data ||
           typeof data.name !== "string" ||
@@ -1377,7 +1378,7 @@ export function installFilePreview({
           problem();
           resume = null;
           await render(restore);
-        }
+        } else source.previewRevision = data.previewRevision;
       } catch (error) {
         if (job.signal.aborted || !panel.open || pending) return;
         if (source) resume = readingPlace(pane, false, scrolledBlock);
