@@ -9,7 +9,6 @@ use pretty_assertions::assert_eq;
 
 #[test]
 fn curated_repo_sync_stays_deferred_for_remote_chatgpt_catalog() {
-    CURATED_REPO_SYNC_STARTED.store(false, std::sync::atomic::Ordering::SeqCst);
     let tmp = TempDir::new().unwrap();
     let config = PluginsConfigInput::new(
         unrestricted_config_layer_stack(),
@@ -31,7 +30,40 @@ fn curated_repo_sync_stays_deferred_for_remote_chatgpt_catalog() {
         &config, /*on_effective_plugins_changed*/ None,
     );
 
-    assert!(!CURATED_REPO_SYNC_STARTED.load(std::sync::atomic::Ordering::SeqCst));
+    assert!(manager.curated_sync.lock().unwrap().worker.is_none());
+}
+
+#[tokio::test]
+async fn last_curated_sync_user_cancels_a_worker_waiting_for_another_process() {
+    let home = TempDir::new().unwrap();
+    fs::create_dir(home.path().join(".tmp")).unwrap();
+    let lock = fs::File::create(home.path().join(".tmp/plugins.sync.lock")).unwrap();
+    lock.lock().unwrap();
+
+    let first = Arc::new(test_plugins_manager(home.path().to_path_buf()));
+    let second = Arc::new(test_plugins_manager(home.path().to_path_buf()));
+    first.start_curated_repo_sync(test_http_client_factory(), None);
+    second.start_curated_repo_sync(test_http_client_factory(), None);
+    let run = Arc::downgrade(first.curated_sync.lock().unwrap().worker.as_ref().unwrap());
+    assert!(run.ptr_eq(&Arc::downgrade(
+        second.curated_sync.lock().unwrap().worker.as_ref().unwrap()
+    )));
+
+    first.shutdown_curated_repo_sync().await;
+    assert!(run.upgrade().is_some());
+    let shutdown = second.shutdown_curated_repo_sync();
+    assert!(run.upgrade().is_none());
+    tokio::time::timeout(std::time::Duration::from_secs(3), async {
+        tokio::join!(shutdown, second.shutdown_curated_repo_sync());
+    })
+    .await
+    .expect("cancel without acquiring the other process's file lock");
+    assert!(!curated_plugins_repo_path(home.path()).exists());
+
+    let next = Arc::new(test_plugins_manager(home.path().to_path_buf()));
+    next.start_curated_repo_sync(test_http_client_factory(), None);
+    assert!(next.curated_sync.lock().unwrap().worker.is_some());
+    next.shutdown_curated_repo_sync().await;
 }
 
 #[tokio::test]
