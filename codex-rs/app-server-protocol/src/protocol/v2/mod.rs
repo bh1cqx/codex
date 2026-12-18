@@ -81,6 +81,8 @@ pub use remote_control::*;
 pub use review::*;
 pub use rollout::*;
 pub use shared::*;
+pub use thread::ThreadResumeResponse as PagedThreadResumeResponse;
+pub use thread::TurnsPage as ThreadResumeTurnsPage;
 pub use thread::*;
 pub use thread_attachment::*;
 pub use thread_data::*;
@@ -92,6 +94,10 @@ pub use turn::*;
 pub use turn_metadata::*;
 pub use user_verification::*;
 pub use windows_sandbox::*;
+
+/// Default resume shape for clients that request inline images.
+pub type ThreadResumeResponse = PagedThreadResumeResponse<TurnsPage>;
+pub type TurnsPage = ThreadResumeTurnsPage<Vec<Turn>>;
 
 #[cfg(test)]
 mod tests;

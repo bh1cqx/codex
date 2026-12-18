@@ -27,7 +27,10 @@ pub(super) enum Projection {
 }
 
 impl Projection {
-    pub(super) fn take(req: &mut JSONRPCRequest) -> Result<Option<Self>, &'static str> {
+    pub(super) fn take(
+        req: &mut JSONRPCRequest,
+        matching_daemon_build: bool,
+    ) -> Result<Option<Self>, &'static str> {
         if req.method == "thread/items/read" {
             return match req
                 .params
@@ -64,6 +67,9 @@ impl Projection {
             Some(Value::Bool(true)) => true,
             _ => return Err("Invalid saved image option."),
         };
+        if images && matching_daemon_build {
+            fields.insert("deferImages".into(), Value::Bool(true));
+        }
         match output {
             None | Some(Value::Bool(false)) if !images => Ok(None),
             None | Some(Value::Bool(false)) => Ok(Some(Self::Snapshot {
@@ -281,6 +287,35 @@ mod tests {
     }
 
     #[test]
+    fn requests_native_image_deferral_only_from_matching_daemons() {
+        for matching in [false, true] {
+            for method in ["thread/resume", "thread/turns/list"] {
+                let page = json!({"itemsView":"full","webSavedImages":true});
+                let params = if method == "thread/resume" {
+                    json!({"threadId":"t","initialTurnsPage":page})
+                } else {
+                    page
+                };
+                let mut request: JSONRPCRequest =
+                    serde_json::from_value(json!({"id":1,"method":method,"params":params}))
+                        .unwrap();
+                let mut tab = BrowserTab {
+                    matching_daemon_build: matching,
+                    ..Default::default()
+                };
+                tab.prepare_request(&mut request).unwrap();
+                let params = request.params.unwrap();
+                let page = params.get("initialTurnsPage").unwrap_or(&params);
+                assert_eq!(
+                    page.get("deferImages"),
+                    matching.then(|| Value::Bool(true)).as_ref()
+                );
+                assert!(page.get("webSavedImages").is_none());
+            }
+        }
+    }
+
+    #[test]
     fn saved_output_resumes_atomically_and_only_defers_eligible_results() {
         let mut tab = BrowserTab::default();
         let mut request: JSONRPCRequest = serde_json::from_value(json!({"id":4,"method":"thread/resume","params":{
@@ -329,7 +364,7 @@ mod tests {
             serde_json::from_value(json!({"id":"read","method":"thread/turns/list","params":{
           "cursor":"older","webToolOutput":{"turnId":"t","itemIds":["a"]}}}))
             .unwrap();
-        let plan = Projection::take(&mut req).unwrap().unwrap();
+        let plan = Projection::take(&mut req, false).unwrap().unwrap();
         assert_eq!(req.params.unwrap(), json!({"cursor":"older"}));
         let item = command("a", "completed", "original");
         let raw = json!({"id":"read","result":{"data":[{"id":"other","items":[command("a","completed","other")]},{"id":"t","items":[item,command("b","completed","unrequested")]}],"nextCursor":"more"}});
