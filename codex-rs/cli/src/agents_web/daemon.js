@@ -4635,7 +4635,8 @@ export function createAgentClient({
         if (deviceIds.has(row.id) && catalogSearch.ids.has(row.id)) found.set(row.id, row);
     }
     const missing = ids.filter(id => !stored.has(id) && !found.has(id));
-    for (let i = 0; acceptsListIds && i < missing.length; i += THREAD_LIST_ID_LIMIT) {
+    // A failed named-source metadata probe can still leave interactive ID lookups available.
+    for (let i = 0; i < missing.length; i += THREAD_LIST_ID_LIMIT) {
       let chunk = missing.slice(i, i + THREAD_LIST_ID_LIMIT);
       for (const kinds of [NAMED_SOURCES, SOURCES[0]]) {
         if (!chunk.length) break;
@@ -6037,14 +6038,15 @@ export function createAgentClient({
     state.threads = rows;
   }
 
-  function mergeCatalogSearchRows(rows, hits) {
+  function mergeCatalogSearchRows(rows, hits, pinnedIds) {
     if (catalogSearch) {
       const { ids, extra } = catalogSearch;
       extra.clear();
       for (const row of hits) {
         if (ids.has(row.id) && !rows.has(row.id)) {
           extra.add(row.id);
-          rows.set(row.id, row);
+          rows.set(row.id, pinnedIds && row.isPinned !== pinnedIds.has(row.id)
+            ? { ...row, isPinned: pinnedIds.has(row.id) } : row);
         }
       }
     }
@@ -6617,7 +6619,7 @@ export function createAgentClient({
         catalogPeer = peer;
         state.catalogStatus = "ready";
         replaceCatalogRows(
-          mergeCatalogSearchRows(rows, state.threads),
+          mergeCatalogSearchRows(rows, state.threads, pinnedIds),
           batch.previous,
         );
         const parent = rows.get(state.mainId);
@@ -8071,13 +8073,18 @@ export function createAgentClient({
   }
 
   async function editLocalPins(local, update) {
+    let edited;
     await editDevicePins(local.scope, ids => {
-      if (devicePins !== local || !local.ready) throw new Error(PINS_CHANGED);
-      return update(ids);
+      if (devicePins !== local || !local.scope) throw new Error(PINS_CHANGED);
+      const next = update(ids);
+      edited = next !== ids;
+      return next;
     });
     if (devicePins !== local) return;
-    try { local.channel?.postMessage(null); }
-    catch { local.channel?.close(); local.channel = null; }
+    if (edited && local.channel) {
+      try { local.channel.postMessage(null); }
+      catch { local.channel.close(); local.channel = null; }
+    }
     try { await reloadDevicePins(local); }
     catch { throw new Error("The change was saved on this device. Refresh the session list to confirm the order."); }
   }
@@ -8095,7 +8102,8 @@ export function createAgentClient({
         return ids.filter(id => id !== threadId);
       });
     }
-    const local = devicePins?.ready && devicePins.ids.has(threadId) ? devicePins : null;
+    if (!pinned && !devicePins) loadDevicePinScope(true);
+    const local = devicePins;
     const sectionId = pinned ? pinnedSectionId : null;
     const peer = socket,
       account = catalogAccount;
@@ -8110,8 +8118,16 @@ export function createAgentClient({
     ) {
       notify("thread/section/changed", { threadId, sectionId }, true);
     }
-    if (!pinned && local && devicePins === local && peer === socket && account === catalogAccount)
-      await editLocalPins(local, ids => ids.filter(id => id !== threadId));
+    if (!pinned && local && devicePins === local) {
+      await local.loading;
+      if (devicePins === local && local.scope && peer === socket && account === catalogAccount) {
+        try {
+          await editLocalPins(local, ids => ids.includes(threadId) ? ids.filter(id => id !== threadId) : ids);
+        } catch (error) {
+          throw new Error(`Shared pin removed. ${error.message}`);
+        }
+      }
+    }
   }
 
   function pinnedEndpoints(threadId) {
