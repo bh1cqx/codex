@@ -39,6 +39,16 @@ export function hostFolderPath(text, base, root) {
   return parent + (/[\\/]$/.test(parent) ? "" : "\\") + (rooted ? text.slice(1) : text);
 }
 
+export function matchingFolders(data, query, previous) {
+  if (!query) return data.directories;
+  let folders = data.directories;
+  if (previous?.data === data) {
+    if (previous.query === query) return previous.matches;
+    if (query.includes(previous.query)) folders = previous.matches;
+  }
+  return folders.filter(folder => folderSearchText(folder.name).includes(query));
+}
+
 export function folderFilterChoice(matches, text) {
   if (!text || !matches.length) return null;
   if (matches.length === 1) return { index: 0, open: true };
@@ -312,9 +322,7 @@ export function installDirectoryPicker({ list, displayPath, activate, icon }) {
     const owner = visit, data = owner?.data;
     if (!data) return;
     const query = folderSearchText(filter.value);
-    const cached = owner.listing;
-    const matches = cached?.data === data && cached.query === query ? cached.matches :
-      data.directories.filter(folder => folderSearchText(folder.name).includes(query));
+    const matches = matchingFolders(data, query, owner.listing);
     const previousIndex = returning?.child ? matches.findIndex(folder => folder.path === returning.child) : -1;
     const range = folderRange(matches.length, first, visible, previousIndex, preserveWindowSize);
     const listing = owner.listing = { ...range, data, query, matches };
