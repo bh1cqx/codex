@@ -746,6 +746,7 @@ export function installFilePreview({
     findForm = $("find-form"),
     query = $("query"),
     matchCase = $("find-case"),
+    wholeWords = $("find-words"),
     findCount = $("find-count").appendChild(document.createTextNode(""));
   const readFindSelection = installFindSelection(pane, find);
   let searchBody,
@@ -779,6 +780,7 @@ export function installFilePreview({
     if (query.value) searchBody ??= previewSearchText(pane);
     matches = literalSearchRanges(searchBody?.text ?? "", query.value, {
       caseSensitive: matchCase.checked,
+      wholeWords: wholeWords.checked,
     });
     if (previousOffset !== undefined && matches.starts.length) {
       const offset = updatedTextOffset(previousText, searchBody.text, previousOffset);
@@ -813,6 +815,7 @@ export function installFilePreview({
       searchBody = null;
       query.value = "";
       matchCase.checked = false;
+      wholeWords.checked = false;
       searchPreview(false);
       if (restoreFocus) find.focus({ preventScroll: true });
     }
@@ -843,12 +846,12 @@ export function installFilePreview({
     matchIndex = 0;
     searchPreview(true);
   };
-  matchCase.onchange = () => {
+  wholeWords.onchange = matchCase.onchange = () => {
     const previousOffset = matches.starts[matchIndex];
     matchIndex = 0;
     searchPreview(true, searchBody?.text, previousOffset);
   };
-  matchCase.onkeydown = query.onkeydown = (event) => {
+  wholeWords.onkeydown = matchCase.onkeydown = query.onkeydown = (event) => {
     if (event.key !== "Enter" || isCompositionKey(event)) return;
     event.preventDefault();
     stepFind(event.shiftKey ? -1 : 1);
