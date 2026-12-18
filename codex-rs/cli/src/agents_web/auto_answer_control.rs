@@ -180,7 +180,11 @@ pub(super) struct View {
 }
 
 impl Change {
-    pub(super) async fn apply(self, state: Arc<WebState>) -> anyhow::Result<View> {
+    pub(super) async fn apply(
+        self,
+        state: Arc<WebState>,
+        tasks: &tokio_util::task::TaskTracker,
+    ) -> anyhow::Result<View> {
         let thread = self.thread;
         match self.action {
             Action::Read => (),
@@ -207,7 +211,7 @@ impl Change {
                     && current.guided
                     && current.turn_id.is_some()
                 {
-                    tokio::spawn(async move {
+                    tasks.spawn(async move {
                         let _ = withdraw_guidance(&state, thread, &current).await;
                     });
                 }
@@ -263,6 +267,46 @@ mod tests {
     use crate::agents_web::BrowserRequest;
     use crate::agents_web::client_message;
     use crate::agents_web::forward_daemon;
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn idle_restart_waits_for_guidance_withdrawal_after_the_browser_leaves()
+    -> anyhow::Result<()> {
+        let home = tempfile::tempdir()?;
+        let path = home.path().join("daemon.sock");
+        let listener = tokio::net::UnixListener::bind(&path)?;
+        let state = Arc::new(WebState::new(
+            &path,
+            1,
+            "fixture",
+            home.path(),
+            home.path(),
+        )?);
+        let thread = ThreadId::new();
+        let mut run = Run::new("owner".into(), Some("active".into()));
+        run.guided = true;
+        let run = state.auto_answers.enable(thread, run)?;
+        let connection = state.admit_request().context("browser connection")?;
+        Change {
+            thread,
+            owner: run.owner.clone(),
+            action: Action::Disable(run),
+        }
+        .apply(Arc::clone(&state), connection.task_tracker())
+        .await?;
+        drop(connection);
+        assert!(state.auto_answers.get(thread)?.is_none());
+        let (peer, _) = listener.accept().await?;
+        assert!(!state.close_if_idle());
+        drop(peer);
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            while !state.close_if_idle() {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await?;
+        Ok(())
+    }
 
     #[test]
     fn auto_answer_only_controls_the_verified_writable_saved_attachment() -> anyhow::Result<()> {

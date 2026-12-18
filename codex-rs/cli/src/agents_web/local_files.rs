@@ -59,6 +59,7 @@ const PREVIEW_REVISION_HEADER: &str = "x-codex-preview-revision";
 const DIRECTORY_ENTRIES: usize = 200;
 const ARCHIVE_DEPTH: usize = 128;
 const CHUNK_BYTES: usize = 64 * 1024;
+const MAX_FILE_WORKERS: usize = 8;
 const TICKET_LIFETIME: Duration = Duration::from_secs(60);
 
 pub(super) struct Downloads {
@@ -66,11 +67,22 @@ pub(super) struct Downloads {
     pub(super) workers: Arc<Semaphore>,
 }
 
+impl Downloads {
+    #[cfg(any(unix, test))]
+    pub(super) fn busy(&self) -> bool {
+        let now = Instant::now();
+        self.workers.available_permits() < MAX_FILE_WORKERS
+            || self.pending.lock().map_or(true, |tickets| {
+                tickets.values().any(|(expires, _)| *expires > now)
+            })
+    }
+}
+
 impl Default for Downloads {
     fn default() -> Self {
         Self {
             pending: Mutex::new(HashMap::new()),
-            workers: Arc::new(Semaphore::new(8)),
+            workers: Arc::new(Semaphore::new(MAX_FILE_WORKERS)),
         }
     }
 }
