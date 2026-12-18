@@ -545,6 +545,43 @@ async function verify(browser, width) {
     await context.close();
   }
 }
+async function verifyAnswerNavigation(browser) {
+  const page = await browser.newPage({ viewport: { width: 1050, height: 760 } });
+  const reply = (id, phase) => ({ id, type: "agentMessage", phase, text: (id + " answer. ").repeat(80) });
+  const turns = [
+    { id: "recent", status: "completed", items: [
+      reply("partial", "partial_answer"), reply("note", "commentary"), reply("final", "final_answer"),
+    ] },
+    { id: "earlier", status: "completed", items: [reply("legacy")] },
+  ];
+  try {
+    await fixture([threadId], ({ method, id, peer }) => {
+      if (method !== "thread/resume" && method !== "thread/read") return false;
+      const thread = { id: threadId, name: "Sample", cwd: "/sample", historyMode: "paginated",
+        status: { type: "idle" }, canAcceptDirectInput: true };
+      peer.send(JSON.stringify({ id, result: { thread, initialTurnsPage: { data: turns, nextCursor: null } } }));
+      return true;
+    })(page);
+    await page.goto(origin + "/?thread=" + threadId + "#token=test");
+    const history = page.locator("#history");
+    await history.locator('[data-item-id="final"]').waitFor();
+    await history.focus();
+    for (const [key, id] of [["k", "final"], ["k", "partial"], ["k", "legacy"], ["j", "partial"]]) {
+      await page.keyboard.press("Alt+" + key);
+      await history.locator(`.message[data-item-id="${id}"]:focus`).waitFor();
+    }
+    const menu = page.locator("#thread-actions");
+    await menu.click();
+    await page.getByRole("menuitem", { name: "Next answer", exact: true }).click();
+    await history.locator('.message[data-item-id="final"]:focus').waitFor();
+    await page.locator("#message").focus();
+    await page.keyboard.press("Alt+k");
+    assert(await page.locator("#message").evaluate(node => node === document.activeElement));
+  } finally {
+    await page.close();
+  }
+}
+
 if (require.main === module)
   (async () => {
     const engine = process.argv.includes("--webkit") ? webkit : chromium;
@@ -555,6 +592,7 @@ if (require.main === module)
     );
     try {
       await checkEmptyFollow(browser);
+      await verifyAnswerNavigation(browser);
       for (const width of [390, 1280]) await verify(browser, width);
     } finally {
       await browser.close();

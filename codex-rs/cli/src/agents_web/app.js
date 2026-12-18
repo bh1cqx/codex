@@ -11352,13 +11352,16 @@ pinnedPrompt.onclick = () => {
   prompt.tabIndex = -1;
   prompt.focus({ preventScroll: true });
   prompt.scrollIntoView({ block: "start", inline: "nearest" });
-  updatePinnedPrompt();
-  if (!pinnedPrompt.hidden) {
-    const overlap = pinnedPrompt.getBoundingClientRect().bottom - prompt.getBoundingClientRect().top;
-    if (overlap > 0) scroller.scrollTop -= overlap;
-  }
+  revealBelowPinnedPrompt(prompt);
   $("jump").hidden = false;
 };
+function revealBelowPinnedPrompt(row) {
+  updatePinnedPrompt();
+  if (!pinnedPrompt.hidden) {
+    const overlap = pinnedPrompt.getBoundingClientRect().bottom - row.getBoundingClientRect().top;
+    if (overlap > 0) scroller.scrollTop -= overlap;
+  }
+}
 
 let followingLatest = true;
 const newHistoryMessages = new Set();
@@ -11822,11 +11825,104 @@ async function jumpToTurn(id, point, valid = () => true, close = () => {}) {
   }
   dest.tabIndex = -1;
   dest.focus({ preventScroll: true });
-  dest.scrollIntoView({ block: point.itemId ? "center" : "start" });
+  dest.scrollIntoView({ block: point.itemId && !point.answer ? "center" : "start" });
+  if (point.answer) revealBelowPinnedPrompt(dest);
   if (target) revealViewerRange(target, scroller);
   $("jump").hidden = false;
   return true;
 }
+
+function isNavigableAnswer(item) {
+  return item.type === "agentMessage" && item.phase !== "commentary" && item.delivery !== "async" &&
+    Boolean(item.text?.trim()) && !isAsyncQuestionOnly(item);
+}
+
+let pendingAnswerJump;
+function cancelAnswerNavigation() {
+  if (pendingAnswerJump != null) {
+    pendingAnswerJump = null;
+    historyNavigation++;
+  }
+}
+document.addEventListener("pointerdown", cancelAnswerNavigation, { capture: true, passive: true });
+scroller.addEventListener("wheel", cancelAnswerNavigation, { passive: true });
+document.addEventListener("focusin", event => {
+  if (!scroller.contains(event.target)) cancelAnswerNavigation();
+});
+
+async function jumpToAnswer(newer) {
+  const id = state.selectedId;
+  const visit = client.sessionVisit(id, { allowOffline: true });
+  if (!visit() || !canShowOutline()) return;
+  const navigation = ++historyNavigation;
+  pendingAnswerJump = navigation;
+  const route = location.href;
+  const active = () => visit() && route === location.href && !document.querySelector("dialog[open]");
+  const current = () => navigation === historyNavigation && active();
+  const messages = $("messages");
+  const viewport = scroller.getBoundingClientRect();
+  const top = pinnedPrompt.hidden ? viewport.top : Math.max(viewport.top, pinnedPrompt.getBoundingClientRect().bottom);
+  const rows = Array.from(messages.querySelectorAll("article[data-answer], .history-gap"));
+  const mark = messages.querySelector("article[data-catchup-target]");
+  const rect = mark?.getBoundingClientRect();
+  // At a clamped scroll boundary the focused answer can begin below the top of the viewport.
+  const anchored = rect && rect.top >= top - 1 && rect.top < viewport.bottom && mark.hasAttribute("data-answer");
+  let row;
+  if (anchored) row = rows[rows.indexOf(mark) + (newer ? 1 : -1)];
+  else if (followingLatest) row = newer ? null : rows.at(-1);
+  else row = newer ? rows.find(row => row.getBoundingClientRect().top > top + 1)
+    : rows.findLast(row => row.getBoundingClientRect().top < top - 1);
+
+  let target = row?.hasAttribute("data-answer") ? row.dataset : null;
+  const gap = row?.classList.contains("history-gap");
+  const searchOlder = !newer || gap;
+  const detached = turnViewId(state.historyTurn);
+  const gapRow = messages.querySelector(".history-gap");
+  const fromDetached = detached && ((anchored && mark.dataset.turnId === detached) ||
+    (gapRow && gapRow.getBoundingClientRect().top > top));
+  try {
+    while (!target && searchOlder && state.hasOlderTurns && client.historyAvailability(id) === "online") {
+      const previous = state.turns;
+      await client.loadOlderTurns(undefined, current);
+      if (!current() || previous === state.turns) return;
+      // A search or deep link can display one turn above a gap. Locate that turn before crossing it.
+      if (fromDetached && state.historyTurn) continue;
+      const boundary = state.turns.findIndex(turn =>
+        turnViewId(turn) === (fromDetached ? detached : turnViewId(previous[0])));
+      if (boundary < 0) return;
+      const turns = newer ? state.turns.slice(boundary + 1) : state.turns.slice(0, boundary).reverse();
+      for (const turn of turns) {
+        const item = newer ? turn.items.find(isNavigableAnswer) : turn.items.findLast(isNavigableAnswer);
+        if (item) {
+          target = { turnId: turnViewId(turn), itemId: item.id };
+          break;
+        }
+      }
+    }
+    if (!current()) return;
+    if (!target) {
+      rowFeedback(searchOlder && state.hasOlderTurns && client.historyAvailability(id) === "offline"
+        ? "Reconnect to search unloaded history." : newer ? "No later answer." : "No earlier answer.");
+      return;
+    }
+    await jumpToTurn(id, { turnId: target.turnId, itemId: target.itemId, answer: true }, active);
+  } catch (error) {
+    if (current()) showError(error);
+  } finally {
+    if (pendingAnswerJump === navigation) pendingAnswerJump = null;
+  }
+}
+
+scroller.addEventListener("keydown", event => {
+  if (["Escape", "PageUp", "PageDown", "Home", "End", "ArrowUp", "ArrowDown", "Tab", " "].includes(event.key))
+    cancelAnswerNavigation();
+  if (!event.altKey || event.metaKey || event.ctrlKey || event.shiftKey || event.defaultPrevented ||
+      isCompositionKey(event) || event.target.closest("input, textarea, select, [contenteditable=true]")) return;
+  if (!["KeyK", "KeyJ"].includes(event.code)) return;
+  event.preventDefault();
+  if (!event.repeat) void jumpToAnswer(event.code === "KeyJ");
+});
+
 function followTurnLink() {
   const link = pendingTurnLink;
   if (
@@ -13933,6 +14029,7 @@ function renderHistory(changedThread) {
           entry.version = [item, liveProse];
         if (item.type === "agentMessage") {
           entry.update = (node) => {
+            node.toggleAttribute("data-answer", isNavigableAnswer(item));
             const body = node.lastElementChild;
             if (!liveProse && body?.hasAttribute("data-pending-followup"))
               body.replaceWith(assistantMarkdown(item.text, false, undefined, item.fileEnvironment));
@@ -21814,6 +21911,7 @@ const syncHeaderActions = installHeaderActions({
     if (action === "export") return showTranscriptExport();
     if (action === "mcp-tools") return showMcpTools();
     if (action === "turn-outline") return showTurnOutline();
+    if (action === "previous-answer" || action === "next-answer") return jumpToAnswer(action === "next-answer");
     if (action === "working-sessions") return showWorkingSessions();
     if (action === "copy-link") {
       void copySessionLink(
