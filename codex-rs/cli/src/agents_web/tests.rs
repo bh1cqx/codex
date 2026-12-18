@@ -27,6 +27,10 @@ async fn browser_assets_report_the_same_revision_in_each_window() -> anyhow::Res
 async fn serves_javascript_modules_at_their_exact_paths() -> anyhow::Result<()> {
     for (path, contents) in [
         (
+            "/device-pins.js",
+            include_bytes!("device-pins.js").as_slice(),
+        ),
+        (
             "/copy-markdown.js",
             include_bytes!("copy-markdown.js").as_slice(),
         ),
@@ -2911,7 +2915,7 @@ async fn catalog_views_reopen_for_another_account_during_a_pending_lookup() -> a
             ))
             .await?;
         let mut pending = Vec::new();
-        for step in 0..3 {
+        for step in 0..7 {
             let mut peer = tokio_tungstenite::accept_async(listener.accept().await?.0).await?;
             let request: Value =
                 serde_json::from_str(peer.next().await.context("initialize")??.to_text()?)?;
@@ -2931,7 +2935,12 @@ async fn catalog_views_reopen_for_another_account_during_a_pending_lookup() -> a
                     .send(DaemonMessage::text(notice.to_string()))
                     .await?;
             } else {
-                let result = json!({"account":{"type":"chatgpt"},"userId":"member","workspaceRouting":{"chatgptAccountId":"new"}});
+                let result = if step == 6 {
+                    json!({"account":{"type":"apiKey"}})
+                } else {
+                    let workspace = if step == 5 { "other" } else { "new" };
+                    json!({"account":{"type":"chatgpt"},"userId":"member","workspaceRouting":{"chatgptAccountId":workspace}})
+                };
                 peer.send(DaemonMessage::text(
                     json!({"id":request["id"],"result":result}).to_string(),
                 ))
@@ -2965,6 +2974,37 @@ async fn catalog_views_reopen_for_another_account_during_a_pending_lookup() -> a
         next(&mut browser).await?,
         json!({"id":4,"result":{"owner":expected,"accountPrincipal":true}})
     );
+    let scoped = |id| {
+        DaemonMessage::text(
+            json!({"id":id,"method":"web/catalogViews/owner","params":{"includeDeviceScope":true}})
+                .to_string(),
+        )
+    };
+    browser.send(scoped(5)).await?;
+    let pins = next(&mut browser).await?["result"].clone();
+    let installation = std::fs::read_to_string(dir.path().join("installation_id"))?;
+    let key = json!([installation.trim(), expected]).to_string();
+    let device_scope = format!("{:x}", Sha256::digest(key.as_bytes()));
+    assert_eq!(
+        pins,
+        json!({"owner":expected,"accountPrincipal":true,"deviceScope":device_scope})
+    );
+    std::fs::write(
+        dir.path().join("installation_id"),
+        uuid::Uuid::new_v4().to_string(),
+    )?;
+    browser.send(scoped(6)).await?;
+    let new_host = next(&mut browser).await?["result"].clone();
+    assert_eq!(new_host["owner"], expected);
+    assert_ne!(new_host["deviceScope"], pins["deviceScope"]);
+    browser.send(scoped(7)).await?;
+    let other_workspace = next(&mut browser).await?["result"].clone();
+    assert_ne!(other_workspace["owner"], new_host["owner"]);
+    assert_ne!(other_workspace["deviceScope"], new_host["deviceScope"]);
+    browser.send(scoped(8)).await?;
+    let provider = next(&mut browser).await?["result"].clone();
+    assert_eq!(provider["accountPrincipal"], false);
+    assert!(provider.get("deviceScope").is_none());
     browser.close(None).await?;
     daemon.await??;
     Ok(())
