@@ -4,16 +4,13 @@
 import type { SortDirection } from "./SortDirection";
 import type { TurnItemsView } from "./TurnItemsView";
 
-export type ThreadResumeInitialTurnsPageParams = {
-/**
+export type ThreadResumeInitialTurnsPageParams = {/**
  * Optional turn page size.
  */
-limit?: number | null,
-/**
+limit?: number | null, /**
  * Optional turn pagination direction; defaults to descending.
  */
-sortDirection?: SortDirection | null,
-/**
+sortDirection?: SortDirection | null, /**
  * How much item detail to include for each returned turn; defaults to summary.
  */
-itemsView?: TurnItemsView | null, };
+itemsView?: TurnItemsView | null};
