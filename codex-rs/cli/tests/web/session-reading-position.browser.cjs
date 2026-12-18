@@ -110,7 +110,9 @@ async function verify(browser, phone, mode) {
               }
             : null;
         reply({
-          thread,
+          thread: method === "thread/read" && params.includeTurns
+            ? { ...thread, turns: thread.id === main ? turns.toReversed() : [] }
+            : thread,
           readState,
           initialTurnsPage: {
             data: [
@@ -128,7 +130,8 @@ async function verify(browser, phone, mode) {
       } else if (method === "thread/turns/list") {
         const start = Number(params.cursor || 0),
           all = params.threadId === main ? turns : [];
-        let data = all.slice(start, start + params.limit);
+        const ordered = params.sortDirection === "asc" ? all.toReversed() : all;
+        let data = ordered.slice(start, start + params.limit);
         if (mode === "removed" && away)
           data = data.filter((t) => t.id !== "turn-8");
         const send = () =>
@@ -168,7 +171,8 @@ async function verify(browser, phone, mode) {
         : 36;
     const anchor = p.locator(`[data-item-id="answer-${tid}"]`);
     if (tid === 8) {
-      while (!(await anchor.count())) {
+      for (let read = 0; !(await anchor.count()); read++) {
+        assert(read < count, "Older must advance toward the target turn");
         await p.locator("#older").click();
         await settle(p);
       }
