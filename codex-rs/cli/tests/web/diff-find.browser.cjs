@@ -5,6 +5,8 @@ const { fixture, origin } = require("./row-actions.browser.cjs");
 const id = "00000000-0000-4000-8000-000000000101";
 const paths = ["rules/accounts.ts", "rules/ledger.ts", "rules/shipping.ts"];
 const needle = "Ledger.+[X]";
+const longQuery = "AbCdEf".repeat(6400);
+const longFile = "identifiers.txt";
 const statement = "const invoiceDepartment = 418";
 const oldStatement = "const previousCategory = 418";
 const indented = (text) => `${" ".repeat(180)}${text};`;
@@ -19,8 +21,9 @@ const latest = {
     patch(paths[0], indented(oldStatement), indented(statement)) +
     patch(paths[1], `check${needle}()`, "validate()") +
     patch(paths[2], "old()", `check${needle.toUpperCase()}()`) +
+    patch(longFile, longQuery, longQuery.toLowerCase()) +
     "diff --git a/rates.txt b/rates.txt\n@@ -8,2 +10,3 @@ surcharge\n" +
-    " surcharge unchanged\n-surcharge retired\n+surcharge active\n+surcharge pending\n" +
+    " surcharge unchanged\n-surcharge retired\n+SURCHARGE active\n+surcharge pending\n" +
     "diff --git a/raw.txt b/raw.txt\n+surcharge unclassified\n",
 };
 const older = {
@@ -132,6 +135,7 @@ async function check(browser, phone) {
       getSelection().addRange(range);
     }, needle);
     await show();
+    assert.equal(await query.getAttribute("autocapitalize"), "none");
     assert.equal(await query.inputValue(), needle);
     await panel.getByText("1 of 2", { exact: true }).waitFor();
     await query.fill(needle.toLowerCase());
@@ -181,27 +185,45 @@ async function check(browser, phone) {
     assert.equal(reads.length, 1);
     await query.fill("LedgerZSX");
     await panel.getByText("No matches", { exact: true }).waitFor();
+    const matchCase = panel.getByRole("checkbox", { name: "Match case", exact: true });
     const changedOnly = panel.getByRole("checkbox", { name: "Changed lines only", exact: true });
+    const toggle = async (option) => {
+      if (phone) await option.tap();
+      else await option.press("Space");
+      await option.focus();
+    };
+    assert.equal(await matchCase.isChecked(), false);
     assert.equal(await changedOnly.isChecked(), false);
     await query.fill("surcharge");
     await panel.getByText("1 of 6", { exact: true }).waitFor();
     await query.press("Shift+Enter");
     await query.press("Shift+Enter");
     await hit("rates.txt", "surcharge", "newLine", 12, "5 of 6");
-    if (phone) await changedOnly.tap();
-    else await changedOnly.press("Space");
-    await changedOnly.focus();
-    await hit("rates.txt", "surcharge", "newLine", 12, "3 of 3 · raw patches skipped", changedOnly);
+    await toggle(matchCase);
+    await hit("rates.txt", "surcharge", "newLine", 12, "4 of 5", matchCase);
+    await toggle(changedOnly);
+    await hit("rates.txt", "surcharge", "newLine", 12, "2 of 2 · raw patches skipped", changedOnly);
+    await matchCase.press("Enter");
+    await hit("rates.txt", "surcharge", "oldLine", 9, "1 of 2 · raw patches skipped", matchCase);
+    await matchCase.press("Shift+Enter");
+    await hit("rates.txt", "surcharge", "newLine", 12, "2 of 2 · raw patches skipped", matchCase);
+    await toggle(matchCase);
+    await hit("rates.txt", "surcharge", "newLine", 12, "3 of 3 · raw patches skipped", matchCase);
     await changedOnly.press("Shift+Enter");
-    await hit("rates.txt", "surcharge", "newLine", 11, "2 of 3 · raw patches skipped", changedOnly);
-    await query.press("Shift+Enter");
-    await hit("rates.txt", "surcharge", "oldLine", 9, "1 of 3 · raw patches skipped");
+    await hit("rates.txt", "SURCHARGE", "newLine", 11, "2 of 3 · raw patches skipped", changedOnly);
+    await toggle(matchCase);
+    await hit("rates.txt", "surcharge", "oldLine", 9, "1 of 2 · raw patches skipped", matchCase);
+    await query.fill("SurCharge");
+    await panel.getByText("No matches · raw patches skipped", { exact: true }).waitFor();
+    assert(await panel.locator("#diff-find-next").isDisabled());
+    assert.equal(await page.evaluate(() => CSS.highlights.has("diff-find")), false);
     await query.press("Escape");
     await query.waitFor({ state: "hidden" });
     assert(await panel.isVisible());
     await choose(paths[0]);
     await show();
     assert.equal(await query.inputValue(), "");
+    assert.equal(await matchCase.isChecked(), false);
     assert.equal(await changedOnly.isChecked(), false);
     await query.fill(statement);
     await hit(paths[0], statement, "newLine", 30, "1 of 1");
@@ -230,6 +252,17 @@ async function check(browser, phone) {
       visible,
       "Find clipped the part of the phrase after the inline change",
     );
+    await toggle(matchCase);
+    await query.fill(longQuery);
+    await hit(longFile, longQuery, "oldLine", 12, "1 of 1");
+    await toggle(matchCase);
+    await hit(longFile, longQuery, "oldLine", 12, "1 of 2", matchCase);
+    await query.press("Enter");
+    await hit(longFile, longQuery.toLowerCase(), "newLine", 30, "2 of 2");
+    await query.fill("AbCdEf");
+    await hit(longFile, "AbCdEf", "oldLine", 12, "1 of 1000+");
+    await query.press("Shift+Enter");
+    await hit(longFile, "AbCdEf", "oldLine", 12, "1000 of 1000+");
     await query.press("Escape");
     const menu = page.locator("#diff-files-toggle");
     if (
