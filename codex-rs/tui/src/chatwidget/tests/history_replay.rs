@@ -199,6 +199,7 @@ async fn stream_retry_keeps_genuine_inputs_output_and_errors_in_live_and_replaye
         })
     };
     let partial = ThreadItem::untimed(AppServerThreadItemPayload::AgentMessage {
+        file_environment: None,
         id: "assistant".to_owned(),
         text: "Partial answer.".to_owned(),
         phase: None,
