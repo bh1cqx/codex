@@ -1,6 +1,8 @@
 # Browser coverage of stable releases
 
-The browser worktree is based on upstream `rust-v0.179.0` at `def35dcf1e9d`. The console connects to a local app server. A terminal or hosted-client feature needs a corresponding local protocol operation before the browser can offer it. [Upstream releases](https://github.com/openai/codex/releases) · [App-server protocol](../codex-rs/app-server-protocol/schema/typescript/v2)
+The browser worktree is based on the upstream prerelease `rust-v0.180.0-alpha.7` at `fe42a1c77bf8`. The console connects to a local app server. A terminal or hosted-client feature needs a corresponding local protocol operation before the browser can offer it. [Upstream releases](https://github.com/openai/codex/releases) · [App-server protocol](../codex-rs/app-server-protocol/schema/typescript/v2)
+
+In this prerelease, browser previews use the working directory recorded with the assistant message. The session diff keeps files from different environments separate even when their paths match. MCP tool cards show the final result. Live progress messages from long-running MCP calls are still missing from the browser. [File links](../codex-rs/cli/tests/web/file-links.test.mjs) · [Session diff](../codex-rs/cli/tests/web/session-diff.browser.cjs) · [MCP progress notifications](../codex-rs/app-server-protocol/src/protocol/event_mapping.rs)
 
 | Release | Coverage in the browser | Remaining work |
 | --- | --- | --- |
