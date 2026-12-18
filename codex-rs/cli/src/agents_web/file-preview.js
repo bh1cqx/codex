@@ -725,7 +725,8 @@ export function installFilePreview({
   let headings = [];
   const find = $("find"),
     findForm = $("find-form"),
-    query = $("query");
+    query = $("query"),
+    findCount = $("find-count").appendChild(document.createTextNode(""));
   const readFindSelection = installFindSelection(pane, find);
   let searchBody,
     offsets = [],
@@ -734,7 +735,7 @@ export function installFilePreview({
   function paintFind(reveal) {
     const total = offsets.length;
     const where = source?.truncated ? " in preview" : "";
-    $("find-count").textContent = query.value
+    findCount.data = query.value
       ? (total ? `${matchIndex + 1} of ${total}` : "No matches") + where
       : "";
     $("prev").disabled = $("next").disabled = !total;
