@@ -11786,7 +11786,7 @@ function loadedMessageText(turnId, itemId) {
     return messageSearchText(article);
 }
 
-function messageSearchText(article, nodes) {
+function messageSearchText(article, nodes, outline = false) {
   const walker = document.createTreeWalker(article, NodeFilter.SHOW_TEXT);
   const user = article.dataset.itemType === "userMessage";
   let text = "", block, node;
@@ -11794,8 +11794,10 @@ function messageSearchText(article, nodes) {
     const parent = node.parentElement;
     if (!node.length || parent.closest(
       ".byline, button:not(.followup-suggestion), input, textarea, [aria-hidden=true], [hidden], .code-header, .worktree-diff-link",
-    ) || (user && !parent.closest(".user-content .plain"))) continue;
-    const next = parent.closest("p, li, blockquote, pre, td, th, h1, h2, h3, h4, h5, h6");
+    )) continue;
+    if (user && !outline && !parent.closest(".user-content .plain")) continue;
+    if (outline && parent.closest(".transcript-question") && !parent.closest(".question-prompt, .question-answer")) continue;
+    const next = parent.closest("p, li, blockquote, pre, td, th, dt, dd, h1, h2, h3, h4, h5, h6");
     if (text && next !== block) text += " ";
     nodes?.push({ node, start: text.length });
     text += node.data;
@@ -11817,7 +11819,7 @@ function highlightSearchHit(
   )
     return;
   const nodes = [];
-  const text = messageSearchText(article, nodes);
+  const text = messageSearchText(article, nodes, Boolean(loadedQuery));
   let start, end;
   if (loadedQuery) {
     const match = loadedMessageMatch(text, loadedQuery);
