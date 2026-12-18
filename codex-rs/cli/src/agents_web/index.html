@@ -2546,6 +2546,7 @@
       aria-labelledby="file-preview-title"
       aria-describedby="file-preview-path file-preview-meta"
     >
+      <p id="file-preview-connection" role="status">Reconnecting to verify file access…</p>
       <header class="file-preview-header">
         <div class="file-preview-identity">
           <h2 id="file-preview-title" dir="auto">File preview</h2>
@@ -2777,6 +2778,7 @@
       </form>
       <p id="file-preview-notice" role="status" hidden></p>
       <div id="file-preview-problem" hidden>
+        <span id="file-preview-stale" role="status" hidden>Could not refresh. Showing the last preview.</span>
         <span id="file-preview-error" role="alert"></span>
         <button id="file-preview-retry" class="secondary" type="button" hidden>
           Retry
