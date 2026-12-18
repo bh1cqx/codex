@@ -4301,6 +4301,8 @@ export function installNavigator({
             itemId: hit.itemId,
             turnId: hit.turnId,
             turnCursor: hit.turnCursor,
+            detail: author.value === "all" &&
+              (hit.role === "user" ? "You" : hit.role === "assistant" ? "Codex" : ""),
           });
       }
       setMessagePage(page.nextCursor);

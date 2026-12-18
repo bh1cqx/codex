@@ -2601,6 +2601,7 @@ export function createAgentClient({
   const liveCatalogTurns = new Map();
   let catalogPreviewUnsupported = false;
   let catalogMessageExcerptsSupported = false;
+  let acceptsSearchRole = true;
   let previewQueue = [];
   let preferredPreviewIds,
     focusedPreviewId,
@@ -9382,16 +9383,24 @@ export function createAgentClient({
     const current = historyAccess(threadId);
     if (!supportsIndexedHistory())
       throw new Error("This session supports search in loaded turns.");
-    const page = await request("thread/searchOccurrences", {
-      threadId,
-      searchTerm,
-      cursor,
-      limit: 25,
-    });
+    const params = { threadId, searchTerm, cursor, limit: 25 };
+    const requestedRole = { userMessage: "user", agentMessage: "assistant" }[role];
+    if (requestedRole && acceptsSearchRole) params.role = requestedRole;
+    let page;
+    try {
+      page = await request("thread/searchOccurrences", params);
+    } catch (error) {
+      if (!params.role || error.code !== -32601 || error.message !== "Unsupported browser request") throw error;
+      current();
+      acceptsSearchRole = false;
+      delete params.role;
+      page = await request("thread/searchOccurrences", params);
+    }
     current();
     if (role === "all" || !page.data.length) return page;
     const types = new Map();
     for (const hit of page.data) {
+      if (hit.role != null) continue;
       if (!types.has(hit.turnId)) types.set(hit.turnId, new Map());
       const group = types.get(hit.turnId);
       if (group.has(hit.itemId)) continue;
@@ -9430,9 +9439,9 @@ export function createAgentClient({
     }
     return {
       ...page,
-      data: page.data.filter(
-        (hit) => types.get(hit.turnId).get(hit.itemId) === role,
-      ),
+      data: page.data.filter((hit) => hit.role == null
+        ? types.get(hit.turnId).get(hit.itemId) === role
+        : hit.role === requestedRole),
     };
   }
 
@@ -10396,6 +10405,7 @@ export function createAgentClient({
     state.runtimeBuilds = null;
     matchingBuilds = false;
     catalogMessageExcerptsSupported = false;
+    acceptsSearchRole = true;
     projectListing = null;
     confirmedCatalogIds = null;
     clearCatalogSearch(false);
