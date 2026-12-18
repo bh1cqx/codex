@@ -6,12 +6,20 @@ export function installFindSelection(pane, button, options, { source } = {}) {
   function read() {
     const selection = pane.ownerDocument.getSelection();
     const scope = source ? pane.querySelector(source) : pane;
-    if (!selection || selection.rangeCount !== 1 || selection.isCollapsed ||
-        !scope?.contains(selection.anchorNode) || !scope.contains(selection.focusNode)) return;
-    const range = selection.getRangeAt(0);
+    if (!scope || !selection || selection.rangeCount !== 1 || selection.isCollapsed) return;
+    const range = selection.getRangeAt(0).cloneRange();
+    if (!scope.contains(range.startContainer)) return;
+    if (!scope.contains(range.endContainer)) {
+      if (!source) return;
+      // A final-line triple-click can end at the start of the next visible element.
+      range.setEnd(scope, scope.childNodes.length);
+      const clipped = range.toString().replaceAll("\r\n", "\n");
+      const visible = selection.toString().replaceAll("\r\n", "\n");
+      if (visible !== clipped && visible !== clipped + "\n") return;
+    }
     const text = source ? range.toString() : selection.toString();
     if (!text || (!source && (!text.trim() || /[\r\n]/.test(text)))) return;
-    return { text, range: range.cloneRange(), anchor: range.startContainer };
+    return { text, range, anchor: range.startContainer };
   }
   pane.ownerDocument.addEventListener("pointerdown", (event) => {
     const inButton = button.contains(event.target);
