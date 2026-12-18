@@ -304,8 +304,10 @@ async function check(browser, phone) {
     await author.selectOption("agentMessage");
     await options.first().waitFor();
     assert.deepEqual(occurrences().slice(-2).map((q) => q.params.cursor), [null, "first-answer"]);
+    const firstResult = await options.first().elementHandle();
     await press(more);
     await options.nth(1).waitFor();
+    assert(await firstResult.evaluate(node => node.isConnected && node.getAttribute("aria-selected") === "true"));
     await press(options.nth(1));
     await chooser.waitFor({ state: "hidden" });
     const match = p.locator(
