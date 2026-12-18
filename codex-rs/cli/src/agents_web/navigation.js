@@ -16,6 +16,7 @@ import {
   sessionTime,
   SESSION_COLORS,
   spawnedSessionParent,
+  turnViewId,
 } from "./daemon.js";
 
 const byId = (id) => document.getElementById(id);
@@ -3145,12 +3146,13 @@ export function installNavigator({
       const n = generation,
         token = ++lookup;
       try {
-        const ok = await jumpToTurn(
+        const point = currentMessagePoint(item);
+        const ok = point && await jumpToTurn(
           sourceThreadId,
-          item,
+          point,
           () => current(n) && token === lookup,
           () => {
-            if (mode === "messages") rememberMessageSearch(item);
+            if (mode === "messages") rememberMessageSearch(point);
             dialog.close();
           },
         );
@@ -4114,7 +4116,8 @@ export function installNavigator({
     const turns = client.state.historyTurn
       ? [client.state.historyTurn, ...client.state.turns]
       : client.state.turns;
-    for (const turn of turns)
+    for (const turn of turns) {
+      const turnId = turnViewId(turn);
       for (const item of turn.items || []) {
         if (
           !["userMessage", "agentMessage"].includes(item.type) ||
@@ -4132,15 +4135,33 @@ export function installNavigator({
         const hit = loadedMessageMatch(text, query);
         if (!hit || !text.trim()) continue;
         rows.push({
-          id: JSON.stringify([turn.id, item.id]),
+          id: JSON.stringify([turnId, item.id]),
           itemId: item.id,
-          turnId: turn.id,
+          turnId,
+          ...(client.state.thread.historyMode === "legacy" && {
+            nativeTurnId: turn.id,
+            loadedItem: item,
+            openingItem: turn.items[0],
+          }),
           loadedQuery: query,
           ...messageExcerpt(text, hit.start, hit.end - hit.start),
           detail: item.type === "userMessage" ? "You" : "Codex",
         });
       }
+    }
     return rows.reverse();
+  }
+
+  function currentMessagePoint(row) {
+    if (!row.loadedItem || !client.isRepeatedTurn(row.nativeTurnId)) return row;
+    // A new attempt can change the view ID of a result already on screen.
+    const turn = client.state.turns.find(
+      t => t.id === row.nativeTurnId &&
+        (t.items[0] === row.openingItem || t.items.includes(row.loadedItem)),
+    );
+    if (!turn) return null;
+    const turnId = turnViewId(turn);
+    return { ...row, turnId, id: JSON.stringify([turnId, row.itemId]) };
   }
 
   function rememberMessageSearch(item) {
@@ -4176,7 +4197,7 @@ export function installNavigator({
       current: client.sessionVisit(sourceThreadId),
       query: input.value,
       author: author.value,
-      selected: item.id,
+      selected: item,
       page: !localSearch && {
         history: messageHistory,
         rows,
@@ -5489,8 +5510,8 @@ export function installNavigator({
         seenSearchCursors = page.seen;
         projectedItems = page.projected;
         setMessagePage(page.cursor, saved.notice);
-        draw(page.rows, saved.notice, saved.selected);
-      } else loadedResults(saved.query.trim(), saved.notice, saved.selected);
+        draw(page.rows, saved.notice, saved.selected.id);
+      } else loadedResults(saved.query.trim(), saved.notice, currentMessagePoint(saved.selected)?.id);
       highlightedOption?.scrollIntoView({ block: "nearest" });
     } else update("", initialGroup);
     keyboardTarget.focus();
