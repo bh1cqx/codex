@@ -347,6 +347,7 @@ async fn thread_read_preserves_file_id_and_root_from_completed_turn(
         .send_thread_turns_list_request(ThreadTurnsListParams {
             thread_id: thread.id,
             defer_images: false,
+            omit_audio_data: false,
             cursor: None,
             limit: Some(1),
             sort_direction: Some(SortDirection::Asc),
@@ -454,6 +455,7 @@ async fn paginated_stored_thread_routes_projected_turns() -> Result<()> {
         .send_thread_turns_list_request(ThreadTurnsListParams {
             thread_id: conversation_id.clone(),
             defer_images: false,
+            omit_audio_data: false,
             cursor: None,
             limit: None,
             sort_direction: None,
@@ -508,6 +510,7 @@ async fn thread_turns_list_can_page_backward_and_forward() -> Result<()> {
         .send_thread_turns_list_request(ThreadTurnsListParams {
             thread_id: conversation_id.clone(),
             defer_images: false,
+            omit_audio_data: false,
             cursor: None,
             limit: Some(2),
             sort_direction: Some(SortDirection::Desc),
@@ -532,6 +535,7 @@ async fn thread_turns_list_can_page_backward_and_forward() -> Result<()> {
         .send_thread_turns_list_request(ThreadTurnsListParams {
             thread_id: conversation_id.clone(),
             defer_images: false,
+            omit_audio_data: false,
             cursor: Some(next_cursor),
             limit: Some(10),
             sort_direction: Some(SortDirection::Desc),
@@ -548,6 +552,7 @@ async fn thread_turns_list_can_page_backward_and_forward() -> Result<()> {
         .send_thread_turns_list_request(ThreadTurnsListParams {
             thread_id: conversation_id,
             defer_images: false,
+            omit_audio_data: false,
             cursor: Some(backwards_cursor),
             limit: Some(10),
             sort_direction: Some(SortDirection::Asc),
@@ -1064,6 +1069,7 @@ async fn thread_turns_list_reads_store_history_without_rollout_path() -> Result<
             params: ThreadTurnsListParams {
                 thread_id: thread_id.to_string(),
                 defer_images: false,
+                omit_audio_data: false,
                 cursor: None,
                 limit: Some(10),
                 sort_direction: Some(SortDirection::Asc),
@@ -1493,6 +1499,7 @@ async fn thread_resume_initial_turns_page_matches_requested_turns_list_page() ->
         .send_thread_turns_list_request(ThreadTurnsListParams {
             thread_id: conversation_id.clone(),
             defer_images: false,
+            omit_audio_data: false,
             cursor: None,
             limit: Some(2),
             sort_direction: Some(SortDirection::Asc),
@@ -1561,6 +1568,7 @@ async fn thread_turns_list_rejects_cursor_when_anchor_turn_is_rolled_back() -> R
         .send_thread_turns_list_request(ThreadTurnsListParams {
             thread_id: conversation_id.clone(),
             defer_images: false,
+            omit_audio_data: false,
             cursor: None,
             limit: Some(2),
             sort_direction: Some(SortDirection::Desc),
@@ -1582,6 +1590,7 @@ async fn thread_turns_list_rejects_cursor_when_anchor_turn_is_rolled_back() -> R
         .send_thread_turns_list_request(ThreadTurnsListParams {
             thread_id: conversation_id,
             defer_images: false,
+            omit_audio_data: false,
             cursor: Some(backwards_cursor),
             limit: Some(10),
             sort_direction: Some(SortDirection::Asc),
@@ -1935,6 +1944,7 @@ async fn thread_turns_list_rejects_unmaterialized_loaded_thread() -> Result<()> 
         .send_thread_turns_list_request(ThreadTurnsListParams {
             thread_id: thread.id,
             defer_images: false,
+            omit_audio_data: false,
             cursor: None,
             limit: None,
             sort_direction: None,
@@ -2120,6 +2130,89 @@ async fn paginated_history_defers_and_reads_blob_backed_user_images() -> Result<
         .await?;
     let image: Value = timeout(DEFAULT_READ_TIMEOUT, app.read_response(id)).await??;
     assert_eq!(image, json!({"url": url}));
+    Ok(())
+}
+
+#[tokio::test]
+async fn catalog_lists_omit_only_requested_inline_audio() -> Result<()> {
+    use codex_protocol::models::AudioReference as CoreAudio;
+    use codex_protocol::user_input::UserInput as CoreInput;
+
+    let home = TempDir::new()?;
+    let thread_id = codex_protocol::ThreadId::new();
+    let store = create_paginated_thread(home.path(), thread_id).await?;
+    let audio = |url: &str| CoreInput::Audio {
+        audio: CoreAudio::Inline {
+            audio_url: url.into(),
+        },
+    };
+    let prompt = CoreTurnItem::UserMessage(UserMessageItem {
+        id: "prompt".into(),
+        client_id: Some("message".into()),
+        content: vec![
+            CoreInput::Text {
+                text: "Listen".into(),
+                text_elements: vec![],
+            },
+            audio("DATA:audio/wav;base64,AQID"),
+            CoreInput::Audio {
+                audio: CoreAudio::File {
+                    file_id: "file-audio".into(),
+                },
+            },
+            audio("https://example.com/recording.ogg"),
+            CoreInput::LocalAudio {
+                path: "sample.wav".into(),
+            },
+        ],
+    });
+    store
+        .append_items(AppendThreadItemsParams {
+            thread_id,
+            items: vec![
+                paginated_turn_started("turn"),
+                paginated_completed_item(thread_id, "turn", prompt),
+                paginated_turn_completed("turn"),
+            ],
+        })
+        .await?;
+    store.shutdown_thread(thread_id).await?;
+    let mut app = TestAppServer::builder()
+        .with_codex_home(home.path())
+        .without_auto_env()
+        .build_initialized()
+        .await?;
+
+    for (method, params, audio_path) in [
+        (
+            "thread/items/list",
+            json!({"threadId":thread_id}),
+            "/data/0/item/content/1",
+        ),
+        (
+            "thread/turns/list",
+            json!({"threadId":thread_id,"itemsView":"summary"}),
+            "/data/0/items/0/content/1",
+        ),
+        (
+            "thread/turns/list",
+            json!({"threadId":thread_id,"itemsView":"full"}),
+            "/data/0/items/0/content/1",
+        ),
+    ] {
+        let id = app.send_request(method, Some(params.clone())).await?;
+        let mut expected: Value = timeout(DEFAULT_READ_TIMEOUT, app.read_response(id)).await??;
+        assert_eq!(
+            expected.pointer(audio_path).unwrap()["url"],
+            "DATA:audio/wav;base64,AQID"
+        );
+        *expected.pointer_mut(audio_path).unwrap() = json!({"type":"audio"});
+        let mut params = params;
+        params["omitAudioData"] = true.into();
+        let id = app.send_request(method, Some(params)).await?;
+        let actual: Value = timeout(DEFAULT_READ_TIMEOUT, app.read_response(id)).await??;
+        assert_eq!(actual, expected, "{method}");
+    }
     Ok(())
 }
 
@@ -3060,6 +3153,7 @@ async fn paginated_history_lists_and_legacy_reads_use_projected_turns_and_items(
     let anchor_params = ThreadItemsListParams {
         thread_id: thread_id.to_string(),
         defer_images: false,
+        omit_audio_data: false,
         turn_id: Some("turn-1".to_string()),
         cursor: None,
         limit: Some(1),
@@ -3248,6 +3342,7 @@ async fn thread_items_read_validates_ids_before_history_access() -> Result<()> {
         .send_thread_items_list_request(ThreadItemsListParams {
             thread_id: "00000000-0000-4000-8000-000000000123".to_string(),
             defer_images: false,
+            omit_audio_data: false,
             turn_id: None,
             cursor: None,
             limit: None,
@@ -3492,6 +3587,7 @@ async fn read_single_turn_items_view(
         .send_thread_turns_list_request(ThreadTurnsListParams {
             thread_id: thread_id.to_string(),
             defer_images: false,
+            omit_audio_data: false,
             cursor: None,
             limit: Some(10),
             sort_direction: Some(SortDirection::Asc),
@@ -3520,6 +3616,7 @@ async fn read_turns_page(
         .send_thread_turns_list_request(ThreadTurnsListParams {
             thread_id: thread_id.to_string(),
             defer_images: false,
+            omit_audio_data: false,
             cursor,
             limit,
             sort_direction: Some(sort_direction),
@@ -3546,6 +3643,7 @@ async fn read_items_page(
         .send_thread_items_list_request(ThreadItemsListParams {
             thread_id: thread_id.to_string(),
             defer_images: false,
+            omit_audio_data: false,
             turn_id: turn_id.map(str::to_string),
             cursor: cursor.map(ThreadItemsListCursor::Opaque),
             limit,
