@@ -451,6 +451,8 @@ static UI_REVISION: LazyLock<String> = LazyLock::new(|| {
 struct StaticAsset {
     body: Bytes,
     gzip: OnceLock<std::io::Result<Bytes>>,
+    identity_etag: OnceLock<String>,
+    gzip_etag: OnceLock<String>,
 }
 
 impl StaticAsset {
@@ -458,6 +460,8 @@ impl StaticAsset {
         Self {
             body: body.into(),
             gzip: OnceLock::new(),
+            identity_etag: OnceLock::new(),
+            gzip_etag: OnceLock::new(),
         }
     }
 
@@ -559,6 +563,30 @@ fn asset_encoding(headers: &HeaderMap) -> Option<AssetEncoding> {
     }
 }
 
+fn matches_etag(headers: &HeaderMap, name: header::HeaderName, etag: &str) -> bool {
+    let weak = name == header::IF_NONE_MATCH;
+    let fields = headers.get_all(name);
+    fields.iter().any(|value| {
+        let field = value.as_bytes().trim_ascii();
+        if field == b"*" {
+            return fields.iter().nth(1).is_none();
+        }
+        // Commas inside an opaque tag belong to that tag.
+        let mut quoted = false;
+        field
+            .split(|&byte| {
+                if byte == b'"' {
+                    quoted = !quoted;
+                }
+                byte == b',' && !quoted
+            })
+            .any(|item| {
+                let tag = item.trim_ascii();
+                tag == etag.as_bytes() || (weak && tag.strip_prefix(b"W/") == Some(etag.as_bytes()))
+            })
+    })
+}
+
 async fn static_asset(uri: http::Uri, headers: HeaderMap) -> Response {
     let (asset, content_type) = match uri.path() {
         "/" => {
@@ -579,14 +607,44 @@ async fn static_asset(uri: http::Uri, headers: HeaderMap) -> Response {
         },
     };
     let vary = [(header::VARY, "Accept-Encoding")];
-    let response = match asset_encoding(&headers) {
-        Some(AssetEncoding::Gzip) => match asset.gzipped() {
-            Ok(body) => ([(header::CONTENT_ENCODING, "gzip")], body.clone()).into_response(),
+    let Some(encoding) = asset_encoding(&headers) else {
+        return (StatusCode::NOT_ACCEPTABLE, vary).into_response();
+    };
+    let (body, etag) = match encoding {
+        AssetEncoding::Gzip => match asset.gzipped() {
+            Ok(body) => (body, &asset.gzip_etag),
             Err(_) => return (StatusCode::INTERNAL_SERVER_ERROR, vary).into_response(),
         },
-        Some(AssetEncoding::Identity) => asset.body.clone().into_response(),
-        None => return (StatusCode::NOT_ACCEPTABLE, vary).into_response(),
+        AssetEncoding::Identity => (&asset.body, &asset.identity_etag),
     };
+    let mut response = body.clone().into_response();
+    if uri.path() != "/" && uri.query().is_none() {
+        let etag = etag.get_or_init(|| format!(r#""{:x}""#, Sha256::digest(body)));
+        if headers.contains_key(header::IF_MATCH) && !matches_etag(&headers, header::IF_MATCH, etag)
+        {
+            return (StatusCode::PRECONDITION_FAILED, vary).into_response();
+        }
+        if matches_etag(&headers, header::IF_NONE_MATCH, etag) {
+            *response.status_mut() = StatusCode::NOT_MODIFIED;
+            *response.body_mut() = Default::default();
+            response
+                .headers_mut()
+                .insert(header::CONTENT_LENGTH, body.len().into());
+        }
+        response = (
+            [
+                (header::ETAG, etag.as_str()),
+                (header::CACHE_CONTROL, "private, no-cache"),
+            ],
+            response,
+        )
+            .into_response();
+    }
+    if encoding == AssetEncoding::Gzip {
+        response
+            .headers_mut()
+            .insert(header::CONTENT_ENCODING, HeaderValue::from_static("gzip"));
+    }
     let response = ([(header::CONTENT_TYPE, content_type)], vary, response);
     if uri.path() == "/style.css" {
         ([(UI_REVISION_HEADER, UI_REVISION.as_str())], response).into_response()
@@ -605,7 +663,9 @@ async fn protect_origin(State(state): State<Arc<WebState>>, req: Request, next: 
         header::CONTENT_SECURITY_POLICY,
         state.content_policy.clone(),
     );
-    headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    headers
+        .entry(header::CACHE_CONTROL)
+        .or_insert(HeaderValue::from_static("no-store"));
     headers.insert(
         header::REFERRER_POLICY,
         HeaderValue::from_static("no-referrer"),
