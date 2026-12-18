@@ -1457,6 +1457,7 @@ export function installHeaderActions({
   getGoalLabel,
   canChangeDirectory,
   canExportConversation,
+  canShowMcpTools,
   canReviewRecovery,
   canChooseStatusLine,
   canRevert,
@@ -1532,6 +1533,10 @@ export function installHeaderActions({
       }
       if (action === "export") {
         item.hidden = !thread || !canExportConversation?.();
+        continue;
+      }
+      if (action === "mcp-tools") {
+        item.hidden = !thread || !canShowMcpTools?.();
         continue;
       }
       if (action === "working-sessions") {

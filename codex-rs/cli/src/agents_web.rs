@@ -125,6 +125,9 @@ mod goal_objective;
 #[path = "agents_web/local_files.rs"]
 mod local_files;
 
+#[path = "agents_web/mcp_inventory.rs"]
+mod mcp_inventory;
+
 #[path = "agents_web/preferences.rs"]
 mod preferences;
 
@@ -2269,7 +2272,8 @@ fn client_message(
         JSONRPCMessage::Request(req)
             if tab.saved_searches.contains(&req.id)
                 || tab.terminal_reads.contains_key(&req.id)
-                || matches!(&req.id, RequestId::String(id) if id.starts_with(TERMINAL_REQUEST_PREFIX) || id.starts_with(catalog_preview::PREFIX)) =>
+                || tab.mcp_inventory_reads.contains_key(&req.id)
+                || matches!(&req.id, RequestId::String(id) if id.starts_with(TERMINAL_REQUEST_PREFIX) || id.starts_with(catalog_preview::PREFIX) || id.starts_with(mcp_inventory::PREFIX)) =>
         {
             return Err(rpc_error(
                 Some(&req.id),
@@ -2327,6 +2331,10 @@ fn client_message(
         JSONRPCMessage::Request(req) if matches!(&req.id, RequestId::String(id) if id.starts_with(session_directory::INTERNAL_ID_PREFIX)) =>
         {
             return Err(rpc_error(Some(&req.id), -32602, "Reserved request ID."));
+        }
+        JSONRPCMessage::Request(req) if req.method == "web/mcp/list" => {
+            mcp_inventory::prepare(req, tab)
+                .map_err(|message| rpc_error(Some(&req.id), -32602, message))?;
         }
         JSONRPCMessage::Request(req) if req.method.starts_with("web/sessionDirectory/") => {
             let op = session_directory::Operation::parse(&req.method, req.params.as_ref())
@@ -3225,6 +3233,7 @@ struct BrowserTab {
     default_ticket: Option<model_defaults::Ticket>,
     goal_reads: HashMap<RequestId, (String, u64)>,
     terminal_reads: HashMap<RequestId, (String, u64)>,
+    mcp_inventory_reads: HashMap<RequestId, (String, u64)>,
     readable_selection: bool,
     goal_owner: Option<String>,
     opening: Option<RequestId>,
@@ -3382,6 +3391,9 @@ impl BrowserTab {
     fn interrupted_read_id(&mut self, wire_id: &RequestId) -> Option<RequestId> {
         if let Some(id) = prefixed_browser_id(wire_id, TERMINAL_REQUEST_PREFIX) {
             self.terminal_reads.remove(&id);
+            Some(id)
+        } else if let Some(id) = prefixed_browser_id(wire_id, mcp_inventory::PREFIX) {
+            self.mcp_inventory_reads.remove(&id);
             Some(id)
         } else {
             self.catalog_message_excerpts.remove(wire_id);
@@ -4029,6 +4041,20 @@ fn browser_daemon_message<'a>(
     main_connection: bool,
 ) -> Option<Cow<'a, str>> {
     let envelope: DaemonEnvelope<'_> = serde_json::from_str(text).ok()?;
+    if envelope.method.is_none()
+        && let Some(wire_id @ RequestId::String(raw)) = &envelope.id
+        && raw.starts_with(mcp_inventory::PREFIX)
+    {
+        let id = prefixed_browser_id(wire_id, mcp_inventory::PREFIX)?;
+        let (owner, generation) = tab.mcp_inventory_reads.remove(&id)?;
+        let response = if tab.selection_generation == generation && tab.owns_readable_thread(&owner)
+        {
+            mcp_inventory::response(&id, text)
+        } else {
+            rpc_error(Some(&id), -32602, "The selected session changed.")
+        };
+        return Some(Cow::Owned(response));
+    }
     if envelope.method.is_none()
         && let Some(wire_id) = envelope.id.as_ref()
         && let Some((id, projection)) = catalog_preview::browser_id(wire_id)
