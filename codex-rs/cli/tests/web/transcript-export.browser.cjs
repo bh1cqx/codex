@@ -20,7 +20,7 @@ async function verify(browser, phone) {
   const copy = dialog.getByRole("button", { name: "Copy Markdown", exact: true });
   const field = page.locator("#message");
   const requests = [];
-  let socket, submitted = 0;
+  let socket, submitted = 0, catalogReads = 0;
 
   async function menu() {
     await hit(page.getByRole("button", { name: "Session actions", exact: true }));
@@ -47,6 +47,7 @@ async function verify(browser, phone) {
       await page.context().grantPermissions(["clipboard-read", "clipboard-write"], { origin });
     else
       await page.addInitScript(() => Object.defineProperty(navigator, "clipboard", {
+        configurable: true,
         value: { writeText: () => Promise.reject(new Error("Clipboard unavailable")) },
       }));
 
@@ -54,9 +55,23 @@ async function verify(browser, phone) {
     await fixture([first, other], (rpc) => {
       socket = rpc.peer;
       if (rpc.method === "turn/start") submitted++;
+      if (rpc.method === "thread/list") catalogReads++;
       return host.handle(rpc);
     })(page);
     await page.route(origin + "/transcript/export", route => { requests.push(route); });
+    await page.addInitScript(() => {
+      const blob = Response.prototype.blob;
+      Response.prototype.blob = async function () {
+        const result = await blob.call(this);
+        if (result.type.startsWith("text/markdown")) window.markdownResponse = result;
+        return result;
+      };
+      const createURL = URL.createObjectURL;
+      URL.createObjectURL = function (file) {
+        if (file.type.startsWith("text/markdown")) window.markdownDownload = file;
+        return createURL.call(URL, file);
+      };
+    });
     await page.goto(origin + "/?thread=" + first + "#token=test");
     await field.fill("Keep this draft");
     await menu();
@@ -67,6 +82,8 @@ async function verify(browser, phone) {
     const [file] = await Promise.all([page.waitForEvent("download"), hit(download)]);
     assert.equal(file.suggestedFilename(), `codex-session-${first}.md`);
     assert.deepEqual(await readFile(await file.path()), Buffer.from(markdown));
+    assert(await page.evaluate(() =>
+      Boolean(window.markdownResponse) && window.markdownResponse === window.markdownDownload));
     await expect(dialog).toBeHidden();
     await expect(field).toHaveValue("Keep this draft");
 
@@ -101,12 +118,43 @@ async function verify(browser, phone) {
     assert.equal(await readFile(await report.path(), "utf8"), "Saved report\n");
     await expect(dialog).toBeHidden();
 
+    await page.evaluate(() => {
+      window.copyWrites = 0;
+      Object.defineProperty(navigator, "clipboard", {
+        configurable: true,
+        value: { writeText: () => { window.copyWrites++; } },
+      });
+      Blob.prototype.text = () => new Promise(resolve => { window.finishOldCopy = resolve; });
+    });
     await menu();
-    const priorAccount = await pending(5, side, first);
+    await send(await pending(5, side, first), "Background tab");
+    await hit(copy);
+    await page.waitForFunction(() => Boolean(window.finishOldCopy));
+    await page.evaluate(async () => {
+      document.hasFocus = () => false;
+      window.finishOldCopy("Background tab");
+      await Promise.resolve();
+      delete document.hasFocus;
+      delete window.finishOldCopy;
+    });
+    assert.equal(await page.evaluate(() => window.copyWrites), 0);
+    await menu();
+    await send(await pending(6, side, first), "Previous account");
+    await hit(copy);
+    await page.waitForFunction(() => Boolean(window.finishOldCopy));
+    const reads = catalogReads;
+    socket.send(JSON.stringify({ method: "account/updated", params: {} }));
+    await expect.poll(() => catalogReads).toBeGreaterThan(reads);
+    await page.evaluate(() => window.finishOldCopy("Previous account"));
+    assert.equal(await page.evaluate(() => window.copyWrites), 0);
+    await page.goto(origin + "/?thread=" + first + "#token=test");
+    await expect(page.getByText("Parent reference only", { exact: true })).toBeVisible();
+    await menu();
+    const priorAccount = await pending(7, first);
     socket.send(JSON.stringify({ method: "account/updated", params: {} }));
     await expect(dialog).toBeHidden();
     await send(priorAccount, "Previous account");
-    assert.equal(requests.length, 6);
+    assert.equal(requests.length, 8);
     assert.equal(submitted, 0);
   } finally {
     await page.close();
