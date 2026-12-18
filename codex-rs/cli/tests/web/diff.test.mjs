@@ -69,6 +69,25 @@ test("combines aggregate and persisted changes per file and preserves edits acro
   assert.deepEqual(observed.other, []);
 });
 
+test("an aggregate patch can supply a file without reading the duplicate item body", () => {
+  const aggregate = patch("notes.txt", "@@ -0,0 +1 @@\n+note\n");
+  const covered = {
+    path: "notes.txt",
+    kind: { type: "add" },
+    get diff() {
+      assert.fail("read duplicate item body");
+    },
+  };
+  const { files } = sessionDiff(
+    [turn("t", [covered, change("other.txt", "add", "other\n")], aggregate)],
+    cwd,
+  );
+  assert.deepEqual(
+    files.map((file) => file.patches[0].text),
+    [aggregate, "+other\n"],
+  );
+});
+
 test("parses native moves and Git quoted rename/edit headers, including reused aliases", () => {
   const raw = String.raw`diff --git "a/old \303\251" "b/new \303\251"
 similarity index 90%
