@@ -9478,12 +9478,13 @@ export function createAgentClient({
     turnCursor,
     isCurrent = () => true,
   ) {
+    const earlier = turnId === state.historyTurn?.id || turnId === turnViewId(state.historyTurn);
     if (state.connection !== "connected")
       return Boolean(
         turnId &&
           hasLoadedHistory(threadId) &&
           isCurrent() &&
-          (state.historyTurn?.id === turnId ||
+          (earlier ||
             state.turns.some((turn) => turnViewId(turn) === turnId)),
       );
     const verify = historyAccess(threadId);
@@ -9497,7 +9498,7 @@ export function createAgentClient({
       changed();
       return true;
     }
-    if (state.historyTurn?.id === turnId) return true;
+    if (earlier) return true;
     if (activeSideStorage === "temporary") return false;
     if (!turnCursor) {
       // Receipts identify a turn but carry no page cursor. Check cheap turn headers first.
