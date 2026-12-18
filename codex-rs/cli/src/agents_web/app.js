@@ -1450,7 +1450,7 @@ function manualCopyField(text, multiline) {
   return field;
 }
 async function copyText(
-  text,
+  content,
   confirmation,
   description,
   multiline = false,
@@ -1467,20 +1467,42 @@ async function copyText(
     thread === state.selectedId &&
     route === location.href &&
     (!stillVisible || stillVisible());
+  const canFinish = () =>
+    current() && document.hasFocus() && [...document.querySelectorAll("dialog[open]")].every(
+      (node) => dialogs.includes(node),
+    );
+  let text = content;
   let copied = false;
-  try {
-    await navigator.clipboard.writeText(text);
-    copied = true;
-  } catch {
-    // Offer manual copying while the view that requested it is still open.
+  if (content instanceof Blob) {
+    if (globalThis.ClipboardItem && navigator.clipboard?.write) {
+      try {
+        const plain = content.slice(0, content.size, "text/plain");
+        await navigator.clipboard.write([new ClipboardItem({ "text/plain": plain })]);
+        copied = true;
+      } catch {
+        // Fall back to writeText if this browser rejects clipboard items.
+      }
+    }
+    if (!copied) {
+      if (!canFinish()) return;
+      try {
+        text = await content.text();
+      } catch (error) {
+        if (canFinish()) showError(error);
+        return false;
+      }
+      if (!canFinish()) return;
+    }
   }
-  if (
-    !current() ||
-    [...document.querySelectorAll("dialog[open]")].some(
-      (node) => !dialogs.includes(node),
-    )
-  )
-    return;
+  if (!copied) {
+    try {
+      await navigator.clipboard.writeText(text);
+      copied = true;
+    } catch {
+      // Offer manual copying while the view that requested it is still open.
+    }
+  }
+  if (!canFinish()) return;
   if (copied) rowFeedback(confirmation);
   else {
     $("row-feedback").hidden = true;
@@ -17666,13 +17688,13 @@ function openTranscriptExport(target, name, visit) {
   const retry = button("Retry", "secondary", load);
   const copy = button("Copy Markdown", "secondary", () => {
     if (!current() || markdown === undefined) return;
-    const text = markdown;
+    const file = markdown;
     modal.close();
-    void copyText(text, "Markdown copied", "Copy this Markdown transcript", true, visit);
+    void copyText(file, "Markdown copied", "Copy this Markdown transcript", true, visit);
   });
   const download = button("Download Markdown", "primary", () => {
     if (!current() || markdown === undefined) return;
-    downloadTextFile(markdown, `codex-session-${id}.md`, "text/markdown;charset=utf-8");
+    downloadTextFile(markdown, `codex-session-${id}.md`);
     modal.close();
   });
   async function load() {
@@ -17688,10 +17710,10 @@ function openTranscriptExport(target, name, visit) {
       }
       if (response.headers.get("Content-Type")?.split(";")[0].trim().toLowerCase() !== "text/markdown")
         throw new Error("The host returned an unreadable transcript.");
-      const text = await response.text();
+      const file = await response.blob();
       if (!current()) return;
-      if (!text) throw new Error("There is no saved conversation content to export.");
-      markdown = text;
+      if (!file.size) throw new Error("There is no saved conversation content to export.");
+      markdown = file;
       copy.disabled = download.disabled = false;
       status.textContent = "Markdown is ready.";
     } catch (error) {
