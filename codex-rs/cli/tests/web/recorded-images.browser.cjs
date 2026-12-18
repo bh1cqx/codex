@@ -7,6 +7,7 @@ const [session, other] = [1, 2].map(
 );
 const remote = "https://images.invalid/example.png";
 const local = "/project/local.png";
+const recording = "data:audio/wav;base64,UklGRiYAAABXQVZFZm10IBAAAAABAAEAwF0AAIC7AAACABAAZGF0YQIAAAAAAA==";
 
 async function verify(browser, phone) {
   const ctx = await browser.newContext({
@@ -24,7 +25,7 @@ async function verify(browser, phone) {
   try {
     const p = await ctx.newPage();
     p.on("pageerror", (e) => errors.push(e.message));
-    await ctx.route("**/*", (route) => {
+    await ctx.route(/^https?:\/\//, (route) => {
       requests.push(route.request().url());
       return route.abort();
     });
@@ -59,6 +60,10 @@ async function verify(browser, phone) {
           { type: "localImage", path: local },
           { type: "image", url: remote },
           { type: "image", fileId: "recorded-file-reference" },
+          { type: "audio", url: recording },
+          { type: "audio", fileId: "uploaded-recording" },
+          { type: "audio", url: "https://audio.invalid/voice.wav" },
+          { type: "audio", url: "data:text/html;base64,PGgxPkhlbGxvPC9oMT4=" },
           { type: "image", url: "data:image/svg+xml;base64,PHN2Zy8+" },
           { type: "image", url: "data:image/png;base64,broken" },
         ]),
@@ -253,6 +258,15 @@ async function verify(browser, phone) {
     await p.goto(origin + "/#token=fixture");
     await hit(p.locator(`.session-row[data-thread-id="${session}"]`));
     await article.waitFor();
+    const player = article.locator("audio");
+    assert.equal(await player.count(), 1);
+    assert.deepEqual(await player.evaluate(a => [a.src, a.controls, a.paused, a.preload]),
+      [recording, true, true, "none"]);
+    const download = article.getByRole("link", { name: "Download recording 1" });
+    assert.equal(await download.getAttribute("href"), recording);
+    assert.equal(await download.getAttribute("download"), "recording-1.wav");
+    assert(await article.getByText(/uploaded-recording/).isVisible());
+    assert(await article.getByText(/audio\.invalid/).isVisible());
     const link = article.getByRole("link", { name: local, exact: true });
     assert.equal(
       new URL(await link.getAttribute("href")).searchParams.get("file"),
