@@ -9,6 +9,20 @@ fn report(chat: &ChatWidget) -> Arc<StatusReport> {
     chat.active_status.upgrade().unwrap()
 }
 
+fn without_status_header_version(rendered: &str) -> String {
+    let version = format!("v{}", crate::version::CODEX_CLI_VERSION);
+    rendered
+        .lines()
+        .map(|line| {
+            line.strip_suffix(&version)
+                .filter(|title| title.trim() == ">_ Session status")
+                .map(str::trim_end)
+                .unwrap_or(line)
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
 #[tokio::test]
 async fn status_command_renders_immediately_and_refreshes_rate_limits_for_chatgpt_auth() {
     let (mut chat, mut rx, _op_rx) = make_chatwidget_manual(/*model_override*/ None).await;
@@ -18,6 +32,13 @@ async fn status_command_renders_immediately_and_refreshes_rate_limits_for_chatgp
 
     let rendered = render_bottom_popup(&chat, /*width*/ 80);
     assert!(rendered.contains("Session status"));
+    assert!(
+        rendered
+            .lines()
+            .next()
+            .unwrap()
+            .ends_with(&format!("v{}", crate::version::CODEX_CLI_VERSION))
+    );
     let request_id = match rx.try_recv() {
         Ok(AppEvent::RefreshRateLimits {
             origin: RateLimitRefreshOrigin::StatusCommand { request_id },
@@ -605,9 +626,9 @@ async fn status_modal_selects_and_copies_fields_through_an_active_turn() {
     chat.insert_str("current draft");
     chat.dispatch_command(SlashCommand::Status);
     let render = |chat: &ChatWidget, width| {
-        normalize_snapshot_paths(
-            render_bottom_popup(chat, width).replace(crate::version::CODEX_CLI_VERSION, "VERSION"),
-        )
+        normalize_snapshot_paths(without_status_header_version(&render_bottom_popup(
+            chat, width,
+        )))
     };
     let open = render(&chat, 80);
     chat.handle_key_event(KeyCode::Enter.into());
@@ -731,8 +752,9 @@ async fn status_modal_fits_the_tallest_tab_and_scrolls_only_in_a_short_pane() {
     assert_eq!(short(&chat), bottom);
     assert_chatwidget_snapshot!(
         "status_modal_scrolled_narrow",
-        format!("Overview\n{overview}\n\nSession\n{tall}\n\nShort, top\n{top}\n\nPage down\n{middle}\n\nEnd\n{bottom}")
-            .replace(crate::version::CODEX_CLI_VERSION, "VERSION")
+        without_status_header_version(&format!(
+            "Overview\n{overview}\n\nSession\n{tall}\n\nShort, top\n{top}\n\nPage down\n{middle}\n\nEnd\n{bottom}"
+        ))
     );
     assert!(render_bottom_popup(&chat, /*width*/ 80).contains("› Collaboration mode"));
     assert_eq!(short(&chat), bottom);
