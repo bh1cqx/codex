@@ -50,15 +50,14 @@ impl App {
         } else {
             RawReasoningVisibility::Hidden
         };
-        let cells = load_export_transcript(
+        let markdown = load_export_transcript(
             app_server,
             thread_id,
             visibility,
             Some(&self.config),
-            self.transcript_cells.clone(),
+            &self.transcript_cells,
         )
         .await?;
-        let markdown = render_markdown_transcript(&cells)?;
         let path = match destination {
             TranscriptExportDestination::Clipboard => {
                 let result = tui.copy_transcript_selection(
@@ -102,14 +101,14 @@ pub(super) async fn load_export_transcript(
     thread_id: ThreadId,
     visibility: RawReasoningVisibility,
     config: Option<&Config>,
-    visible_transcript: Vec<Arc<dyn HistoryCell>>,
-) -> Result<Vec<Arc<dyn HistoryCell>>, String> {
+    visible_transcript: &[Arc<dyn HistoryCell>],
+) -> Result<String, String> {
     let mut thread = app_server
         .thread_read(thread_id, /*include_turns*/ false)
         .await
         .map_err(|error| format!("could not load conversation: {error}"))?;
     if thread.ephemeral {
-        return Ok(visible_transcript);
+        return render_markdown_transcript(visible_transcript);
     }
     if let Err(error) = app_server
         .hydrate_initial_thread_history(
@@ -139,20 +138,20 @@ pub(super) async fn load_export_transcript(
                 {
                     thread = legacy
                 }
-                _ if allow_excerpt => return Ok(visible_transcript),
+                _ if allow_excerpt => return render_markdown_transcript(visible_transcript),
                 _ => return Err(format!("could not load conversation history: {error}")),
             }
         } else {
             return Err(format!("could not load conversation history: {error}"));
         }
     }
-    Ok(export_cells(
+    saved_markdown(
         thread_id,
         thread.cwd.as_path(),
         thread.turns,
         visibility,
         config,
-    ))
+    )
 }
 
 /// Renders saved turns with the same Markdown and visibility rules as the terminal export.
@@ -167,31 +166,24 @@ pub fn render_saved_transcript(
     } else {
         RawReasoningVisibility::Hidden
     };
-    render_markdown_transcript(&export_cells(thread_id, cwd, turns, visibility, None))
+    saved_markdown(thread_id, cwd, turns, visibility, None)
 }
 
-fn export_cells(
+fn saved_markdown(
     thread_id: ThreadId,
     cwd: &Path,
     turns: Vec<Turn>,
     visibility: RawReasoningVisibility,
     config: Option<&Config>,
-) -> Vec<Arc<dyn HistoryCell>> {
-    let mut cells: Vec<Arc<dyn HistoryCell>> = Vec::new();
-    for item in visible_export_items(turns) {
+) -> Result<String, String> {
+    let cells = visible_export_items(turns).flat_map(|item| {
         if let Some(cell) = export_activity_cell(&item) {
-            cells.push(Arc::new(cell));
+            vec![Arc::new(cell) as Arc<dyn HistoryCell>]
         } else {
-            cells.extend(thread_items_to_transcript_cells(
-                Some(thread_id),
-                cwd,
-                [item],
-                visibility,
-                config,
-            ));
+            thread_items_to_transcript_cells(Some(thread_id), cwd, [item], visibility, config)
         }
-    }
-    cells
+    });
+    render_markdown_transcript(cells)
 }
 
 fn export_activity_cell(item: &ThreadItemPayload) -> Option<PlainHistoryCell> {
@@ -257,38 +249,40 @@ fn export_activity_cell(item: &ThreadItemPayload) -> Option<PlainHistoryCell> {
     Some(PlainHistoryCell::new(lines))
 }
 
-fn visible_export_items(turns: Vec<Turn>) -> Vec<ThreadItemPayload> {
-    let mut visible = Vec::new();
-    let mut review_mode = false;
-    let mut previous_turn = None;
-
+fn visible_export_items(mut turns: Vec<Turn>) -> impl Iterator<Item = ThreadItemPayload> {
     let admissions = crate::stream_retry::Admissions::from_turns(&turns);
-    for turn in turns {
-        let hidden_nested_review_turn = previous_turn.as_ref().is_some_and(|previous| {
-            crate::app_backtrack::is_hidden_nested_review_turn(previous, &turn)
-        });
-        for mut item in turn.item_payloads().cloned() {
-            admissions.remove_from(&turn.id, &mut item);
-            match item {
-                ThreadItemPayload::EnteredReviewMode { .. }
-                | ThreadItemPayload::ExitedReviewMode { .. } => {
-                    review_mode = matches!(item, ThreadItemPayload::EnteredReviewMode { .. });
-                    visible.push(item);
+    let mut review_mode = false;
+    let mut hidden_nested_review = false;
+    let mut history = turns.iter_mut().peekable();
+    while let Some(turn) = history.next() {
+        let hide_next = history
+            .peek()
+            .is_some_and(|next| crate::app_backtrack::is_hidden_nested_review_turn(turn, next));
+        turn.items.retain_mut(|item| {
+            admissions.remove_from(&turn.id, &mut item.payload);
+            match &item.payload {
+                ThreadItemPayload::EnteredReviewMode { .. } => review_mode = true,
+                ThreadItemPayload::ExitedReviewMode { .. } => review_mode = false,
+                ThreadItemPayload::UserMessage { .. } => {
+                    return !review_mode && !hidden_nested_review;
                 }
-                ThreadItemPayload::UserMessage { .. }
-                    if review_mode || hidden_nested_review_turn => {}
-                _ => visible.push(item),
+                _ => {}
             }
-        }
-        previous_turn = Some(turn);
+            true
+        });
+        hidden_nested_review = hide_next;
     }
-
-    visible
+    turns
+        .into_iter()
+        .flat_map(|turn| turn.items.into_iter().map(|item| item.payload))
 }
 
-fn render_markdown_transcript(cells: &[Arc<dyn HistoryCell>]) -> Result<String, String> {
+fn render_markdown_transcript(
+    cells: impl IntoIterator<Item = impl AsRef<dyn HistoryCell>>,
+) -> Result<String, String> {
     let mut markdown = String::from("# Codex conversation\n");
     for cell in cells {
+        let cell = cell.as_ref();
         let lines = if let Some(user) = cell.as_any().downcast_ref::<UserHistoryCell>() {
             let (message, _) =
                 crate::user_prompt::extract_prompt_request_with_offset(&user.message);
