@@ -5,6 +5,7 @@ import {
   worktreeDiff,
   resolveDiffFile,
   isLocalDiffTarget,
+  fileChangePaths,
 } from "../../src/agents_web/diff.js";
 
 const cwd = "/repo";
@@ -22,6 +23,54 @@ const turn = (id, changes = [], diff = "") => ({
 });
 const patch = (path, lines) =>
   `diff --git a/${path} b/${path}\n--- a/${path}\n+++ b/${path}\n${lines}`;
+
+test("same-named files on different executors keep separate patches and preview targets", () => {
+  const changes = ["build", "local"].map(owner => ({
+    ...change("same.txt", "update", owner),
+    pathUri: `env://${owner}/repo/same.txt`,
+  }));
+  const aggregate = patch("same.txt", "@@ -1 +1 @@\n-old\n+new\n");
+  const items = changes.map((entry, i) => turn(String(i), [entry]).items[0]);
+  const { files, other } = sessionDiff([{ id: "t", items, diff: aggregate }], cwd);
+  assert.deepEqual(files.map(f => [f.path, f.patches[0].text]), [
+    ["env://build/repo/same.txt", "build"], ["same.txt", "local"],
+  ]);
+  assert.equal(files[0].canPreview, false);
+  assert.deepEqual(other, [{ turnId: "t", text: aggregate }]);
+  assert.equal(resolveDiffFile(files, "env://build/repo/same.txt", cwd, true), files[0]);
+  assert.equal(resolveDiffFile(files, "same.txt", cwd, true), files[1]);
+  const qualified = patch("build/same.txt", "@@ -1 +1 @@\n-old\n+new\n");
+  const mapped = sessionDiff([{ id: "t", items, diff: qualified }], cwd);
+  assert.deepEqual(mapped.other, []);
+  assert.deepEqual(mapped.files.map(f => [f.path, f.patches.map(p => p.text)]), [
+    ["env://build/repo/same.txt", [qualified]], ["same.txt", ["local"]],
+  ]);
+});
+
+test("renames preserve each qualified endpoint and omit the matching legacy diff footer", () => {
+  const hunk = "@@ -1 +1 @@\n-a\n+b\n";
+  const rename = {
+    ...change("old.txt", "update", hunk + "\n\nMoved to: new.txt", "new.txt"),
+    pathUri: "env://build/elsewhere/old.txt",
+    kind: { type: "update", move_path: "new.txt", movePathUri: "env://build/elsewhere/new.txt" },
+  };
+  const [source, destination] = fileChangePaths(rename);
+  assert.equal(source.local, false);
+  assert.equal(destination.local, false);
+  const [file] = sessionDiff([turn("t", [rename])], cwd).files;
+  assert.deepEqual(file.aliases, [source.path, destination.path]);
+  assert.equal(file.path, destination.path);
+  assert.equal(file.patches[0].text, hunk);
+  const [partial] = sessionDiff([turn("t", [{
+    ...rename, kind: { type: "update", move_path: "new.txt" },
+  }])], cwd).files;
+  assert.deepEqual(partial.aliases, [source.path, "[build] new.txt"]);
+  assert.equal(partial.canPreview, false);
+  const [local] = sessionDiff([turn("t", [{
+    ...change("relative", "add", "data"), pathUri: "env://local/other/actual%23file",
+  }])], cwd).files;
+  assert.equal(local.path, "/other/actual#file");
+});
 
 // The native item builder supplies raw add/delete bodies and unified update hunks. TurnDiffTracker has the aggregate.
 test("combines aggregate and persisted changes per file and preserves edits across turns", () => {
