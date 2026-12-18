@@ -3,6 +3,7 @@ use crate::app_event::ConsolidationScrollbackReflow;
 
 fn item(id: &str, text: &str, phase: Option<MessagePhase>) -> AppServerThreadItemPayload {
     AppServerThreadItemPayload::AgentMessage {
+        file_environment: None,
         moderation: None,
         id: id.into(),
         text: text.into(),
