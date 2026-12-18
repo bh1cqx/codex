@@ -18,7 +18,10 @@ const latest = {
   diff:
     patch(paths[0], indented(oldStatement), indented(statement)) +
     patch(paths[1], `check${needle}()`, "validate()") +
-    patch(paths[2], "old()", `check${needle.toUpperCase()}()`),
+    patch(paths[2], "old()", `check${needle.toUpperCase()}()`) +
+    "diff --git a/rates.txt b/rates.txt\n@@ -8,2 +10,3 @@ surcharge\n" +
+    " surcharge unchanged\n-surcharge retired\n+surcharge active\n+surcharge pending\n" +
+    "diff --git a/raw.txt b/raw.txt\n+surcharge unclassified\n",
 };
 const older = {
   id: "earlier",
@@ -132,7 +135,7 @@ async function check(browser, phone) {
     assert.equal(await query.inputValue(), needle);
     await panel.getByText("1 of 2", { exact: true }).waitFor();
     await query.fill(needle.toLowerCase());
-    async function hit(file, text, side, line, ordinal) {
+    async function hit(file, text, side, line, ordinal, focused = query) {
       await page.waitForFunction(
         ({ file, text, side, line, ordinal }) => {
           const range = CSS.highlights.get("diff-find")?.values().next().value,
@@ -148,7 +151,7 @@ async function check(browser, phone) {
         },
         { file, text, side, line, ordinal },
       );
-      assert(await query.evaluate((n) => n === document.activeElement));
+      assert(await focused.evaluate((n) => n === document.activeElement));
     }
     await hit(paths[1], needle, "oldLine", 12, "1 of 2");
     assert.equal(await group(paths[1]).getByRole("checkbox").isChecked(), true);
@@ -175,12 +178,28 @@ async function check(browser, phone) {
     assert.equal(reads.length, 1);
     await query.fill("LedgerZSX");
     await panel.getByText("No matches", { exact: true }).waitFor();
+    const changedOnly = panel.getByRole("checkbox", { name: "Changed lines only", exact: true });
+    assert.equal(await changedOnly.isChecked(), false);
+    await query.fill("surcharge");
+    await panel.getByText("1 of 6", { exact: true }).waitFor();
+    await query.press("Shift+Enter");
+    await query.press("Shift+Enter");
+    await hit("rates.txt", "surcharge", "newLine", 12, "5 of 6");
+    if (phone) await changedOnly.tap();
+    else await changedOnly.press("Space");
+    await changedOnly.focus();
+    await hit("rates.txt", "surcharge", "newLine", 12, "3 of 3 · raw patches skipped", changedOnly);
+    await changedOnly.press("Shift+Enter");
+    await hit("rates.txt", "surcharge", "newLine", 11, "2 of 3 · raw patches skipped", changedOnly);
+    await query.press("Shift+Enter");
+    await hit("rates.txt", "surcharge", "oldLine", 9, "1 of 3 · raw patches skipped");
     await query.press("Escape");
     await query.waitFor({ state: "hidden" });
     assert(await panel.isVisible());
     await choose(paths[0]);
     await show();
     assert.equal(await query.inputValue(), "");
+    assert.equal(await changedOnly.isChecked(), false);
     await query.fill(statement);
     await hit(paths[0], statement, "newLine", 30, "1 of 1");
     const clipped = await page.evaluate(() => {
