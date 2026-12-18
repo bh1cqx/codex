@@ -2344,10 +2344,15 @@
           aria-label="Find in changes"
           placeholder="Find in changes"
           autocomplete="off"
+          autocapitalize="none"
           spellcheck="false"
           enterkeyhint="next"
           dir="auto"
         />
+        <label>
+          <input id="diff-find-case" type="checkbox" />
+          Match case
+        </label>
         <label>
           <input id="diff-find-changed-only" type="checkbox" />
           Changed lines only
@@ -2679,11 +2684,16 @@
           aria-label="Find in file"
           placeholder="Find in file"
           autocomplete="off"
+          autocapitalize="none"
           spellcheck="false"
           enterkeyhint="next"
           dir="auto"
         />
-        <span id="file-preview-find-count" dir="auto" role="status" dir="auto"></span>
+        <label>
+          <input id="file-preview-find-case" type="checkbox" />
+          Match case
+        </label>
+        <span id="file-preview-find-count" dir="auto" role="status"></span>
         <button
           type="button"
           id="file-preview-prev"
