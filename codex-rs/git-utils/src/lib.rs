@@ -34,6 +34,7 @@ pub use errors::GitToolingError;
 pub use fsmonitor::FsmonitorOverride;
 pub use fsmonitor::FsmonitorProbeRunner;
 pub use fsmonitor::detect_fsmonitor_override;
+pub use git_process::run_owned_git_command;
 pub use info::CommitLogEntry;
 pub use info::GitDiffToRemote;
 pub use info::GitHeadState;
