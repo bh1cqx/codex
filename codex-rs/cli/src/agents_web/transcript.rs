@@ -4,6 +4,7 @@ use super::DaemonError;
 use super::DaemonRpc;
 use super::MAX_DAEMON_MESSAGE;
 use super::WebState;
+use super::catalog_membership::check_archived_membership;
 use super::catalog_membership::check_saved_membership;
 use super::connect_daemon_with_limit;
 use super::local_files;
@@ -36,10 +37,19 @@ use std::sync::Arc;
 pub(super) struct Selection {
     thread_id: ThreadId,
     parent_thread_id: Option<ThreadId>,
+    #[serde(default)]
+    archived: bool,
 }
 
 impl Selection {
     async fn check(&self, peer: &mut DaemonRpc) -> anyhow::Result<()> {
+        if self.archived {
+            ensure!(
+                self.parent_thread_id.is_none(),
+                "Choose a session from the archive."
+            );
+            return check_archived_membership(peer, self.thread_id).await;
+        }
         if let Some(parent) = self.parent_thread_id {
             check_saved_membership(peer, parent, None, None).await?;
         }
