@@ -43,6 +43,9 @@ import {
   slackRecipientList,
 } from "./daemon.js";
 import {
+  fileChangeDiff,
+  fileChangePaths,
+  imageFilePath,
   proseFileRanges,
   resolveLocalLink,
   resolveDiffFile,
@@ -3100,8 +3103,8 @@ function diffLink(path, turnId, label, literal = false, scope = null) {
   };
   return link;
 }
-function changeFileLinks(path, turnId, label, scope = null) {
-  const target = resolveLocalLink(path, state.thread?.cwd, { literal: true });
+function changeFileLinks(path, turnId, label, scope = null, canPreview = true) {
+  const target = canPreview && resolveLocalLink(path, state.thread?.cwd, { literal: true });
   const review = diffLink(path, turnId, "", true, scope);
   review.classList.add("file-review-link");
   review.title = `View changes for ${path}`;
@@ -9099,13 +9102,13 @@ function reviewFollowup(control) {
   refreshDialog();
 }
 
-function followupSuggestion(suggestion, documentTarget) {
+function followupSuggestion(suggestion, documentTarget, fileEnvironment) {
   const actionable = Boolean(suggestion.prompt?.trim());
   const node = el(
     actionable ? "button" : "span",
     actionable ? "followup-suggestion" : "",
   );
-  inlineText(node, suggestion.label, documentTarget, !actionable);
+  inlineText(node, suggestion.label, documentTarget, !actionable, undefined, false, fileEnvironment);
   if (actionable) {
     node.type = "button";
     node.dir = "auto";
@@ -9127,8 +9130,9 @@ function inlineText(
   links = true,
   citations,
   ranges = false,
+  fileEnvironment,
 ) {
-  const spans = ranges ? proseFileRanges(text, state?.thread?.cwd) : null;
+  const spans = ranges ? proseFileRanges(text, state?.thread?.cwd, fileEnvironment) : null;
   let span = spans?.next().value,
     offset = 0;
   function appendPlain(end) {
@@ -9181,6 +9185,7 @@ function inlineText(
         ranges &&
           (!left || /[\s([<"']/.test(left)) &&
           (!right || /[\s)\]>"'.,;:!?]/.test(right)),
+        fileEnvironment,
       );
       parent.append(span);
     } else if (!match[8] && match[9] === "") {
@@ -9191,7 +9196,7 @@ function inlineText(
       const image = match[8] === "!" && !citation;
       if (match[8] && citation) parent.append("!");
       if (citation?.followup) {
-        parent.append(followupSuggestion(citation, documentTarget));
+        parent.append(followupSuggestion(citation, documentTarget, fileEnvironment));
         offset = match.index + match[0].length;
         continue;
       }
@@ -9209,7 +9214,7 @@ function inlineText(
         ["https:", "http:"].includes(url.protocol) &&
         (!image || (!url.username && !url.password));
       const local =
-        links && resolveLocalLink(target, state?.thread?.cwd, { documentPath: documentTarget?.path });
+        links && resolveLocalLink(target, state?.thread?.cwd, { documentPath: documentTarget?.path, fileEnvironment });
       if (local && documentTarget?.encoding && local.path === documentTarget.path)
         local.encoding = documentTarget.encoding;
       const thread = links && !image && !citation && threadLinkId(target);
@@ -9333,9 +9338,9 @@ class MarkdownTableScroll extends HTMLElement {
 }
 customElements.define("markdown-table-scroll", MarkdownTableScroll);
 
-function markdown(text, documentTarget, citations, ranges = false, tail) {
+function markdown(text, documentTarget, citations, ranges = false, tail, fileEnvironment) {
   const inline = (parent, part) =>
-    inlineText(parent, part, documentTarget, true, citations, ranges);
+    inlineText(parent, part, documentTarget, true, citations, ranges, fileEnvironment);
   const body = el("div", "rich");
   const lines = String(text || "").split(/\r?\n/);
   let paragraph, quote;
@@ -9479,14 +9484,16 @@ function markdown(text, documentTarget, citations, ranges = false, tail) {
   }
   return body;
 }
-function assistantMarkdown(text, live = false, tail) {
-  const prepared = prepareAssistantDirectives(text, state?.thread?.cwd, live);
+function assistantMarkdown(text, live = false, tail, fileEnvironment) {
+  const cwd = fileEnvironment ? fileEnvironment.cwd : state?.thread?.cwd;
+  const prepared = prepareAssistantDirectives(text, cwd, live);
   const body = markdown(
     prepared?.text ?? text,
     undefined,
     prepared?.links,
     true,
     tail,
+    fileEnvironment,
   );
   if (prepared?.pending) body.dataset.pendingFollowup = "";
   return body;
@@ -10131,7 +10138,7 @@ function toolContent(item, turnId) {
       else body.append(toolCode(result));
     }
   } else if (item.type === "imageGeneration") {
-    const description = item.savedPath || item.revisedPrompt || item.status;
+    const description = imageFilePath(item)?.path || item.revisedPrompt || item.status;
     if (description) body.append(toolCode(description));
     const source = item.imageRef || generatedImageUrl(item.result);
     if (source) body.append(recordedThumbnail(body, source, "Generated image", "", item));
@@ -10247,14 +10254,11 @@ function diffBlock(diff) {
   return pre;
 }
 function changeLinks(change, turnId) {
-  const paths = [
-    change.path,
-    change.kind?.move_path ?? change.kind?.movePath,
-  ].filter(Boolean);
+  const paths = fileChangePaths(change).filter(Boolean);
   const links = document.createDocumentFragment();
-  for (const [i, path] of paths.entries()) {
+  for (const [i, reference] of paths.entries()) {
     if (i) links.append(" → ");
-    links.append(...changeFileLinks(path, turnId, path));
+    links.append(...changeFileLinks(reference.path, turnId, reference.path, null, reference.local));
   }
   return links;
 }
@@ -10268,7 +10272,8 @@ function fileChanges(item, turnId) {
     const path = el("p", "file-path", `${label} `);
     path.append(changeLinks(change, turnId));
     body.append(path);
-    if (change.diff) body.append(diffBlock(change.diff));
+    const diff = fileChangeDiff(change);
+    if (diff) body.append(diffBlock(diff));
   }
   return body;
 }
@@ -10390,6 +10395,7 @@ function patchReply(node, old, item) {
   if (
     old?.type !== "agentMessage" ||
     item.phase !== old.phase ||
+    item.fileEnvironment !== old.fileEnvironment ||
     item.startedAtMs !== old.startedAtMs ||
     !item.text?.startsWith(old.text)
   )
@@ -10408,7 +10414,7 @@ function patchReply(node, old, item) {
   let offset = resume ? previous.offset : 0;
   const blocks = resume ? previous.blocks : 0;
   const tail = resumable ? { line: 0, blocks: 0 } : null;
-  const fresh = assistantMarkdown(item.text.slice(offset), live, tail);
+  const fresh = assistantMarkdown(item.text.slice(offset), live, tail, item.fileEnvironment);
   updateMarkdownChildren(body, fresh, body.children[blocks] ?? null);
   if (tail) {
     for (let i = 0; i < tail.line; i++) offset = item.text.indexOf("\n", offset) + 1;
@@ -10458,7 +10464,7 @@ function renderItem(
     if (questions) {
       if (!user && !isAsyncQuestionOnly(item))
         article.append(
-          assistantMarkdown(asyncQuestionNarrative(item), liveProse),
+          assistantMarkdown(asyncQuestionNarrative(item), liveProse, undefined, item.fileEnvironment),
         );
       if (questions.length)
         article.append(
@@ -10474,7 +10480,7 @@ function renderItem(
       article.append(
         user
           ? userContent(item.content, item)
-          : assistantMarkdown(item.text, liveProse),
+          : assistantMarkdown(item.text, liveProse, undefined, item.fileEnvironment),
       );
     const body = article.querySelector(":scope > .rich");
     if (
@@ -10504,11 +10510,8 @@ function renderItem(
   const command =
     item.type === "commandExecution" ? commandSummary(item) : null;
   let title = command?.title ?? toolTitle(item);
-  if (
-    (item.type === "imageView" && item.path) ||
-    (item.type === "imageGeneration" && item.savedPath)
-  )
-    title = pathLink(item.path || item.savedPath);
+  const image = imageFilePath(item);
+  if (image) title = image.local ? pathLink(image.path) : document.createTextNode(image.path);
   if (item.type === "fileChange" && item.changes?.length) {
     title = document.createDocumentFragment();
     item.changes.forEach((change, index) => {
@@ -12139,7 +12142,7 @@ function activityPreview(item) {
     output = lastActivityLine(item.aggregatedOutput ?? item.webOutputTail ?? "");
   } else if (item.type === "fileChange") {
     const file = item.changes?.at(-1);
-    title = file?.kind?.move_path || file?.kind?.movePath || file?.path;
+    title = file && fileChangePaths(file).filter(Boolean).at(-1)?.path;
   } else if (item.type === "turnDiff") {
     title = sessionDiff([{ diff: item.diff }], state.thread?.cwd).files.at(
       -1,
@@ -13592,13 +13595,13 @@ function renderSessionContext() {
     contextFiles = files;
     contextTurn = turn;
     const list = $("context-file-list");
-    const entries = (files ?? []).map(({ path }) => ({
+    const entries = (files ?? []).map(({ path, canPreview }) => ({
       key: path,
-      version: [state.selectedId, turn],
+      version: [state.selectedId, turn, canPreview],
       build() {
         const li = el("li");
         const tail = path.lastIndexOf("/");
-        const [link, review] = changeFileLinks(path, turn, "", "turn");
+        const [link, review] = changeFileLinks(path, turn, "", "turn", canPreview);
         link.classList.add("context-file-link");
         link.setAttribute("aria-label", path);
         link.append(el("bdi", "", path.slice(tail + 1)));
@@ -13907,7 +13910,7 @@ function renderHistory(changedThread) {
           entry.update = (node) => {
             const body = node.lastElementChild;
             if (!liveProse && body?.hasAttribute("data-pending-followup"))
-              body.replaceWith(assistantMarkdown(item.text));
+              body.replaceWith(assistantMarkdown(item.text, false, undefined, item.fileEnvironment));
             node.classList.toggle("turn-final-answer", item === finalItem);
             if (asyncRows)
               renderAsyncQuestions(
