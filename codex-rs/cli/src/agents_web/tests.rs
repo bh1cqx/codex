@@ -940,6 +940,124 @@ fn transcript_search_and_item_reads_require_the_selected_thread() -> anyhow::Res
 }
 
 #[test]
+fn mcp_inventory_pages_preserve_registrations_and_project_tool_details() -> anyhow::Result<()> {
+    let owner = ThreadId::new().to_string();
+    let mut tab = attached_fork_tab(&owner, "codex/0.179.0", json!({}), None);
+    let request = |cursor| json!({"id":"inventory","method":"web/mcp/list","params":{"threadId":owner,"cursor":cursor}});
+    let Some(BrowserRequest::Forward(forward)) =
+        client_message(&request(json!(null)).to_string(), &mut tab, "/fixture")
+            .map_err(anyhow::Error::msg)?
+    else {
+        bail!("expected native inventory request");
+    };
+    let native: Value = serde_json::from_str(&forward)?;
+    assert_eq!(native["method"], "mcpServerStatus/list");
+    assert_eq!(
+        native["params"],
+        json!({"threadId":owner,"detail":"toolsAndAuthOnly","limit":25,"cursor":null})
+    );
+    let reply = json!({"id":native["id"],"result":{"data":[
+        {"name":"calendar","environmentId":"desk","runtimeStatus":"connected","authStatus":"oAuth",
+         "httpUrl":"https://example.invalid/mcp?token=private","toolListMeta":{"private":true},
+         "tools":{"write":{"name":"write","inputSchema":{"private":true}},"read":{"name":"read","description":"Read events","_meta":{"private":true}}},
+         "resources":[{"uri":"file:///private"}],"toolsError":null},
+        {"name":"calendar","environmentId":"remote","runtimeStatus":"failed","authStatus":"unknown",
+         "tools":{},"toolsError":"Private error details"},
+        {"name":"notes","authStatus":"unsupported","tools":{}}
+    ],"nextCursor":"next+/="}}).to_string();
+    let projected = browser_daemon_message(&reply, &mut tab, true).context("missing inventory")?;
+    assert_eq!(
+        serde_json::from_str::<Value>(&projected)?,
+        json!({"id":"inventory","result":{"data":[
+        {"name":"calendar","environmentId":"desk","runtimeStatus":"connected","authStatus":"oAuth","tools":[
+            {"name":"read","description":"Read events"},{"name":"write","description":null}],"discoveryFailed":false},
+        {"name":"calendar","environmentId":"remote","runtimeStatus":"failed","authStatus":"unknown","tools":[],"discoveryFailed":true},
+        {"name":"notes","environmentId":null,"runtimeStatus":null,"authStatus":"unsupported","tools":[],"discoveryFailed":false}
+    ],"nextCursor":"next+/="}})
+    );
+    assert!(browser_daemon_message(&reply, &mut tab, true).is_none());
+    let Some(BrowserRequest::Forward(next)) =
+        client_message(&request(json!("next+/=")).to_string(), &mut tab, "/fixture")
+            .map_err(anyhow::Error::msg)?
+    else {
+        bail!("expected next inventory page");
+    };
+    assert_eq!(
+        serde_json::from_str::<Value>(&next)?["params"]["cursor"],
+        "next+/="
+    );
+    let failed = json!({"id":native["id"],"error":{"code":-32000,"message":"Private error details","data":{"private":true}}}).to_string();
+    let error =
+        browser_daemon_message(&failed, &mut tab, true).context("missing inventory error")?;
+    assert_eq!(
+        serde_json::from_str::<Value>(&error)?,
+        json!({"id":"inventory","error":{"code":-32000,"message":"MCP inventory unavailable."}})
+    );
+    Ok(())
+}
+
+#[test]
+fn mcp_inventory_requires_the_same_open_session_and_a_thread_aware_daemon() -> anyhow::Result<()> {
+    let owner = ThreadId::new().to_string();
+    let call = |tab: &mut BrowserTab, id: Value, method: &str, params: Value| {
+        client_message(
+            &json!({"id":id,"method":method,"params":params}).to_string(),
+            tab,
+            "/fixture",
+        )
+    };
+    let mut tab = attached_fork_tab(&owner, "codex/0.134.0", json!({}), None);
+    let method = "web/mcp/list";
+    let params = json!({"threadId":owner});
+    assert!(call(&mut tab, json!(3), method, params.clone()).is_err());
+    tab = attached_fork_tab(&owner, "codex/0.135.0", json!({}), None);
+    for invalid in [
+        json!({}),
+        json!({"threadId":"another"}),
+        json!({"threadId":owner,"cursor":""}),
+        json!({"threadId":owner,"cursor":2}),
+        json!({"threadId":owner,"detail":"full"}),
+    ] {
+        assert!(call(&mut tab, json!(3), method, invalid).is_err());
+    }
+    for method in ["mcpServerStatus/list", "mcpServer/tool/call"] {
+        assert!(call(&mut tab, json!(3), method, params.clone()).is_err());
+    }
+    let Some(BrowserRequest::Forward(forward)) =
+        call(&mut tab, json!(3), method, params.clone()).map_err(anyhow::Error::msg)?
+    else {
+        bail!("expected native inventory request");
+    };
+    let wire_id = serde_json::from_str::<Value>(&forward)?["id"].clone();
+    for id in [json!(3), wire_id.clone()] {
+        assert!(call(&mut tab, id, "thread/list", json!({})).is_err());
+    }
+    call(&mut tab, json!(4), "thread/unsubscribe", params.clone()).map_err(anyhow::Error::msg)?;
+    call(&mut tab, json!(5), "thread/resume", params.clone()).map_err(anyhow::Error::msg)?;
+    forward_daemon(
+        &json!({"id":5,"result":{"thread":{"id":owner,"cwd":"/fixture"}}}).to_string(),
+        &mut tab,
+    );
+    let obsolete = json!({"id":wire_id,"result":{"data":[],"nextCursor":null}}).to_string();
+    let reply =
+        browser_daemon_message(&obsolete, &mut tab, false).context("missing stale reply")?;
+    assert_eq!(
+        serde_json::from_str::<Value>(&reply)?,
+        json!({"id":3,"error":{"code":-32602,"message":"The selected session changed."}})
+    );
+    call(&mut tab, json!(3), method, params.clone()).map_err(anyhow::Error::msg)?;
+    let account = json!({"method":"account/updated","params":{}}).to_string();
+    forward_daemon(&account, &mut tab);
+    assert!(call(&mut tab, json!(6), method, params).is_err());
+    assert!(
+        browser_daemon_message(&obsolete, &mut tab, true)
+            .context("missing stale reply")?
+            .contains("selected session changed")
+    );
+    Ok(())
+}
+
+#[test]
 fn background_commands_use_only_the_confirmed_owner_and_native_cursor() -> anyhow::Result<()> {
     let owner = ThreadId::new().to_string();
     let other = ThreadId::new().to_string();
