@@ -1,5 +1,4 @@
 use super::spawn_git_command;
-use super::wait_for_git_command_with_timeout_output;
 use pretty_assertions::assert_eq;
 #[cfg(windows)]
 use std::process::Stdio;
@@ -12,8 +11,15 @@ enum GitWrapperLifetime {
     ExitBeforeTimeout,
 }
 
-async fn assert_timed_out_git_wrapper_does_not_leave_child_process_running(
+#[derive(Clone, Copy)]
+enum StopGit {
+    Timeout,
+    CancelOwned,
+}
+
+async fn assert_stopped_git_wrapper_does_not_leave_child_process_running(
     wrapper_lifetime: GitWrapperLifetime,
+    stop: StopGit,
 ) {
     let temp_dir = tempfile::tempdir().expect("create temp dir");
     let child_pid_file = temp_dir.path().join("child.pid");
@@ -80,7 +86,10 @@ else:
         .env("CHILD_SURVIVED_FILE", &child_survived_file)
         .env("RELEASE_WRAPPER_FILE", &release_wrapper_file);
 
-    let (mut wrapper, process_tree) = spawn_git_command(&mut command).expect("spawn Git wrapper");
+    let wrapper = spawn_git_command(&mut command, matches!(stop, StopGit::CancelOwned))
+        .expect("spawn Git wrapper");
+    #[cfg(windows)]
+    let mut wrapper = wrapper;
     let child_pid = tokio::time::timeout(Duration::from_secs(30), async {
         loop {
             if let Ok(child_pid) = std::fs::read_to_string(&child_pid_file)
@@ -99,11 +108,24 @@ else:
         std::fs::write(&release_wrapper_file, "release").expect("release Git wrapper");
         tokio::time::timeout(Duration::from_secs(10), async {
             loop {
-                if wrapper
+                #[cfg(unix)]
+                let exited = {
+                    let pid = wrapper.child.id().expect("unreaped Git wrapper PID");
+                    let status = std::process::Command::new("ps")
+                        .args(["-o", "stat=", "-p", &pid.to_string()])
+                        .output()
+                        .expect("inspect Git wrapper without reaping it");
+                    String::from_utf8_lossy(&status.stdout)
+                        .trim_start()
+                        .starts_with('Z')
+                };
+                #[cfg(windows)]
+                let exited = wrapper
+                    .child
                     .try_wait()
-                    .expect("check Git wrapper state")
-                    .is_some()
-                {
+                    .expect("inspect Git wrapper")
+                    .is_some();
+                if exited {
                     break;
                 }
                 tokio::time::sleep(Duration::from_millis(25)).await;
@@ -113,10 +135,27 @@ else:
         .expect("wait for Git wrapper exit");
     }
 
-    let output =
-        wait_for_git_command_with_timeout_output(wrapper, process_tree, Duration::from_millis(100))
-            .await;
-    assert_eq!(output, None);
+    match stop {
+        StopGit::Timeout => assert_eq!(
+            wrapper
+                .output(Duration::from_millis(100))
+                .await
+                .expect_err("Git timed out")
+                .kind(),
+            std::io::ErrorKind::TimedOut
+        ),
+        StopGit::CancelOwned => {
+            let output = tokio::spawn(wrapper.output(Duration::from_secs(30)));
+            tokio::task::yield_now().await;
+            output.abort();
+            assert!(
+                output
+                    .await
+                    .expect_err("output task was canceled")
+                    .is_cancelled()
+            );
+        }
+    }
 
     std::fs::write(&release_child_file, "release").expect("release Git wrapper child");
     tokio::time::sleep(Duration::from_secs(3)).await;
@@ -140,16 +179,66 @@ else:
 
 #[tokio::test]
 async fn timed_out_git_wrapper_does_not_leave_child_process_running() {
-    assert_timed_out_git_wrapper_does_not_leave_child_process_running(
+    assert_stopped_git_wrapper_does_not_leave_child_process_running(
         GitWrapperLifetime::WaitForChild,
+        StopGit::Timeout,
     )
     .await;
 }
 
 #[tokio::test]
 async fn timed_out_exited_git_wrapper_does_not_leave_child_process_running() {
-    assert_timed_out_git_wrapper_does_not_leave_child_process_running(
+    assert_stopped_git_wrapper_does_not_leave_child_process_running(
         GitWrapperLifetime::ExitBeforeTimeout,
+        StopGit::Timeout,
     )
     .await;
+}
+
+#[tokio::test]
+async fn canceling_owned_git_reaps_its_helpers_after_the_wrapper_exits() {
+    assert_stopped_git_wrapper_does_not_leave_child_process_running(
+        GitWrapperLifetime::ExitBeforeTimeout,
+        StopGit::CancelOwned,
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn owned_git_deadline_keeps_stderr_from_the_running_command() {
+    let dir = tempfile::tempdir().expect("temporary Git diagnostic directory");
+    let ready = dir.path().join("ready");
+    #[cfg(unix)]
+    let mut command = {
+        let mut command = Command::new("/bin/sh");
+        command.args([
+            "-c",
+            r#"printf '  transport diagnostic\n' >&2; : > "$READY"; exec sleep 30"#,
+        ]);
+        command
+    };
+    #[cfg(windows)]
+    let mut command = {
+        let mut command = Command::new("python.exe");
+        command.args(["-c", "import os,pathlib,sys,time;print('  transport diagnostic', file=sys.stderr, flush=True);pathlib.Path(os.environ['READY']).touch();time.sleep(30)"]);
+        command
+    };
+    command.env("READY", &ready);
+    let process = spawn_git_command(&mut command, true).expect("spawn Git diagnostic fixture");
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while !ready.exists() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("Git diagnostic fixture wrote stderr");
+    let error = process
+        .output(Duration::from_millis(100))
+        .await
+        .expect_err("Git timed out");
+    assert_eq!(error.kind(), std::io::ErrorKind::TimedOut);
+    assert_eq!(
+        error.to_string(),
+        "timed out after 100ms: transport diagnostic"
+    );
 }
