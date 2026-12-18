@@ -7,6 +7,7 @@ use codex_app_server_protocol::CodexErrorInfo;
 use codex_app_server_protocol::ImageReference;
 use codex_app_server_protocol::ThreadItem;
 use codex_app_server_protocol::ThreadItemPayload;
+use codex_app_server_protocol::ThreadSearchRole;
 use codex_app_server_protocol::ThreadTimelineEntry;
 use codex_app_server_protocol::UserInput;
 use codex_protocol::ThreadId;
@@ -1720,15 +1721,18 @@ async fn lineage_reads_page_across_parent_and_child_segments() {
     );
     assert!(second_backward_updated_page.next_cursor.is_none());
 
-    // An older writer omitted the item type when it saved this inherited answer.
-    sqlx::query("UPDATE thread_items SET item_type = '' WHERE item_id = 'root-agent'")
-        .execute(db)
-        .await
-        .expect("set legacy item type");
+    // An older writer omitted the indexed kinds on an inherited answer and prompt.
+    sqlx::query(
+        "UPDATE thread_items SET item_type = '' WHERE item_id IN ('root-agent', 'root-2-item')",
+    )
+    .execute(db)
+    .await
+    .expect("set legacy item type");
     let first_occurrences = store
         .search_thread_occurrences(SearchThreadOccurrencesParams {
             thread_id: child_id,
             search_term: "item".to_string(),
+            role: None,
             cursor: None,
             page_size: 2,
         })
@@ -1757,6 +1761,7 @@ async fn lineage_reads_page_across_parent_and_child_segments() {
         .search_thread_occurrences(SearchThreadOccurrencesParams {
             thread_id: child_id,
             search_term: "item".to_string(),
+            role: None,
             cursor: first_occurrences.next_cursor,
             page_size: 2,
         })
@@ -1764,6 +1769,49 @@ async fn lineage_reads_page_across_parent_and_child_segments() {
         .expect("continue inherited occurrence search");
     assert_eq!(child_occurrences.items[0].item_id, "child-item");
     assert_eq!(child_occurrences.next_cursor, None);
+
+    let user_search = SearchThreadOccurrencesParams {
+        thread_id: child_id,
+        search_term: "item".into(),
+        role: Some(ThreadSearchRole::User),
+        cursor: None,
+        page_size: 1,
+    };
+    let user_page = store
+        .search_thread_occurrences(user_search.clone())
+        .await
+        .expect("user page");
+    assert_eq!(user_page.items[0].item_id, "root-2-item");
+    let after_user = user_page.next_cursor.expect("remaining child prompt");
+    let next_user = store
+        .search_thread_occurrences(SearchThreadOccurrencesParams {
+            cursor: Some(after_user.clone()),
+            ..user_search.clone()
+        })
+        .await
+        .expect("next user page");
+    assert_eq!(next_user.items[0].item_id, "child-item");
+    assert_eq!(next_user.next_cursor, None);
+    for role in [None, Some(ThreadSearchRole::Assistant)] {
+        let error = store
+            .search_thread_occurrences(SearchThreadOccurrencesParams {
+                role,
+                cursor: Some(after_user.clone()),
+                ..user_search.clone()
+            })
+            .await
+            .expect_err("cursor belongs to the user filter");
+        assert!(matches!(error, ThreadStoreError::InvalidRequest { .. }));
+    }
+    let answer_page = store
+        .search_thread_occurrences(SearchThreadOccurrencesParams {
+            role: Some(ThreadSearchRole::Assistant),
+            ..user_search
+        })
+        .await
+        .expect("inherited answer");
+    assert_eq!(answer_page.items[0].item_id, "root-agent");
+    assert_eq!(answer_page.next_cursor, None);
 
     let gap_cursor = serde_json::to_string(&HistoryCursor {
         requested_thread_id: child_id,
@@ -1845,6 +1893,7 @@ async fn inherited_search_excludes_turns_created_after_the_fork() {
         .search_thread_occurrences(SearchThreadOccurrencesParams {
             thread_id: child_id,
             search_term: "hidden".to_string(),
+            role: None,
             cursor: None,
             page_size: 1,
         })
@@ -2050,6 +2099,7 @@ async fn lineage_reads_nested_forks() -> Result<(), Box<dyn std::error::Error>> 
         store.search_thread_occurrences(SearchThreadOccurrencesParams {
             thread_id: child_id,
             search_term: "o".to_string(),
+            role: None,
             cursor: None,
             page_size: 1,
         }),
