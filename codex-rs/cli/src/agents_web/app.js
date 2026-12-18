@@ -16769,22 +16769,35 @@ async function runCommand(name, args, manual = false, parts, deliveryId) {
     case "export":
       return showTranscriptExport();
     case "copy": {
-      const hasReply = (item) => item.type === "agentMessage" && item.text;
-      const turn = state.turns.findLast((turn) => turn.items.some(hasReply));
-      const item = turn?.items.findLast(hasReply);
-      if (!item) throw new Error("There is no reply to copy.");
-      const live =
-        turn.id === state.activeTurnId &&
-        turn.items.at(-1) === item &&
-        item[itemLifecycle] !== "item/completed";
-      const reply = followupLabels(item.text, live);
-      if (!reply.trim()) throw new Error("There is no reply to copy yet.");
-      try {
-        await navigator.clipboard.writeText(reply);
-      } catch {
-        showFacts("Copy reply", [["Reply", reply]]);
+      const visit = client.sessionVisit(thread.id, { allowOffline: true });
+      if (!visit() || renderedThread !== thread.id)
+        throw new Error("Wait for conversation history to load.");
+      if (previousTurns !== state.turns || previousHistoryTurn !== state.historyTurn)
+        renderHistory(false);
+      const { turns } = historyWithQuestions();
+      const rows = renderedLists.get($("messages"));
+      for (let t = turns.length - 1; t >= 0; t--) {
+        const turn = turns[t];
+        for (let i = turn.items.length - 1; i >= 0; i--) {
+          const item = turn.items[i];
+          if (item.type !== "agentMessage" && item.type !== "plan") continue;
+          const row = rows?.get(`${turn.id}/${item.id}`)?.node;
+          const body = row?.querySelector(":scope > .rich");
+          if (!body) continue;
+          const reply = followupLabels(
+            asyncQuestionNarrative(item),
+            body.hasAttribute("data-pending-followup"),
+          );
+          if (!reply.trim()) continue;
+          const label = item.type === "plan" ? "plan" : "reply";
+          await copyText(
+            reply, "Markdown copied", `Copy this ${label}`, true,
+            () => visit() && body.isConnected,
+          );
+          return;
+        }
       }
-      return;
+      throw new Error("There is no reply to copy.");
     }
   }
 }
