@@ -329,7 +329,7 @@ impl WebState {
         let map_hash = STANDARD.encode(Sha256::digest(ASSET_MANIFEST.import_map.as_bytes()));
         let boot_hash = STANDARD.encode(Sha256::digest(BOOT_SCRIPT.as_bytes()));
         let content_policy = format!(
-            "default-src 'none'; script-src 'self' 'sha256-{map_hash}' 'sha256-{boot_hash}'; style-src 'self'; img-src 'self' data:; font-src 'self'; connect-src 'self' ws://{authority}; frame-ancestors 'none'; base-uri 'none'; form-action 'none'"
+            "default-src 'none'; script-src 'self' 'sha256-{map_hash}' 'sha256-{boot_hash}'; style-src 'self'; img-src 'self' data:; media-src data:; font-src 'self'; connect-src 'self' ws://{authority}; frame-ancestors 'none'; base-uri 'none'; form-action 'none'"
         ).parse()?;
         let auth = policy_from_settings(&WebsocketAuthSettings {
             config: Some(WebsocketAuthConfig::CapabilityToken {
