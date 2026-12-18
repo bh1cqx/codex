@@ -45,6 +45,12 @@ function server(acceptsInput = true) {
                 status: "completed",
                 items: [
                   {
+                    id: "progress",
+                    type: "agentMessage",
+                    phase: "commentary",
+                    text: "Reading the notes.",
+                  },
+                  {
                     id: "reply",
                     type: "agentMessage",
                     text: "Synthetic conversation text",
@@ -386,11 +392,22 @@ async function verify(browser, mobile) {
     await open();
     assert.equal(await button.getAttribute("aria-expanded"), "true");
     assert.equal(await panel.getAttribute("role"), "menu");
-    assert.deepEqual(await panel.getByRole("menuitem").allInnerTexts(), [
+    const answersOnly = panel.getByRole("menuitemcheckbox", {
+      name: "Answers only",
+      exact: true,
+    });
+    const checkmark = () => answersOnly.evaluate((node) => getComputedStyle(node, "::after").content);
+    const fullHistory = p.getByRole("button", { name: "Show full history", exact: true });
+    const progress = p.locator('#messages [data-item-id="progress"]');
+    assert.deepEqual(await panel.getByRole("menuitem").or(answersOnly).allInnerTexts(), [
       "Pin",
       "Rename",
       "Copy session link",
+      "Export conversation",
       "Turn outline",
+      "Previous answer",
+      "Next answer",
+      "Answers only",
       "Terminal",
       "Background commands",
       "Review recovery points…",
@@ -401,6 +418,27 @@ async function verify(browser, mobile) {
     assert.equal(await p.locator("dialog[open]").count(), 0);
     assert.equal(await panel.getByText("Cancel", { exact: true }).count(), 0);
     await geometry(p);
+    assert.equal(await answersOnly.isChecked(), false);
+    assert.equal(await checkmark(), "none");
+    await p.keyboard.type("next");
+    await focus(p, "Next answer");
+    await p.keyboard.press("ArrowDown");
+    await focus(p, "Answers only");
+    if (mobile) await answersOnly.tap();
+    else await p.keyboard.press("Space");
+    await closed();
+    await fullHistory.waitFor();
+    assert(await progress.isHidden());
+    await open();
+    assert(await answersOnly.isChecked());
+    assert.notEqual(await checkmark(), "none");
+    await p.keyboard.type("ans");
+    await focus(p, "Answers only");
+    await p.keyboard.press("Enter");
+    await closed();
+    await progress.waitFor();
+    assert(await fullHistory.isHidden());
+    await open();
     const outline = panel.getByRole("menuitem", { name: "Turn outline" });
     if (mobile) await outline.tap();
     else {
@@ -608,9 +646,16 @@ async function verify(browser, mobile) {
     }
     await activate(row(p, second));
     await open();
+    await activate(answersOnly);
+    await fullHistory.waitFor();
+    await open();
     rpc.disconnect();
     await closed();
+    assert(await button.isDisabled());
     assert(!(await pencil.isVisible()) || (await pencil.isDisabled()));
+    await activate(fullHistory);
+    await progress.waitFor();
+    assert(await fullHistory.isHidden());
     assert.deepEqual(errs, []);
     const diff = new URL(
       origin + `/?thread=${second}&view=diff&diff=#token=test`,
