@@ -2358,7 +2358,7 @@ kbd {
     grid-template-columns: minmax(0, 1fr);
   }
   :root:not([data-session-window], [data-diff-window])
-    #workspace.reading
+    #workspace.reading:not([data-conversation-maximized])
     > #session-divider {
     display: grid;
     place-items: stretch center;
@@ -2385,6 +2385,15 @@ kbd {
   #workspace.resizing-session-list * {
     cursor: col-resize;
     user-select: none;
+  }
+  #workspace.reading[data-conversation-maximized] {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  #workspace[data-conversation-maximized] :is(#catalog, #session-work-context) {
+    display: none;
+  }
+  #workspace[data-conversation-maximized] .composer-area {
+    margin-inline-end: var(--history-gutter, 0px);
   }
 }
 @media screen and (min-width: 761px) and (pointer: coarse) {
