@@ -1133,7 +1133,10 @@ impl ThreadRequestProcessor {
         };
         let started = std::time::Instant::now();
         params.defer_images = params.defer_images && self.can_defer_images().await;
-        let defer_images = params.defer_images;
+        let options = images::ListProjection {
+            defer_images: params.defer_images,
+            omit_audio_data: params.omit_audio_data,
+        };
         let result = self.thread_items_list_response_inner(params).await;
         let page = result.as_ref().ok();
         tracing::debug!(
@@ -1146,7 +1149,7 @@ impl ThreadRequestProcessor {
             "thread/items/list page load finished"
         );
         let page = result?;
-        let data = self.thread_item_rows(page.data, defer_images).await?;
+        let data = self.thread_item_rows(page.data, options).await?;
         let page = ThreadItemsListPage {
             data,
             next_cursor: page.next_cursor,
@@ -1158,14 +1161,12 @@ impl ThreadRequestProcessor {
     async fn thread_item_rows(
         &self,
         entries: Vec<ThreadItemEntry>,
-        defer_images: bool,
+        options: images::ListProjection,
     ) -> Result<ThreadItemRows, JSONRPCErrorError> {
-        if defer_images
-            && entries
-                .iter()
-                .any(|entry| images::may_have_deferrable_image(&entry.item))
+        if (options.defer_images || options.omit_audio_data)
+            && entries.iter().any(|entry| options.may_project(&entry.item))
         {
-            return tokio::task::spawn_blocking(move || images::project_items(entries))
+            return tokio::task::spawn_blocking(move || images::project_items(entries, options))
                 .await
                 .map_err(|_| internal_error("image reference worker failed"));
         }
@@ -1190,9 +1191,12 @@ impl ThreadRequestProcessor {
         mut params: ThreadItemsReadParams,
     ) -> Result<Option<ClientResponsePayload>, JSONRPCErrorError> {
         params.defer_images = params.defer_images && self.can_defer_images().await;
-        let defer_images = params.defer_images;
+        let options = images::ListProjection {
+            defer_images: params.defer_images,
+            omit_audio_data: false,
+        };
         let response = Self::read_thread_items(self.thread_store.as_ref(), params).await?;
-        let data = self.thread_item_rows(response.data, defer_images).await?;
+        let data = self.thread_item_rows(response.data, options).await?;
         Ok(Some(ThreadItemsReadResponse { data }.into()))
     }
 
@@ -3803,6 +3807,7 @@ impl ThreadRequestProcessor {
         let ThreadTurnsListParams {
             thread_id,
             defer_images,
+            omit_audio_data,
             cursor,
             limit,
             sort_direction,
@@ -3844,20 +3849,15 @@ impl ThreadRequestProcessor {
                         images,
                     )
                     .await?;
-                if images == Some(ImageHydration::DeferDisplay)
-                    && page
-                        .data
-                        .iter()
-                        .flat_map(|entry| &entry.turn.items)
-                        .any(images::may_have_deferrable_image)
-                {
-                    let projected =
-                        tokio::task::spawn_blocking(move || images::project_turns(page))
-                            .await
-                            .map_err(|_| internal_error("image reference worker failed"))?;
-                    return Ok(projected.into());
-                }
-                return Ok(page.into());
+                return images::project_turns(
+                    page,
+                    images::ListProjection {
+                        defer_images: images == Some(ImageHydration::DeferDisplay),
+                        omit_audio_data: experimental_api_enabled && omit_audio_data,
+                    },
+                )
+                .await
+                .map_err(|_| internal_error("history projection worker failed"));
             }
             Ok(_) => {}
             Err(ThreadStoreError::InvalidRequest { message })
@@ -3896,7 +3896,7 @@ impl ThreadRequestProcessor {
         } else {
             None
         };
-        build_thread_turns_page_response(
+        let page = build_thread_turns_page_response(
             turns,
             running.as_deref(),
             active_turn,
@@ -3906,8 +3906,16 @@ impl ThreadRequestProcessor {
                 sort_direction: sort_direction.unwrap_or(SortDirection::Desc),
                 items_view,
             },
+        )?;
+        images::project_turns(
+            page,
+            images::ListProjection {
+                defer_images: false,
+                omit_audio_data: experimental_api_enabled && omit_audio_data,
+            },
         )
-        .map(ClientResponsePayload::from)
+        .await
+        .map_err(|_| internal_error("history projection worker failed"))
     }
 
     async fn thread_search_occurrences_response_inner(
@@ -4237,6 +4245,7 @@ impl ThreadRequestProcessor {
             sort_direction,
             defer_output,
             defer_images,
+            omit_audio_data: _,
         } = params;
         let defer_output = defer_output.filter(|_| turn_id.is_some());
         let position = cursor.map(|cursor| match cursor {

@@ -2910,6 +2910,7 @@ mod tests {
             params: v2::ThreadTurnsListParams {
                 thread_id: "thread-1".to_string(),
                 defer_images: false,
+                omit_audio_data: false,
                 cursor: None,
                 limit: None,
                 sort_direction: None,
@@ -2923,6 +2924,7 @@ mod tests {
             params: v2::ThreadItemsListParams {
                 thread_id: "thread-1".to_string(),
                 defer_images: false,
+                omit_audio_data: false,
                 turn_id: None,
                 cursor: None,
                 limit: None,

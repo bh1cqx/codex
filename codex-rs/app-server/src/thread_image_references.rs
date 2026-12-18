@@ -1,11 +1,13 @@
-//! Project inline images and private rollout references onto public, item-scoped image refs.
+//! Project saved media for history responses and resolve item-scoped image references.
 
+use codex_app_server_protocol::AudioReference;
 use codex_app_server_protocol::ClientResponsePayload;
 use codex_app_server_protocol::DeferredImageInput;
 use codex_app_server_protocol::DeferredImagePayload;
 use codex_app_server_protocol::GeneratedImageRef;
 use codex_app_server_protocol::ImageGenerationItem;
 use codex_app_server_protocol::ImageReference;
+use codex_app_server_protocol::OmittedAudioInput;
 use codex_app_server_protocol::ThreadImageReadResponse;
 use codex_app_server_protocol::ThreadImageRef;
 use codex_app_server_protocol::ThreadItem;
@@ -43,6 +45,40 @@ fn is_deferrable_image(input: &UserInput) -> bool {
             ..
         } if is_rollout_image_reference(url.as_bytes()) || image_body(url).is_some()
     )
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct ListProjection {
+    pub(crate) defer_images: bool,
+    pub(crate) omit_audio_data: bool,
+}
+
+impl ListProjection {
+    fn omits_audio(self, input: &UserInput) -> bool {
+        self.omit_audio_data
+            && matches!(input,
+                UserInput::Audio { audio: AudioReference::Inline { url } }
+                if url.get(..5).is_some_and(|prefix| prefix.eq_ignore_ascii_case("data:"))
+            )
+    }
+
+    fn projects_input(self, input: &UserInput) -> bool {
+        self.omits_audio(input) || (self.defer_images && is_deferrable_image(input))
+    }
+
+    pub(crate) fn may_project(self, item: &ThreadItem) -> bool {
+        match &item.payload {
+            ThreadItemPayload::UserMessage { content, .. } => {
+                content.iter().any(|input| self.projects_input(input))
+            }
+            // Checking for bare base64 can scan the entire result. Leave that to the worker.
+            ThreadItemPayload::ImageGeneration(ImageGenerationItem {
+                image: GeneratedImageRef::Inline { result },
+                ..
+            }) => self.defer_images && !result.is_empty(),
+            _ => false,
+        }
+    }
 }
 
 /// A user input paired with the number of image attachments that precede it.
@@ -114,18 +150,6 @@ fn generated_body(result: &str) -> Option<&str> {
     }
 }
 
-pub(crate) fn may_have_deferrable_image(item: &ThreadItem) -> bool {
-    match &item.payload {
-        ThreadItemPayload::UserMessage { content, .. } => content.iter().any(is_deferrable_image),
-        // Checking for bare base64 can scan the entire result. Leave that to the worker.
-        ThreadItemPayload::ImageGeneration(ImageGenerationItem {
-            image: GeneratedImageRef::Inline { result },
-            ..
-        }) => !result.is_empty(),
-        _ => false,
-    }
-}
-
 fn image_ref(
     turn_id: &str,
     item_id: &str,
@@ -184,16 +208,31 @@ pub(crate) fn metadata_refs(turn_id: &str, item: &ThreadItemPayload) -> Vec<Thre
 
 /// Project eligible inline images into the saved references used by the history API.
 pub fn project_item(turn_id: &str, item: ThreadItem) -> ThreadListItem {
+    project_list_item(
+        turn_id,
+        item,
+        ListProjection {
+            defer_images: true,
+            omit_audio_data: false,
+        },
+    )
+}
+
+fn project_list_item(turn_id: &str, item: ThreadItem, options: ListProjection) -> ThreadListItem {
     let payload = match item.payload {
         ThreadItemPayload::UserMessage {
             id,
             client_id,
             content,
-        } if content.iter().any(is_deferrable_image) => {
+        } if content.iter().any(|input| options.projects_input(input)) => {
             let content = InputWithAttachmentIndex::from_content(content)
                 .enumerate()
                 .map(|(index, entry)| {
-                    if let UserInput::Image { detail, .. } = &entry.input
+                    if options.omits_audio(&entry.input) {
+                        return ThreadListInput::Omitted(OmittedAudioInput::Audio {});
+                    }
+                    if options.defer_images
+                        && let UserInput::Image { detail, .. } = &entry.input
                         && let Some(image_ref) =
                             entry.reference(turn_id, &id, index, client_id.as_deref())
                     {
@@ -226,7 +265,9 @@ pub fn project_item(turn_id: &str, item: ThreadItem) -> ThreadListItem {
             imagegen_request_id: _,
             generation_id,
             image_metadata,
-        }) if let Some(image_ref) = generated_ref(turn_id, &id, result) => {
+        }) if options.defer_images
+            && let Some(image_ref) = generated_ref(turn_id, &id, result) =>
+        {
             DeferredImagePayload::ImageGeneration {
                 image_ref: Box::new(image_ref),
                 id,
@@ -253,12 +294,15 @@ pub fn project_item(turn_id: &str, item: ThreadItem) -> ThreadListItem {
     }
 }
 
-pub(crate) fn project_items(items: Vec<ThreadItemEntry>) -> ThreadItemRows {
+pub(crate) fn project_items(
+    items: Vec<ThreadItemEntry>,
+    options: ListProjection,
+) -> ThreadItemRows {
     let entries = items
         .into_iter()
         .map(|entry| ThreadListEntry {
             entry: ThreadItemEntry {
-                item: project_item(&entry.turn_id, entry.item),
+                item: project_list_item(&entry.turn_id, entry.item, options),
                 turn_id: entry.turn_id,
                 output_deferred: entry.output_deferred,
                 started_at_ms: entry.started_at_ms,
@@ -269,14 +313,14 @@ pub(crate) fn project_items(items: Vec<ThreadItemEntry>) -> ThreadItemRows {
     ThreadListRows::Projected(entries)
 }
 
-fn project_turn(turn: Turn, defer_images: bool) -> Turn<ThreadListItem> {
+fn project_turn(turn: Turn, options: ListProjection) -> Turn<ThreadListItem> {
     Turn {
         items: turn
             .items
             .into_iter()
             .map(|item| {
-                if defer_images {
-                    project_item(&turn.id, item)
+                if options.defer_images || options.omit_audio_data {
+                    project_list_item(&turn.id, item, options)
                 } else {
                     ThreadListItem::Item(item)
                 }
@@ -298,11 +342,15 @@ pub(crate) async fn project_resume(
     response: ThreadResumeResponse,
     defer_images: bool,
 ) -> Result<ClientResponsePayload, tokio::task::JoinError> {
+    let options = ListProjection {
+        defer_images,
+        omit_audio_data: false,
+    };
     if !defer_images
         || !response.initial_turns_page.as_ref().is_some_and(|page| {
             page.data.iter().any(|turn| {
                 turn.status != TurnStatus::InProgress
-                    && turn.items.iter().any(may_have_deferrable_image)
+                    && turn.items.iter().any(|item| options.may_project(item))
             })
         })
     {
@@ -317,7 +365,13 @@ pub(crate) async fn project_resume(
                         .map(|turn| {
                             let settled = turn.status != TurnStatus::InProgress;
                             ThreadResumeTurn {
-                                turn: project_turn(turn, settled),
+                                turn: project_turn(
+                                    turn,
+                                    ListProjection {
+                                        defer_images: settled,
+                                        ..options
+                                    },
+                                ),
                             }
                         })
                         .collect(),
@@ -330,16 +384,41 @@ pub(crate) async fn project_resume(
     .await
 }
 
-pub(crate) fn project_turns(page: ThreadTurnsListResponse) -> ThreadTurnsListPage<ThreadTurnRows> {
+pub(crate) async fn project_turns(
+    page: ThreadTurnsListResponse,
+    options: ListProjection,
+) -> Result<ClientResponsePayload, tokio::task::JoinError> {
+    if !(options.defer_images || options.omit_audio_data)
+        || !page
+            .data
+            .iter()
+            .flat_map(|entry| &entry.turn.items)
+            .any(|item| options.may_project(item))
+    {
+        return Ok(page.into());
+    }
+    tokio::task::spawn_blocking(move || project_turn_rows(page, options).into()).await
+}
+
+fn project_turn_rows(
+    page: ThreadTurnsListResponse,
+    options: ListProjection,
+) -> ThreadTurnsListPage<ThreadTurnRows> {
     let turns = page
         .data
         .into_iter()
         .map(|entry| ThreadListTurn {
             turn: {
-                let defer = entry.turn.items_view
+                let eligible = entry.turn.items_view
                     == codex_app_server_protocol::TurnItemsView::Summary
                     || entry.turn.status != TurnStatus::InProgress;
-                project_turn(entry.turn, defer)
+                project_turn(
+                    entry.turn,
+                    ListProjection {
+                        defer_images: options.defer_images && eligible,
+                        ..options
+                    },
+                )
             },
             metadata: entry.metadata,
         })
