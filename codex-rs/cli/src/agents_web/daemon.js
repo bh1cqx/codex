@@ -946,10 +946,17 @@ export function excerptDisplayEnd(prefix, following) {
   return end;
 }
 
-export function catalogPromptImageLabel(thread) {
-  const count = thread.latestPromptImageCount;
-  if (thread.latestPrompt !== "" || !count) return "";
-  return count === 1 ? "1 image attached" : `${count} images attached`;
+function catalogPromptAttachmentLabel(item, text) {
+  if (item.webCatalogHasText ?? Boolean(text.trim())) return "";
+  let images = 0, recordings = 0;
+  for (const part of item.content) {
+    if (part.type === "image" || part.type === "localImage") images++;
+    if (part.type === "audio" || part.type === "localAudio") recordings++;
+  }
+  const media = [];
+  if (images) media.push(images === 1 ? "1 image" : `${images} images`);
+  if (recordings) media.push(recordings === 1 ? "1 audio recording" : `${recordings} audio recordings`);
+  return media.length ? media.join(" and ") + " attached" : "";
 }
 
 export function fullCatalogMessageText(item, streaming) {
@@ -3419,14 +3426,10 @@ export function createAgentClient({
               !parseQuestionReply(item)
             ) {
               const text = fullCatalogMessageText(item);
-              const imageCount = (item.webCatalogHasText ?? Boolean(text.trim()))
-                ? 0
-                : item.content.filter(
-                    (part) => part.type === "image" || part.type === "localImage",
-                  ).length;
+              const attachment = catalogPromptAttachmentLabel(item, text);
               latestPrompt = {
-                ...catalogExcerpt(imageCount ? "" : text),
-                imageCount,
+                ...catalogExcerpt(attachment ? "" : text),
+                attachment,
                 id: item.id,
                 cursor,
               };
@@ -3454,7 +3457,7 @@ export function createAgentClient({
                 if (!latestPrompt && saved.snippet.latestPrompt !== undefined) {
                   latestPrompt = {
                     text: saved.snippet.latestPrompt,
-                    imageCount: saved.snippet.latestPromptImageCount,
+                    attachment: saved.snippet.latestPromptAttachment,
                     end: saved.snippet.promptExcerptEnd,
                     ...saved.promptPage,
                   };
@@ -3530,7 +3533,7 @@ export function createAgentClient({
         latestTurn: job.latestTurn ?? null,
         currentOperation: operation ?? null,
         latestPrompt: latestPrompt?.text ?? "",
-        latestPromptImageCount: latestPrompt?.imageCount ?? 0,
+        latestPromptAttachment: latestPrompt?.attachment ?? "",
         lastMessage: lastMessage?.text ?? "",
         promptExcerptEnd: latestPrompt?.end,
         replyExcerptEnd: lastMessage?.end,
@@ -3911,10 +3914,10 @@ export function createAgentClient({
           const observed = row.status.type === "active" && turn?.status === "inProgress" && turn.id === live?.turn.id;
           const snippet = {
             ...saved?.snippet,
-            latestPromptImageCount:
+            latestPromptAttachment:
               job.latestTurn && job.latestTurn.id !== saved?.messageTurn
-                ? 0
-                : saved?.snippet.latestPromptImageCount,
+                ? ""
+                : saved?.snippet.latestPromptAttachment,
             latestTurn: turn,
             currentOperation: observed ? currentCatalogTool(live) : null,
             hasPendingAsyncQuestion: undefined,
