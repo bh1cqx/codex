@@ -100,7 +100,9 @@ impl QuestionPaging {
 
 fn paging_keys(keymap: &RuntimeKeymap) -> [Option<KeyBinding>; 2] {
     // Use the same pair in the list and the editor so Tab never changes its meaning.
-    let common = KeymapContextSet::new(KeymapContext::Global).with(KeymapContext::Chat);
+    let common = KeymapContextSet::new(KeymapContext::Global)
+        .with(KeymapContext::Chat)
+        .without_session_tabs();
     let contexts = [
         common.with(KeymapContext::List),
         common
