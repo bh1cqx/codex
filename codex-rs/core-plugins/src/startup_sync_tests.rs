@@ -49,6 +49,17 @@ async fn canceling_git_lookup_while_staging_is_locked_creates_no_checkout() -> a
 }
 
 #[cfg(unix)]
+const CHECK_CURATED_GIT_OPTIONS: &str = r#"[ "$1" = "-c" ] && [ "$2" = "safe.bareRepository=explicit" ] || exit 1
+shift 2
+if [ "$1" = "-c" ]; then
+  [ "$2" = "maintenance.autoDetach=false" ] && [ "$3" = "-c" ] && [ "$4" = "gc.autoDetach=false" ] || exit 1
+  shift 4
+  [ "$1" = "-C" ] && [ "$3" = "fetch" ] || exit 1
+elif [ "$1" = "-C" ] && [ "$3" = "fetch" ]; then
+  exit 1
+fi"#;
+
+#[cfg(unix)]
 #[test]
 fn pretrust_startup_sync_uses_installed_git_with_hostile_path() {
     const CHILD_HOME: &str = "CODEX_TEST_CURATED_SYNC_HOME";
@@ -794,7 +805,7 @@ async fn concurrent_syncs_serialize_fetches_without_skipping_remote_checks() {
         &git_path,
         &format!(
             r#"#!/bin/sh
-if [ "$1" = "-c" ] && [ "$2" = "safe.bareRepository=explicit" ]; then shift 2; fi
+{CHECK_CURATED_GIT_OPTIONS}
 printf '%s\n' "$*" >> '{}'
 if [ "$1" = "ls-remote" ]; then
   sleep 1
@@ -1203,7 +1214,7 @@ async fn sync_openai_plugins_repo_via_git_cleans_up_staged_dir_on_fetch_failure(
         &git_path,
         &format!(
             r#"#!/bin/sh
-if [ "$1" = "-c" ] && [ "$2" = "safe.bareRepository=explicit" ]; then shift 2; fi
+{CHECK_CURATED_GIT_OPTIONS}
 if [ "$1" = "ls-remote" ]; then
   printf '%s\tHEAD\n' "{sha}"
   exit 0
@@ -1250,7 +1261,7 @@ async fn sync_openai_plugins_repo_via_git_preserves_existing_snapshot_on_validat
         &git_path,
         &format!(
             r#"#!/bin/sh
-if [ "$1" = "-c" ] && [ "$2" = "safe.bareRepository=explicit" ]; then shift 2; fi
+{CHECK_CURATED_GIT_OPTIONS}
 if [ "$1" = "ls-remote" ]; then
   printf '%s\tHEAD\n' "{remote_sha}"
   exit 0
