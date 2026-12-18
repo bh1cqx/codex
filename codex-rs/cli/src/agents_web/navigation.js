@@ -673,8 +673,8 @@ export function installDialogMenu(trigger, menu, { activate, owner, first }) {
   return close;
 }
 
-export function downloadTextFile(text, filename, type) {
-  const url = URL.createObjectURL(new Blob([text], { type }));
+export function downloadTextFile(content, filename, type) {
+  const url = URL.createObjectURL(content instanceof Blob ? content : new Blob([content], { type }));
   const link = document.createElement("a");
   link.href = url;
   link.download = filename;
