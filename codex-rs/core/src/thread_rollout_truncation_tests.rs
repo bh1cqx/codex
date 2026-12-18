@@ -136,6 +136,71 @@ fn truncates_rollout_before_in_progress_canonical_turn_id() {
 }
 
 #[test]
+fn repeated_turn_ids_cannot_select_a_fork_boundary() {
+    let history = vec![
+        turn_started("same"),
+        turn_completed("same"),
+        turn_started("same"),
+        turn_completed("same"),
+    ];
+    for result in [
+        truncate_rollout_before_turn_id(history.clone(), "same"),
+        truncate_rollout_after_turn_id(history, "same"),
+    ] {
+        let error = result.expect_err("shared turn id cannot select a unique attempt");
+        assert!(
+            matches!(error.details(), CodexErrorDetails::InvalidRequest(message) if message.contains("multiple attempts"))
+        );
+    }
+}
+
+#[test]
+fn fork_uses_the_surviving_occurrence_of_a_reused_turn_id() {
+    let rollback = || {
+        RolloutItem::EventMsg(EventMsg::ThreadRolledBack(ThreadRolledBackEvent {
+            num_turns: 1,
+        }))
+    };
+    for (history, start) in [
+        (
+            vec![
+                turn_started("d"),
+                turn_completed("d"),
+                rollback(),
+                turn_started("d"),
+                turn_completed("d"),
+                turn_started("next"),
+            ],
+            3,
+        ),
+        (
+            vec![
+                turn_started("d"),
+                turn_completed("d"),
+                turn_started("d"),
+                turn_completed("d"),
+                rollback(),
+                turn_started("next"),
+            ],
+            0,
+        ),
+    ] {
+        let before = truncate_rollout_before_turn_id(history.clone(), "d")
+            .expect("fork before surviving turn");
+        let after = truncate_rollout_after_turn_id(history.clone(), "d")
+            .expect("fork after surviving turn");
+        assert_eq!(
+            serde_json::to_value(before).unwrap(),
+            serde_json::to_value(&history[..start]).unwrap()
+        );
+        assert_eq!(
+            serde_json::to_value(after).unwrap(),
+            serde_json::to_value(&history[..start + 2]).unwrap()
+        );
+    }
+}
+
+#[test]
 fn truncate_rollout_before_turn_id_rejects_rolled_back_turn() {
     let rollout = vec![
         turn_started("turn-1"),
