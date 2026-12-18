@@ -20,6 +20,8 @@ use codex_app_server_protocol::ThreadImageRef;
 use codex_app_server_protocol::ThreadItem;
 use codex_app_server_protocol::Turn;
 use codex_app_server_protocol::TurnItemsView;
+use codex_app_server_protocol::TurnStatus;
+use codex_build_info::BuildInfo;
 use codex_protocol::ThreadId;
 use http::HeaderMap;
 use http::StatusCode;
@@ -123,6 +125,7 @@ struct HistoryReader<'a> {
     socket: &'a Path,
     selected: &'a Selection,
     max_message: usize,
+    same_build: bool,
 }
 
 impl<'a> HistoryReader<'a> {
@@ -131,7 +134,7 @@ impl<'a> HistoryReader<'a> {
         selected: &'a Selection,
         max_message: usize,
     ) -> anyhow::Result<Self> {
-        let (mut peer, _) = DaemonRpc::initialize(
+        let (mut peer, initialized) = DaemonRpc::initialize(
             connect_daemon_with_limit(socket, max_message).await?,
             "codex_agents_web_export",
             false,
@@ -143,7 +146,32 @@ impl<'a> HistoryReader<'a> {
             socket,
             selected,
             max_message,
+            same_build: BuildInfo::get()
+                .git_commit()
+                .is_some_and(|ours| initialized["buildCommit"].as_str() == Some(ours.as_str())),
         })
+    }
+
+    async fn full_legacy_turns(&mut self, active: bool) -> anyhow::Result<Vec<Turn>> {
+        let mut thread = match self.selected.read(&mut self.peer, true).await {
+            Err(error)
+                if active
+                    && matches!(
+                        error.downcast_ref::<tokio_tungstenite::tungstenite::Error>(),
+                        Some(tokio_tungstenite::tungstenite::Error::Capacity(_))
+                    ) =>
+            {
+                anyhow::bail!(
+                    "The complete legacy history is too large for one response. Retry after the active turn finishes or update the daemon."
+                )
+            }
+            result => result?,
+        };
+        let turns = thread
+            .get_mut("turns")
+            .context("Missing saved conversation history.")?
+            .take();
+        serde_json::from_value(turns).context("Could not read the saved turn contents.")
     }
 
     async fn pages(
@@ -166,9 +194,12 @@ impl<'a> HistoryReader<'a> {
                         ) =>
                 {
                     // The rejected frame ends this socket. Retry the same cursor on a verified connection.
-                    self.peer = Self::open(self.socket, self.selected, self.max_message)
-                        .await?
-                        .peer;
+                    let reopened = Self::open(self.socket, self.selected, self.max_message).await?;
+                    ensure!(
+                        self.same_build == reopened.same_build,
+                        "The daemon changed during export. Try again."
+                    );
+                    self.peer = reopened.peer;
                     limit /= 2;
                     continue;
                 }
@@ -265,6 +296,15 @@ impl<'a> HistoryReader<'a> {
         let id = self.selected.thread_id;
         let boundary = history_boundary(&mut self.peer, id).await?;
         let mut turns = self.turn_pages("notLoaded").await?;
+        // Older daemons collapse every saved attempt with the live turn’s ID in both page directions.
+        if mode == ThreadHistoryMode::Legacy
+            && !self.same_build
+            && turns
+                .iter()
+                .any(|turn| turn.status == TurnStatus::InProgress)
+        {
+            return self.full_legacy_turns(true).await;
+        }
         let positions: HashMap<_, _> = turns
             .iter_mut()
             .enumerate()
@@ -323,19 +363,21 @@ impl<'a> HistoryReader<'a> {
         Ok(turns)
     }
 
-    async fn saved_turns(&mut self, mode: ThreadHistoryMode) -> anyhow::Result<Vec<Turn>> {
+    async fn saved_turns(
+        &mut self,
+        mode: ThreadHistoryMode,
+        active: bool,
+    ) -> anyhow::Result<Vec<Turn>> {
+        if mode == ThreadHistoryMode::Legacy && active && !self.same_build {
+            return self.full_legacy_turns(true).await;
+        }
         match self.paginated(mode).await {
             Err(error)
                 if mode == ThreadHistoryMode::Legacy
                     && (method_unavailable(&error, "thread/turns/list")
                         || error.is::<InconsistentTurnPages>()) =>
             {
-                let mut thread = self.selected.read(&mut self.peer, true).await?;
-                let turns = thread
-                    .get_mut("turns")
-                    .context("Missing saved conversation history.")?
-                    .take();
-                serde_json::from_value(turns).context("Could not read the saved turn contents.")
+                self.full_legacy_turns(active).await
             }
             result => result,
         }
@@ -417,7 +459,9 @@ pub(super) async fn markdown(
         .get("show_raw_agent_reasoning")
         .and_then(Value::as_bool)
         .unwrap_or_default();
-    let turns = reader.saved_turns(mode).await?;
+    let turns = reader
+        .saved_turns(mode, thread["status"]["type"] == "active")
+        .await?;
     ensure!(
         turns
             .iter()
