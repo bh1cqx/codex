@@ -32,6 +32,7 @@ use codex_app_server_protocol::ThreadReadStateOperation;
 use codex_app_server_protocol::ThreadReadStateUpdateParams;
 use codex_app_server_protocol::rpc::JSONRPCMessage;
 use codex_app_server_protocol::rpc::JSONRPCRequest;
+use codex_build_info::BuildInfo;
 use codex_protocol::ThreadId;
 use codex_state::PINNED_THREAD_SECTION_ID;
 use codex_websocket_auth::WebsocketAuthConfig;
@@ -4216,7 +4217,6 @@ fn browser_daemon_message<'a>(
     }
     tab.catalog_membership.observe(&envelope, text);
     let initialized = main_connection
-        && tab.requested_catalog_excerpts
         && envelope.method.is_none()
         && envelope.id.is_some()
         && tab.initializing == envelope.id;
@@ -4227,7 +4227,18 @@ fn browser_daemon_message<'a>(
             .get_mut("result")
             .and_then(serde_json::Value::as_object_mut)
     {
-        result.insert("webCatalogMessageExcerpts".to_owned(), true.into());
+        if tab.requested_catalog_excerpts {
+            result.insert("webCatalogMessageExcerpts".to_owned(), true.into());
+        }
+        result.insert(
+            "webServerVersion".to_owned(),
+            env!("CARGO_PKG_VERSION").into(),
+        );
+        if let Some(commit) = BuildInfo::get().git_commit() {
+            result.insert("webServerBuildCommit".to_owned(), commit.into());
+        } else {
+            result.remove("webServerBuildCommit");
+        }
         return Some(Cow::Owned(wire.to_string()));
     }
     if main_connection
