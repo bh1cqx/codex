@@ -16,6 +16,9 @@ use std::time::Instant;
 use tokio::io::AsyncReadExt;
 use tokio::process::Command;
 
+#[path = "worktree_conversions.rs"]
+mod conversions;
+
 const TIME_LIMIT: Duration = Duration::from_secs(12);
 const FILE_BYTES: usize = 1024 * 1024;
 const PATCH_BYTES: usize = 4 * FILE_BYTES;
@@ -85,12 +88,7 @@ impl Git {
             .filter(|d| !d.is_zero())
             .context("Worktree review timed out.")
     }
-    async fn run(
-        &self,
-        root: &Path,
-        argv: &[&str],
-        cap: usize,
-    ) -> Result<(std::process::ExitStatus, Vec<u8>)> {
+    fn command(&self, root: &Path) -> Command {
         let mut command = Command::new(&self.program);
         command
             .current_dir(root)
@@ -139,8 +137,18 @@ impl Git {
             .arg("--work-tree")
             .arg(root)
             .arg("--git-dir")
-            .arg(root.join(".git"))
-            .args(argv);
+            .arg(root.join(".git"));
+        command
+    }
+
+    async fn run(
+        &self,
+        root: &Path,
+        argv: &[&str],
+        cap: usize,
+    ) -> Result<(std::process::ExitStatus, Vec<u8>)> {
+        let mut command = self.command(root);
+        command.args(argv);
         self.output(command, cap).await
     }
 
@@ -183,6 +191,59 @@ impl Git {
             args[0]
         );
         Ok(out)
+    }
+    pub(super) async fn attributes(
+        &self,
+        root: &Path,
+        names: &[u8],
+        source: Option<&Path>,
+    ) -> Result<Vec<u8>> {
+        let mut command = self.command(root);
+        let mut file = std::ffi::OsString::from("core.attributesFile=");
+        file.push(source.unwrap_or_else(|| Path::new("/dev/null")));
+        command.arg("-c").arg(file);
+        command.args(["check-attr", "--all", "--stdin", "-z"]);
+        self.transform(command, names, METADATA_BYTES).await
+    }
+    async fn transform(
+        &self,
+        mut command: Command,
+        input_bytes: &[u8],
+        cap: usize,
+    ) -> Result<Vec<u8>> {
+        use tokio::io::AsyncWriteExt;
+        let mut child = command
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::null())
+            .kill_on_drop(true)
+            .spawn()?;
+        let mut input = child.stdin.take().context("Missing Git input.")?;
+        let mut output = child
+            .stdout
+            .take()
+            .context("Missing Git output.")?
+            .take(cap as u64 + 1);
+        let mut bytes = Vec::new();
+        tokio::time::timeout(self.remaining()?, async {
+            let send = async move {
+                input.write_all(input_bytes).await?;
+                input.shutdown().await?;
+                anyhow::Ok(())
+            };
+            let receive = async {
+                output.read_to_end(&mut bytes).await?;
+                ensure!(bytes.len() <= cap, "Output exceeds the review limit.");
+                anyhow::Ok(())
+            };
+            tokio::try_join!(send, receive)?;
+            ensure!(
+                child.wait().await?.success(),
+                "Could not convert the input."
+            );
+            anyhow::Ok(bytes)
+        })
+        .await?
     }
     async fn optional(&self, root: &Path, args: &[&str]) -> Result<Option<String>> {
         let (status, out) = self.run(root, args, 4096).await?;
@@ -272,9 +333,8 @@ impl IgnoreConfig {
             .clone()
             .or_else(|| self.home.as_ref().map(|p| p.join(".config")))
     }
-    async fn snapshot(&self, git: &Git, root: &Path) -> Result<Option<tempfile::NamedTempFile>> {
-        // Only this config-key lookup sees service account settings. Keep normal Git
-        // includeIf/tilde precedence without applying helpers or other global options to review commands.
+    fn config_command(&self, git: &Git, root: &Path) -> Command {
+        // Only config-key reads see service account settings.
         let mut command = Command::new(&git.program);
         command
             .current_dir(root)
@@ -297,43 +357,46 @@ impl IgnoreConfig {
             .arg(root.join(".git"))
             .arg("--work-tree")
             .arg(root)
-            .args([
-                "config",
-                "--includes",
-                "--path",
-                "--show-scope",
-                "--null",
-                "--get",
-                "core.excludesFile",
-            ]);
+            .args(["config", "--includes"]);
+        command
+    }
+    async fn snapshot(
+        &self,
+        git: &Git,
+        root: &Path,
+        key: &str,
+        default: &str,
+    ) -> Result<Option<tempfile::NamedTempFile>> {
+        let mut command = self.config_command(git, root);
+        command.args(["--path", "--show-scope", "--null", "--get", key]);
         let (status, value) = tokio::time::timeout(
             git.remaining()?.min(Duration::from_secs(1)),
             git.output(command, 8192),
         )
         .await
-        .context("Git ignore lookup timed out.")??;
+        .context("Git config file lookup timed out.")??;
         let (path, allowed_root) = if status.code() == Some(1) {
             let Some(dir) = self.xdg_dir() else {
                 return Ok(None);
             };
-            (dir.join("git/ignore"), None)
+            (dir.join(default), None)
         } else {
             ensure!(
                 status.success(),
-                "Git could not resolve the configured ignore file."
+                "Git could not resolve the configured Git file."
             );
             let mut fields = value.split(|b| *b == 0);
             let scope = fields.next().context("Missing Git configuration scope.")?;
-            let raw = std::str::from_utf8(fields.next().context("Missing Git ignore path.")?)
-                .context("The Git ignore path is not UTF-8.")?;
+            let raw = std::str::from_utf8(fields.next().context("Missing configured Git path.")?)
+                .context("The configured Git path is not UTF-8.")?;
             ensure!(
                 fields.next() == Some(&[][..]) && fields.next().is_none(),
-                "Invalid Git ignore setting."
+                "Invalid Git file setting."
             );
             let restriction = match scope {
                 b"global" => None,
                 b"local" | b"worktree" => Some(root.to_owned()),
-                _ => bail!("Unrecognized Git ignore configuration scope."),
+                _ => bail!("Unrecognized Git configuration scope."),
             };
             if raw.is_empty() || raw == "/dev/null" {
                 return Ok(None);
@@ -355,7 +418,7 @@ async fn bounded_copy(
         tokio::task::spawn_blocking(move || copy_regular(&path, cap, allowed_root.as_deref()));
     tokio::time::timeout(timeout, copy)
         .await
-        .context("Reading Git ignore configuration timed out.")??
+        .context("Reading Git configuration timed out.")??
 }
 
 fn copy_regular(
@@ -368,7 +431,7 @@ fn copy_regular(
     if let Some(root) = allowed_root {
         ensure!(
             path.starts_with(root) && !path.components().any(|c| c == Component::ParentDir),
-            "The repository's custom Git ignore file is outside its checkout."
+            "The repository's configured Git file is outside its checkout."
         );
     }
     let pinned = match path.canonicalize() {
@@ -379,15 +442,15 @@ fn copy_regular(
     if let Some(root) = allowed_root {
         ensure!(
             pinned.starts_with(root),
-            "The repository's custom Git ignore file is outside its checkout."
+            "The repository's configured Git file is outside its checkout."
         );
     }
     // Reject special files before opening and verify the opened handle matches the selected file.
-    let meta = std::fs::symlink_metadata(&pinned)
-        .context("The configured Git ignore file could not be read.")?;
+    let meta =
+        std::fs::symlink_metadata(&pinned).context("The configured Git file could not be read.")?;
     ensure!(
         meta.is_file() && meta.len() <= cap as u64,
-        "The configured Git ignore file exceeds its size limit or is not a regular file."
+        "The configured Git file exceeds its size limit or is not a regular file."
     );
     let mut options = std::fs::OpenOptions::new();
     options.read(true);
@@ -398,18 +461,18 @@ fn copy_regular(
     }
     let mut source = options
         .open(&pinned)
-        .context("The configured Git ignore file could not be read.")?;
+        .context("The configured Git file could not be read.")?;
     let actual = source.metadata()?;
     ensure!(
         actual.is_file() && actual.len() <= cap as u64,
-        "The configured Git ignore file changed during review."
+        "The configured Git file changed during review."
     );
     #[cfg(unix)]
     {
         use std::os::unix::fs::MetadataExt;
         ensure!(
             meta.dev() == actual.dev() && meta.ino() == actual.ino(),
-            "The configured Git ignore file changed during review."
+            "The configured Git file changed during review."
         );
     }
     let mut data = Vec::with_capacity(actual.len() as usize);
@@ -419,7 +482,7 @@ fn copy_regular(
         data.len() as u64 == actual.len()
             && after.len() == actual.len()
             && after.modified().ok() == actual.modified().ok(),
-        "The configured Git ignore file changed during review."
+        "The configured Git file changed during review."
     );
     let mut copy = tempfile::NamedTempFile::new()?;
     copy.write_all(&data)?;
@@ -638,7 +701,27 @@ fn parse_stamp(details: &[u8]) -> Option<Stamp> {
         dev: dev.parse().ok()?,
     })
 }
-fn index_map(mut input: &[u8]) -> Result<BTreeMap<String, Index>> {
+#[cfg(unix)]
+async fn index_mtime(git: &Git, root: &Path) -> Option<u32> {
+    use std::os::unix::fs::MetadataExt;
+    let path = git
+        .optional(root, &["rev-parse", "--git-path", "index"])
+        .await
+        .ok()??;
+    let meta = tokio::time::timeout(
+        git.remaining().ok()?,
+        tokio::fs::symlink_metadata(root.join(path)),
+    )
+    .await
+    .ok()?
+    .ok()?;
+    if !meta.is_file() {
+        return None;
+    }
+    meta.mtime().try_into().ok()
+}
+
+fn index_map(mut input: &[u8], index_mtime: Option<u32>) -> Result<BTreeMap<String, Index>> {
     let mut out = BTreeMap::<String, Index>::new();
     while !input.is_empty() {
         let end = input
@@ -686,7 +769,9 @@ fn index_map(mut input: &[u8]) -> Result<BTreeMap<String, Index>> {
                 entry.entry = Some(Entry { mode, oid });
             }
             entry.skip = flag.eq_ignore_ascii_case("S");
-            entry.stamp = stamp;
+            // Git can compare index and file timestamps at whole-second precision.
+            entry.stamp =
+                stamp.filter(|s| index_mtime.is_some_and(|time| s.mtime.0.max(s.ctime.0) < time));
         } else {
             entry.conflict = true;
         }
@@ -745,6 +830,11 @@ enum Content {
 struct FileVersion {
     mode: u32,
     content: Content,
+}
+impl FileVersion {
+    fn working_bytes(&self) -> bool {
+        matches!(self.mode, 0o100644 | 0o100755) && matches!(self.content, Content::Raw(_))
+    }
 }
 fn from_entry(e: &Entry) -> FileVersion {
     FileVersion {
@@ -863,9 +953,11 @@ mod live {
             name: &str,
             index: Option<&Index>,
             base: Option<&Entry>,
+            conversions: &conversions::Settings,
             remaining_hash: &mut u64,
             until: Instant,
         ) -> Result<Option<FileVersion>> {
+            let convert = conversions.changes_bytes(name);
             let name = Path::new(name);
             let Some(parent) = self.parent(name)? else {
                 return Ok(index
@@ -909,8 +1001,6 @@ mod live {
             } else {
                 0o100755
             };
-            // Git's index stores 32-bit stat fields, including nanoseconds. Equal stat data
-            // lets an unchanged tracked file reuse its index blob without reading its contents.
             if let Some(index) = index
                 && let Some(entry) = &index.entry
                 && entry.mode == mode
@@ -973,10 +1063,15 @@ mod live {
                 } else {
                     hash_blob::<sha1::Sha1>(&mut file, size, until)?
                 };
-                if oid == base.oid {
+                if oid == base.oid && !convert {
                     FileVersion {
                         mode,
                         content: Content::Blob(oid),
+                    }
+                } else if size > FILE_BYTES as u64 && mode == base.mode && convert {
+                    FileVersion {
+                        mode,
+                        content: Content::Unverified,
                     }
                 } else if size > FILE_BYTES as u64 {
                     omitted()
@@ -1062,6 +1157,8 @@ async fn patch(
     name: &str,
     old: Option<&Entry>,
     new: Option<&FileVersion>,
+    staged: Option<&Entry>,
+    conversions: &conversions::Settings,
 ) -> Result<Option<(String, Option<String>)>> {
     if let (Some(a), Some(b)) = (old, new)
         && a.mode == b.mode
@@ -1074,11 +1171,26 @@ async fn patch(
     } else {
         Some(Vec::new())
     };
-    let new_data = if let Some(e) = new {
+    let mut new_data = if let Some(e) = new {
         contents(git, root, e).await?
     } else {
         Some(Vec::new())
     };
+    if new.is_some_and(FileVersion::working_bytes)
+        && !conversions.has_filter(name)
+        && let Some(bytes) = new_data.as_mut()
+        && conversions
+            .clean(git, root, name, bytes, staged, old, old_data.as_deref())
+            .await
+            .is_err()
+    {
+        return Ok(Some((
+            String::new(),
+            Some(format!(
+                "Skipped {name} after its Git working-tree conversion failed."
+            )),
+        )));
+    }
     if old.is_some()
         && new.is_some()
         && old.map(|e| e.mode) == new.map(|e| e.mode)
@@ -1204,6 +1316,12 @@ async fn read_with_config(
         } else {
             BTreeMap::new()
         };
+        // Sample before ls-files so an index replacement cannot give older entries a later cutoff.
+        let index_mtime = if mode == Mode::Staged {
+            None
+        } else {
+            index_mtime(&git, target).await
+        };
         let index = index_map(
             &git.bytes(
                 target,
@@ -1218,13 +1336,17 @@ async fn read_with_config(
                 METADATA_BYTES,
             )
             .await?,
+            index_mtime,
         )?;
         // An unverifiable ignore file must not expose untracked paths. Tracked
         // paths and the committed branch comparison can still be reviewed.
         let untracked = if mode == Mode::Staged {
             Vec::new()
         } else {
-            match config.snapshot(&git, target).await {
+            match config
+                .snapshot(&git, target, "core.excludesFile", "git/ignore")
+                .await
+            {
                 Ok(excludes) => {
                     git.excludes = excludes;
                     git.bytes(
@@ -1267,12 +1389,20 @@ async fn read_with_config(
                 "{omitted_warnings} additional nested repositories omitted."
             ));
         }
+        let paths: Vec<_> = if mode == Mode::Staged {
+            Vec::new()
+        } else {
+            names.iter().map(String::as_str).collect()
+        };
+        let conversions = conversions::Settings::read(&git, &config, target, &paths).await?;
         let selected = target.to_owned();
         let until = git.until;
+        let conversions = std::sync::Arc::new(conversions);
+        let scan_conversions = std::sync::Arc::clone(&conversions);
+        let (send, mut pending) = tokio::sync::mpsc::channel(1);
         let scan = tokio::task::spawn_blocking(move || -> Result<_> {
             let root = live::Root::open(&selected)?;
-            let mut changes = Vec::new();
-            let mut bytes = 0usize;
+
             let mut warnings = Vec::new();
             let mut skipped = 0usize;
             let mut saw_gitlink = false;
@@ -1309,7 +1439,14 @@ async fn read_with_config(
                 let version = if mode == Mode::Staged {
                     staged.map(from_entry)
                 } else {
-                    match root.version(&name, idx, old, &mut remaining_hash, until) {
+                    match root.version(
+                        &name,
+                        idx,
+                        old,
+                        &scan_conversions,
+                        &mut remaining_hash,
+                        until,
+                    ) {
                         Ok(v) => v,
                         Err(_) => {
                             push_warning(
@@ -1346,18 +1483,12 @@ async fn read_with_config(
                 if same {
                     continue;
                 }
-                if let Some(FileVersion {
-                    content: Content::Raw(raw),
-                    ..
-                }) = &version
+                if send
+                    .blocking_send((name, old.cloned(), version, staged.cloned()))
+                    .is_err()
                 {
-                    bytes += raw.len();
-                }
-                if changes.len() >= 4096 || bytes > 32 * FILE_BYTES {
-                    warnings.push("Some files were omitted because the changed-file scan exceeded its size limit.".into());
                     break;
                 }
-                changes.push((name, old.cloned(), version));
             }
             if saw_gitlink && mode != Mode::Staged {
                 warnings.push("Submodule working directories are not inspected; gitlink changes use the staged commit.".into());
@@ -1365,17 +1496,29 @@ async fn read_with_config(
             if skipped > 0 {
                 warnings.push(format!("{skipped} additional warnings omitted."));
             }
-            Ok((changes, warnings))
+            Ok(warnings)
         });
-        let (changes, warnings) = tokio::time::timeout(git.remaining()?, scan)
-            .await
-            .context("Worktree review timed out.")???;
-        review.warnings.extend(warnings);
         let mut count = 0;
         let mut omitted = 0;
-        for (name, old, new) in changes {
+        while let Some((name, old, new, staged)) =
+            tokio::time::timeout(git.remaining()?, pending.recv())
+                .await
+                .context("Worktree review timed out.")?
+        {
             git.remaining()?;
-            let record = match patch(&git, target, &name, old.as_ref(), new.as_ref()).await {
+            let raw_filter = new.as_ref().is_some_and(FileVersion::working_bytes)
+                && conversions.has_filter(&name);
+            let record = match patch(
+                &git,
+                target,
+                &name,
+                old.as_ref(),
+                new.as_ref(),
+                staged.as_ref(),
+                &conversions,
+            )
+            .await
+            {
                 Ok(record) => record,
                 Err(_) if matches!(mode, Mode::Staged | Mode::Unstaged) => {
                     git.remaining()?;
@@ -1388,7 +1531,20 @@ async fn read_with_config(
                 }
                 Err(error) => return Err(error),
             };
+            if raw_filter {
+                push_warning(
+                    &mut review.warnings,
+                    &mut omitted,
+                    format!(
+                        "Showing raw working bytes for {name}. Git uses a named filter for this file."
+                    ),
+                );
+            }
             if let Some((record, warning)) = record {
+                if let Some(warning) = warning.as_ref().filter(|_| record.is_empty()) {
+                    push_warning(&mut review.warnings, &mut omitted, warning.clone());
+                    continue;
+                }
                 if count >= MAX_CHANGES || review.diff.len() + record.len() > PATCH_BYTES {
                     review.warnings.push(format!("Review truncated after {count} files (maximum {MAX_CHANGES} files or 4 MiB of patch text)."));
                     break;
@@ -1397,6 +1553,7 @@ async fn read_with_config(
                 if let Some(w) = warning {
                     review.warnings.push(w);
                 } else if mode != Mode::Staged
+                    && !conversions.needs_decoding(&name)
                     && new.is_some_and(|file| matches!(file.mode, 0o100644 | 0o100755))
                 {
                     review.source_files.push(name);
@@ -1404,6 +1561,11 @@ async fn read_with_config(
                 count += 1;
             }
         }
+        drop(pending);
+        let warnings = tokio::time::timeout(git.remaining()?, scan)
+            .await
+            .context("Worktree review timed out.")???;
+        review.warnings.extend(warnings);
         if omitted > 0 {
             review
                 .warnings
@@ -1542,6 +1704,389 @@ mod tests {
         assert!(full.diff.contains("+new\n"));
         assert!(!full.diff.contains("skip.ignored"));
         assert!(!full.diff.contains("staged\n"));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn account_attributes_input_mode_and_utf16_alias_apply_in_worktree_reviews() -> Result<()>
+    {
+        let f = fixture();
+        let global = f._dir.path().join("config");
+        let xdg = f._dir.path().join("xdg");
+        let source = f._dir.path().join("host-attributes");
+        fs::create_dir_all(xdg.join("git"))?;
+        let config = || IgnoreConfig {
+            global: Some(global.clone()),
+            xdg: Some(xdg.clone()),
+            ..Default::default()
+        };
+        fs::write(f.main.join("host.txt"), "first\nsecond\n")?;
+        git(&f.main, &["add", "host.txt"]);
+        git(&f.main, &["commit", "-qm", "Record normalized text"]);
+        fs::write(f.main.join("host.txt"), "first\r\nsecond\r\n")?;
+        let rules = "*.txt text eol=crlf\n";
+        fs::write(&source, rules)?;
+        for (settings, xdg_rules) in [
+            (
+                format!("[core]\n attributesFile = {}\n", source.display()),
+                "",
+            ),
+            (String::new(), rules),
+            ("[core]\n autocrlf = INPUT\n".to_owned(), ""),
+        ] {
+            fs::write(&global, settings)?;
+            fs::write(xdg.join("git/attributes"), xdg_rules)?;
+            let view = read_with_config(&f.main, &f.main, Mode::Working, config()).await?;
+            assert!(view.diff.is_empty() && view.warnings.is_empty(), "{view:?}");
+        }
+        fs::write(&global, "")?;
+        fs::write(
+            f.main.join(".gitattributes"),
+            "wide working-tree-encoding=UTF-16LE-BOM\n",
+        )?;
+        let encode = |s: &str| {
+            [0xfeff]
+                .into_iter()
+                .chain(s.encode_utf16())
+                .flat_map(u16::to_le_bytes)
+                .collect::<Vec<_>>()
+        };
+        fs::write(f.main.join("wide"), encode("old\n"))?;
+        git(&f.main, &["add", ".gitattributes", "wide"]);
+        git(&f.main, &["commit", "-qm", "Record UTF-16LE-BOM text"]);
+        fs::write(f.main.join("wide"), encode("new\n"))?;
+        let native = git(&f.main, &["diff", "HEAD", "--", "wide"]);
+        assert!(native.contains("-old\n+new"));
+        let view = read_with_config(&f.main, &f.main, Mode::Working, config()).await?;
+        assert!(view.diff.contains("-old\n+new"), "{view:?}");
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn unspecified_attributes_are_sparse_and_bounded_output_interrupts_stdin() -> Result<()> {
+        let f = fixture();
+        let git = Git::new()?;
+        let labels: Vec<_> = (0..29_001)
+            .map(|i| format!("{i:06}-{}", "x".repeat(185)))
+            .collect();
+        let result = git
+            .attributes(&f.main, format!("{}\0", labels[0]).as_bytes(), None)
+            .await?;
+        assert!(result.is_empty());
+        let settings = conversions::Settings::read(
+            &git,
+            &IgnoreConfig::default(),
+            &f.main,
+            &labels.iter().map(String::as_str).collect::<Vec<_>>(),
+        )
+        .await?;
+        assert!(!settings.changes_bytes(&labels[29_000]));
+
+        let input = vec![0; FILE_BYTES];
+        let mut cat = Command::new("cat");
+        cat.env_clear().env("PATH", "/usr/bin:/bin");
+        let error = tokio::time::timeout(Duration::from_secs(2), git.transform(cat, &input, 8))
+            .await?
+            .unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("Output exceeds the review limit")
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn clean_converted_files_leave_room_for_later_edits() -> Result<()> {
+        let f = fixture();
+        fs::write(f.main.join(".gitattributes"), "*.txt text eol=crlf\n")?;
+        let mut contents = vec![b'x'; FILE_BYTES - 2];
+        contents.extend_from_slice(b"\r\n");
+        for i in 0..34 {
+            fs::write(f.main.join(format!("clean-{i:02}.txt")), &contents)?;
+        }
+        fs::write(f.main.join("z-last.txt"), "old\r\n")?;
+        git(&f.main, &["add", "."]);
+        git(&f.main, &["commit", "-qm", "Record CRLF files"]);
+        fs::write(f.main.join("z-last.txt"), "edited\r\n")?;
+        fs::File::open(f.main.join(".git/index"))?
+            .set_modified(std::time::UNIX_EPOCH + Duration::from_secs(1))?;
+        assert_eq!(git(&f.main, &["diff", "HEAD", "--name-only"]), "z-last.txt");
+        let view = read(&f.main, &f.main, Mode::Working).await?;
+        assert!(view.warnings.is_empty(), "{:?}", view.warnings);
+        assert_eq!(view.source_files, ["z-last.txt"]);
+        assert!(view.diff.contains("-old\n+edited\n"));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn worktree_encodings_global_autocrlf_and_large_plain_edits_match_git() -> Result<()> {
+        let f = fixture();
+        let global = f._dir.path().join("user.gitconfig");
+        fs::write(&global, "[core]\n autocrlf = true\n")?;
+        let config = || IgnoreConfig {
+            global: Some(global.clone()),
+            ..Default::default()
+        };
+        let attrs =
+            "*.latin working-tree-encoding=ISO-8859-1\nplain -working-tree-encoding\nlarge -text\n";
+        fs::write(f.main.join(".gitattributes"), attrs)?;
+        fs::write(f.main.join("guard.latin"), b"cost \x80\ncaf\xe9\n")?;
+        fs::write(f.main.join("plain"), "original\n")?;
+        fs::write(f.main.join("global"), "first\nsecond\n")?;
+        let mut large = vec![b'x'; FILE_BYTES + 9];
+        fs::write(f.main.join("large"), &large)?;
+        git(&f.main, &["add", "."]);
+        git(&f.main, &["commit", "-qm", "Record conversion inputs"]);
+        let stored = git(&f.main, &["show", "HEAD:guard.latin"]);
+        assert_eq!(stored, "cost \u{80}\ncafé");
+        fs::write(f.main.join("global"), "first\r\nsecond\r\n")?;
+        let index = fs::File::open(f.main.join(".git/index"))?;
+        index.set_modified(std::time::SystemTime::UNIX_EPOCH + Duration::from_secs(1))?;
+        let clean = read_with_config(&f.main, &f.main, Mode::Working, config()).await?;
+        assert!(clean.diff.is_empty(), "{}", clean.diff);
+        assert!(clean.warnings.is_empty(), "{:?}", clean.warnings);
+
+        fs::write(f.main.join("guard.latin"), format!("{stored}\n"))?;
+        fs::write(f.main.join("plain"), "revised\n")?;
+        fs::write(f.main.join("global"), "first\r\nchanged\r\n")?;
+        large[FILE_BYTES] = b'y';
+        fs::write(f.main.join("large"), large)?;
+        let native = git(
+            &f.main,
+            &[
+                "-c",
+                "core.autocrlf=true",
+                "diff",
+                "HEAD",
+                "--",
+                "guard.latin",
+            ],
+        );
+        assert!(native.contains("+cafÃ©"));
+        let changed = read_with_config(&f.main, &f.main, Mode::Working, config()).await?;
+        assert!(changed.diff.contains("+cafÃ©"), "{}", changed.diff);
+        assert!(changed.diff.contains("-original\n+revised\n"));
+        assert!(changed.diff.contains("-second\n+changed\n"));
+        assert!(
+            !changed
+                .source_files
+                .iter()
+                .any(|name| name == "guard.latin")
+        );
+        assert!(changed.source_files.iter().any(|name| name == "plain"));
+        assert!(
+            changed
+                .diff
+                .contains("diff --git a/large b/large\nFile content omitted")
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn working_diffs_compare_git_converted_bytes_and_preserve_literal_line_endings()
+    -> Result<()> {
+        let f = fixture();
+        git(&f.main, &["config", "core.autocrlf", "true"]);
+        fs::write(
+            f.main.join(".gitattributes"),
+            "*.txt text eol=crlf\n*.raw -text\n*.id ident\n*.utf text working-tree-encoding=UTF-16\n",
+        )?;
+        let utf16 = |s: &str| {
+            [0xfeff]
+                .into_iter()
+                .chain(s.encode_utf16())
+                .flat_map(u16::to_le_bytes)
+                .collect::<Vec<_>>()
+        };
+        for name in ["explicit.txt", "default"] {
+            fs::write(f.main.join(name), "first\nsecond\n")?;
+        }
+        let literal = "first\r\nsecond\r\n";
+        fs::write(f.main.join("auto.txt"), literal)?;
+        fs::write(f.main.join("auto.raw"), literal)?;
+        fs::write(f.main.join("keep.raw"), "first\r\nsecond\r\n")?;
+        fs::write(f.main.join("sample.id"), "$Id$\nsecond\n")?;
+        fs::write(f.main.join("wide.utf"), utf16("first\nsecond\n"))?;
+        git(&f.main, &["add", "."]);
+        let stored = git(&f.main, &["rev-parse", ":auto.raw"]);
+        git(
+            &f.main,
+            &[
+                "update-index",
+                "--cacheinfo",
+                &format!("100644,{stored},auto.txt"),
+            ],
+        );
+        let mut attributes = fs::read_to_string(f.main.join(".gitattributes"))?;
+        attributes.push_str("auto.txt text=auto\n");
+        fs::write(f.main.join(".gitattributes"), attributes)?;
+        git(&f.main, &["add", ".gitattributes"]);
+        git(&f.main, &["commit", "-qm", "Record converted files"]);
+        let checkout = f._dir.path().join("converted");
+        git(
+            &f.main,
+            &[
+                "worktree",
+                "add",
+                "-q",
+                "--detach",
+                checkout.to_str().unwrap(),
+            ],
+        );
+        let index =
+            fs::File::open(checkout.join(git(&checkout, &["rev-parse", "--git-path", "index"])))?;
+        index.set_modified(std::time::SystemTime::UNIX_EPOCH + Duration::from_secs(1))?;
+        assert_eq!(
+            fs::read(checkout.join("explicit.txt"))?,
+            b"first\r\nsecond\r\n"
+        );
+        assert_eq!(fs::read(checkout.join("default"))?, b"first\r\nsecond\r\n");
+        assert_eq!(fs::read(checkout.join("auto.txt"))?, literal.as_bytes());
+        assert!(fs::read(checkout.join("wide.utf"))?.contains(&0));
+        let ident = fs::read_to_string(checkout.join("sample.id"))?;
+        assert!(ident.starts_with("$Id: "));
+        for mode in [Mode::Working, Mode::Unstaged] {
+            let view = read(&f.main, &checkout, mode).await?;
+            assert!(view.diff.is_empty(), "{}", view.diff);
+            assert!(view.warnings.is_empty(), "{:?}", view.warnings);
+        }
+        for name in ["explicit.txt", "default"] {
+            fs::write(checkout.join(name), "first\r\nchanged\r\n")?;
+        }
+        fs::write(checkout.join("keep.raw"), "first\nsecond\n")?;
+        fs::write(
+            checkout.join("sample.id"),
+            ident.replace("second", "changed"),
+        )?;
+        fs::write(checkout.join("wide.utf"), utf16("first\r\nchanged\r\n"))?;
+        fs::write(checkout.join("auto.txt"), "first\nsecond\n")?;
+        fs::write(checkout.join("auto.raw"), "first\nsecond\n")?;
+        for mode in [Mode::Working, Mode::Unstaged] {
+            let view = read(&f.main, &checkout, mode).await?;
+            assert!(view.warnings.is_empty(), "{:?}", view.warnings);
+            assert_eq!(view.diff.matches("diff --git ").count(), 7);
+            assert!(!view.source_files.iter().any(|name| name == "wide.utf"));
+            assert!(view.source_files.iter().any(|name| name == "explicit.txt"));
+            assert_eq!(view.diff.matches("-second\n+changed\n").count(), 4);
+            assert!(view.diff.contains("-first\r\n-second\r\n+first\n+second\n"));
+            assert!(view.diff.contains(" $Id$\n"));
+            assert_eq!(
+                view.diff
+                    .matches("-first\r\n-second\r\n+first\n+second\n")
+                    .count(),
+                3
+            );
+        }
+        let attrs = fs::read_to_string(checkout.join(".gitattributes"))?;
+        fs::write(
+            checkout.join(".gitattributes"),
+            attrs + "wide.utf working-tree-encoding=unsupported-fixture\n",
+        )?;
+        let view = read(&f.main, &checkout, Mode::Working).await?;
+        assert!(!view.diff.contains("diff --git a/wide.utf"));
+        assert!(
+            view.warnings
+                .iter()
+                .any(|w| w == "Skipped wide.utf after its Git working-tree conversion failed.")
+        );
+        assert!(view.diff.contains("-second\n+changed\n"));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn an_index_timestamp_collision_verifies_working_bytes() -> Result<()> {
+        use std::os::unix::fs::MetadataExt;
+
+        let f = fixture();
+        let file = f.linked.join("report.txt");
+        fs::write(&file, "prepared\nshared\n")?;
+        git(&f.linked, &["add", "report.txt"]);
+        let staged = git(&f.linked, &["rev-parse", ":report.txt"]);
+        let git_reader = Git::new()?;
+        let conversions = conversions::Settings::read(
+            &git_reader,
+            &IgnoreConfig::default(),
+            &f.linked,
+            &["report.txt"],
+        )
+        .await?;
+        let rows = git(&f.linked, &["ls-files", "-v", "--stage", "--debug", "-z"]) + "\n";
+        let old = index_map(rows.as_bytes(), Some(u32::MAX))?;
+        let root = live::Root::open(&f.linked)?;
+        let base = Entry {
+            mode: 0o100644,
+            oid: git(&f.linked, &["rev-parse", "HEAD:report.txt"]),
+        };
+        let mut remaining = 0;
+        let unchanged = root
+            .version(
+                "report.txt",
+                old.get("report.txt"),
+                Some(&base),
+                &conversions,
+                &mut remaining,
+                git_reader.until,
+            )?
+            .context("missing staged file")?;
+        assert!(matches!(unchanged.content, Content::Blob(oid) if oid == staged));
+
+        fs::write(&file, "original\nshared\n")?;
+        let working = git(&f.linked, &["hash-object", "report.txt"]);
+        assert_eq!(working, base.oid);
+        assert_ne!(working, staged);
+        assert!(git(&f.linked, &["diff", "HEAD", "--", "report.txt"]).is_empty());
+        assert!(
+            git(&f.linked, &["diff", "--cached", "--", "report.txt"])
+                .contains("-original\n+prepared")
+        );
+        assert!(git(&f.linked, &["diff", "--", "report.txt"]).contains("-prepared\n+original"));
+
+        let stat = fs::metadata(&file)?;
+        let timestamp = stat.mtime().try_into()?;
+        let index_file = f
+            .linked
+            .join(git(&f.linked, &["rev-parse", "--git-path", "index"]));
+        let end_of_second =
+            std::time::SystemTime::UNIX_EPOCH + Duration::new(u64::from(timestamp), 999_999_999);
+        fs::File::open(index_file)?.set_modified(end_of_second)?;
+        assert_eq!(index_mtime(&git_reader, &f.linked).await, Some(timestamp));
+
+        // Supply matching cached stat data independent of filesystem clock resolution.
+        let listing = format!(
+            "H 100644 {staged} 0\treport.txt\0  ctime: {}:{}\n  mtime: {}:{}\n  dev: {}\tino: {}\n  uid: 0\tgid: 0\n  size: {}\tflags: 0\n",
+            stat.ctime(),
+            stat.ctime_nsec(),
+            stat.mtime(),
+            stat.mtime_nsec(),
+            stat.dev() as u32,
+            stat.ino() as u32,
+            stat.len(),
+        );
+        let preserved_mtime = listing.replace(
+            &format!("  mtime: {}:{}\n", stat.mtime(), stat.mtime_nsec()),
+            "  mtime: 1:0\n",
+        );
+        let changed = stat.ctime().try_into()?;
+        assert!(
+            index_map(preserved_mtime.as_bytes(), Some(changed))?["report.txt"]
+                .stamp
+                .is_none()
+        );
+        remaining = stat.len();
+        let index = index_map(listing.as_bytes(), Some(timestamp))?;
+        let version = root
+            .version(
+                "report.txt",
+                index.get("report.txt"),
+                Some(&base),
+                &conversions,
+                &mut remaining,
+                git_reader.until,
+            )?
+            .context("missing file")?;
+        assert!(matches!(version.content, Content::Blob(oid) if oid == working));
+        assert_eq!(remaining, 0);
         Ok(())
     }
 
@@ -1728,7 +2273,10 @@ mod tests {
             "*.txt filter=sample diff=sample\n",
         )
         .unwrap();
-        git(&f.linked, &["config", "filter.sample.clean", "false"]);
+        git(
+            &f.linked,
+            &["config", "filter.sample.clean", "touch filter-invoked; cat"],
+        );
         git(&f.linked, &["config", "filter.sample.required", "true"]);
         git(&f.linked, &["config", "diff.sample.textconv", "false"]);
         git(&f.linked, &["config", "core.fsmonitor", "false"]);
@@ -1738,6 +2286,12 @@ mod tests {
         fs::write(f.linked.join("large"), vec![b'x'; FILE_BYTES + 1]).unwrap();
         let view = read(&f.main, &f.linked, Mode::Working).await?;
         assert!(view.diff.contains("+literal modified bytes"));
+        assert!(
+            view.warnings
+                .iter()
+                .any(|w| w.contains("Showing raw working bytes for report.txt"))
+        );
+        assert!(!f.linked.join("filter-invoked").exists());
         assert!(
             view.diff
                 .contains("Binary files /dev/null and b/binary differ")
