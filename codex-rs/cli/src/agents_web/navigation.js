@@ -4208,7 +4208,7 @@ export function installNavigator({
   }
 
   function rememberMessageSearch(item) {
-    if (!input.value.trim() || availableHistory() !== "online") return;
+    if (!input.value.trim()) return;
     let rows = matches;
     const turn = client.state.historyTurn;
     // Revealing an older turn can make full follow-up labels available for its saved excerpts.
@@ -4237,7 +4237,7 @@ export function installNavigator({
         });
     }
     messageReturn = {
-      current: client.sessionVisit(sourceThreadId),
+      current: client.sessionVisit(sourceThreadId, { allowOffline: true }),
       query: input.value,
       author: author.value,
       selected: item,
@@ -5472,8 +5472,7 @@ export function installNavigator({
       next === "messages" &&
       !query &&
       !searchVisit &&
-      messageReturn?.current() &&
-      client.historyAvailability(client.state.selectedId) === "online"
+      messageReturn?.current()
         ? messageReturn
         : null;
     if (next !== "outline") messageReturn = null;
