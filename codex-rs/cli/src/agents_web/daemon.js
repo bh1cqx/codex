@@ -1,4 +1,5 @@
 import { assistantPreviewSource } from "./file-citations.js";
+import { editDevicePins, mayHaveDevicePins, readDevicePins } from "./device-pins.js";
 import {
   asyncAnswerText,
   ELICITATION_REQUEST,
@@ -1604,6 +1605,7 @@ export function createAgentClient({
   let filterPage = newFilterPage();
   let pinOrder = [];
   let pinRevision = 0;
+  let sharedPinIds, devicePins;
   let storedPages = new Map();
   let historyChanged = false;
   let selection = 0;
@@ -2906,11 +2908,12 @@ export function createAgentClient({
       sameConnection &&
       previous.account === account &&
       previous.action === action &&
+      previous.deviceScope === params.includeDeviceScope &&
       (action === "list" || action === "owner")
     )
       return previous.result;
     const result = sameConnection ? previous.result.then(send, send) : send();
-    catalogViewRequest = { peer, account, action, result };
+    catalogViewRequest = { peer, account, action, deviceScope: params.includeDeviceScope, result };
     const clear = () => {
       if (catalogViewRequest?.result === result) catalogViewRequest = null;
     };
@@ -4421,14 +4424,18 @@ export function createAgentClient({
     const peer = socket,
       account = catalogAccount;
     do {
-      const page = await catalogPage(
-        sourceKinds,
-        Math.min(100, limit - rows.length),
-        cursor,
-        pinned
-          ? { sectionId: pinnedSectionId, sortKey: "section_position", sortDirection: "asc" }
-          : sort,
-      );
+      let page;
+      try {
+        page = await catalogPage(
+          sourceKinds, Math.min(100, limit - rows.length), cursor,
+          pinned ? { sectionId: pinnedSectionId, sortKey: "section_position", sortDirection: "asc" } : sort,
+        );
+      } catch (error) {
+        if (pinned && !cursor && [-32600, -32601, -32602].includes(error.code) &&
+            /section_position|sectionId|section_id|thread sections?|section-ordered/i.test(error.message) &&
+            /unknown|unrecognized|not supported|unsupported|not enabled|unavailable/i.test(error.message)) return null;
+        throw error;
+      }
       if (socket !== peer) throw new Error("Disconnected from Codex.");
       if (account !== catalogAccount)
         throw new Error("The session catalog changed. Refresh the list.");
@@ -4534,12 +4541,121 @@ export function createAgentClient({
     return cursors;
   }
 
+  function resetPinScope() {
+    const local = devicePins;
+    if (local?.ids.size) {
+      const keep = id => !local.ids.has(id) || sharedPinIds?.has(id);
+      const clear = thread => thread?.isPinned && !keep(thread.id) ? { ...thread, isPinned: false } : thread;
+      pinOrder = pinOrder.filter(keep);
+      state.threads = orderRows(state.threads.map(clear));
+      state.thread = clear(state.thread);
+      state.mainThread = clear(state.mainThread);
+      state.catalogMetadataRevision++;
+    }
+    devicePins?.channel?.close();
+    devicePins = undefined;
+    sharedPinIds = local?.ready ? null : undefined;
+  }
+
+  function pinTarget(id) {
+    if (!pinnedSectionId) return "unavailable";
+    if (sharedPinIds !== null && (!devicePins?.ids.has(id) || sharedPinIds?.has(id)))
+      return "shared";
+    return devicePins?.ready && hasCatalogMembership(id) ? "device" : "unavailable";
+  }
+
+  async function reloadDevicePins(local) {
+    if (devicePins !== local) return;
+    const read = ++local.read;
+    const ids = await readDevicePins(local.scope);
+    if (devicePins !== local || read !== local.read) return;
+    const previous = [...local.ids];
+    const different = previous.length !== ids.length || ids.some((id, i) => previous[i] !== id);
+    if (local.ready && !different) return;
+    local.ready = true;
+    local.unavailable = false;
+    if (different) local.ids = new Set(ids);
+    state.catalogMetadataRevision++;
+    if (different) {
+      pinRevision++;
+      await refresh(true);
+    } else changed();
+  }
+
+  function loadDevicePinScope(recentOnly) {
+    if (!pinnedSectionId) return;
+    try {
+      if (!globalThis.indexedDB) return;
+    } catch { return; }
+    const local = devicePins ??= { ids: new Set(), read: 0 };
+    if (!local.listening && typeof BroadcastChannel === "function") {
+      local.listening = true;
+      try {
+        local.channel = new BroadcastChannel("codex-device-pins");
+        local.channel.onmessage = () => {
+          if (devicePins !== local) return;
+          if (local.scope) reloadDevicePins(local).catch(report);
+          else Promise.resolve(local.loading).then(() => {
+            if (devicePins === local) loadDevicePinScope(false);
+          });
+        };
+      } catch { /* Catalog refreshes also check storage when notifications are unavailable. */ }
+    }
+    if (local.loading) return;
+    if (local.channel && recentOnly && (local.ready || (local.noStore && sharedPinIds !== null))) return;
+    if (local.unavailable && recentOnly) return;
+    const load = async () => {
+      if (!local.scope) {
+        local.noStore = sharedPinIds !== null && !await mayHaveDevicePins();
+        if (devicePins !== local || local.noStore) return;
+        const identity = await requestCatalogViews("owner", { includeDeviceScope: true });
+        if (devicePins !== local) return;
+        if (identity?.accountPrincipal !== true || !/^[0-9a-f]{64}$/.test(identity.deviceScope ?? "")) {
+          local.unavailable = true;
+          return;
+        }
+        local.scope = identity.deviceScope;
+      }
+      await reloadDevicePins(local);
+    };
+    local.loading = load().catch(() => { local.unavailable = true; }).finally(() => { local.loading = null; });
+  }
+
+  async function devicePinRows(deviceIds, stored, shared, fresh, peer, current) {
+    const ids = [...deviceIds].filter(id => !shared.has(id));
+    const found = new Map();
+    if (catalogSearch?.ids.size && catalogPeer === peer) {
+      for (const row of state.threads)
+        if (deviceIds.has(row.id) && catalogSearch.ids.has(row.id)) found.set(row.id, row);
+    }
+    const missing = ids.filter(id => !stored.has(id) && !found.has(id));
+    for (let i = 0; acceptsListIds && i < missing.length; i += THREAD_LIST_ID_LIMIT) {
+      let chunk = missing.slice(i, i + THREAD_LIST_ID_LIMIT);
+      for (const kinds of [NAMED_SOURCES, SOURCES[0]]) {
+        if (!chunk.length) break;
+        const page = await listIdPage(chunk, peer, kinds);
+        if (!current()) return [];
+        if (!page) break;
+        for (const row of page.data) {
+          if (visibleThread(row) && row.archived !== true && listedSource(row, kinds)) {
+            found.set(row.id, { ...row, readState: readReceipt(page.readStates?.[row.id]) });
+            fresh.add(row.id);
+          }
+        }
+        chunk = chunk.filter(id => !found.has(id));
+      }
+    }
+    return ids.map(id => stored.get(id) ?? found.get(id)).filter(row => row && visibleThread(row) && row.archived !== true);
+  }
+
   async function listPins() {
     if (!pinnedSectionId) return [];
     const [combined, interactive] = await Promise.all([
       listSource(NAMED_SOURCES, Infinity, true),
       listSource(SOURCES[0], Infinity, true),
     ]);
+    if (!combined && !interactive) return null;
+    if (!combined || !interactive) throw new Error("The session host could not confirm the pinned order.");
     const ids = new Set(combined.rows.map((row) => row.id));
     const interactiveIds = new Set(interactive.rows.map((row) => row.id));
     if (
@@ -4876,11 +4992,8 @@ export function createAgentClient({
             ...row,
             readState: readReceipt(result.readStates?.[id]),
             isPinned:
-              row.section === undefined
-                ? pinOrder.includes(id)
-                : Boolean(
-                    pinnedSectionId && row.section?.id === pinnedSectionId,
-                  ),
+              (row.section === undefined ? pinOrder.includes(id) : Boolean(pinnedSectionId && row.section?.id === pinnedSectionId)) ||
+              Boolean(devicePins?.ready && devicePins.ids.has(id)),
             ...lookup.fields,
           },
         };
@@ -6241,7 +6354,7 @@ export function createAgentClient({
       listPins(),
       request("web/scheduledWakes", {}).catch(() => ({ wakes: {} })),
     ])
-      .then(async ([pages, loaded, pinnedRows, schedules]) => {
+      .then(async ([pages, loaded, sharedRows, schedules]) => {
         if (!currentListing()) return;
         state.wakes = schedules.wakes ?? {};
         const stored = new Map(
@@ -6253,12 +6366,15 @@ export function createAgentClient({
             .slice(0, visible)
             .map((row) => [row.id, row]),
         );
+        const shared = new Set(sharedRows?.map(row => row.id));
+        const fresh = new Set([...shared, ...pages.flatMap(page => [...page.fresh])]);
+        const deviceIds = devicePins?.ids;
+        const localRows = deviceIds?.size
+          ? await devicePinRows(deviceIds, stored, shared, fresh, peer, currentListing) : [];
+        if (!currentListing()) return;
+        const pinnedRows = [...(sharedRows ?? []), ...localRows];
         const pinnedIds = new Set(pinnedRows.map((row) => row.id));
         for (const row of pinnedRows) candidates.set(row.id, row);
-        const fresh = new Set([
-          ...pinnedIds,
-          ...pages.flatMap((page) => [...page.fresh]),
-        ]);
         for (const id of loaded)
           if (stored.has(id) && fresh.has(id))
             candidates.set(id, stored.get(id));
@@ -6390,6 +6506,7 @@ export function createAgentClient({
         }
         await includeCatalogFamilies(candidates, stored, listed, fresh, peer, currentListing);
         if (!currentListing() || batch.filterPage !== filterPage) return;
+        if (deviceIds !== devicePins?.ids && (deviceIds?.size || devicePins?.ids.size)) return;
         const rows = new Map();
         unreadReceiptsUnavailable = pages.some((page) => page.missingReceipts);
         for (const row of batch.created.values()) candidates.set(row.id, row);
@@ -6397,7 +6514,10 @@ export function createAgentClient({
           if (patch.isPinned === false) pinnedIds.delete(id);
           if (patch.isPinned === true) pinnedIds.add(id);
         }
-        if (batch.pinRevision === pinRevision) pinOrder = [...pinnedIds];
+        if (batch.pinRevision === pinRevision) {
+          pinOrder = [...pinnedIds];
+          sharedPinIds = sharedRows ? shared : null;
+        }
         for (const row of candidates.values()) {
           if (visibleThread(row) && !batch.archived.has(row.id)) {
             const cached = details.get(row.id);
@@ -6514,6 +6634,7 @@ export function createAgentClient({
         for (const id of liveCatalogTurns.keys())
           if (rows.get(id)?.status.type !== "active") liveCatalogTurns.delete(id);
         previewQueue = state.threads.filter(needsPreview);
+        loadDevicePinScope(recentOnly);
         changed();
         loadPreviews();
         void discoverCatalogAgents(peer);
@@ -7504,9 +7625,7 @@ export function createAgentClient({
             ...(fromOrigin && {
               canAcceptDirectInput: thread.canAcceptDirectInput === true,
             }),
-            isPinned: Boolean(
-              pinnedSectionId && thread.section?.id === pinnedSectionId,
-            ),
+            isPinned: threadIsPinned(thread),
           };
           if (account === catalogAccount)
             updateCatalogModel(id, { ...thread, ...openingSettings });
@@ -7844,9 +7963,7 @@ export function createAgentClient({
             state.selectedId = id;
             state.thread = {
               ...thread,
-              isPinned: Boolean(
-                pinnedSectionId && thread.section?.id === pinnedSectionId,
-              ),
+              isPinned: threadIsPinned(thread),
             };
             loadedHistoryAccount = account;
             replaceCatalogRows(
@@ -7942,10 +8059,37 @@ export function createAgentClient({
     notify("thread/name/updated", { threadId: id, threadName: name.trim() });
   }
 
+  function threadIsPinned(thread) {
+    return Boolean(pinnedSectionId && thread.section?.id === pinnedSectionId) ||
+      Boolean(devicePins?.ready && devicePins.ids.has(thread.id) && hasCatalogMembership(thread.id));
+  }
+
+  async function editLocalPins(local, update) {
+    await editDevicePins(local.scope, ids => {
+      if (devicePins !== local || !local.ready) throw new Error(PINS_CHANGED);
+      return update(ids);
+    });
+    if (devicePins !== local) return;
+    try { local.channel?.postMessage(null); }
+    catch { local.channel?.close(); local.channel = null; }
+    try { await reloadDevicePins(local); }
+    catch { throw new Error("The change was saved on this device. Refresh the session list to confirm the order."); }
+  }
+
   async function setPinned(pinned, threadId = state.selectedId) {
     guardTarget(threadId);
     if (!threadId || !pinnedSectionId)
       throw new Error("Select a session to pin or unpin.");
+    const target = pinTarget(threadId);
+    if (target === "unavailable") throw new Error("Pinning is unavailable for this account.");
+    if (target === "device") {
+      return editLocalPins(devicePins, ids => {
+        if (pinTarget(threadId) !== "device") throw new Error(PINS_CHANGED);
+        if (pinned) return ids.includes(threadId) ? ids : [...ids, threadId];
+        return ids.filter(id => id !== threadId);
+      });
+    }
+    const local = devicePins?.ready && devicePins.ids.has(threadId) ? devicePins : null;
     const sectionId = pinned ? pinnedSectionId : null;
     const peer = socket,
       account = catalogAccount;
@@ -7957,14 +8101,35 @@ export function createAgentClient({
       peer === socket &&
       account === catalogAccount &&
       (!batch || batch.deferredPinNotes.has(threadId))
-    )
+    ) {
       notify("thread/section/changed", { threadId, sectionId }, true);
+    }
+    if (!pinned && local && devicePins === local && peer === socket && account === catalogAccount)
+      await editLocalPins(local, ids => ids.filter(id => id !== threadId));
   }
 
   function pinnedEndpoints(threadId) {
     if (!socket || catalogPeer !== socket || !pinOrder.includes(threadId))
       return {};
-    return { first: pinOrder[0], last: pinOrder.at(-1), count: pinOrder.length };
+    const target = pinTarget(threadId);
+    if (target === "unavailable") return {};
+    const pins = devicePins?.ids.size ? pinOrder.filter(id => pinTarget(id) === target) : pinOrder;
+    return { first: pins[0], last: pins.at(-1), count: pins.length };
+  }
+
+  function reorderedPins(pins, id, target, placement) {
+    const index = pins.indexOf(id);
+    if (index < 0) throw new Error(PINS_CHANGED);
+    const others = pins.filter(pin => pin !== id);
+    let next = placement === "top" ? 0 : others.length;
+    if (placement === "before" || placement === "after") {
+      next = others.indexOf(target);
+      if (next < 0) throw new Error(PINS_CHANGED);
+      if (placement === "after") next++;
+    }
+    if (index === next) return pins;
+    others.splice(next, 0, id);
+    return others;
   }
 
   async function movePinned(threadId, targetId, placement) {
@@ -7978,26 +8143,36 @@ export function createAgentClient({
     )
       throw new Error("Select pinned sessions to reorder.");
     if (!endpoint && threadId === targetId) return false;
+    const target = pinTarget(threadId);
+    if (target === "unavailable" || (!endpoint && pinTarget(targetId) !== target))
+      throw new Error("Choose two pins saved in the same place.");
+    if (target === "device") {
+      let moved = false;
+      await editLocalPins(devicePins, ids => {
+        if (pinTarget(threadId) !== "device" ||
+            (!endpoint && (!hasCatalogMembership(targetId) || pinTarget(targetId) !== "device")))
+          throw new Error(PINS_CHANGED);
+        const ordered = reorderedPins(ids, threadId, targetId, placement);
+        moved = ordered !== ids;
+        return ordered;
+      });
+      return moved;
+    }
     const peer = socket,
       account = catalogAccount,
       revision = pinRevision;
-    const pins = (await listPins()).map((row) => row.id);
+    const rows = await listPins();
+    const pins = rows?.map(row => row.id);
     if (
       socket !== peer ||
       account !== catalogAccount ||
       revision !== pinRevision ||
-      !pins.includes(threadId) ||
-      (!endpoint && !pins.includes(targetId))
+      !pins
     )
       throw new Error(PINS_CHANGED);
-    const others = pins.filter((id) => id !== threadId);
-    const index = endpoint
-      ? placement === "top"
-        ? 0
-        : others.length
-      : others.indexOf(targetId) + Number(placement === "after");
-    if (pins.indexOf(threadId) === index) return false;
-    const beforeThreadId = others[index];
+    const ordered = reorderedPins(pins, threadId, targetId, placement);
+    if (ordered === pins) return false;
+    const beforeThreadId = ordered[ordered.indexOf(threadId) + 1];
     await request("thread/section/move", {
       threadId,
       sectionId: pinnedSectionId,
@@ -9273,6 +9448,9 @@ export function createAgentClient({
     }
     if (method === "account/updated") {
       if (p.reason === "workspaceRoutingReady") {
+        resetPinScope();
+        pinRevision++;
+        changed();
         refresh(true).catch(report);
         return;
       }
@@ -9320,6 +9498,7 @@ export function createAgentClient({
       receiptReads.clear();
       visible = THREAD_PAGE;
       pinOrder = [];
+      resetPinScope();
       pinRevision++;
       state.threads = [];
       state.wakes = {};
@@ -9655,6 +9834,11 @@ export function createAgentClient({
         }
         state.catalogMetadataRevision++;
       }
+      const sharedPin = Boolean(pinnedSectionId && p.sectionId === pinnedSectionId);
+      if (method === "thread/section/changed" && sharedPinIds) {
+        if (sharedPin) sharedPinIds.add(id);
+        else sharedPinIds.delete(id);
+      }
       const fields =
         method === "thread/status/changed"
           ? { status: { ...p.status, [activityOrder]: ++nextActivityOrder } }
@@ -9663,9 +9847,7 @@ export function createAgentClient({
             : method === "thread/project/updated"
               ? { projectId: p.projectId }
               : {
-                  isPinned: Boolean(
-                    pinnedSectionId && p.sectionId === pinnedSectionId,
-                  ),
+                  isPinned: sharedPin || Boolean(devicePins?.ready && devicePins.ids.has(id) && hasCatalogMembership(id)),
                 };
       if (method === "thread/name/updated")
         savedSearchRenames?.set(id, fields.name);
@@ -9689,7 +9871,7 @@ export function createAgentClient({
           !local &&
           sessionBatch?.peer === socket &&
           sessionBatch.account === catalogAccount &&
-          sessionBatch.action === (fields.isPinned ? "pin" : "unpin") &&
+          sessionBatch.action === (sharedPin ? "pin" : "unpin") &&
           sessionBatch.deferredPinNotes.delete(id);
         if (!expectedMove || sessionBatch.deferRefresh) pinRevision++;
         if (!fields.isPinned) pinOrder = pinOrder.filter((pin) => pin !== id);
@@ -9994,6 +10176,7 @@ export function createAgentClient({
       rememberQuestion(unconfirmed, threadId, id);
     sendingQuestions.clear();
     socket = null;
+    resetPinScope();
     syncHostProcessPolling();
     recentArchive = null;
     restoringArchives.clear();
@@ -10924,6 +11107,7 @@ export function createAgentClient({
     },
     renameSession,
     setPinned,
+    pinTarget,
     movePinned,
     pinnedEndpoints,
     archiveSession,
