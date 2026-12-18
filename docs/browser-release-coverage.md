@@ -1,8 +1,10 @@
 # Browser coverage of stable releases
 
-The browser worktree is based on the upstream prerelease `rust-v0.180.0-alpha.7` at `fe42a1c77bf8`. The console connects to a local app server. A terminal or hosted-client feature needs a corresponding local protocol operation before the browser can offer it. [Upstream releases](https://github.com/openai/codex/releases) · [App-server protocol](../codex-rs/app-server-protocol/schema/typescript/v2)
+The browser worktree is based on the upstream prerelease `rust-v0.180.0-alpha.8` at `f3be2adf3d79`. The console connects to a local app server. A terminal or hosted-client feature needs a corresponding local protocol operation before the browser can offer it. [Upstream releases](https://github.com/openai/codex/releases) · [App-server protocol](../codex-rs/app-server-protocol/schema/typescript/v2)
 
-In this prerelease, browser previews use the working directory recorded with the assistant message. The session diff keeps files from different environments separate even when their paths match. Each running MCP tool card shows its latest progress message. The message clears when the tool returns its result or the turn ends. [File links](../codex-rs/cli/tests/web/file-links.test.mjs) · [Session diff](../codex-rs/cli/tests/web/session-diff.browser.cjs) · [MCP progress](../codex-rs/cli/tests/web/mcp-progress.browser.cjs)
+In alpha.8, the app server keeps queued input with the execution that owns it. When recovery reuses a turn ID, only the replacement worker can consume its input and finish that turn. [Turn input tests](../codex-rs/core/src/session/turn_input_tests.rs) · [Task lifecycle tests](../codex-rs/core/src/tasks/mod_tests.rs)
+
+Browser previews use the working directory recorded with the assistant message. The session diff keeps files from different environments separate even when their paths match. Each running MCP tool card shows its latest progress message. The message clears when the tool returns its result or the turn ends. [File links](../codex-rs/cli/tests/web/file-links.test.mjs) · [Session diff](../codex-rs/cli/tests/web/session-diff.browser.cjs) · [MCP progress](../codex-rs/cli/tests/web/mcp-progress.browser.cjs)
 
 | Release | Coverage in the browser | Remaining work |
 | --- | --- | --- |
