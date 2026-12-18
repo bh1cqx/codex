@@ -766,6 +766,7 @@ async function selectionFromHeader(browser, phone) {
     await page.goto(origin + "/?thread=" + owner.id + "#token=test");
     const reply = page.locator('[data-item-id="selected-reply"] .rich p');
     await reply.waitFor();
+    if (!phone) await page.locator("#history").focus();
     await reply.evaluate((p) => {
       // Include the second strong span and the adjacent plain text on both sides.
       const strong = p.querySelectorAll("strong")[1];
@@ -779,7 +780,8 @@ async function selectionFromHeader(browser, phone) {
       selection.addRange(r);
     });
     assert.equal(await page.evaluate(() => getSelection().toString()), term);
-    await activate(open);
+    if (phone) await activate(open);
+    else await page.keyboard.press("Control+f");
     await field.waitFor();
     assert.equal(await field.inputValue(), term);
     await page.waitForFunction(() => document.querySelectorAll("#navigator .navigator-option").length === 2);
