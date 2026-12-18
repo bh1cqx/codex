@@ -3912,3 +3912,7 @@ async fn check_two_goal_creators(agent: &'static str, paged: bool) -> anyhow::Re
     serve.abort();
     Ok(())
 }
+
+#[cfg(unix)]
+#[path = "transcript_tests.rs"]
+mod transcript_tests;
