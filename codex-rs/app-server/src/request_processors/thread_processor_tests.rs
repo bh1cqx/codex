@@ -553,6 +553,48 @@ mod thread_processor_behavior_tests {
     }
 
     #[test]
+    fn legacy_turn_cursors_distinguish_repeated_ids_in_both_directions() {
+        let turns: Vec<Turn> = ["first", "reused", "reused", "last"]
+            .into_iter()
+            .enumerate()
+            .map(|(i, id)| Turn {
+                id: id.to_owned(),
+                client_turn_id: None,
+                root_turn_id: None,
+                items: vec![],
+                items_view: TurnItemsView::NotLoaded,
+                status: TurnStatus::Completed,
+                error: None,
+                started_at: Some(i as i64),
+                completed_at: None,
+                duration_ms: None,
+            })
+            .collect();
+        for (direction, opposite, expected) in [
+            (SortDirection::Asc, SortDirection::Desc, [0, 1, 2, 3]),
+            (SortDirection::Desc, SortDirection::Asc, [3, 2, 1, 0]),
+        ] {
+            let mut cursor: Option<String> = None;
+            for (step, timestamp) in expected.into_iter().enumerate() {
+                let page =
+                    paginate_thread_turns(turns.clone(), cursor.as_deref(), Some(1), direction)
+                        .expect("return next turn");
+                assert_eq!(page.turns[0].started_at, Some(timestamp));
+                let backwards = paginate_thread_turns(
+                    turns.clone(),
+                    page.backwards_cursor.as_deref(),
+                    Some(1),
+                    opposite,
+                )
+                .expect("reverse from the same turn");
+                assert_eq!(backwards.turns, page.turns);
+                cursor = page.next_cursor;
+                assert_eq!(cursor.is_none(), step == 3);
+            }
+        }
+    }
+
+    #[test]
     fn saved_turns_only_use_a_delegate_for_its_current_parent() {
         let mut state = ThreadState::default();
         state.last_started_turn_id = Some("parent".into());
