@@ -1,4 +1,5 @@
 const assert = require("node:assert/strict");
+const { createHash } = require("node:crypto");
 const { chromium, webkit } = require("playwright");
 const { fixture, origin } = require("./row-actions.browser.cjs");
 
@@ -41,7 +42,8 @@ async function verify(browser, width) {
     const firstWatch = Promise.withResolvers();
     let peer,
       pendingRead,
-      unsupported = false;
+      unsupported = false,
+      revision;
     let text = article("Original"),
       encoding = "utf-16le",
       entries = [];
@@ -96,7 +98,10 @@ async function verify(browser, width) {
       const target = req.postDataJSON().path;
       assert([path, folder].includes(target));
       reads.push(target);
-      const response =
+      const known = req.headers()["x-codex-preview-revision"];
+      if (reads.length === 1) assert.equal(known, "");
+      if (reads.length === 2) assert.equal(known, mobile ? "" : revision);
+      let response =
         target === folder
           ? {
               json: {
@@ -120,6 +125,11 @@ async function verify(browser, width) {
                   truncated: false,
                 },
               };
+      if (!mobile && !response.status) {
+        revision = createHash("sha256").update(JSON.stringify(response.json)).digest("base64url");
+        const headers = { "X-Codex-Preview-Revision": revision };
+        response = known === revision ? { status: 204, headers } : { ...response, headers };
+      }
       if (pendingRead) {
         const held = pendingRead;
         pendingRead = null;
@@ -196,6 +206,13 @@ async function verify(browser, width) {
     assert.equal(watches[0].path, path);
     register();
     await title("Registered").waitFor();
+    if (!mobile) {
+      const rechecked = page.waitForResponse(
+        (r) => r.url() === `${origin}/local-file/preview` && r.status() === 204,
+      );
+      await change(fileWatch);
+      await rechecked;
+    }
     const metadata = dialog.locator("#file-preview-meta");
     assert.match(await metadata.innerText(), /UTF-16LE/);
     encoding = "utf-16be";
