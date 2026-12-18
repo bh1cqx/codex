@@ -19,7 +19,7 @@ use codex_app_server_protocol::UserInput;
 
 #[test]
 fn markdown_transcript_preserves_messages_and_formats_activity() {
-    assert!(render_markdown_transcript(&[]).is_err());
+    assert!(render_markdown_transcript(Vec::<Arc<dyn HistoryCell>>::new()).is_err());
     let user = |message: &str, local_image_paths| {
         Arc::new(UserHistoryCell {
             presentation: Default::default(),
@@ -109,7 +109,7 @@ fn transcript_export_excludes_hidden_review_prompts_and_nested_duplicates() {
         TurnStatus::Interrupted,
     );
     assert_eq!(
-        visible_export_items(vec![review.clone(), nested]),
+        visible_export_items(vec![review.clone(), nested]).collect::<Vec<_>>(),
         vec![entered_review.clone(), exited_review.clone()],
     );
     let completed = turn(
@@ -118,7 +118,7 @@ fn transcript_export_excludes_hidden_review_prompts_and_nested_duplicates() {
         TurnStatus::Completed,
     );
     assert_eq!(
-        visible_export_items(vec![review, completed]),
+        visible_export_items(vec![review, completed]).collect::<Vec<_>>(),
         vec![entered_review, exited_review, duplicate_one, duplicate_two],
     );
 }
