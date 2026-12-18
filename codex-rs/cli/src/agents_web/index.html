@@ -893,6 +893,8 @@
                   aria-keyshortcuts="Alt+K" title="Previous answer (Alt+K)" hidden>Previous answer</button>
                 <button type="button" role="menuitem" tabindex="-1" data-action="next-answer"
                   aria-keyshortcuts="Alt+J" title="Next answer (Alt+J)" hidden>Next answer</button>
+                <button type="button" role="menuitemcheckbox" tabindex="-1" data-action="answers-only"
+                  aria-checked="false" aria-keyshortcuts="Alt+A" title="Answers only (Alt+A)" hidden>Answers only</button>
                 <button type="button" role="menuitem" tabindex="-1" data-action="working-sessions"
                   aria-haspopup="dialog" aria-controls="navigator" hidden>Working sessions</button>
                 <button
@@ -1304,6 +1306,7 @@
         </div>
         <div class="composer-area">
           <div class="history-jumps">
+            <button type="button" id="full-history" class="jump" aria-controls="history" hidden>Show full history</button>
             <button
               type="button"
               id="continue-reading"
