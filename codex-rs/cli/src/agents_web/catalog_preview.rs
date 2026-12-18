@@ -318,7 +318,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn catalog_excerpt_capability_is_returned_only_to_requesting_clients() {
+    fn browser_initialization_reports_both_builds_and_negotiates_catalog_excerpts() {
         for requested in [false, true] {
             let mut tab = BrowserTab::default();
             let mut params = json!({});
@@ -333,16 +333,33 @@ mod tests {
             };
             let wire: Value = serde_json::from_str(&wire).unwrap();
             assert!(wire["params"].get("webCatalogMessageExcerpts").is_none());
-            let native = json!({"id":7,"result":{"userAgent":"codex/0.178.0"}});
+            let native = json!({"id": 7, "result": {
+                "userAgent": "sdk/4.2.1 editor/0.178.0 (test)",
+                "serverVersion": "0.178.0",
+                "buildCommit": "0123456789abcdef0123456789abcdef01234567",
+                "webServerVersion": "stale",
+                "webServerBuildCommit": "stale",
+            }});
             let frame = native.to_string();
             let result: Value =
                 serde_json::from_str(&browser_daemon_message(&frame, &mut tab, true).unwrap())
                     .unwrap();
-            let mut expected = native;
-            if requested {
-                expected["result"]["webCatalogMessageExcerpts"] = true.into();
-            }
-            assert_eq!(result, expected);
+            let result = &result["result"];
+            assert_eq!(result["userAgent"], native["result"]["userAgent"]);
+            assert_eq!(result["serverVersion"], native["result"]["serverVersion"]);
+            assert_eq!(result["buildCommit"], native["result"]["buildCommit"]);
+            assert_eq!(result["webServerVersion"], env!("CARGO_PKG_VERSION"));
+            assert_eq!(
+                result.get("webServerBuildCommit"),
+                codex_build_info::BuildInfo::get()
+                    .git_commit()
+                    .map(Value::from)
+                    .as_ref(),
+            );
+            assert_eq!(
+                result.get("webCatalogMessageExcerpts"),
+                requested.then_some(json!(true)).as_ref()
+            );
         }
     }
 
