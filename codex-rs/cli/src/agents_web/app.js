@@ -2596,16 +2596,14 @@ async function fileRequest(operation, target, { signal, previous } = {}) {
     }
     throw error;
   }
+  if (previous === undefined) return response.json();
   const revision = response.headers.get(previewRevisionHeader);
-  if (previous !== undefined && response.status === 204) {
+  if (response.status === 204) {
     if (revision && revision === previous?.previewRevision) return previous;
     throw new Error("The host returned an invalid preview revision.");
   }
   const data = await response.json();
-  // Git includes the UTF-8 byte-order mark in the first source line.
-  if (target.lineHash !== undefined && data?.utf8Bom === true && typeof data.text === "string")
-    data.text = "\uFEFF" + data.text;
-  if (previous !== undefined && data && typeof data === "object") data.previewRevision = revision;
+  if (data && typeof data === "object") data.previewRevision = revision;
   return data;
 }
 async function downloadFile(target) {
