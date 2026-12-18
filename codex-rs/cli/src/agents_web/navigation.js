@@ -1528,7 +1528,7 @@ export function installHeaderActions({
         if (label && item.textContent !== label) item.textContent = label;
         continue;
       }
-      if (action === "turn-outline") {
+      if (["turn-outline", "previous-answer", "next-answer"].includes(action)) {
         item.hidden = !thread || !canShowOutline();
         continue;
       }
