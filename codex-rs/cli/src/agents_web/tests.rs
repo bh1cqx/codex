@@ -1570,8 +1570,13 @@ fn background_commands_drop_stale_side_replies_even_after_reselection() -> anyho
 
 #[cfg(unix)]
 #[tokio::test]
-async fn temporary_side_routes_commands_and_only_forwards_visible_buffering() -> anyhow::Result<()>
-{
+async fn temporary_side_routes_commands_without_replaying_buffering_or_mcp_progress()
+-> anyhow::Result<()> {
+    fn progress(owner: ThreadId, message: &str) -> Value {
+        json!({"method":"item/mcpToolCall/progress",
+            "params":{"threadId":owner,"turnId":"live","itemId":"read","message":message}})
+    }
+
     let dir = tempfile::tempdir()?;
     let socket = dir.path().join("side.sock");
     let daemon = tokio::net::UnixListener::bind(&socket)?;
@@ -1631,6 +1636,10 @@ async fn temporary_side_routes_commands_and_only_forwards_visible_buffering() ->
                                 let show = json!({"method":"model/safetyBuffering/updated",
                                     "params":{"threadId":owner,"turnId":"live","showBufferingUi":true}});
                                 side.send(DaemonMessage::text(show.to_string())).await?;
+                                side.send(DaemonMessage::text(
+                                    progress(owner, "Reading report").to_string(),
+                                ))
+                                .await?;
                             }
                         }
                         Some("12") => {
@@ -1638,6 +1647,12 @@ async fn temporary_side_routes_commands_and_only_forwards_visible_buffering() ->
                             let hide = json!({"method":"model/safetyBuffering/updated",
                                 "params":{"threadId":child,"turnId":"live","showBufferingUi":false}});
                             side.send(DaemonMessage::text(hide.to_string())).await?;
+                            // The hidden updates exceed the 16 MiB replay budget.
+                            let detail = "x".repeat(1024 * 1024 - 2);
+                            for step in 0..16 {
+                                let frame = progress(child, &format!("{step:02}{detail}"));
+                                side.send(DaemonMessage::text(frame.to_string())).await?;
+                            }
                             let status = json!({"method":"thread/status/changed",
                                 "params":{"threadId":child,"status":{"type":"idle"}}});
                             side.send(DaemonMessage::text(status.to_string())).await?;
@@ -1686,6 +1701,7 @@ async fn temporary_side_routes_commands_and_only_forwards_visible_buffering() ->
             assert_eq!(live["method"], "model/safetyBuffering/updated");
             assert_eq!(live["params"]["threadId"], child.to_string());
             assert_eq!(live["params"]["showBufferingUi"], true);
+            assert_eq!(next(&mut browser).await?, progress(child, "Reading report"));
         }
         let reply = next(&mut browser).await?;
         assert_eq!(reply["id"], id);
@@ -1709,7 +1725,9 @@ async fn temporary_side_routes_commands_and_only_forwards_visible_buffering() ->
                 json!({"id":id,"method":method,"params":{"threadId":child}}).to_string(),
             ))
             .await?;
-        assert_eq!(next(&mut browser).await?["id"], id);
+        let reply = next(&mut browser).await?;
+        assert_eq!(reply["id"], id);
+        assert!(reply.get("error").is_none(), "{reply}");
         if id == 8 {
             let replay = next(&mut browser).await?;
             assert_eq!(replay["method"], "thread/status/changed");
