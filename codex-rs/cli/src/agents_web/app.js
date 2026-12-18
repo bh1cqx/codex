@@ -10100,8 +10100,8 @@ function durationText(ms) {
 }
 function diffBlock(diff) {
   const pre = el("pre", "diff");
-  // Keep the patch byte-for-byte copyable, including its final newline.
-  for (const line of diff.match(/[^\n]*\n|[^\n]+$/g) || []) {
+  let start = 0, previousKind;
+  for (const { 0: line, index } of diff.matchAll(/[^\n]*\n|[^\n]+$/g)) {
     const kind = /^(diff --git |index |@@|\+\+\+ |--- )/.test(line)
       ? "hunk"
       : line.startsWith("+")
@@ -10109,8 +10109,13 @@ function diffBlock(diff) {
         : line.startsWith("-")
           ? "removed"
           : "";
-    pre.append(el("span", kind, line));
+    if (kind === previousKind) continue;
+    if (index > start)
+      pre.append(el("span", previousKind, diff.slice(start, index)));
+    start = index;
+    previousKind = kind;
   }
+  if (start < diff.length) pre.append(el("span", previousKind, diff.slice(start)));
   return pre;
 }
 function changeLinks(change, turnId) {
