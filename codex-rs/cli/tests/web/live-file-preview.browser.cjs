@@ -227,6 +227,45 @@ async function verify(browser, width) {
     await title("Ready").waitFor();
 
     await hit(dialog.getByRole("button", { name: "Source", exact: true }));
+    if (!mobile) {
+      const copy = dialog.getByRole("button", { name: "Copy preview link", exact: true });
+      await page.evaluate(() => {
+        Object.defineProperty(navigator, "clipboard", {
+          configurable: true, value: { writeText: async (value) => { window.copiedLink = value; } },
+        });
+      });
+      const selectFirst = () => body.locator("code").evaluate((code) => {
+        const walker = document.createTreeWalker(code, NodeFilter.SHOW_TEXT);
+        const first = walker.nextNode();
+        getSelection().setBaseAndExtent(first, 0, first, 1);
+        window.copiedLink = undefined;
+      });
+      await selectFirst();
+      const box = await copy.boundingBox();
+      await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+      await page.mouse.down();
+      text += "\nAppended during copy.";
+      await change(fileWatch);
+      await body.locator("code").filter({ hasText: "Appended during copy." }).waitFor();
+      await page.mouse.up();
+      await dialog.getByRole("alert").filter({ hasText: "Select the lines again." }).waitFor();
+      assert.equal(await page.evaluate(() => window.copiedLink), undefined);
+      await page.evaluate(() => getSelection().removeAllRanges());
+      await copy.click();
+      await page.waitForFunction(() => window.copiedLink);
+      assert.equal(new URL(await page.evaluate(() => window.copiedLink)).searchParams.get("sourceLines"), null);
+      assert(await dialog.locator("#file-preview-problem").isHidden());
+      await selectFirst();
+      await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+      await page.mouse.down();
+      await page.mouse.move(box.x, box.y + box.height + 10);
+      await page.mouse.up();
+      await page.evaluate(() => getSelection().removeAllRanges());
+      assert.equal(await page.evaluate(() => window.copiedLink), undefined);
+      await copy.press("Enter");
+      await page.waitForFunction(() => window.copiedLink);
+      assert.equal(new URL(await page.evaluate(() => window.copiedLink)).searchParams.get("sourceLines"), null);
+    }
     const sourceOffset = (placeNearTop) => body.evaluate((pane, place) => {
       const walker = document.createTreeWalker(pane, NodeFilter.SHOW_TEXT);
       const text = "Sample paragraph 42.";
