@@ -1456,6 +1456,7 @@ export function installHeaderActions({
   getAutoAnswer,
   getGoalLabel,
   canChangeDirectory,
+  canExportConversation,
   canReviewRecovery,
   canChooseStatusLine,
   canRevert,
@@ -1527,6 +1528,10 @@ export function installHeaderActions({
       }
       if (action === "turn-outline") {
         item.hidden = !thread || !canShowOutline();
+        continue;
+      }
+      if (action === "export") {
+        item.hidden = !thread || !canExportConversation?.();
         continue;
       }
       if (action === "working-sessions") {
