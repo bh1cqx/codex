@@ -1178,6 +1178,13 @@ impl ThreadRequestProcessor {
         matches!(self.config.sqlite_config().is_nfs().await, Ok(false))
     }
 
+    async fn can_defer_full_turn_images(&self) -> bool {
+        // Only these platforms probe the SQLite filesystem.
+        cfg!(any(target_os = "linux", target_os = "macos"))
+            && self.local_store().is_some()
+            && self.can_defer_images().await
+    }
+
     pub(crate) async fn thread_items_read(
         &self,
         mut params: ThreadItemsReadParams,
@@ -3814,14 +3821,19 @@ impl ThreadRequestProcessor {
             .await
         {
             Ok(thread) if thread.history_mode == ThreadHistoryMode::Paginated => {
-                let summary_images =
-                    if experimental_api_enabled && items_view == TurnItemsView::Summary {
-                        Some(ImageHydration::for_display(
-                            defer_images && self.can_defer_images().await,
-                        ))
-                    } else {
-                        None
-                    };
+                let images = match items_view {
+                    TurnItemsView::Summary if experimental_api_enabled => Some(
+                        ImageHydration::for_display(defer_images && self.can_defer_images().await),
+                    ),
+                    TurnItemsView::Full
+                        if experimental_api_enabled
+                            && defer_images
+                            && self.can_defer_full_turn_images().await =>
+                    {
+                        Some(ImageHydration::DeferDisplay)
+                    }
+                    _ => None,
+                };
                 let page = self
                     .paginated_thread_turns_page(
                         thread_uuid,
@@ -3829,10 +3841,10 @@ impl ThreadRequestProcessor {
                         limit,
                         sort_direction,
                         items_view,
-                        summary_images,
+                        images,
                     )
                     .await?;
-                if summary_images == Some(ImageHydration::DeferDisplay)
+                if images == Some(ImageHydration::DeferDisplay)
                     && page
                         .data
                         .iter()
@@ -3840,7 +3852,7 @@ impl ThreadRequestProcessor {
                         .any(images::may_have_deferrable_image)
                 {
                     let projected =
-                        tokio::task::spawn_blocking(move || images::project_summaries(page))
+                        tokio::task::spawn_blocking(move || images::project_turns(page))
                             .await
                             .map_err(|_| internal_error("image reference worker failed"))?;
                     return Ok(projected.into());
@@ -3967,7 +3979,7 @@ impl ThreadRequestProcessor {
         limit: Option<u32>,
         sort_direction: Option<SortDirection>,
         items_view: TurnItemsView,
-        summary_images: Option<ImageHydration>,
+        images: Option<ImageHydration>,
     ) -> Result<ThreadTurnsListResponse, JSONRPCErrorError> {
         let page_size = thread_turns_page_size(limit);
         let sort_direction = match sort_direction.unwrap_or(SortDirection::Desc) {
@@ -3990,7 +4002,9 @@ impl ThreadRequestProcessor {
             sort_direction,
             items_view: stored_items_view,
         };
-        let metadata_store = summary_images.zip(self.local_store());
+        let metadata_store = images
+            .filter(|_| items_view == TurnItemsView::Summary)
+            .zip(self.local_store());
         let page = if let Some((images, store)) = metadata_store {
             store
                 .list_turns_with_sources(params, /*turn_id*/ None, images)
@@ -4012,8 +4026,13 @@ impl ThreadRequestProcessor {
             .await;
             let mut turn = stored_turn_to_api_turn(turn, items_view);
             if matches!(items_view, TurnItemsView::Full) {
+                let images = if turn.status == TurnStatus::InProgress {
+                    ImageHydration::Eager
+                } else {
+                    images.unwrap_or_default()
+                };
                 turn.items = self
-                    .paginated_turn_full_items(thread_id, turn.id.as_str())
+                    .paginated_turn_full_items(thread_id, turn.id.as_str(), images)
                     .await?;
             }
             turns.push(ThreadTurnsListTurn { turn, metadata });
@@ -4073,19 +4092,19 @@ impl ThreadRequestProcessor {
         })
     }
 
-    // Older clients still request `itemsView: "full"` from turn pages. Keep this
-    // app-server-only hydration path until those clients use `thread/items/list`.
+    // Full turn pages include every item, including items omitted from summaries.
     async fn paginated_turn_full_items(
         &self,
         thread_id: ThreadId,
         turn_id: &str,
+        images: ImageHydration,
     ) -> Result<Vec<ThreadItem>, JSONRPCErrorError> {
         let mut cursor = None;
         let mut items = Vec::new();
         loop {
-            let page = self
-                .thread_store
-                .list_items(StoreListItemsParams {
+            let page = Self::list_items_with_images(
+                self.thread_store.as_ref(),
+                StoreListItemsParams {
                     item_ids: None,
                     thread_id,
                     turn_id: Some(turn_id.to_string()),
@@ -4096,9 +4115,11 @@ impl ThreadRequestProcessor {
                     sort_key: StoreItemSortKey::CreatedAtOrdinal,
                     after_updated_at_ordinal: None,
                     before_updated_at_ordinal: None,
-                })
-                .await
-                .map_err(paginated_history_list_error)?;
+                },
+                images,
+            )
+            .await
+            .map_err(paginated_history_list_error)?;
             items.extend(page.items.into_iter().map(stored_thread_item_to_api_item));
             let Some(next_cursor) = page.next_cursor else {
                 return Ok(items);
@@ -4128,7 +4149,7 @@ impl ThreadRequestProcessor {
                     Some(THREAD_TURNS_MAX_LIMIT as u32),
                     Some(SortDirection::Asc),
                     TurnItemsView::Full,
-                    /*summary_images*/ None,
+                    /*images*/ None,
                 )
                 .await?;
             turns.extend(page.data.into_iter().map(|entry| entry.turn));
@@ -4144,10 +4165,16 @@ impl ThreadRequestProcessor {
         }
     }
 
+    async fn defer_resume_images(&self, page: Option<&ThreadResumeInitialTurnsPageParams>) -> bool {
+        page.is_some_and(|page| page.defer_images && page.items_view == Some(TurnItemsView::Full))
+            && self.can_defer_full_turn_images().await
+    }
+
     async fn paginated_resume_initial_turns_page(
         &self,
         thread_id: ThreadId,
         params: &ThreadResumeInitialTurnsPageParams,
+        images: ImageHydration,
     ) -> Result<codex_app_server_protocol::TurnsPage, JSONRPCErrorError> {
         self.paginated_thread_turns_page(
             thread_id,
@@ -4155,7 +4182,7 @@ impl ThreadRequestProcessor {
             params.limit,
             params.sort_direction,
             params.items_view.unwrap_or(TurnItemsView::Summary),
-            /*summary_images*/ None,
+            (images == ImageHydration::DeferDisplay).then_some(images),
         )
         .await
         .map(Into::into)
@@ -4165,6 +4192,7 @@ impl ThreadRequestProcessor {
         &self,
         thread_id: ThreadId,
         params: &ThreadResumeInitialTurnsPageParams,
+        images: ImageHydration,
     ) -> Result<codex_app_server_protocol::TurnsPage, JSONRPCErrorError> {
         // A running resume overlays the newest live turn on this durable page.
         // Reserve one row so the overlay keeps the requested limit and the
@@ -4174,7 +4202,7 @@ impl ThreadRequestProcessor {
             // ThreadStore does not accept an empty page. Use its backwards cursor as
             // the next cursor so the omitted durable row is returned next.
             let mut page = self
-                .paginated_resume_initial_turns_page(thread_id, params)
+                .paginated_resume_initial_turns_page(thread_id, params, images)
                 .await?;
             page.next_cursor = page.backwards_cursor.clone();
             page.data.clear();
@@ -4183,7 +4211,7 @@ impl ThreadRequestProcessor {
 
         let mut params = params.clone();
         params.limit = Some((page_size - 1) as u32);
-        self.paginated_resume_initial_turns_page(thread_id, &params)
+        self.paginated_resume_initial_turns_page(thread_id, &params, images)
             .await
     }
 
@@ -4302,6 +4330,18 @@ impl ThreadRequestProcessor {
         Ok(Self::query_thread_items(store, params, images).await?.items)
     }
 
+    async fn list_items_with_images(
+        store: &dyn ThreadStore,
+        params: StoreListItemsParams,
+        images: ImageHydration,
+    ) -> Result<codex_thread_store::ItemPage, ThreadStoreError> {
+        if let Some(local) = store.as_any().downcast_ref::<LocalThreadStore>() {
+            local.list_items_with_images(params, images).await
+        } else {
+            store.list_items(params).await
+        }
+    }
+
     async fn query_thread_items(
         store: &dyn ThreadStore,
         params: StoreListItemsParams,
@@ -4316,22 +4356,19 @@ impl ThreadRequestProcessor {
             params.position,
             Some(StoreListItemsPosition::ItemAnchor { .. })
         );
-        if let Some(local) = store.as_any().downcast_ref::<LocalThreadStore>() {
-            local.list_items_with_images(params, images).await
-        } else {
-            store.list_items(params).await
-        }
-        .map_err(|err| match err {
-            ThreadStoreError::InvalidRequest { message } if anchor => invalid_params(message),
-            ThreadStoreError::InvalidRequest { message } => invalid_request(message),
-            ThreadStoreError::Unsupported { .. } => {
-                method_not_found(format!("thread/items/{operation} is not supported yet"))
-            }
-            ThreadStoreError::ThreadNotFound { thread_id } => {
-                invalid_request(format!("no rollout found for thread id {thread_id}"))
-            }
-            err => internal_error(format!("failed to {operation} thread items: {err}")),
-        })
+        Self::list_items_with_images(store, params, images)
+            .await
+            .map_err(|err| match err {
+                ThreadStoreError::InvalidRequest { message } if anchor => invalid_params(message),
+                ThreadStoreError::InvalidRequest { message } => invalid_request(message),
+                ThreadStoreError::Unsupported { .. } => {
+                    method_not_found(format!("thread/items/{operation} is not supported yet"))
+                }
+                ThreadStoreError::ThreadNotFound { thread_id } => {
+                    invalid_request(format!("no rollout found for thread id {thread_id}"))
+                }
+                err => internal_error(format!("failed to {operation} thread items: {err}")),
+            })
     }
 
     async fn load_thread_turns_list_history(
@@ -5046,10 +5083,16 @@ impl ThreadRequestProcessor {
                 let active_permission_profile = thread_response_active_permission_profile(
                     config_snapshot.active_permission_profile,
                 );
+                let defer_images =
+                    paginated_resume && self.defer_resume_images(initial_turns_page.as_ref()).await;
                 let mut initial_turns_page = if let Some(params) = initial_turns_page.as_ref() {
                     let initial_turns_page_result = if paginated_resume {
-                        self.paginated_resume_initial_turns_page(thread_id, params)
-                            .await
+                        self.paginated_resume_initial_turns_page(
+                            thread_id,
+                            params,
+                            ImageHydration::for_display(defer_images),
+                        )
+                        .await
                     } else {
                         build_thread_resume_initial_turns_page(
                             response_history.get_rollout_items(),
@@ -5114,6 +5157,9 @@ impl ThreadRequestProcessor {
                 };
 
                 let connection_id = request_id.connection_id;
+                let response = images::project_resume(response, defer_images)
+                    .await
+                    .map_err(|_| internal_error("image reference worker failed"))?;
                 self.outgoing
                     .send_response_with_thread_originator(request_id, response, thread_originator)
                     .await;
@@ -5442,11 +5488,19 @@ impl ThreadRequestProcessor {
             } else {
                 None
             };
+            let defer_images = paginated_resume
+                && self
+                    .defer_resume_images(params.initial_turns_page.as_ref())
+                    .await;
             let paginated_initial_turns_page = if paginated_resume {
                 match params.initial_turns_page.as_ref() {
                     Some(params) => Some(
-                        self.paginated_resume_initial_turns_page(existing_thread_id, params)
-                            .await?,
+                        self.paginated_resume_initial_turns_page(
+                            existing_thread_id,
+                            params,
+                            ImageHydration::for_display(defer_images),
+                        )
+                        .await?,
                     ),
                     None => None,
                 }
@@ -5479,6 +5533,7 @@ impl ThreadRequestProcessor {
                             self.paginated_resume_initial_turns_page_with_active_slot(
                                 existing_thread_id,
                                 params,
+                                ImageHydration::for_display(defer_images),
                             )
                             .await?,
                         )
@@ -5506,6 +5561,7 @@ impl ThreadRequestProcessor {
                     paginated_turns,
                     paginated_initial_turns_page,
                     paginated_initial_turns_page_with_active_slot,
+                    defer_images,
                     resume_cursor_store,
                     redact_resume_payloads,
                 }),

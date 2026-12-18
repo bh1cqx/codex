@@ -6,6 +6,8 @@ use super::ThreadItem;
 use super::ThreadItemEntry;
 use super::ThreadItemsListPage;
 use super::ThreadItemsListResponse;
+use super::ThreadResumeResponse;
+use super::ThreadResumeTurnsPage;
 use super::ThreadTurnMetadataPage;
 use super::ThreadTurnsListPage;
 use super::ThreadTurnsListResponse;
@@ -140,6 +142,28 @@ pub enum ThreadListRows<T, U> {
 
 pub type ThreadItemRows = ThreadListRows<ThreadItemEntry, ThreadListEntry>;
 pub type ThreadTurnRows = ThreadListRows<ThreadTurnsListTurn, ThreadListTurn>;
+
+/// A turn returned through an initial page that requests deferred image references.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, JsonSchema, TS)]
+#[ts(export_to = "v2/")]
+pub struct ThreadResumeTurn {
+    #[serde(flatten)]
+    pub turn: Turn<ThreadListItem>,
+}
+
+pub type ResumeTurnRows = ThreadListRows<Turn, ThreadResumeTurn>;
+
+impl From<ThreadResumeResponse> for ClientResponsePayload {
+    fn from(response: ThreadResumeResponse) -> Self {
+        Self::ThreadResume(
+            response.map_initial_turns_page(|page| ThreadResumeTurnsPage {
+                data: ThreadListRows::Original(page.data),
+                next_cursor: page.next_cursor,
+                backwards_cursor: page.backwards_cursor,
+            }),
+        )
+    }
+}
 
 impl From<ThreadItemsListResponse> for ClientResponsePayload {
     fn from(page: ThreadItemsListResponse) -> Self {
