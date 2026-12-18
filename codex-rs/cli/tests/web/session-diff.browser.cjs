@@ -414,12 +414,58 @@ async function detached(browser) {
     await context.close();
   }
 }
+async function verifyFileEnvironments(browser) {
+  const context = await browser.newContext();
+  try {
+    const page = await context.newPage();
+    const remoteUri = "env://build/project/notes.txt";
+    const local = fileChange("local-edit", "notes.txt", firstPatch);
+    local.changes[0].pathUri = "env://local/project/notes.txt";
+    const remote = fileChange("remote-edit", "notes.txt", secondPatch);
+    remote.changes[0].pathUri = remoteUri;
+    const messages = ["local", "build"].map(environmentId => ({
+      id: `message-${environmentId}`, type: "agentMessage", text: "[Notes](notes.txt) and notes.txt:2-3",
+      fileEnvironment: { environmentId, cwd: "/at-sampling", workspaceRoots: ["/project"] },
+    }));
+    await fixture([threadId], ({ id, method, peer }) => {
+      if (method !== "thread/resume") return false;
+      peer.send(JSON.stringify({ id, result: {
+        thread: { id: threadId, name: "File environments", cwd: "/project", status: { type: "idle" } },
+        initialTurnsPage: { data: [{ id: "turn", status: "completed", items: [
+          local, remote,
+          { type: "imageView", id: "remote-image", path: "/project/picture.png", pathUri: "env://build/project/picture.png" },
+          ...messages,
+        ] }], nextCursor: null },
+      } }));
+      return true;
+    })(page);
+    await page.goto(origin + `/?thread=${threadId}#token=test`);
+    const item = id => page.locator(`[data-item-id="${id}"]`);
+    const localLinks = id => item(id).locator("a.local-file-link");
+    await item("message-build").waitFor();
+    assert.deepEqual(await localLinks("message-local").evaluateAll(links => links.map(link => link.dataset.localPath)),
+      ["/at-sampling/notes.txt", "/at-sampling/notes.txt"]);
+    assert.equal(await localLinks("message-build").count(), 0);
+    assert.equal(await localLinks("remote-image").count(), 0);
+    assert.match(await item("remote-image").textContent(), /env:\/\/build\/project\/picture\.png/);
+    assert.equal(await localLinks("remote-edit").count(), 0);
+    assert.equal(await localLinks("local-edit").first().getAttribute("data-local-path"), "/project/notes.txt");
+    const review = item("remote-edit").locator("summary").getByRole("link", { name: `View changes for ${remoteUri}` });
+    await review.click();
+    await panel(page).getByRole("heading", { name: remoteUri, exact: true }).waitFor();
+    assert.deepEqual(await texts(page), [secondPatch]);
+  } finally {
+    await context.close();
+  }
+}
+
 if (require.main === module)
   (async () => {
     const b = await chromium.launch({
       executablePath: process.env.CHROMIUM_EXECUTABLE_PATH,
     });
     try {
+      await verifyFileEnvironments(b);
       for (const touch of [false, true]) await verify(b, touch);
       await detached(b);
     } finally {
