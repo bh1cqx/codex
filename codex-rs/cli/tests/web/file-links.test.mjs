@@ -31,8 +31,11 @@ test("image paths retain their owner and display-only spellings never open a loc
   const display = imageFilePath({ type: "imageGeneration", savedPathDisplay: "D:/images/a.png" });
   assert.deepEqual(display, { path: "D:/images/a.png", local: false });
   assert.equal(imageFilePath({ type: "imageView", path: "/legacy" }).local, true);
+  assert.equal(imageFilePath({ type: "imageView", path: "[remote] notes.png" }).local, false);
+  assert.deepEqual(resolveLocalLink("env://LOCAL/C:/COM1/log.txt", null), { path: "C:/COM1/log.txt" });
   assert.deepEqual(resolveLocalLink("env://local/C:/NUL/report.txt", null), { path: "C:/NUL/report.txt" });
-  for (const uri of ["env://local//server/share", "env://local/a%2Fb", "env://local/a%FF", "env://local/C:/NUL.txt"])
+  for (const uri of ["env://local//server/share", "env://local/a%2Fb", "env://local/a%FF", "env://local/C:/NUL.txt",
+    "env://local/C:/CONIN$", "env://local/C:/CONOUT$.txt", "env://local/C:/NUL%20.txt", "env://local/C|/a"])
     assert.equal(resolveLocalLink(uri, "/repo", { literal: true }), null);
 });
 
