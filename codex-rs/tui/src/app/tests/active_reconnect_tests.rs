@@ -11,6 +11,7 @@ use serde_json::json;
 use tokio::net::TcpListener;
 
 use super::disconnect::serve_reconnect_requests;
+use super::disconnect::serve_reconnect_requests_with_options;
 
 #[cfg(windows)]
 #[tokio::test]
@@ -146,7 +147,7 @@ async fn reconnect_restores_history_permissions_and_resumes_unsent_input() -> Re
             let mut methods = Vec::new();
             for attempt in 0..2 {
                 let (stream, _) = listener.accept().await?;
-                methods.extend(serve_reconnect_requests(tokio_tungstenite::accept_async(stream).await?, |request| std::future::ready(match request.method.as_str() {
+                methods.extend(serve_reconnect_requests_with_options(tokio_tungstenite::accept_async(stream).await?, "2.0.0", /*config_read*/ None, |request| std::future::ready(match request.method.as_str() {
                     "thread/resume" if attempt == 0 => Some(json!({"error": {"code": resume_error_code, "message":
                         if resume_error_code == -32600 {
                             format!("thread {id} is closing; retry thread/resume after the thread is closed")
