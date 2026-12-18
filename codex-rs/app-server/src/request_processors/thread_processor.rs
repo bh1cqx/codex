@@ -2884,6 +2884,7 @@ impl ThreadRequestProcessor {
             &mut thread,
             thread_status,
             /*has_live_in_progress_turn*/ false,
+            /*running_turn_id*/ None,
         );
         let history_head = Self::read_history_head(self.thread_store.as_ref(), thread_id).await?;
         Ok(ThreadRevertResponse {
@@ -3587,12 +3588,50 @@ impl ThreadRequestProcessor {
             .loaded_status_for_thread(&thread.id)
             .await;
 
-        set_thread_status_and_interrupt_stale_turns(
-            &mut thread,
-            thread_status,
-            has_live_in_progress_turn,
-        );
+        thread.status = resolve_thread_status(thread_status, has_live_in_progress_turn);
+        if thread.history_mode == ApiThreadHistoryMode::Legacy
+            && thread
+                .turns
+                .iter()
+                .any(|turn| turn.status == TurnStatus::InProgress)
+        {
+            let running = self
+                .running_turn_for_read(thread_id, loaded_thread.as_deref(), thread.turns.last())
+                .await;
+            interrupt_other_turns(thread.turns.iter_mut(), running.as_deref());
+        }
         Ok(thread)
+    }
+
+    async fn running_turn_for_read(
+        &self,
+        thread_id: ThreadId,
+        loaded: Option<&CodexThread>,
+        newest: Option<&Turn>,
+    ) -> Option<String> {
+        if let Some(thread) = loaded {
+            let current = thread.current_turn_id().await?;
+            if newest.is_some_and(|turn| turn.id == current) {
+                return Some(current);
+            }
+            let state = self.thread_state_manager.thread_state(thread_id).await;
+            let forwarded = state
+                .lock()
+                .await
+                .forwarded_turn_for(&current)
+                .map(str::to_owned);
+            return forwarded.or(Some(current));
+        }
+        let turn = newest.filter(|turn| turn.status == TurnStatus::InProgress)?;
+        let store = self.local_store()?;
+        match store.writer_may_own_turn(thread_id, turn.id.clone()).await {
+            Ok(false) => None,
+            Ok(true) => Some(turn.id.clone()),
+            Err(err) => {
+                warn!("could not verify the writer for {thread_id}: {err}");
+                Some(turn.id.clone())
+            }
+        }
     }
 
     async fn load_persisted_thread_for_read(
@@ -3831,10 +3870,10 @@ impl ThreadRequestProcessor {
         // the server has to rebuild the full turn list until turn metadata is indexed
         // separately.
         let loaded_thread = self.thread_manager.get_thread(thread_uuid).await.ok();
-        let has_live_running_thread = match loaded_thread.as_ref() {
-            Some(thread) => matches!(thread.agent_status().await, AgentStatus::Running),
-            None => false,
-        };
+        let turns = build_legacy_api_turns_from_rollout_items(&items);
+        let running = self
+            .running_turn_for_read(thread_uuid, loaded_thread.as_deref(), turns.last())
+            .await;
         let active_turn = if loaded_thread.is_some() {
             // Persisted history may not yet include the currently running turn. The
             // app-server listener has already projected live turn events into ThreadState,
@@ -3846,11 +3885,8 @@ impl ThreadRequestProcessor {
             None
         };
         build_thread_turns_page_response(
-            &items,
-            self.thread_watch_manager
-                .loaded_status_for_thread(&thread_uuid.to_string())
-                .await,
-            has_live_running_thread,
+            turns,
+            running.as_deref(),
             active_turn,
             ThreadTurnsPageOptions {
                 cursor: cursor.as_deref(),
@@ -3942,6 +3978,7 @@ impl ThreadRequestProcessor {
             TurnItemsView::Summary => StoredTurnItemsView::Summary,
             TurnItemsView::Full => StoredTurnItemsView::NotLoaded,
         };
+        let from_start = cursor.is_none();
         let params = StoreListTurnsParams {
             thread_id,
             include_archived: true,
@@ -3979,18 +4016,50 @@ impl ThreadRequestProcessor {
             turns.push(ThreadTurnsListTurn { turn, metadata });
         }
         drop(cache);
-        let loaded_thread = self.thread_manager.get_thread(thread_id).await.ok();
-        let has_live_running_thread = match loaded_thread.as_ref() {
-            Some(thread) => matches!(thread.agent_status().await, AgentStatus::Running),
-            None => false,
-        };
-        normalize_thread_turns_status(
-            turns.iter_mut().map(|entry| &mut entry.turn),
-            self.thread_watch_manager
-                .loaded_status_for_thread(&thread_id.to_string())
-                .await,
-            has_live_running_thread,
-        );
+        if turns
+            .iter()
+            .any(|entry| entry.turn.status == TurnStatus::InProgress)
+        {
+            let loaded = self.thread_manager.get_thread(thread_id).await.ok();
+            let mut newest = match sort_direction {
+                StoreSortDirection::Asc if page.next_cursor.is_none() => turns.last(),
+                StoreSortDirection::Desc => turns.first(),
+                _ => None,
+            }
+            .map(|entry| &entry.turn);
+            // An inclusive backwards cursor can point to any turn, including the newest.
+            if loaded.is_none()
+                && !from_start
+                && sort_direction == StoreSortDirection::Desc
+                && self.local_store().is_some()
+                && let Some(turn) = newest.filter(|turn| turn.status == TurnStatus::InProgress)
+            {
+                let head = self
+                    .thread_store
+                    .list_turns(StoreListTurnsParams {
+                        thread_id,
+                        include_archived: true,
+                        cursor: None,
+                        page_size: 1,
+                        sort_direction: StoreSortDirection::Desc,
+                        items_view: StoredTurnItemsView::NotLoaded,
+                    })
+                    .await
+                    .map_err(paginated_history_list_error)?;
+                newest = newest.filter(|_| {
+                    head.turns
+                        .first()
+                        .is_some_and(|head| head.turn_id == turn.id)
+                });
+            }
+            let running = self
+                .running_turn_for_read(thread_id, loaded.as_deref(), newest)
+                .await;
+            interrupt_other_turns(
+                turns.iter_mut().map(|entry| &mut entry.turn),
+                running.as_deref(),
+            );
+        }
         Ok(ThreadTurnsListResponse {
             data: turns,
             items_revision: page
@@ -4955,6 +5024,7 @@ impl ThreadRequestProcessor {
                     &mut thread,
                     thread_status,
                     /*has_live_in_progress_turn*/ false,
+                    /*running_turn_id*/ None,
                 );
                 let config_snapshot = codex_thread.config_snapshot().await;
                 let history_head =
@@ -4980,8 +5050,7 @@ impl ThreadRequestProcessor {
                     } else {
                         build_thread_resume_initial_turns_page(
                             response_history.get_rollout_items(),
-                            thread.status.clone(),
-                            /*has_live_running_thread*/ false,
+                            /*running_turn_id*/ None,
                             /*active_turn*/ None,
                             params,
                         )
@@ -6839,18 +6908,12 @@ struct ThreadTurnsPageOptions<'a> {
 }
 
 fn build_thread_turns_page_response(
-    items: &[RolloutItem],
-    loaded_status: ThreadStatus,
-    has_live_running_thread: bool,
+    mut turns: Vec<Turn>,
+    running_turn_id: Option<&str>,
     active_turn: Option<Turn>,
     options: ThreadTurnsPageOptions<'_>,
 ) -> Result<ThreadTurnsListResponse, JSONRPCErrorError> {
-    let mut turns = reconstruct_thread_turns_for_turns_list(
-        items,
-        loaded_status,
-        has_live_running_thread,
-        active_turn,
-    );
+    apply_live_turn_to_history(&mut turns, running_turn_id, active_turn);
     apply_thread_turns_items_view(&mut turns, options.items_view);
     let page = paginate_thread_turns(turns, options.cursor, options.limit, options.sort_direction)?;
     Ok(ThreadTurnsListResponse {
@@ -6863,15 +6926,13 @@ fn build_thread_turns_page_response(
 
 pub(super) fn build_thread_resume_initial_turns_page(
     items: &[RolloutItem],
-    loaded_status: ThreadStatus,
-    has_live_running_thread: bool,
+    running_turn_id: Option<&str>,
     active_turn: Option<Turn>,
     params: &ThreadResumeInitialTurnsPageParams,
 ) -> Result<codex_app_server_protocol::TurnsPage, JSONRPCErrorError> {
     build_thread_turns_page_response(
-        items,
-        loaded_status,
-        has_live_running_thread,
+        build_legacy_api_turns_from_rollout_items(items),
+        running_turn_id,
         active_turn,
         ThreadTurnsPageOptions {
             cursor: None,
@@ -6892,35 +6953,30 @@ pub(super) fn apply_thread_turns_items_view(turns: &mut [Turn], items_view: Turn
     }
 }
 
-fn reconstruct_thread_turns_for_turns_list(
-    items: &[RolloutItem],
-    loaded_status: ThreadStatus,
-    has_live_running_thread: bool,
+fn apply_live_turn_to_history(
+    turns: &mut Vec<Turn>,
+    running_turn_id: Option<&str>,
     active_turn: Option<Turn>,
-) -> Vec<Turn> {
-    let has_live_in_progress_turn = has_live_running_thread
-        || active_turn
-            .as_ref()
-            .is_some_and(|turn| matches!(turn.status, TurnStatus::InProgress));
-    let mut turns = build_legacy_api_turns_from_rollout_items(items);
-    normalize_thread_turns_status(&mut turns, loaded_status, has_live_in_progress_turn);
+) {
+    let running = active_turn
+        .as_ref()
+        .filter(|turn| turn.status == TurnStatus::InProgress)
+        .map(|turn| turn.id.as_str())
+        .or(running_turn_id);
+    interrupt_other_turns(turns.iter_mut(), running);
     if let Some(active_turn) = active_turn {
-        merge_turn_history_with_active_turn(&mut turns, active_turn);
+        merge_turn_history_with_active_turn(turns, active_turn);
     }
-    turns
 }
 
-pub(super) fn normalize_thread_turns_status<'a>(
-    turns: impl IntoIterator<Item = &'a mut Turn>,
-    loaded_status: ThreadStatus,
-    has_live_in_progress_turn: bool,
+pub(super) fn interrupt_other_turns<'a>(
+    turns: impl DoubleEndedIterator<Item = &'a mut Turn>,
+    mut running_turn_id: Option<&str>,
 ) {
-    let status = resolve_thread_status(loaded_status, has_live_in_progress_turn);
-    if matches!(status, ThreadStatus::Active { .. }) {
-        return;
-    }
-    for turn in turns {
-        if matches!(turn.status, TurnStatus::InProgress) {
+    for turn in turns.rev() {
+        if Some(turn.id.as_str()) == running_turn_id {
+            running_turn_id = None;
+        } else if turn.status == TurnStatus::InProgress {
             turn.status = TurnStatus::Interrupted;
         }
     }
