@@ -15439,6 +15439,15 @@ function showSessionStatus() {
   feedback.setAttribute("role", "status");
   panel.append(facts, note);
   report.append(tabs, panel);
+  function ownsReport() {
+    return state.thread?.id === id && state.selectedId === id && state.catalogAccount === account;
+  }
+  report.addEventListener("copy", (event) => {
+    if (ownsReport()) return;
+    event.preventDefault();
+    event.stopPropagation();
+    if (report.closest("dialog[open]")) $("dialog").close();
+  }, true);
   let sections,
     active,
     last,
@@ -15536,11 +15545,7 @@ function showSessionStatus() {
     paint();
   }
   function refresh() {
-    if (
-      state.thread?.id !== id ||
-      state.selectedId !== id ||
-      state.catalogAccount !== account
-    ) {
+    if (!ownsReport()) {
       $("dialog").close();
       return false;
     }
