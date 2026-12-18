@@ -1359,12 +1359,13 @@ pub async fn run_main_with_transport_options(
             drop(snapshot);
             drop(thread_listener_tasks);
             if !shutdown_state.forced() {
+                let plugins_finished = processor.shutdown_curated_repo_sync();
                 futures::future::join_all(connections.iter().map(|(&connection_id, session)| {
                     processor.connection_closed(connection_id, session)
                 }))
                 .await;
                 connection_cleanup_tasks.drain().await;
-                processor.drain_background_tasks().await;
+                tokio::join!(processor.drain_background_tasks(), plugins_finished);
                 processor.shutdown_threads().await;
             } else {
                 connection_cleanup_tasks.abort();
