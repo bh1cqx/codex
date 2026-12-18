@@ -4216,23 +4216,23 @@ test("refreshes image-only prompt counts without changing the saved prompt text"
     return true;
   });
   const latest = () => client.state.threads[0];
-  await until(() => latest()?.latestPromptImageCount === 2);
+  await until(() => latest()?.latestPromptAttachment === "2 images attached");
   assert.equal(latest().latestPrompt, "");
   await client.refresh();
-  assert.equal(latest().latestPromptImageCount, 2);
+  assert.equal(latest().latestPromptAttachment, "2 images attached");
   revision++;
   fail = true;
   await client.refresh(true);
   await until(
     () =>
       latest().latestTurn?.id === String(revision) &&
-      latest().latestPromptImageCount === 0,
+      latest().latestPromptAttachment === "",
   );
   revision++;
   fail = false;
   await client.refresh(true);
   await until(() => latest().latestPrompt === "Checking both images");
-  assert.equal(latest().latestPromptImageCount, 0);
+  assert.equal(latest().latestPromptAttachment, "");
 });
 
 test("delivers native image inputs for new turns, steering, and queued follow-ups", async (t) => {

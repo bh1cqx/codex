@@ -159,15 +159,14 @@ fn project_item(item: &mut Value, projection: Projection, full: Option<&[String]
     if item["type"] == "userMessage" {
         if let Some(content) = item.get_mut("content").and_then(Value::as_array_mut) {
             for part in content {
-                if part["type"] == "image"
+                if matches!(part["type"].as_str(), Some("image" | "audio"))
                     && part["url"]
                         .as_str()
                         .and_then(|url| url.split_once(':'))
                         .is_some_and(|(scheme, _)| scheme.eq_ignore_ascii_case("data"))
-                    && let Some(image) = part.as_object_mut()
+                    && let Some(fields) = part.as_object_mut()
                 {
-                    // Keep the image entry when classifying mixed-content prompts.
-                    image.remove("url");
+                    fields.remove("url");
                 }
             }
         }
@@ -492,8 +491,8 @@ mod tests {
             wire["params"],
             json!({"threadId":id,"limit":1,"sortDirection":"desc","itemsView":"full"})
         );
-        let first = json!({"type":"userMessage","id":"u1","content":[{"type":"text","text":"Original request"},{"type":"image","url":"DATA:image/png;base64,Y2hhcnQ="}]});
-        let preview_first = json!({"type":"userMessage","id":"u1","content":[{"type":"text","text":"Original request"},{"type":"image"}]});
+        let first = json!({"type":"userMessage","id":"u1","content":[{"type":"text","text":"Original request"},{"type":"image","url":"DATA:image/png;base64,Y2hhcnQ="},{"type":"audio","url":"data:audio/wav;base64,c291bmQ="}]});
+        let preview_first = json!({"type":"userMessage","id":"u1","content":[{"type":"text","text":"Original request"},{"type":"image"},{"type":"audio"}]});
         let steer = json!({"type":"userMessage","id":"u2","content":[{"type":"text","text":"Revised request"}]});
         let answer =
             json!({"type":"agentMessage","id":"a","text":"Latest reply","phase":"final_answer"});
@@ -521,7 +520,7 @@ mod tests {
     }
 
     #[test]
-    fn catalog_turn_and_item_pages_omit_image_bytes_and_preserve_other_fields() {
+    fn catalog_turn_and_item_pages_omit_inline_media_and_preserve_other_fields() {
         let mut tab = BrowserTab::default();
         let id = ThreadId::new();
         let text = json!({"type":"text","text":"The chart is ready."});
@@ -529,10 +528,14 @@ mod tests {
             json!({"type":"image","url":"data:image/png;base64,Y2hhcnQ=","detail":"original"});
         let linked = json!({"type":"image","url":"https://example.invalid/chart.png"});
         let reference = json!({"type":"image","imageRef":{"turnId":"t","itemId":"user","index":3}});
-        let user = json!({"type":"userMessage","id":"user","content":[text,image,linked,reference],"clientId":"client"});
+        let audio = json!({"type":"audio","url":"DATA:audio/wav;base64,c291bmQ="});
+        let uploaded = json!({"type":"audio","fileId":"saved"});
+        let remote = json!({"type":"audio","url":"https://example.invalid/field.wav"});
+        let local = json!({"type":"localAudio","path":"/notes/field.wav"});
+        let user = json!({"type":"userMessage","id":"user","content":[text,image,linked,reference,audio,uploaded,remote,local],"clientId":"client"});
         let generated = json!({"type":"imageGeneration","id":"output","status":"completed","result":"cGF5bG9hZA=="});
         let running = json!({"type":"commandExecution","id":"command","command":"build","status":"inProgress"});
-        let projected_user = json!({"type":"userMessage","id":"user","content":[text,{"type":"image","detail":"original"},linked,reference],"clientId":"client"});
+        let projected_user = json!({"type":"userMessage","id":"user","content":[text,{"type":"image","detail":"original"},linked,reference,{"type":"audio"},uploaded,remote,local],"clientId":"client"});
         let projected_output = json!({"type":"imageGeneration","id":"output","status":"completed"});
         for method in ["thread/turns/list", "thread/items/list"] {
             let params = json!({"threadId":id,"cursor":"next","limit":8,"sortDirection":"desc"});
