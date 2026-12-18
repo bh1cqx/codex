@@ -3339,7 +3339,15 @@ fn allow_client_request(req: &JSONRPCRequest) -> bool {
         }
         "thread/compact/start" => &["threadId"],
         "thread/name/set" => &["threadId", "name"],
-        "thread/searchOccurrences" => &["threadId", "searchTerm", "cursor", "limit"],
+        "thread/searchOccurrences" => {
+            if let Some(role) = req.params.as_ref().and_then(|p| p.get("role"))
+                && !role.is_null()
+                && !matches!(role.as_str(), Some("user" | "assistant"))
+            {
+                return false;
+            }
+            &["threadId", "searchTerm", "cursor", "limit", "role"]
+        }
         "thread/images/read" if saved_images::valid_image_request(req) => {
             &["threadId", "turnId", "itemId", "index", "sourceKey"]
         }
