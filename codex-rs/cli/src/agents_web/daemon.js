@@ -7556,10 +7556,10 @@ export function createAgentClient({
     fromOrigin = null,
   ) {
     const account = catalogAccount;
+    const reopening = !fromOrigin && frozenReceipt && hasLoadedHistory(id);
+    const sameVisit = () => selection === generation && socket === peer;
     const current = () =>
-      selection === generation &&
-      socket === peer &&
-      (!fromOrigin || account === catalogAccount);
+      sameVisit() && (!(fromOrigin || reopening) || account === catalogAccount);
     const parent = state.mainId;
     function verify(thread) {
       if (thread.id !== id)
@@ -7612,7 +7612,7 @@ export function createAgentClient({
             unavailable("This session was archived.", "archived");
             return;
           }
-          if (fromOrigin) {
+          if (fromOrigin || reopening) {
             if (
               !Array.isArray(page?.data) ||
               page.data.some(
@@ -7626,8 +7626,10 @@ export function createAgentClient({
               !(page.nextCursor === null || typeof page.nextCursor === "string")
             )
               throw new Error(
-                `The daemon did not return a valid ${fromOrigin.kind} history.`,
+                `The daemon did not return a valid ${fromOrigin?.kind ?? "session"} history.`,
               );
+          }
+          if (fromOrigin) {
             generation = ++selection;
             setMain(id);
             clearThread();
@@ -7641,8 +7643,16 @@ export function createAgentClient({
                 threadId: fromOrigin.previous,
               }).catch(() => {});
           }
+          if (reopening) {
+            const settings = openingSettings;
+            clearThread();
+            openingSettings = settings;
+            state.error = null;
+          }
           if (readOnlyError) {
-            state.error = `Opened read-only. ${readOnlyError}`;
+            state.error = readOnlyError === `thread ${id} already has an active writer`
+              ? "Opened read-only. Another process has this session open."
+              : `Opened read-only. ${readOnlyError}`;
             frozenReceipt = true;
           }
           state.thread = {
@@ -7665,7 +7675,7 @@ export function createAgentClient({
             resumed &&
             !readOnlyError &&
             !sideStorage &&
-            history === INITIAL_HISTORY
+            (history === INITIAL_HISTORY || reopening)
           )
             modelRestoreSelection = selection;
           olderCursor = page.nextCursor;
@@ -7673,9 +7683,9 @@ export function createAgentClient({
           loadedHistoryAccount = account;
           if (thread.canAcceptDirectInput !== false) unconfirmed.delete(id);
           state.hasOlderTurns = Boolean(olderCursor);
-          state.activeTurnId =
-            state.turns.findLast((turn) => turn.status === "inProgress")?.id ??
-            null;
+          state.activeTurnId = readOnlyError
+            ? null
+            : state.turns.findLast((turn) => turn.status === "inProgress")?.id ?? null;
           state.loadingThread = false;
           if (openingSettings) {
             const settings = openingSettings;
@@ -7717,7 +7727,7 @@ export function createAgentClient({
               ...(!filePreviewOnly && { initialTurnsPage: conversationPage(history, sideStorage) }),
             },
             (result) => {
-              if (socket !== peer || (fromOrigin && account !== catalogAccount))
+              if (socket !== peer || ((fromOrigin || reopening) && account !== catalogAccount))
                 return;
               if (!current() || (fromOrigin && !fromOrigin.current())) {
                 // A successful resume subscribes even when the user has already selected another thread.
@@ -7805,13 +7815,13 @@ export function createAgentClient({
               readState: readReceipt(metadata.readState),
             },
             page,
-            error.message,
+            error.message || "Live session access is unavailable.",
           );
         }
       })
       .catch((error) => {
         if (!current()) return;
-        if (fromOrigin) throw error;
+        if (fromOrigin || reopening) throw error;
         if (!singleThreadId || sideStorage) {
           state.threadLoadError = error.message;
           throw error;
@@ -7819,7 +7829,7 @@ export function createAgentClient({
         unavailable(error.message);
       })
       .finally(() => {
-        if (current() && (!fromOrigin || fromOrigin.opened)) {
+        if (sameVisit() && (!fromOrigin || (current() && fromOrigin.opened))) {
           state.loadingThread = false;
           changed();
         }
@@ -11097,6 +11107,18 @@ export function createAgentClient({
       return usesFilterPage() ? filterPage.status : null;
     },
     openThread,
+    get showingSavedHistory() {
+      return frozenReceipt && hasLoadedHistory(state.selectedId);
+    },
+    reopenSavedHistory() {
+      const id = state.selectedId;
+      if (!frozenReceipt || historyAvailability(id) !== "online")
+        throw new Error("Open a connected saved session first.");
+      const generation = ++selection;
+      state.loadingThread = true;
+      changed();
+      return attach(id, generation, socket, activeSideStorage, HISTORY);
+    },
     openMain: () => openThread(state.mainId),
     openSideChat: (id = null) => openSide("reuse", id),
     createSideChat: (prompt = "", images = [], deliveryId) =>
