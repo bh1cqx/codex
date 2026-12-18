@@ -35,7 +35,7 @@ function pathKey(path, cwd) {
 
 function localEnvironmentPath(uri) {
   const match = /^env:\/\/local(\/[^?#\\]*)$/i.exec(uri);
-  if (!match || match[1].startsWith("//") || /%2f/i.test(match[1])) return null;
+  if (!match || /\/\/|\s|%2f/i.test(match[1])) return null;
   let path;
   try {
     path = decodeURIComponent(match[1]);
@@ -44,6 +44,7 @@ function localEnvironmentPath(uri) {
   }
   if (/^[\/\\]{2}|[\x00-\x1f\x7f]/.test(path) ||
       path.split("/").some(part => part === "." || part === "..")) return null;
+  if (/^\/[a-z](?::(?!\/)|\|)/i.test(path)) return null;
   if (/^\/[a-z]:\//i.test(path)) {
     const parts = path.slice(4).split("/");
     const last = parts.at(-1);
@@ -76,7 +77,10 @@ export function fileChangePaths(change) {
 }
 
 export function imageFilePath(item) {
-  if (item.type === "imageView") return recordedPath(item.path, item.pathUri);
+  if (item.type === "imageView") {
+    if (!item.pathUri && item.path?.startsWith("[remote] ")) return { path: item.path, local: false };
+    return recordedPath(item.path, item.pathUri);
+  }
   if (item.type !== "imageGeneration") return null;
   return recordedPath(item.savedPath, item.savedPathUri) ??
     (item.savedPathDisplay ? { path: item.savedPathDisplay, local: false } : null);
@@ -603,15 +607,14 @@ function qualifyAggregatePaths(raw, items, cwd) {
     if (!block.oldPath && !block.newPath) continue;
     const old = block.oldPath && byName.get(pathKey(block.oldPath, cwd));
     const next = block.newPath && byName.get(pathKey(block.newPath, cwd));
-    if ((block.oldPath && (old === null || (hasRemote && !old))) ||
-        (block.newPath && (next === null || (hasRemote && !next))) ||
+    if ((block.oldPath && old === null) || (block.newPath && next === null) ||
         (old?.owner && next?.owner && old.owner !== next.owner)) {
       block.oldPath = block.newPath = null;
       continue;
     }
     if (old) block.oldPath = old.path;
     if (next) block.newPath = next.path;
-    block.canPreview = (next || old)?.local;
+    block.canPreview = (block.newPath ? next : old)?.local ?? !hasRemote;
   }
 }
 
