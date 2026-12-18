@@ -2579,6 +2579,49 @@ export function literalSearchRanges(text, query, options) {
   return { starts, ends };
 }
 
+// These Unicode 16 and 17 lowercase pairs can be missing from browser case tables.
+const newerLowercase = new Map([
+  ["\u1c89", "\u1c8a"], ["\ua7cb", "\u0264"], ["\ua7cc", "\ua7cd"], ["\ua7ce", "\ua7cf"],
+  ["\ua7d2", "\ua7d3"], ["\ua7d4", "\ua7d5"], ["\ua7da", "\ua7db"], ["\ua7dc", "\u019b"],
+]);
+
+function foldIndexedCharacter(char) {
+  if (char === "ı") return char;
+  const code = char.codePointAt(0);
+  if (code < 128) return char.toUpperCase();
+  const lower = char.toLowerCase();
+  if (lower !== char) return lower.toUpperCase();
+  if (code >= 0x10d50 && code <= 0x10d65) return String.fromCodePoint(code + 32).toUpperCase();
+  if (code >= 0x16ea0 && code <= 0x16eb8) return String.fromCodePoint(code + 27).toUpperCase();
+  // Uppercase also expands ligatures and sharp s.
+  return (newerLowercase.get(char) ?? char).toUpperCase();
+}
+
+export function* indexedMessageMatches(text, query) {
+  const fold = value => value.replace(/[a-z]+|[^\x00-\x7f]/gu, foldIndexedCharacter);
+  const needle = fold(query);
+  if (!needle) return;
+  const folded = fold(text);
+  let source = 0, offset = 0;
+  for (let at; (at = folded.indexOf(needle, offset)) >= 0;) {
+    const end = at + needle.length;
+    if (folded.length === text.length) {
+      yield { start: at, end };
+      offset = end;
+      continue;
+    }
+    // A partial fold such as “f” in “ﬃ” consumes the entire source character.
+    let start = source;
+    while (offset < end) {
+      if (offset <= at) start = source;
+      const char = String.fromCodePoint(text.codePointAt(source));
+      offset += foldIndexedCharacter(char).length;
+      source += char.length;
+    }
+    yield { start, end: source };
+  }
+}
+
 export function* pendingSessionQuestions(thread, state) {
   if (!canAcceptCatalogInput(thread)) return;
   const live = state.selectedId === thread.id && state.activeQuestionTitles;
@@ -4251,9 +4294,8 @@ export function installNavigator({
         projectedItems.set(key, null);
         return null;
       }
-      const pattern = sessionSearchPattern(query, { global: true });
       // A jump may load this item after its earlier occurrences were listed.
-      projected = { text, matches: text.matchAll(pattern), occurrence };
+      projected = { text, matches: indexedMessageMatches(text, query), occurrence };
       for (let i = 0; i < occurrence; i++)
         if (projected.matches.next().done) break;
       projectedItems.set(key, projected);
@@ -4262,7 +4304,7 @@ export function installNavigator({
     return match
       ? [
           {
-            ...messageExcerpt(projected.text, match.index, match[0].length),
+            ...messageExcerpt(projected.text, match.start, match.end - match.start),
             occurrence: projected.occurrence++,
           },
         ]
@@ -4330,6 +4372,7 @@ export function installNavigator({
         for (const preview of previews)
           rows.push({
             ...preview,
+            indexedQuery: query,
             id: JSON.stringify([cursor, rows.length]),
             itemId: hit.itemId,
             turnId: hit.turnId,
