@@ -182,6 +182,9 @@ impl<'a> HistoryReader<'a> {
     ) -> anyhow::Result<()> {
         let mut limit = 32_u32;
         let mut seen = HashSet::new();
+        if self.same_build && (method == "thread/items/list" || params["itemsView"] == "full") {
+            params["omitAudioData"] = true.into();
+        }
         params["cursor"] = Value::Null;
         loop {
             params["limit"] = json!(limit);
@@ -237,7 +240,12 @@ impl<'a> HistoryReader<'a> {
         self.pages(
             "thread/turns/list",
             json!({"threadId":self.selected.thread_id,"itemsView":view,"sortDirection":"asc"}),
-            |row| {
+            |mut row| {
+                if let Some(items) = row.get_mut("items").and_then(Value::as_array_mut) {
+                    for item in items {
+                        project_audio_labels(item);
+                    }
+                }
                 let turn: Turn = serde_json::from_value(row)
                     .context("Could not read the saved turn contents.")?;
                 ensure!(
@@ -275,6 +283,7 @@ impl<'a> HistoryReader<'a> {
                 );
                 let mut value = row.get_mut("item").context("Missing saved item.")?.take();
                 project_image_labels(&turn_id, &mut value)?;
+                project_audio_labels(&mut value);
                 let item: ThreadItem = serde_json::from_value(value)
                     .context("Could not read a saved conversation item.")?;
                 ensure!(
@@ -428,6 +437,19 @@ fn project_image_labels(turn: &str, item: &mut Value) -> anyhow::Result<()> {
         item["result"] = Value::String(String::new());
     }
     Ok(())
+}
+
+fn project_audio_labels(item: &mut Value) {
+    if item["type"] == "userMessage"
+        && let Some(parts) = item.get_mut("content").and_then(Value::as_array_mut)
+    {
+        for part in parts {
+            // The list API sends only the type for omitted inline recordings.
+            if part["type"] == "audio" && part.as_object().is_some_and(|fields| fields.len() == 1) {
+                part["url"] = Value::String(String::new());
+            }
+        }
+    }
 }
 
 pub(super) async fn markdown(

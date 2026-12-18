@@ -4,6 +4,7 @@ use axum::http::StatusCode;
 #[tokio::test]
 async fn exports_complete_saved_turns_and_refuses_changed_or_partial_history() -> anyhow::Result<()>
 {
+    BuildInfo::initialize("0123456789abcdef0123456789abcdef01234567");
     let dir = tempfile::tempdir()?;
     let path = dir.path().join("daemon.sock");
     let daemon = tokio::net::UnixListener::bind(&path)?;
@@ -46,8 +47,11 @@ async fn exports_complete_saved_turns_and_refuses_changed_or_partial_history() -
         "archive-hidden-source",
     ] {
         let legacy = scenario.starts_with("rollout");
-        let same_build =
-            scenario == "rollout-active-match" && BuildInfo::get().git_commit().is_some();
+        let matched_peer = matches!(
+            scenario,
+            "rollout-active-match" | "rollout-repeated" | "paged"
+        );
+        let same_build = matched_peer && BuildInfo::get().git_commit().is_some();
         let first_id = if scenario.contains("repeated")
             || scenario.starts_with("rollout-active") && scenario != "rollout-active-match"
         {
@@ -66,7 +70,7 @@ async fn exports_complete_saved_turns_and_refuses_changed_or_partial_history() -
         } else {
             String::new()
         };
-        let mut image = json!({"type":"userMessage","id":"image","content":[{"type":"text","text":"See attachment","textElements":[]},{"type":"image","url":"data:image/png;base64,AA=="}]});
+        let mut image = json!({"type":"userMessage","id":"image","content":[{"type":"text","text":"See attachment","textElements":[]},{"type":"image","url":"data:image/png;base64,AA=="},{"type":"audio","url":"data:audio/wav;base64,c291bmQ="}]});
         let answer = |id: &str, text: &str| json!({"type":"agentMessage","id":id,"text":format!("{text}{suffix}")});
         let early = answer("early", "**earlier answer**");
         let extra = answer("extra", "continued first turn");
@@ -76,6 +80,9 @@ async fn exports_complete_saved_turns_and_refuses_changed_or_partial_history() -
         let last = turn("last", vec![&late]);
         image["content"][1] =
             json!({"type":"image","imageRef":{"turnId":"first","itemId":"image","index":1}});
+        if same_build {
+            image["content"][2] = json!({"type":"audio"});
+        }
         let entry = |turn: &str, item: &Value| json!({"turnId":turn,"item":item});
         let fake = async {
             let mut boundaries = 0;
@@ -116,7 +123,7 @@ async fn exports_complete_saved_turns_and_refuses_changed_or_partial_history() -
                         "initialized" => continue,
                         "initialize" => {
                             let stamp = match scenario {
-                                "rollout-active-match" => BuildInfo::get().git_commit(),
+                                _ if matched_peer => BuildInfo::get().git_commit(),
                                 "rollout-active-header" => Some("1234567".to_string()),
                                 "rollout-active" => Some("f".repeat(40)),
                                 _ => None,
@@ -189,6 +196,10 @@ async fn exports_complete_saved_turns_and_refuses_changed_or_partial_history() -
                         "config/read" => json!({"config":{}}),
                         "thread/turns/list" => {
                             assert_eq!(p["threadId"], json!(session));
+                            assert_eq!(
+                                p.get("omitAudioData").and_then(Value::as_bool),
+                                (same_build && p["itemsView"] == "full").then_some(true),
+                            );
                             if scenario.starts_with("rollout-active") && !same_build {
                                 assert_eq!(scenario, "rollout-active-header");
                                 assert_eq!(p["itemsView"], "notLoaded");
@@ -218,7 +229,11 @@ async fn exports_complete_saved_turns_and_refuses_changed_or_partial_history() -
                                         | "rollout-repeated-changed"
                                 ));
                                 if p["cursor"].is_null() {
-                                    json!({"data":[&first],"nextCursor":"last"})
+                                    let mut row = first.clone();
+                                    if same_build {
+                                        row["items"][0]["content"][2] = json!({"type":"audio"});
+                                    }
+                                    json!({"data":[row],"nextCursor":"last"})
                                 } else {
                                     json!({"data":[&last],"nextCursor":null})
                                 }
@@ -229,6 +244,10 @@ async fn exports_complete_saved_turns_and_refuses_changed_or_partial_history() -
                         }
                         "thread/items/list" => {
                             assert_eq!(p["threadId"], json!(session));
+                            assert_eq!(
+                                p.get("omitAudioData").and_then(Value::as_bool),
+                                same_build.then_some(true)
+                            );
                             assert_eq!(p["deferImages"], true);
                             assert_eq!(p["sortDirection"], "asc");
                             match p["cursor"].as_str() {
