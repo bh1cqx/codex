@@ -137,6 +137,57 @@ fn transcript_export_excludes_hidden_review_prompts_and_nested_duplicates() {
 }
 
 #[test]
+fn recorded_prompts_export_caption_and_attachment_order_without_payloads() {
+    let text = |text: &str| serde_json::json!({"type":"text", "text":text, "text_elements":[]});
+    let audio = serde_json::json!({"type":"audio", "url":"data:audio/wav;base64,c2FtcGxl"});
+    let image = serde_json::json!({"type":"image", "url":"data:image/png;base64,aW1hZ2U="});
+    let local = codex_utils_absolute_path::AbsolutePathBuf::current_dir()
+        .expect("current directory")
+        .join("recording.wav");
+    let turns = serde_json::from_value(serde_json::json!([
+        {"id":"mixed", "status":"completed", "items":[
+            {"type":"userMessage","id":"recordings","content":[
+                audio,
+                text("Context\n## My request for Codex:\n  Field "),
+                text("notes.\n"),
+                image,
+                {"type":"audio", "fileId":"uploaded-recording"},
+                text("\u{1b}[31m**Listen**\u{1b}[0m to the second clip.\u{7}"),
+                {"type":"localAudio", "path":local},
+                {"type":"audio", "url":"https://example.invalid/clip.ogg"}
+            ]}
+        ]},
+        {"id":"alone", "status":"completed", "items":[
+            {"type":"userMessage","id":"recording","content":[audio]},
+            {"type":"agentMessage","id":"answer","text":"Heard."}
+        ]},
+        {"id":"answered", "status":"completed", "items":[
+            {"type":"userMessage","id":"choice","content":[audio,
+                text(r#"<send_user_message_question_reply>{"questionItemId":"choice","question":"Which bird?","answer":"Linnet."}</send_user_message_question_reply>"#)
+            ]}
+        ]}
+    ]))
+    .expect("valid saved turns");
+    let markdown = super::render_saved_transcript(
+        codex_protocol::ThreadId::new(),
+        std::path::Path::new("."),
+        turns,
+        false,
+    )
+    .expect("exported transcript");
+    assert_eq!(
+        markdown,
+        concat!(
+            "# Codex conversation\n\n## User\n\n",
+            "[Audio #1]\nField notes.\n[Image #1]\n[Audio #2]\n",
+            "**Listen** to the second clip.\n[Audio #3]\n[Audio #4]\n",
+            "\n## User\n\n[Audio #1]\n\n## Assistant\n\nHeard.\n",
+            "\n## User\n\n[Audio #1]\n> Which bird?\n\nLinnet.\n",
+        )
+    );
+}
+
+#[test]
 fn interrupted_review_exports_the_next_ordinary_prompt_and_reply() {
     let user = |text: &str| {
         serde_json::json!({
