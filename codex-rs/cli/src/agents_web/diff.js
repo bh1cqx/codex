@@ -493,19 +493,17 @@ function rawBlocks(text) {
 function itemChange(change, cwd, itemId) {
   const path = normalizedPath(change.path, cwd);
   const move = normalizedPath(change.kind?.move_path, cwd);
-  let kind = change.kind?.type || "update",
-    text = change.diff || "";
-  if (move) kind = "rename";
-  if ((kind === "add" || kind === "delete") && text) {
-    const prefix = kind === "add" ? "+" : "-";
-    text = text.replace(/[^\n]*\n|[^\n]+$/g, (line) => prefix + line);
-  }
+  const kind = move ? "rename" : change.kind?.type || "update";
   return {
     itemId,
     oldPath: kind === "add" ? null : path,
     newPath: kind === "delete" ? null : move || path,
     kind,
-    text,
+    get text() {
+      const text = change.diff || "";
+      if (!text || (kind !== "add" && kind !== "delete")) return text;
+      return text.replace(/[^\n]*\n|[^\n]+$/g, kind === "add" ? "+$&" : "-$&");
+    },
   };
 }
 
