@@ -3222,7 +3222,7 @@ function choosePinDestination(id) {
     rows = state.threads;
     previousTerm = term;
     const scope = client.pinTarget(id);
-    const pins = rows.filter(thread => thread.isPinned && client.pinTarget(thread.id) === scope);
+    const pins = rows.filter(thread => thread.isPinned);
     const source = pins.find((thread) => thread.id === id);
     if (!source) {
       modal.close();
@@ -3235,13 +3235,14 @@ function choosePinDestination(id) {
     const seen = new Set();
     const keyFor = (pin) => JSON.stringify([threadTitle(pin), pin.cwd]);
     for (const pin of pins) {
+      if (client.pinTarget(pin.id) !== scope) continue;
       const key = keyFor(pin);
       if (seen.has(key)) repeats.add(key);
       seen.add(key);
     }
     const terms = term.split(/\s+/u).filter(Boolean);
     for (const [i, pin] of pins.entries()) {
-      if (pin.id === id) continue;
+      if (pin.id === id || client.pinTarget(pin.id) !== scope) continue;
       const name = threadTitle(pin);
       const detail = !pin.cwd
         ? pin.id
