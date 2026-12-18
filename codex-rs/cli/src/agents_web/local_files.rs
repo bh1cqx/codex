@@ -193,6 +193,8 @@ impl Target {
             result["text"] = json!(text);
             if encoding != Encoding::Utf8 {
                 result["encoding"] = json!(encoding);
+            } else if bytes.starts_with("\u{feff}".as_bytes()) {
+                result["utf8Bom"] = json!(true);
             }
         }
         Ok(result)
