@@ -2154,6 +2154,10 @@ pub struct ThreadTurnsListParams {
     #[experimental("thread/turns/list.deferImages")]
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub defer_images: bool,
+    /// Omit inline audio data URLs from user messages on this page. Defaults to false.
+    #[experimental("thread/turns/list.omitAudioData")]
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub omit_audio_data: bool,
     /// Opaque cursor to pass to the next call to continue after the last turn.
     #[ts(optional = nullable)]
     pub cursor: Option<String>,
@@ -2233,6 +2237,10 @@ pub struct ThreadItemsListParams {
     #[experimental("thread/items/list.deferImages")]
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub defer_images: bool,
+    /// Omit inline audio data URLs from user messages on this page. Defaults to false.
+    #[experimental("thread/items/list.omitAudioData")]
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub omit_audio_data: bool,
     /// Optional turn id to filter by. When omitted, returns items across the thread.
     #[ts(optional = nullable)]
     pub turn_id: Option<String>,
