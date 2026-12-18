@@ -465,6 +465,18 @@ impl LocalThreadStore {
         Ok(())
     }
 
+    /// Checks ownership only when a saved history ends with an unfinished turn.
+    pub async fn writer_may_own_turn(
+        &self,
+        thread_id: ThreadId,
+        turn_id: String,
+    ) -> std::io::Result<bool> {
+        let locks = self.writer_lock_coordinator.clone();
+        tokio::task::spawn_blocking(move || locks.writer_may_own_turn(thread_id, &turn_id))
+            .await
+            .map_err(std::io::Error::other)?
+    }
+
     fn acquire_writer_lock(&self, thread_id: ThreadId) -> ThreadStoreResult<WriterLockGuard> {
         self.writer_lock_coordinator
             .acquire(thread_id)
