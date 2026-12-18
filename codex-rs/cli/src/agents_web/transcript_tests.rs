@@ -26,6 +26,10 @@ async fn exports_complete_saved_turns_and_refuses_changed_or_partial_history() -
         "paged",
         "rollout-paged",
         "rollout-unpaged",
+        "rollout-active",
+        "rollout-active-header",
+        "rollout-active-large",
+        "rollout-active-match",
         "rollout-repeated",
         "rollout-repeated-changed",
         "rollout-repeated-overlap",
@@ -42,7 +46,11 @@ async fn exports_complete_saved_turns_and_refuses_changed_or_partial_history() -
         "archive-hidden-source",
     ] {
         let legacy = scenario.starts_with("rollout");
-        let first_id = if scenario.contains("repeated") {
+        let same_build =
+            scenario == "rollout-active-match" && BuildInfo::get().git_commit().is_some();
+        let first_id = if scenario.contains("repeated")
+            || scenario.starts_with("rollout-active") && scenario != "rollout-active-match"
+        {
             "last"
         } else {
             "first"
@@ -53,7 +61,7 @@ async fn exports_complete_saved_turns_and_refuses_changed_or_partial_history() -
         } else {
             params.clone()
         };
-        let suffix = if scenario == "small-frames" {
+        let suffix = if scenario == "small-frames" || scenario == "rollout-active-large" {
             ".".repeat(1500)
         } else {
             String::new()
@@ -107,7 +115,13 @@ async fn exports_complete_saved_turns_and_refuses_changed_or_partial_history() -
                     let result = match method {
                         "initialized" => continue,
                         "initialize" => {
-                            json!({"userAgent":if scenario == "archive-paged" {"codex/0.170.0"} else {"codex/0.179.0"}})
+                            let stamp = match scenario {
+                                "rollout-active-match" => BuildInfo::get().git_commit(),
+                                "rollout-active-header" => Some("1234567".to_string()),
+                                "rollout-active" => Some("f".repeat(40)),
+                                _ => None,
+                            };
+                            json!({"userAgent":if scenario == "archive-paged" {"codex/0.170.0"} else {"codex/0.179.0"},"buildCommit":stamp})
                         }
                         "thread/list" if archived => {
                             assert_eq!(p["archived"], true);
@@ -155,22 +169,31 @@ async fn exports_complete_saved_turns_and_refuses_changed_or_partial_history() -
                         "thread/read" => {
                             assert_eq!(p["threadId"], json!(session));
                             let turns = if p["includeTurns"] == true {
-                                assert!(matches!(
-                                    scenario,
-                                    "rollout-unpaged" | "rollout-repeated-overlap"
-                                ));
+                                assert!(!same_build);
+                                assert!(
+                                    scenario.starts_with("rollout-active")
+                                        || matches!(
+                                            scenario,
+                                            "rollout-unpaged" | "rollout-repeated-overlap"
+                                        )
+                                );
                                 vec![&first, &last]
                             } else {
                                 vec![]
                             };
                             assert_ne!(scenario, "archive-hidden-source");
                             json!({"thread":{"id":session,"attachedToThreadId":(!archived).then_some(parent),"ephemeral":false,"cwd":"/project",
-                                "historyMode":if legacy {"legacy"} else {"paginated"}, "turns":turns}})
+                                "historyMode":if legacy {"legacy"} else {"paginated"}, "turns":turns,
+                                "status":{"type":if matches!(scenario,"rollout-active"|"rollout-active-large"|"rollout-active-match") {"active"} else {"idle"}}}})
                         }
                         "config/read" => json!({"config":{}}),
                         "thread/turns/list" => {
                             assert_eq!(p["threadId"], json!(session));
-                            if p["sortDirection"] == "desc" && p["limit"] != 1 {
+                            if scenario.starts_with("rollout-active") && !same_build {
+                                assert_eq!(scenario, "rollout-active-header");
+                                assert_eq!(p["itemsView"], "notLoaded");
+                                json!({"data":[{"id":"last","status":"inProgress","itemsView":"notLoaded","items":[]}],"nextCursor":null})
+                            } else if p["sortDirection"] == "desc" && p["limit"] != 1 {
                                 assert!(scenario.starts_with("rollout-repeated"));
                                 let data = if scenario == "rollout-repeated-overlap" {
                                     json!([{"id":"last"}])
@@ -200,7 +223,7 @@ async fn exports_complete_saved_turns_and_refuses_changed_or_partial_history() -
                                     json!({"data":[&last],"nextCursor":null})
                                 }
                             } else {
-                                let headers = [first_id,"last"].map(|id|json!({"id":id,"status":"completed","itemsView":"notLoaded","items":[]}));
+                                let headers = [first_id,"last"].map(|id|json!({"id":id,"status":if same_build && id == "last" {"inProgress"} else {"completed"},"itemsView":"notLoaded","items":[]}));
                                 json!({"data":headers, "nextCursor":null})
                             }
                         }
@@ -247,6 +270,20 @@ async fn exports_complete_saved_turns_and_refuses_changed_or_partial_history() -
             anyhow::Ok(())
         };
         let receive = async {
+            if scenario == "rollout-active-large" {
+                let state = WebState::new(&path, 1, TEST_TOKEN, Path::new("/project"), dir.path())?;
+                let error =
+                    transcript::markdown(&state, &serde_json::from_value(params.clone())?, 4096)
+                        .await
+                        .unwrap_err();
+                assert!(
+                    error
+                        .to_string()
+                        .contains("Retry after the active turn finishes"),
+                    "{error}"
+                );
+                return anyhow::Ok(());
+            }
             let text = if scenario == "small-frames" {
                 let state = WebState::new(&path, 1, TEST_TOKEN, Path::new("/project"), dir.path())?;
                 transcript::markdown(&state, &serde_json::from_value(params.clone())?, 4096).await?
@@ -261,6 +298,9 @@ async fn exports_complete_saved_turns_and_refuses_changed_or_partial_history() -
                     "paged"
                         | "rollout-paged"
                         | "rollout-unpaged"
+                        | "rollout-active"
+                        | "rollout-active-header"
+                        | "rollout-active-match"
                         | "rollout-repeated"
                         | "rollout-repeated-overlap"
                         | "archive-indexed"
