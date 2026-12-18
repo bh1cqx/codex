@@ -75,6 +75,7 @@ function childTarget(target, path) {
   delete child.line;
   delete child.endLine;
   delete child.lineHash;
+  delete child.fromPreview;
   delete child.anchor;
   delete child.column;
   return child;
@@ -159,8 +160,7 @@ export async function verifiedPreviewLineSpan(data, position) {
   return range && (await previewLineHash(range.text)) === position.lineHash ? range.span : null;
 }
 
-const diffSelectionNotice =
-  "Could not verify the selected lines. Refresh the diff.";
+const selectionNotice = "Could not verify the selected lines in the current file.";
 
 function markLines(code, offsets, line) {
   const mark = node("span", "preview-line-target");
@@ -685,6 +685,7 @@ export function installFilePreview({
     pane = $("content"),
     menu = $("menu");
   let current, controller, source, mode, refresh, resume;
+  let linkAttempt = 0, copyError = false;
   let alternatePosition;
   // Scrolling the outer pane returns the reading point to the visible document.
   let scrolledBlock;
@@ -993,6 +994,7 @@ export function installFilePreview({
     $("notice").hidden = !text;
   }
   function problem(text = "", retry = false) {
+    copyError = false;
     $("error").textContent = text;
     $("problem").hidden = !text;
     $("retry").hidden = !retry;
@@ -1073,13 +1075,51 @@ export function installFilePreview({
       ? { ...current, path: displayPath(path) }
       : current;
   }
+  function beginCopy() {
+    if (copyError) problem();
+    return ++linkAttempt;
+  }
+  function showCopyError(text) {
+    problem(text);
+    copyError = true;
+  }
   $("copy").onclick = () => {
+    beginCopy();
     if (current) void copyPath(sourceTarget().path);
   };
-  $("copy-link").hidden = !copyLink;
-  $("copy-link").onclick = () => {
+  const linkButton = $("copy-link");
+  linkButton.hidden = !copyLink;
+  const sourceSelector = ":scope > pre.preview-source";
+  const readLinkSelection = installFindSelection(pane, linkButton, null, { source: sourceSelector });
+  linkButton.onclick = async (event) => {
+    const attempt = beginCopy();
     const target = current;
-    if (target) void copyLink(target, () => current === target && panel.open);
+    if (!target || !copyLink) return;
+    const data = source;
+    const picked = readLinkSelection(event.detail > 0);
+    if (!picked)
+      return copyLink(target, () => current === target && panel.open);
+    const pre = pane.querySelector(sourceSelector);
+    if (picked.stale || !pre?.contains(picked.range.commonAncestorContainer))
+      return showCopyError("The source changed. Select the lines again.");
+    const prefix = picked.range.cloneRange();
+    prefix.selectNodeContents(pre);
+    prefix.setEnd(picked.range.startContainer, picked.range.startOffset);
+    const line = prefix.toString().split("\n").length;
+    const endLine = line + picked.text.replace(/\n$/, "").split("\n").length - 1;
+    const range = previewSourceRange(data, { line, endLine });
+    if (!range) return showCopyError("The selection includes an incomplete preview line.");
+    const selected = { ...childTarget(target, target.path), line };
+    if (endLine !== line) selected.endLine = endLine;
+    if (target.lineHash === undefined || target.fromPreview) selected.fromPreview = true;
+    const visible = () => attempt === linkAttempt && panel.open && current === target &&
+      source === data && pre.isConnected;
+    try {
+      selected.lineHash = await previewLineHash(range.text);
+      if (visible()) await copyLink(selected, visible);
+    } catch (error) {
+      if (visible()) showCopyError(error?.message || "Could not copy the selected lines.");
+    }
   };
   menu.querySelector('[data-action="copy-link"]').hidden = !copyLink;
   function syncWorktree() {
@@ -1290,7 +1330,7 @@ export function installFilePreview({
             pane.firstElementChild !== shown
           )
             return;
-          if (!span) notice([...notes, diffSelectionNotice].join(" "));
+          if (!span) notice([...notes, selectionNotice].join(" "));
           else if (sourceCode?.isConnected) {
             const mark = markSource(sourceCode, span);
             if (!restore)
@@ -1306,6 +1346,7 @@ export function installFilePreview({
       current?.path === target.path &&
       current?.encoding === target.encoding &&
       current?.threadId === target.threadId &&
+      current?.fromPreview === target.fromPreview &&
       (current?.lineHash !== undefined) === (target.lineHash !== undefined);
     const changedPosition =
       current?.line !== target.line ||
@@ -1393,7 +1434,7 @@ export function installFilePreview({
         hideFind();
         headings = [];
         headingSelect.replaceChildren();
-        notice(current.lineHash === undefined ? "" : diffSelectionNotice);
+        notice(current.lineHash === undefined ? "" : selectionNotice);
         setLineForm(false);
         syncWorktree();
         $("modes").hidden = $("download").hidden = goTo.hidden = true;
@@ -1482,6 +1523,7 @@ export function installFilePreview({
     if (!action || !currentMenuAnchor()) return;
     const { target, anchor, href, route } = fileMenu;
     closeMenu(true);
+    if (action === "copy" || action === "copy-link") beginCopy();
     if (action === "open") navigate(target);
     else if (action === "download") await startDownload(target);
     else if (action === "copy") await copyPath(target.path);
