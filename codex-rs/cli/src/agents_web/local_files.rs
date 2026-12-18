@@ -2,6 +2,8 @@
 
 use super::WebState;
 use super::exact_header;
+use super::file_encoding::Encoding;
+use super::file_encoding::preview_text;
 use axum::Json;
 use axum::body::Body;
 use axum::body::Bytes;
@@ -136,7 +138,7 @@ impl Target {
         name
     }
 
-    fn preview(self) -> Result<Response, Failure> {
+    fn preview(self, encoding: Option<Encoding>) -> Result<Response, Failure> {
         let Self {
             path,
             name,
@@ -147,10 +149,7 @@ impl Target {
             let (entries, truncated) = platform::listing(&file, &path)?;
             return Ok(Json(json!({"path":path,"name":name,"kind":"directory","size":null,"truncated":truncated,"entries":entries})).into_response());
         }
-        let mut bytes = Vec::new();
-        Read::by_ref(&mut file)
-            .take((PREVIEW_BYTES + 1) as u64)
-            .read_to_end(&mut bytes)?;
+        let mut bytes = preview_prefix(&mut file)?;
         let size = metadata.len();
         if size <= IMAGE_BYTES
             && let Ok(format) = image::guess_format(&bytes)
@@ -178,26 +177,37 @@ impl Target {
             }
         }
         let truncated = bytes.len() > PREVIEW_BYTES;
-        bytes.truncate(PREVIEW_BYTES);
-        let text = match std::str::from_utf8(&bytes) {
-            Ok(s) => Some(s),
-            Err(e) if truncated && e.error_len().is_none() => {
-                std::str::from_utf8(&bytes[..e.valid_up_to()]).ok()
+        let mut result =
+            json!({"path":path,"name":name,"kind":"binary","size":size,"truncated":false});
+        if let Some((text, encoding)) = preview_text(&bytes, PREVIEW_BYTES, size, encoding) {
+            result["kind"] = json!("text");
+            result["truncated"] = json!(truncated);
+            result["text"] = json!(text);
+            if encoding != Encoding::Utf8 {
+                result["encoding"] = json!(encoding);
             }
-            Err(_) => None,
         }
-        .filter(|text| {
-            !text.chars().any(|c| {
-                c == '\0' || (c.is_ascii_control() && !matches!(c, '\n' | '\t' | '\r' | '\x0c'))
-            })
-        });
-        Ok(if let Some(text) = text {
-            Json(json!({"path":path,"name":name,"kind":"text","size":size,"truncated":truncated,"text":text.strip_prefix('\u{feff}').unwrap_or(text)})).into_response()
-        } else {
-            Json(json!({"path":path,"name":name,"kind":"binary","size":size,"truncated":false}))
-                .into_response()
-        })
+        Ok(Json(result).into_response())
     }
+}
+
+fn preview_prefix(file: &mut File) -> io::Result<Vec<u8>> {
+    let mut bytes = Vec::new();
+    file.take((PREVIEW_BYTES + 2) as u64)
+        .read_to_end(&mut bytes)?;
+    Ok(bytes)
+}
+
+#[cfg(unix)]
+pub(super) async fn can_preview_text(path: PathBuf, encoding: Encoding) -> bool {
+    tokio::task::spawn_blocking(move || {
+        let mut target = Target::selected(path, true).ok()?;
+        let bytes = preview_prefix(&mut target.file).ok()?;
+        let hint = (encoding != Encoding::Utf8).then_some(encoding);
+        preview_text(&bytes, PREVIEW_BYTES, target.metadata.len(), hint).map(|_| ())
+    })
+    .await
+    .is_ok_and(|result| result.is_some())
 }
 
 #[derive(Serialize)]
@@ -261,6 +271,7 @@ pub(super) struct Selected {
     path: PathBuf,
     #[serde(default)]
     regular_file: bool,
+    encoding: Option<Encoding>,
 }
 
 fn forbid() -> Failure {
@@ -310,9 +321,13 @@ async fn selected(
     state: &WebState,
     headers: &HeaderMap,
     body: Result<Json<Selected>, JsonRejection>,
-) -> Result<(tokio::sync::OwnedSemaphorePermit, Target), Failure> {
+) -> Result<(tokio::sync::OwnedSemaphorePermit, Target, Option<Encoding>), Failure> {
     authorize(state, headers)?;
-    let Json(Selected { path, regular_file }) = body.map_err(|_| {
+    let Json(Selected {
+        path,
+        regular_file,
+        encoding,
+    }) = body.map_err(|_| {
         Failure(
             StatusCode::BAD_REQUEST,
             "Send a JSON object with a local path.",
@@ -324,7 +339,7 @@ async fn selected(
     let target = tokio::task::spawn_blocking(move || Target::selected(path, regular_file))
         .await
         .map_err(|_| internal())??;
-    Ok((permit, target))
+    Ok((permit, target, encoding))
 }
 
 #[derive(Deserialize)]
@@ -453,10 +468,10 @@ pub(super) async fn preview(
     headers: HeaderMap,
     body: Result<Json<Selected>, JsonRejection>,
 ) -> Result<Response, Failure> {
-    let (permit, target) = selected(&state, &headers, body).await?;
+    let (permit, target, encoding) = selected(&state, &headers, body).await?;
     tokio::task::spawn_blocking(move || {
         let _permit = permit;
-        target.preview()
+        target.preview(encoding)
     })
     .await
     .map_err(|_| internal())?
@@ -467,7 +482,7 @@ pub(super) async fn prepare(
     headers: HeaderMap,
     body: Result<Json<Selected>, JsonRejection>,
 ) -> Result<Response, Failure> {
-    let (_permit, target) = selected(&state, &headers, body).await?;
+    let (_permit, target, _) = selected(&state, &headers, body).await?;
     let filename = target.filename();
     let ticket = URL_SAFE_NO_PAD.encode(rand::random::<[u8; 32]>());
     let now = Instant::now();
