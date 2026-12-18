@@ -135,7 +135,12 @@ test("waiting agents are counted along their visible ancestry without changing t
 
 test("out-of-order children and matches retain their direct ancestors", () => {
   const threads = [row(3, 2), row(4, 1), row(2, 1), row(1), row(5)];
-  assert.deepEqual(shape(sessionForest(entries(threads), threads)), [[id(1), [[id(2), [[id(3), []]]], [id(4), []]]], [id(5), []]]);
+  const matches = entries(threads);
+  const roots = sessionForest(matches, threads);
+  assert.deepEqual(shape(roots), [[id(1), [[id(2), [[id(3), []]]], [id(4), []]]], [id(5), []]]);
+  assert.equal(roots[0].representative, matches[0]);
+  assert.equal(roots[0].match, matches[3]);
+  assert.equal(roots[0].children[0].match, matches[2]);
   const [filtered] = sessionForest(entries([threads[0]]), threads);
   assert.equal(filtered.match, undefined);
   assert.deepEqual(shape([filtered]), [[id(1), [[id(2), [[id(3), []]]]]]]);

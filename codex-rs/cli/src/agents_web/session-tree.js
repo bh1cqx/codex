@@ -92,31 +92,34 @@ function setBellLabel(button, label) {
 }
 
 // Include the ancestry of matches, even when a parent is outside the current catalog page.
-export function sessionForest(entries, threads, includeHiddenChildren = false, ringingOwners, waitingAgents) {
-  const known = new Map(threads.map(thread => [thread.id, thread]));
-  const matches = new Map(entries.map(entry => [entry.thread.id, entry]));
-  const nodes = new Map(), resolved = new Set(), roots = [];
-  function node(id, representative) {
-    if (!nodes.has(id)) nodes.set(id, { id, thread: known.get(id), match: matches.get(id), representative, children: [] });
-    return nodes.get(id);
-  }
+export function sessionForest(entries, threads, includeHiddenChildren = false, ringingOwners, waitingAgents, nodes = new Map()) {
+  if (!entries.length) return [];
+  const known = new Map();
+  for (const thread of threads) known.set(thread.id, thread);
+  const roots = [];
   for (const entry of entries) {
-    let current = node(entry.thread.id, entry);
-    const path = [], seen = new Set();
-    while (!resolved.has(current.id) && !seen.has(current.id)) {
-      path.push(current);
-      seen.add(current.id);
-      const parent = spawnedSessionParent(current.thread);
-      if (!parent) { current = null; break; }
-      current = node(parent, entry);
+    let id = entry.thread.id;
+    let existing = nodes.get(id);
+    if (existing) {
+      existing.match = entry;
+      continue;
     }
+    const path = [];
+    do {
+      const thread = known.get(id);
+      const child = { id, thread, match: undefined, representative: entry, children: [] };
+      nodes.set(id, child);
+      path.push(child);
+      id = spawnedSessionParent(thread);
+      existing = id && nodes.get(id);
+    } while (id && !existing);
+    path[0].match = entry;
     // Keep every member of a malformed cycle reachable as an independent session.
-    const cycle = current && seen.has(current.id) ? path.indexOf(current) : -1;
+    const cycle = existing ? path.indexOf(existing) : -1;
     for (let i = 0; i < path.length; i++) {
-      const child = path[i], parent = path[i + 1] || current;
+      const child = path[i], parent = path[i + 1] || existing;
       if (!parent || (cycle >= 0 && i >= cycle)) roots.push(child);
       else parent.children.push(child);
-      resolved.add(child.id);
     }
   }
   if (ringingOwners?.size || waitingAgents?.size) {
@@ -153,7 +156,7 @@ export function sessionForest(entries, threads, includeHiddenChildren = false, r
       };
     }
   }
-  if (includeHiddenChildren && nodes.size) {
+  if (includeHiddenChildren) {
     for (const thread of known.values()) {
       if (nodes.has(thread.id)) continue;
       const parent = nodes.get(spawnedSessionParent(thread));
@@ -326,14 +329,10 @@ export function installSessionTree({ list, el, icon, reconcile, title, activate,
     function familyFor(id) {
       if (!families) {
         families = new Map();
-        const pending = sessionForest([...entries, ...view.otherAgents], threads, true, view.ringingOwners, view.waitingAgents);
-        for (const node of pending) {
-          if (!node.children.length) continue;
-          families.set(node.id, node);
-          for (const child of node.children) pending.push(child);
-        }
+        sessionForest([...entries, ...view.otherAgents], threads, true, view.ringingOwners, view.waitingAgents, families);
       }
-      return families.get(id);
+      const family = families.get(id);
+      return family?.children.length ? family : null;
     }
     function branchState(branch, browsing) {
       const parentOnly = !browsing && branch.match && !branch.children.length && branch.hiddenChildIds?.length;
