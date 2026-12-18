@@ -24,6 +24,73 @@ async fn browser_assets_report_the_same_revision_in_each_window() -> anyhow::Res
 }
 
 #[tokio::test]
+async fn document_pins_its_stylesheet_and_module_graph() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let addr = start_web(&dir.path().join("unused.sock")).await?;
+    let client = reqwest::Client::builder().no_proxy().no_gzip().build()?;
+    let get = |path: &str| client.get(format!("http://{addr}{path}"));
+    let document = get("/?view=file").send().await?;
+    let csp = document.headers()[header::CONTENT_SECURITY_POLICY]
+        .to_str()?
+        .to_owned();
+    let html = document.text().await?;
+    let (map, entry) = html
+        .split_once(r#"<script type="importmap">"#)
+        .context("import map")?
+        .1
+        .split_once("</script>")
+        .context("import map end")?;
+    let hash = STANDARD.encode(Sha256::digest(map));
+    assert!(csp.contains(&format!("script-src 'self' 'sha256-{hash}';")));
+    let map: Value = serde_json::from_str(map)?;
+    let imports = map["imports"].as_object().context("module imports")?;
+    assert_eq!(imports.len(), JS_MODULES.len());
+    for (path, body) in JS_MODULES
+        .iter()
+        .copied()
+        .chain([("/style.css", STYLESHEET)])
+    {
+        let digest = format!("{:x}", Sha256::digest(body.as_bytes()));
+        let name = path.trim_start_matches('/');
+        let url = format!("/assets/{digest}-{name}");
+        if path.ends_with(".js") {
+            let expected = match path {
+                "/xterm.js" | "/xterm-fit.js" | "/xterm-search.js" => path,
+                _ => &url,
+            };
+            assert_eq!(imports[&format!("/assets{path}")], expected);
+        } else {
+            assert!(html.contains(&format!(r#"href="{url}""#)));
+        }
+        if path == "/app.js" {
+            assert!(entry.contains(&format!(r#"src="{url}""#)));
+        }
+        let response = get(&url).send().await?;
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(
+            response.headers()[header::CACHE_CONTROL],
+            "private, max-age=31536000, immutable"
+        );
+        assert_eq!(response.bytes().await?.as_ref(), body.as_bytes());
+    }
+    let app = &ASSET_MANIFEST.urls["/app.js"];
+    let query = get(&format!("{app}?thread=example"))
+        .header(header::IF_NONE_MATCH, "*")
+        .send()
+        .await?;
+    assert_eq!(query.status(), StatusCode::OK);
+    assert_eq!(query.headers()[header::CACHE_CONTROL], "no-store");
+    assert!(!query.headers().contains_key(header::ETAG));
+    let expired = get(&format!("/assets/{}-app.js", "0".repeat(64)))
+        .send()
+        .await?;
+    assert_eq!(expired.status(), StatusCode::GONE);
+    assert_eq!(expired.headers()[header::CACHE_CONTROL], "no-store");
+    assert!(expired.bytes().await?.is_empty());
+    Ok(())
+}
+
+#[tokio::test]
 async fn serves_javascript_modules_at_their_exact_paths() -> anyhow::Result<()> {
     for (path, contents) in [
         (
@@ -233,7 +300,17 @@ async fn revalidates_only_query_free_bundled_assets() -> anyhow::Result<()> {
     let dir = tempfile::tempdir()?;
     let addr = start_web(&dir.path().join("unused.sock")).await?;
     let client = reqwest::Client::builder().no_proxy().no_gzip().build()?;
-    for path in ["/app.js", "/style.css"] {
+    for path in [
+        "/app.js",
+        "/style.css",
+        ASSET_MANIFEST.urls["/app.js"].as_str(),
+        ASSET_MANIFEST.urls["/style.css"].as_str(),
+    ] {
+        let cache = if path.starts_with("/assets/") {
+            "private, max-age=31536000, immutable"
+        } else {
+            "private, no-cache"
+        };
         let url = format!("http://{addr}{path}");
         let identity = client
             .get(&url)
@@ -241,10 +318,7 @@ async fn revalidates_only_query_free_bundled_assets() -> anyhow::Result<()> {
             .send()
             .await?;
         let plain_tag = identity.headers()[header::ETAG].clone();
-        assert_eq!(
-            identity.headers()[header::CACHE_CONTROL],
-            "private, no-cache"
-        );
+        assert_eq!(identity.headers()[header::CACHE_CONTROL], cache);
         assert_eq!(
             plain_tag.to_str()?,
             format!(r#""{:x}""#, Sha256::digest(identity.bytes().await?))
@@ -282,7 +356,7 @@ async fn revalidates_only_query_free_bundled_assets() -> anyhow::Result<()> {
                 .send()
                 .await?;
             assert_eq!(same.status(), StatusCode::NOT_MODIFIED);
-            assert_eq!(same.headers()[header::CACHE_CONTROL], "private, no-cache");
+            assert_eq!(same.headers()[header::CACHE_CONTROL], cache);
             assert_eq!(same.headers()[header::VARY], "Accept-Encoding");
             assert_eq!(same.headers()[header::ETAG], tag);
             assert_eq!(same.headers()[header::CONTENT_ENCODING], "gzip");
