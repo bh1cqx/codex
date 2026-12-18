@@ -2897,8 +2897,9 @@ async fn model_discovery_keeps_starts_in_order_and_cancels_a_changed_account() -
         ))
         .await?;
     assert_eq!(next(&mut native).await?["method"], "initialize");
-    let init = json!({"id":1,"result":{"userAgent":"codex/0.178.0","codexHome":"/home/test"}});
+    let mut init = json!({"id":1,"result":{"userAgent":"codex/0.178.0","codexHome":"/home/test"}});
     native.send(DaemonMessage::text(init.to_string())).await?;
+    init["result"]["webServerVersion"] = env!("CARGO_PKG_VERSION").into();
     assert_eq!(next(&mut browser).await?, init);
     let start = |id| json!({"id":id,"method":"thread/start","params":{"cwd":"/work"}});
     browser
@@ -3024,8 +3025,9 @@ async fn project_start_verifies_each_attempt_and_cancels_changed_authority() -> 
         ))
         .await?;
     let _ = primary.next().await.context("initialize browser")??;
-    let init = json!({"id":1,"result":{"userAgent":"codex/0.174.0"}});
+    let mut init = json!({"id":1,"result":{"userAgent":"codex/0.174.0"}});
     primary.send(DaemonMessage::text(init.to_string())).await?;
+    init["result"]["webServerVersion"] = env!("CARGO_PKG_VERSION").into();
     assert_eq!(next(&mut browser).await?, init);
     let member = ThreadId::new();
     let params =
