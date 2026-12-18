@@ -1885,6 +1885,7 @@ async fn realtime_conversation_stop_emits_closed_notification(
             .send_thread_items_list_request(ThreadItemsListParams {
                 thread_id: started.thread_id.clone(),
                 defer_images: false,
+                omit_audio_data: false,
                 turn_id: None,
                 cursor: None,
                 limit: None,
@@ -1952,6 +1953,7 @@ async fn realtime_conversation_stop_emits_closed_notification(
             .send_thread_turns_list_request(ThreadTurnsListParams {
                 thread_id: started.thread_id.clone(),
                 defer_images: false,
+                omit_audio_data: false,
                 cursor: None,
                 limit: None,
                 sort_direction: None,
