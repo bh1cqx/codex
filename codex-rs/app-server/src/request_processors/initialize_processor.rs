@@ -218,7 +218,7 @@ impl InitializeRequestProcessor {
         let response = InitializeResponse {
             user_agent: get_codex_user_agent(),
             server_version: web_client.then(|| env!("CARGO_PKG_VERSION").to_owned()),
-            build_commit: if web_client {
+            build_commit: if web_client || name == "codex_agents_web_export" {
                 BuildInfo::get().git_commit()
             } else {
                 None
