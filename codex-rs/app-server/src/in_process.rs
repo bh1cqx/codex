@@ -648,6 +648,7 @@ async fn start_uninitialized(mut args: InProcessStartArgs) -> IoResult<InProcess
 
         let processor_outgoing = Arc::clone(&outgoing_message_sender);
         let (processor_tx, mut processor_rx) = mpsc::channel::<ProcessorCommand>(channel_capacity);
+        let processor_thread_manager = Arc::clone(&thread_manager);
         let mut processor_handle = tokio::spawn(async move {
             let (startup_warnings_tx, mut startup_warnings_rx) = mpsc::unbounded_channel();
             let processor = Arc::new(MessageProcessor::new(MessageProcessorArgs {
@@ -676,7 +677,7 @@ async fn start_uninitialized(mut args: InProcessStartArgs) -> IoResult<InProcess
                 remote_control_handle: None,
                 plugin_startup_tasks: Some(PluginStartupConfig::Current),
             }));
-            thread_manager.get_or_init(|| processor.thread_manager());
+            processor_thread_manager.get_or_init(|| processor.thread_manager());
             let mut thread_created_rx = processor.thread_created_receiver();
             let mut listen_for_threads = true;
 
@@ -731,13 +732,14 @@ async fn start_uninitialized(mut args: InProcessStartArgs) -> IoResult<InProcess
                 }
             }
 
+            let plugins_finished = processor.shutdown_curated_repo_sync();
             processor.clear_runtime_references();
             processor.cancel_active_login().await;
             processor
                 .connection_closed(IN_PROCESS_CONNECTION_ID, &session)
                 .await;
             processor.clear_all_thread_listeners().await;
-            processor.drain_background_tasks().await;
+            tokio::join!(processor.drain_background_tasks(), plugins_finished);
             processor.shutdown_threads().await;
         });
         let mut pending_request_responses =
@@ -943,6 +945,10 @@ async fn start_uninitialized(mut args: InProcessStartArgs) -> IoResult<InProcess
         }
 
         codex_rmcp_client::trace_mcp_oauth_shutdown("in_process");
+        let plugins_finished = thread_manager
+            .get()
+            .and_then(Weak::upgrade)
+            .map(|manager| manager.plugins_manager().shutdown_curated_repo_sync());
         drop(pending_event);
         drop(writer_rx);
         drop(process_reply_rx);
@@ -961,7 +967,14 @@ async fn start_uninitialized(mut args: InProcessStartArgs) -> IoResult<InProcess
             )));
         }
 
-        if let Err(_elapsed) = timeout(SHUTDOWN_TIMEOUT, &mut processor_handle).await {
+        if let Err(_elapsed) = timeout(SHUTDOWN_TIMEOUT, async {
+            if let Some(finished) = plugins_finished {
+                finished.await;
+            }
+            let _ = (&mut processor_handle).await;
+        })
+        .await
+        {
             processor_handle.abort();
             let _ = processor_handle.await;
         }

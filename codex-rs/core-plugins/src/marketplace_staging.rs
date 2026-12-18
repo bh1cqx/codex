@@ -34,13 +34,28 @@ pub(crate) struct MarketplaceStagingDir {
 
 impl MarketplaceStagingDir {
     pub(crate) fn new(install_root: &Path) -> io::Result<Self> {
+        let (staging_root, coordination) = Self::prepare(install_root)?;
+        coordination.lock()?;
+        Self::create(&staging_root, coordination)
+    }
+
+    pub(crate) async fn new_async(install_root: &Path) -> io::Result<Self> {
+        let (staging_root, coordination) = Self::prepare(install_root)?;
+        lock_exclusive(&coordination).await?;
+        Self::create(&staging_root, coordination)
+    }
+
+    fn prepare(install_root: &Path) -> io::Result<(PathBuf, File)> {
         let staging_root = Self::staging_root(install_root);
         fs::create_dir_all(&staging_root)?;
         let coordination = open_lock(&install_root.join(COORDINATION_LOCK))?;
-        coordination.lock()?;
+        Ok((staging_root, coordination))
+    }
+
+    fn create(staging_root: &Path, _coordination: File) -> io::Result<Self> {
         let directory = tempfile::Builder::new()
             .prefix(&Self::directory_prefix())
-            .tempdir_in(&staging_root)?;
+            .tempdir_in(staging_root)?;
         let lock = File::options()
             .read(true)
             .write(true)
@@ -82,6 +97,18 @@ fn open_lock(path: &Path) -> io::Result<File> {
         .create(true)
         .truncate(false)
         .open(path)
+}
+
+pub(crate) async fn lock_exclusive(file: &File) -> io::Result<()> {
+    loop {
+        match file.try_lock() {
+            Ok(()) => return Ok(()),
+            Err(fs::TryLockError::WouldBlock) => {
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+            Err(fs::TryLockError::Error(err)) => return Err(err),
+        }
+    }
 }
 
 fn try_lock(lock: File) -> io::Result<Option<File>> {
