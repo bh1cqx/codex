@@ -5,10 +5,13 @@ use super::preferences::valid_session_color;
 use super::preferences::write_settings;
 use anyhow::Context;
 use anyhow::ensure;
+use codex_utils_absolute_path::AbsolutePathBuf;
 use serde::Deserialize;
 use serde::Serialize;
 use serde_json::Value;
 use serde_json::json;
+use sha2::Digest;
+use sha2::Sha256;
 use std::fs::File;
 use std::io::ErrorKind;
 use std::io::Read;
@@ -143,6 +146,7 @@ pub(super) enum Edit {
 
 pub(super) enum Operation {
     Owner,
+    OwnerWithDeviceScope,
     List,
     ListIncludingNoColor,
     ListIncludingTerminals,
@@ -155,7 +159,13 @@ impl Operation {
         let params = params?;
         match method {
             "web/catalogViews/owner" => {
-                return params.as_object()?.is_empty().then_some(Self::Owner);
+                return match params {
+                    value if value.as_object()?.is_empty() => Some(Self::Owner),
+                    value if value == &json!({"includeDeviceScope": true}) => {
+                        Some(Self::OwnerWithDeviceScope)
+                    }
+                    _ => None,
+                };
             }
             "web/catalogViews/list" => {
                 return match params {
@@ -225,8 +235,17 @@ impl Operation {
         let (owner, account_principal) = read_owner_identity(&mut peer)
             .await
             .context("Could not identify the current account and workspace for saved views.")?;
-        if matches!(self, Self::Owner) {
-            return Ok(json!({"owner":owner,"accountPrincipal":account_principal}));
+        if matches!(self, Self::Owner | Self::OwnerWithDeviceScope) {
+            let mut reply = json!({"owner":owner,"accountPrincipal":account_principal});
+            if matches!(self, Self::OwnerWithDeviceScope) && account_principal {
+                let home = AbsolutePathBuf::from_absolute_path(&home)?;
+                let installation = codex_core::resolve_installation_id(&home)
+                    .await
+                    .context("Could not identify this installation for device pins.")?;
+                let key = json!([installation, owner]).to_string();
+                reply["deviceScope"] = json!(format!("{:x}", Sha256::digest(key.as_bytes())));
+            }
+            return Ok(reply);
         }
         tokio::task::spawn_blocking(move || self.store(&home, &owner, &write)).await?
     }
@@ -235,7 +254,7 @@ impl Operation {
         // Only the daemon-derived digest selects the file.
         let path = home.join(format!("agents-web-views-{owner}.json"));
         let (change, include_no_color, include_terminals, include_ringing) = match self {
-            Self::Owner => return Ok(json!({"owner":owner})),
+            Self::Owner | Self::OwnerWithDeviceScope => return Ok(json!({"owner":owner})),
             Self::List => (None, false, false, false),
             Self::ListIncludingNoColor => (None, true, false, false),
             Self::ListIncludingTerminals => (None, true, true, false),

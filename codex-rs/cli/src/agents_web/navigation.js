@@ -1449,6 +1449,7 @@ export function installCatalogColorFilter(onChange) {
 }
 
 export function installHeaderActions({
+  pinLabel,
   getThread,
   getSessionOrigin,
   canFindChildAgents,
@@ -1564,8 +1565,9 @@ export function installHeaderActions({
         (linkOnly() || (sessionWindow && action !== "rename"));
     }
     if (openedFor && openedFor !== thread?.id) dismiss();
-    const label = thread?.isPinned ? "Unpin" : "Pin";
-    if (pin.textContent !== label) pin.textContent = label;
+    const label = pinLabel(thread);
+    if (!label) pin.hidden = true;
+    else if (pin.textContent !== label) pin.textContent = label;
     colors?.sync();
     if (
       !menu.hidden &&
