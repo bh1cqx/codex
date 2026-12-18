@@ -2,8 +2,8 @@ import { highlightToolText } from "./tool-syntax.js";
 import { installFindSelection, installViewerDisplay, revealViewerRange } from "./viewer-display.js";
 import {
   isCompositionKey,
+  literalSearchRanges,
   placeContextMenu,
-  sessionSearchPattern,
 } from "./navigation.js";
 
 const languages = {
@@ -726,14 +726,15 @@ export function installFilePreview({
   const find = $("find"),
     findForm = $("find-form"),
     query = $("query"),
+    matchCase = $("find-case"),
     findCount = $("find-count").appendChild(document.createTextNode(""));
   const readFindSelection = installFindSelection(pane, find);
   let searchBody,
-    offsets = [],
+    matches = { starts: [], ends: [] },
     matchIndex = 0;
 
   function paintFind(reveal) {
-    const total = offsets.length;
+    const total = matches.starts.length;
     const where = source?.truncated ? " in preview" : "";
     findCount.data = query.value
       ? (total ? `${matchIndex + 1} of ${total}` : "No matches") + where
@@ -743,8 +744,8 @@ export function installFilePreview({
       CSS.highlights?.delete("file-preview-find");
       return;
     }
-    const start = offsets[matchIndex],
-      end = start + query.value.length;
+    const start = matches.starts[matchIndex],
+      end = matches.ends[matchIndex];
     const first = searchBody.parts.findLast((p) => p.start <= start);
     const last = searchBody.parts.findLast((p) => p.start < end);
     const range = new Range();
@@ -756,18 +757,16 @@ export function installFilePreview({
   }
 
   function searchPreview(reveal, previousText, previousOffset) {
-    offsets = [];
-    if (query.value) {
-      searchBody ??= previewSearchText(pane);
-      const pattern = sessionSearchPattern(query.value, { global: true });
-      for (const match of searchBody.text.matchAll(pattern))
-        offsets.push(match.index);
-      if (previousOffset !== undefined) {
-        const index = offsets.indexOf(updatedTextOffset(previousText, searchBody.text, previousOffset));
-        if (index >= 0) matchIndex = index;
-      }
+    if (query.value) searchBody ??= previewSearchText(pane);
+    matches = literalSearchRanges(searchBody?.text ?? "", query.value, {
+      caseSensitive: matchCase.checked,
+    });
+    if (previousOffset !== undefined && matches.starts.length) {
+      const offset = updatedTextOffset(previousText, searchBody.text, previousOffset);
+      const index = matches.starts.indexOf(offset);
+      if (index >= 0) matchIndex = index;
     }
-    matchIndex = Math.max(0, Math.min(matchIndex, offsets.length - 1));
+    matchIndex = Math.max(0, Math.min(matchIndex, matches.starts.length - 1));
     paintFind(reveal);
   }
 
@@ -790,10 +789,11 @@ export function installFilePreview({
       }
       query.focus();
       query.select();
-      $("prev").disabled = $("next").disabled = !offsets.length;
+      $("prev").disabled = $("next").disabled = !matches.starts.length;
     } else {
       searchBody = null;
       query.value = "";
+      matchCase.checked = false;
       searchPreview(false);
       if (restoreFocus) find.focus({ preventScroll: true });
     }
@@ -812,8 +812,9 @@ export function installFilePreview({
       pane.focus({ preventScroll: true });
   }
   function stepFind(delta) {
-    if (!offsets.length) return;
-    matchIndex = (matchIndex + delta + offsets.length) % offsets.length;
+    const total = matches.starts.length;
+    if (!total) return;
+    matchIndex = (matchIndex + delta + total) % total;
     paintFind(true);
   }
   find.onclick = (event) => setFind(findForm.hidden, false,
@@ -823,7 +824,12 @@ export function installFilePreview({
     matchIndex = 0;
     searchPreview(true);
   };
-  query.onkeydown = (event) => {
+  matchCase.onchange = () => {
+    const previousOffset = matches.starts[matchIndex];
+    matchIndex = 0;
+    searchPreview(true, searchBody?.text, previousOffset);
+  };
+  matchCase.onkeydown = query.onkeydown = (event) => {
     if (event.key !== "Enter" || isCompositionKey(event)) return;
     event.preventDefault();
     stepFind(event.shiftKey ? -1 : 1);
@@ -1257,7 +1263,7 @@ export function installFilePreview({
     keepPreviewFocus();
     const refreshFind = () => {
       const previousText = searchBody?.text;
-      const previousOffset = !revealMatch ? offsets[matchIndex] : undefined;
+      const previousOffset = !revealMatch ? matches.starts[matchIndex] : undefined;
       searchBody = null;
       if (!findForm.hidden) searchPreview(revealMatch, previousText, previousOffset);
     };
