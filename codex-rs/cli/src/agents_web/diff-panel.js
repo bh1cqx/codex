@@ -1270,6 +1270,7 @@ export function installDiffPanel({
     findQuery = $("diff-find-query"),
     findChangedOnly = $("diff-find-changed-only"),
     findCount = $("diff-find-count"),
+    findCountText = findCount.appendChild(document.createTextNode("")),
     findPrev = $("diff-find-prev"),
     findNext = $("diff-find-next");
   const readFindSelection = installFindSelection(content, find, $("diff-options-toggle"));
@@ -1403,7 +1404,7 @@ export function installDiffPanel({
     const caption = findQuery.value
       ? (hit ? `${findIndex + 1} of ${total}` : "No matches") + where + skipped
       : "";
-    setText(findCount, caption);
+    if (findCountText.data !== caption) findCountText.data = caption;
     const sourceLine = hit?.model.patch.lines?.[hit.lineIndex];
     const position =
       sourceLine?.newLine != null
