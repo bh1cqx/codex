@@ -74,6 +74,46 @@ fn writer_locks_reject_competing_owners_and_release_their_files() {
 }
 
 #[test]
+fn unfinished_turn_requires_a_writer_that_started_a_turn() -> std::io::Result<()> {
+    let home = TempDir::new()?;
+    let writer = Arc::new(WriterLockCoordinator::new(home.path()));
+    let reader = WriterLockCoordinator::new(home.path());
+    let id = ThreadId::new();
+    assert!(!reader.writer_may_own_turn(id, "new")?);
+    assert!(!reader.directory.exists());
+
+    let owner = writer.acquire(id)?;
+    assert!(!reader.writer_may_own_turn(id, "new")?);
+    let opening = reader.open_coordination()?;
+    opening.lock_shared()?;
+    assert!(!reader.writer_may_own_turn(id, "abandoned")?);
+    drop(opening);
+    owner.record_turn_start("new");
+    assert!(!reader.writer_may_own_turn(id, "abandoned")?);
+    assert!(reader.writer_may_own_turn(id, "new")?);
+    owner.record_turn_start("newer");
+    assert!(!reader.writer_may_own_turn(id, "new")?);
+    assert!(reader.writer_may_own_turn(id, "newer")?);
+    drop(owner);
+    assert!(!reader.writer_may_own_turn(id, "new")?);
+
+    // A legacy writer locks only the primary file. An abandoned marker has no owner.
+    let path = reader.directory.join(format!("{id}.lock"));
+    fs::File::create(path.with_extension("tracked"))?;
+    fs::write(path.with_extension("turn"), b"abandoned")?;
+    let legacy = fs::File::create(path)?;
+    legacy.try_lock()?;
+    assert!(reader.writer_may_own_turn(id, "new")?);
+    drop(legacy);
+    assert!(!reader.writer_may_own_turn(id, "new")?);
+    let reopened = writer.acquire(id)?;
+    assert!(!reader.writer_may_own_turn(id, "new")?);
+    drop(reopened);
+    assert_eq!(fs::read_dir(&reader.directory)?.count(), 1);
+    Ok(())
+}
+
+#[test]
 fn first_acquisition_removes_stale_locks_without_removing_active_locks() {
     let home = TempDir::new().expect("temp dir");
     let primary = Arc::new(WriterLockCoordinator::new(home.path()));
