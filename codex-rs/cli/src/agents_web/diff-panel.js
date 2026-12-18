@@ -1268,6 +1268,7 @@ export function installDiffPanel({
   const find = $("diff-find"),
     findForm = $("diff-find-form"),
     findQuery = $("diff-find-query"),
+    findChangedOnly = $("diff-find-changed-only"),
     findCount = $("diff-find-count"),
     findPrev = $("diff-find-prev"),
     findNext = $("diff-find-next");
@@ -1277,6 +1278,7 @@ export function installDiffPanel({
     findDiff,
     painted,
     incompleteFind = false,
+    skippedRaw = false,
     limitedFind = false;
   const maxFindHits = 1000;
 
@@ -1284,6 +1286,7 @@ export function installDiffPanel({
     findForm.hidden = true;
     find.setAttribute("aria-expanded", "false");
     findQuery.value = "";
+    findChangedOnly.checked = false;
     findHits = [];
     findIndex = -1;
     findDiff = painted = undefined;
@@ -1326,7 +1329,8 @@ export function installDiffPanel({
     const old = findHits[findIndex];
     findDiff = diff;
     findHits = [];
-    incompleteFind = limitedFind = false;
+    incompleteFind = skippedRaw = limitedFind = false;
+    const changedOnly = findChangedOnly.checked;
     const pattern = sessionSearchPattern(findQuery.value, { global: true });
     if (pattern && diff) {
       // Only a typed query scans patches. Stop at a bounded number of locations.
@@ -1348,8 +1352,14 @@ export function installDiffPanel({
             continue;
           }
           const raw = !lines;
+          if (changedOnly && raw) {
+            skippedRaw = true;
+            continue;
+          }
           const source = lines ?? [{ text }];
           for (const [lineIndex, line] of source.entries()) {
+            if (changedOnly && line.type !== "added" && line.type !== "removed")
+              continue;
             for (const match of line.text.matchAll(pattern)) {
               if (findHits.length === maxFindHits) {
                 limitedFind = true;
@@ -1388,9 +1398,10 @@ export function installDiffPanel({
     const partial =
       !reviewComplete || incompleteFind || gitReview?.warnings.length;
     const where = partial ? " in loaded changes" : "";
+    const skipped = skippedRaw ? " · raw patches skipped" : "";
     const total = limitedFind ? `${maxFindHits}+` : findHits.length;
     const caption = findQuery.value
-      ? (hit ? `${findIndex + 1} of ${total}` : "No matches") + where
+      ? (hit ? `${findIndex + 1} of ${total}` : "No matches") + where + skipped
       : "";
     setText(findCount, caption);
     const sourceLine = hit?.model.patch.lines?.[hit.lineIndex];
@@ -1460,7 +1471,11 @@ export function installDiffPanel({
     collectFind();
     paintFind(true);
   };
-  findQuery.onkeydown = (event) => {
+  findChangedOnly.onchange = () => {
+    collectFind();
+    paintFind(true);
+  };
+  findChangedOnly.onkeydown = findQuery.onkeydown = (event) => {
     if (event.key !== "Enter" || isCompositionKey(event)) return;
     event.preventDefault();
     stepFind(event.shiftKey ? -1 : 1);
