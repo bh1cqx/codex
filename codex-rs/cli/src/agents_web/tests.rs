@@ -201,6 +201,129 @@ async fn gzip_decodes_to_each_original_asset_and_window() -> anyhow::Result<()> 
     Ok(())
 }
 
+#[test]
+fn matches_strong_and_weak_validators_across_fields_and_quoted_lists() {
+    let cases: &[(&[&str], bool, bool)] = &[
+        (&[], false, false),
+        (&["\"stale,tag\", W/\"asset\""], false, true),
+        (&["\"stale\"", " \"asset\" , \"other\""], true, true),
+        (&["*"], true, true),
+        (&["*, \"stale\""], false, false),
+        (&["*", "\"stale\""], false, false),
+        (&["\"*,asset,more\"", "w/\"asset\"", "asset"], false, false),
+    ];
+    for &(fields, strong, weak) in cases {
+        for (name, expected) in [(header::IF_MATCH, strong), (header::IF_NONE_MATCH, weak)] {
+            let mut headers = HeaderMap::new();
+            for &field in fields {
+                headers.append(&name, HeaderValue::from_static(field));
+            }
+            assert_eq!(
+                matches_etag(&headers, name, "\"asset\""),
+                expected,
+                "{fields:?}"
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn revalidates_only_query_free_bundled_assets() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let addr = start_web(&dir.path().join("unused.sock")).await?;
+    let client = reqwest::Client::builder().no_proxy().no_gzip().build()?;
+    for path in ["/app.js", "/style.css"] {
+        let url = format!("http://{addr}{path}");
+        let identity = client
+            .get(&url)
+            .header(header::ACCEPT_ENCODING, "identity")
+            .send()
+            .await?;
+        let plain_tag = identity.headers()[header::ETAG].clone();
+        assert_eq!(
+            identity.headers()[header::CACHE_CONTROL],
+            "private, no-cache"
+        );
+        assert_eq!(
+            plain_tag.to_str()?,
+            format!(r#""{:x}""#, Sha256::digest(identity.bytes().await?))
+        );
+        let gzip = client
+            .get(&url)
+            .header(header::ACCEPT_ENCODING, "gzip")
+            .header(header::IF_NONE_MATCH, &plain_tag)
+            .send()
+            .await?;
+        assert_eq!(gzip.status(), StatusCode::OK);
+        let headers = gzip.headers().clone();
+        let tag = headers[header::ETAG].to_str()?;
+        let bytes = gzip.bytes().await?;
+        assert_eq!(tag, format!(r#""{:x}""#, Sha256::digest(&bytes)));
+
+        for method in [http::Method::GET, http::Method::HEAD] {
+            let request = || {
+                client
+                    .request(method.clone(), &url)
+                    .header(header::ACCEPT_ENCODING, "gzip")
+            };
+            let failed = request()
+                .header(header::IF_MATCH, &plain_tag)
+                .header(header::IF_NONE_MATCH, "*")
+                .send()
+                .await?;
+            assert_eq!(failed.status(), StatusCode::PRECONDITION_FAILED);
+            assert_eq!(failed.headers()[header::CACHE_CONTROL], "no-store");
+            assert!(!failed.headers().contains_key(header::ETAG));
+            assert!(failed.bytes().await?.is_empty());
+            let same = request()
+                .header(header::IF_MATCH, tag)
+                .header(header::IF_NONE_MATCH, format!("W/{tag}"))
+                .send()
+                .await?;
+            assert_eq!(same.status(), StatusCode::NOT_MODIFIED);
+            assert_eq!(same.headers()[header::CACHE_CONTROL], "private, no-cache");
+            assert_eq!(same.headers()[header::VARY], "Accept-Encoding");
+            assert_eq!(same.headers()[header::ETAG], tag);
+            assert_eq!(same.headers()[header::CONTENT_ENCODING], "gzip");
+            assert_eq!(
+                same.headers().get(UI_REVISION_HEADER),
+                headers.get(UI_REVISION_HEADER)
+            );
+            assert_eq!(
+                same.headers()[header::CONTENT_SECURITY_POLICY],
+                headers[header::CONTENT_SECURITY_POLICY]
+            );
+            if let Some(length) = same.headers().get(header::CONTENT_LENGTH) {
+                assert_eq!(length.to_str()?.parse::<usize>()?, bytes.len());
+            }
+            assert!(same.bytes().await?.is_empty());
+        }
+    }
+    for (path, encoding, status) in [
+        ("/", "gzip", StatusCode::OK),
+        ("/?view=file", "identity", StatusCode::OK),
+        ("/app.js?thread=sample", "gzip", StatusCode::OK),
+        ("/style.css?", "identity", StatusCode::OK),
+        ("/missing.js", "identity", StatusCode::NOT_FOUND),
+        ("/style.css", "*;q=0", StatusCode::NOT_ACCEPTABLE),
+    ] {
+        let response = client
+            .get(format!("http://{addr}{path}"))
+            .header(header::ACCEPT_ENCODING, encoding)
+            .header(header::IF_NONE_MATCH, "*")
+            .send()
+            .await?;
+        assert_eq!(response.status(), status, "{path}");
+        assert_eq!(
+            response.headers()[header::CACHE_CONTROL],
+            "no-store",
+            "{path}"
+        );
+        assert!(!response.headers().contains_key(header::ETAG), "{path}");
+    }
+    Ok(())
+}
+
 async fn start_web(socket: &Path) -> anyhow::Result<SocketAddr> {
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
     let addr = listener.local_addr()?;
