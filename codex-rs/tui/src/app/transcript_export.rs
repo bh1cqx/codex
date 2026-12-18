@@ -13,6 +13,7 @@ use codex_app_server_client::TypedRequestError;
 use codex_app_server_protocol::ThreadItemPayload;
 use codex_app_server_protocol::Turn;
 use codex_app_server_protocol::TurnItemsView;
+use codex_app_server_protocol::TurnStatus;
 use codex_protocol::ThreadId;
 use codex_protocol::models::local_image_label_text;
 
@@ -270,6 +271,9 @@ fn visible_export_items(mut turns: Vec<Turn>) -> impl Iterator<Item = ThreadItem
             }
             true
         });
+        if turn.status == TurnStatus::Interrupted && !hidden_nested_review {
+            review_mode = false;
+        }
         hidden_nested_review = hide_next;
     }
     turns
