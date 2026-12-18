@@ -6,6 +6,7 @@ const first = "00000000-0000-4000-8000-000000000001";
 const second = "00000000-0000-4000-8000-000000000002";
 const png =
   "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aEBoAAAAASUVORK5CYII=";
+const recording = "data:audio/wav;base64,UklGRiYAAABXQVZFZm10IBAAAAABAAEAwF0AAIC7AAACABAAZGF0YQIAAAAAAA==";
 const text = (value) => ({ type: "text", text: value, text_elements: [] });
 const item = (id, parts) => ({
   id,
@@ -246,12 +247,26 @@ async function run(browser, mobile) {
     await p.waitForFunction(() => document.activeElement.matches(".queue-preview"));
     source.input.at(-1).text = originalPreview;
     h.changed(first);
-    const formattedOnly = item("read-only", [locked]);
-    h.rows.get(first).push(formattedOnly);
+    const readOnly = item("read-only", [
+      locked,
+      { type: "audio", url: recording },
+      { type: "audio", fileId: "other-recording" },
+      { type: "audio", url: recording },
+    ]);
+    h.rows.get(first).push(readOnly);
     h.changed(first);
     const otherRow = p.locator('#queued-list li[data-queue-id="read-only"]');
     await activate(otherRow.getByRole("button", { name: /^Read queued message/ }));
     await reader.getByText(originalPreview, { exact: true }).waitFor();
+    for (const number of [1, 2]) {
+      const player = reader.locator(`audio[aria-label="Audio recording ${number}"]`);
+      assert.equal(await player.getAttribute("src", { timeout: 3000 }), recording);
+      assert.equal(await player.getAttribute("preload"), "none");
+      const download = reader.getByRole("link", { name: `Download recording ${number}` });
+      assert.equal(await download.getAttribute("href"), recording);
+      assert.equal(await download.getAttribute("download"), `recording-${number}.wav`);
+    }
+    assert(await reader.getByText("Audio · other-recording", { exact: true }).isVisible());
     assert(await otherRow.locator(".queue-edit").isHidden());
     h.rows.get(first).pop();
     await p.evaluate(() => {
