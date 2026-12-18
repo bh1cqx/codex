@@ -2478,20 +2478,31 @@ export function exactTerminalNumber(query) {
   return match ? Number(match[1]) : null;
 }
 
-export function sessionSearchPattern(query, { global = false, caseSensitive = false } = {}) {
-  return query
-    ? new RegExp(
-        query.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"),
-        (global ? "g" : "") + (caseSensitive ? "u" : "iu"),
-      )
-    : null;
+const wordStart = /(?<!\p{ID_Continue})/uy;
+const wordEnd = /(?!\p{ID_Continue})/uy;
+
+export function sessionSearchPattern(
+  query,
+  { global = false, caseSensitive = false, wholeWords = false } = {},
+) {
+  if (!query) return null;
+  const literal = query.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  return new RegExp(
+    wholeWords ? wordStart.source + literal + wordEnd.source : literal,
+    (global ? "g" : "") + (caseSensitive ? "u" : "iu"),
+  );
 }
 
 // The visitor receives UTF-16 offsets and can return false to stop the search.
-export function compileLiteralSearch(query, { caseSensitive = false } = {}) {
+export function compileLiteralSearch(
+  query,
+  { caseSensitive = false, wholeWords = false } = {},
+) {
   if (!query) return () => {};
-  if (query.length <= 2048) {
-    const pattern = sessionSearchPattern(query, { global: true, caseSensitive });
+  const fitsPattern = query.length <= 2048;
+  // Whole-word lookarounds can retry a long prefix at every separator.
+  if (fitsPattern && (!wholeWords || query.length <= 256)) {
+    const pattern = sessionSearchPattern(query, { global: true, caseSensitive, wholeWords });
     return (text, visit) => {
       let offset = 0;
       while (offset < text.length) {
@@ -2503,15 +2514,16 @@ export function compileLiteralSearch(query, { caseSensitive = false } = {}) {
       }
     };
   }
+  const literal = fitsPattern ? sessionSearchPattern(query, { caseSensitive }) : null;
   let search;
   return (text, visit) => {
-    if (query.length > 2 * text.length) return;
-    search ??= longLiteralMatcher(query, caseSensitive);
+    if (query.length > 2 * text.length || (literal && !literal.test(text))) return;
+    search ??= longLiteralMatcher(query, caseSensitive, wholeWords);
     search(text, visit);
   };
 }
 
-function longLiteralMatcher(query, caseSensitive) {
+function longLiteralMatcher(query, caseSensitive, wholeWords) {
   // A selected wrapped line can exceed the engine's regexp size limit. Use
   // the same Unicode case equivalence one character at a time for long terms.
   const chars = Array.from(query), patterns = new Map();
@@ -2540,7 +2552,16 @@ function longLiteralMatcher(query, caseSensitive) {
       while (matched && !equal(chars[matched], ch)) matched = prefix[matched - 1];
       if (equal(chars[matched], ch)) matched++;
       if (matched === chars.length) {
-        if (visit(positions[slot], offset) === false) return;
+        const start = positions[slot];
+        if (wholeWords) {
+          wordStart.lastIndex = start;
+          wordEnd.lastIndex = offset;
+          if (!wordStart.test(text) || !wordEnd.test(text)) {
+            matched = prefix[matched - 1];
+            continue;
+          }
+        }
+        if (visit(start, offset) === false) return;
         matched = 0;
       }
     }
