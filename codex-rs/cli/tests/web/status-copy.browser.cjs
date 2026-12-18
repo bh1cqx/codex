@@ -32,6 +32,82 @@ async function copyBeforePaint(page, field, update, mobile, shortcut = "Enter") 
   await page.evaluate(() => window.releaseStatusFrames());
 }
 
+async function runtimeBuildDetails(browser, mobile) {
+  const daemonCommit = "a".repeat(40), webCommit = "b".repeat(40);
+  let response = {
+    userAgent: "sdk/4.2.1 editor/0.141.0-alpha.2 (fixture)",
+    serverVersion: "0.141.0-alpha.2+stamped",
+    buildCommit: daemonCommit,
+    webServerVersion: "0.142.0+fixture.3",
+    webServerBuildCommit: webCommit,
+  };
+  const host = source(undefined, {}, () => response);
+  const { ctx, page } = await open(browser, mobile ? 320 : 1360, "session", host);
+  try {
+    await page.evaluate(() => Object.defineProperty(navigator, "clipboard", {
+      configurable: true, value: { writeText: async (text) => {
+        if (window.delayBuildCopy)
+          await new Promise((_, reject) => { window.rejectBuildCopy = reject; });
+        if (window.denyBuildCopy) throw Error("Denied");
+        window.buildCopied = text;
+      } },
+    }));
+    const dlg = page.getByRole("dialog", { name: "Session status" });
+    async function openDetails() {
+      if (!await dlg.isVisible()) {
+        await page.locator("#message").fill("/status");
+        await page.locator("#message").press("Enter");
+      }
+      const details = dlg.getByRole("tab", { name: "Details" });
+      if (await details.getAttribute("aria-selected") !== "true") await details.click();
+    }
+    const field = (label) => dlg.getByRole("button", { name: "Copy " + label, exact: true });
+    const copied = async (label, expected) => {
+      await field(label).click();
+      assert.equal(await page.evaluate(() => window.buildCopied), expected);
+    };
+    await openDetails();
+    await copied("Connected daemon build", "0.141.0-alpha.2+stamped · " + daemonCommit);
+    await copied("Web server build", "0.142.0+fixture.3 · " + webCommit);
+    await field("report").click();
+    const text = await page.evaluate(() => window.buildCopied);
+    assert(text.includes("Connected daemon build: 0.141.0-alpha.2+stamped · " + daemonCommit));
+    assert(text.includes("Web server build: 0.142.0+fixture.3 · " + webCommit));
+    assert.equal(await dlg.evaluate(n => n.scrollWidth - n.clientWidth), 0);
+    await page.evaluate(() => { window.denyBuildCopy = true; });
+    await field("Connected daemon build").click();
+    const manual = dlg.getByRole("textbox", { name: "Connected daemon build to copy" });
+    assert((await manual.inputValue()).includes(daemonCommit));
+    response = { userAgent: "sdk/4.2.1 editor/0.125.0 (fixture)", buildCommit: "development checkout" };
+    host.clearConnection();
+    await manual.waitFor({ state: "detached" });
+    await page.waitForFunction(() =>
+      document.querySelector("#workspace[data-connected]") &&
+      !document.querySelector("#status-panel")?.textContent.includes("0.142.0"));
+    await openDetails();
+    await page.evaluate(() => { window.denyBuildCopy = false; });
+    await copied("Connected daemon build", "0.125.0");
+    assert.equal(await field("Web server build").count(), 0);
+    await page.evaluate(() => { window.delayBuildCopy = true; });
+    await field("report").click();
+    await page.waitForFunction(() => typeof window.rejectBuildCopy === "function");
+    response = { userAgent: "acme/editor/0.130.0 (fixture)" };
+    host.clearConnection();
+    await page.waitForFunction(() => !document.querySelector("#workspace[data-connected]"));
+    await page.evaluate(async () => {
+      window.rejectBuildCopy(Error("Denied"));
+      window.delayBuildCopy = false;
+      await new Promise(requestAnimationFrame);
+    });
+    assert.equal(await dlg.getByRole("textbox").count(), 0);
+    await page.waitForFunction(() => document.querySelector("#workspace[data-connected]"));
+    await openDetails();
+    await copied("Connected daemon build", "0.130.0");
+  } finally {
+    await ctx.close();
+  }
+}
+
 async function staleManualCopy(browser) {
   const host = source();
   const { ctx, page } = await open(browser, 1360, "session", host);
@@ -488,6 +564,7 @@ async function workspaceRoots(browser, mobile) {
   try {
     await staleManualCopy(b);
     for (const mobile of [false, true]) {
+      await runtimeBuildDetails(b, mobile);
       await check(b, mobile);
       await workspaceRoots(b, mobile);
     }
