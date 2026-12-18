@@ -1858,6 +1858,15 @@ pub struct ThreadSearchCancelParams {
 #[ts(export_to = "v2/")]
 pub struct ThreadSearchCancelResponse {}
 
+/// Author of a visible conversation message.
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq, JsonSchema, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export_to = "v2/")]
+pub enum ThreadSearchRole {
+    User,
+    Assistant,
+}
+
 /// Parameters for searching visible message occurrences within one paginated thread.
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, JsonSchema, TS)]
 #[serde(rename_all = "camelCase")]
@@ -1867,7 +1876,11 @@ pub struct ThreadSearchOccurrencesParams {
     /// Case-insensitive literal substring to find in visible user messages and both partial and
     /// final assistant answers.
     pub search_term: String,
-    /// Opaque cursor returned by a previous call for the same thread and search term.
+    /// Restrict matches to this author. Omit to search both authors.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub role: Option<ThreadSearchRole>,
+    /// Opaque cursor returned by a previous call for the same thread, search term and role.
     #[ts(optional = nullable)]
     pub cursor: Option<String>,
     /// Optional occurrence page size.
@@ -1893,6 +1906,10 @@ pub struct ThreadSearchTextRange {
 pub struct ThreadSearchOccurrence {
     pub turn_id: String,
     pub item_id: String,
+    /// Author of the matching message, when reported by the store.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub role: Option<ThreadSearchRole>,
     pub snippet: String,
     /// Match range within `snippet`, in UTF-16 code units.
     pub snippet_match_range: ThreadSearchTextRange,
