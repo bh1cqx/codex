@@ -1,0 +1,126 @@
+const assert = require("node:assert/strict");
+const { readFile } = require("node:fs/promises");
+const { chromium, expect, webkit } = require("playwright/test");
+const { fixture, origin } = require("./row-actions.browser.cjs");
+const { backend } = require("./side-conversations.browser.cjs");
+
+const [first, other, side] = [1, 2, 3].map(i => `00000000-0000-4000-8000-00000000000${i}`);
+const markdown = "# Codex conversation\n\nA saved café 🪴\n\n```js\n  const 完了 = true;\n```\n";
+
+async function verify(browser, phone) {
+  const page = await browser.newPage({
+    viewport: { width: phone ? 390 : 1200, height: 800 },
+    hasTouch: phone,
+    isMobile: phone,
+  });
+  page.setDefaultTimeout(6000);
+  const hit = (node) => phone ? node.tap() : node.click();
+  const dialog = page.getByRole("dialog", { name: "Export conversation", exact: true });
+  const download = dialog.getByRole("button", { name: "Download Markdown", exact: true });
+  const copy = dialog.getByRole("button", { name: "Copy Markdown", exact: true });
+  const field = page.locator("#message");
+  const requests = [];
+  let socket, submitted = 0;
+
+  async function menu() {
+    await hit(page.getByRole("button", { name: "Session actions", exact: true }));
+    await hit(page.getByRole("menuitem", { name: "Export conversation", exact: true }));
+    await expect(dialog).toBeVisible();
+  }
+  async function pending(index, threadId, parentThreadId) {
+    await expect.poll(() => requests.length).toBe(index + 1);
+    const route = requests[index], request = route.request();
+    assert.equal(request.method(), "POST");
+    assert.equal(request.url(), origin + "/transcript/export");
+    assert.equal(await request.headerValue("authorization"), "Bearer test");
+    assert.match(await request.headerValue("content-type"), /^application\/json\b/);
+    assert.deepEqual(request.postDataJSON(), { threadId, ...(parentThreadId && { parentThreadId }) });
+    await expect(download).toBeDisabled();
+    await expect(copy).toBeDisabled();
+    return route;
+  }
+  const send = (route, text) => route.fulfill({ contentType: "text/markdown; charset=utf-8", body: text });
+
+  try {
+    const nativeClipboard = browser.browserType().name() === "chromium";
+    if (nativeClipboard)
+      await page.context().grantPermissions(["clipboard-read", "clipboard-write"], { origin });
+    else
+      await page.addInitScript(() => Object.defineProperty(navigator, "clipboard", {
+        value: { writeText: () => Promise.reject(new Error("Clipboard unavailable")) },
+      }));
+
+    const host = backend(false);
+    await fixture([first, other], (rpc) => {
+      socket = rpc.peer;
+      if (rpc.method === "turn/start") submitted++;
+      return host.handle(rpc);
+    })(page);
+    await page.route(origin + "/transcript/export", route => { requests.push(route); });
+    await page.goto(origin + "/?thread=" + first + "#token=test");
+    await field.fill("Keep this draft");
+    await menu();
+    await (await pending(0, first)).fulfill({ status: 503, json: { error: "Earlier turns are unavailable." } });
+    await expect(dialog.getByText("Earlier turns are unavailable.", { exact: true })).toBeVisible();
+    await hit(dialog.getByRole("button", { name: /retry/i }));
+    await send(await pending(1, first), markdown);
+    const [file] = await Promise.all([page.waitForEvent("download"), hit(download)]);
+    assert.equal(file.suggestedFilename(), `codex-session-${first}.md`);
+    assert.deepEqual(await readFile(await file.path()), Buffer.from(markdown));
+    await expect(dialog).toBeHidden();
+    await expect(field).toHaveValue("Keep this draft");
+
+    await field.fill("/export");
+    await field.press("Enter");
+    await send(await pending(2, first), markdown);
+    await hit(copy);
+    if (nativeClipboard) {
+      await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe(markdown);
+      await expect(dialog).toBeHidden();
+    } else {
+      const fallback = page.getByRole("dialog", { name: "Clipboard unavailable", exact: true });
+      await expect(fallback.getByRole("textbox")).toHaveValue(markdown);
+      await hit(fallback.getByRole("button", { name: "Close", exact: true }));
+    }
+
+    await menu();
+    const old = await pending(3, first);
+    await page.evaluate(({ first, side }) => {
+      history.pushState(null, "", `?thread=${first}&side=${side}`);
+      dispatchEvent(new PopStateEvent("popstate"));
+    }, { first, side });
+    await expect(dialog).toBeHidden();
+    await expect(page.getByText("Saved side response", { exact: true })).toBeVisible();
+    await expect(field).toBeDisabled();
+    await menu();
+    const current = await pending(4, side, first);
+    await send(old, "Superseded conversation");
+    await send(current, "Saved report\n");
+    const [report] = await Promise.all([page.waitForEvent("download"), hit(download)]);
+    assert.equal(report.suggestedFilename(), `codex-session-${side}.md`);
+    assert.equal(await readFile(await report.path(), "utf8"), "Saved report\n");
+    await expect(dialog).toBeHidden();
+
+    await menu();
+    const priorAccount = await pending(5, side, first);
+    socket.send(JSON.stringify({ method: "account/updated", params: {} }));
+    await expect(dialog).toBeHidden();
+    await send(priorAccount, "Previous account");
+    assert.equal(requests.length, 6);
+    assert.equal(submitted, 0);
+  } finally {
+    await page.close();
+  }
+}
+
+(async () => {
+  const browser = await (process.argv.includes("--webkit") ? webkit : chromium).launch();
+  try {
+    for (const phone of [false, true]) await verify(browser, phone);
+  } finally {
+    await browser.close();
+  }
+})().catch((error) => {
+  console.error(error);
+  process.exitCode = 1;
+});
