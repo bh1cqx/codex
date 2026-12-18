@@ -587,16 +587,13 @@ async fn cloud_complete_transcript_includes_error_from_an_older_zero_item_turn()
     ]) {
         assert!(lines_to_single_string(&cell.display_lines(/*width*/ 80)).contains(expected));
     }
-    let exported = load_export_transcript(&mut server, id, Hidden, /*config*/ None, vec![])
+    let exported = load_export_transcript(&mut server, id, Hidden, /*config*/ None, &[])
         .await
         .expect("export history");
-    assert_eq!(exported.len(), 3);
-    for (cell, expected) in exported
-        .iter()
-        .zip(["first answer", "older answer", "exported answer"])
-    {
-        assert!(lines_to_single_string(&cell.raw_lines()).contains(expected));
-    }
+    assert_eq!(
+        exported,
+        "# Codex conversation\n\n## Assistant\n\nfirst answer\n\n## Assistant\n\nolder answer\n\n## Assistant\n\nexported answer\n"
+    );
     let (mut app, mut events, _ops) = make_test_app_with_channels().await;
     app.app_server_target = AppServerTarget::Cloud;
     app.local_settings.transcript_mode = TranscriptMode::Terminal;
