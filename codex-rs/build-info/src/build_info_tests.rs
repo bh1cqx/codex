@@ -154,6 +154,12 @@ fn historical_build_info_does_not_infer_the_current_target() {
 
 #[test]
 fn build_id_is_stable_and_uses_the_supplied_commit_and_target() {
+    assert_eq!(
+        BuildInfo::from_version(BUILD_COMMIT.to_ascii_uppercase())
+            .git_commit()
+            .as_deref(),
+        Some(BUILD_COMMIT)
+    );
     // These vectors also cover targets different from the machine running CI.
     for (target, digest) in [
         (
@@ -191,6 +197,7 @@ fn build_id_requires_a_valid_stamp_and_target() {
         "0123456",
         "zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz",
     ] {
+        assert_eq!(BuildInfo::from_version(commit).git_commit(), None);
         assert_eq!(build_id(commit, "x86_64-unknown-linux-musl"), None);
     }
     assert_eq!(build_id(BUILD_COMMIT, ""), None);
