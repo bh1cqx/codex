@@ -5,6 +5,7 @@ import {
   exactTerminalNumber,
   literalSearchRanges,
   loadedMessageMatch,
+  messageExcerpt,
   pastedSessionLink,
   linkedSessionLabels,
   validTurnLinkId,
@@ -93,6 +94,30 @@ test("catalog excerpts keep whole characters on both sides of the source match",
     "…",
     `${suffix}🌙 tail`,
   ]);
+});
+
+test("message finder and turn outline excerpts keep whole characters and highlight the original match", () => {
+  for (const before of [8, 40]) {
+    for (const edge of ["🚀", "e\u0301", "👩🏽‍💻", "🇯🇵", "\r\n"]) {
+      const left = edge + "a".repeat(before - 1);
+      const right = "b".repeat(99) + edge;
+      const text = "earlier " + left + "HIT" + right + " later";
+      const { title, range } = messageExcerpt(text, text.indexOf("HIT"), 3, before);
+      assert.equal(title, "…" + left + "HIT" + right + "…");
+      assert.equal(title.slice(range.start, range.end), "HIT");
+    }
+  }
+});
+
+test("search excerpts find a safe cut near the match without a grapheme segmenter", (t) => {
+  const segmenter = Intl.Segmenter;
+  t.after(() => { Intl.Segmenter = segmenter; });
+  Intl.Segmenter = undefined;
+  const chunk = "x".repeat(200);
+  const text = chunk + " 🚀" + "a".repeat(39) + "HIT" + "b".repeat(99) + "🚀 " + chunk;
+  const { title, range } = messageExcerpt(text, text.indexOf("HIT"), 3);
+  assert.equal(title, "… 🚀" + "a".repeat(39) + "HIT" + "b".repeat(99) + "🚀 …");
+  assert.equal(title.slice(range.start, range.end), "HIT");
 });
 
 test("catalog excerpts keep accents, joined emoji, flags, and line breaks together", () => {
