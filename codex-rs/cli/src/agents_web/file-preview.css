@@ -147,10 +147,19 @@
 #diff-find-count {
   overflow-wrap: anywhere;
 }
+#diff-find-form label {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  cursor: pointer;
+  accent-color: var(--accent);
+}
+#diff-find-form label,
 #diff-find-form button {
   min-height: 36px;
 }
 @media (pointer: coarse) {
+  #diff-find-form label,
   #diff-find-form button {
     min-height: 44px;
   }
