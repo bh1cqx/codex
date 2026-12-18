@@ -264,8 +264,12 @@ Refresh the list after reconnecting to recover changes missed while disconnected
 # Deferred images (experimental)
 
 Clients with `experimentalApi` can set `deferImages: true` on `thread/items/list`,
-`thread/items/read`, or paginated `thread/turns/list` summaries. An `imageRef`
-can replace an inline `url` or `result`. Images stay inline on NFS.
+`thread/items/read`, or `thread/turns/list` for paginated history. Set it
+inside `thread/resume.initialTurnsPage` to defer images on an initial full
+page. The full page includes every item, and an `imageRef` can replace an
+inline `url` or `result` on settled turns. Full pages retain inline images
+for a running turn. Full pages defer images on Linux and macOS when the
+SQLite filesystem probe succeeds and reports a filesystem other than NFS.
 Omitting the flag or sending `false` keeps the usual inline response.
 File IDs, remote URLs and local paths stay unchanged.
 
