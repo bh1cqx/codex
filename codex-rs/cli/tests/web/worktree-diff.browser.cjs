@@ -1,5 +1,6 @@
 // All Git snapshots and daemon responses are synthetic.
 const assert = require("node:assert/strict");
+const { createHash } = require("node:crypto");
 const { readFile } = require("node:fs/promises");
 const { chromium, webkit } = require("playwright");
 const { fixture, origin } = require("./row-actions.browser.cjs");
@@ -386,6 +387,9 @@ async function verifySource(browser, readOnly) {
     hasTouch: readOnly,
   });
   const target = `${linked}/weekly note.md`;
+  const total = "Current total for Québec 📊";
+  const expanded = `$Id: ${"a".repeat(40)} $`;
+  const selectedText = `${total}\nConfirmed. ${expanded}`;
   const diff = [
     "diff --git a/weekly note.md b/weekly note.md",
     "--- a/weekly note.md",
@@ -393,8 +397,8 @@ async function verifySource(browser, readOnly) {
     "@@ -1,3 +1,3 @@",
     " # Weekly report",
     "-Previous total",
-    "+Current total",
-    " Confirmed.",
+    `+${total}`,
+    " Confirmed. $Id$",
     "@@ -6 +6 @@",
     "-Last draft",
     "+Final.",
@@ -402,7 +406,9 @@ async function verifySource(browser, readOnly) {
     "Binary files a/logo.png and b/logo.png differ",
     patch("unlisted.txt", "Not advertised by Git"),
   ].join("\n");
-  let text = "# Weekly report\nCurrent total\nConfirmed.\n\nAppendix\nFinal.\n";
+  let text = `# Weekly report\n${selectedText}\n\n## Appendix\nFinal.\n\n` +
+    "[Jump to appendix](#appendix) or [read the ledger](ledger.txt).\n";
+  let fileWatch;
   const writes = [];
   const preferences = { palette: "github", colorScheme: "light" };
   try {
@@ -432,11 +438,18 @@ async function verifySource(browser, readOnly) {
       } else if (method === "web/preferences/get") reply(preferences);
       else if (method === "web/preferences/update")
         reply(Object.assign(preferences, params));
-      else if (method === "web/worktree/list") reply({ worktrees });
+      else if (method === "web/filePreview/watch") {
+        fileWatch = () => peer.send(JSON.stringify({
+          method: "web/filePreview/changed", params: { watchId: params.watchId },
+        }));
+        reply({});
+      } else if (method === "web/worktree/list") reply({ worktrees });
       else if (method === "web/worktree/diff")
         reply({
           ...nativeReview(params.path, params.mode, diff),
           sourceFiles: ["weekly note.md", "logo.png"],
+          sourceEncodings: { "weekly note.md": "utf-16le" },
+          sourceIdentPaths: ["weekly note.md"],
         });
       else {
         if (method === "turn/start" || method === "turn/steer")
@@ -448,19 +461,32 @@ async function verifySource(browser, readOnly) {
     await context.route("**/local-file/preview", async (route) => {
       const request = route.request();
       assert.equal(request.method(), "POST");
-      assert.equal(request.postDataJSON().path, target);
-      assert.equal(request.postDataJSON().regularFile, true);
+      assert.deepEqual(request.postDataJSON(), {
+        path: target,
+        regularFile: true,
+        encoding: "utf-16le",
+      });
       await route.fulfill({
         json: {
           path: target,
           name: "weekly note.md",
           kind: "text",
+          encoding: "utf-16le",
           text,
-          size: Buffer.byteLength(text),
+          size: Buffer.byteLength(text, "utf16le"),
           truncated: false,
         },
       });
     });
+    const ticket = "/local-file/download/" + "a".repeat(43);
+    await context.route(origin + "/local-file/download", (route) => {
+      assert.deepEqual(route.request().postDataJSON(), { path: target, regularFile: true });
+      return route.fulfill({ json: { url: ticket } });
+    });
+    await context.route(origin + ticket, (route) => route.fulfill({
+      headers: { "Content-Disposition": 'attachment; filename="weekly-note.md"' },
+      body: Buffer.from(text, "utf16le"),
+    }));
     const page = await context.newPage();
     page.setDefaultTimeout(5000);
     const open = page.locator("#diff-open-file");
@@ -518,6 +544,27 @@ async function verifySource(browser, readOnly) {
       await activate(page.locator("#diff-extend"));
       await activate(line('[data-new-line="6"]'));
       assert(await open.isHidden());
+      if (!changed) {
+        const release = Promise.withResolvers();
+        const finished = Promise.withResolvers();
+        await context.route("**/local-file/preview", async (route) => {
+          await release.promise;
+          try {
+            await route.fallback();
+          } finally {
+            finished.resolve();
+          }
+        }, { times: 1 });
+        await Promise.all([
+          page.waitForRequest("**/local-file/preview", { timeout: 5000 }),
+          activate(last),
+        ]);
+        await activate(before);
+        release.resolve();
+        await finished.promise;
+        await page.evaluate(() => new Promise(requestAnimationFrame));
+        assert(await open.isHidden());
+      }
       await activate(changed ? first : before);
       await activate(page.locator("#diff-extend"));
       await activate(changed ? after : last);
@@ -542,6 +589,7 @@ async function verifySource(browser, readOnly) {
         const location = new URL(source.url());
         assert.equal(location.searchParams.get("view"), "file");
         assert.equal(location.searchParams.get("file"), target);
+        assert.equal(location.searchParams.get("encoding"), "utf-16le");
         assert(location.searchParams.get("lineHash"));
         assert.equal(location.searchParams.get("line"), changed ? "1" : "2");
         assert.equal(location.searchParams.get("endLine"), changed ? "2" : "3");
@@ -553,7 +601,51 @@ async function verifySource(browser, readOnly) {
             .waitFor();
           assert.equal(await mark.count(), 0);
         } else {
-          assert.equal(await mark.textContent(), "Current total\nConfirmed.");
+          await mark.waitFor();
+          assert.equal(await mark.textContent(), selectedText);
+          assert.equal(
+            location.searchParams.get("lineHash"),
+            createHash("sha256").update(selectedText).digest("hex"),
+          );
+          assert.match(await source.locator("#file-preview-meta").innerText(), /UTF-16LE/);
+          await activate(source.getByRole("button", { name: "Find in file", exact: true }));
+          const query = source.getByRole("textbox", { name: "Find in file", exact: true });
+          await query.fill("Québec 📊");
+          await source.locator("#file-preview-find-count").getByText("1 of 1", { exact: true }).waitFor();
+          await query.press("Escape");
+          await source.evaluate(() => Object.defineProperty(navigator, "clipboard", {
+            value: { writeText(link) { window.copiedLink = link; } },
+          }));
+          await activate(source.getByRole("button", { name: "Copy preview link", exact: true }));
+          const copied = new URL(await source.evaluate(() => window.copiedLink));
+          assert.deepEqual(Object.fromEntries(copied.searchParams), Object.fromEntries(location.searchParams));
+          assert.equal(copied.hash, "");
+          await source.goto(copied.href);
+          await mark.waitFor();
+          assert.equal(await mark.textContent(), selectedText);
+          await Promise.all([
+            source.waitForRequest((request) => request.url() === origin + ticket && request.method() === "GET"),
+            activate(source.getByRole("button", { name: "Download file", exact: true })),
+          ]);
+          await activate(source.getByRole("button", { name: "Preview", exact: true }));
+          const href = async (link) => new URL(await link.getAttribute("href")).searchParams;
+          const self = await href(content.getByRole("link", { name: "Jump to appendix" }));
+          assert.equal(self.get("encoding"), "utf-16le");
+          assert.equal(self.get("anchor"), "appendix");
+          const sibling = await href(content.getByRole("link", { name: "read the ledger" }));
+          assert.equal(sibling.get("file"), `${linked}/ledger.txt`);
+          assert(!sibling.has("encoding"));
+          const parent = await href(source.getByRole("link", { name: "Parent directory" }));
+          assert.equal(parent.get("file"), linked);
+          assert(!parent.has("encoding"));
+          text += "\nUpdated on disk.\n";
+          fileWatch();
+          await content.getByText("Updated on disk.", { exact: true }).waitFor();
+          text = text.replace("a".repeat(40), "b".repeat(40));
+          await source.reload();
+          await source.locator("#file-preview-notice")
+            .filter({ hasText: /could not verify the selected lines/i }).waitFor();
+          assert.equal(await mark.count(), 0);
         }
       } finally {
         await source.close();
@@ -563,6 +655,13 @@ async function verifySource(browser, readOnly) {
       assert(await viewed.isChecked());
     };
     await files("branch", false);
+    text = text.replace("Confirmed.", "Unconfirmed.");
+    await Promise.all([
+      page.waitForResponse("**/local-file/preview"),
+      activate(last),
+    ]);
+    await page.evaluate(() => new Promise(requestAnimationFrame));
+    assert(await open.isHidden());
     text = "# Weekly report\nUpdated after review\nConfirmed.\n";
     await files("working", true);
     await page.locator("#diff-close").click();

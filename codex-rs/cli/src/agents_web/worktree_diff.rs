@@ -1,5 +1,8 @@
 //! Read-only comparison of registered checkouts belonging to the selected session's repository.
 
+use super::file_encoding::Encoding;
+#[cfg(unix)]
+use super::local_files::can_preview_text;
 use anyhow::Context;
 use anyhow::Result;
 use anyhow::bail;
@@ -54,6 +57,10 @@ pub(super) struct Review {
     head_oid: Option<String>,
     diff: String,
     source_files: Vec<String>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    source_encodings: BTreeMap<String, Encoding>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    source_ident_paths: Vec<String>,
     warnings: Vec<String>,
 }
 
@@ -1304,6 +1311,8 @@ async fn read_with_config(
         head_oid: head,
         diff: String::new(),
         source_files: Vec::new(),
+        source_encodings: BTreeMap::new(),
+        source_ident_paths: Vec::new(),
         warnings: vec![],
     };
     #[cfg(unix)]
@@ -1553,9 +1562,21 @@ async fn read_with_config(
                 if let Some(w) = warning {
                     review.warnings.push(w);
                 } else if mode != Mode::Staged
-                    && !conversions.needs_decoding(&name)
                     && new.is_some_and(|file| matches!(file.mode, 0o100644 | 0o100755))
+                    && let Some(encoding) = conversions.preview_encoding(&name)
+                    && tokio::time::timeout(
+                        git.remaining()?,
+                        can_preview_text(target.join(&name), encoding),
+                    )
+                    .await
+                    .context("Worktree review timed out.")?
                 {
+                    if encoding != Encoding::Utf8 {
+                        review.source_encodings.insert(name.clone(), encoding);
+                    }
+                    if conversions.has_ident(&name) && !raw_filter {
+                        review.source_ident_paths.push(name.clone());
+                    }
                     review.source_files.push(name);
                 }
                 count += 1;
@@ -1759,6 +1780,156 @@ mod tests {
         assert!(native.contains("-old\n+new"));
         let view = read_with_config(&f.main, &f.main, Mode::Working, config()).await?;
         assert!(view.diff.contains("-old\n+new"), "{view:?}");
+        assert_eq!(
+            view.source_encodings.get("wide"),
+            Some(&Encoding::Utf16LeBom)
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn working_file_links_use_supported_encodings_for_the_live_file() -> Result<()> {
+        let f = fixture();
+        fs::write(
+            f.main.join(".gitattributes"),
+            "little working-tree-encoding=UTF16LE\nbig working-tree-encoding=UTF-16BE\nother working-tree-encoding=CP1252\nfiltered working-tree-encoding=ISO-8859-1 filter=example\n",
+        )?;
+        let text = "Résumé 🌵\n";
+        let little: Vec<_> = text.encode_utf16().flat_map(u16::to_le_bytes).collect();
+        let big: Vec<_> = text.encode_utf16().flat_map(u16::to_be_bytes).collect();
+        fs::write(f.main.join("little"), &little)?;
+        fs::write(f.main.join("big"), &big)?;
+        fs::write(f.main.join("other"), b"price \x80\n")?;
+        fs::write(f.main.join("filtered"), "raw bytes\n")?;
+        let view = read(&f.main, &f.main, Mode::Working).await?;
+        assert!(view.diff.contains("+price €\n"));
+        assert_eq!(view.diff.matches("+Résumé 🌵\n").count(), 2);
+        assert!(view.source_files.iter().any(|name| name == "little"));
+        assert!(view.source_files.iter().any(|name| name == "big"));
+        assert!(
+            !view
+                .source_files
+                .iter()
+                .any(|name| name == "other" || name == "filtered")
+        );
+        assert_eq!(
+            serde_json::to_value(&view)?["sourceEncodings"],
+            serde_json::json!({"big": "utf-16be", "little": "utf-16le"})
+        );
+        let marked: Vec<_> = [0xff, 0xfe].into_iter().chain(little).collect();
+        fs::write(f.main.join("little"), marked)?;
+        let malformed = read(&f.main, &f.main, Mode::Working).await?;
+        assert!(!malformed.source_files.iter().any(|name| name == "little"));
+        assert!(!malformed.source_encodings.contains_key("little"));
+        git(&f.main, &["add", ".gitattributes", "big"]);
+        let staged = read(&f.main, &f.main, Mode::Staged).await?;
+        assert!(staged.diff.contains("+Résumé 🌵\n"));
+        assert!(staged.source_files.is_empty());
+        assert!(
+            serde_json::to_value(&staged)?
+                .get("sourceEncodings")
+                .is_none()
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn source_links_require_live_previewable_text_for_cached_and_working_bytes() -> Result<()>
+    {
+        let f = fixture();
+        let root = &f.linked;
+        fs::create_dir(root.join("hidden"))?;
+        fs::create_dir(root.join("kept"))?;
+        fs::write(
+            root.join(".gitattributes"),
+            "*.wide working-tree-encoding=UTF-16LE ident\n*.raw -ident\n*.filtered ident filter=sample\n",
+        )?;
+        let wide = |text: &str| {
+            text.encode_utf16()
+                .flat_map(u16::to_le_bytes)
+                .collect::<Vec<_>>()
+        };
+        fs::write(
+            root.join("hidden/missing.wide"),
+            wide("omitted from disk\n"),
+        )?;
+        fs::write(
+            root.join("kept/id.wide"),
+            wide("Header $Id: checked out $\nline\n"),
+        )?;
+        fs::write(
+            root.join("kept/escape.wide"),
+            wide("cached price\n\x1b[32mamount\n"),
+        )?;
+        fs::write(root.join("kept/literal.raw"), "Header $Id$\n")?;
+        git(root, &["add", "."]);
+        git(root, &["commit", "-qm", "Record encoded text"]);
+        git(root, &["sparse-checkout", "init", "--cone"]);
+        git(root, &["sparse-checkout", "set", "kept"]);
+        assert!(!root.join("hidden/missing.wide").exists());
+        assert!(git(root, &["ls-files", "-v", "hidden/missing.wide"]).starts_with("S "));
+
+        fs::write(
+            root.join("kept/working.wide"),
+            wide("raw price\n\x1b[32mamount\n"),
+        )?;
+        fs::write(
+            root.join("kept/example.filtered"),
+            "Header $Id: literal $\n",
+        )?;
+        let index = root.join(git(root, &["rev-parse", "--git-path", "index"]));
+        fs::File::open(index)?
+            .set_modified(std::time::SystemTime::now() + Duration::from_secs(5))?;
+        let view = read(&f.main, root, Mode::Branch).await?;
+        assert!(view.diff.contains("+omitted from disk\n"));
+        assert!(view.diff.contains("+cached price\n+\x1b[32mamount\n"));
+        assert!(view.diff.contains("+raw price\n+\x1b[32mamount\n"));
+        assert!(view.diff.contains("+Header $Id$\n+line\n"));
+        assert!(view.diff.contains("+Header $Id: literal $\n"));
+        assert_eq!(
+            view.source_files,
+            [
+                ".gitattributes",
+                "kept/example.filtered",
+                "kept/id.wide",
+                "kept/literal.raw"
+            ]
+        );
+        let wire = serde_json::to_value(view)?;
+        assert_eq!(
+            wire["sourceEncodings"],
+            serde_json::json!({"kept/id.wide":"utf-16le"})
+        );
+        assert_eq!(
+            wire["sourceIdentPaths"],
+            serde_json::json!(["kept/id.wide"])
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn latin1_attribute_aliases_match_git_and_use_the_canonical_preview_encoding()
+    -> Result<()> {
+        let f = fixture();
+        fs::write(
+            f.main.join(".gitattributes"),
+            "latin working-tree-encoding=Latin-1\nunder working-tree-encoding=ISO_8859-1\n",
+        )?;
+        for name in ["latin", "under"] {
+            fs::write(f.main.join(name), b"caf\xe9\x80\n")?;
+            git(&f.main, &["add", name]);
+            assert_eq!(git(&f.main, &["show", &format!(":{name}")]), "café\u{80}");
+            fs::write(f.main.join(name), b"caf\xe9\x80!\n")?;
+        }
+        let view = read(&f.main, &f.main, Mode::Unstaged).await?;
+        assert_eq!(view.diff.matches("-café\u{80}\n+café\u{80}!\n").count(), 2);
+        assert!(view.warnings.is_empty(), "{:?}", view.warnings);
+        let wire = serde_json::to_value(view)?;
+        assert_eq!(
+            wire["sourceEncodings"],
+            serde_json::json!({"latin":"iso-8859-1", "under":"iso-8859-1"})
+        );
+        assert!(wire.get("sourceIdentPaths").is_none());
         Ok(())
     }
 
@@ -1815,6 +1986,11 @@ mod tests {
         let view = read(&f.main, &f.main, Mode::Working).await?;
         assert!(view.warnings.is_empty(), "{:?}", view.warnings);
         assert_eq!(view.source_files, ["z-last.txt"]);
+        assert!(
+            serde_json::to_value(&view)?
+                .get("sourceEncodings")
+                .is_none()
+        );
         assert!(view.diff.contains("-old\n+edited\n"));
         Ok(())
     }
@@ -1869,10 +2045,14 @@ mod tests {
         assert!(changed.diff.contains("-original\n+revised\n"));
         assert!(changed.diff.contains("-second\n+changed\n"));
         assert!(
-            !changed
+            changed
                 .source_files
                 .iter()
                 .any(|name| name == "guard.latin")
+        );
+        assert_eq!(
+            serde_json::to_value(&changed)?["sourceEncodings"],
+            serde_json::json!({"guard.latin": "iso-8859-1"})
         );
         assert!(changed.source_files.iter().any(|name| name == "plain"));
         assert!(
@@ -1966,7 +2146,11 @@ mod tests {
             let view = read(&f.main, &checkout, mode).await?;
             assert!(view.warnings.is_empty(), "{:?}", view.warnings);
             assert_eq!(view.diff.matches("diff --git ").count(), 7);
-            assert!(!view.source_files.iter().any(|name| name == "wide.utf"));
+            assert!(view.source_files.iter().any(|name| name == "wide.utf"));
+            assert_eq!(
+                view.source_encodings.get("wide.utf"),
+                Some(&Encoding::Utf16)
+            );
             assert!(view.source_files.iter().any(|name| name == "explicit.txt"));
             assert_eq!(view.diff.matches("-second\n+changed\n").count(), 4);
             assert!(view.diff.contains("-first\r\n-second\r\n+first\n+second\n"));
