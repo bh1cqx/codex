@@ -4,7 +4,7 @@ const { fixture, origin } = require("./row-actions.browser.cjs");
 
 const sessionId = (n) => `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
 const ids = [1, 2, 3, 4].map(sessionId);
-const newerIds = Array.from({ length: 26 }, (_, i) => sessionId(i + 5));
+const newerIds = Array.from({ length: 35 }, (_, i) => sessionId(i + 5));
 const entry = (page, id) => page.locator(`#session-entry-${id}`);
 const pin = (page, id) => entry(page, id).locator(".row-pin");
 const pinnedIds = (page) => page.locator('.row-pin[aria-pressed="true"]').evaluateAll(
@@ -22,6 +22,7 @@ async function check(browser) {
   const [a, b, c, d] = ids;
   const writes = [], lookedUp = new Set();
   let legacyIdLookup = false;
+  let loaded = [], holdScope = false, releaseScope;
   let owner = "a", catalogIds = ids, shared = [], socket, moveError;
   let accountPrincipal = true, ambiguousOwnerChecks = 0;
   const unsupported = { code: -32602, message: "unknown variant section_position" };
@@ -39,10 +40,14 @@ async function check(browser) {
       if (method === "initialize") reply({ userAgent: "codex/0.179.0" });
       else if (method === "web/catalogViews/owner") {
         if (!accountPrincipal && params?.includeDeviceScope) ambiguousOwnerChecks++;
-        reply({
+        const result = {
           owner: owner.repeat(64), accountPrincipal,
           ...(params?.includeDeviceScope && accountPrincipal && { deviceScope: (owner === "a" ? "c" : "d").repeat(64) }),
-        });
+        };
+        if (params?.includeDeviceScope && holdScope) releaseScope = () => reply(result);
+        else reply(result);
+      } else if (method === "thread/loaded/list") {
+        reply({ data: loaded, nextCursor: null });
       } else if (method === "thread/list") {
         if (params.sectionId && sectionError) {
           peer.send(JSON.stringify({ id, error: sectionError }));
@@ -103,6 +108,28 @@ async function check(browser) {
     await order(page, [first, third]);
     assert(lookedUp.has(first) && lookedUp.has(third), "Older device pins are checked against the saved catalog");
     await expect(entry(page, second)).toHaveCount(0);
+    legacyIdLookup = false;
+    const query = page.locator("#query");
+    await query.fill(second);
+    await page.getByRole("button", { name: "Find session by ID" }).click();
+    await action(page, second, "Pin on this device");
+    await order(page, [second]);
+    await action(page, second, "Unpin on this device");
+    await expect(pin(page, second)).toHaveAttribute("aria-pressed", "false");
+    await refreshPins(page);
+    await expect(pin(page, second)).toHaveAttribute("aria-pressed", "false");
+    await query.fill("");
+    await expect(entry(page, second)).toHaveCount(0);
+
+    legacyIdLookup = true;
+    loaded = newerIds.slice(-9);
+    await refreshPins(page);
+    await expect(entry(page, loaded[0])).toBeVisible();
+    const newest = catalogIds.shift();
+    await refreshPins(page);
+    await expect(entry(page, newest)).toHaveCount(0);
+    await order(page, [first, third]);
+    loaded = [];
     catalogIds = ids;
     legacyIdLookup = false;
 
@@ -145,8 +172,22 @@ async function check(browser) {
     await retry.click();
     await order(page, [first, third]);
 
-    shared = [d, first];
+    await pin(page, second).click();
+    await order(page, [first, third, second]);
+    shared = [d];
     sectionError = null;
+    await refreshPins(page);
+    await order(page, [d, first, third, second]);
+    await action(page, second, "Move before session…");
+    const dialog = page.getByRole("dialog", { name: "Move before session" });
+    await expect(dialog.locator(".pin-rank")).toHaveText(["2", "3"]);
+    assert.deepEqual(await dialog.locator("[data-destination]").evaluateAll(
+      choices => choices.map(choice => choice.dataset.destination)), [first, third]);
+    await dialog.getByRole("button", { name: "Cancel" }).click();
+    await action(page, second, "Unpin on this device");
+    await order(page, [d, first, third]);
+
+    shared = [d, first];
     await refreshPins(page);
     await order(page, [d, first, third]);
     await entry(page, third).locator(".row-more").click();
@@ -186,7 +227,13 @@ async function check(browser) {
     sectionError = null;
     await refreshPins(page);
     await order(page, [d, first, second]);
+    holdScope = true;
+    await page.reload();
+    await expect.poll(() => Boolean(releaseScope)).toBe(true);
+    await order(page, [d, first, second]);
     await action(page, first, "Unpin");
+    holdScope = false;
+    releaseScope();
     await order(page, [d, second]);
     assert.deepEqual(shared, [d, second]);
     const unpin = { threadId: first, sectionId: null };
