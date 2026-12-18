@@ -445,23 +445,27 @@ where
     S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
     F: std::future::Future<Output = Option<serde_json::Value>>,
 {
-    serve_reconnect_requests_with_config(
+    serve_reconnect_requests_with_options(
         socket,
-        json!({"result": {"config": {}, "origins": {}, "layers": []}}),
+        CODEX_CLI_VERSION,
+        /*config_read*/ None,
         respond,
     )
     .await
 }
 
-async fn serve_reconnect_requests_with_config<S, F>(
+pub(super) async fn serve_reconnect_requests_with_options<S, F>(
     mut socket: tokio_tungstenite::WebSocketStream<S>,
-    config_read: serde_json::Value,
+    server_version: &str,
+    config_read: Option<serde_json::Value>,
     mut respond: impl FnMut(JSONRPCRequest) -> F,
 ) -> Result<Vec<String>>
 where
     S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
     F: std::future::Future<Output = Option<serde_json::Value>>,
 {
+    let config_read = config_read
+        .unwrap_or_else(|| json!({"result": {"config": {}, "origins": {}, "layers": []}}));
     let mut methods = Vec::new();
     while let Some(Ok(frame)) = socket.next().await {
         let Message::Text(text) = frame else { continue };
@@ -477,7 +481,9 @@ where
             tokio::time::resume();
         }
         let response = match request.method.as_str() {
-            "initialize" => Some(json!({"result": {"userAgent": "reconnect-test/2.0.0"}})),
+            "initialize" => {
+                Some(json!({"result": {"userAgent": format!("reconnect-test/{server_version}")}}))
+            }
             "account/read" => {
                 Some(json!({"result": {"account": null, "requiresOpenaiAuth": false}}))
             }
@@ -555,9 +561,10 @@ async fn reconnect_rechecks_managed_statusline_before_resuming_a_saved_provider(
                 "modelProvider": provider, "createdAt": 1, "updatedAt": 2,
                 "status": {"type": "idle"}, "cwd": cwd, "cliVersion": "0.0.0", "source": "cli", "turns": []
             });
-            serve_reconnect_requests_with_config(
+            serve_reconnect_requests_with_options(
                 tokio_tungstenite::accept_async(stream).await?,
-                config,
+                CODEX_CLI_VERSION,
+                Some(config),
                 |request| std::future::ready(Some(match request.method.as_str() {
                     "thread/resume" => json!({"result": {
                         "thread": thread, "model": "gpt-test", "modelProvider": provider, "cwd": cwd,
