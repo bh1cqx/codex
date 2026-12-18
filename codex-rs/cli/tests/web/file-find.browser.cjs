@@ -177,8 +177,13 @@ async function verify(browser, mobile, detached) {
     assert(await query.evaluate((e) => e === document.activeElement));
     assert.equal(await query.inputValue(), selectedTerm);
     await count("2 of 3 in preview");
+    const counter = await panel
+      .locator("#file-preview-find-count")
+      .evaluateHandle((status) => status.firstChild);
     await query.press("Enter");
     await count("3 of 3 in preview");
+    assert(await counter.evaluate((text) => text.isConnected), "Match navigation replaced the count text");
+    await counter.dispose();
     await query.fill("");
     assert(await next.isDisabled());
     const before = readCount;
