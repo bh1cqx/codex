@@ -121,7 +121,7 @@ async fn cloud_delegated_answer_stays_in_text_transcript() {
         !std::iter::from_fn(|| ops.try_recv().ok())
             .any(|op| matches!(op, AppCommand::RealtimeConversationSpeech { .. }))
     );
-    insta::assert_snapshot!(history_text(&mut events), @"• Cloud answer");
+    insta::assert_snapshot!(history_text(&mut events), @"▌ Cloud answer");
 }
 
 #[tokio::test]
