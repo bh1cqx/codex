@@ -444,6 +444,9 @@ const client = createAgentClient({
   },
   pinnedSectionId: document.querySelector('meta[name="codex-pinned-section"]')
     .content,
+  canRestart: () => !accountResetting && !draftScope.pending && !sending.size && !catalogPreview &&
+    !pendingLinkedTab && !composerEdit && !filePicker && !client.recentArchive &&
+    !document.querySelector("dialog[open], form[data-unsent-response]"),
   beforeDisconnect(current) {
     filePreview.disconnect();
     decisionInbox.clearDrafts();
