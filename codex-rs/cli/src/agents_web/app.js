@@ -9820,6 +9820,13 @@ function recordedThumbnail(body, source, label, position, item) {
 function isRecordedImage(part) {
   return part.type === "image" && (inlineImage.test(part.url || "") || Boolean(part.imageRef));
 }
+
+const recordedAudioExtensions = {
+  wav: "wav", "x-wav": "wav", wave: "wav", "vnd.wave": "wav",
+  mpeg: "mp3", mp3: "mp3", mp4: "m4a", m4a: "m4a", "x-m4a": "m4a",
+  webm: "webm", ogg: "ogg",
+};
+
 function userAttachment(part, inputs) {
   if (part.type === "skill" || part.type === "mention")
     return inputs.some((p) => p.type === "text" && p.text.includes(part.name))
@@ -9827,6 +9834,15 @@ function userAttachment(part, inputs) {
       : { label: part.name };
   if (isRecordedImage(part))
     return { label: "Attached image", image: part.url, reference: part.imageRef };
+  if (part.type === "audio" && typeof part.url === "string" && /^data:/i.test(part.url)) {
+    const comma = part.url.indexOf(",");
+    if (comma > 0 && comma < part.url.length - 1) {
+      const [mime, ...params] = part.url.slice(5, comma).toLowerCase().split(";");
+      const type = mime.slice(6);
+      if (mime.startsWith("audio/") && Object.hasOwn(recordedAudioExtensions, type) && params.includes("base64"))
+        return { label: "Audio recording", audio: part.url, extension: recordedAudioExtensions[type] };
+    }
+  }
   const label =
     { image: "Image", localImage: "Image", audio: "Audio", localAudio: "Audio" }[
       part.type
@@ -9841,6 +9857,7 @@ function userContent(inputs = [], item) {
   const body = el("div", "rich user-content");
   const images = inputs.filter(isRecordedImage).length;
   let index = 0;
+  let recording = 0;
   for (const part of inputs) {
     if (part.type === "text") {
       const paragraph = el("p", "plain", part.text);
@@ -9850,12 +9867,24 @@ function userContent(inputs = [], item) {
     }
     const attachment = userAttachment(part, inputs);
     if (!attachment) continue;
-    const { label, image, reference, target } = attachment;
+    const { label, image, reference, target, audio, extension } = attachment;
     if (part.type === "skill" || part.type === "mention") {
       body.append(el("code", "", label));
     } else if (image || (reference && item)) {
       const position = images > 1 ? `${++index} of ${images}` : "";
       body.append(recordedThumbnail(body, image || reference, label, position, item));
+    } else if (audio) {
+      const name = `${label} ${++recording}`;
+      const player = el("audio", "attachment");
+      player.controls = true;
+      player.preload = "none";
+      player.setAttribute("aria-label", name);
+      player.src = audio;
+      const link = el("a", "", "Download recording");
+      link.setAttribute("aria-label", `Download recording ${recording}`);
+      link.download = `recording-${recording}.${extension}`;
+      link.href = audio;
+      body.append(player, link);
     } else {
       const entry = el("p", "file-path", label);
       if (target) entry.append(" · ", part.path ? pathLink(part.path) : target);
