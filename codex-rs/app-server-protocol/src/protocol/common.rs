@@ -611,7 +611,9 @@ client_request_definitions! {
         params: v2::ThreadResumeParams,
         inspect_params: true,
         serialization: thread_or_path(params.thread_id, params.path),
-        response: v2::ThreadResumeResponse,
+        response: v2::PagedThreadResumeResponse<v2::ThreadResumeTurnsPage<v2::ResumeTurnRows>>,
+        stable_schema: v2::ThreadResumeResponse,
+        experimental_schema: v2::PagedThreadResumeResponse<v2::ThreadResumeTurnsPage<Vec<v2::ThreadResumeTurn>>>,
     },
     ThreadFork => "thread/fork" {
         params: v2::ThreadForkParams,
