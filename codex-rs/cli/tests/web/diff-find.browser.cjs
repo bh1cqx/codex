@@ -155,8 +155,11 @@ async function check(browser, phone) {
     }
     await hit(paths[1], needle, "oldLine", 12, "1 of 2");
     assert.equal(await group(paths[1]).getByRole("checkbox").isChecked(), true);
+    const counter = await panel.locator("#diff-find-count").evaluateHandle((status) => status.firstChild);
     await query.press("Enter");
     await hit(paths[2], needle.toUpperCase(), "newLine", 30, "2 of 2");
+    assert(await counter.evaluate((text) => text.isConnected), "Match navigation replaced the count text");
+    await counter.dispose();
     const edit = (diff) => connection.send(JSON.stringify({
       method: "turn/diff/updated",
       params: { threadId: id, turnId: latest.id, diff },
