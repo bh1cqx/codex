@@ -44,12 +44,12 @@ struct MessageExcerpts {
 pub(super) fn prepare(
     request: &mut JSONRPCRequest,
     excerpts: &mut HashMap<RequestId, Vec<String>>,
-) -> Result<(), &'static str> {
+) -> Result<bool, &'static str> {
     if request.method != METHOD {
         let prefix = match request.method.as_str() {
             "thread/turns/list" => TURN_PAGE_PREFIX,
             "thread/items/list" => ITEM_PAGE_PREFIX,
-            _ => return Ok(()),
+            _ => return Ok(false),
         };
         let mode = request
             .params
@@ -63,13 +63,13 @@ pub(super) fn prepare(
                     .map_err(|_| "Expected catalog message IDs.")?
                     .full_message_ids,
             ),
-            _ => return Ok(()),
+            _ => return Ok(false),
         };
         request.id = RequestId::String(format!("{prefix}{}", json!(request.id)));
         if let Some(full) = full {
             excerpts.insert(request.id.clone(), full);
         }
-        return Ok(());
+        return Ok(true);
     }
 
     #[derive(Deserialize)]
@@ -92,7 +92,7 @@ pub(super) fn prepare(
     request.method = "thread/turns/list".to_owned();
     request.params =
         Some(json!({"threadId":id,"limit":1,"sortDirection":"desc","itemsView":"full"}));
-    Ok(())
+    Ok(true)
 }
 
 pub(super) fn response(
@@ -315,6 +315,41 @@ mod tests {
     use super::super::browser_daemon_message;
     use super::super::client_message;
     use super::*;
+
+    #[test]
+    fn only_catalog_reads_on_a_matching_daemon_request_audio_stubs() {
+        let id = ThreadId::new();
+        for matching_daemon_build in [true, false] {
+            for (method, preview) in [
+                (METHOD, true),
+                ("thread/items/list", true),
+                ("thread/turns/list", true),
+                ("thread/items/list", false),
+                ("thread/turns/list", false),
+                ("thread/resume", false),
+            ] {
+                let mut params = json!({"threadId": id});
+                if method != METHOD && preview {
+                    params["webCatalogPreview"] = json!({"fullMessageIds":["prompt"]});
+                }
+                let mut req: JSONRPCRequest =
+                    serde_json::from_value(json!({"id":1, "method":method, "params":params}))
+                        .unwrap();
+                let mut tab = BrowserTab {
+                    matching_daemon_build,
+                    ..Default::default()
+                };
+                tab.prepare_request(&mut req).unwrap();
+                assert_eq!(
+                    req.params.as_ref().unwrap().get("omitAudioData"),
+                    (matching_daemon_build && preview)
+                        .then_some(json!(true))
+                        .as_ref(),
+                    "{method} with catalog={preview} and matched daemon={matching_daemon_build}",
+                );
+            }
+        }
+    }
 
     #[test]
     fn browser_initialization_reports_both_builds_and_negotiates_catalog_excerpts() {
