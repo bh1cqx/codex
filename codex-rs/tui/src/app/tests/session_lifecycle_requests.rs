@@ -8570,11 +8570,14 @@ async fn remote_legacy_history_start_negotiates_once_for_resume_and_fork() -> Re
         paginated_thread_id,
         crate::thread_transcript::RawReasoningVisibility::Hidden,
         Some(&app.config),
-        vec![Arc::new(PlainHistoryCell::new(vec!["visible".into()]))],
+        &[Arc::new(PlainHistoryCell::new(vec!["visible".into()]))],
     )
     .await
     .map_err(|error| color_eyre::eyre::eyre!(error))?;
-    assert_eq!(exported[0].raw_lines()[0].to_string(), "visible");
+    assert_eq!(
+        exported,
+        "# Codex conversation\n\n## Activity\n\n    visible\n"
+    );
     assert!(
         recorded_params(&requests, "thread/read")[initial_read_count..]
             .iter()
