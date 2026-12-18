@@ -553,6 +553,15 @@ mod thread_processor_behavior_tests {
     }
 
     #[test]
+    fn saved_turns_only_use_a_delegate_for_its_current_parent() {
+        let mut state = ThreadState::default();
+        state.last_started_turn_id = Some("parent".into());
+        state.forwarded_turn_id = Some("delegate".into());
+        assert_eq!(state.forwarded_turn_for("parent"), Some("delegate"));
+        assert_eq!(state.forwarded_turn_for("next"), None);
+    }
+
+    #[test]
     fn thread_turns_list_merges_in_progress_active_turn_before_agent_status_running() {
         let persisted_items = vec![RolloutItem::EventMsg(EventMsg::UserMessage(
             codex_protocol::protocol::UserMessageEvent {
@@ -584,14 +593,20 @@ mod thread_processor_behavior_tests {
             duration_ms: None,
         };
 
-        let turns = reconstruct_thread_turns_for_turns_list(
-            &persisted_items,
-            ThreadStatus::Idle,
-            /*has_live_running_thread*/ false,
+        let mut turns = build_legacy_api_turns_from_rollout_items(&persisted_items);
+        apply_live_turn_to_history(
+            &mut turns,
+            /*running_turn_id*/ None,
             Some(active_turn.clone()),
         );
 
         assert_eq!(turns.last(), Some(&active_turn));
+
+        // Recovery can reuse the ID of an unfinished legacy turn.
+        let mut recovered = [active_turn.clone(), active_turn.clone()];
+        interrupt_other_turns(recovered.iter_mut(), Some(&active_turn.id));
+        assert_eq!(recovered[0].status, TurnStatus::Interrupted);
+        assert_eq!(recovered[1].status, TurnStatus::InProgress);
     }
 
     #[test]
