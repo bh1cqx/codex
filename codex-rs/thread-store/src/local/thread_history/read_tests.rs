@@ -1848,6 +1848,61 @@ async fn lineage_reads_page_across_parent_and_child_segments() {
 }
 
 #[tokio::test]
+async fn occurrence_pages_resume_after_item_edits() -> Result<(), Box<dyn std::error::Error>> {
+    let (_home, store, thread_id) = store_with_mode(ThreadHistoryMode::Paginated).await;
+    let db = history_db(&store).await;
+    insert_turn(db, thread_id, "t", 1, "completed", None, Some("sßsß"), None).await;
+    insert_item(db, thread_id, "t", "sßsß", 2).await;
+    let params = SearchThreadOccurrencesParams {
+        thread_id,
+        search_term: "ss".to_string(),
+        role: Some(ThreadSearchRole::User),
+        cursor: None,
+        page_size: 1,
+    };
+    let first = store.search_thread_occurrences(params.clone()).await?;
+    assert_eq!(first.items[0].snippet_match_range.end, 2);
+    let cursor = first.next_cursor.expect("two nonoverlapping matches");
+    let mut legacy: serde_json::Value = serde_json::from_str(&cursor)?;
+    assert!(
+        legacy
+            .as_object_mut()
+            .expect("cursor object")
+            .remove("position")
+            .is_some()
+    );
+    for resume in [cursor.clone(), legacy.to_string()] {
+        let next = store
+            .search_thread_occurrences(SearchThreadOccurrencesParams {
+                cursor: Some(resume),
+                ..params.clone()
+            })
+            .await?;
+        assert_eq!(next.items[0].snippet_match_range.start, 2);
+        assert_eq!(next.items[0].snippet_match_range.end, 4);
+        assert_eq!(next.next_cursor, None);
+    }
+    sqlx::query(
+        "UPDATE thread_items SET updated_at_ordinal = 3,
+         item_json = json_set(item_json, '$.content[0].text', 'abc😀sßsß')
+         WHERE thread_id = ? AND item_id = 'sßsß'",
+    )
+    .bind(thread_id.to_string())
+    .execute(db)
+    .await?;
+    let next = store
+        .search_thread_occurrences(SearchThreadOccurrencesParams {
+            cursor: Some(cursor),
+            ..params
+        })
+        .await?;
+    assert_eq!(next.items[0].snippet_match_range.start, 7);
+    assert_eq!(next.items[0].snippet_match_range.end, 9);
+    assert_eq!(next.next_cursor, None);
+    Ok(())
+}
+
+#[tokio::test]
 async fn inherited_search_excludes_turns_created_after_the_fork() {
     let (home, store, child_id) = store_with_mode(ThreadHistoryMode::Paginated).await;
     let source_id = ThreadId::default();
