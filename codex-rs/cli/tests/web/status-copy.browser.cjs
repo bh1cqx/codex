@@ -88,6 +88,10 @@ async function check(browser, mobile) {
         configurable: true,
         value: {
           writeText: async (text) => {
+            if (window.holdCopy)
+              await new Promise((_, reject) => {
+                window.denyHeldCopy = () => reject(Error("Denied"));
+              });
             if (window.denyCopy) throw Error("Denied");
             if (useNative) await clipboard.writeText(text);
             else window.lastCopy = text;
@@ -225,11 +229,48 @@ async function check(browser, mobile) {
       window.denyCopy = true;
     });
     await click(copyField("Directory"));
-    await dlg
-      .getByRole("status")
-      .getByText(/Could not copy/)
-      .waitFor();
+    async function expectManual(label, value) {
+      const field = dlg.getByRole("textbox", { name: label, exact: true });
+      await field.waitFor({ timeout: 4000 });
+      assert.equal(await field.inputValue(), value);
+      assert(await field.evaluate((n) =>
+        n.readOnly &&
+        n === document.activeElement &&
+        n.selectionStart === 0 &&
+        n.selectionEnd === n.value.length,
+      ));
+      assert.equal(await dlg.evaluate((n) => n.scrollWidth - n.clientWidth), 0);
+      assert.equal(await details.getAttribute("aria-selected"), "true");
+    }
+    await expectManual("Directory to copy", second.Directory);
     assert.equal(await lastCopy(), expected);
+    if (realClipboard) {
+      await page.keyboard.press("Control+c");
+      await page.waitForFunction(async (directory) =>
+        (await navigator.clipboard.readText()) === directory, second.Directory);
+    }
+    await click(report);
+    await expectManual("Report to copy", expected);
+    assert.equal(await lastCopy(), realClipboard ? second.Directory : expected);
+    if (realClipboard) {
+      await page.keyboard.press("Control+c");
+      await page.waitForFunction(async (text) =>
+        (await navigator.clipboard.readText()) === text, expected);
+    }
+    await click(overview);
+    assert.equal(await dlg.getByRole("textbox").count(), 0);
+    await click(details);
+    await page.evaluate(() => { window.holdCopy = true; });
+    await click(copyField("Directory"));
+    await page.waitForFunction(() => typeof window.denyHeldCopy === "function");
+    await click(overview);
+    await page.evaluate(async () => {
+      window.denyHeldCopy();
+      window.holdCopy = false;
+      await new Promise(requestAnimationFrame);
+    });
+    assert.equal(await dlg.getByRole("textbox").count(), 0);
+    await click(details);
     await page.evaluate(() => {
       window.denyCopy = false;
     });
