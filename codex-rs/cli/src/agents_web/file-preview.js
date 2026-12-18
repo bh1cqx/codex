@@ -123,14 +123,20 @@ export async function previewLineHash(text) {
   ).join("");
 }
 
+function gitSourceText(data) {
+  // Git includes the UTF-8 byte-order mark in the first source line.
+  return data.utf8Bom === true ? "\uFEFF" + data.text : data.text;
+}
+
 export function previewSourceRange(data, { line, endLine = line }) {
   if (
-    data.kind !== "text" ||
+    data?.kind !== "text" ||
+    typeof data.text !== "string" ||
     !Number.isSafeInteger(endLine) ||
     endLine < line
   )
     return null;
-  const { text } = data;
+  const text = gitSourceText(data);
   const span = previewLineSpan(text, line, endLine);
   if (
     !span ||
@@ -240,7 +246,7 @@ function previewHeadings(root) {
 
 function samePreview(a, b) {
   return (
-    ["kind", "name", "path", "size", "truncated", "text", "encoding", "dataUrl"].every(
+    ["kind", "name", "path", "size", "truncated", "text", "encoding", "utf8Bom", "dataUrl"].every(
       (key) => a[key] === b[key],
     ) &&
     (a.kind !== "directory" ||
@@ -1206,13 +1212,14 @@ export function installFilePreview({
       const code = node("code");
       sourceCode = code;
       body.append(code);
-      highlightToolText(code, data.text, syntax, { filePreview: true });
+      const text = position.lineHash === undefined ? data.text : gitSourceText(data);
+      highlightToolText(code, text, syntax, { filePreview: true });
       if (current.line && current.lineHash === undefined) {
-        const span = previewLineSpan(data.text, current.line, current.endLine);
+        const span = previewLineSpan(text, current.line, current.endLine);
         if (span) destination = markSource(code, span);
         else notes.push(`Line ${current.line} is outside this preview.`);
       }
-      if (!data.text && !destination)
+      if (!text && !destination)
         body = node("p", "preview-empty", "This file is empty.");
     }
     const previous = pane.firstElementChild;
