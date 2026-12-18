@@ -44,7 +44,7 @@ use crate::loader::log_plugin_load_errors;
 use crate::loader::materialize_marketplace_plugin_source;
 use crate::loader::plugin_capability_summary_from_root;
 use crate::loader::plugin_is_eligible_for_target_marketplace;
-use crate::loader::refresh_curated_plugin_cache;
+use crate::loader::refresh_curated_plugin_cache_while;
 use crate::loader::refresh_non_curated_plugin_cache_with_mode;
 use crate::loader::remote_installed_plugins_to_config;
 use crate::manifest::LoadedPluginManifest;
@@ -93,7 +93,7 @@ use crate::startup_sync::OPENAI_PLUGINS_GIT_URL;
 use crate::startup_sync::curated_plugins_api_marketplace_path;
 use crate::startup_sync::curated_plugins_repo_path;
 use crate::startup_sync::read_curated_plugins_sha;
-use crate::startup_sync::sync_openai_plugins_repo;
+use crate::startup_sync::sync_until_shutdown;
 use crate::store::PluginInstallResult as StorePluginInstallResult;
 use crate::store::PluginStore;
 use crate::store::PluginStoreError;
@@ -150,18 +150,18 @@ use std::sync::Arc;
 use std::sync::Mutex;
 use std::sync::OnceLock;
 use std::sync::RwLock;
-use std::sync::atomic::AtomicBool;
-use std::sync::atomic::Ordering;
+use std::sync::Weak;
 use std::time::Duration;
 use std::time::Instant;
 use tokio::sync::OnceCell;
 use tokio::sync::Semaphore;
 use tokio::sync::mpsc;
+use tokio::sync::oneshot;
 use tokio::sync::watch;
 use tracing::instrument;
 use tracing::warn;
 
-static CURATED_REPO_SYNC_STARTED: AtomicBool = AtomicBool::new(false);
+static CURATED_REPO_SYNC: Mutex<ProcessCuratedSync> = Mutex::new(ProcessCuratedSync::Idle);
 const FEATURED_PLUGIN_IDS_CACHE_TTL: std::time::Duration =
     std::time::Duration::from_secs(60 * 60 * 3);
 const REMOTE_INSTALLED_PLUGIN_SYNC_WAIT_TIMEOUT: Duration = Duration::from_secs(120);
@@ -705,7 +705,27 @@ impl From<PluginDetail> for PluginCapabilitySummary {
     }
 }
 
+enum ProcessCuratedSync {
+    Idle,
+    Running(Weak<CuratedSyncWorker>),
+    Complete,
+}
+
+#[derive(Debug)]
+struct CuratedSyncWorker {
+    stop: oneshot::Sender<()>,
+    finished: watch::Receiver<()>,
+}
+
+#[derive(Debug, Default)]
+struct CuratedRepoSync {
+    stopped: bool,
+    finishing: Option<watch::Receiver<()>>,
+    worker: Option<Arc<CuratedSyncWorker>>,
+}
+
 pub struct PluginsManager {
+    curated_sync: Mutex<CuratedRepoSync>,
     codex_home: PathBuf,
     store: PluginStore,
     featured_plugin_ids_cache: RwLock<Option<CachedFeaturedPluginIds>>,
@@ -990,6 +1010,7 @@ impl PluginsManager {
             store,
             featured_plugin_ids_cache: RwLock::new(None),
             recommended_plugins_cache: Mutex::new(HashMap::new()),
+            curated_sync: Mutex::default(),
             configured_marketplace_upgrade_state: RwLock::new(
                 ConfiguredMarketplaceUpgradeState::default(),
             ),
@@ -3732,47 +3753,112 @@ impl PluginsManager {
         http_client_factory: HttpClientFactory,
         on_effective_plugins_changed: Option<EffectivePluginsChangedCallback>,
     ) {
-        if CURATED_REPO_SYNC_STARTED.swap(true, Ordering::SeqCst) {
+        let mut sync = self
+            .curated_sync
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if sync.stopped {
             return;
+        }
+        let mut process = CURATED_REPO_SYNC
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        match &*process {
+            ProcessCuratedSync::Complete => return,
+            ProcessCuratedSync::Running(active) if let Some(worker) = active.upgrade() => {
+                sync.worker = Some(worker);
+                return;
+            }
+            _ => {}
         }
         let on_effective_plugins_changed =
             on_effective_plugins_changed.map(plugin_change_callback_for_worker);
         let manager = Arc::clone(self);
         let codex_home = self.codex_home.clone();
+        let (stop, mut stopped) = oneshot::channel();
+        let (done, finished) = watch::channel(());
+        let worker = Arc::new(CuratedSyncWorker { stop, finished });
+        let run = Arc::downgrade(&worker);
         if let Err(err) = std::thread::Builder::new()
             .name("plugins-curated-repo-sync".to_string())
             .spawn(move || {
-                match sync_openai_plugins_repo(codex_home.as_path(), http_client_factory) {
-                    Ok(curated_plugin_version) => {
+                let complete = match sync_until_shutdown(
+                    codex_home.as_path(),
+                    http_client_factory,
+                    &mut stopped,
+                ) {
+                    Ok(Some(snapshot)) => {
+                        let mut running = || {
+                            matches!(stopped.try_recv(), Err(oneshot::error::TryRecvError::Empty))
+                        };
                         let configured_curated_plugin_ids =
                             configured_curated_plugin_ids_from_codex_home(codex_home.as_path());
-                        match refresh_curated_plugin_cache(
+                        let refresh = refresh_curated_plugin_cache_while(
                             codex_home.as_path(),
-                            &curated_plugin_version,
+                            &snapshot.version,
                             &configured_curated_plugin_ids,
-                        ) {
+                            &mut running,
+                        );
+                        drop(snapshot);
+                        match refresh {
                             Ok(cache_refreshed) => {
                                 manager.clear_caches_after_marketplace_source_refresh(
                                     cache_refreshed,
                                     on_effective_plugins_changed.as_ref(),
                                 );
+                                running()
                             }
                             Err(err) => {
                                 manager.clear_cache();
-                                CURATED_REPO_SYNC_STARTED.store(false, Ordering::SeqCst);
                                 warn!("failed to refresh curated plugin cache after sync: {err}");
+                                false
                             }
                         }
                     }
+                    Ok(None) => false,
                     Err(err) => {
-                        CURATED_REPO_SYNC_STARTED.store(false, Ordering::SeqCst);
                         warn!("failed to sync curated plugins repo: {err}");
+                        false
                     }
+                };
+                let mut process = CURATED_REPO_SYNC
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                if matches!(&*process, ProcessCuratedSync::Running(active) if active.ptr_eq(&run)) {
+                    *process = if complete {
+                        ProcessCuratedSync::Complete
+                    } else {
+                        ProcessCuratedSync::Idle
+                    };
                 }
+                drop(done);
             })
         {
-            CURATED_REPO_SYNC_STARTED.store(false, Ordering::SeqCst);
+            *process = ProcessCuratedSync::Idle;
             warn!("failed to start curated plugins repo sync task: {err}");
+        } else {
+            *process = ProcessCuratedSync::Running(Arc::downgrade(&worker));
+            sync.worker = Some(worker);
+        }
+    }
+
+    pub fn shutdown_curated_repo_sync(&self) -> impl Future<Output = ()> + Send + use<> {
+        let finished = {
+            let mut sync = self
+                .curated_sync
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            sync.stopped = true;
+            if let Some(worker) = sync.worker.take().and_then(Arc::into_inner) {
+                let _ = worker.stop.send(());
+                sync.finishing = Some(worker.finished);
+            }
+            sync.finishing.clone()
+        };
+        async move {
+            if let Some(mut finished) = finished {
+                let _ = finished.changed().await;
+            }
         }
     }
 

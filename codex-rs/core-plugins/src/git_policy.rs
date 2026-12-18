@@ -62,6 +62,22 @@ pub(crate) fn configure_trusted_git_repository(
     command: &mut Command,
     codex_home: &Path,
 ) -> Result<MarketplaceStagingDir, String> {
+    let root = trusted_staging_root(codex_home)?;
+    initialize_trusted_git_repository(command, MarketplaceStagingDir::new(root.as_path()))
+}
+
+pub(crate) async fn configure_trusted_git_repository_async(
+    command: &mut Command,
+    codex_home: &Path,
+) -> Result<MarketplaceStagingDir, String> {
+    let root = trusted_staging_root(codex_home)?;
+    initialize_trusted_git_repository(
+        command,
+        MarketplaceStagingDir::new_async(root.as_path()).await,
+    )
+}
+
+fn trusted_staging_root(codex_home: &Path) -> Result<AbsolutePathBuf, String> {
     let canonical_home = AbsolutePathBuf::from_absolute_path(codex_home)
         .and_then(|path| path.canonicalize())
         .map_err(|err| format!("failed to resolve trusted Codex home: {err}"))?;
@@ -80,8 +96,15 @@ pub(crate) fn configure_trusted_git_repository(
         return Err("trusted Git staging directory is a symlink".to_string());
     }
     cleanup_marketplace_staging(staging_root.as_path());
-    let repository = MarketplaceStagingDir::new(staging_root.as_path())
-        .map_err(|err| format!("failed to create trusted Git repository: {err}"))?;
+    Ok(staging_root)
+}
+
+fn initialize_trusted_git_repository(
+    command: &mut Command,
+    repository: std::io::Result<MarketplaceStagingDir>,
+) -> Result<MarketplaceStagingDir, String> {
+    let repository =
+        repository.map_err(|err| format!("failed to create trusted Git repository: {err}"))?;
     for directory in ["objects", "refs"] {
         std::fs::create_dir_all(repository.path().join(directory))
             .map_err(|err| format!("failed to initialize trusted Git repository: {err}"))?;
