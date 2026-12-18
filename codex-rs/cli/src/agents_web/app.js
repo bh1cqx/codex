@@ -819,7 +819,8 @@ function upcomingWake(thread) {
 }
 function catalogIsShown() {
   return !state?.selectedId ||
-    (duoLayout.mode ? duoLayout.mode === "sessions-chat" : !phoneHeader.matches);
+    (duoLayout.mode ? duoLayout.mode === "sessions-chat" :
+      !phoneHeader.matches && !$("workspace").hasAttribute("data-conversation-maximized"));
 }
 
 let catalogClock, lastCatalogTick, catalogClockFormat;
@@ -1147,6 +1148,25 @@ const duoLayout = installDuoLayout({
   onDiff: (active) => diffPanel.setDuoVisible?.(active),
   onChange: schedule,
 });
+const maximizeConversation = $("maximize-conversation");
+function setConversationMaximized(maximized) {
+  $("workspace").toggleAttribute("data-conversation-maximized", maximized);
+  const action = maximized ? "Restore conversation layout" : "Maximize conversation";
+  maximizeConversation.title = action;
+  maximizeConversation.setAttribute("aria-label", action);
+  maximizeConversation.querySelector("use").setAttribute("href", maximized ? "#restore-panel" : "#maximize-panel");
+}
+maximizeConversation.onclick = () => {
+  const reading = canAnchorBeforeReflow();
+  const place = reading && captureReflowPosition();
+  const row = reading && !place && historyReadingAnchor(true);
+  setConversationMaximized(!$("workspace").hasAttribute("data-conversation-maximized"));
+  if (!restoreReflowPosition(place) && !restoreHistoryReadingAnchor(row)) alignHistoryBottom();
+  schedule();
+};
+maximizeConversation.onkeydown = (event) => {
+  if (event.key === "Enter" && event.repeat) event.preventDefault();
+};
 const titleRow = $("conversation-title").closest(".conversation-title-row");
 const detailsToggle = $("session-details-toggle");
 detailsToggle.onclick = () => {
@@ -11226,16 +11246,19 @@ let lastFollowedHeight = 0;
 let lastViewportHeight = 0;
 let settleLatest = false;
 
-// Remember a visible character before rotation changes the wrapping inside a long reply.
 let duoReadingPlace;
+function canAnchorBeforeReflow() {
+  return !followingLatest && !touchingHistory && !pendingReading && !pendingTurnLink &&
+    !openingUnread && Boolean(state?.selectedId);
+}
 function rememberDuoReading(beforeDevicePreference = false) {
-  if ((!duoLayout.tracksReading && !beforeDevicePreference) || followingLatest || touchingHistory ||
-      pendingReading || pendingTurnLink || openingUnread || !state?.selectedId) {
-    duoReadingPlace = null;
-    return;
-  }
+  duoReadingPlace = (duoLayout.tracksReading || beforeDevicePreference) && canAnchorBeforeReflow()
+    ? captureReflowPosition(duoReadingPlace) : null;
+}
+// Anchor a visible character when a width change rewraps a long reply.
+function captureReflowPosition(previous) {
   const rect = scroller.getBoundingClientRect();
-  if (!rect.height || !rect.width) return;
+  if (!rect.height || !rect.width) return previous;
   const selection = getSelection();
   let range;
   if (selection?.rangeCount && !selection.isCollapsed && scroller.contains(selection.anchorNode)) {
@@ -11257,15 +11280,18 @@ function rememberDuoReading(beforeDevicePreference = false) {
       }
     }
   }
-  if (range) duoReadingPlace = {
+  if (!range) return previous;
+  return {
     range, owner: state.selectedId, account: state.catalogAccount,
     width: scroller.clientWidth, screenWidth: document.documentElement.clientWidth,
     navigation: historyNavigation, y: range.getBoundingClientRect().top - rect.top,
   };
 }
 function restoreDuoReading() {
-  const place = duoReadingPlace;
-  if (!place || !duoLayout.tracksReading || followingLatest || touchingHistory ||
+  return duoLayout.tracksReading && restoreReflowPosition(duoReadingPlace);
+}
+function restoreReflowPosition(place) {
+  if (!place || followingLatest || touchingHistory ||
       place.owner !== state?.selectedId || place.account !== state.catalogAccount ||
       place.navigation !== historyNavigation || !scroller.contains(place.range.startContainer)) return false;
   const width = scroller.clientWidth, screenWidth = document.documentElement.clientWidth;
@@ -21862,6 +21888,12 @@ function render() {
   $("workspace").classList.toggle("reading", detail);
   $("conversation").hidden = !detail;
   duoLayout.sync(detail);
+  const hideMaximize = !detail || sessionWindow || phoneHeader.matches || duoLayout.active;
+  if (hideMaximize && $("workspace").hasAttribute("data-conversation-maximized"))
+    setConversationMaximized(false);
+  if (hideMaximize && detail && document.activeElement === maximizeConversation)
+    $("conversation-title").focus({ preventScroll: true });
+  maximizeConversation.hidden = hideMaximize;
   // A browser can opt into this layout after the reader has already scrolled up.
   if (duoLayout.tracksReading && !followingLatest && !duoReadingPlace) rememberDuoReading();
   placeSessionTitle();
