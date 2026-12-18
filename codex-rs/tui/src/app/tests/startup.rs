@@ -1593,8 +1593,10 @@ async fn remote_overview_startup_hides_disabled_older_server_notice() -> Result<
     };
     let server = tokio::spawn(async move {
         let (stream, _) = listener.accept().await?;
-        super::disconnect::serve_reconnect_requests(
+        super::disconnect::serve_reconnect_requests_with_options(
             tokio_tungstenite::accept_async(stream).await?,
+            "2.0.0",
+            /*config_read*/ None,
             |_request| std::future::ready(None),
         )
         .await
