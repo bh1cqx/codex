@@ -3382,6 +3382,7 @@ async fn resume_redaction_fixture(client_name: Option<&str>) -> Result<ThreadRes
         .send_thread_resume_request(ThreadResumeParams {
             thread_id: conversation_id,
             initial_turns_page: Some(ThreadResumeInitialTurnsPageParams {
+                defer_images: false,
                 limit: None,
                 sort_direction: None,
                 items_view: Some(TurnItemsView::Full),
@@ -6181,6 +6182,7 @@ async fn thread_resume_rejoins_running_paginated_thread_with_initial_page() -> R
             model: Some("not-the-running-model".to_string()),
             cwd: Some("/tmp".to_string()),
             initial_turns_page: Some(ThreadResumeInitialTurnsPageParams {
+                defer_images: false,
                 limit: Some(1),
                 sort_direction: Some(SortDirection::Desc),
                 items_view: Some(TurnItemsView::NotLoaded),
@@ -6220,6 +6222,7 @@ async fn thread_resume_rejoins_running_paginated_thread_with_initial_page() -> R
             thread_id: thread.id.clone(),
             exclude_turns: true,
             initial_turns_page: Some(ThreadResumeInitialTurnsPageParams {
+                defer_images: false,
                 limit: Some(1),
                 sort_direction: Some(SortDirection::Desc),
                 items_view: Some(TurnItemsView::NotLoaded),
@@ -6283,6 +6286,7 @@ async fn thread_resume_rejoins_running_paginated_thread_with_initial_page() -> R
                 thread_id: thread.id.clone(),
                 exclude_turns,
                 initial_turns_page: Some(ThreadResumeInitialTurnsPageParams {
+                    defer_images: false,
                     limit: Some(1),
                     sort_direction: Some(SortDirection::Desc),
                     items_view,
@@ -6350,6 +6354,7 @@ async fn thread_resume_rejoins_running_paginated_thread_with_initial_page() -> R
             thread_id: thread.id.clone(),
             exclude_turns: true,
             initial_turns_page: Some(ThreadResumeInitialTurnsPageParams {
+                defer_images: false,
                 limit: Some(1),
                 sort_direction: Some(SortDirection::Asc),
                 items_view: Some(TurnItemsView::Full),
