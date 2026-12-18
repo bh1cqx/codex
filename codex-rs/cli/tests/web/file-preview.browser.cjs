@@ -12,6 +12,7 @@ const data = `${cwd}/samples/counts & totals.csv`;
 const outside = "/sample/reports/unchanged.md";
 const folder = `${cwd}/notes`;
 const plainMarkdown = `${folder}/prose.md`;
+const truncatedFile = `${folder}/large.txt`;
 const texts = new Map([
   [
     guide,
@@ -27,6 +28,7 @@ const texts = new Map([
   ],
   [data, "region,count\nnorth,12\nsouth,8\nQuébec,4\n"],
   [plainMarkdown, "An introduction without headings.\n"],
+  [truncatedFile, "Complete first line\nPartial last line"],
   [outside, "# Published report\n\nThe recorded sample has **20 rows**."],
 ]);
 const originalData = Buffer.from("\uFEFF" + texts.get(data), "utf16le").swap16();
@@ -132,10 +134,10 @@ async function serve(context, origin, tickets) {
         path: target,
         name,
         kind: "text",
-        size: Buffer.byteLength(contents),
+        size: target === truncatedFile ? 150000 : Buffer.byteLength(contents),
         ...(target === data && { encoding: "utf-16be" }),
         ...(target === guide && { utf8Bom: true }),
-        truncated: false,
+        truncated: target === truncatedFile,
         text,
       },
     });
@@ -750,6 +752,80 @@ async function verify(browser, width, capture = async () => {}) {
     assert.equal(await marked.textContent(), firstLine);
     await open(detached.locator("#file-preview-rendered"));
     await guideHeading.waitFor();
+    await detached.addInitScript(() => Object.defineProperty(navigator, "clipboard", {
+      value: { writeText: async (value) => { window.copiedSourceLink = value; } },
+    }));
+    const selectSource = async (start, end) => {
+      await preview.locator(".preview-source").evaluate((pre, [start, end]) => {
+        window.copiedSourceLink = null;
+        const walker = document.createTreeWalker(pre, NodeFilter.SHOW_TEXT);
+        const nodes = [];
+        while (walker.nextNode()) nodes.push(walker.currentNode);
+        const point = (offset) => {
+          for (const text of nodes) {
+            if (offset <= text.length) return [text, offset];
+            offset -= text.length;
+          }
+          throw new Error("Selection is outside the source.");
+        };
+        getSelection().setBaseAndExtent(...point(start), ...point(end));
+      }, [start, end]);
+    };
+    const share = detached.getByRole("button", { name: "Copy preview link", exact: true });
+    const copySelected = async (start, end) => {
+      await selectSource(start, end);
+      await open(share);
+      await detached.waitForFunction(() => window.copiedSourceLink);
+      return new URL(await detached.evaluate(() => window.copiedSourceLink));
+    };
+    // A selection made in an existing Git line link keeps its physical-file requirement.
+    await detached.reload();
+    await marked.waitFor();
+    const strict = await copySelected(2, 5);
+    assert.equal(strict.searchParams.get("lineHash"), url.searchParams.get("lineHash"));
+    assert.equal(strict.searchParams.has("sourceLines"), false);
+
+    url.searchParams.delete("lineHash");
+    await detached.goto(url.href);
+    await marked.waitFor();
+    const first = await copySelected(1, 3);
+    assert.equal(first.searchParams.get("sourceLines"), "1." + strict.searchParams.get("lineHash"));
+    assert.equal(first.searchParams.has("lineHash"), false);
+    assert.equal(first.hash, "");
+    await detached.goto(first.href);
+    await marked.waitFor();
+    assert.equal(await marked.textContent(), firstLine);
+
+    url.searchParams.set("file", data);
+    await detached.goto(url.href);
+    await marked.waitFor();
+    const csv = texts.get(data);
+    const picked = await copySelected(csv.indexOf("Québec"), csv.indexOf("orth"));
+    assert.equal(picked.searchParams.has("line"), false);
+    assert.equal(picked.searchParams.has("endLine"), false);
+    assert.equal(picked.searchParams.get("sourceLines"),
+      "2-3." + createHash("sha256").update("north,12\nsouth,8").digest("hex"));
+    await detached.goto(picked.href);
+    await marked.waitFor();
+    assert.equal(await marked.textContent(), "north,12\nsouth,8");
+    picked.searchParams.set("lineHash", "invalid");
+    const request = detached.waitForRequest((r) => r.url().endsWith("/local-file/preview"));
+    await detached.goto(picked.href);
+    assert.equal((await request).postDataJSON().regularFile, true);
+    await detached.locator("#file-preview-notice").filter({ hasText: /could not verify the selected lines/i }).waitFor();
+    url.searchParams.set("file", truncatedFile);
+    await detached.goto(url.href);
+    const truncatedNotice = detached.locator("#file-preview-notice").filter({ hasText: /Download the file/ });
+    await truncatedNotice.waitFor();
+    await selectSource(24, 26);
+    await open(share);
+    await detached.getByRole("alert").filter({ hasText: /incomplete preview line/ }).waitFor();
+    assert(await truncatedNotice.isVisible());
+    assert.equal(await detached.evaluate(() => window.copiedSourceLink), null);
+    const valid = await copySelected(1, 5);
+    assert.equal(valid.searchParams.get("sourceLines"), "1." + createHash("sha256").update("Complete first line").digest("hex"));
+    assert(await detached.locator("#file-preview-problem").isHidden());
+    assert(await truncatedNotice.isVisible());
     await detached.close();
     assert.equal(
       await page.evaluate(
