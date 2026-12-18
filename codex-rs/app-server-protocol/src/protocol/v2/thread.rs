@@ -561,8 +561,9 @@ pub struct ThreadResumeParams {
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, JsonSchema, TS, ExperimentalApi)]
 #[serde(rename_all = "camelCase")]
-#[ts(export_to = "v2/")]
-pub struct ThreadResumeResponse {
+#[schemars(rename = "ThreadResumeResponse")]
+#[ts(export_to = "v2/", concrete(Page = Page))]
+pub struct ThreadResumeResponse<Page = TurnsPage> {
     pub thread: Thread,
     pub model: String,
     pub model_provider: String,
@@ -604,8 +605,7 @@ pub struct ThreadResumeResponse {
     pub multi_agent_mode: MultiAgentMode,
     /// `thread/turns/list` page returned when requested by `initialTurnsPage`.
     #[experimental("thread/resume.initialTurnsPage")]
-    #[serde(default)]
-    pub initial_turns_page: Option<TurnsPage>,
+    pub initial_turns_page: Option<Page>,
     /// Opaque cursor for hydrating paginated turns backwards.
     ///
     /// Pass this as `cursor` to `thread/turns/list` with
@@ -626,6 +626,35 @@ pub struct ThreadResumeResponse {
     pub items_revision: Option<String>,
 }
 
+impl<Page> ThreadResumeResponse<Page> {
+    pub fn map_initial_turns_page<Other>(
+        self,
+        map: impl FnOnce(Page) -> Other,
+    ) -> ThreadResumeResponse<Other> {
+        ThreadResumeResponse {
+            thread: self.thread,
+            model: self.model,
+            model_provider: self.model_provider,
+            service_tier: self.service_tier,
+            disabled_plugin_ids: self.disabled_plugin_ids,
+            cwd: self.cwd,
+            runtime_workspace_roots: self.runtime_workspace_roots,
+            instruction_sources: self.instruction_sources,
+            approval_policy: self.approval_policy,
+            approvals_reviewer: self.approvals_reviewer,
+            sandbox: self.sandbox,
+            active_permission_profile: self.active_permission_profile,
+            reasoning_effort: self.reasoning_effort,
+            collaboration_mode: self.collaboration_mode,
+            multi_agent_mode: self.multi_agent_mode,
+            initial_turns_page: self.initial_turns_page.map(map),
+            turns_backwards_cursor: self.turns_backwards_cursor,
+            items_backwards_cursor: self.items_backwards_cursor,
+            items_revision: self.items_revision,
+        }
+    }
+}
+
 impl ThreadResumeResponse {
     /// Parses valid absolute instruction source paths and omits malformed legacy values.
     pub fn instruction_source_path_uris(&self) -> Vec<PathUri> {
@@ -633,10 +662,15 @@ impl ThreadResumeResponse {
     }
 }
 
-#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, JsonSchema, TS)]
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, JsonSchema, TS, ExperimentalApi)]
 #[serde(rename_all = "camelCase")]
 #[ts(export_to = "v2/")]
 pub struct ThreadResumeInitialTurnsPageParams {
+    /// Replace saved user and generated images with references in settled paginated turns.
+    #[experimental("thread/resume.initialTurnsPage.deferImages")]
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[ts(as = "Option<bool>", optional)]
+    pub defer_images: bool,
     /// Optional turn page size.
     #[ts(optional = nullable)]
     pub limit: Option<u32>,
@@ -650,9 +684,10 @@ pub struct ThreadResumeInitialTurnsPageParams {
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, JsonSchema, TS)]
 #[serde(rename_all = "camelCase")]
-#[ts(export_to = "v2/")]
-pub struct TurnsPage {
-    pub data: Vec<Turn>,
+#[schemars(rename = "TurnsPage")]
+#[ts(export_to = "v2/", concrete(Rows = Rows))]
+pub struct TurnsPage<Rows = Vec<Turn>> {
+    pub data: Rows,
     pub next_cursor: Option<String>,
     pub backwards_cursor: Option<String>,
 }
@@ -2115,7 +2150,7 @@ pub struct ThreadPrepareApprovedPlanResponse {
 #[ts(export_to = "v2/")]
 pub struct ThreadTurnsListParams {
     pub thread_id: String,
-    /// Replace inline images in paginated turn summaries with references. Defaults to false.
+    /// Replace saved user and generated images in paginated turns with references. Defaults to false.
     #[experimental("thread/turns/list.deferImages")]
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub defer_images: bool,
