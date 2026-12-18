@@ -28,6 +28,7 @@ async fn exports_complete_saved_turns_and_refuses_changed_or_partial_history() -
         "rollout-unpaged",
         "rollout-repeated",
         "rollout-repeated-changed",
+        "rollout-repeated-overlap",
         "indexed-repeated",
         "small-frames",
         "changed",
@@ -154,7 +155,10 @@ async fn exports_complete_saved_turns_and_refuses_changed_or_partial_history() -
                         "thread/read" => {
                             assert_eq!(p["threadId"], json!(session));
                             let turns = if p["includeTurns"] == true {
-                                assert_eq!(scenario, "rollout-unpaged");
+                                assert!(matches!(
+                                    scenario,
+                                    "rollout-unpaged" | "rollout-repeated-overlap"
+                                ));
                                 vec![&first, &last]
                             } else {
                                 vec![]
@@ -166,7 +170,15 @@ async fn exports_complete_saved_turns_and_refuses_changed_or_partial_history() -
                         "config/read" => json!({"config":{}}),
                         "thread/turns/list" => {
                             assert_eq!(p["threadId"], json!(session));
-                            if p["sortDirection"] == "desc" {
+                            if p["sortDirection"] == "desc" && p["limit"] != 1 {
+                                assert!(scenario.starts_with("rollout-repeated"));
+                                let data = if scenario == "rollout-repeated-overlap" {
+                                    json!([{"id":"last"}])
+                                } else {
+                                    json!([{"id":"last"},{"id":"last"}])
+                                };
+                                json!({"data":data,"nextCursor":null})
+                            } else if p["sortDirection"] == "desc" {
                                 boundaries += 1;
                                 let anchor =
                                     if boundaries == 2 && scenario == "rollout-repeated-changed" {
@@ -250,6 +262,7 @@ async fn exports_complete_saved_turns_and_refuses_changed_or_partial_history() -
                         | "rollout-paged"
                         | "rollout-unpaged"
                         | "rollout-repeated"
+                        | "rollout-repeated-overlap"
                         | "archive-indexed"
                         | "archive-paged"
                 ) {
