@@ -375,7 +375,7 @@ export function installPinReorder(list, { enabled, move, step }) {
     const hit = document
       .elementFromPoint(drag.x, drag.y)
       ?.closest(".session-entry[data-pinned]");
-    const target = hit && list.contains(hit) && hit !== source ? hit : null;
+    const target = hit && list.contains(hit) && hit !== source && hit.dataset.pinScope === source?.dataset.pinScope ? hit : null;
     if (line !== target) line?.removeAttribute("data-pin-drop");
     line = target;
     if (line) {
