@@ -22,8 +22,8 @@ const latest = {
     patch(paths[1], `check${needle}()`, "validate()") +
     patch(paths[2], "old()", `check${needle.toUpperCase()}()`) +
     patch(longFile, longQuery, longQuery.toLowerCase()) +
-    "diff --git a/rates.txt b/rates.txt\n@@ -8,2 +10,3 @@ surcharge\n" +
-    " surcharge unchanged\n-surcharge retired\n+SURCHARGE active\n+surcharge pending\n" +
+    "diff --git a/rates.txt b/rates.txt\n@@ -8,2 +10,3 @@ base_surcharge\n" +
+    " surcharge率 unchanged\n-surcharge retired\n+SURCHARGE active\n+surcharge pending\n" +
     "diff --git a/raw.txt b/raw.txt\n+surcharge unclassified\n",
 };
 const older = {
@@ -186,6 +186,7 @@ async function check(browser, phone) {
     await query.fill("LedgerZSX");
     await panel.getByText("No matches", { exact: true }).waitFor();
     const matchCase = panel.getByRole("checkbox", { name: "Match case", exact: true });
+    const wholeWords = panel.getByRole("checkbox", { name: "Whole words", exact: true });
     const changedOnly = panel.getByRole("checkbox", { name: "Changed lines only", exact: true });
     const toggle = async (option) => {
       if (phone) await option.tap();
@@ -193,6 +194,7 @@ async function check(browser, phone) {
       await option.focus();
     };
     assert.equal(await matchCase.isChecked(), false);
+    assert.equal(await wholeWords.isChecked(), false);
     assert.equal(await changedOnly.isChecked(), false);
     await query.fill("surcharge");
     await panel.getByText("1 of 6", { exact: true }).waitFor();
@@ -201,6 +203,8 @@ async function check(browser, phone) {
     await hit("rates.txt", "surcharge", "newLine", 12, "5 of 6");
     await toggle(matchCase);
     await hit("rates.txt", "surcharge", "newLine", 12, "4 of 5", matchCase);
+    await toggle(wholeWords);
+    await hit("rates.txt", "surcharge", "newLine", 12, "2 of 3", wholeWords);
     await toggle(changedOnly);
     await hit("rates.txt", "surcharge", "newLine", 12, "2 of 2 · raw patches skipped", changedOnly);
     await matchCase.press("Enter");
@@ -224,6 +228,7 @@ async function check(browser, phone) {
     await show();
     assert.equal(await query.inputValue(), "");
     assert.equal(await matchCase.isChecked(), false);
+    assert.equal(await wholeWords.isChecked(), false);
     assert.equal(await changedOnly.isChecked(), false);
     await query.fill(statement);
     await hit(paths[0], statement, "newLine", 30, "1 of 1");
