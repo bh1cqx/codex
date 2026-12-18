@@ -226,6 +226,7 @@ pub(super) fn hidden_transcript_indices(
                 .downcast_ref::<UserHistoryCell>()
                 .is_some_and(|projected| {
                     projected.message == user_cell.message
+                        && projected.recorded_prompt() == user_cell.recorded_prompt()
                         && projected.text_elements == user_cell.text_elements
                         && projected.local_image_paths == user_cell.local_image_paths
                         && projected.remote_image_urls == user_cell.remote_image_urls
