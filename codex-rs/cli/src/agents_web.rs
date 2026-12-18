@@ -70,6 +70,8 @@ use tokio::net::TcpListener;
 use tokio_tungstenite::WebSocketStream;
 use tokio_tungstenite::tungstenite::Message as DaemonMessage;
 use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
+use tokio_util::task::TaskTracker;
+use tokio_util::task::task_tracker::TaskTrackerToken;
 
 #[cfg(windows)]
 use codex_uds::UnixStream;
@@ -210,6 +212,7 @@ impl ThreadLocks {
 
 struct WebState {
     socket: PathBuf,
+    requests: std::sync::Mutex<TaskTracker>,
     statusline_changes: tokio::sync::watch::Sender<()>,
     cwd: String,
     authority: String,
@@ -236,6 +239,23 @@ struct WebState {
 }
 
 impl WebState {
+    fn admit_request(&self) -> Option<TaskTrackerToken> {
+        let requests = self.requests.lock().unwrap_or_else(|err| err.into_inner());
+        (!requests.is_closed()).then(|| requests.token())
+    }
+
+    #[cfg(any(unix, test))]
+    fn close_if_idle(&self) -> bool {
+        let requests = self.requests.lock().unwrap_or_else(|err| err.into_inner());
+        if !requests.is_empty()
+            || self.downloads.busy()
+            || !self.auto_answers.subscribe().borrow().is_empty()
+        {
+            return false;
+        }
+        requests.close()
+    }
+
     fn new(
         socket: &Path,
         port: u16,
@@ -265,6 +285,7 @@ impl WebState {
         Ok(Self {
             statusline_changes: tokio::sync::watch::channel(()).0,
             socket: socket.to_owned(),
+            requests: std::sync::Mutex::default(),
             cwd: cwd
                 .to_str()
                 .context("session directory must be UTF-8")?
@@ -338,6 +359,9 @@ pub(crate) async fn run(
         cwd,
         codex_home.as_path(),
     )?;
+    #[cfg(unix)]
+    let mut restarts =
+        tokio::signal::unix::signal(tokio::signal::unix::SignalKind::user_defined1())?;
     writeln!(
         std::io::stdout().lock(),
         "Open this private URL in your browser\n{}/#token={token}",
@@ -346,9 +370,19 @@ pub(crate) async fn run(
     drop(token);
     let state = Arc::new(state);
     let auto_answers = auto_answer::start(Arc::clone(&state));
-    let server = axum::serve(listener, routes(state)).await;
+    let server = axum::serve(listener, routes(Arc::clone(&state)));
+    #[cfg(unix)]
+    let server = server.with_graceful_shutdown(async move {
+        while restarts.recv().await.is_some() {
+            if state.close_if_idle() {
+                return;
+            }
+        }
+        std::future::pending::<()>().await;
+    });
+    let result = server.await;
     auto_answers.abort();
-    server?;
+    result?;
     Ok(())
 }
 
@@ -771,6 +805,9 @@ async fn protect_origin(State(state): State<Arc<WebState>>, req: Request, next: 
     if !exact_header(req.headers(), header::HOST, &state.authority) {
         return StatusCode::FORBIDDEN.into_response();
     }
+    let Some(_request) = state.admit_request() else {
+        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+    };
     let mut response = next.run(req).await;
     let headers = response.headers_mut();
     headers.insert(
@@ -850,9 +887,12 @@ async fn upgrade(
         )
             .into_response();
     };
+    let Some(connection) = state.admit_request() else {
+        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+    };
     ws.protocols([PROTOCOL])
         .on_upgrade(move |browser| async move {
-            if let Err(error) = relay(browser, daemon, state).await {
+            if let Err(error) = relay(browser, daemon, state, connection).await {
                 tracing::debug!(%error, "browser connection closed");
             }
         })
@@ -862,7 +902,9 @@ async fn relay(
     mut browser: WebSocket,
     mut daemon: WebSocketStream<UnixStream>,
     state: Arc<WebState>,
+    connection: TaskTrackerToken,
 ) -> anyhow::Result<()> {
+    let tasks = connection.task_tracker();
     let mut tab = BrowserTab {
         terminal_registry: state.fresh_terminals.clone(),
         ..BrowserTab::default()
@@ -997,7 +1039,7 @@ async fn relay(
                             let service=Arc::clone(&state);
                             let archive=matches!(request,side::Request::Archive{..});
                             // Dropping a JoinHandle detaches it. A disconnect must not interrupt a fork between creation and its boundary or rollback.
-                            side_mutation=Some(tokio::spawn(async move{(id,selected,generation,account_generation,archive,side::run(service,home,request,local,settings).await)}));
+                            side_mutation=Some(tasks.spawn(async move{(id,selected,generation,account_generation,archive,side::run(service,home,request,local,settings).await)}));
                         }
                     }
                     Ok(Some(BrowserRequest::StatusLine(id, request))) => {
@@ -1329,7 +1371,7 @@ async fn relay(
                 auto_answer_pending = None;
                 let result = match prepared {
                     Ok(change) if generation == (tab.selection_generation, account_generation) && auto_answer_control::writable(&tab, change.thread) => {
-                        change.apply(Arc::clone(&state)).await
+                        change.apply(Arc::clone(&state), tasks).await
                     }
                     Ok(_) => Err(anyhow::anyhow!("The selected session changed. Reopen the session and try again.")),
                     Err(error) => Err(error),
@@ -1541,7 +1583,7 @@ async fn relay(
                 let (id, owner, scope, prepared, guard) = done?;
                 match prepared {
                     Ok(operation) if scope == (tab.selection_generation, account_generation) && goal_actions::writable(&tab, &owner) => {
-                        goal_change = Some(tokio::spawn(async move {
+                        goal_change = Some(tasks.spawn(async move {
                             let _guard = guard;
                             (id, owner, scope, operation.apply().await)
                         }));
@@ -1569,7 +1611,7 @@ async fn relay(
                     Ok((peer, params, guarded)) if scope.0 == tab.selection_generation && scope.1 == account_generation
                         && scope.3 == tab.queue_turn_activity && edit.selected(&tab)
                         && (scope.2 == tab.checkpoint_activity || guarded) => {
-                        queue_write = Some(tokio::spawn(async move {
+                        queue_write = Some(tasks.spawn(async move {
                             let _guard = guard;
                             queue_edit::save(peer, params, &id).await
                         }));
@@ -1586,7 +1628,7 @@ async fn relay(
                 let (id,scope,review)=done?;
                 match review {
                     Ok(checked) if scope==(tab.selection_generation,account_generation,tab.checkpoint_activity) && checked.selected(&tab)=>{
-                        let source=checked.source();let task=tokio::spawn(checked.run());
+                        let source=checked.source();let task=tasks.spawn(checked.run());
                         directory_results.spawn(async move{(id,source,scope,task.await)});
                     }
                     Ok(_)=>browser.send(BrowserMessage::text(rpc_error(Some(&id),-32602,"The selected session changed. Review its directory again."))).await?,
@@ -1606,7 +1648,7 @@ async fn relay(
                     Ok(_) if tab.checkpoint_activity != activity => browser.send(BrowserMessage::text(session_revert::error(&id, session_revert::CHANGED))).await?,
                     Ok(peer) if scope == (tab.selection_generation, account_generation) && request.selected(&tab) => {
                         // A browser disconnect cannot cancel a native history change already dispatched.
-                        reverting = Some(tokio::spawn(async move {
+                        reverting = Some(tasks.spawn(async move {
                             let _guard = guard;
                             request.apply(peer, &id).await
                         }));
