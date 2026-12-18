@@ -18,7 +18,6 @@ use crate::inline_visualization::MessageVisualizations;
 use crate::legacy_core::config::Config;
 use codex_app_server_protocol::Thread;
 use codex_app_server_protocol::ThreadItemPayload;
-use codex_app_server_protocol::UserInput;
 use codex_protocol::ThreadId;
 use codex_protocol::items::UserMessageItem;
 use ratatui::style::Stylize as _;
@@ -273,17 +272,7 @@ fn item_to_cells(
             if crate::stream_retry::is_carrier_input(client_id.as_deref(), &content) {
                 return cells;
             }
-            if content.iter().any(|input| {
-                matches!(
-                    input,
-                    UserInput::Audio { .. } | UserInput::LocalAudio { .. }
-                )
-            }) {
-                tracing::warn!(
-                    user_message_id = id,
-                    "audio user inputs are not supported by the TUI and will be omitted"
-                );
-            }
+            let recorded_prompt = crate::user_prompt::recorded_prompt_text(&content).map(Arc::from);
             let item = UserMessageItem {
                 id,
                 client_id,
@@ -309,6 +298,7 @@ fn item_to_cells(
                 item.image_urls(),
             );
             let cell = cell
+                .with_recorded_prompt(recorded_prompt)
                 .with_async_replies(replies, cwd)
                 .with_cloud_prompt_id(Some(item.client_id.unwrap_or(item.id)));
             cells.push(Arc::new(cell));
