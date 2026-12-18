@@ -97,6 +97,15 @@ async function verify(browser, mobile) {
     );
     await unpaired.getByText("Question", { exact: true }).waitFor();
     await unpaired.getByText("Answer", { exact: true }).waitFor();
+    await p.locator("#open-turn-outline").click();
+    const outline = p.locator("#navigator[open]");
+    await outline.locator("#navigator-search").fill("Elsewhere");
+    await outline.getByRole("option", { name: /Elsewhere/ }).click();
+    await outline.waitFor({ state: "hidden" });
+    assert(await unpaired.locator(".question-answer").evaluate(answer => {
+      const [hit] = CSS.highlights?.get("conversation-find") ?? [];
+      return hit?.toString() === "Elsewhere" && answer.contains(hit.startContainer);
+    }));
     const copied = await unpaired.evaluate(async (box) => {
       const { selectionMarkdown } = await import("/copy-markdown.js");
       const range = document.createRange();
