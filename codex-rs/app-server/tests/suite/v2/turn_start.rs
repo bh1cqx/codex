@@ -947,6 +947,7 @@ async fn each_scheduled_run_has_its_own_prompt_after_restart(view: TurnItemsView
         .send_thread_turns_list_request(ThreadTurnsListParams {
             thread_id: thread.id,
             defer_images: false,
+            omit_audio_data: false,
             cursor: None,
             limit: None,
             sort_direction: None,
@@ -3797,6 +3798,7 @@ async fn run_turn_start_exec_approval_rejection_v2(
         .send_thread_turns_list_request(ThreadTurnsListParams {
             thread_id: thread.id,
             defer_images: false,
+            omit_audio_data: false,
             cursor: None,
             limit: None,
             sort_direction: None,
