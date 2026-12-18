@@ -233,6 +233,12 @@ async function check(
       name: "Review history and recover…",
     });
     const open = action === "blocked-run" ? recoveryActions.last() : recoveryActions;
+    if (action === "fork") {
+      await open.waitFor();
+      await page.locator("#history").focus();
+      await page.keyboard.press("Alt+a");
+      await expect(page.locator("#full-history")).toBeVisible();
+    }
     if (action === "menu") {
       await expect(page.locator("#messages .turn-error")).toHaveText(
         "Different request error",
@@ -604,6 +610,7 @@ async function check(
       await expect(
         page.locator('[data-turn-start="' + turns[1].id + '"]'),
       ).toBeFocused();
+      await expect(page.locator("#full-history")).toBeHidden();
       await hit(open);
       await select.selectOption(turns[1].id);
       await hit(dialog.getByRole("button", { name: "Fork before this turn" }));
