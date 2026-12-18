@@ -1,5 +1,6 @@
 //! Apply Git's built-in check-in conversions to bounded working file contents.
 
+use super::Encoding;
 use super::Entry;
 use super::FILE_BYTES;
 use super::Git;
@@ -34,10 +35,23 @@ fn meaningful_encoding(value: &str) -> bool {
 }
 
 impl Settings {
-    pub(super) fn needs_decoding(&self, name: &str) -> bool {
+    pub(super) fn preview_encoding(&self, name: &str) -> Option<Encoding> {
+        let Some(attrs) = self.attrs.get(name) else {
+            return Some(Encoding::Utf8);
+        };
+        if !meaningful_encoding(&attrs[4]) {
+            Some(Encoding::Utf8)
+        } else if self.has_filter(name) {
+            None
+        } else {
+            Encoding::from_git(&attrs[4])
+        }
+    }
+
+    pub(super) fn has_ident(&self, name: &str) -> bool {
         self.attrs
             .get(name)
-            .is_some_and(|attrs| meaningful_encoding(&attrs[4]))
+            .is_some_and(|values| values[3] == "set")
     }
 
     pub(super) fn has_filter(&self, name: &str) -> bool {
@@ -151,24 +165,21 @@ impl Settings {
         if !bytes.is_empty() && meaningful_encoding(encoding) {
             let be = bytes.starts_with(&[0xfe, 0xff]);
             let le = bytes.starts_with(&[0xff, 0xfe]);
-            if encoding.eq_ignore_ascii_case("UTF-16") {
-                ensure!(be || le, "Expected a UTF-16 byte order mark.");
-            }
-            if ["UTF-16LE", "UTF-16BE"]
-                .iter()
-                .any(|e| encoding.eq_ignore_ascii_case(e))
-            {
-                ensure!(!be && !le, "Unexpected UTF-16 byte order mark.");
-            }
-            let mut command = tokio::process::Command::new("/usr/bin/iconv");
-            // Git reads its UTF-16LE-BOM alias with the system UTF-16 converter.
-            let input_encoding = if encoding.eq_ignore_ascii_case("UTF-16LE-BOM")
-                || encoding.eq_ignore_ascii_case("UTF16LE-BOM")
-            {
-                "UTF-16"
-            } else {
-                encoding
+            let input_encoding = match Encoding::from_git(encoding) {
+                Some(Encoding::Utf16) => {
+                    ensure!(be || le, "Expected a UTF-16 byte order mark.");
+                    encoding
+                }
+                Some(Encoding::Utf16Le | Encoding::Utf16Be) => {
+                    ensure!(!be && !le, "Unexpected UTF-16 byte order mark.");
+                    encoding
+                }
+                // Git reads its UTF-16LE-BOM alias with the system UTF-16 converter.
+                Some(Encoding::Utf16LeBom) => "UTF-16",
+                Some(Encoding::Latin1) => "ISO-8859-1",
+                _ => encoding,
             };
+            let mut command = tokio::process::Command::new("/usr/bin/iconv");
             command
                 .env_clear()
                 .args(["-f", input_encoding, "-t", "UTF-8"]);
