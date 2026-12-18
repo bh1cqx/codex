@@ -21,6 +21,7 @@ async function check(browser) {
   context.setDefaultTimeout(5000);
   const [a, b, c, d] = ids;
   const writes = [], lookedUp = new Set();
+  let legacyIdLookup = false;
   let owner = "a", catalogIds = ids, shared = [], socket, moveError;
   let accountPrincipal = true, ambiguousOwnerChecks = 0;
   const unsupported = { code: -32602, message: "unknown variant section_position" };
@@ -45,6 +46,8 @@ async function check(browser) {
       } else if (method === "thread/list") {
         if (params.sectionId && sectionError) {
           peer.send(JSON.stringify({ id, error: sectionError }));
+        } else if (legacyIdLookup && params.includedThreadIds && params.sourceKinds?.length) {
+          peer.send(JSON.stringify({ id, error: { code: -32602, message: "Unsupported source filter for ID lookup" } }));
         } else {
           const catalog = rows();
           const source = params.sectionId ? shared.map((key) => catalog.find((row) => row.id === key)) : catalog;
@@ -94,12 +97,14 @@ async function check(browser) {
     await order(page, [first, third]);
 
     catalogIds = [...newerIds, ...ids];
+    legacyIdLookup = true;
     lookedUp.clear();
     await page.reload();
     await order(page, [first, third]);
     assert(lookedUp.has(first) && lookedUp.has(third), "Older device pins are checked against the saved catalog");
     await expect(entry(page, second)).toHaveCount(0);
     catalogIds = ids;
+    legacyIdLookup = false;
 
     owner = "b";
     socket.send(JSON.stringify({ method: "account/updated", params: {} }));
@@ -125,12 +130,18 @@ async function check(browser) {
     socket.send(JSON.stringify({ method: "account/updated", params: {} }));
     await order(page, [first, third]);
 
-    sectionError = { code: -32603, message: "Temporary list failure" };
-    await page.reload();
     const retry = page.getByRole("button", { name: "Retry loading sessions" });
-    await expect(retry).toBeVisible();
-    await expect(page.locator(".session-row")).toHaveCount(0);
-    sectionError = unsupported;
+    for (const failure of [
+      { code: -32603, message: "Temporary list failure" },
+      { code: -32602, message: "unknown field `otherFilter`, expected one of `cursor`, `sectionId`" },
+      { code: -32600, message: "Thread sections are temporarily unavailable" },
+    ]) {
+      sectionError = failure;
+      await page.reload();
+      await expect(retry, failure.message).toBeVisible();
+      await expect(page.locator(".session-row")).toHaveCount(0);
+    }
+    sectionError = { code: -32601, message: "Thread sections is not supported by the cloud backend yet." };
     await retry.click();
     await order(page, [first, third]);
 
