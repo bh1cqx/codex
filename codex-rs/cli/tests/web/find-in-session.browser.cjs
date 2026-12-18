@@ -575,6 +575,61 @@ async function check(browser, phone) {
     await p.close();
   }
 }
+async function repeatedAttempts(browser) {
+  const page = await browser.newPage();
+  const owner = { ...first, historyMode: "legacy" };
+  const earlier = turn("reused", "Cobalt from the earlier attempt.");
+  const later = turn("reused", "Cobalt from the later attempt.");
+  let peer;
+  try {
+    await fixture([owner.id], ({ id, method, peer: socket }) => {
+      if (method !== "thread/resume" && method !== "thread/read") return false;
+      peer = socket;
+      socket.send(JSON.stringify({ id, result: {
+        thread: owner, initialTurnsPage: { data: [later, earlier], nextCursor: null },
+      } }));
+      return true;
+    })(page);
+    await page.goto(origin + "/?thread=" + owner.id + "#token=test");
+    const popup = page.locator("#navigator[open]");
+    const open = page.locator("#find-prompt");
+    const search = popup.locator("#navigator-search");
+    const expected = earlier.items[0].text;
+    const results = popup.getByRole("option");
+    await page.locator("#messages").getByText(expected, { exact: true }).waitFor();
+    await open.click();
+    await search.fill("Cobalt");
+    await results.filter({ hasText: expected }).waitFor();
+    async function attempt(text) {
+      const next = turn("reused", text);
+      for (const [method, status] of [["turn/started", "inProgress"], ["turn/completed", "completed"]]) {
+        peer.send(JSON.stringify({ method, params: { threadId: owner.id, turn: { ...next, status } } }));
+      }
+      await page.locator("#messages").getByText(text, { exact: true }).waitFor();
+    }
+    async function checkFocus() {
+      await popup.waitFor({ state: "hidden" });
+      assert.equal(await page.locator("#messages .message:focus .rich").innerText(), expected);
+      assert(await page.evaluate(() => {
+        if (!CSS.highlights) return true;
+        const [range] = CSS.highlights.get("conversation-find") ?? [];
+        return range?.toString() === "Cobalt" && document.activeElement.contains(range.startContainer);
+      }));
+    }
+    await attempt("Cobalt from the third attempt.");
+    await results.filter({ hasText: expected }).click();
+    await checkFocus();
+    await attempt("Cobalt from the fourth attempt.");
+    await open.click();
+    assert.equal(await search.inputValue(), "Cobalt");
+    assert.equal(await popup.locator('[aria-selected="true"] strong').innerText(), expected);
+    await search.press("Enter");
+    await checkFocus();
+  } finally {
+    await page.close();
+  }
+}
+
 async function selectionFromHeader(browser, phone) {
   const page = await browser.newPage({
     viewport: { width: phone ? 390 : 1360, height: 820 },
@@ -724,6 +779,7 @@ async function selectionFromHeader(browser, phone) {
     process.argv.includes("--webkit") ? webkit : chromium
   ).launch();
   try {
+    await repeatedAttempts(browser);
     for (const phone of [false, true]) {
       await check(browser, phone);
       await selectionFromHeader(browser, phone);
