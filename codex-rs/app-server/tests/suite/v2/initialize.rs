@@ -57,12 +57,16 @@ async fn initialize_uses_client_info_name_as_originator() -> Result<()> {
     };
     let InitializeResponse {
         user_agent,
+        server_version,
+        build_commit,
         codex_home: response_codex_home,
         platform_family,
         platform_os,
     } = to_response::<InitializeResponse>(response)?;
 
     assert!(user_agent.starts_with("codex_vscode/"));
+    assert_eq!(server_version, None);
+    assert_eq!(build_commit, None);
     assert_eq!(response_codex_home, expected_codex_home);
     assert_eq!(platform_family, std::env::consts::FAMILY);
     assert_eq!(platform_os, std::env::consts::OS);
@@ -136,7 +140,7 @@ async fn initialize_codex_backend_does_not_override_originator() -> Result<()> {
 }
 
 #[tokio::test]
-async fn initialize_respects_originator_override_env_var() -> Result<()> {
+async fn web_initialize_reports_server_version_with_originator_override() -> Result<()> {
     let responses = Vec::new();
     let server = create_mock_responses_server_sequence_unchecked(responses).await;
     let codex_home = TempDir::new()?;
@@ -149,7 +153,7 @@ async fn initialize_respects_originator_override_env_var() -> Result<()> {
         .without_auto_env()
         .with_env_overrides(&[(
             "CODEX_INTERNAL_ORIGINATOR_OVERRIDE",
-            Some("codex_originator_via_env_var"),
+            Some("sdk/4.2.1 editor"),
         )])
         .build()
         .await?;
@@ -157,8 +161,8 @@ async fn initialize_respects_originator_override_env_var() -> Result<()> {
     let message = timeout(
         DEFAULT_READ_TIMEOUT,
         mcp.initialize_with_client_info(ClientInfo {
-            name: "codex_vscode".to_string(),
-            title: Some("Codex VS Code Extension".to_string()),
+            name: "codex_agents_web".to_string(),
+            title: None,
             version: "0.1.0".to_string(),
         }),
     )
@@ -169,12 +173,15 @@ async fn initialize_respects_originator_override_env_var() -> Result<()> {
     };
     let InitializeResponse {
         user_agent,
+        server_version,
         codex_home: response_codex_home,
         platform_family,
         platform_os,
+        ..
     } = to_response::<InitializeResponse>(response)?;
 
-    assert!(user_agent.starts_with("codex_originator_via_env_var/"));
+    assert!(user_agent.starts_with("sdk/4.2.1 editor/"));
+    assert_eq!(server_version.as_deref(), Some(env!("CARGO_PKG_VERSION")));
     assert_eq!(response_codex_home, expected_codex_home);
     assert_eq!(platform_family, std::env::consts::FAMILY);
     assert_eq!(platform_os, std::env::consts::OS);
