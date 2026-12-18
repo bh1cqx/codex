@@ -12127,7 +12127,7 @@ function newerActivity(previous, candidate) {
   return at == null || before == null || at >= before;
 }
 
-function activityPreview(item) {
+function activityPreview(item, progress) {
   const command =
     item.type === "commandExecution" ? commandSummary(item) : null;
   let title = command?.title ?? toolTitle(item);
@@ -12140,6 +12140,8 @@ function activityPreview(item) {
     title = lastActivityLine(text).replace(/^#+\s*|\*\*|__|`/g, "");
   } else if (item.type === "commandExecution") {
     output = lastActivityLine(item.aggregatedOutput ?? item.webOutputTail ?? "");
+  } else if (progress) {
+    output = lastActivityLine(progress.message);
   } else if (item.type === "fileChange") {
     const file = item.changes?.at(-1);
     title = file && fileChangePaths(file).filter(Boolean).at(-1)?.path;
@@ -12156,7 +12158,7 @@ function activityPreview(item) {
 }
 const toolChoices = new Map(),
   groupChoices = new Map();
-let disclosureThread, previousLiveTurn;
+let disclosureThread, previousLiveTurn, previousMcpProgress;
 
 function latestExecutingTool(turn) {
   if (!turn || turn.status !== "inProgress" || turn.id !== state.activeTurnId)
@@ -12246,8 +12248,22 @@ function restoreCommandOutput(box) {
     delete box.outputPosition;
   }
 }
-function applyToolDisclosure(node, key, { live }) {
+function applyToolDisclosure(node, key, { live, progress }) {
   node.dataset.disclosureKey = key;
+  if (progress) {
+    if (!node.progressLabel) {
+      const label = el("span", "tool-progress");
+      label.dir = "auto";
+      label.setAttribute("role", "status");
+      node.querySelector(".tool-title").append(label);
+      node.progressLabel = label;
+    }
+    if (node.progressLabel.firstChild?.data !== progress.message)
+      node.progressLabel.textContent = progress.message;
+  } else if (node.progressLabel) {
+    node.progressLabel.remove();
+    delete node.progressLabel;
+  }
   const open = toolChoices.get(key) ?? live;
   const command = node.dataset.itemType === "commandExecution";
   if (
@@ -12433,6 +12449,7 @@ function addActivityRun(entries, rows, mode) {
             row.key === before[i].key &&
             sameRowVersion(row.version, before[i].version) &&
             row.toolState?.live === before[i].toolState?.live &&
+            row.toolState?.progress === before[i].toolState?.progress &&
             row.activity[activityOrder] === before[i].order,
         )
       )
@@ -12443,9 +12460,11 @@ function addActivityRun(entries, rows, mode) {
         toolState,
         order: activity[activityOrder],
       }));
-      const latestRow = rows.reduce((best, row) =>
-        newerActivity(best.activity, row.activity) ? row : best,
-      );
+      const latestRow = rows.reduce((best, row) => {
+        const previous = best.toolState?.progress ?? best.activity;
+        const candidate = row.toolState?.progress ?? row.activity;
+        return newerActivity(previous, candidate) ? row : best;
+      });
       const summary = box.firstElementChild;
       const { count, issues } = activityBreakdown(rows);
       if (summary.children[1].textContent !== count)
@@ -12454,11 +12473,12 @@ function addActivityRun(entries, rows, mode) {
       if (issue.textContent !== issues) issue.textContent = issues;
       issue.hidden = !issues;
       const latest = latestRow.activity;
-      const previewKey = latest.type === "turnDiff" ? latest.diff : latest;
+      const progress = latestRow.toolState?.progress;
+      const previewKey = progress ?? (latest.type === "turnDiff" ? latest.diff : latest);
       if (box.latestKey !== latestRow.key || box.previewKey !== previewKey) {
         box.latestKey = latestRow.key;
         box.previewKey = previewKey;
-        const preview = activityPreview(latest);
+        const preview = activityPreview(latest, progress);
         summary.lastElementChild.textContent = preview;
         summary.lastElementChild.title = preview;
       }
@@ -13689,6 +13709,7 @@ function renderHistory(changedThread) {
     previousQuestions === state.observedQuestions &&
     previousSubmittedQuestions === state.submittedQuestions &&
     previousUnconfirmedQuestions === state.unconfirmedQuestions &&
+    previousMcpProgress === state.mcpProgress &&
     previousQuestionAvailability === availability &&
     previousGroupMode === groupMode &&
     previousPinPrompt === pinPrompt &&
@@ -13727,6 +13748,7 @@ function renderHistory(changedThread) {
   previousGroupMode = groupMode;
   previousPinPrompt = pinPrompt;
   previousLiveTurn = liveTurn;
+  previousMcpProgress = state.mcpProgress;
   const entries = [];
   const hooks = new Map();
   for (const run of state.hookRuns) {
@@ -13776,6 +13798,9 @@ function renderHistory(changedThread) {
     const retryError = isStreamRetryError(turn, turn.error?.message);
     const liveTool =
       liveTurn === turn.id ? latestExecutingTool(turn)?.id : undefined;
+    const mcpProgress =
+      turn.status === "inProgress" && (turn.nativeTurnId ?? turn.id) === state.activeTurnId
+        ? state.mcpProgress : null;
     const finished = ["completed", "failed", "interrupted"].includes(
       turn.status,
     );
@@ -13947,7 +13972,12 @@ function renderHistory(changedThread) {
           activities.push({
             ...entry,
             activity: item,
-            toolState: { live: Boolean(liveTool && item.id === liveTool) },
+            toolState: {
+              live: Boolean(liveTool && item.id === liveTool),
+              progress:
+                mcpProgress && item.type === "mcpToolCall" && isExecutingTool(item)
+                  ? mcpProgress.get(item.id) : undefined,
+            },
           });
       }
     }
