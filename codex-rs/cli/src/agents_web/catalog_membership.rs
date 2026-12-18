@@ -1,6 +1,7 @@
 use super::DaemonEnvelope;
 use super::DaemonRpc;
 use anyhow::Context;
+use anyhow::ensure;
 use codex_app_server_protocol::RequestId;
 use codex_app_server_protocol::ThreadLoadedListResponse;
 use codex_app_server_protocol::rpc::JSONRPCRequest;
@@ -139,6 +140,82 @@ async fn indexed_ids(
     current: bool,
 ) -> anyhow::Result<HashSet<ThreadId>> {
     listed_ids(&indexed_page(peer, ids, sources, current).await?, ids)
+}
+
+pub(super) async fn check_saved_membership(
+    peer: &mut DaemonRpc,
+    thread: ThreadId,
+    parent: Option<&str>,
+    cwd: Option<&Path>,
+) -> anyhow::Result<()> {
+    match peer.account_lookup {
+        AccountLookup::Indexed => {
+            super::auto_answer_control::check_membership(peer, thread, parent).await
+        }
+        AccountLookup::Paged => tokio::time::timeout(
+            std::time::Duration::from_secs(30),
+            check_paged_membership(peer, thread, parent, cwd),
+        )
+        .await
+        .context("Checking this session’s account took too long. Try again.")?,
+        AccountLookup::Unavailable => {
+            anyhow::bail!("This daemon cannot verify the session’s account.")
+        }
+    }
+}
+
+async fn check_paged_membership(
+    peer: &mut DaemonRpc,
+    thread: ThreadId,
+    parent: Option<&str>,
+    cwd: Option<&Path>,
+) -> anyhow::Result<()> {
+    let thread = thread.to_string();
+    let mut params = json!({"archived":false,"useStateDbOnly":true,"currentAccountOnly":true,"limit":100,"modelProviders":[]});
+    if let Some(cwd) = cwd {
+        params["cwd"] = json!(cwd);
+    }
+    if let Some(parent) = parent {
+        params["attachedToThreadId"] = json!(parent);
+    }
+    for sources in [
+        &[][..],
+        &["cli", "vscode", "exec", "appServer", "subAgent", "unknown"][..],
+    ] {
+        params["sourceKinds"] = json!(sources);
+        params["cursor"] = Value::Null;
+        let mut cursors = HashSet::new();
+        loop {
+            let page = peer.call("thread/list", params.clone()).await?;
+            let rows = page["data"]
+                .as_array()
+                .filter(|rows| rows.len() <= 100)
+                .context("Invalid session list.")?;
+            if rows
+                .iter()
+                .any(|row| row["id"] == thread && row["attachedToThreadId"].as_str() == parent)
+            {
+                return Ok(());
+            }
+            let next = page.get("nextCursor").context("Invalid session cursor.")?;
+            if next.is_null() {
+                break;
+            }
+            let cursor = next
+                .as_str()
+                .filter(|cursor| !cursor.is_empty())
+                .context("Invalid session cursor.")?;
+            ensure!(
+                cursors.insert(cursor.to_owned()),
+                "Repeated session cursor."
+            );
+            params["cursor"] = json!(cursor);
+        }
+        if parent.is_some() {
+            break;
+        }
+    }
+    anyhow::bail!("This session is not in the active account’s saved session list.")
 }
 
 pub(super) async fn has_main(peer: &mut DaemonRpc, id: ThreadId) -> anyhow::Result<bool> {
