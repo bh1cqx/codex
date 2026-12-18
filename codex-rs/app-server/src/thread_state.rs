@@ -274,6 +274,13 @@ impl ThreadState {
         self.live_thread_projection.current_turn_id()
     }
 
+    /// Inline reviews record the delegate ID and finish under the parent turn ID.
+    pub(crate) fn forwarded_turn_for(&self, parent_id: &str) -> Option<&str> {
+        self.forwarded_turn_id
+            .as_deref()
+            .filter(|_| self.last_started_turn_id.as_deref() == Some(parent_id))
+    }
+
     pub(crate) fn live_thread_projection(&self) -> &LiveThreadProjection {
         &self.live_thread_projection
     }
