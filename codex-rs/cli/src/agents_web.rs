@@ -56,6 +56,8 @@ use sha2::Sha256;
 use std::borrow::Cow;
 use std::collections::HashMap;
 use std::collections::HashSet;
+use std::io::IsTerminal;
+use std::io::Read;
 use std::io::Write;
 use std::net::Ipv4Addr;
 use std::path::Path;
@@ -292,12 +294,42 @@ impl WebState {
     }
 }
 
-pub(crate) async fn run(socket_path: &Path, port: u16, cwd: &Path) -> anyhow::Result<()> {
+fn read_launch_token(reader: impl Read) -> anyhow::Result<String> {
+    let mut input = String::new();
+    // A 32-byte token takes 43 base64url characters, with an optional line ending.
+    reader.take(46).read_to_string(&mut input)?;
+    let token = input
+        .strip_suffix("\r\n")
+        .or_else(|| input.strip_suffix('\n'))
+        .unwrap_or(&input);
+    let mut bytes = [0; 32];
+    anyhow::ensure!(
+        token.len() == 43 && URL_SAFE_NO_PAD.decode_slice(token, &mut bytes).is_ok(),
+        "Expected one unpadded base64url token encoding 32 bytes on stdin."
+    );
+    Ok(token.to_owned())
+}
+
+pub(crate) async fn run(
+    socket_path: &Path,
+    port: u16,
+    cwd: &Path,
+    web_token_stdin: bool,
+) -> anyhow::Result<()> {
+    let token = if web_token_stdin {
+        let stdin = std::io::stdin();
+        anyhow::ensure!(
+            !stdin.is_terminal(),
+            "Pipe the private browser token to stdin."
+        );
+        read_launch_token(stdin.lock())?
+    } else {
+        URL_SAFE_NO_PAD.encode(rand::random::<[u8; 32]>())
+    };
     connect_daemon(socket_path).await.with_context(|| {
         format!("cannot connect to the shared daemon at {}; start it with `codex app-server daemon start`", socket_path.display())
     })?.close(None).await?;
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, port)).await?;
-    let token = URL_SAFE_NO_PAD.encode(rand::random::<[u8; 32]>());
     let codex_home = codex_core::config::find_codex_home()?;
     let state = WebState::new(
         socket_path,
