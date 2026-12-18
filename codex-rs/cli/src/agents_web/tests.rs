@@ -38,7 +38,8 @@ async fn serves_javascript_modules_at_their_exact_paths() -> anyhow::Result<()> 
             "/file-citations.js",
             include_bytes!("file-citations.js").as_slice(),
         ),
-        ("/diff-patch.js", include_bytes!("diff-patch.js").as_slice()),
+        ("/diff-patch.js", include_bytes!("patch-view.js").as_slice()),
+        ("/patch-view.js", include_bytes!("patch-view.js").as_slice()),
         ("/questions.js", include_bytes!("questions.js").as_slice()),
         (
             "/terminal-panel.js",
