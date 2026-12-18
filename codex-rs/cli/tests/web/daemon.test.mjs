@@ -4843,6 +4843,41 @@ test("stops a cycle in earlier history and resumes from the same page on retry",
   );
 });
 
+test("live MCP progress belongs to the attached session and its current account", async (t) => {
+  const item = { id: "read", type: "mcpToolCall", server: "reports", tool: "read", status: "inProgress" };
+  const live = turn("report", [item], "inProgress");
+  const { client, peer } = await fixture(t, (p, q) => {
+    if (q.method !== "thread/resume") return false;
+    p.respond(q, {
+      thread: row(q.params.threadId, 1, { status: { type: "active", activeFlags: [] } }),
+      initialTurnsPage: page([live]),
+    });
+    return true;
+  });
+  const report = (threadId, message) => peer.notify("item/mcpToolCall/progress", {
+    threadId, turnId: live.id, itemId: item.id, message,
+  });
+  const message = () => client.state.mcpProgress?.get(item.id)?.message;
+
+  await client.openThread("morning");
+  report("morning", "Checking morning totals");
+  assert.equal(message(), "Checking morning totals");
+  await client.openThread("evening");
+  assert.equal(message(), undefined);
+  report("morning", "Morning report ready");
+  assert.equal(message(), undefined);
+  report("evening", "Checking evening totals");
+  assert.equal(message(), "Checking evening totals");
+
+  peer.notify("account/updated", {});
+  assert.equal(message(), undefined);
+  report("evening", "Update before the new snapshot");
+  assert.equal(message(), undefined);
+  await client.openThread("evening");
+  report("evening", "Reading the current account's report");
+  assert.equal(message(), "Reading the current account's report");
+});
+
 test("joins an in-progress snapshot, merges live text once, and steers the displayed turn", async (t) => {
   const { client, peer } = await fixture(t, (p, q) => {
     if (q.method === "thread/resume") {
@@ -6598,6 +6633,7 @@ test("opening a verified fork source keeps the fork until an eligible resume suc
   });
   let held,
     childAccess = true,
+    childResumeFails = false,
     forkedFromId = parent,
     restores = 0;
   const { client, peer } = await fixture(t, (p, q) => {
@@ -6607,6 +6643,10 @@ test("opening a verified fork source keeps the fork until an eligible resume suc
       p.respond(q, page([row(parent, 1, { cwd: "/fixture", source: "cli" })]));
     else if (q.method === "thread/resume" && q.params.threadId === child) {
       restores++;
+      if (childResumeFails) {
+        p.receive({ id: q.id, error: { code: -32000, message: "Fork unavailable" } });
+        return true;
+      }
       const restored = snapshot(child);
       Object.assign(restored.thread, {
         canAcceptDirectInput: childAccess,
@@ -6688,6 +6728,23 @@ test("opening a verified fork source keeps the fork until an eligible resume suc
   await assert.rejects(changedSource, /Writer unavailable/);
   assert.equal(client.sessionOrigin("source"), null);
   assert.equal(client.state.thread.id, child);
+
+  forkedFromId = parent;
+  await client.openThread(child);
+  peer.notify("turn/started", { threadId: child, turn: turn("scan", [
+    { type: "mcpToolCall", id: "read", server: "reports", tool: "read", status: "inProgress" },
+  ], "inProgress") });
+  peer.notify("item/mcpToolCall/progress", {
+    threadId: child, turnId: "scan", itemId: "read", message: "Reading report",
+  });
+  assert.equal(client.state.mcpProgress?.get("read")?.message, "Reading report");
+  held = null;
+  const detached = client.openSessionOrigin("source", parent);
+  await until(() => held);
+  childResumeFails = true;
+  held(true);
+  await assert.rejects(detached, /Fork unavailable/);
+  assert(!client.state.mcpProgress?.has("read"));
 });
 
 const originIds = Array.from(
