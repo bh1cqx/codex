@@ -1643,7 +1643,9 @@ async fn read_evicted_items(
 }
 
 pub(super) fn merge_turn_history_with_active_turn(turns: &mut Vec<Turn>, active_turn: Turn) {
-    turns.retain(|turn| turn.id != active_turn.id);
+    if let Some(index) = turns.iter().rposition(|turn| turn.id == active_turn.id) {
+        turns.remove(index);
+    }
     turns.push(active_turn);
 }
 
