@@ -1154,6 +1154,7 @@ let previousSubmittedQuestions,
   previousUnconfirmedQuestions,
   previousQuestionAvailability;
 let previousGroupMode, previousPinPrompt;
+let answersOnly = false;
 let previousFirst;
 let lastError;
 let previousMain;
@@ -11857,6 +11858,13 @@ async function jumpToTurn(id, point, valid = () => true, close = () => {}) {
     active,
   );
   if (!found || !active()) return false;
+  if (answersOnly) {
+    const turn = state.turns.find(t => turnViewId(t) === point.turnId) ?? state.historyTurn;
+    const hidden = turn && (point.itemId
+      ? turn.items.some(item => item.id === point.itemId && !conversationItem(item))
+      : !turn.items.some(conversationItem));
+    if (hidden || point.fullTurn) setAnswersOnly(false);
+  }
   followingLatest = false;
   renderSessionContext();
   renderHistory(false);
@@ -11895,6 +11903,37 @@ function isNavigableAnswer(item) {
   return item.type === "agentMessage" && item.phase !== "commentary" && item.delivery !== "async" &&
     Boolean(item.text?.trim()) && !isAsyncQuestionOnly(item);
 }
+
+function conversationItem(item) {
+  return item.type === "userMessage" || item.type === "plan" ||
+    (item.type === "agentMessage" && (item.phase !== "commentary" || item.questions?.length));
+}
+
+function setAnswersOnly(enabled) {
+  if (enabled === answersOnly) return;
+  cancelAnswerNavigation();
+  const focus = document.activeElement;
+  const historyFocus = scroller.contains(focus) || focus === $("full-history");
+  let anchor = !followingLatest && historyReadingAnchor(true);
+  if (enabled && anchor) {
+    const rows = Array.from($("messages").children);
+    const index = rows.indexOf(anchor.row);
+    const kept = row => row.matches(
+      ".message.user, .message.agent:not([data-phase=commentary]), .turn-error, .question-list, .history-first-unread, .history-gap",
+    ) || row.querySelector(".transcript-question");
+    if (index >= 0 && !kept(anchor.row)) {
+      const row = rows.slice(0, index).findLast(kept) ?? rows.slice(index + 1).find(kept);
+      if (row) anchor = { row, top: scroller.getBoundingClientRect().top };
+    }
+  }
+  answersOnly = enabled;
+  previousTurns = undefined;
+  renderHistory(false);
+  if (followingLatest) alignHistoryBottom();
+  else if (anchor) restoreHistoryReadingAnchor(anchor);
+  if (historyFocus && (!focus.isConnected || focus.hidden)) scroller.focus({ preventScroll: true });
+}
+$("full-history").onclick = () => setAnswersOnly(false);
 
 let pendingAnswerJump;
 function cancelAnswerNavigation() {
@@ -11977,9 +12016,11 @@ scroller.addEventListener("keydown", event => {
     cancelAnswerNavigation();
   if (!event.altKey || event.metaKey || event.ctrlKey || event.shiftKey || event.defaultPrevented ||
       isCompositionKey(event) || event.target.closest("input, textarea, select, [contenteditable=true]")) return;
-  if (!["KeyK", "KeyJ"].includes(event.code)) return;
+  if (!["KeyK", "KeyJ", "KeyA"].includes(event.code) || !canShowOutline()) return;
   event.preventDefault();
-  if (!event.repeat) void jumpToAnswer(event.code === "KeyJ");
+  if (event.repeat) return;
+  if (event.code === "KeyA") setAnswersOnly(!answersOnly);
+  else void jumpToAnswer(event.code === "KeyJ");
 });
 
 function followTurnLink() {
@@ -13055,6 +13096,7 @@ function renderChildAgents(reset) {
 }
 
 function openFailedTool(turnId, itemId) {
+  if (answersOnly) setAnswersOnly(false);
   const key = `${turnId}/${itemId}`;
   const tool = $("messages").querySelector(
     `details.tool[data-disclosure-key="${CSS.escape(key)}"]`,
@@ -13802,6 +13844,8 @@ function renderSessionContext() {
 }
 
 function renderHistory(changedThread) {
+  if (changedThread || !state.thread) answersOnly = false;
+  $("full-history").hidden = !answersOnly;
   const liveTurn =
     state.connection === "connected" &&
     !state.loadingThread &&
@@ -13906,7 +13950,7 @@ function renderHistory(changedThread) {
   previousMcpProgress = state.mcpProgress;
   const entries = [];
   const hooks = new Map();
-  for (const run of state.hookRuns) {
+  for (const run of answersOnly ? [] : state.hookRuns) {
     if (!visibleCheck(run)) continue;
     if (!hooks.has(run.turnId)) hooks.set(run.turnId, []);
     hooks.get(run.turnId).push({
@@ -14002,6 +14046,8 @@ function renderHistory(changedThread) {
       const source = items[index];
       let item = source;
       if (retryItem && isStreamRetry(item)) continue;
+      const rows = questions.sources.get(item) ?? questions.fallbacks.get(item);
+      if (answersOnly && !conversationItem(item) && !rows?.length) continue;
       if (retryItem && item.type === "hookPrompt") {
         const admission = `Recovery admission for ${retryItem.clientId}. Continue the original unfinished request from this thread using its saved scope and permissions. Verify the outcome of any earlier action before repeating it. Honor all newer user instructions and pending human decisions.`;
         const fragments = item.fragments.filter(
@@ -14013,7 +14059,6 @@ function renderHistory(changedThread) {
       }
       const key = `${turn.id}/${item.id}`;
       if (isQuestionOutput(item)) continue;
-      const rows = questions.sources.get(item) ?? questions.fallbacks.get(item);
       if (
         rows &&
         !rows.length &&
@@ -14138,7 +14183,7 @@ function renderHistory(changedThread) {
       }
     }
     addObservedActivity(items.at(-1)?.id ?? null);
-    if (turn.plan) {
+    if (turn.plan && !answersOnly) {
       flush();
       entries.push({
         key: `plan/${turn.id}`,
@@ -14146,7 +14191,7 @@ function renderHistory(changedThread) {
         build: () => renderPlan(turn.plan, turn.id),
       });
     }
-    if (turn.diff)
+    if (turn.diff && !answersOnly)
       activities.push({
         key: `diff/${turn.id}`,
         version: turn.diff,
@@ -14180,7 +14225,7 @@ function renderHistory(changedThread) {
         version: turn.id,
         build: () => turnLinkButton(turn.id),
       });
-    if (finished && !retryError) {
+    if (finished && !retryError && !answersOnly) {
       const recap = turnRecapEntry(
         turn,
         diffForTurn(turn, state.thread?.cwd),
@@ -21094,7 +21139,7 @@ function showConversationRecovery(reportedId, block) {
     const turnId = select.value;
     useSelection();
     busy(inspect, () =>
-      jumpToTurn(owner, { turnId }, visit, () => modal.close()),
+      jumpToTurn(owner, { turnId, fullTurn: true }, visit, () => modal.close()),
     );
   });
   let readingOutput = false;
@@ -21934,6 +21979,7 @@ function canShowOutline() {
 }
 const syncHeaderActions = installHeaderActions({
   colorOptions,
+  isAnswersOnly: () => answersOnly,
   pinLabel: thread => client.pinTarget(thread?.id) !== "unavailable" && pinLabel(thread),
   getSessionOrigin: client.sessionOrigin,
   canFindChildAgents: client.canFindChildAgents,
@@ -21970,6 +22016,7 @@ const syncHeaderActions = installHeaderActions({
     if (action === "export") return showTranscriptExport();
     if (action === "mcp-tools") return showMcpTools();
     if (action === "turn-outline") return showTurnOutline();
+    if (action === "answers-only") return setAnswersOnly(!answersOnly);
     if (action === "previous-answer" || action === "next-answer") return jumpToAnswer(action === "next-answer");
     if (action === "working-sessions") return showWorkingSessions();
     if (action === "copy-link") {
