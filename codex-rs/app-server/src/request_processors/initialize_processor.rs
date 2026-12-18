@@ -1,5 +1,6 @@
 use axum::http::HeaderValue;
 use codex_analytics::AppServerRpcTransport;
+use codex_build_info::BuildInfo;
 use codex_login::default_client::SetOriginatorError;
 use codex_login::default_client::USER_AGENT_SUFFIX;
 use codex_login::default_client::get_codex_user_agent;
@@ -213,9 +214,15 @@ impl InitializeRequestProcessor {
             }
         }
 
-        let user_agent = get_codex_user_agent();
+        let web_client = name == "codex_agents_web";
         let response = InitializeResponse {
-            user_agent,
+            user_agent: get_codex_user_agent(),
+            server_version: web_client.then(|| env!("CARGO_PKG_VERSION").to_owned()),
+            build_commit: if web_client {
+                BuildInfo::get().git_commit()
+            } else {
+                None
+            },
             codex_home,
             platform_family: std::env::consts::FAMILY.to_string(),
             platform_os: std::env::consts::OS.to_string(),

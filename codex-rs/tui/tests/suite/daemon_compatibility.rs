@@ -72,6 +72,8 @@ impl FeatureOverride {
         let listener = UnixListener::bind(socket.as_path())?;
         let initialize = InitializeResponse {
             user_agent: "daemon-test/0.0.0".into(),
+            server_version: None,
+            build_commit: None,
             codex_home: home.path().try_into()?,
             platform_family: std::env::consts::FAMILY.into(),
             platform_os: std::env::consts::OS.into(),
