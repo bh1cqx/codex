@@ -3,6 +3,7 @@ import test from "node:test";
 import {
   catalogMatchParts,
   exactTerminalNumber,
+  indexedMessageMatches,
   literalSearchRanges,
   loadedMessageMatch,
   messageExcerpt,
@@ -27,6 +28,24 @@ test("literal search returns original non-overlapping Unicode spans", () => {
   assert.deepEqual(literalSearchRanges("ı", "i"), { starts: [], ends: [] });
   assert.deepEqual(literalSearchRanges("aaaaa", "aa"), { starts: [0, 2], ends: [2, 4] });
   assert.deepEqual(literalSearchRanges("anything", ""), { starts: [], ends: [] });
+});
+
+test("indexed conversation search counts all spellings and preserves source offsets", () => {
+  const spans = (text, query) => Array.from(indexedMessageMatches(text, query), m => [m.start, m.end]);
+  assert.deepEqual(spans("🙂 Straße STRASSE Straße", "strasse"), [[3, 9], [10, 17], [18, 24]]);
+  assert.deepEqual(spans("ﬃ FFI ﬃ", "f"), [[0, 1], [2, 3], [3, 4], [6, 7]]);
+  assert.deepEqual(spans("ﬃ FFI ﬃ", "fi"), [[0, 1], [3, 5], [6, 7]]);
+  assert.deepEqual(spans("İ i ı I", "i"), [[0, 1], [2, 3], [6, 7]]);
+  assert.deepEqual(spans("İ i ı I", "\u0307"), [[0, 1]]);
+  assert.deepEqual(spans("ςΣſ", "σσs"), [[0, 3]]);
+  assert.deepEqual(spans("𐐀ab𐐨", "𐐨"), [[0, 2], [4, 6]]);
+  for (const [upper, lower] of [
+    ["\u1c89", "\u1c8a"], ["\ua7cb", "\u0264"],
+    ["\u{10d50}", "\u{10d70}"], ["\u{16ea0}", "\u{16ebb}"],
+  ]) {
+    assert.deepEqual(spans(upper + lower, lower), [[0, upper.length], [upper.length, upper.length + lower.length]]);
+  }
+  assert.deepEqual(spans("anything", ""), []);
 });
 
 test("long wrapped selections retain Unicode case folding and exact offsets", () => {
