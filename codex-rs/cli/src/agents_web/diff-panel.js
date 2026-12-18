@@ -2312,9 +2312,12 @@ export function installDiffPanel({
         ? Boolean(gitReview)
         : !state.hasOlderTurns ||
           (turnScope && state.turns.some((turn) => turn.id === turnId)));
+    const inputChanged = !diff || lastTurns !== input || lastCwd !== cwd;
+    const next = inputChanged ? (git ? input : getDiff(state, turnScope ? turnId : null)) : diff;
     const changed =
-      !diff ||
-      lastTurns !== input ||
+      next !== diff ||
+      // Loading earlier turns can change a scoped patch's ordinal.
+      (turnScope && inputChanged) ||
       lastCwd !== cwd ||
       confirmed !== reviewConfirmed ||
       complete !== reviewComplete;
@@ -2325,11 +2328,9 @@ export function installDiffPanel({
       changed && lastSelection === reference && !pendingJump
         ? readingAnchor(details, picked?.rows)
         : null;
-    if (changed) {
-      diff = git ? input : getDiff(state, turnScope ? turnId : null);
-      lastTurns = input;
-      lastCwd = cwd;
-    }
+    diff = next;
+    lastTurns = input;
+    lastCwd = cwd;
     const { files, other } = diff;
     if (changed) {
       const present = new Set(files.map((file) => file.path));
