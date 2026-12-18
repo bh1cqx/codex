@@ -2742,6 +2742,7 @@ dependencies = [
  "filedescriptor",
  "flate2",
  "futures",
+ "gix-filter",
  "http 1.4.0",
  "image",
  "insta",
