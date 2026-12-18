@@ -538,8 +538,8 @@ async function check(browser, phone) {
     await options.getByText(latest.items[0].text, { exact: true }).waitFor();
     assert.equal(await options.locator("mark").textContent(), "neutral");
     await search.fill("i");
-    await options.getByText(latest.items[0].text, { exact: true }).waitFor();
-    assert.equal(await options.locator("mark").textContent(), "İ");
+    await options.getByText(latest.items[0].text, { exact: true }).first().waitFor();
+    assert.deepEqual(await options.locator("mark").allTextContents(), ["İ", "i"]);
     if (phone) await press(options.first());
     else await search.press("Enter");
     await chooser.waitFor({ state: "hidden" });
@@ -636,7 +636,7 @@ async function reopenOfflineSearch(browser) {
   const page = await browser.newPage();
   const owner = { ...first, historyMode: "legacy" };
   const earlier = turn("first", "Amber in the first sample.");
-  const later = turn("second", "Amber in the second sample.");
+  const later = turn("second", "Amber **amber**. ".repeat(13) + "[Map](hiddenOnly).");
   let peer, offline = false;
   try {
     await fixture([owner.id], ({ id, method, peer: socket }) => {
@@ -660,7 +660,26 @@ async function reopenOfflineSearch(browser) {
     const query = dialog.locator("#navigator-search"), author = dialog.locator("#navigator-author select");
     await open.click();
     await author.selectOption("agentMessage");
+    await query.fill("hiddenOnly");
+    await dialog.getByText("Offline · No matches in loaded messages.").waitFor();
     await query.fill("Amber");
+    const results = dialog.locator("#navigator-list").getByRole("option");
+    await results.nth(24).waitFor();
+    assert.equal(await results.count(), 25);
+    const firstOption = await results.first().elementHandle();
+    await dialog.getByRole("button", { name: "More matches" }).click();
+    await results.nth(26).waitFor();
+    assert(await firstOption.evaluate(node => node.isConnected));
+    await results.nth(25).click();
+    await dialog.waitFor({ state: "hidden" });
+    const last = page.locator('#messages .message[data-item-id="answer-second"] strong').last();
+    assert(await last.evaluate(node => {
+      const [range] = CSS.highlights.get("conversation-find");
+      return range.toString() === "amber" && node.contains(range.startContainer);
+    }));
+    await open.click();
+    assert.equal(await results.count(), 27);
+    assert.equal(await results.nth(25).getAttribute("aria-selected"), "true");
     await dialog.getByRole("option").filter({ hasText: earlier.items[0].text }).click();
     await dialog.waitFor({ state: "hidden" });
     await open.click();
