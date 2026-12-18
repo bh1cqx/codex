@@ -207,6 +207,22 @@ function daemonVersionAtLeast(version, minor) {
   );
 }
 
+function reportedBuild(version, commit, fallback) {
+  const release = [version, fallback].find(value => typeof value === "string" &&
+    /^\d+\.\d+\.\d+(?:-[\da-z.-]+)?(?:\+[\da-z.-]+)?$/i.test(value));
+  const revision = typeof commit === "string" && /^[\da-f]{40}$/i.test(commit)
+    ? commit.toLowerCase() : "";
+  return [release, revision].filter(Boolean).join(" · ");
+}
+
+function legacyDaemonVersion(agent) {
+  if (typeof agent !== "string") return;
+  const [product, ambiguous] = agent.matchAll(/\/([^/\s()]+)(?=\s+\()/g);
+  if (ambiguous) return;
+  if (product) return product[1];
+  if (!agent.includes("(")) return /\/([^/\s()]+)$/.exec(agent)?.[1];
+}
+
 const uuid = /^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/i;
 export function exactSessionId(text) {
   const id = typeof text === "string" ? text.trim() : "";
@@ -1460,6 +1476,7 @@ export function createAgentClient({
   const fixedWindow = "This window is limited to its selected session.";
   const state = {
     connection: "disconnected",
+    runtimeBuilds: null,
     get movingQueue() {
       return Boolean(queueMove && queueMove.id === state.selectedId);
     },
@@ -10222,6 +10239,7 @@ export function createAgentClient({
     acceptsListIds = true;
     verifyLoadedMembership = false;
     daemonVersion = null;
+    state.runtimeBuilds = null;
     catalogMessageExcerptsSupported = false;
     projectListing = null;
     confirmedCatalogIds = null;
@@ -10309,9 +10327,12 @@ export function createAgentClient({
         if (peer !== socket) return;
         // Earlier daemons silently ignore these request filters.
         catalogMessageExcerptsSupported = initialized?.webCatalogMessageExcerpts === true;
-        daemonVersion = /^[^\s/]+\/(\d+)\.(\d+)\.(\d+)(-[^\s(]+)?(?=\s|$)/.exec(
-          initialized?.userAgent ?? "",
-        );
+        const agent = initialized?.userAgent ?? "";
+        daemonVersion = /^[^\s/]+\/(\d+)\.(\d+)\.(\d+)(-[^\s(]+)?(?=\s|$)/.exec(agent);
+        state.runtimeBuilds = {
+          daemon: reportedBuild(initialized?.serverVersion, initialized?.buildCommit, legacyDaemonVersion(agent)),
+          web: reportedBuild(initialized?.webServerVersion, initialized?.webServerBuildCommit),
+        };
         scopedModels = daemonVersionAtLeast(daemonVersion, 169);
         verifyLoadedMembership = daemonVersionAtLeast(daemonVersion, 171);
         legacyReceiptPages = daemonVersion && !verifyLoadedMembership;
