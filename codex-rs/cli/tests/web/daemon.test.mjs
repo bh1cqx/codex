@@ -11683,6 +11683,7 @@ test("offline navigation uses only turns loaded by the current session and accou
     "rollback",
   ]) {
     await t.test(change, async (t) => {
+      const earlier = "\u001fearlier";
       let holdResume = false;
       const { client, peer } = await fixture(t, (p, q) => {
         if (q.method === "thread/resume") {
@@ -11697,12 +11698,15 @@ test("offline navigation uses only turns loaded by the current session and accou
           q.method === "thread/turns/list" &&
           q.params.cursor === "anchor"
         )
-          p.respond(q, page([turn("earlier")]));
+          p.respond(q, page([turn(earlier)]));
         else return;
         return true;
       });
       await client.openThread("one");
-      assert.equal(await client.locateTurn("one", "earlier", "anchor"), true);
+      assert.equal(await client.locateTurn("one", earlier, "anchor"), true);
+      const earlierView = turnViewId(client.state.historyTurn);
+      assert.notEqual(earlierView, earlier);
+      assert.equal(await client.locateTurn("one", earlierView), true);
       if (change === "failed fork")
         await assert.rejects(client.forkSession(), /Cannot fork/);
       if (change === "routing")
@@ -11720,7 +11724,8 @@ test("offline navigation uses only turns loaded by the current session and accou
         retained ? "offline" : "unavailable",
       );
       assert.equal(await client.locateTurn("one", "recent"), retained);
-      assert.equal(await client.locateTurn("one", "earlier"), retained);
+      assert.equal(await client.locateTurn("one", earlier), retained);
+      assert.equal(await client.locateTurn("one", earlierView), retained);
       assert.equal(await client.locateTurn("one", "absent", "anchor"), false);
       assert.equal(await client.locateTurn("another", "recent"), false);
       assert.equal(
