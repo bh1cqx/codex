@@ -33,7 +33,7 @@ async function within(promise, message) {
 async function verifyReconnect(browser) {
   const ctx = await browser.newContext();
   try {
-    let peer, owner = "a".repeat(64), holdOwner, busy = false;
+    let peer, owner = "a".repeat(64), holdOwner, busy = false, downloads = 0;
     let initialize = Promise.withResolvers();
     const oldRead = Promise.withResolvers(),
       releaseOldRead = Promise.withResolvers();
@@ -56,8 +56,10 @@ async function verifyReconnect(browser) {
       return true;
     })(ctx);
     const revision = "first-revision";
-    await ctx.route(origin + "/local-file/download", (route) =>
-      route.fulfill({ status: 503, json: { error: "Download failed before connecting." } }));
+    await ctx.route(origin + "/local-file/download", (route) => {
+      downloads++;
+      return route.fulfill({ status: 503, json: { error: "Download failed before connecting." } });
+    });
     await ctx.route(origin + "/local-file/preview", async (route) => {
       const known = route.request().headers()["x-codex-preview-revision"];
       reads.push(known);
@@ -107,8 +109,26 @@ async function verifyReconnect(browser) {
       holdOwner = paused;
       const before = reads.length;
       busy = true;
+      if (shared) initialize = Promise.withResolvers();
       await peer.close({ code: 1001, reason: "Reconnecting for test" });
       owner = next;
+      if (shared) {
+        const restoreSocket = await within(initialize.promise, "Reconnect did not start");
+        assert(await body.isVisible(), "A verified source disappeared while reconnecting");
+        await dialog.getByText("Offline. Showing the last preview.").waitFor();
+        assert(await original.evaluate((n) => n.isConnected));
+        assert(await dialog.getByRole("button", { name: "Go to line" }).isVisible());
+        await query.fill("Original");
+        await dialog.locator("#file-preview-find-count").getByText("1 of 1").waitFor();
+        await query.fill("words");
+        await dialog.getByRole("button", { name: "Download file" }).click();
+        await dialog.getByText("Reconnect to download this file.").waitFor();
+        assert.equal(downloads, 1);
+        assert(await dialog.getByRole("button", { name: "Retry" }).isHidden());
+        assert.equal(reads.length, before);
+        initialize = null;
+        restoreSocket();
+      }
       await dialog.getByText("Reconnecting to verify file access…").waitFor();
       const respond = await within(paused.promise, "File owner was not checked on reconnect");
       assert(await body.isHidden());
@@ -123,7 +143,7 @@ async function verifyReconnect(browser) {
       if (shared) {
         assert(await original.evaluate((n) => n.isConnected));
         assert.equal(await query.inputValue(), "words");
-        assert(await dialog.locator("#file-preview-stale").isVisible());
+        assert(await dialog.getByText("Could not refresh. Showing the last preview.").isVisible());
       } else {
         assert.equal(await body.textContent(), "");
         assert(await dialog.locator("#file-preview-stale").isHidden());
