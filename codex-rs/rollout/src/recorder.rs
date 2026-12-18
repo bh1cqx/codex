@@ -158,7 +158,7 @@ enum RolloutCmd {
 #[derive(Default)]
 struct RolloutWriterTask {
     // The task, not just its caller, owns the lock until queued file writes finish.
-    _writer_lock: Option<Arc<crate::WriterLockGuard>>,
+    writer_lock: Option<Arc<crate::WriterLockGuard>>,
     /// Only the recorder that creates the rollout can publish its first metadata line.
     creation_meta_flushed: Option<AtomicBool>,
     handle: Mutex<Option<JoinHandle<()>>>,
@@ -1003,7 +1003,7 @@ impl RolloutRecorder {
                     open_rollout_for_append(path.as_path(), writer_lock.clone()).await?;
                 RolloutWriterState {
                     writer_task: Arc::new(RolloutWriterTask {
-                        _writer_lock: writer_lock,
+                        writer_lock,
                         ..Default::default()
                     }),
                     writer: Some(JsonlWriter { file }),
@@ -1781,7 +1781,7 @@ impl RolloutWriterState {
     ) -> Self {
         Self {
             writer_task: Arc::new(RolloutWriterTask {
-                _writer_lock: writer_lock,
+                writer_lock,
                 creation_meta_flushed: Some(AtomicBool::new(false)),
                 ..Default::default()
             }),
@@ -1950,6 +1950,17 @@ impl RolloutWriterState {
         let mut written_count = 0usize;
         let mut write_result = Ok(());
         for item in &self.pending_items {
+            if let Some(codex_protocol::protocol::EventMsg::TurnStarted(event)) = item.event_msg()
+                && let Some(lock) = &self.writer_task.writer_lock
+            {
+                let lock = Arc::clone(lock);
+                let turn_id = event.turn_id.clone();
+                if let Err(err) =
+                    tokio::task::spawn_blocking(move || lock.record_turn_start(&turn_id)).await
+                {
+                    warn!("failed to record writer turn: {err}");
+                }
+            }
             match self.ordinal_state.current() {
                 Ok(ordinal) => match writer.write_rollout_item(item, ordinal).await {
                     Ok(()) => self.ordinal_state.advance(),
