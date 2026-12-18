@@ -35,6 +35,9 @@ import {
   SESSION_COLORS,
   matchesSessionColor,
   reasoningPreview,
+  repeatedTurn,
+  repeatedTurnNotice,
+  turnViewId,
   recency,
   sessionTime,
   slackRecipientList,
@@ -1404,15 +1407,18 @@ function turnLinkButton(turnId) {
     state.mainId === main &&
     state.selectedId === owner &&
     canLinkTurn();
-  const action = button("", "turn-link", () => {
-    if (current())
-      void copyText(
+  const action = button("", "turn-link", async () => {
+    try {
+      if (!current()) return;
+      await client.requireUniqueTurn(owner, turnId);
+      if (current()) await copyText(
         sessionUrl(main, owner === main ? null : owner, turnId).href,
         "Turn link copied",
         "Copy this turn link",
         false,
         current,
       );
+    } catch (error) { if (current()) showError(error); }
   });
   action.title = "Copy link to this turn";
   action.setAttribute("aria-label", action.title);
@@ -2418,7 +2424,7 @@ function diffForTurn(turn, cwd) {
 function currentDiff(snapshot = state, turnId = null) {
   const { turns, thread } = snapshot;
   if (turnId) {
-    const turn = turns.find((t) => t.id === turnId);
+    const turn = turns.find((t) => turnViewId(t) === turnId);
     return turn ? diffForTurn(turn, thread?.cwd) : { files: [], other: [] };
   }
   if (turns !== diffTurns || thread?.cwd !== diffCwd) {
@@ -11567,14 +11573,19 @@ function firstUnreadFor(threadId) {
   return capturedUnread?.id === threadId ? capturedUnread.position : null;
 }
 let projectedHistory;
+const earlierAttemptViews = new WeakMap();
+function transcriptTurn(turn) {
+  const id = turnViewId(turn);
+  if (id === turn.id) return turn;
+  if (!earlierAttemptViews.has(turn)) earlierAttemptViews.set(turn, { ...turn, id, nativeTurnId: turn.id });
+  return earlierAttemptViews.get(turn);
+}
 function historyWithQuestions() {
   if (
     projectedHistory?.recent !== state.turns ||
     projectedHistory?.older !== state.historyTurn
   ) {
-    const turns = state.historyTurn
-      ? [state.historyTurn, ...state.turns]
-      : state.turns;
+    const turns = (state.historyTurn ? [state.historyTurn, ...state.turns] : state.turns).map(transcriptTurn);
     projectedHistory = {
       recent: state.turns,
       older: state.historyTurn,
@@ -11642,9 +11653,18 @@ function outlineEntry(turn, questions, query, started) {
   if (!query || range) return { title, range, timeInTitle: !retry && !!started };
   if (timeRange) return { title, timeRange };
 }
+function unreadTurnViewId(position) {
+  if (!position) return;
+  if (position.type === "threadStart") return state.hasOlderTurns ? null : turnViewId(state.turns[0]);
+  // A legacy receipt names only the ID. Older pages can contain its first occurrence.
+  if (state.thread?.historyMode === "legacy" && state.hasOlderTurns) return null;
+  const earliest = state.turns.find(turn => turn.id === position.turnId);
+  return turnViewId(earliest) ?? position.turnId;
+}
+
 function turnOutline(query = "") {
   const { turns, questions } = historyWithQuestions();
-  const first = firstUnreadFor(state.selectedId);
+  const first = unreadTurnViewId(firstUnreadFor(state.selectedId));
   const today = new Date(Date.now());
   return turns
     .flatMap((turn, index) => {
@@ -11673,11 +11693,7 @@ function turnOutline(query = "") {
           toolOutcome(item) === "failed",
       ).length;
       if (failures) meta.push(`${failures} failed`);
-      if (
-        first?.turnId === turn.id ||
-        (first?.type === "threadStart" && !state.hasOlderTurns && index === 0)
-      )
-        meta.push("First unread");
+      if (first === turn.id) meta.push("First unread");
       return {
         id: turn.id,
         turnId: turn.id,
@@ -11743,6 +11759,7 @@ async function jumpToTurn(id, point, valid = () => true, close = () => {}) {
   const active = () =>
     state.selectedId === id && visit === historyNavigation && valid();
   if (!active()) return false;
+  if (point.linked) await client.requireUniqueTurn(id, point.turnId);
   const found = await client.locateTurn(
     id,
     point.turnId,
@@ -11884,10 +11901,19 @@ async function openFirstUnread(id, receipt) {
       position,
       revision: state.thread.readState?.revision ?? receipt.revision,
     };
-    const target =
-      position.turnId ??
+    const legacy = state.thread.historyMode === "legacy";
+    if (legacy) {
+      const visit = client.sessionVisit(id);
+      while (state.hasOlderTurns && openingUnread === pending) {
+        if (!visit() || client.historyAvailability(id) !== "online")
+          throw new Error("Reconnect to load the first unread turn.");
+        await client.loadOlderTurns(100, () => openingUnread === pending && visit());
+      }
+      if (openingUnread !== pending) return;
+    }
+    const target = legacy ? unreadTurnViewId(position) : position.turnId ??
       (await client.locateStart(id, () => openingUnread === pending));
-    if (target && position.type === "threadStart")
+    if (target && position.type === "threadStart" && !legacy)
       capturedUnread = {
         ...capturedUnread,
         position: { type: "turn", turnId: target },
@@ -13369,7 +13395,7 @@ async function restoreReadingPosition() {
     // Read contiguous history so the turns immediately after the saved one remain reachable.
     for (
       let page = 0;
-      !state.turns.some((turn) => turn.id === saved.turn);
+      !state.turns.some((turn) => turnViewId(turn) === saved.turn);
       page++
     ) {
       if (
@@ -13649,12 +13675,12 @@ function renderHistory(changedThread) {
       pendingTurnLink?.owner !== state.selectedId;
   const anchor =
     !followingLatest && historyReadingAnchor(renderedUnread !== unreadKey);
-  const first = state.turns[0]?.id;
+  const first = turnViewId(state.turns[0]);
   const prepended =
     !changedThread &&
     !followingLatest &&
     first !== previousFirst &&
-    state.turns.some((turn) => turn.id === previousFirst);
+    state.turns.some((turn) => turnViewId(turn) === previousFirst);
   const oldHeight = prepended ? scroller.scrollHeight : 0;
   $("older").hidden = !canLoadEarlier;
   previousTurns = state.turns;
@@ -13687,10 +13713,11 @@ function renderHistory(changedThread) {
   }
   addActivityRun(entries, hooks.get(null) || [], groupMode);
   const { turns: displayTurns, questions } = historyWithQuestions();
+  const unreadView = unreadTurnViewId(unread);
   let newestTurnOffset = 0;
   let resultIndex;
   for (const turn of displayTurns) {
-    if (state.historyTurn && turn === state.turns[0])
+    if (state.historyTurn && turn.id === turnViewId(state.turns[0]))
       entries.push({
         key: "history/gap",
         version: state.historyTurn.id,
@@ -13698,14 +13725,10 @@ function renderHistory(changedThread) {
           el("p", "history-gap", "Earlier turn above · Recent turns below"),
       });
     newestTurnOffset = entries.length;
-    const firstUnread =
-      unread?.turnId === turn.id ||
-      (unread?.type === "threadStart" &&
-        !state.hasOlderTurns &&
-        turn === state.turns[0]);
+    const firstUnread = unreadView === turn.id;
     entries.push({
       key: `turn-anchor/${turn.id}`,
-      version: firstUnread,
+      version: [firstUnread, repeatedTurn(turn)],
       build: () => {
         const marker = el(
           "div",
@@ -13713,13 +13736,14 @@ function renderHistory(changedThread) {
           firstUnread ? "First unread" : undefined,
         );
         marker.dataset.turnStart = turn.id;
+        if (repeatedTurn(turn)) marker.dataset.nativeTurnId = turn.nativeTurnId ?? turn.id;
         marker.tabIndex = -1;
         return marker;
       },
     });
     resultIndex = undefined;
     const items = turn.items || [];
-    const checkpoint = checkpoints && checkpointPrompt(turn);
+    const checkpoint = checkpoints && !repeatedTurn(turn) && checkpointPrompt(turn);
     const retryItem = items.find(isStreamRetry);
     const retryError = isStreamRetryError(turn, turn.error?.message);
     const liveTool =
@@ -13727,7 +13751,7 @@ function renderHistory(changedThread) {
     const finished = ["completed", "failed", "interrupted"].includes(
       turn.status,
     );
-    const canLink = turnLinkAccess && validTurnLinkId(turn.id);
+    const canLink = turnLinkAccess && !repeatedTurn(turn) && validTurnLinkId(turn.id);
     let needsLiveLink = canLink && !finished;
     let finalIndex, finalItem;
     let activities = [];
@@ -13926,6 +13950,10 @@ function renderHistory(changedThread) {
           ),
       });
     flush();
+    if (repeatedTurn(turn)) entries.push({
+      key: `attempt/${turn.id}`, version: turn.id,
+      build: () => el("p", "turn-recap", repeatedTurnNotice + " Turn links and forks are unavailable."),
+    });
     if (client.showingSavedHistory && turn.status === "inProgress")
       entries.push({
         key: `saved-progress/${turn.id}`,
@@ -13942,7 +13970,7 @@ function renderHistory(changedThread) {
       const recap = turnRecapEntry(
         turn,
         diffForTurn(turn, state.thread?.cwd),
-        forkAccess && turn.status === "completed" && Boolean(turn.id),
+        forkAccess && !repeatedTurn(turn) && turn.status === "completed" && Boolean(turn.id),
         canLink,
       );
       if (recap) {
