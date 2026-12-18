@@ -3905,6 +3905,7 @@ impl ThreadRequestProcessor {
         let ThreadSearchOccurrencesParams {
             thread_id,
             search_term,
+            role,
             cursor,
             limit,
         } = params;
@@ -3924,6 +3925,7 @@ impl ThreadRequestProcessor {
             .search_thread_occurrences(StoreSearchThreadOccurrencesParams {
                 thread_id,
                 search_term,
+                role,
                 cursor,
                 page_size,
             })
@@ -3945,6 +3947,7 @@ impl ThreadRequestProcessor {
                 .map(|item| ThreadSearchOccurrence {
                     turn_id: item.turn_id,
                     item_id: item.item_id,
+                    role: item.role,
                     snippet: item.snippet,
                     snippet_match_range: ThreadSearchTextRange {
                         start: item.snippet_match_range.start,
