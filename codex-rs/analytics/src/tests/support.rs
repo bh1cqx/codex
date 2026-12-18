@@ -215,7 +215,7 @@ pub(super) fn sample_thread_resume_response_with_source(
     thread_source: Option<AppServerThreadSource>,
     parent_thread_id: Option<String>,
 ) -> ClientResponsePayload {
-    ClientResponsePayload::ThreadResume(ThreadResumeResponse {
+    ClientResponsePayload::from(ThreadResumeResponse {
         disabled_plugin_ids: Vec::new(),
         thread: sample_thread_with_metadata(
             thread_id,
