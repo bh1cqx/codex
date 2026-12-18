@@ -105,12 +105,25 @@ fn transcript_export_excludes_hidden_review_prompts_and_nested_duplicates() {
     );
     let nested = turn(
         "nested-turn",
-        vec![duplicate_one.clone(), duplicate_two.clone()],
+        vec![
+            duplicate_one.clone(),
+            duplicate_two.clone(),
+            entered_review.clone(),
+        ],
         TurnStatus::Interrupted,
     );
+    let continuation = turn(
+        "continuation",
+        vec![user("still-reviewing", "review prompt")],
+        TurnStatus::Completed,
+    );
     assert_eq!(
-        visible_export_items(vec![review.clone(), nested]).collect::<Vec<_>>(),
-        vec![entered_review.clone(), exited_review.clone()],
+        visible_export_items(vec![review.clone(), nested, continuation]).collect::<Vec<_>>(),
+        vec![
+            entered_review.clone(),
+            exited_review.clone(),
+            entered_review.clone()
+        ],
     );
     let completed = turn(
         "completed-turn",
@@ -120,6 +133,37 @@ fn transcript_export_excludes_hidden_review_prompts_and_nested_duplicates() {
     assert_eq!(
         visible_export_items(vec![review, completed]).collect::<Vec<_>>(),
         vec![entered_review, exited_review, duplicate_one, duplicate_two],
+    );
+}
+
+#[test]
+fn interrupted_review_exports_the_next_ordinary_prompt_and_reply() {
+    let user = |text: &str| {
+        serde_json::json!({
+            "type":"userMessage","id":"user","content":[{"type":"text","text":text,"text_elements":[]}]
+        })
+    };
+    let turns = serde_json::from_value(serde_json::json!([
+        {"id":"review","status":"interrupted","items":[
+            {"type":"enteredReviewMode","id":"enter","review":"review"},
+            user("hidden review prompt")
+        ]},
+        {"id":"next","status":"completed","items":[
+            user("ordinary question"),
+            {"type":"agentMessage","id":"reply","text":"ordinary reply"}
+        ]}
+    ]))
+    .expect("valid saved turns");
+    let markdown = super::render_saved_transcript(
+        codex_protocol::ThreadId::new(),
+        std::path::Path::new("."),
+        turns,
+        false,
+    )
+    .expect("exported transcript");
+    assert!(!markdown.contains("hidden review prompt"));
+    assert!(
+        markdown.contains("\n## User\n\nordinary question\n\n## Assistant\n\nordinary reply\n")
     );
 }
 
