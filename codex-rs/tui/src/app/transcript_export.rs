@@ -298,7 +298,10 @@ fn render_markdown_transcript(
     let mut markdown = String::from("# Codex conversation\n");
     for cell in cells {
         let cell = cell.as_ref();
-        let lines = if let Some(user) = cell.as_any().downcast_ref::<UserHistoryCell>() {
+        let user = cell.as_any().downcast_ref::<UserHistoryCell>();
+        let lines = if user.is_some_and(|user| user.recorded_prompt().is_some()) {
+            cell.raw_lines()
+        } else if let Some(user) = user {
             let (message, _) =
                 crate::user_prompt::extract_prompt_request_with_offset(&user.message);
             let message = crate::history_cell::sanitize_user_text(message.into());
@@ -337,7 +340,7 @@ fn render_markdown_transcript(
         {
             continue;
         }
-        let (heading, indent) = if cell.as_any().is::<UserHistoryCell>() {
+        let (heading, indent) = if user.is_some() {
             ("User", false)
         } else if cell.as_any().is::<AgentMarkdownCell>() {
             ("Assistant", false)
