@@ -33,6 +33,8 @@ pub(crate) struct UserHistoryCell {
 pub(crate) struct UserMessagePresentation {
     kind: UserMessageKind,
     cloud_prompt_id: Option<String>,
+    // Display-only attachment labels stay out of the editable message.
+    recorded_prompt: Option<Arc<str>>,
 }
 
 #[derive(Debug, Default)]
@@ -130,6 +132,15 @@ fn user_message_element_style(style: Style, accent: Color) -> Style {
 }
 
 impl UserHistoryCell {
+    pub(crate) fn with_recorded_prompt(mut self, prompt: Option<Arc<str>>) -> Self {
+        self.presentation.recorded_prompt = prompt;
+        self
+    }
+
+    pub(crate) fn recorded_prompt(&self) -> Option<&str> {
+        self.presentation.recorded_prompt.as_deref()
+    }
+
     pub(crate) fn cloud_prompt_id(&self) -> Option<&str> {
         self.presentation.cloud_prompt_id.as_deref()
     }
@@ -174,14 +185,17 @@ impl UserHistoryCell {
     fn image_labels_not_in_message(&self) -> impl Iterator<Item = String> + '_ {
         // Composer images already have placeholders; command-line images may not.
         // Both kinds must keep an image-only user turn visible after submission.
-        (1..=self.remote_image_urls.len() + self.local_image_paths.len())
-            .map(local_image_label_text)
-            .filter(|label| {
-                !self
-                    .text_elements
-                    .iter()
-                    .any(|element| element.placeholder(&self.message) == Some(label.as_str()))
-            })
+        let count = if self.recorded_prompt().is_some() {
+            0
+        } else {
+            self.remote_image_urls.len() + self.local_image_paths.len()
+        };
+        (1..=count).map(local_image_label_text).filter(|label| {
+            !self
+                .text_elements
+                .iter()
+                .any(|element| element.placeholder(&self.message) == Some(label.as_str()))
+        })
     }
 }
 
@@ -209,7 +223,8 @@ impl HistoryCell for UserHistoryCell {
     }
 
     fn transcript_hyperlink_lines(&self, width: u16) -> Vec<HyperlinkLine> {
-        let sanitized_message = sanitize_user_text((&self.message).into());
+        let sanitized_message =
+            sanitize_user_text(self.recorded_prompt().unwrap_or(&self.message).into());
         // Speech transcripts can begin with whitespace; the marker already supplies its separator.
         let message = if self.is_spoken() {
             sanitized_message.trim_start()
@@ -237,41 +252,43 @@ impl HistoryCell for UserHistoryCell {
                 .wrap_algorithm(textwrap::WrapAlgorithm::FirstFit),
         ));
 
-        let (wrapped_message, copy_as_prose) =
-            if let UserMessageKind::AsyncReplies { replies, cwd } = &self.presentation.kind {
-                (
-                    super::async_replies::render(replies, cwd, usize::from(wrap_width)),
-                    false,
-                )
+        let (wrapped_message, copy_as_prose) = if let UserMessageKind::AsyncReplies { replies, cwd } =
+            &self.presentation.kind
+            && self.recorded_prompt().is_none()
+        {
+            (
+                super::async_replies::render(replies, cwd, usize::from(wrap_width)),
+                false,
+            )
+        } else {
+            let marker = if self.is_spoken() {
+                "› ".red().bold()
             } else {
-                let marker = if self.is_spoken() {
-                    "› ".red().bold()
-                } else {
-                    "› ".bold().dim()
-                };
-                let markdown = if self.uses_markdown() {
-                    crate::markdown::render_markdown_for_viewport(message, wrap_width)
-                } else {
-                    Vec::new()
-                };
-                let copy_as_prose = !crate::markdown_copy::has_visible_markup(&markdown, message);
-                let body = if copy_as_prose {
-                    wrap_user_message(message, text_elements, style, wrap_width)
-                } else {
-                    markdown
-                        .into_iter()
-                        .map(|line| {
-                            let mut line_style = style.patch(line.line.style);
-                            line_style.bg = style.bg;
-                            line.style(line_style).resolve_span_styles()
-                        })
-                        .collect()
-                };
-                (
-                    prefix_hyperlink_lines(body, marker, "  ".into()),
-                    copy_as_prose,
-                )
+                "› ".bold().dim()
             };
+            let markdown = if self.uses_markdown() {
+                crate::markdown::render_markdown_for_viewport(message, wrap_width)
+            } else {
+                Vec::new()
+            };
+            let copy_as_prose = !crate::markdown_copy::has_visible_markup(&markdown, message);
+            let body = if copy_as_prose {
+                wrap_user_message(message, text_elements, style, wrap_width)
+            } else {
+                markdown
+                    .into_iter()
+                    .map(|line| {
+                        let mut line_style = style.patch(line.line.style);
+                        line_style.bg = style.bg;
+                        line.style(line_style).resolve_span_styles()
+                    })
+                    .collect()
+            };
+            (
+                prefix_hyperlink_lines(body, marker, "  ".into()),
+                copy_as_prose,
+            )
+        };
         if wrapped_images.is_empty() && wrapped_message.is_empty() {
             return Vec::new();
         }
@@ -301,6 +318,9 @@ impl HistoryCell for UserHistoryCell {
     }
 
     fn raw_lines(&self) -> Vec<Line<'static>> {
+        if let Some(prompt) = self.recorded_prompt() {
+            return raw_lines_from_source(&sanitize_user_text(prompt.into()));
+        }
         let message = sanitize_user_text((&self.message).into());
         let mut lines = raw_lines_from_source(message.as_ref().trim_end_matches(['\r', '\n']));
         let mut image_labels = self.image_labels_not_in_message().peekable();
