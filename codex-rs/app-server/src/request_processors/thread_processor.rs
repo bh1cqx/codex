@@ -6793,6 +6793,7 @@ fn thread_backwards_cursor_for_sort_key(
     Some(timestamp.to_rfc3339_opts(SecondsFormat::Millis, true))
 }
 
+#[derive(Default)]
 struct ThreadTurnsPage {
     pub(super) turns: Vec<Turn>,
     pub(super) next_cursor: Option<String>,
@@ -6804,6 +6805,8 @@ struct ThreadTurnsPage {
 struct ThreadTurnsCursor {
     turn_id: String,
     include_anchor: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    occurrence: Option<usize>,
 }
 
 fn paginate_thread_turns(
@@ -6813,85 +6816,74 @@ fn paginate_thread_turns(
     sort_direction: SortDirection,
 ) -> Result<ThreadTurnsPage, JSONRPCErrorError> {
     if turns.is_empty() {
-        return Ok(ThreadTurnsPage {
-            turns: Vec::new(),
-            next_cursor: None,
-            backwards_cursor: None,
-        });
+        return Ok(ThreadTurnsPage::default());
     }
-
     let anchor = cursor.map(parse_thread_turns_cursor).transpose()?;
-    let page_size = limit
-        .map(|value| value as usize)
-        .unwrap_or(THREAD_TURNS_DEFAULT_LIMIT)
-        .clamp(1, THREAD_TURNS_MAX_LIMIT);
+    let page_size = thread_turns_page_size(limit);
+    let position = anchor
+        .map(|anchor| {
+            turns
+                .iter()
+                .enumerate()
+                .filter(|(_, turn)| turn.id == anchor.turn_id)
+                .nth(anchor.occurrence.unwrap_or(0))
+                .map(|(index, _)| (index, anchor.include_anchor))
+                .ok_or_else(|| invalid_request("invalid cursor: anchor turn is no longer present"))
+        })
+        .transpose()?;
 
-    let anchor_index = anchor
-        .as_ref()
-        .and_then(|anchor| turns.iter().position(|turn| turn.id == anchor.turn_id));
-    if anchor.is_some() && anchor_index.is_none() {
-        return Err(invalid_request(
-            "invalid cursor: anchor turn is no longer present",
-        ));
-    }
-
-    let mut keyed_turns: Vec<_> = turns.into_iter().enumerate().collect();
-    match sort_direction {
+    let (start, end, more) = match sort_direction {
         SortDirection::Asc => {
-            if let (Some(anchor), Some(anchor_index)) = (anchor.as_ref(), anchor_index) {
-                keyed_turns.retain(|(index, _)| {
-                    if anchor.include_anchor {
-                        *index >= anchor_index
-                    } else {
-                        *index > anchor_index
-                    }
-                });
-            }
+            let start = position.map_or(0, |(index, include)| index + usize::from(!include));
+            let end = start.saturating_add(page_size).min(turns.len());
+            (start, end, end < turns.len())
         }
         SortDirection::Desc => {
-            keyed_turns.reverse();
-            if let (Some(anchor), Some(anchor_index)) = (anchor.as_ref(), anchor_index) {
-                keyed_turns.retain(|(index, _)| {
-                    if anchor.include_anchor {
-                        *index <= anchor_index
-                    } else {
-                        *index < anchor_index
-                    }
-                });
-            }
+            let end = position.map_or(turns.len(), |(index, include)| index + usize::from(include));
+            let start = end.saturating_sub(page_size);
+            (start, end, start > 0)
         }
+    };
+    if start == end {
+        return Ok(ThreadTurnsPage::default());
+    }
+    let (first, last) = match sort_direction {
+        SortDirection::Asc => (start, end - 1),
+        SortDirection::Desc => (end - 1, start),
+    };
+    let backwards_cursor = Some(serialize_thread_turns_cursor(
+        &turns, first, /*include_anchor*/ true,
+    )?);
+    let next_cursor = more
+        .then(|| serialize_thread_turns_cursor(&turns, last, /*include_anchor*/ false))
+        .transpose()?;
+    let mut page_turns = Vec::with_capacity(end - start);
+    page_turns.extend(turns.into_iter().skip(start).take(end - start));
+    if sort_direction == SortDirection::Desc {
+        page_turns.reverse();
     }
 
-    let more_turns_available = keyed_turns.len() > page_size;
-    keyed_turns.truncate(page_size);
-    let backwards_cursor = keyed_turns
-        .first()
-        .map(|(_, turn)| serialize_thread_turns_cursor(&turn.id, /*include_anchor*/ true))
-        .transpose()?;
-    let next_cursor = if more_turns_available {
-        keyed_turns
-            .last()
-            .map(|(_, turn)| serialize_thread_turns_cursor(&turn.id, /*include_anchor*/ false))
-            .transpose()?
-    } else {
-        None
-    };
-    let turns = keyed_turns.into_iter().map(|(_, turn)| turn).collect();
-
     Ok(ThreadTurnsPage {
-        turns,
+        turns: page_turns,
         next_cursor,
         backwards_cursor,
     })
 }
 
 fn serialize_thread_turns_cursor(
-    turn_id: &str,
+    turns: &[Turn],
+    index: usize,
     include_anchor: bool,
 ) -> Result<String, JSONRPCErrorError> {
+    let turn_id = &turns[index].id;
+    let occurrence = turns[..index]
+        .iter()
+        .filter(|turn| &turn.id == turn_id)
+        .count();
     serde_json::to_string(&ThreadTurnsCursor {
-        turn_id: turn_id.to_string(),
+        turn_id: turn_id.clone(),
         include_anchor,
+        occurrence: (occurrence > 0).then_some(occurrence),
     })
     .map_err(|err| internal_error(format!("failed to serialize cursor: {err}")))
 }
