@@ -349,6 +349,10 @@ struct AgentsCommand {
     #[arg(long, requires = "web", value_name = "PORT")]
     port: Option<u16>,
 
+    /// Read a private browser launch token from stdin to keep its URL across restarts.
+    #[arg(long, requires = "web")]
+    web_token_stdin: bool,
+
     /// Run the agents overview with an embedded app server.
     #[arg(long)]
     no_daemon: bool,
@@ -1226,7 +1230,10 @@ async fn dispatch_cli(
     let open_agents_overview = matches!(&subcommand, Some(Subcommand::Agents(_)));
     match subcommand {
         Some(Subcommand::Agents(AgentsCommand {
-            web: true, port, ..
+            web: true,
+            port,
+            web_token_stdin,
+            ..
         })) => {
             anyhow::ensure!(
                 !interactive.no_daemon,
@@ -1255,6 +1262,7 @@ async fn dispatch_cli(
                 socket_path.as_path(),
                 port.unwrap_or(8765),
                 cwd.as_path(),
+                web_token_stdin,
             ))
             .await?;
         }
