@@ -1833,7 +1833,7 @@ async fn cloud_recovery_discards_a_reply_cut_short_by_steers() -> Result<()> {
             lines.filter(|line| line.width() > 0).join(" | ")
         };
         insta::allow_duplicates! {
-            insta::assert_snapshot!(render(&app), @"› Check the builds | › Only check Linux | › Include timing | • Linux passed");
+            insta::assert_snapshot!(render(&app), @"› Check the builds | › Only check Linux | › Include timing | ▌ Linux passed");
         }
         if !tui.is_owned_screen() {
             app.flush_native_history(&mut tui);
@@ -1854,7 +1854,7 @@ async fn cloud_recovery_discards_a_reply_cut_short_by_steers() -> Result<()> {
         app.drain_outgoing_thread_events(/*reattached*/ None).await;
         drain_app_events(&mut app, &mut tui, &mut server, &mut events).await?;
         insta::allow_duplicates! {
-            insta::assert_snapshot!(render(&app), @"› Check the builds | • First answer | › Only check Linux | › Include timing | • Linux passed");
+            insta::assert_snapshot!(render(&app), @"› Check the builds | ▌ First answer | › Only check Linux | › Include timing | ▌ Linux passed");
         }
         assert_eq!(
             app.chat_widget.last_agent_markdown_text(),
@@ -9529,7 +9529,7 @@ git-worktree-root = {}
     fs::write(source.join("AGENTS.md"), "committed worktree instructions")?;
     for args in [
         vec!["init", "--quiet"],
-        vec!["add", "."],
+        vec!["add", "--force", "--", ".codex/config.toml", "AGENTS.md"],
         vec!["commit", "--quiet", "--no-gpg-sign", "-m", "initial"],
     ] {
         let result = Command::new("git")
