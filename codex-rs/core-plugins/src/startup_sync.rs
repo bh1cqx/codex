@@ -3,8 +3,8 @@ use std::path::Path;
 use std::path::PathBuf;
 use std::process::Command;
 use std::process::Output;
-use std::process::Stdio;
 use std::time::Duration;
+use tokio::sync::oneshot;
 
 use self::http_client::StartupSyncHttpClient;
 use codex_http_client::HttpClientFactory;
@@ -74,10 +74,61 @@ fn curated_plugins_sha_path(codex_home: &Path) -> PathBuf {
     codex_home.join(CURATED_PLUGINS_SHA_FILE)
 }
 
+pub(crate) struct CuratedSnapshot {
+    pub(crate) version: String,
+    // Keep a successor from replacing the source while the configured cache is refreshed.
+    _sync_lock: File,
+}
+
 pub fn sync_openai_plugins_repo(
     codex_home: &Path,
     http_client_factory: HttpClientFactory,
 ) -> Result<String, String> {
+    let run = move || {
+        sync_runtime()?
+            .block_on(sync_openai_plugins_repo_async(
+                codex_home,
+                http_client_factory,
+            ))
+            .map(|snapshot| snapshot.version)
+    };
+    if tokio::runtime::Handle::try_current().is_ok() {
+        return std::thread::scope(|scope| {
+            std::thread::Builder::new()
+                .spawn_scoped(scope, run)
+                .map_err(|err| format!("failed to start curated plugins sync: {err}"))?
+                .join()
+                .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+        });
+    }
+    run()
+}
+
+fn sync_runtime() -> Result<tokio::runtime::Runtime, String> {
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map_err(|err| format!("failed to create curated plugins sync runtime: {err}"))
+}
+
+pub(crate) fn sync_until_shutdown(
+    codex_home: &Path,
+    http_client_factory: HttpClientFactory,
+    stop: &mut oneshot::Receiver<()>,
+) -> Result<Option<CuratedSnapshot>, String> {
+    sync_runtime()?.block_on(async {
+        tokio::select! {
+            biased;
+            _ = stop => Ok(None),
+            result = sync_openai_plugins_repo_async(codex_home, http_client_factory) => result.map(Some),
+        }
+    })
+}
+
+async fn sync_openai_plugins_repo_async(
+    codex_home: &Path,
+    http_client_factory: HttpClientFactory,
+) -> Result<CuratedSnapshot, String> {
     // Keep Git-only egress working without trusting workspace PATH entries.
     let git_binary = codex_utils_path::system_executable("git");
     // Apple's /usr/bin/git is an installer shim when developer tools are absent.
@@ -91,23 +142,24 @@ pub fn sync_openai_plugins_repo(
         CURATED_PLUGINS_BACKUP_ARCHIVE_API_URL,
         &http_client_factory,
     )
+    .await
 }
 
-fn sync_openai_plugins_repo_with_transport_overrides(
+async fn sync_openai_plugins_repo_with_transport_overrides(
     codex_home: &Path,
     git_binary: Option<&Path>,
     api_base_url: &str,
     backup_archive_api_url: &str,
     http_client_factory: &HttpClientFactory,
-) -> Result<String, String> {
-    let _file_guard = lock_curated_plugins_startup_sync(codex_home)?;
+) -> Result<CuratedSnapshot, String> {
+    let sync_lock = lock_curated_plugins_startup_sync(codex_home).await?;
 
     let git_sync_result = match git_binary {
-        Some(git_binary) => sync_openai_plugins_repo_via_git(codex_home, git_binary),
+        Some(git_binary) => sync_openai_plugins_repo_via_git(codex_home, git_binary).await,
         None => Err("no Git executable found in trusted installation directories".to_string()),
     };
 
-    match git_sync_result {
+    let version = match git_sync_result {
         Ok(remote_sha) => {
             emit_curated_plugins_startup_sync_metric("git", "success");
             emit_curated_plugins_startup_sync_final_metric("git", "success");
@@ -121,7 +173,9 @@ fn sync_openai_plugins_repo_with_transport_overrides(
                     "git sync failed for curated plugin sync; falling back to GitHub HTTP"
                 );
             }
-            match sync_openai_plugins_repo_via_http(codex_home, api_base_url, http_client_factory) {
+            match sync_openai_plugins_repo_via_http(codex_home, api_base_url, http_client_factory)
+                .await
+            {
                 Ok(remote_sha) => {
                     emit_curated_plugins_startup_sync_metric("http", "success");
                     emit_curated_plugins_startup_sync_final_metric("http", "success");
@@ -150,7 +204,8 @@ fn sync_openai_plugins_repo_with_transport_overrides(
                             codex_home,
                             backup_archive_api_url,
                             http_client_factory,
-                        );
+                        )
+                        .await;
                         let status = if result.is_ok() { "success" } else { "failure" };
                         emit_curated_plugins_startup_sync_metric("export_archive", status);
                         emit_curated_plugins_startup_sync_final_metric("export_archive", status);
@@ -163,10 +218,14 @@ fn sync_openai_plugins_repo_with_transport_overrides(
                 }
             }
         }
-    }
+    }?;
+    Ok(CuratedSnapshot {
+        version,
+        _sync_lock: sync_lock,
+    })
 }
 
-fn lock_curated_plugins_startup_sync(codex_home: &Path) -> Result<File, String> {
+async fn lock_curated_plugins_startup_sync(codex_home: &Path) -> Result<File, String> {
     let lock_path = codex_home.join(CURATED_PLUGINS_SYNC_LOCK_FILE);
     std::fs::create_dir_all(codex_home.join(".tmp"))
         .map_err(|err| format!("failed to create curated plugins sync directory: {err}"))?;
@@ -176,20 +235,20 @@ fn lock_curated_plugins_startup_sync(codex_home: &Path) -> Result<File, String> 
         .truncate(false)
         .open(&lock_path)
         .map_err(|err| format!("failed to open curated plugins sync lock: {err}"))?;
-    lock_file
-        .lock()
+    crate::marketplace_staging::lock_exclusive(&lock_file)
+        .await
         .map_err(|err| format!("failed to lock curated plugins sync: {err}"))?;
     Ok(lock_file)
 }
 
-fn sync_openai_plugins_repo_via_git(
+async fn sync_openai_plugins_repo_via_git(
     codex_home: &Path,
     git_binary: &Path,
 ) -> Result<String, String> {
     let repo_path = curated_plugins_repo_path(codex_home);
     let sha_path = codex_home.join(CURATED_PLUGINS_SHA_FILE);
-    let remote_sha = git_ls_remote_head_sha(codex_home, git_binary)?;
-    let local_sha = read_local_git_or_sha_file(&repo_path, &sha_path, git_binary);
+    let remote_sha = git_ls_remote_head_sha(codex_home, git_binary).await?;
+    let local_sha = read_local_git_or_sha_file(&repo_path, &sha_path, git_binary).await;
 
     if local_sha.as_deref() == Some(remote_sha.as_str()) && repo_path.join(".git").is_dir() {
         return Ok(remote_sha);
@@ -201,22 +260,32 @@ fn sync_openai_plugins_repo_via_git(
         git_binary,
         &["init"],
         "git init curated plugins repo",
-    )?;
+    )
+    .await?;
 
-    if repo_path.join(".git").is_dir() {
-        fetch_curated_plugins_commit(&repo_path, &remote_sha, git_binary)?;
-        fetch_curated_plugins_commit_from_source(
+    // Seed staging from the published checkout without opening its refs for writing.
+    if repo_path.join(".git").is_dir()
+        && let Err(err) = fetch_curated_plugins_commit_from(
             staged_repo_dir.path(),
             &repo_path,
-            CURATED_PLUGINS_FETCH_REF,
+            "HEAD",
             git_binary,
-        )?;
-    } else {
-        fetch_curated_plugins_commit(staged_repo_dir.path(), &remote_sha, git_binary)?;
+            "git seed curated plugins repo",
+        )
+        .await
+    {
+        warn!("failed to reuse local curated plugin objects: {err}");
     }
-
-    reset_curated_plugins_checkout(staged_repo_dir.path(), git_binary)?;
-    let fetched_sha = git_head_sha(staged_repo_dir.path(), git_binary)?;
+    fetch_curated_plugins_commit_from(
+        staged_repo_dir.path(),
+        OPENAI_PLUGINS_GIT_URL.as_ref(),
+        &remote_sha,
+        git_binary,
+        "git fetch curated plugins repo",
+    )
+    .await?;
+    reset_curated_plugins_checkout(staged_repo_dir.path(), git_binary).await?;
+    let fetched_sha = git_head_sha(staged_repo_dir.path(), git_binary).await?;
     if fetched_sha != remote_sha {
         return Err(format!(
             "curated plugins fetch HEAD mismatch: expected {remote_sha}, got {fetched_sha}"
@@ -229,36 +298,7 @@ fn sync_openai_plugins_repo_via_git(
     Ok(remote_sha)
 }
 
-fn fetch_curated_plugins_commit(
-    repo_path: &Path,
-    remote_sha: &str,
-    git_binary: &Path,
-) -> Result<(), String> {
-    fetch_curated_plugins_commit_from(
-        repo_path,
-        OPENAI_PLUGINS_GIT_URL.as_ref(),
-        remote_sha,
-        git_binary,
-        "git fetch curated plugins repo",
-    )
-}
-
-fn fetch_curated_plugins_commit_from_source(
-    repo_path: &Path,
-    source_repo_path: &Path,
-    remote_sha: &str,
-    git_binary: &Path,
-) -> Result<(), String> {
-    fetch_curated_plugins_commit_from(
-        repo_path,
-        source_repo_path,
-        remote_sha,
-        git_binary,
-        "git copy fetched curated plugins commit",
-    )
-}
-
-fn fetch_curated_plugins_commit_from(
+async fn fetch_curated_plugins_commit_from(
     repo_path: &Path,
     source: &Path,
     source_revision: &str,
@@ -267,32 +307,39 @@ fn fetch_curated_plugins_commit_from(
 ) -> Result<(), String> {
     let fetch_refspec = format!("+{source_revision}:{CURATED_PLUGINS_FETCH_REF}");
     let mut command = git_command(git_binary)?;
+    // Keep automatic housekeeping in the fetch's process group or job.
+    command.envs(codex_git_utils::git_config_override_env([
+        ("maintenance.autoDetach".to_owned(), "false".to_owned()),
+        ("gc.autoDetach".to_owned(), "false".to_owned()),
+    ]));
     command
         .arg("-C")
         .arg(repo_path)
         .args(["fetch", "--depth", "1", "--no-tags"])
         .arg(source)
         .arg(fetch_refspec);
-    let output = run_git_command_with_timeout(&mut command, context, CURATED_PLUGINS_GIT_TIMEOUT)?;
+    let output = run_git_command_with_timeout(command, context).await?;
     ensure_git_success(&output, context)
 }
 
-fn reset_curated_plugins_checkout(repo_path: &Path, git_binary: &Path) -> Result<(), String> {
+async fn reset_curated_plugins_checkout(repo_path: &Path, git_binary: &Path) -> Result<(), String> {
     run_git_in_repo(
         repo_path,
         git_binary,
         &["reset", "--hard", CURATED_PLUGINS_FETCH_REF],
         "git reset curated plugins repo",
-    )?;
+    )
+    .await?;
     run_git_in_repo(
         repo_path,
         git_binary,
         &["clean", "-fdx"],
         "git clean curated plugins repo",
     )
+    .await
 }
 
-fn run_git_in_repo(
+async fn run_git_in_repo(
     repo_path: &Path,
     git_binary: &Path,
     args: &[&str],
@@ -300,24 +347,19 @@ fn run_git_in_repo(
 ) -> Result<(), String> {
     let mut command = git_command(git_binary)?;
     command.arg("-C").arg(repo_path).args(args);
-    let output = run_git_command_with_timeout(&mut command, context, CURATED_PLUGINS_GIT_TIMEOUT)?;
+    let output = run_git_command_with_timeout(command, context).await?;
     ensure_git_success(&output, context)
 }
 
-fn sync_openai_plugins_repo_via_http(
+async fn sync_openai_plugins_repo_via_http(
     codex_home: &Path,
     api_base_url: &str,
     http_client_factory: &HttpClientFactory,
 ) -> Result<String, String> {
     let repo_path = curated_plugins_repo_path(codex_home);
     let sha_path = codex_home.join(CURATED_PLUGINS_SHA_FILE);
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .map_err(|err| format!("failed to create curated plugins sync runtime: {err}"))?;
     let http_clients = StartupSyncHttpClient::new(http_client_factory);
-    let remote_sha =
-        runtime.block_on(fetch_curated_repo_remote_sha(&http_clients, api_base_url))?;
+    let remote_sha = fetch_curated_repo_remote_sha(&http_clients, api_base_url).await?;
     let local_sha = read_sha_file(&sha_path);
 
     if local_sha.as_deref() == Some(remote_sha.as_str()) && repo_path.is_dir() {
@@ -325,11 +367,8 @@ fn sync_openai_plugins_repo_via_http(
     }
 
     let staged_repo_dir = prepare_curated_repo_parent_and_temp_dir(&repo_path)?;
-    let zipball_bytes = runtime.block_on(fetch_curated_repo_zipball(
-        &http_clients,
-        api_base_url,
-        &remote_sha,
-    ))?;
+    let zipball_bytes =
+        fetch_curated_repo_zipball(&http_clients, api_base_url, &remote_sha).await?;
     extract_zipball_to_dir(&zipball_bytes, staged_repo_dir.path())?;
     ensure_marketplace_manifest_exists(staged_repo_dir.path())?;
     activate_curated_repo(&repo_path, staged_repo_dir)?;
@@ -337,23 +376,17 @@ fn sync_openai_plugins_repo_via_http(
     Ok(remote_sha)
 }
 
-fn sync_openai_plugins_repo_via_backup_archive(
+async fn sync_openai_plugins_repo_via_backup_archive(
     codex_home: &Path,
     backup_archive_api_url: &str,
     http_client_factory: &HttpClientFactory,
 ) -> Result<String, String> {
     let repo_path = curated_plugins_repo_path(codex_home);
     let sha_path = curated_plugins_sha_path(codex_home);
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .map_err(|err| format!("failed to create curated plugins sync runtime: {err}"))?;
     let staged_repo_dir = prepare_curated_repo_parent_and_temp_dir(&repo_path)?;
     let http_clients = StartupSyncHttpClient::new(http_client_factory);
-    let zipball_bytes = runtime.block_on(fetch_curated_repo_backup_archive_zip(
-        &http_clients,
-        backup_archive_api_url,
-    ))?;
+    let zipball_bytes =
+        fetch_curated_repo_backup_archive_zip(&http_clients, backup_archive_api_url).await?;
     extract_zipball_to_dir(&zipball_bytes, staged_repo_dir.path())?;
     ensure_marketplace_manifest_exists(staged_repo_dir.path())?;
     let export_version = read_extracted_backup_archive_git_sha(staged_repo_dir.path())?
@@ -593,13 +626,13 @@ fn write_curated_plugins_sha(sha_path: &Path, remote_sha: &str) -> Result<(), St
     })
 }
 
-fn read_local_git_or_sha_file(
+async fn read_local_git_or_sha_file(
     repo_path: &Path,
     sha_path: &Path,
     git_binary: &Path,
 ) -> Option<String> {
     if repo_path.join(".git").is_dir()
-        && let Ok(sha) = git_head_sha(repo_path, git_binary)
+        && let Ok(sha) = git_head_sha(repo_path, git_binary).await
     {
         return Some(sha);
     }
@@ -607,19 +640,17 @@ fn read_local_git_or_sha_file(
     read_sha_file(sha_path)
 }
 
-fn git_ls_remote_head_sha(codex_home: &Path, git_binary: &Path) -> Result<String, String> {
+async fn git_ls_remote_head_sha(codex_home: &Path, git_binary: &Path) -> Result<String, String> {
     let mut command = git_command(git_binary)?;
-    let _trusted_repository = crate::configure_trusted_git_repository(&mut command, codex_home)?;
+    let _trusted_repository =
+        crate::git_policy::configure_trusted_git_repository_async(&mut command, codex_home).await?;
     command
         .current_dir(codex_home)
         .arg("ls-remote")
         .arg(OPENAI_PLUGINS_GIT_URL)
         .arg("HEAD");
-    let output = run_git_command_with_timeout(
-        &mut command,
-        "git ls-remote curated plugins repo",
-        CURATED_PLUGINS_GIT_TIMEOUT,
-    )?;
+    let output =
+        run_git_command_with_timeout(command, "git ls-remote curated plugins repo").await?;
     ensure_git_success(&output, "git ls-remote curated plugins repo")?;
 
     let stdout = String::from_utf8_lossy(&output.stdout);
@@ -637,19 +668,10 @@ fn git_ls_remote_head_sha(codex_home: &Path, git_binary: &Path) -> Result<String
     Ok(sha.to_string())
 }
 
-fn git_head_sha(repo_path: &Path, git_binary: &Path) -> Result<String, String> {
-    let output = git_command(git_binary)?
-        .arg("-C")
-        .arg(repo_path)
-        .arg("rev-parse")
-        .arg("HEAD")
-        .output()
-        .map_err(|err| {
-            format!(
-                "failed to run git rev-parse HEAD in {}: {err}",
-                repo_path.display()
-            )
-        })?;
+async fn git_head_sha(repo_path: &Path, git_binary: &Path) -> Result<String, String> {
+    let mut command = git_command(git_binary)?;
+    command.arg("-C").arg(repo_path).args(["rev-parse", "HEAD"]);
+    let output = run_git_command_with_timeout(command, "git rev-parse HEAD").await?;
     ensure_git_success(&output, "git rev-parse HEAD")?;
 
     let sha = String::from_utf8_lossy(&output.stdout).trim().to_string();
@@ -680,58 +702,16 @@ fn git_command(git_binary: &Path) -> Result<Command, String> {
     Ok(command)
 }
 
-fn run_git_command_with_timeout(
-    command: &mut Command,
-    context: &str,
-    timeout: Duration,
-) -> Result<Output, String> {
-    let mut child = command
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(|err| format!("failed to run {context}: {err}"))?;
-
-    let start = std::time::Instant::now();
-    loop {
-        match child.try_wait() {
-            Ok(Some(_)) => {
-                return child
-                    .wait_with_output()
-                    .map_err(|err| format!("failed to wait for {context}: {err}"));
-            }
-            Ok(None) => {}
-            Err(err) => return Err(format!("failed to poll {context}: {err}")),
-        }
-
-        if start.elapsed() >= timeout {
-            match child.try_wait() {
-                Ok(Some(_)) => {
-                    return child
-                        .wait_with_output()
-                        .map_err(|err| format!("failed to wait for {context}: {err}"));
-                }
-                Ok(None) => {}
-                Err(err) => return Err(format!("failed to poll {context}: {err}")),
-            }
-
-            let _ = child.kill();
-            let output = child
-                .wait_with_output()
-                .map_err(|err| format!("failed to wait for {context} after timeout: {err}"))?;
-            let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
-            return if stderr.is_empty() {
-                Err(format!("{context} timed out after {}s", timeout.as_secs()))
+async fn run_git_command_with_timeout(command: Command, context: &str) -> Result<Output, String> {
+    codex_git_utils::run_owned_git_command(&mut command.into(), CURATED_PLUGINS_GIT_TIMEOUT)
+        .await
+        .map_err(|err| {
+            if err.kind() == std::io::ErrorKind::TimedOut {
+                format!("{context} {err}")
             } else {
-                Err(format!(
-                    "{context} timed out after {}s: {stderr}",
-                    timeout.as_secs()
-                ))
-            };
-        }
-
-        std::thread::sleep(Duration::from_millis(100));
-    }
+                format!("failed to run {context}: {err}")
+            }
+        })
 }
 
 fn ensure_git_success(output: &Output, context: &str) -> Result<(), String> {

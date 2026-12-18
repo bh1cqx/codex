@@ -24,6 +24,30 @@ use zip::write::SimpleFileOptions;
 
 const TEST_CURATED_PLUGIN_SHA: &str = "0123456789abcdef0123456789abcdef01234567";
 
+#[tokio::test]
+async fn canceling_git_lookup_while_staging_is_locked_creates_no_checkout() -> anyhow::Result<()> {
+    let home = tempdir()?;
+    let root = home.path().join(".tmp");
+    std::fs::create_dir(&root)?;
+    let lock = File::create_new(root.join(".staging.lock"))?;
+    lock.lock()?;
+    let (release, wait) = std::sync::mpsc::channel();
+    let holder = std::thread::spawn(move || {
+        // The fallback also releases a regressed blocking acquisition.
+        let _ = wait.recv_timeout(Duration::from_secs(3));
+        drop(lock);
+    });
+    let git = home.path().join("unused-git");
+    let lookup = git_ls_remote_head_sha(home.path(), &git);
+    let result = tokio::time::timeout(Duration::from_millis(50), lookup).await;
+    let _ = release.send(());
+    holder.join().expect("join staging lock holder");
+
+    assert!(result.is_err());
+    assert_eq!(std::fs::read_dir(root.join(".staging"))?.count(), 0);
+    Ok(())
+}
+
 #[cfg(unix)]
 #[test]
 fn pretrust_startup_sync_uses_installed_git_with_hostile_path() {
@@ -31,11 +55,17 @@ fn pretrust_startup_sync_uses_installed_git_with_hostile_path() {
     if let Some(home) = std::env::var_os(CHILD_HOME) {
         // Call the public entry point, synchronously. The parent joins this
         // process before checking the marker, so no detached work can escape it.
-        sync_openai_plugins_repo(
-            Path::new(&home),
-            crate::test_support::test_http_client_factory(),
-        )
-        .expect("Git-only startup sync should succeed");
+        let sync = || {
+            sync_openai_plugins_repo(
+                Path::new(&home),
+                crate::test_support::test_http_client_factory(),
+            )
+        };
+        let sha = sync().expect("Git-only startup sync should succeed");
+        let cached = sync_runtime()
+            .expect("test runtime")
+            .block_on(async { sync() });
+        assert_eq!(cached.expect("sync from a runtime"), sha);
         return;
     }
     let fixture = tempdir().expect("fixture");
@@ -204,8 +234,8 @@ async fn backup_archive_routes_metadata_and_backend_supplied_download_urls() {
     );
 }
 
-#[test]
-fn curated_checkout_restores_and_cleans_paths_longer_than_windows_max_path() {
+#[tokio::test]
+async fn curated_checkout_restores_and_cleans_paths_longer_than_windows_max_path() {
     let home = tempdir().expect("Codex home");
     let repo = curated_plugins_repo_path(home.path());
     let staged = prepare_curated_repo_parent_and_temp_dir(&repo).expect("stage checkout");
@@ -239,7 +269,9 @@ fn curated_checkout_restores_and_cleans_paths_longer_than_windows_max_path() {
     std::fs::remove_file(dir.join("tracked")).unwrap();
     std::fs::write(dir.join("untracked"), "").unwrap();
 
-    reset_curated_plugins_checkout(root, Path::new("git")).expect("reset and clean checkout");
+    reset_curated_plugins_checkout(root, Path::new("git"))
+        .await
+        .expect("reset and clean checkout");
     activate_curated_repo(&repo, staged).expect("activate checkout");
     let dir = repo.join(nested);
     assert_eq!(
@@ -278,8 +310,8 @@ fn git_command_sanitizes_ambient_repository_environment() {
 }
 
 #[cfg(unix)]
-#[test]
-fn pretrust_git_sync_ignores_repository_local_transport_config() {
+#[tokio::test]
+async fn pretrust_git_sync_ignores_repository_local_transport_config() {
     let fixture = tempdir().expect("tempdir");
     let codex_home = fixture.path().join("codex-home");
     let repository = fixture.path().join("untrusted-project");
@@ -327,6 +359,7 @@ fn pretrust_git_sync_ignores_repository_local_transport_config() {
     );
 
     let err = sync_openai_plugins_repo_via_git(&codex_home, &git_wrapper)
+        .await
         .expect_err("isolated probe should use the missing global-config remote");
 
     assert!(err.contains("git ls-remote curated plugins repo"));
@@ -632,21 +665,16 @@ async fn run_sync_with_transport_overrides(
     api_base_url: impl Into<String>,
     backup_archive_api_url: impl Into<String>,
 ) -> Result<String, String> {
-    let git_binary = git_binary.into();
-    let api_base_url = api_base_url.into();
-    let backup_archive_api_url = backup_archive_api_url.into();
-    tokio::task::spawn_blocking(move || {
-        let git_binary = PathBuf::from(git_binary);
-        sync_openai_plugins_repo_with_transport_overrides(
-            codex_home.as_path(),
-            Some(git_binary.as_path()),
-            &api_base_url,
-            &backup_archive_api_url,
-            &crate::test_support::test_http_client_factory(),
-        )
-    })
+    let git_binary = PathBuf::from(git_binary.into());
+    sync_openai_plugins_repo_with_transport_overrides(
+        &codex_home,
+        Some(&git_binary),
+        &api_base_url.into(),
+        &backup_archive_api_url.into(),
+        &crate::test_support::test_http_client_factory(),
+    )
     .await
-    .expect("sync task should join")
+    .map(|snapshot| snapshot.version)
 }
 
 async fn run_sync_without_git(
@@ -654,35 +682,27 @@ async fn run_sync_without_git(
     api_base_url: impl Into<String>,
     backup_archive_api_url: impl Into<String>,
 ) -> Result<String, String> {
-    let api_base_url = api_base_url.into();
-    let backup_archive_api_url = backup_archive_api_url.into();
-    tokio::task::spawn_blocking(move || {
-        sync_openai_plugins_repo_with_transport_overrides(
-            codex_home.as_path(),
-            /*git_binary*/ None,
-            &api_base_url,
-            &backup_archive_api_url,
-            &crate::test_support::test_http_client_factory(),
-        )
-    })
+    sync_openai_plugins_repo_with_transport_overrides(
+        &codex_home,
+        None,
+        &api_base_url.into(),
+        &backup_archive_api_url.into(),
+        &crate::test_support::test_http_client_factory(),
+    )
     .await
-    .expect("sync task should join")
+    .map(|snapshot| snapshot.version)
 }
 
 async fn run_http_sync(
     codex_home: PathBuf,
     api_base_url: impl Into<String>,
 ) -> Result<String, String> {
-    let api_base_url = api_base_url.into();
-    tokio::task::spawn_blocking(move || {
-        sync_openai_plugins_repo_via_http(
-            codex_home.as_path(),
-            &api_base_url,
-            &crate::test_support::test_http_client_factory(),
-        )
-    })
+    sync_openai_plugins_repo_via_http(
+        &codex_home,
+        &api_base_url.into(),
+        &crate::test_support::test_http_client_factory(),
+    )
     .await
-    .expect("sync task should join")
 }
 
 fn assert_curated_gmail_repo(repo_path: &Path) {
@@ -716,8 +736,8 @@ fn read_curated_plugins_sha_reads_trimmed_sha_file() {
 }
 
 #[cfg(unix)]
-#[test]
-fn remove_stale_curated_repo_temp_dirs_removes_only_matching_directories() {
+#[tokio::test]
+async fn remove_stale_curated_repo_temp_dirs_removes_only_matching_directories() {
     use std::os::unix::ffi::OsStrExt;
     use std::time::SystemTime;
 
@@ -759,8 +779,8 @@ fn remove_stale_curated_repo_temp_dirs_removes_only_matching_directories() {
 }
 
 #[cfg(unix)]
-#[test]
-fn concurrent_syncs_serialize_fetches_without_skipping_remote_checks() {
+#[tokio::test]
+async fn concurrent_syncs_serialize_fetches_without_skipping_remote_checks() {
     let tmp = tempdir().expect("tempdir");
     let bin_dir = tempfile::Builder::new()
         .prefix("fake-git-")
@@ -814,13 +834,26 @@ exit 1
     let results = std::thread::scope(|scope| {
         let run_sync = || {
             barrier.wait();
-            sync_openai_plugins_repo_with_transport_overrides(
-                tmp.path(),
-                Some(git_path.as_path()),
-                "http://127.0.0.1:9",
-                "http://127.0.0.1:9/backend-api/plugins/export/curated",
-                &crate::test_support::test_http_client_factory(),
-            )
+            sync_runtime()
+                .expect("test runtime")
+                .block_on(sync_openai_plugins_repo_with_transport_overrides(
+                    tmp.path(),
+                    Some(git_path.as_path()),
+                    "http://127.0.0.1:9",
+                    "http://127.0.0.1:9/backend-api/plugins/export/curated",
+                    &crate::test_support::test_http_client_factory(),
+                ))
+                .map(|snapshot| {
+                    let competing = std::fs::File::options()
+                        .write(true)
+                        .open(tmp.path().join(CURATED_PLUGINS_SYNC_LOCK_FILE))
+                        .expect("sync lock");
+                    assert!(matches!(
+                        competing.try_lock(),
+                        Err(std::fs::TryLockError::WouldBlock)
+                    ));
+                    snapshot.version
+                })
         };
         let first = scope.spawn(run_sync);
         let second = scope.spawn(run_sync);
@@ -858,8 +891,8 @@ exit 1
 }
 
 #[cfg(unix)]
-#[test]
-fn sync_openai_plugins_repo_via_git_succeeds_with_local_rewritten_remote() {
+#[tokio::test]
+async fn sync_openai_plugins_repo_via_git_succeeds_with_local_rewritten_remote() {
     let tmp = tempdir().expect("tempdir");
     let repo_root = tempfile::Builder::new()
         .prefix("curated-repo-success-")
@@ -938,6 +971,7 @@ fn sync_openai_plugins_repo_via_git_succeeds_with_local_rewritten_remote() {
     );
 
     let synced_sha = sync_openai_plugins_repo_via_git(tmp.path(), &git_wrapper)
+        .await
         .expect("git sync should succeed");
 
     assert_eq!(synced_sha, sha);
@@ -990,7 +1024,11 @@ fn sync_openai_plugins_repo_via_git_succeeds_with_local_rewritten_remote() {
         .trim()
         .to_string();
 
+    let held_ref = curated_plugins_repo_path(tmp.path()).join(".git/refs/codex/curated-sync.lock");
+    write_file(&held_ref, "existing ref transaction");
+
     let synced_sha = sync_openai_plugins_repo_via_git(tmp.path(), &git_wrapper)
+        .await
         .expect("incremental git sync should succeed");
 
     assert_eq!(synced_sha, updated_sha);
@@ -1015,18 +1053,18 @@ fn sync_openai_plugins_repo_via_git_succeeds_with_local_rewritten_remote() {
         .skip(first_sync_invocation_count)
         .collect::<Vec<_>>();
     let curated_repo_path = curated_plugins_repo_path(tmp.path());
-    assert!(incremental_sync_invocations.iter().any(|invocation| {
+    assert!(!incremental_sync_invocations.iter().any(|invocation| {
         invocation.contains(&format!(" -C {} fetch ", curated_repo_path.display()))
-            && invocation.contains(" https://github.com/openai/plugins.git ")
-            && invocation.contains(updated_sha.as_str())
-            && invocation.ends_with(CURATED_PLUGINS_FETCH_REF)
     }));
     assert!(incremental_sync_invocations.iter().any(|invocation| {
-        invocation.contains(" fetch --depth 1 --no-tags ")
-            && invocation.contains(&format!(" {} ", curated_repo_path.display()))
-            && invocation.ends_with(&format!(
-                "{CURATED_PLUGINS_FETCH_REF}:{CURATED_PLUGINS_FETCH_REF}"
-            ))
+        invocation.contains(" fetch --depth 1 --no-tags https://github.com/openai/plugins.git ")
+            && invocation.ends_with(&format!("{updated_sha}:{CURATED_PLUGINS_FETCH_REF}"))
+    }));
+    assert!(incremental_sync_invocations.iter().any(|invocation| {
+        invocation.contains(&format!(
+            " fetch --depth 1 --no-tags {} ",
+            curated_repo_path.display()
+        )) && invocation.ends_with(&format!("HEAD:{CURATED_PLUGINS_FETCH_REF}"))
     }));
     assert!(
         incremental_sync_invocations
@@ -1046,6 +1084,7 @@ fn sync_openai_plugins_repo_via_git_succeeds_with_local_rewritten_remote() {
 
     let unchanged_sync_invocation_count = invocation_log_contents.lines().count();
     let synced_sha = sync_openai_plugins_repo_via_git(tmp.path(), &git_wrapper)
+        .await
         .expect("unchanged git sync should succeed");
 
     assert_eq!(synced_sha, updated_sha);
@@ -1150,8 +1189,8 @@ exit 1
 }
 
 #[cfg(unix)]
-#[test]
-fn sync_openai_plugins_repo_via_git_cleans_up_staged_dir_on_fetch_failure() {
+#[tokio::test]
+async fn sync_openai_plugins_repo_via_git_cleans_up_staged_dir_on_fetch_failure() {
     let tmp = tempdir().expect("tempdir");
     let bin_dir = tempfile::Builder::new()
         .prefix("fake-git-partial-fail-")
@@ -1183,16 +1222,17 @@ exit 1
         ),
     );
 
-    let err =
-        sync_openai_plugins_repo_via_git(tmp.path(), &git_path).expect_err("git sync should fail");
+    let err = sync_openai_plugins_repo_via_git(tmp.path(), &git_path)
+        .await
+        .expect_err("git sync should fail");
 
     assert!(err.contains("fatal: early EOF"));
     assert!(!has_plugins_clone_dirs(tmp.path()));
 }
 
 #[cfg(unix)]
-#[test]
-fn sync_openai_plugins_repo_via_git_preserves_existing_snapshot_on_validation_failure() {
+#[tokio::test]
+async fn sync_openai_plugins_repo_via_git_preserves_existing_snapshot_on_validation_failure() {
     let tmp = tempdir().expect("tempdir");
     let repo_path = curated_plugins_repo_path(tmp.path());
     write_openai_curated_marketplace(&repo_path, &["gmail"]);
@@ -1250,6 +1290,7 @@ exit 1
     );
 
     let err = sync_openai_plugins_repo_via_git(tmp.path(), &git_path)
+        .await
         .expect_err("invalid staged checkout should fail");
 
     assert!(err.contains("curated plugins archive missing marketplace manifest"));
