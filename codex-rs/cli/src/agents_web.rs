@@ -372,6 +372,7 @@ const JS_MODULES: &[(&str, &str)] = &[
         "/attachment-drafts.js",
         include_str!("agents_web/attachment-drafts.js"),
     ),
+    ("/device-pins.js", include_str!("agents_web/device-pins.js")),
     (
         "/viewer-display.js",
         include_str!("agents_web/viewer-display.js"),
