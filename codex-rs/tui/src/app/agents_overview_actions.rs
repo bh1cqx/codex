@@ -294,7 +294,9 @@ impl App {
             pins.update(thread_id, pinned, target);
         }
         self.cancel_agents_overview_refresh(backend_id);
-        self.refresh_after_overview_action(app_server, backend_id);
+        if backend_id != app_server.backend_id() || self.overview_selected_index().is_some() {
+            self.refresh_after_overview_action(app_server, backend_id);
+        }
         self.repaint_agents_overview();
     }
 
@@ -304,9 +306,7 @@ impl App {
         backend_id: BackendId,
     ) {
         if backend_id == app_server.backend_id() {
-            if self.overview_selected_index().is_some() {
-                self.refresh_agents_overview_threads(app_server);
-            }
+            self.refresh_agents_overview_threads(app_server);
         } else if let Some(handle) = self.backend_registry.request_handle(backend_id) {
             self.agents_overview.pin_refresh_requested = true;
             self.start_agents_overview_refresh_for_backend(backend_id, handle);
