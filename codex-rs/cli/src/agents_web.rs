@@ -15,6 +15,7 @@ use axum::response::Response;
 use axum::routing::get;
 use axum::routing::post;
 use base64::Engine;
+use base64::engine::general_purpose::STANDARD;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use codex_app_server_protocol::CommandExecutionApprovalKind;
 use codex_app_server_protocol::McpServerElicitationRequestParams;
@@ -244,8 +245,9 @@ impl WebState {
         } else {
             format!("127.0.0.1:{port}")
         };
+        let map_hash = STANDARD.encode(Sha256::digest(ASSET_MANIFEST.import_map.as_bytes()));
         let content_policy = format!(
-            "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'self'; connect-src 'self' ws://{authority}; frame-ancestors 'none'; base-uri 'none'; form-action 'none'"
+            "default-src 'none'; script-src 'self' 'sha256-{map_hash}'; style-src 'self'; img-src 'self' data:; font-src 'self'; connect-src 'self' ws://{authority}; frame-ancestors 'none'; base-uri 'none'; form-action 'none'"
         ).parse()?;
         let auth = policy_from_settings(&WebsocketAuthSettings {
             config: Some(WebsocketAuthConfig::CapabilityToken {
@@ -429,6 +431,59 @@ const JS_MODULES: &[(&str, &str)] = &[
     ("/daemon.js", include_str!("agents_web/daemon.js")),
 ];
 
+struct AssetManifest {
+    paths: HashMap<String, &'static str>,
+    urls: HashMap<&'static str, String>,
+    import_map: String,
+}
+
+static ASSET_MANIFEST: LazyLock<AssetManifest> = LazyLock::new(|| {
+    let mut paths = HashMap::new();
+    let mut urls = HashMap::new();
+    let mut imports = serde_json::Map::new();
+    for (path, body) in JS_MODULES
+        .iter()
+        .copied()
+        .chain([("/style.css", STYLESHEET)])
+    {
+        let name = path.trim_start_matches('/');
+        let url = format!("/assets/{:x}-{name}", Sha256::digest(body.as_bytes()));
+        if path.ends_with(".js") {
+            // A tab can open its first terminal after the web server restarts.
+            let target = match path {
+                "/xterm.js" | "/xterm-fit.js" | "/xterm-search.js" => path,
+                _ => &url,
+            };
+            imports.insert(format!("/assets{path}"), target.into());
+        }
+        paths.insert(url.clone(), path);
+        urls.insert(path, url);
+    }
+    let import_map = json!({ "imports": imports }).to_string();
+    AssetManifest {
+        paths,
+        urls,
+        import_map,
+    }
+});
+
+fn historical_asset(path: &str) -> bool {
+    let Some((digest, name)) = path
+        .strip_prefix("/assets/")
+        .and_then(|key| key.split_once('-'))
+    else {
+        return false;
+    };
+    digest.len() == 64
+        && digest
+            .bytes()
+            .all(|b| b.is_ascii_digit() || matches!(b, b'a'..=b'f'))
+        && ASSET_MANIFEST
+            .urls
+            .keys()
+            .any(|path| path.strip_prefix('/') == Some(name))
+}
+
 static UI_REVISION: LazyLock<String> = LazyLock::new(|| {
     let mut modules = JS_MODULES.to_vec();
     modules.sort_unstable_by_key(|(name, _)| *name);
@@ -437,6 +492,7 @@ static UI_REVISION: LazyLock<String> = LazyLock::new(|| {
         ("/", INDEX_HTML),
         ("pinned-section", PINNED_THREAD_SECTION_ID),
         ("/style.css", STYLESHEET),
+        ("import-map", ASSET_MANIFEST.import_map.as_str()),
     ]
     .into_iter()
     .chain(modules)
@@ -480,7 +536,18 @@ impl StaticAsset {
 static HTML_ASSETS: LazyLock<[StaticAsset; 4]> = LazyLock::new(|| {
     let html = INDEX_HTML
         .replace("__CODEX_PINNED_SECTION_ID__", PINNED_THREAD_SECTION_ID)
-        .replace("__CODEX_WEB_REVISION__", &UI_REVISION);
+        .replace("__CODEX_WEB_REVISION__", &UI_REVISION)
+        .replace(
+            r#"href="/style.css""#,
+            &format!(r#"href="{}""#, ASSET_MANIFEST.urls["/style.css"]),
+        )
+        .replace(
+            r#"<script type="module" src="/app.js">"#,
+            &format!(
+                r#"<script type="importmap">{}</script><script type="module" src="{}">"#,
+                ASSET_MANIFEST.import_map, ASSET_MANIFEST.urls["/app.js"]
+            ),
+        );
     [
         "<html ",
         "<html data-session-window ",
@@ -589,7 +656,9 @@ fn matches_etag(headers: &HeaderMap, name: header::HeaderName, etag: &str) -> bo
 }
 
 async fn static_asset(uri: http::Uri, headers: HeaderMap) -> Response {
-    let (asset, content_type) = match uri.path() {
+    let path = uri.path();
+    let bundled = ASSET_MANIFEST.paths.get(path).copied();
+    let (asset, content_type) = match bundled.unwrap_or(path) {
         "/" => {
             let view = url::form_urlencoded::parse(uri.query().unwrap_or_default().as_bytes())
                 .find(|(name, _)| name == "view");
@@ -604,6 +673,7 @@ async fn static_asset(uri: http::Uri, headers: HeaderMap) -> Response {
         "/style.css" => (&*CSS_ASSET, "text/css; charset=utf-8"),
         path => match JS_ASSETS.get(path) {
             Some(asset) => (asset, "text/javascript; charset=utf-8"),
+            None if historical_asset(path) => return StatusCode::GONE.into_response(),
             None => return StatusCode::NOT_FOUND.into_response(),
         },
     };
@@ -635,7 +705,14 @@ async fn static_asset(uri: http::Uri, headers: HeaderMap) -> Response {
         response = (
             [
                 (header::ETAG, etag.as_str()),
-                (header::CACHE_CONTROL, "private, no-cache"),
+                (
+                    header::CACHE_CONTROL,
+                    if bundled.is_some() {
+                        "private, max-age=31536000, immutable"
+                    } else {
+                        "private, no-cache"
+                    },
+                ),
             ],
             response,
         )
