@@ -1,5 +1,6 @@
 use std::borrow::Cow;
 use std::collections::HashMap;
+use std::collections::VecDeque;
 
 use caseless::Caseless;
 use codex_app_server_protocol::ThreadItemPayload;
@@ -44,13 +45,23 @@ struct SearchCursor {
     next_rollout_ordinal: i64,
     // Raw-text cursors counted hidden destinations. Reject them instead of skipping visible hits.
     next_visible_occurrence_index: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    position: Option<SearchPosition>,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct SearchPosition {
+    rollout_id: ThreadId,
+    updated_at_ordinal: i64,
+    byte_offset: usize,
 }
 
 struct CandidateRow {
     turn_id: String,
     item_id: String,
     rollout_ordinal: i64,
-    item_json: String,
+    updated_at_ordinal: i64,
     turn_rollout_ordinal: i64,
 }
 
@@ -129,6 +140,7 @@ SELECT
     items.turn_id,
     items.item_id,
     items.rollout_ordinal,
+    items.updated_at_ordinal,
     items.item_json,
     turns.rollout_ordinal AS turn_rollout_ordinal
 FROM thread_items AS items
@@ -163,40 +175,49 @@ ORDER BY items.rollout_ordinal ASC
         let mut matching_rows = Vec::new();
         let mut matching_occurrences = 0_usize;
         while let Some(row) = rows.try_next().await.map_err(thread_history_error)? {
-            let row = candidate_row(row)?;
-            let item = serde_json::from_str::<ThreadItemPayload>(row.item_json.as_str()).map_err(
-                |err| ThreadStoreError::Internal {
+            let item = serde_json::from_str::<ThreadItemPayload>(row.try_get("item_json")?)
+                .map_err(|err| ThreadStoreError::Internal {
                     message: format!("failed to deserialize stored thread item: {err}"),
-                },
-            )?;
+                })?;
+            let row = candidate_row(row)?;
             let Some((role, text)) = searchable_message(&item) else {
                 continue;
             };
             if params.role.is_some_and(|requested| requested != role) {
                 continue;
             }
-            let first_occurrence_index = cursor
+            let row_cursor = cursor
                 .as_ref()
-                .filter(|cursor| cursor.next_rollout_ordinal == row.rollout_ordinal)
-                .map_or(0, |cursor| cursor.next_visible_occurrence_index);
+                .filter(|cursor| cursor.next_rollout_ordinal == row.rollout_ordinal);
+            let first_occurrence_index =
+                row_cursor.map_or(0, |cursor| cursor.next_visible_occurrence_index);
+            // Older cursors and replaced item snapshots resume by occurrence count.
+            let position = row_cursor
+                .and_then(|cursor| cursor.position.as_ref())
+                .filter(|position| {
+                    position.rollout_id == segment.rollout_id()
+                        && position.updated_at_ordinal == row.updated_at_ordinal
+                        && text.is_char_boundary(position.byte_offset)
+                });
+            let (start, skip) = position.map_or((0, first_occurrence_index), |position| {
+                (position.byte_offset, 0)
+            });
             let remaining = params
                 .page_size
                 .saturating_add(1)
                 .saturating_sub(items.len())
                 .saturating_sub(matching_occurrences);
-            let matches = matcher.find_ranges(
-                text.as_ref(),
-                first_occurrence_index.saturating_add(remaining),
-            );
-            if matches.len() <= first_occurrence_index {
+            let matches = matcher.find_ranges(&text[start..], skip, remaining);
+            if matches.is_empty() {
                 continue;
             }
-            matching_occurrences += matches.len() - first_occurrence_index;
+            matching_occurrences += matches.len();
             matching_rows.push((
                 row,
                 role,
                 text.into_owned(),
                 matches,
+                start,
                 first_occurrence_index,
             ));
             if matching_occurrences
@@ -210,7 +231,7 @@ ORDER BY items.rollout_ordinal ASC
         }
         drop(rows);
 
-        for (row, role, text, matches, first_occurrence_index) in matching_rows {
+        for (row, role, text, matches, start, first_occurrence_index) in matching_rows {
             let turn_rollout_ordinal = if segment_index + 1 == lineage.segments().len() {
                 row.turn_rollout_ordinal
             } else if let Some(ordinal) = effective_turn_ordinals.get(&row.turn_id) {
@@ -228,9 +249,8 @@ ORDER BY items.rollout_ordinal ASC
                 turn_rollout_ordinal,
                 /*include_anchor*/ true,
             )?;
-            for (occurrence_index, matched) in
-                matches.into_iter().enumerate().skip(first_occurrence_index)
-            {
+            for (index, matched) in matches.into_iter().enumerate() {
+                let matched = start + matched.start..start + matched.end;
                 if items.len() == params.page_size {
                     return Ok(ThreadOccurrenceSearchPage {
                         items,
@@ -239,7 +259,13 @@ ORDER BY items.rollout_ordinal ASC
                             search_term: params.search_term,
                             role: params.role,
                             next_rollout_ordinal: row.rollout_ordinal,
-                            next_visible_occurrence_index: occurrence_index,
+                            next_visible_occurrence_index: first_occurrence_index
+                                .saturating_add(index),
+                            position: Some(SearchPosition {
+                                rollout_id: segment.rollout_id(),
+                                updated_at_ordinal: row.updated_at_ordinal,
+                                byte_offset: matched.start,
+                            }),
                         })?),
                     });
                 }
@@ -273,7 +299,7 @@ fn candidate_row(row: sqlx::sqlite::SqliteRow) -> ThreadStoreResult<CandidateRow
         turn_id: row.try_get("turn_id")?,
         item_id: row.try_get("item_id")?,
         rollout_ordinal,
-        item_json: row.try_get("item_json")?,
+        updated_at_ordinal: row.try_get("updated_at_ordinal")?,
         turn_rollout_ordinal,
     })
 }
@@ -442,6 +468,8 @@ fn markdown_to_search_text(markdown: &str) -> String {
 
 struct LiteralMatcher {
     folded_needle: String,
+    pattern: Vec<char>,
+    prefix: Vec<usize>,
 }
 
 fn fold_char(character: char) -> impl Iterator<Item = char> {
@@ -451,47 +479,70 @@ fn fold_char(character: char) -> impl Iterator<Item = char> {
 
 impl LiteralMatcher {
     fn new(needle: &str) -> Self {
+        let folded_needle: String = needle.chars().flat_map(fold_char).collect();
+        let pattern: Vec<_> = folded_needle.chars().collect();
+        let mut prefix = vec![0; pattern.len()];
+        for index in 1..pattern.len() {
+            let mut length = prefix[index - 1];
+            while length > 0 && pattern[length] != pattern[index] {
+                length = prefix[length - 1];
+            }
+            prefix[index] = length + usize::from(pattern[length] == pattern[index]);
+        }
         Self {
-            folded_needle: needle.chars().flat_map(fold_char).collect(),
+            folded_needle,
+            pattern,
+            prefix,
         }
     }
 
-    fn find_ranges(&self, text: &str, limit: usize) -> Vec<std::ops::Range<usize>> {
+    fn find_ranges(
+        &self,
+        text: &str,
+        mut skip: usize,
+        limit: usize,
+    ) -> Vec<std::ops::Range<usize>> {
+        if limit == 0 {
+            return Vec::new();
+        }
         if text.is_ascii() {
             return text
                 .to_ascii_lowercase()
                 .match_indices(&self.folded_needle)
+                .skip(skip)
                 .take(limit)
                 .map(|(start, matched)| start..start + matched.len())
                 .collect();
         }
 
-        let mut folded_text = String::with_capacity(text.len());
-        let mut boundaries = Vec::with_capacity(text.chars().count() + 1);
-        for (original_start, character) in text.char_indices() {
-            boundaries.push((folded_text.len(), original_start));
-            folded_text.extend(fold_char(character));
-        }
-        boundaries.push((folded_text.len(), text.len()));
-
-        // Advance through source character boundaries even when a match ends partway through a fold.
-        let mut cursor = 0;
+        // A match can begin in the middle of a folded source character.
+        let mut starts = VecDeque::new();
+        let mut length = 0;
         let mut matches = Vec::new();
-        while matches.len() < limit {
-            let offset = boundaries[cursor].0;
-            let Some(relative_start) = folded_text[offset..].find(&self.folded_needle) else {
-                break;
-            };
-            let start = offset + relative_start;
-            let end = start + self.folded_needle.len();
-            while boundaries[cursor + 1].0 <= start {
-                cursor += 1;
+        for (offset, character) in text.char_indices() {
+            for folded in fold_char(character) {
+                if starts.len() == self.pattern.len() {
+                    starts.pop_front();
+                }
+                starts.push_back(offset);
+                while length > 0 && self.pattern[length] != folded {
+                    length = self.prefix[length - 1];
+                }
+                length += usize::from(self.pattern[length] == folded);
+                if length == self.pattern.len() {
+                    if skip == 0 {
+                        matches.push(starts[0]..offset + character.len_utf8());
+                        if matches.len() == limit {
+                            return matches;
+                        }
+                    } else {
+                        skip -= 1;
+                    }
+                    length = 0;
+                    // A match ending inside a fold consumes the entire original character.
+                    break;
+                }
             }
-            let original_start = boundaries[cursor].1;
-            while boundaries[cursor].0 < end {
-                cursor += 1;
-            }
-            matches.push(original_start..boundaries[cursor].1);
         }
         matches
     }
@@ -564,6 +615,19 @@ mod tests {
     #[test]
     fn folded_query_matches_non_overlapping_ascii_ranges_up_to_the_limit() {
         let matcher = LiteralMatcher::new("ß");
-        assert_eq!(matcher.find_ranges("XsSsSsS", 2), [1..3, 3..5]);
+        assert_eq!(matcher.find_ranges("XsSsSsS", 0, 2), [1..3, 3..5]);
+    }
+
+    #[test]
+    fn folded_matches_can_start_or_end_inside_a_source_character() {
+        assert_eq!(
+            LiteralMatcher::new("ss").find_ranges("sßsß", 0, 8),
+            [0..3, 3..6]
+        );
+        assert_eq!(LiteralMatcher::new("sx").find_ranges("ßxßx", 1, 1), [3..6]);
+        assert_eq!(
+            LiteralMatcher::new("ababac").find_ranges("αabababac", 0, 1),
+            [4..10]
+        );
     }
 }
