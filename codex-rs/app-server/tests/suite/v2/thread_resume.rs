@@ -4873,6 +4873,7 @@ async fn cold_paginated_resume_restores_usage_without_loading_turns(
         .send_thread_turns_list_request(ThreadTurnsListParams {
             thread_id: thread.id,
             defer_images: false,
+            omit_audio_data: false,
             cursor: None,
             limit: Some(1),
             sort_direction: Some(SortDirection::Desc),
@@ -5014,6 +5015,7 @@ async fn cold_paginated_resume_omits_usage_when_its_turn_is_ambiguous(
         .send_thread_turns_list_request(ThreadTurnsListParams {
             thread_id: thread.id,
             defer_images: false,
+            omit_audio_data: false,
             cursor: None,
             limit: Some(1),
             sort_direction: Some(SortDirection::Desc),
