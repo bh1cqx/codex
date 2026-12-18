@@ -635,8 +635,10 @@ async function repeatedAttempts(browser) {
 async function reopenOfflineSearch(browser) {
   const page = await browser.newPage();
   const owner = { ...first, historyMode: "legacy" };
-  const earlier = turn("first", "Amber in the first sample.");
-  const later = turn("second", "Amber **amber**. ".repeat(13) + "[Map](hiddenOnly).");
+  const earlier = turn("first", "Amber" + " in the first sample.".padEnd(99, ".") + "e\u0301");
+  const left = "👩🏽‍💻" + "a".repeat(39), right = "b".repeat(99) + "🇯🇵";
+  const pair = left + "Amber" + right + " " + left + "**amber**" + right + ". ";
+  const later = turn("second", pair.repeat(13) + "[Map](hiddenOnly).");
   let peer, offline = false;
   try {
     await fixture([owner.id], ({ id, method, peer: socket }) => {
@@ -662,6 +664,15 @@ async function reopenOfflineSearch(browser) {
     await author.selectOption("agentMessage");
     await query.fill("hiddenOnly");
     await dialog.getByText("Offline · No matches in loaded messages.").waitFor();
+    await page.locator('[data-item-id="answer-second"] > .rich').evaluate(body => {
+      const source = body.textContent;
+      window.messageSegmentCalls = 0;
+      const segment = Intl.Segmenter.prototype.segment;
+      Intl.Segmenter.prototype.segment = function (text) {
+        if (text === source) window.messageSegmentCalls++;
+        return segment.call(this, text);
+      };
+    });
     await query.fill("Amber");
     const results = dialog.locator("#navigator-list").getByRole("option");
     await results.nth(24).waitFor();
@@ -670,6 +681,9 @@ async function reopenOfflineSearch(browser) {
     await dialog.getByRole("button", { name: "More matches" }).click();
     await results.nth(26).waitFor();
     assert(await firstOption.evaluate(node => node.isConnected));
+    assert.equal(await results.nth(25).locator("strong").textContent(), "…" + left + "amber" + right + "…");
+    const calls = await page.evaluate(() => window.messageSegmentCalls);
+    assert(calls <= 1, `Segmented the same message ${calls} times`);
     await results.nth(25).click();
     await dialog.waitFor({ state: "hidden" });
     const last = page.locator('#messages .message[data-item-id="answer-second"] strong').last();
