@@ -65,6 +65,35 @@ impl Fixture {
     }
 }
 
+#[test]
+fn expired_download_tickets_allow_an_idle_restart() -> anyhow::Result<()> {
+    let home = tempfile::tempdir()?;
+    let path = home.path().join("file");
+    fs::write(&path, b"small file")?;
+    let target = Target::selected(path, true).expect("regular file");
+    let downloads = Downloads::default();
+    let now = Instant::now();
+    downloads
+        .pending
+        .lock()
+        .unwrap()
+        .insert("ticket".into(), (now + TICKET_LIFETIME, target));
+    assert!(downloads.busy());
+    downloads
+        .pending
+        .lock()
+        .unwrap()
+        .get_mut("ticket")
+        .unwrap()
+        .0 = now;
+    assert!(!downloads.busy());
+    let worker = downloads.workers.try_acquire()?;
+    assert!(downloads.busy());
+    drop(worker);
+    assert!(!downloads.busy());
+    Ok(())
+}
+
 #[tokio::test]
 async fn rechecks_the_rendered_preview_before_omitting_its_body() -> anyhow::Result<()> {
     let fixture = Fixture::new().await?;
