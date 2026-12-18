@@ -9867,6 +9867,22 @@ function userAttachment(part, inputs) {
     (/^https?:\/\//i.test(part.url || "") && part.url);
   return { label, target };
 }
+
+function recordingControls({ label, audio, extension }, number) {
+  const player = el("audio", "attachment");
+  player.controls = true;
+  player.preload = "none";
+  player.setAttribute("aria-label", `${label} ${number}`);
+  player.src = audio;
+  const link = el("a", "", "Download recording");
+  link.setAttribute("aria-label", `Download recording ${number}`);
+  link.download = `recording-${number}.${extension}`;
+  link.href = audio;
+  const controls = document.createDocumentFragment();
+  controls.append(player, link);
+  return controls;
+}
+
 function userContent(inputs = [], item) {
   const body = el("div", "rich user-content");
   const images = inputs.filter(isRecordedImage).length;
@@ -9881,24 +9897,14 @@ function userContent(inputs = [], item) {
     }
     const attachment = userAttachment(part, inputs);
     if (!attachment) continue;
-    const { label, image, reference, target, audio, extension } = attachment;
+    const { label, image, reference, target } = attachment;
     if (part.type === "skill" || part.type === "mention") {
       body.append(el("code", "", label));
     } else if (image || (reference && item)) {
       const position = images > 1 ? `${++index} of ${images}` : "";
       body.append(recordedThumbnail(body, image || reference, label, position, item));
-    } else if (audio) {
-      const name = `${label} ${++recording}`;
-      const player = el("audio", "attachment");
-      player.controls = true;
-      player.preload = "none";
-      player.setAttribute("aria-label", name);
-      player.src = audio;
-      const link = el("a", "", "Download recording");
-      link.setAttribute("aria-label", `Download recording ${recording}`);
-      link.download = `recording-${recording}.${extension}`;
-      link.href = audio;
-      body.append(player, link);
+    } else if (attachment.audio) {
+      body.append(recordingControls(attachment, ++recording));
     } else {
       const entry = el("p", "file-path", label);
       if (target) entry.append(" · ", part.path ? pathLink(part.path) : target);
@@ -22151,6 +22157,7 @@ function showQueuedMessage(opener, account, threadId, queueId) {
     );
     if (sameRowVersion(version, rendered)) return true;
     rendered = version;
+    let recording = 0;
     body.replaceChildren(...input.map((part) => {
       if (part.type === "text") {
         const text = el("p", "plain", part.text);
@@ -22158,6 +22165,7 @@ function showQueuedMessage(opener, account, threadId, queueId) {
         return text;
       }
       const attachment = userAttachment(part, []);
+      if (attachment.audio) return recordingControls(attachment, ++recording);
       const label = part.name || attachment.label;
       const path = part.path || attachment.target;
       const entry = el("p", "file-path", path && path !== label ? label + " · " + path : label);
