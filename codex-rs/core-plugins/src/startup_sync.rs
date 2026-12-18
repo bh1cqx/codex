@@ -308,11 +308,13 @@ async fn fetch_curated_plugins_commit_from(
     let fetch_refspec = format!("+{source_revision}:{CURATED_PLUGINS_FETCH_REF}");
     let mut command = git_command(git_binary)?;
     // Keep automatic housekeeping in the fetch's process group or job.
-    command.envs(codex_git_utils::git_config_override_env([
-        ("maintenance.autoDetach".to_owned(), "false".to_owned()),
-        ("gc.autoDetach".to_owned(), "false".to_owned()),
-    ]));
     command
+        .args([
+            "-c",
+            "maintenance.autoDetach=false",
+            "-c",
+            "gc.autoDetach=false",
+        ])
         .arg("-C")
         .arg(repo_path)
         .args(["fetch", "--depth", "1", "--no-tags"])
