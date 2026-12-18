@@ -269,6 +269,8 @@ Choose **Needs you → Decision inbox** to review requests across the loaded ses
 
 Choose **Check older sessions** in Needs you or the decision inbox to look for unanswered questions in saved sessions. The check follows your directory and color filters. In the inbox opened from the top-bar activity count, **Check older sessions** covers all directories. The count updates as recorded decisions are found. **Stop checking** pauses the search. **Continue checking** or **Retry check** resumes it.
 
+Enter `/mcp` or choose **Session actions → MCP tools** to inspect the servers reported for the open session. Expand a server to see its authentication status, tool names and descriptions. Filter the loaded pages by server, environment, or tool name. **Load more servers** reads the next page, and **Refresh** checks the inventory again.
+
 When an MCP server asks for form input, the conversation and decision inbox show the server name, required fields, and available choices. When several requests are pending, the picker shows the environment beside each server that supplies one. Enter numbers directly, including long integer IDs, then choose **Submit**. **Decline** and **Cancel** discard the form values.
 
 While the inbox is open, you can leave a partially answered question or form to review another session. Returning to the pending request restores your edits. A question with several pages also remembers your place. A secret answer must be entered again when you return. Closing the inbox or disconnecting clears these temporary answers.
