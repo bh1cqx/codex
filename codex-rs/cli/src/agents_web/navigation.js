@@ -5,7 +5,6 @@ import { assistantPreviewText } from "./file-citations.js";
 import { parseQuestionReply } from "./questions.js";
 import {
   canAcceptCatalogInput,
-  catalogPromptImageLabel,
   exactSessionId,
   recalledPluginPrompt,
   excerptDisplayEnd,
@@ -4426,8 +4425,7 @@ export function installNavigator({
         parts: catalogMatchParts(question, match, true),
       };
     const fields = sessionSearchFields(thread, projectName, undefined, reason, outcome);
-    const images = catalogPromptImageLabel(thread);
-    if (images) fields.push(["Latest prompt", images]);
+    if (thread.latestPromptAttachment) fields.push(["Latest prompt", thread.latestPromptAttachment]);
     for (const [label, text] of fields) {
       const found = catalogMatch(
         text, match, label === "Failure reason" ? "words" : true,
@@ -4717,7 +4715,7 @@ export function installNavigator({
         const matchesField = match.test(metadata.agentPath) ||
           fields.some(([, text]) => typeof text === "string" && match.test(text));
         const text = [threadTitle(thread), thread.cwd, thread.id,
-          catalogPromptImageLabel(thread) || thread.latestPrompt, thread.lastMessage];
+          thread.latestPromptAttachment || thread.latestPrompt, thread.lastMessage];
         if (!matchesField && !text.some(value => value?.toLowerCase().includes(query))) continue;
       }
       rows.push(sessionEntry(thread, match, exactId, undefined, metadata));
