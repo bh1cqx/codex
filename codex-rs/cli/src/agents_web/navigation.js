@@ -2623,9 +2623,34 @@ export function loadedMessageMatch(text, query, locale) {
 const CATALOG_MATCH_LEAD = 6;
 let excerptGraphemes;
 
+function excerptBounds(text, start, end) {
+  const touchesCluster = (offset) =>
+    offset > 0 &&
+    offset < text.length &&
+    /[^\x20-\x7E]/.test(text.slice(offset - 1, offset + 1));
+  if (touchesCluster(start) || touchesCluster(end)) {
+    if (typeof Intl.Segmenter !== "function") {
+      while (touchesCluster(start)) start--;
+      while (touchesCluster(end)) end++;
+    } else {
+      excerptGraphemes ??= new Intl.Segmenter();
+      const clusters = excerptGraphemes.segment(text);
+      if (start) start = clusters.containing(start).index;
+      if (end < text.length) {
+        const last = clusters.containing(end - 1);
+        end = last.index + last.segment.length;
+      }
+    }
+  }
+  return [start, end];
+}
+
 export function messageExcerpt(text, pos, length, before = 40) {
-  const start = Math.max(0, pos - before),
-    end = Math.min(text.length, pos + length + 100);
+  const [start, end] = excerptBounds(
+    text,
+    Math.max(0, pos - before),
+    Math.min(text.length, pos + length + 100),
+  );
   const offset = pos - start + (start ? 1 : 0);
   return {
     title:
@@ -2667,24 +2692,7 @@ function matchAt(text, index, after, excerpt) {
       if (end < text.length)
         end = after + excerptDisplayEnd(text.slice(after, end), text.slice(end, end + 2));
     }
-    const touchesCluster = (offset) =>
-      offset > 0 &&
-      offset < text.length &&
-      /[^\x20-\x7E]/.test(text.slice(offset - 1, offset + 1));
-    if (touchesCluster(start) || touchesCluster(end)) {
-      if (typeof Intl.Segmenter === "function") {
-        excerptGraphemes ??= new Intl.Segmenter();
-        const clusters = excerptGraphemes.segment(text);
-        if (start) start = clusters.containing(start).index;
-        if (end < text.length) {
-          const last = clusters.containing(end - 1);
-          end = last.index + last.segment.length;
-        }
-      } else {
-        start = 0;
-        end = text.length;
-      }
-    }
+    [start, end] = excerptBounds(text, start, end);
   }
   return {
     start,
