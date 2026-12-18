@@ -85,6 +85,17 @@ struct HistoryBoundary {
     revision: Option<String>,
 }
 
+#[derive(Debug)]
+struct InconsistentTurnPages;
+
+impl std::fmt::Display for InconsistentTurnPages {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("The daemon returned inconsistent saved turn pages.")
+    }
+}
+
+impl std::error::Error for InconsistentTurnPages {}
+
 async fn history_boundary(peer: &mut DaemonRpc, id: ThreadId) -> anyhow::Result<HistoryBoundary> {
     let page = peer
         .call(
@@ -180,10 +191,12 @@ impl<'a> HistoryReader<'a> {
                 .as_str()
                 .filter(|s| !s.is_empty())
                 .context("Invalid saved history cursor.")?;
-            ensure!(
-                seen.insert(next.to_owned()),
-                "Repeated saved history cursor."
-            );
+            if !seen.insert(next.to_owned()) {
+                if method == "thread/turns/list" {
+                    return Err(InconsistentTurnPages.into());
+                }
+                anyhow::bail!("Repeated saved history cursor.");
+            }
             params["cursor"] = json!(next);
         }
     }
@@ -272,6 +285,23 @@ impl<'a> HistoryReader<'a> {
                 mode == ThreadHistoryMode::Legacy,
                 "Saved turns changed during export. Try again."
             );
+            // Older cursors can replay rows going forward or skip them going backward.
+            let mut reverse = turns.iter().rev();
+            self.pages(
+                "thread/turns/list",
+                json!({"threadId":id,"itemsView":"notLoaded","sortDirection":"desc"}),
+                |row| {
+                    let id = row["id"].as_str().context("Missing saved turn ID.")?;
+                    if reverse.next().is_none_or(|turn| turn.id != id) {
+                        return Err(InconsistentTurnPages.into());
+                    }
+                    Ok(())
+                },
+            )
+            .await?;
+            if reverse.next().is_some() {
+                return Err(InconsistentTurnPages.into());
+            }
             true
         };
         if need_full_turns {
@@ -297,7 +327,8 @@ impl<'a> HistoryReader<'a> {
         match self.paginated(mode).await {
             Err(error)
                 if mode == ThreadHistoryMode::Legacy
-                    && method_unavailable(&error, "thread/turns/list") =>
+                    && (method_unavailable(&error, "thread/turns/list")
+                        || error.is::<InconsistentTurnPages>()) =>
             {
                 let mut thread = self.selected.read(&mut self.peer, true).await?;
                 let turns = thread
