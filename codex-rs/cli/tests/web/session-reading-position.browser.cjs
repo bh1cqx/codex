@@ -49,6 +49,7 @@ async function verify(browser, phone, mode) {
   p.setDefaultTimeout(5000);
   const count = mode.startsWith("deep") ? 160 : 40;
   const turns = makeTurns(count);
+  if (mode === "reopen") turns[0].status = "inProgress";
   const calls = [],
     writes = [];
   const delayedLookup = [
@@ -91,6 +92,10 @@ async function verify(browser, phone, mode) {
           nextCursor: null,
         });
       else if (method === "thread/resume" || method === "thread/read") {
+        if (mode === "reopen" && method === "thread/resume" && !visited) {
+          socket.send(JSON.stringify({ id, error: { message: `thread ${main} already has an active writer` } }));
+          return true;
+        }
         const found = records.find((t) => t.id === params.threadId);
         const thread =
           mode === "legacy"
@@ -158,7 +163,7 @@ async function verify(browser, phone, mode) {
       recent = p.locator(`[data-item-id="answer-${count - 7}"]`);
     await recent.waitFor({ state: "attached" });
     const tid =
-      delayedLookup || ["old", "deep", "deep-latest", "legacy"].includes(mode)
+      delayedLookup || ["old", "deep", "deep-latest", "legacy", "reopen"].includes(mode)
         ? 8
         : 36;
     const anchor = p.locator(`[data-item-id="answer-${tid}"]`);
@@ -206,6 +211,26 @@ async function verify(browser, phone, mode) {
       );
     }
     const before = mode === "tail" ? 0 : await inset();
+    if (mode === "reopen") {
+      const saved = p.locator("#messages").getByText("In progress when history was saved", { exact: true });
+      await saved.waitFor({ state: "attached" });
+      assert.equal(await p.locator("#thread-status .pill").innerText(), "Saved");
+      assert(await p.locator("#turn-status").isHidden());
+      assert(await p.locator("#stop").isHidden());
+      assert(await p.locator("#message").isDisabled());
+      turns[0].status = "completed";
+      visited = true;
+      await p.getByRole("button", { name: "Reopen session" }).click();
+      await p.locator("#reopen-session").waitFor({ state: "hidden" });
+      await p.waitForFunction(({ key, y }) => {
+        const h = document.getElementById("history"), item = h.querySelector(`[data-item-id="${key}"]`);
+        return item && Math.abs(item.getBoundingClientRect().top - h.getBoundingClientRect().top - y) <= 2;
+      }, { key: `answer-${tid}`, y: before });
+      assert(await p.locator("#message").isEnabled());
+      assert.equal(await saved.count(), 0);
+      assert.deepEqual(writes, []);
+      return;
+    }
     if (mode === "reconnect") {
       const newReply = { id: "new-reconnect-reply", type: "agentMessage", text: "A reply below the reading position." };
       turns[0].items.push(newReply);
@@ -552,6 +577,7 @@ async function verify(browser, phone, mode) {
         "previous",
         "list",
         "reconnect",
+        "reopen",
         "old",
         "deep",
         "deep-latest",
