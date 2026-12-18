@@ -13,6 +13,7 @@ use std::collections::HashSet;
 use std::path::Path;
 
 const LIMIT: usize = 100;
+const NAMED_SOURCES: &[&str] = &["cli", "vscode", "exec", "appServer", "subAgent"];
 
 #[derive(Default)]
 pub(super) struct LoadedSessions {
@@ -183,33 +184,12 @@ async fn check_paged_membership(
         &["cli", "vscode", "exec", "appServer", "subAgent", "unknown"][..],
     ] {
         params["sourceKinds"] = json!(sources);
-        params["cursor"] = Value::Null;
-        let mut cursors = HashSet::new();
-        loop {
-            let page = peer.call("thread/list", params.clone()).await?;
-            let rows = page["data"]
-                .as_array()
-                .filter(|rows| rows.len() <= 100)
-                .context("Invalid session list.")?;
-            if rows
-                .iter()
-                .any(|row| row["id"] == thread && row["attachedToThreadId"].as_str() == parent)
-            {
-                return Ok(());
-            }
-            let next = page.get("nextCursor").context("Invalid session cursor.")?;
-            if next.is_null() {
-                break;
-            }
-            let cursor = next
-                .as_str()
-                .filter(|cursor| !cursor.is_empty())
-                .context("Invalid session cursor.")?;
-            ensure!(
-                cursors.insert(cursor.to_owned()),
-                "Repeated session cursor."
-            );
-            params["cursor"] = json!(cursor);
+        if paged_rows_contain(peer, params.clone(), |row| {
+            row["id"] == thread && row["attachedToThreadId"].as_str() == parent
+        })
+        .await?
+        {
+            return Ok(());
         }
         if parent.is_some() {
             break;
@@ -218,12 +198,83 @@ async fn check_paged_membership(
     anyhow::bail!("This session is not in the active account’s saved session list.")
 }
 
+async fn paged_rows_contain(
+    peer: &mut DaemonRpc,
+    mut params: Value,
+    matches: impl Fn(&Value) -> bool,
+) -> anyhow::Result<bool> {
+    let mut cursors = HashSet::new();
+    params["cursor"] = Value::Null;
+    loop {
+        let page = peer.call("thread/list", params.clone()).await?;
+        let rows = page["data"]
+            .as_array()
+            .filter(|rows| rows.len() <= LIMIT)
+            .context("Invalid session list.")?;
+        if rows.iter().any(&matches) {
+            return Ok(true);
+        }
+        let next = page.get("nextCursor").context("Invalid session cursor.")?;
+        if next.is_null() {
+            return Ok(false);
+        }
+        let cursor = next
+            .as_str()
+            .filter(|cursor| !cursor.is_empty())
+            .context("Invalid session cursor.")?;
+        ensure!(
+            cursors.insert(cursor.to_owned()),
+            "Repeated session cursor."
+        );
+        params["cursor"] = json!(cursor);
+    }
+}
+
+pub(super) async fn check_archived_membership(
+    peer: &mut DaemonRpc,
+    id: ThreadId,
+) -> anyhow::Result<()> {
+    let previewable = |row: &Value| {
+        let source = &row["source"];
+        row["attachedToThreadId"].is_null()
+            && matches!(row["ephemeral"], Value::Bool(false) | Value::Null)
+            && matches!(row["archived"], Value::Bool(true) | Value::Null)
+            && (source.as_str().is_some_and(|s| NAMED_SOURCES.contains(&s))
+                || source["subAgent"].is_string()
+                || source["subAgent"].is_object())
+    };
+    let mut params = json!({"archived":true,"useStateDbOnly":true,"currentAccountOnly":true,"sourceKinds":NAMED_SOURCES,"modelProviders":[]});
+    let found = match peer.account_lookup {
+        AccountLookup::Indexed => {
+            params["includedThreadIds"] = json!([id]);
+            params["limit"] = json!(1);
+            let page = peer.call("thread/list", params).await?;
+            indexed_row(&page, id)?.is_some_and(previewable)
+        }
+        AccountLookup::Paged => {
+            params["limit"] = json!(LIMIT);
+            let thread = id.to_string();
+            tokio::time::timeout(
+                std::time::Duration::from_secs(30),
+                paged_rows_contain(peer, params, |row| row["id"] == thread && previewable(row)),
+            )
+            .await
+            .context("Checking this session’s account took too long. Try again.")??
+        }
+        AccountLookup::Unavailable => {
+            anyhow::bail!("This daemon cannot verify the session’s account.")
+        }
+    };
+    ensure!(found, "This session is no longer available in the archive.");
+    Ok(())
+}
+
 pub(super) async fn has_main(peer: &mut DaemonRpc, id: ThreadId) -> anyhow::Result<bool> {
     anyhow::ensure!(
         peer.account_lookup == AccountLookup::Indexed,
         "Indexed lookup is unavailable"
     );
-    for sources in [&["cli", "vscode", "exec", "appServer", "subAgent"][..], &[]] {
+    for sources in [NAMED_SOURCES, &[]] {
         let page = indexed_page(peer, &[id], sources, true).await?;
         if let Some(row) = indexed_row(&page, id)? {
             return Ok(row["ephemeral"] == false

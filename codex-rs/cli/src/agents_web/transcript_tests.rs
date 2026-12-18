@@ -16,9 +16,11 @@ async fn exports_complete_saved_turns_and_refuses_changed_or_partial_history() -
         client
             .post(format!("{origin}/transcript/export"))
             .header(header::ORIGIN, &origin)
-            .json(&params)
     };
-    assert_eq!(request().send().await?.status(), StatusCode::UNAUTHORIZED);
+    assert_eq!(
+        request().json(&params).send().await?.status(),
+        StatusCode::UNAUTHORIZED
+    );
 
     for scenario in [
         "paged",
@@ -30,8 +32,18 @@ async fn exports_complete_saved_turns_and_refuses_changed_or_partial_history() -
         "lost-owner",
         "invalid-page",
         "daemon-error",
+        "archive-indexed",
+        "archive-paged",
+        "archive-restored",
+        "archive-hidden-source",
     ] {
         let legacy = scenario.starts_with("rollout");
+        let archived = scenario.starts_with("archive");
+        let params = if archived {
+            json!({"threadId":session,"archived":true})
+        } else {
+            params.clone()
+        };
         let suffix = if scenario == "small-frames" {
             ".".repeat(1500)
         } else {
@@ -85,7 +97,39 @@ async fn exports_complete_saved_turns_and_refuses_changed_or_partial_history() -
                     }
                     let result = match method {
                         "initialized" => continue,
-                        "initialize" => json!({"userAgent":"codex/0.179.0"}),
+                        "initialize" => {
+                            json!({"userAgent":if scenario == "archive-paged" {"codex/0.170.0"} else {"codex/0.179.0"}})
+                        }
+                        "thread/list" if archived => {
+                            assert_eq!(p["archived"], true);
+                            assert_eq!(p["currentAccountOnly"], true);
+                            assert_eq!(p["useStateDbOnly"], true);
+                            assert_eq!(
+                                p["sourceKinds"],
+                                json!(["cli", "vscode", "exec", "appServer", "subAgent"])
+                            );
+                            let paged = scenario == "archive-paged";
+                            if paged {
+                                assert!(p.get("includedThreadIds").is_none());
+                            } else {
+                                assert_eq!(p["includedThreadIds"], json!([session]));
+                            }
+                            if paged && p["cursor"].is_null() {
+                                json!({"data":[{"id":parent,"source":"cli"}],"nextCursor":"more"})
+                            } else if finished && scenario == "archive-restored" {
+                                json!({"data":[],"nextCursor":null})
+                            } else {
+                                if paged {
+                                    assert_eq!(p["cursor"], "more");
+                                }
+                                let source = if scenario == "archive-hidden-source" {
+                                    json!("unknown")
+                                } else {
+                                    json!({"subAgent":"review"})
+                                };
+                                json!({"data":[{"id":session,"source":source}],"nextCursor":null})
+                            }
+                        }
                         "thread/list" => {
                             let id = &p["includedThreadIds"][0];
                             assert_eq!(p["currentAccountOnly"], true);
@@ -107,7 +151,8 @@ async fn exports_complete_saved_turns_and_refuses_changed_or_partial_history() -
                             } else {
                                 vec![]
                             };
-                            json!({"thread":{"id":session,"attachedToThreadId":parent,"ephemeral":false,"cwd":"/project",
+                            assert_ne!(scenario, "archive-hidden-source");
+                            json!({"thread":{"id":session,"attachedToThreadId":(!archived).then_some(parent),"ephemeral":false,"cwd":"/project",
                                 "historyMode":if legacy {"legacy"} else {"paginated"}, "turns":turns}})
                         }
                         "config/read" => json!({"config":{}}),
@@ -175,12 +220,29 @@ async fn exports_complete_saved_turns_and_refuses_changed_or_partial_history() -
                 let state = WebState::new(&path, 1, TEST_TOKEN, Path::new("/project"), dir.path())?;
                 transcript::markdown(&state, &serde_json::from_value(params.clone())?, 4096).await?
             } else {
-                let response = request().bearer_auth(TEST_TOKEN).send().await?;
-                if !matches!(scenario, "paged" | "rollout-paged" | "rollout-unpaged") {
+                let response = request()
+                    .json(&params)
+                    .bearer_auth(TEST_TOKEN)
+                    .send()
+                    .await?;
+                if !matches!(
+                    scenario,
+                    "paged"
+                        | "rollout-paged"
+                        | "rollout-unpaged"
+                        | "archive-indexed"
+                        | "archive-paged"
+                ) {
                     assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
                     let body = response.json::<Value>().await?;
                     if scenario == "daemon-error" {
                         assert_eq!(body["error"], "Saved history storage is offline.");
+                    }
+                    if archived {
+                        assert_eq!(
+                            body["error"],
+                            "This session is no longer available in the archive."
+                        );
                     }
                     assert!(
                         body["error"].is_string() && !body.to_string().contains("earlier answer")

@@ -1,5 +1,6 @@
 const assert = require("node:assert/strict");
-const { chromium, webkit } = require("playwright");
+const { readFile } = require("node:fs/promises");
+const { chromium, expect, webkit } = require("playwright/test");
 const { fixture, origin } = require("./row-actions.browser.cjs");
 
 async function verify(browser, phone) {
@@ -77,7 +78,15 @@ async function verify(browser, phone) {
     sessionColors: { [target.id]: "amber" },
   };
   const requests = [];
+  const exportRequests = [];
   try {
+    const nativeClipboard = browser.browserType() === chromium;
+    if (nativeClipboard)
+      await page.context().grantPermissions(["clipboard-read", "clipboard-write"], { origin });
+    else
+      await page.addInitScript(() => Object.defineProperty(navigator, "clipboard", {
+        value: { writeText: () => Promise.reject(new Error("Clipboard unavailable")) },
+      }));
     await fixture([current.id], ({ peer, method, id, params }) => {
       socket = peer;
       requests.push({ method, params });
@@ -114,6 +123,7 @@ async function verify(browser, phone) {
       } else return false;
       return true;
     })(page);
+    await page.route(origin + "/transcript/export", (route) => { exportRequests.push(route); });
     await page.goto(`${origin}/?thread=${current.id}#token=test`);
     await page.locator("#message:enabled").fill("Keep writing here");
     const use = (n) => (phone ? n.tap() : n.press("Enter"));
@@ -169,6 +179,71 @@ async function verify(browser, phone) {
     assert.equal(await selected.locator(".session-color-swatch").count(), 0);
     await preview.getByText(response, { exact: true }).waitFor();
     await preview.getByText(prompt, { exact: true }).waitFor();
+    const exportAction = preview.getByRole("button", { name: "Export conversation", exact: true });
+    const exportDialog = page.getByRole("dialog", { name: "Export conversation", exact: true });
+    const download = exportDialog.getByRole("button", { name: "Download Markdown" });
+    const copy = exportDialog.getByRole("button", { name: "Copy Markdown" });
+    async function openExport(row) {
+      const index = exportRequests.length;
+      await use(exportAction);
+      await expect(exportDialog).toBeVisible();
+      await expect(exportDialog.getByText(row.name, { exact: true })).toBeVisible();
+      await expect.poll(() => exportRequests.length).toBe(index + 1);
+      const route = exportRequests[index];
+      assert.equal(route.request().method(), "POST");
+      assert.equal(await route.request().headerValue("authorization"), "Bearer test");
+      assert.deepEqual(route.request().postDataJSON(), { threadId: row.id, archived: true });
+      await expect(download).toBeDisabled();
+      await expect(copy).toBeDisabled();
+      return route;
+    }
+    const respond = (route, body) => route.fulfill({ contentType: "text/markdown; charset=utf-8", body });
+    const markdown = `# Codex conversation\n\n${earlier}\n\n### Café\n\n${prompt}\n`;
+    const historyPanel = preview.getByRole("region", { name: "Saved messages" });
+    const readingPosition = await historyPanel.evaluate((node) => {
+      node.scrollTop = node.scrollHeight;
+      return node.scrollTop;
+    });
+    if (phone) assert(readingPosition > 0);
+    async function dismissWithFinder(top) {
+      assert(await top.evaluate((node) => node.contains(document.activeElement)));
+      await page.keyboard.press(phone ? "Meta+k" : "Control+k");
+      await expect(top).toBeHidden();
+      await expect(preview).toBeVisible();
+      await expect(exportAction).toBeFocused();
+      assert.equal(await historyPanel.evaluate((n) => n.scrollTop), readingPosition);
+    }
+    assert.equal(await preview.getByText(earlier, { exact: true }).count(), 0);
+    await respond(await openExport(target), markdown);
+    await expect(download).toBeEnabled();
+    const [file] = await Promise.all([page.waitForEvent("download"), use(download)]);
+    assert.equal(file.suggestedFilename(), `codex-session-${target.id}.md`);
+    assert.deepEqual(await readFile(await file.path()), Buffer.from(markdown));
+    await expect(exportDialog).toBeHidden();
+    await expect(archivedTitle).toHaveText(target.name);
+    if (!phone) await expect(exportAction).toBeFocused();
+    assert.equal(await historyPanel.evaluate((n) => n.scrollTop), readingPosition);
+    const dismissed = await openExport(target);
+    await dismissWithFinder(exportDialog);
+    await respond(dismissed, "Dismissed export");
+    const failed = await openExport(target);
+    await failed.fulfill({ status: 503, json: { error: "Archive read interrupted." } });
+    const retryIndex = exportRequests.length;
+    await exportDialog.getByRole("button", { name: "Retry", exact: true }).press("Enter");
+    await expect.poll(() => exportRequests.length).toBe(retryIndex + 1);
+    await expect(exportDialog.getByRole("button", { name: "Close", exact: true })).toBeFocused();
+    await respond(exportRequests[retryIndex], markdown);
+    await expect(copy).toBeEnabled();
+    await use(copy);
+    if (nativeClipboard)
+      await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe(markdown);
+    else {
+      const fallback = page.getByRole("dialog", { name: "Clipboard unavailable" });
+      await expect(fallback.getByRole("textbox")).toHaveValue(markdown);
+      await dismissWithFinder(fallback);
+    }
+    await expect(preview).toBeVisible();
+    assert.equal(page.url(), route);
     if (browser.browserType() === chromium) {
       const cdp = await page.context().newCDPSession(page);
       const instant = new Date(target.createdAt * 1000).toISOString();
@@ -258,25 +333,46 @@ async function verify(browser, phone) {
       ),
       "Keep writing here",
     );
-    await use(grid.getByRole("button", { name: `Preview ${archived[0].name}`, exact: true }));
+    await use(grid.getByRole("button", { name: `Preview ${archived[1].name}`, exact: true }));
     await restore.focus();
     await page.keyboard.up("Space");
     assert(await preview.isVisible());
     assert(!requests.some((q) => q.method === "thread/unarchive"));
+    const restored = archived[0];
+    const beforeRelease = exportRequests.length;
+    await exportAction.focus();
+    await page.keyboard.down("Space");
     await page.keyboard.press("Escape");
+    await use(grid.getByRole("button", { name: `Preview ${restored.name}`, exact: true }));
+    await exportAction.focus();
+    await page.keyboard.up("Space");
+    await expect(exportDialog).toBeHidden();
+    await expect(exportAction).toBeFocused();
+    assert.equal(exportRequests.length, beforeRelease);
+    const previousExport = await openExport(restored);
+    archived.shift();
+    socket.send(JSON.stringify({ method: "thread/unarchived", params: { threadId: restored.id } }));
+    await expect(exportDialog).toBeHidden();
+    await expect(preview).toBeHidden();
     const reading = new Promise((resolve) => {
       hold = resolve;
     });
     await use(opener);
     await reading;
+    const previousAccount = await openExport(target);
+    await respond(previousExport, "Restored elsewhere");
+    await expect(copy).toBeDisabled();
+    await expect(download).toBeDisabled();
     socket.send(JSON.stringify({ method: "account/updated", params: {} }));
     await preview.waitFor({ state: "hidden" });
+    await expect(exportDialog).toBeHidden();
+    await respond(previousAccount, "Previous account");
     delayed();
     await picker.waitFor({ state: "hidden" });
     assert(!(await page.getByText(response, { exact: true }).isVisible()));
     const extraRequests = requests.filter(
       ({ method, params }) =>
-        params?.threadId === target.id &&
+        [target.id, restored.id].includes(params?.threadId) &&
         [
           "thread/read",
           "thread/unarchive",
