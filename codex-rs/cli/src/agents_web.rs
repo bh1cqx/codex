@@ -2960,6 +2960,10 @@ fn client_message(
                 .params
                 .as_ref()
                 .is_some_and(|params| params["webCatalogMessageExcerpts"] == true);
+            tab.requested_item_types = req
+                .params
+                .as_ref()
+                .is_some_and(|params| params["webItemTypes"] == true);
             tab.requested_model_launch = req
                 .params
                 .as_ref()
@@ -3360,7 +3364,13 @@ fn allow_client_request(req: &JSONRPCRequest) -> bool {
             {
                 return false;
             }
-            &["threadId", "turnId", "itemIds", "deferImages"]
+            &[
+                "threadId",
+                "turnId",
+                "itemIds",
+                "deferImages",
+                "webItemTypes",
+            ]
         }
         "thread/search"
             if req.params.as_ref().is_some_and(|p| {
@@ -3456,6 +3466,7 @@ struct BrowserTab {
     output_reads: HashMap<RequestId, saved_output::Projection>,
     catalog_message_excerpts: HashMap<RequestId, Vec<String>>,
     requested_catalog_excerpts: bool,
+    requested_item_types: bool,
     requested_model_launch: bool,
     default_ticket: Option<model_defaults::Ticket>,
     goal_reads: HashMap<RequestId, (String, u64)>,
@@ -4312,6 +4323,9 @@ fn browser_daemon_message<'a>(
         if tab.requested_catalog_excerpts {
             result.insert("webCatalogMessageExcerpts".to_owned(), true.into());
         }
+        if tab.requested_item_types {
+            result.insert("webItemTypes".to_owned(), true.into());
+        }
         result.insert(
             "webServerVersion".to_owned(),
             env!("CARGO_PKG_VERSION").into(),
@@ -4326,7 +4340,7 @@ fn browser_daemon_message<'a>(
     if main_connection
         && let (None, Some(id)) = (envelope.method, &envelope.id)
         && let Some(projection) = tab.output_reads.remove(id)
-        && let Some(projected) = projection.response(text)
+        && let Some(projected) = projection.response(id, text)
     {
         return Some(Cow::Owned(projected));
     }
