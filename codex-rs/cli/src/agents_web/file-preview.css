@@ -36,6 +36,9 @@
   gap: 8px;
   padding: 6px clamp(12px, 2.8vw, 36px);
 }
+#file-preview[data-offline] .markdown-image-toggle[aria-expanded="false"] {
+  display: none;
+}
 .file-preview-header {
   background: var(--bar);
   color: var(--on-bar);
