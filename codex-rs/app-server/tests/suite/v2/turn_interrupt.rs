@@ -376,6 +376,7 @@ async fn turn_interrupt_resolves_pending_command_approval_request() -> Result<()
         .send_thread_turns_list_request(ThreadTurnsListParams {
             thread_id: thread.id,
             defer_images: false,
+            omit_audio_data: false,
             cursor: None,
             limit: None,
             sort_direction: None,
