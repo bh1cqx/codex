@@ -2601,6 +2601,7 @@ export function createAgentClient({
   const liveCatalogTurns = new Map();
   let catalogPreviewUnsupported = false;
   let catalogMessageExcerptsSupported = false;
+  let itemTypesSupported = false;
   let acceptsSearchRole = true;
   let previewQueue = [];
   let preferredPreviewIds,
@@ -9383,18 +9384,21 @@ export function createAgentClient({
     const current = historyAccess(threadId);
     if (!supportsIndexedHistory())
       throw new Error("This session supports search in loaded turns.");
+    savedSearchVisit ??= new AbortController();
+    const { signal } = savedSearchVisit;
+    const read = (method, params) => request(method, params, undefined, signal);
     const params = { threadId, searchTerm, cursor, limit: 25 };
     const requestedRole = { userMessage: "user", agentMessage: "assistant" }[role];
     if (requestedRole && acceptsSearchRole) params.role = requestedRole;
     let page;
     try {
-      page = await request("thread/searchOccurrences", params);
+      page = await read("thread/searchOccurrences", params);
     } catch (error) {
       if (!params.role || error.code !== -32601 || error.message !== "Unsupported browser request") throw error;
       current();
       acceptsSearchRole = false;
       delete params.role;
-      page = await request("thread/searchOccurrences", params);
+      page = await read("thread/searchOccurrences", params);
     }
     current();
     if (role === "all" || !page.data.length) return page;
@@ -9415,9 +9419,10 @@ export function createAgentClient({
       if (!itemIds.length) continue;
       current();
       const params = { threadId, turnId, itemIds };
+      if (itemTypesSupported) params.webItemTypes = true;
       let reply;
       try {
-        reply = await request(
+        reply = await read(
           "thread/items/read",
           deferImages ? { ...params, deferImages: true } : params,
         );
@@ -9431,7 +9436,7 @@ export function createAgentClient({
         // An open tab can reconnect to an older web gateway on the same daemon version.
         current();
         deferImages = false;
-        reply = await request("thread/items/read", params);
+        reply = await read("thread/items/read", params);
       }
       current();
       for (const { item, turnId: owner } of reply.data)
@@ -10405,6 +10410,7 @@ export function createAgentClient({
     state.runtimeBuilds = null;
     matchingBuilds = false;
     catalogMessageExcerptsSupported = false;
+    itemTypesSupported = false;
     acceptsSearchRole = true;
     projectListing = null;
     confirmedCatalogIds = null;
@@ -10487,11 +10493,13 @@ export function createAgentClient({
           clientInfo: { name: "codex_agents_web", version: "1" },
           capabilities: { experimentalApi: true, requiredHumanApproval: true },
           webCatalogMessageExcerpts: true,
+          webItemTypes: true,
           webModelLaunchDefaults: true,
         });
         if (peer !== socket) return;
         // Earlier daemons silently ignore these request filters.
         catalogMessageExcerptsSupported = initialized?.webCatalogMessageExcerpts === true;
+        itemTypesSupported = initialized?.webItemTypes === true;
         const agent = initialized?.userAgent ?? "";
         daemonVersion = /^[^\s/]+\/(\d+)\.(\d+)\.(\d+)(-[^\s(]+)?(?=\s|$)/.exec(agent);
         const daemonCommit = structuredCommit(initialized?.buildCommit);
