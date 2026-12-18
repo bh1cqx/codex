@@ -14,6 +14,7 @@ import {
   DEFAULT_HEADER,
   DEFAULT_VIEWER,
   reasoningPreview,
+  turnViewId,
 } from "../../src/agents_web/daemon.js";
 
 const row = (id, updatedAt = 1, extra = {}) => ({
@@ -4584,6 +4585,171 @@ test("loads a deferred legacy output from an ordinary older gateway turn page", 
     full.result.content,
   );
   assert.equal(client.state.turns[0].items[0].webOutputDeferred, undefined);
+});
+
+test("keeps separate legacy attempts across pages, saved output reads and live updates", async t => {
+  const id = "reused";
+  const deferred = () => ({ type: "commandExecution", id: "tool", aggregatedOutput: null, completedAtMs: 3, webOutputDeferred: true });
+  const prior = turn(id, [user("user", "Earlier"), deferred()]);
+  const current = turn(id, [user("user", "Later"), deferred()]);
+  const {client, peer} = await fixture(t, (p, q) => {
+    if (q.method === "thread/resume") {
+      p.respond(q, {thread: row("one", 1, {historyMode: "legacy"}),
+        initialTurnsPage: {...page([current], "more"), backwardsCursor: "current"}});
+    } else if (q.method === "thread/turns/list" && q.params.sortDirection === "asc" && q.params.itemsView === "notLoaded" && !q.params.cursor) {
+      p.respond(q, page([prior,turn("middle"),current]));
+    } else if (q.method === "thread/turns/list" && q.params.cursor === "more") {
+      p.respond(q, {...page([turn("middle"), prior]), backwardsCursor: "middle"});
+    } else if (q.method === "thread/turns/list" && q.params.cursor === "middle") {
+      assert.equal(q.params.itemsView, "notLoaded");
+      assert.equal(q.params.limit, 1);
+      p.respond(q, page([turn("middle")], "prior"));
+    } else if (q.method === "thread/turns/list" && q.params.itemsView === "notLoaded" && ["prior","current"].includes(q.params.cursor)) {
+      p.respond(q, {...page([turn(id)]), backwardsCursor: q.params.cursor});
+    } else if (q.method === "thread/turns/list" && q.params.webToolOutput?.itemIds) {
+      assert.equal(q.params.limit, 1);
+      assert.ok(["prior","current"].includes(q.params.cursor));
+      p.respond(q, {matchedTurn:true, data:[{turnId:id, item:{...deferred(), aggregatedOutput:q.params.cursor}}]});
+    } else return false;
+    return true;
+  });
+  await client.openThread("one");
+  await client.initialHistory;
+  const [older,,latest] = client.state.turns;
+  assert.deepEqual(client.state.turns.map(t => t.id), [id,"middle",id]);
+  assert.notEqual(turnViewId(older), turnViewId(latest));
+  assert.equal(await client.locateTurn("one", turnViewId(older)), true);
+  await assert.rejects(client.requireUniqueTurn("one", id), /multiple attempts/);
+  await Promise.all([older,latest].map(t => client.loadSavedToolOutputs("one",turnViewId(t),[t.items[1]])));
+  assert.deepEqual(client.state.turns.filter(t=>t.id===id).map(t=>t.items[1].aggregatedOutput), ["prior","current"]);
+  peer.notify("turn/started",{threadId:"one",turn:turn(id,[user("user","Again")],"inProgress")});
+  peer.notify("item/agentMessage/delta",{threadId:"one",turnId:id,itemId:"answer",delta:"New text"});
+  assert.equal(client.state.turns[0].items.some(i=>i.id==="answer"),false);
+  assert.equal(client.state.turns.at(-1).items.at(-1).text,"New text");
+  peer.notify("turn/completed",{threadId:"one",turn:turn(id)});
+  assert.deepEqual(client.state.turns.filter(t=>t.id===id).map(t=>t.items[0].content[0].text),["Earlier","Later","Again"]);
+});
+
+test("recovers a contradictory legacy cursor and keeps the page retryable after an oversized read", async t => {
+  const id = "same";
+  const earlier = turn(id, [user("earlier", "Earlier")]);
+  const later = turn(id, [user("later", "Later")]);
+  const all = [earlier, turn("unique"), later];
+  let oversized = true;
+  const {client} = await fixture(t, (p, q) => {
+    if (q.method === "thread/resume") {
+      p.respond(q, {thread: row("one", 1, {historyMode:"legacy"}), initialTurnsPage:page([later], "broken")});
+    } else if (q.method === "thread/turns/list") {
+      p.respond(q, page(q.params.sortDirection === "asc" ? all : []));
+    } else if (q.method === "thread/read" && q.params.includeTurns) {
+      if (oversized) p.receive({id:q.id, error:{code:-32000, message:"Response exceeds the size limit"}});
+      else p.respond(q,{thread:row("one",1,{historyMode:"legacy",turns:all})});
+    } else return false;
+    return true;
+  }, {scheduleHistory() {}});
+  await client.openThread("one");
+  await assert.rejects(client.requireUniqueTurn("one", id), /size limit/);
+  await client.requireUniqueTurn("one", "unique");
+  await assert.rejects(client.loadOlderTurns(), /Retry loading earlier turns.*size limit/);
+  assert.equal(client.state.hasOlderTurns, true);
+  assert.deepEqual(client.state.turns, [later]);
+  oversized = false;
+  await client.loadOlderTurns();
+  assert.equal(client.state.hasOlderTurns, false);
+  assert.deepEqual(client.state.turns.map(t => t.items[0]?.id), ["earlier", undefined, "later"]);
+});
+
+test("repairs a nonempty legacy page that skips turns and checks a replayed unique fork point", async t => {
+  const rows = ["old", "middle", "dupe", "unique", "dupe"].map((id,i) => turn(id,[user(String(i),String(i))]));
+  const {client} = await fixture(t, (p,q) => {
+    if (q.method === "thread/resume") {
+      p.respond(q,{thread:row("one",1,{historyMode:"legacy"}),initialTurnsPage:page([rows.at(-1)],"older")});
+    } else if (q.method === "thread/turns/list") {
+      p.respond(q,page(q.params.sortDirection==="desc" ? [rows[1], rows[0]] : [...rows, rows[3]]));
+    } else if (q.method === "thread/read" && q.params.includeTurns) {
+      p.respond(q,{thread:row("one",1,{historyMode:"legacy",turns:rows})});
+    } else return false;
+    return true;
+  }, {scheduleHistory() {}});
+  await client.openThread("one");
+  await client.requireUniqueTurn("one","unique");
+  await assert.rejects(client.requireUniqueTurn("one","dupe"), /multiple attempts/);
+  await client.loadOlderTurns();
+  assert.deepEqual(client.state.turns.map(t=>t.items[0].id),["0","1","2","3","4"]);
+  assert.equal(client.state.hasOlderTurns,false);
+});
+
+test("an active legacy page without a cursor still recovers earlier instances of the live ID", async t => {
+  const old = turn("same", [user("old","Earlier")], "inProgress");
+  const live = turn("same", [user("new","Current")], "inProgress");
+  const {client} = await fixture(t,(p,q) => {
+    if (q.method === "thread/resume") p.respond(q,{thread:row("one",1,{historyMode:"legacy"}),initialTurnsPage:page([live])});
+    else if (q.method === "thread/read" && q.params.includeTurns)
+      p.respond(q,{thread:row("one",1,{historyMode:"legacy",turns:[old,live]})});
+    else return false;
+    return true;
+  });
+  await client.openThread("one");
+  await client.initialHistory;
+  assert.deepEqual(client.state.turns.map(t => t.items[0].id), ["old","new"]);
+  assert.deepEqual(client.state.turns.map(t => t.status), ["interrupted","inProgress"]);
+  assert.equal(client.state.activeTurnId,"same");
+  assert.equal(client.state.hasOlderTurns,false);
+});
+
+test("only equal full build stamps skip active legacy full-history verification", async t => {
+  const revision = "a".repeat(40);
+  for (const [daemon, web, expectedReads] of [
+    [revision, revision.toUpperCase(), 0], [revision, "b".repeat(40), 1],
+    [revision + "\n", revision + "\n", 1], ["short", "short", 1], [undefined, undefined, 1],
+  ]) {
+    let reads = 0;
+    const running = turn("live", [user("u","Current")], "inProgress");
+    const {client} = await fixture(t,(p,q) => {
+      if (q.method === "initialize") p.respond(q, {buildCommit:daemon, webServerBuildCommit:web});
+      else if (q.method === "thread/resume") p.respond(q, {
+        thread:row("one",1,{historyMode:"legacy"}), initialTurnsPage:page([running]),
+      });
+      else if (q.method === "thread/read" && q.params.includeTurns) {
+        reads++;
+        p.respond(q,{thread:row("one",1,{historyMode:"legacy",turns:[running]})});
+      } else return false;
+      return true;
+    });
+    await client.openThread("one");
+    await client.initialHistory;
+    assert.equal(reads,expectedReads);
+    client.close();
+  }
+});
+
+test("steers a unique live decision toward the current attempt of a reused ID", async t => {
+  const source = {...assistant("live-call","Which?"), questions:[{title:"Which?"}], delivery:"async"};
+  const old = turn("shared", [user("old", "Old")], "interrupted");
+  const live = turn("shared", [user("new", "Current"), source], "inProgress");
+  const {client, peer} = await fixture(t, (p,q) => {
+    if (q.method === "thread/resume") {
+      p.respond(q, {thread:row("one",1,{historyMode:"legacy"}),initialTurnsPage:page([
+        live, old,
+      ])});
+    } else if (q.method === "thread/read" && q.params.includeTurns) {
+      p.respond(q,{thread:row("one",1,{historyMode:"legacy",turns:[
+        old, turn("shared",[user("replayed-input","Current"), {...source,id:"replayed-question"}],"inProgress"),
+      ]})});
+    } else if (q.method === "turn/steer") p.respond(q, {turnId:"shared"});
+    else return false;
+    return true;
+  });
+  await client.openThread("one");
+  await client.initialHistory;
+  assert.deepEqual(client.state.turns.at(-1).items.map(item => item.id), ["new", "live-call"]);
+  const question = JSON.stringify(["request_user_input_async","live-call",0]);
+  await assert.rejects(client.answerAsyncQuestion("one",turnViewId(client.state.turns[0]),question,"Older"),/multiple attempts/);
+  await client.answerAsyncQuestion("one","shared",question,"Current");
+  const requests = peer.messages.filter(q => q.method === "turn/steer");
+  assert.equal(requests.length, 1);
+  assert.equal(requests[0].params.expectedTurnId,"shared");
+  assert.equal(requests[0].params.webQuestionTurnId,"shared");
 });
 
 test("stops a cycle in earlier history and resumes from the same page on retry", async (t) => {
