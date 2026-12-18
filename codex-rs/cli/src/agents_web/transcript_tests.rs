@@ -1,0 +1,212 @@
+use super::*;
+use axum::http::StatusCode;
+
+#[tokio::test]
+async fn exports_complete_saved_turns_and_refuses_changed_or_partial_history() -> anyhow::Result<()>
+{
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("daemon.sock");
+    let daemon = tokio::net::UnixListener::bind(&path)?;
+    let origin = format!("http://{}", start_web(&path).await?);
+    let session = ThreadId::new();
+    let parent = ThreadId::new();
+    let params = json!({"threadId":session,"parentThreadId":parent});
+    let client = reqwest::Client::new();
+    let request = || {
+        client
+            .post(format!("{origin}/transcript/export"))
+            .header(header::ORIGIN, &origin)
+            .json(&params)
+    };
+    assert_eq!(request().send().await?.status(), StatusCode::UNAUTHORIZED);
+
+    for scenario in [
+        "paged",
+        "rollout-paged",
+        "rollout-unpaged",
+        "small-frames",
+        "changed",
+        "partial",
+        "lost-owner",
+        "invalid-page",
+        "daemon-error",
+    ] {
+        let legacy = scenario.starts_with("rollout");
+        let suffix = if scenario == "small-frames" {
+            ".".repeat(1500)
+        } else {
+            String::new()
+        };
+        let mut image = json!({"type":"userMessage","id":"image","content":[{"type":"text","text":"See attachment","textElements":[]},{"type":"image","url":"data:image/png;base64,AA=="}]});
+        let answer = |id: &str, text: &str| json!({"type":"agentMessage","id":id,"text":format!("{text}{suffix}")});
+        let early = answer("early", "**earlier answer**");
+        let extra = answer("extra", "continued first turn");
+        let late = answer("late", "later answer");
+        let turn = |id: &str, items: Vec<&Value>| json!({"id":id,"status":"completed","itemsView":"full","items":items});
+        let first = turn("first", vec![&image, &early, &extra]);
+        let last = turn("last", vec![&late]);
+        image["content"][1] =
+            json!({"type":"image","imageRef":{"turnId":"first","itemId":"image","index":1}});
+        let entry = |turn: &str, item: &Value| json!({"turnId":turn,"item":item});
+        let fake = async {
+            let mut boundaries = 0;
+            let mut finished = false;
+            let mut connections = 0;
+            'connections: loop {
+                connections += 1;
+                let (stream, _) = daemon.accept().await?;
+                let mut ws = tokio_tungstenite::accept_async(stream).await?;
+                while let Some(message) = ws.next().await {
+                    let Ok(DaemonMessage::Text(text)) = message else {
+                        break;
+                    };
+                    let req: Value = serde_json::from_str(&text)?;
+                    let p = &req["params"];
+                    let method = req["method"].as_str().unwrap();
+                    let error = if method == "thread/items/list" && scenario == "daemon-error" {
+                        Some((-32000, "Saved history storage is offline."))
+                    } else if method == "thread/turns/list" && scenario == "rollout-unpaged" {
+                        Some((
+                            -32600,
+                            "Invalid request: unknown variant `thread/turns/list`",
+                        ))
+                    } else if method == "thread/items/list" && scenario == "rollout-paged" {
+                        Some((-32601, "Method not found"))
+                    } else {
+                        None
+                    };
+                    if let Some((code, message)) = error {
+                        ws.send(DaemonMessage::text(
+                            json!({"id":req["id"],"error":{"code":code,"message":message}})
+                                .to_string(),
+                        ))
+                        .await?;
+                        continue;
+                    }
+                    let result = match method {
+                        "initialized" => continue,
+                        "initialize" => json!({"userAgent":"codex/0.179.0"}),
+                        "thread/list" => {
+                            let id = &p["includedThreadIds"][0];
+                            assert_eq!(p["currentAccountOnly"], true);
+                            assert!(*id == json!(parent) || *id == json!(session));
+                            let attached = (id == &json!(session)).then_some(parent);
+                            assert_eq!(p["attachedToThreadId"], json!(attached));
+                            let rows = if scenario == "lost-owner" && finished {
+                                vec![]
+                            } else {
+                                vec![json!({"id":id,"attachedToThreadId":attached})]
+                            };
+                            json!({"data":rows,"nextCursor":null})
+                        }
+                        "thread/read" => {
+                            assert_eq!(p["threadId"], json!(session));
+                            let turns = if p["includeTurns"] == true {
+                                assert_eq!(scenario, "rollout-unpaged");
+                                vec![&first, &last]
+                            } else {
+                                vec![]
+                            };
+                            json!({"thread":{"id":session,"attachedToThreadId":parent,"ephemeral":false,"cwd":"/project",
+                                "historyMode":if legacy {"legacy"} else {"paginated"}, "turns":turns}})
+                        }
+                        "config/read" => json!({"config":{}}),
+                        "thread/turns/list" => {
+                            assert_eq!(p["threadId"], json!(session));
+                            if p["sortDirection"] == "desc" {
+                                boundaries += 1;
+                                json!({"data":[{"id":"last"}],"itemsRevision":if boundaries == 2 && scenario == "changed" {"b"} else {"a"},"nextCursor":null})
+                            } else if p["itemsView"] == "full" {
+                                assert_eq!(scenario, "rollout-paged");
+                                if p["cursor"].is_null() {
+                                    json!({"data":[&first],"nextCursor":"last"})
+                                } else {
+                                    json!({"data":[&last],"nextCursor":null})
+                                }
+                            } else {
+                                let headers = ["first","last"].map(|id|json!({"id":id,"status":"completed","itemsView":"notLoaded","items":[]}));
+                                json!({"data":headers, "nextCursor":null})
+                            }
+                        }
+                        "thread/items/list" => {
+                            assert_eq!(p["threadId"], json!(session));
+                            assert_eq!(p["deferImages"], true);
+                            assert_eq!(p["sortDirection"], "asc");
+                            match p["cursor"].as_str() {
+                                None if scenario == "partial" => {
+                                    json!({"data":[{"turnId":"first","item":&early,"outputDeferred":true}],"nextCursor":null})
+                                }
+                                None if scenario == "invalid-page" => json!(false),
+                                None => json!({"data":[entry("first",&image)],"nextCursor":"rest"}),
+                                Some("rest")
+                                    if scenario == "small-frames"
+                                        && p["limit"].as_u64().unwrap() > 2 =>
+                                {
+                                    // Each reply fits the modeled connection budget. Three together exceed it.
+                                    let large = json!({"id":req["id"],"result":{"data":[entry("first",&early),entry("first",&extra),entry("last",&late)],"nextCursor":null}});
+                                    assert!(large.to_string().len() > 4096);
+                                    ws.send(DaemonMessage::text(large.to_string())).await?;
+                                    continue 'connections;
+                                }
+                                Some("rest") => {
+                                    json!({"data":[entry("first",&early),entry("first",&extra)],"nextCursor":"tail"})
+                                }
+                                Some("tail") => {
+                                    finished = true;
+                                    json!({"data":[entry("last",&late)],"nextCursor":null})
+                                }
+                                cursor => anyhow::bail!("unexpected item cursor {cursor:?}"),
+                            }
+                        }
+                        other => anyhow::bail!("unexpected method {other}"),
+                    };
+                    ws.send(DaemonMessage::text(
+                        json!({"id":req["id"],"result":result}).to_string(),
+                    ))
+                    .await?;
+                }
+                break;
+            }
+            assert_eq!(connections > 1, scenario == "small-frames");
+            anyhow::Ok(())
+        };
+        let receive = async {
+            let text = if scenario == "small-frames" {
+                let state = WebState::new(&path, 1, TEST_TOKEN, Path::new("/project"), dir.path())?;
+                transcript::markdown(&state, &serde_json::from_value(params.clone())?, 4096).await?
+            } else {
+                let response = request().bearer_auth(TEST_TOKEN).send().await?;
+                if !matches!(scenario, "paged" | "rollout-paged" | "rollout-unpaged") {
+                    assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
+                    let body = response.json::<Value>().await?;
+                    if scenario == "daemon-error" {
+                        assert_eq!(body["error"], "Saved history storage is offline.");
+                    }
+                    assert!(
+                        body["error"].is_string() && !body.to_string().contains("earlier answer")
+                    );
+                    return anyhow::Ok(());
+                }
+                assert_eq!(response.status(), StatusCode::OK);
+                assert_eq!(
+                    response.headers()[header::CONTENT_TYPE],
+                    "text/markdown; charset=utf-8"
+                );
+                response.text().await?
+            };
+            assert!(text.starts_with("# Codex conversation\n"));
+            assert!(text.contains(&codex_protocol::models::local_image_label_text(1)));
+            let a = text.find("**earlier answer**").unwrap();
+            let b = text.find("continued first turn").unwrap();
+            let c = text.find("later answer").unwrap();
+            assert!(a < b && b < c);
+            assert_eq!(text.matches("## Assistant").count(), 3);
+            Ok(())
+        };
+        tokio::time::timeout(Duration::from_secs(10), async {
+            tokio::try_join!(fake, receive)
+        })
+        .await??;
+    }
+    Ok(())
+}
