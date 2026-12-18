@@ -2552,7 +2552,7 @@ function closeFile() {
     syncDiffRoute();
   }
 }
-function postHostJson(path, params, signal) {
+function postHostJson(path, params, signal, headers) {
   return fetch(path, {
     method: "POST",
     mode: "same-origin",
@@ -2563,6 +2563,7 @@ function postHostJson(path, params, signal) {
     redirect: "error",
     cache: "no-store",
     headers: {
+      ...headers,
       "Content-Type": "application/json",
       "Authorization": `Bearer ${token}`,
     },
@@ -2570,15 +2571,20 @@ function postHostJson(path, params, signal) {
     signal,
   });
 }
-async function fileRequest(operation, target, { signal } = {}) {
+const previewRevisionHeader = "X-Codex-Preview-Revision";
+async function fileRequest(operation, target, { signal, previous } = {}) {
   if (operation === "preview" && target.encoding !== undefined && !previewEncodingLabel(target.encoding))
     throw new Error("Unsupported file preview encoding.");
+  // An empty revision requests the first digest for a watched preview.
+  const headers = previous === undefined
+    ? undefined
+    : { [previewRevisionHeader]: previous?.previewRevision ?? "" };
   const response = await postHostJson(`/local-file/${operation}`, {
     path: target.path,
     ...(operation === "preview" && target.encoding && { encoding: target.encoding }),
     ...(operation === "directories" && target.nearestParent && { nearestParent: true }),
     ...(target.lineHash !== undefined && { regularFile: true }),
-  }, signal);
+  }, signal, headers);
   if (!response.ok) {
     const result = await response.json().catch(() => null);
     const error = new Error(
@@ -2590,7 +2596,15 @@ async function fileRequest(operation, target, { signal } = {}) {
     }
     throw error;
   }
-  return response.json();
+  if (previous === undefined) return response.json();
+  const revision = response.headers.get(previewRevisionHeader);
+  if (response.status === 204) {
+    if (revision && revision === previous?.previewRevision) return previous;
+    throw new Error("The host returned an invalid preview revision.");
+  }
+  const data = await response.json();
+  if (data && typeof data === "object") data.previewRevision = revision;
+  return data;
 }
 async function downloadFile(target) {
   const { url } = await fileRequest("download", target);
