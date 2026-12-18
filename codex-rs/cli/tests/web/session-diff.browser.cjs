@@ -1,7 +1,7 @@
 // Run with Playwright installed. The saved initial page omits the first turn.
 const { openDiffControl } = require("./diff-mobile-controls.cjs");
 const assert = require("node:assert/strict");
-const { chromium } = require("playwright");
+const { chromium, webkit } = require("playwright");
 const { fixture, origin } = require("./row-actions.browser.cjs");
 const threadId = "00000000-0000-4000-8000-000000000001";
 const noChanges = "00000000-0000-4000-8000-000000000002";
@@ -357,8 +357,8 @@ async function detached(browser) {
       await Promise.all([
         page.waitForEvent("close"),
         input().catch((error) => {
-          // The renderer can close before Chromium acknowledges the final input event.
-          if (!page.isClosed()) throw error;
+          // The renderer can close before Playwright receives the final input acknowledgement.
+          if (!page.isClosed() && !/Page closed/.test(error.message)) throw error;
         }),
       ]);
     }
@@ -420,7 +420,7 @@ async function verifyFileEnvironments(browser) {
     const page = await context.newPage();
     const remoteUri = "env://build/project/notes.txt";
     const local = fileChange("local-edit", "notes.txt", firstPatch);
-    local.changes[0].pathUri = "env://local/project/notes.txt";
+    local.changes[0].pathUri = "env://local/other/a%23b.txt";
     const remote = fileChange("remote-edit", "notes.txt", secondPatch);
     remote.changes[0].pathUri = remoteUri;
     const messages = ["local", "build"].map(environmentId => ({
@@ -431,14 +431,22 @@ async function verifyFileEnvironments(browser) {
       if (method !== "thread/resume") return false;
       peer.send(JSON.stringify({ id, result: {
         thread: { id: threadId, name: "File environments", cwd: "/project", status: { type: "idle" } },
-        initialTurnsPage: { data: [{ id: "turn", status: "completed", items: [
+        initialTurnsPage: { data: [{ id: "turn", status: "completed",
+          diff: "diff --git a/other.txt b/other.txt\n--- a/other.txt\n+++ b/other.txt\n@@ -1 +1 @@\n-old\n+unrelated\n", items: [
           local, remote,
+          { type: "imageGeneration", id: "foreign-image", status: "completed", savedPathDisplay: "D:/foreign/drawing.png" },
           { type: "imageView", id: "remote-image", path: "/project/picture.png", pathUri: "env://build/project/picture.png" },
           ...messages,
         ] }], nextCursor: null },
       } }));
       return true;
     })(page);
+    const reads = [];
+    await page.route("**/local-file/preview", route => {
+      const { path } = route.request().postDataJSON();
+      reads.push(path);
+      return route.fulfill({ json: { path, name: "a#b.txt", kind: "text", text: "The recorded local file", size: 23, truncated: false } });
+    });
     await page.goto(origin + `/?thread=${threadId}#token=test`);
     const item = id => page.locator(`[data-item-id="${id}"]`);
     const localLinks = id => item(id).locator("a.local-file-link");
@@ -449,11 +457,17 @@ async function verifyFileEnvironments(browser) {
     assert.equal(await localLinks("remote-image").count(), 0);
     assert.match(await item("remote-image").textContent(), /env:\/\/build\/project\/picture\.png/);
     assert.equal(await localLinks("remote-edit").count(), 0);
-    assert.equal(await localLinks("local-edit").first().getAttribute("data-local-path"), "/project/notes.txt");
+    assert.equal(await localLinks("foreign-image").count(), 0);
+    assert.match(await item("foreign-image").textContent(), /D:\/foreign\/drawing\.png/);
+    assert.equal(await page.locator("#context-file-list").getByLabel("other.txt", { exact: true }).evaluate(node => node.tagName), "SPAN");
+    await localLinks("local-edit").first().click();
+    await page.locator("#file-preview").getByText("The recorded local file", { exact: true }).waitFor();
+    await page.locator("#file-preview-close").click();
     const review = item("remote-edit").locator("summary").getByRole("link", { name: `View changes for ${remoteUri}` });
     await review.click();
     await panel(page).getByRole("heading", { name: remoteUri, exact: true }).waitFor();
     assert.deepEqual(await texts(page), [secondPatch]);
+    assert.deepEqual(reads, ["/other/a#b.txt"]);
   } finally {
     await context.close();
   }
@@ -461,8 +475,9 @@ async function verifyFileEnvironments(browser) {
 
 if (require.main === module)
   (async () => {
-    const b = await chromium.launch({
-      executablePath: process.env.CHROMIUM_EXECUTABLE_PATH,
+    const engine = process.argv.includes("--webkit") ? webkit : chromium;
+    const b = await engine.launch({
+      executablePath: engine === chromium ? process.env.CHROMIUM_EXECUTABLE_PATH : undefined,
     });
     try {
       await verifyFileEnvironments(b);
