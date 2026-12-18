@@ -2983,7 +2983,7 @@ export function installNavigator({
   let groupOptionId = 0;
   let seenSearchCursors = new Set();
   let projectedItems = new Map();
-  let messageReturn, messageHistory, ownerVisit;
+  let messageReturn, messageHistory, messagePageError, ownerVisit;
   let recallSelection, openedFromSearchAction;
   let historyAvailability;
   let outlineRecent, outlineEarlier;
@@ -4109,7 +4109,7 @@ export function installNavigator({
         seen: seenSearchCursors,
         projected: projectedItems,
       },
-      notice: empty.textContent,
+      notice: localSearch ? empty.textContent : messagePageError,
     };
   }
 
@@ -4173,19 +4173,35 @@ export function installNavigator({
       : [];
   }
 
+  function setMessagePage(cursor, error = "") {
+    searchCursor = cursor;
+    messagePageError = error;
+    more.hidden = !cursor;
+    more.textContent = cursor && error ? "Retry more matches" : "More matches";
+    if (error) {
+      empty.textContent = error;
+      empty.hidden = false;
+    }
+  }
+
   async function findMessages(n, query, cursor) {
     if (!cursor) messageHistory = client.state.turns;
+    let page;
     try {
-      const page = await client.searchMessages(
+      page = await client.searchMessages(
         sourceThreadId,
         query,
         cursor,
         author.value,
       );
       if (!current(n)) return;
-      if (page.nextCursor && seenSearchCursors.has(page.nextCursor))
-        throw new Error("Codex returned a repeated search cursor.");
-      if (page.nextCursor) seenSearchCursors.add(page.nextCursor);
+      if (page.nextCursor && seenSearchCursors.has(page.nextCursor)) {
+        setMessagePage(
+          null,
+          "Search stopped because the server pointed back to a previous page.",
+        );
+        return;
+      }
       const rows = cursor ? [...matches] : [];
       const counts = new Map();
       for (const row of rows) {
@@ -4212,9 +4228,8 @@ export function installNavigator({
             turnCursor: hit.turnCursor,
           });
       }
-      searchCursor = page.nextCursor;
-      more.hidden = !searchCursor;
-      more.textContent = "More matches";
+      setMessagePage(page.nextCursor);
+      if (searchCursor) seenSearchCursors.add(searchCursor);
       draw(
         rows,
         rows.length
@@ -4225,7 +4240,12 @@ export function installNavigator({
       );
     } catch (error) {
       if (!current(n)) return;
-      loadedResults(query, `Searching loaded turns. ${error.message}`);
+      if (cursor) {
+        setMessagePage(
+          page ? null : cursor,
+          `Could not load more matches. ${error.message}`,
+        );
+      } else loadedResults(query, `Searching loaded turns. ${error.message}`);
     }
   }
 
@@ -5377,13 +5397,11 @@ export function installNavigator({
       if (saved.page) {
         const page = saved.page;
         messageHistory = page.history;
-        searchCursor = page.cursor;
         localSearch = false;
         seenSearchCursors = page.seen;
         projectedItems = page.projected;
-        more.hidden = !searchCursor;
-        more.textContent = "More matches";
-        draw(page.rows, "", saved.selected);
+        setMessagePage(page.cursor, saved.notice);
+        draw(page.rows, saved.notice, saved.selected);
       } else loadedResults(saved.query.trim(), saved.notice, saved.selected);
       highlightedOption?.scrollIntoView({ block: "nearest" });
     } else update("", initialGroup);
@@ -5670,7 +5688,8 @@ export function installNavigator({
     }
     const n = generation;
     const focusedPage =
-      (mode === "archived" || mode === "project" || refreshLocalSessions) &&
+      (["archived", "project", "messages"].includes(mode) ||
+        refreshLocalSessions) &&
       document.activeElement === more;
     more.disabled = true;
     try {
