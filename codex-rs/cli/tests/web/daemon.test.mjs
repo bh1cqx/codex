@@ -11520,6 +11520,41 @@ test("scopes indexed search to an author and uses the role on each reported hit"
   assert.ok(!peer.messages.some(q => q.method === "thread/items/read"));
 });
 
+test("canceling a message search stops pending author lookups", async (t) => {
+  const hit = { turnId: "previous", itemId: "answer" };
+  let search, lookup;
+  const { client, peer } = await fixture(t, (p, q) => {
+    if (q.method === "initialize") {
+      assert.equal(q.params.webItemTypes, true);
+      p.respond(q, { userAgent: "test/0.174.0", webItemTypes: true });
+    } else if (q.method === "thread/resume")
+      p.respond(q, { thread: row("one"), initialTurnsPage: page() });
+    else if (q.method === "thread/searchOccurrences") search = q;
+    else if (q.method === "thread/items/read") lookup = q;
+    else return false;
+    return true;
+  });
+  await client.openThread("one");
+  for (const cancelLookup of [false, true]) {
+    search = lookup = null;
+    const pending = client.searchMessages("one", "blue", null, "agentMessage");
+    await until(() => search);
+    const hits = page([hit, { ...hit, turnId: "earlier" }]);
+    if (cancelLookup) {
+      peer.respond(search, hits);
+      await until(() => lookup);
+      assert.deepEqual(lookup.params, {
+        threadId: "one", turnId: "previous", itemIds: ["answer"], webItemTypes: true,
+      });
+    }
+    client.cancelSavedSearches();
+    await assert.rejects(pending, { name: "AbortError" });
+    if (cancelLookup) peer.respond(lookup, { data: [] });
+    else peer.respond(search, hits);
+  }
+  assert.equal(peer.messages.filter(q => q.method === "thread/items/read").length, 1);
+});
+
 test("historical search jumps validate the inclusive cursor, preserve the live suffix, and discard stale owners", async (t) => {
   const old = turn("old", [assistant("match", "old match")]),
     latest = turn("latest", [user("latest-u", "Latest")]);
