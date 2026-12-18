@@ -5350,7 +5350,8 @@ approval-command[data-wrap] code {
   background: var(--selected);
   font-weight: 600;
 }
-#catalog-color-menu [aria-checked="true"]::after {
+#catalog-color-menu [aria-checked="true"]::after,
+#thread-actions-menu [data-action="answers-only"][aria-checked="true"]::after {
   content: "";
   width: 8px;
   height: 4px;
