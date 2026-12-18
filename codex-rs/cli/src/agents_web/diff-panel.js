@@ -7,7 +7,7 @@ import {
 } from "./diff-patch.js";
 import { resolveLocalLink, worktreeComparisons, worktreeDiff } from "./diff.js";
 import { previewLineHash } from "./file-preview.js";
-import { downloadTextFile, isCompositionKey, sessionSearchPattern } from "./navigation.js";
+import { compileLiteralSearch, downloadTextFile, isCompositionKey } from "./navigation.js";
 import { installFindSelection, installViewerDisplay, revealViewerRange } from "./viewer-display.js";
 
 const $ = (id) => document.getElementById(id);
@@ -1268,6 +1268,7 @@ export function installDiffPanel({
   const find = $("diff-find"),
     findForm = $("diff-find-form"),
     findQuery = $("diff-find-query"),
+    findCase = $("diff-find-case"),
     findChangedOnly = $("diff-find-changed-only"),
     findCount = $("diff-find-count"),
     findCountText = findCount.appendChild(document.createTextNode("")),
@@ -1287,6 +1288,7 @@ export function installDiffPanel({
     findForm.hidden = true;
     find.setAttribute("aria-expanded", "false");
     findQuery.value = "";
+    findCase.checked = false;
     findChangedOnly.checked = false;
     findHits = [];
     findIndex = -1;
@@ -1332,8 +1334,10 @@ export function installDiffPanel({
     findHits = [];
     incompleteFind = skippedRaw = limitedFind = false;
     const changedOnly = findChangedOnly.checked;
-    const pattern = sessionSearchPattern(findQuery.value, { global: true });
-    if (pattern && diff) {
+    if (findQuery.value && diff) {
+      const visitMatches = compileLiteralSearch(findQuery.value, {
+        caseSensitive: findCase.checked,
+      });
       // Only a typed query scans patches. Stop at a bounded number of locations.
       search: for (const path of [
         ...diff.files.map((file) => file.path),
@@ -1361,20 +1365,21 @@ export function installDiffPanel({
           for (const [lineIndex, line] of source.entries()) {
             if (changedOnly && line.type !== "added" && line.type !== "removed")
               continue;
-            for (const match of line.text.matchAll(pattern)) {
+            visitMatches(line.text, (start, end) => {
               if (findHits.length === maxFindHits) {
                 limitedFind = true;
-                break search;
+                return false;
               }
               findHits.push({
                 path,
                 model,
                 lineIndex,
                 raw,
-                offset: match.index,
-                length: match[0].length,
+                offset: start,
+                length: end - start,
               });
-            }
+            });
+            if (limitedFind) break search;
           }
         }
       }
@@ -1472,12 +1477,13 @@ export function installDiffPanel({
     collectFind();
     paintFind(true);
   };
-  findChangedOnly.onchange = () => {
+  findCase.onchange = findChangedOnly.onchange = () => {
     collectFind();
     paintFind(true);
   };
-  findChangedOnly.onkeydown = findQuery.onkeydown = (event) => {
-    if (event.key !== "Enter" || isCompositionKey(event)) return;
+  findForm.onkeydown = (event) => {
+    if (event.key !== "Enter" || event.target.tagName !== "INPUT" || isCompositionKey(event))
+      return;
     event.preventDefault();
     stepFind(event.shiftKey ? -1 : 1);
   };
