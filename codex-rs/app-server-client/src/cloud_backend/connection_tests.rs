@@ -994,6 +994,7 @@ async fn failed_archive_loaded_list_tracks_attachment_not_cached_metadata() -> R
                     params: protocol::ThreadTurnsListParams {
                         thread_id: "t".into(),
                         defer_images: false,
+                        omit_audio_data: false,
                         cursor: None,
                         limit: Some(5),
                         sort_direction: Some(protocol::SortDirection::Desc),
