@@ -4260,22 +4260,34 @@ export function installNavigator({
   }
 
   async function findMessages(n, query, cursor) {
+    if (!current(n)) return;
     if (!cursor) messageHistory = client.state.turns;
     let page;
     try {
-      page = await client.searchMessages(
-        sourceThreadId,
-        query,
-        cursor,
-        author.value,
-      );
-      if (!current(n)) return;
-      if (page.nextCursor && seenSearchCursors.has(page.nextCursor)) {
-        setMessagePage(
-          null,
-          "Search stopped because the server pointed back to a previous page.",
+      for (;;) {
+        page = await client.searchMessages(
+          sourceThreadId,
+          query,
+          cursor,
+          author.value,
         );
-        return;
+        if (!current(n)) return;
+        const next = page.nextCursor;
+        if (next == null) break;
+        if (typeof next !== "string" || !next.length)
+          throw new Error("Codex returned an invalid search cursor.");
+        if (seenSearchCursors.has(next)) {
+          setMessagePage(
+            null,
+            "Search stopped because the server pointed back to a previous page.",
+          );
+          return;
+        }
+        seenSearchCursors.add(next);
+        if (author.value === "all" || page.data.length) break;
+        cursor = next;
+        searchCursor = next;
+        page = undefined;
       }
       const rows = cursor ? [...matches] : [];
       const counts = new Map();
@@ -4306,7 +4318,6 @@ export function installNavigator({
           });
       }
       setMessagePage(page.nextCursor);
-      if (searchCursor) seenSearchCursors.add(searchCursor);
       draw(
         rows,
         rows.length
