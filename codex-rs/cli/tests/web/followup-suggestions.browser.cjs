@@ -10,6 +10,12 @@ const followup =
   ':codex-followup[Inspect **items**]{prompt="/review \\"quarterly items\\" & draft only"}';
 const plain = "First inspect the report. Then Inspect **items**.";
 const initial = "First inspect the report. Then " + followup + ".";
+const question = {
+  type: "agentMessage",
+  delivery: "async",
+  questions: [{ title: "Where?", options: ["Here", "Elsewhere"] }],
+  text: "Where?\n- Here\n- Elsewhere",
+};
 const wireName = "thread/resume";
 async function verify(browser, touch) {
   const ctx = await browser.newContext({
@@ -90,7 +96,8 @@ async function verify(browser, touch) {
                       text:
                         "`" + followup + "`\n\n:codex-followup[Label only]{}",
                     },
-                    { id: "answer", type: "agentMessage", text },
+                    { ...question, id: "answer", text: text + "\n\n" + question.text },
+                    { ...question, id: "question-only" },
                   ],
                 },
               ],
@@ -141,6 +148,7 @@ async function verify(browser, touch) {
     });
     assert.equal(copied, plain);
     const message = page.locator('[data-item-id="answer"]');
+    assert.equal(await page.locator('[data-item-id="question-only"] .message-copy').count(), 0);
     if (!touch) await message.hover();
     await tap(message.getByRole("button", { name: "Copy reply" }));
     await page.waitForFunction(
@@ -149,6 +157,22 @@ async function verify(browser, touch) {
     await field.fill("/copy");
     await field.press("Enter");
     await page.waitForFunction((expected) => window.copied === expected, plain);
+    await field.fill("/copy");
+    await page.evaluate(() => {
+      navigator.clipboard.writeText = async () => {
+        throw Error("Clipboard unavailable");
+      };
+    });
+    await field.press("Enter");
+    const manual = page.getByRole("dialog", { name: "Clipboard unavailable", exact: true });
+    await manual.waitFor();
+    const manualText = manual.getByRole("textbox");
+    assert.equal(await manualText.inputValue(), plain);
+    assert(await manualText.evaluate(n => n.readOnly && n.selectionStart === 0 && n.selectionEnd === n.value.length));
+    await tap(manual.getByRole("button", { name: "Close", exact: true }));
+    await page.evaluate(() => {
+      navigator.clipboard.writeText = async (text) => (window.copied = text);
+    });
     await field.fill("My existing draft");
     if (touch) await tap(offer);
     else await offer.press("Enter");
@@ -186,6 +210,11 @@ async function verify(browser, touch) {
     assert.equal(await field.inputValue(), "My existing draft\n\n" + rawPrompt);
     const send = (method, params) =>
       peer.send(JSON.stringify({ method, params }));
+    const copyLatest = async (expected) => {
+      await field.fill("/copy");
+      await field.press("Enter");
+      await page.waitForFunction((value) => window.copied === value, expected);
+    };
     send("turn/started", {
       threadId: main,
       turn: { id: "live", status: "inProgress", items: [] },
@@ -203,6 +232,7 @@ async function verify(browser, touch) {
       delta: 'Result. :codex-followup[Review]{prompt="not yet complete',
     });
     await tail.getByText("Result.", { exact: true }).waitFor();
+    await copyLatest("Result. ");
     assert(!(await tail.innerText()).includes("not yet complete"));
     send("item/agentMessage/delta", {
       threadId: main,
@@ -211,6 +241,7 @@ async function verify(browser, touch) {
       delta: '"}',
     });
     await tail.getByRole("button", { name: "Review", exact: true }).waitFor();
+    await copyLatest("Result. Review");
     send("item/started", {
       threadId: main,
       turnId: "live",
@@ -236,6 +267,39 @@ async function verify(browser, touch) {
       await page.evaluate(() => window.copied),
       await broken.innerText(),
     );
+    send("turn/started", {
+      threadId: main,
+      turn: { id: "next", status: "inProgress", items: [] },
+    });
+    const progress = "Progress in the next turn.";
+    const append = (item) => send("item/completed", {
+      threadId: main, turnId: "next", item,
+    });
+    append({ id: "progress", type: "agentMessage", phase: "commentary", text: progress });
+    await page.getByText(progress, { exact: true }).waitFor();
+    await copyLatest(progress);
+    append({ id: "next-plan", type: "plan", text: "1. Read the **outline**." });
+    await page.locator('[data-item-id="next-plan"]').waitFor();
+    await copyLatest("1. Read the **outline**.");
+    await page.evaluate(() => {
+      navigator.clipboard.writeText = () => new Promise((resolve, reject) => {
+        window.denyCopy = () => reject(Error("Clipboard unavailable"));
+      });
+    });
+    await field.fill("/copy");
+    await field.press("Enter");
+    await page.waitForFunction(() => typeof window.denyCopy === "function");
+    await page.evaluate(({ main, side }) => {
+      history.pushState(null, "", `?thread=${main}&side=${side}`);
+      dispatchEvent(new PopStateEvent("popstate"));
+    }, { main, side });
+    await sideOffer.waitFor();
+    await page.evaluate(async () => {
+      window.denyCopy();
+      await new Promise(requestAnimationFrame);
+    });
+    assert.equal(await page.locator("dialog[open]").count(), 0);
+    assert.equal(await field.inputValue(), "Side notes\n\nSide draft text");
     await page.goto(`${origin}/?thread=${other}`);
     await offer.waitFor();
     await tap(offer);
