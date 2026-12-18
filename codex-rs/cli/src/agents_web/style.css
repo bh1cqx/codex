@@ -3953,6 +3953,18 @@ pre {
   text-overflow: ellipsis;
   font-size: var(--other-font-size, 13px);
 }
+.tool-progress {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: var(--working);
+}
+.tool[open] .tool-progress {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  max-height: 6lh;
+  overflow: auto;
+}
 .tool[data-item-type="commandExecution"] .tool-title {
   font: var(--other-font-size, 12px) / 1.5 var(--mono);
 }
