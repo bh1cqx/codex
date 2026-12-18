@@ -159,6 +159,9 @@ mod queue_edit;
 #[path = "agents_web/session_directory.rs"]
 mod session_directory;
 
+#[path = "agents_web/transcript.rs"]
+mod transcript;
+
 #[path = "agents_web/session_revert.rs"]
 mod session_revert;
 
@@ -308,6 +311,13 @@ pub(crate) async fn run(socket_path: &Path, port: u16, cwd: &Path) -> anyhow::Re
 }
 
 async fn connect_daemon(path: &Path) -> anyhow::Result<WebSocketStream<UnixStream>> {
+    connect_daemon_with_limit(path, MAX_DAEMON_MESSAGE).await
+}
+
+async fn connect_daemon_with_limit(
+    path: &Path,
+    max_message: usize,
+) -> anyhow::Result<WebSocketStream<UnixStream>> {
     tokio::time::timeout(Duration::from_secs(10), async {
         let socket = UnixStream::connect(path).await?;
         #[cfg(unix)]
@@ -319,8 +329,8 @@ async fn connect_daemon(path: &Path) -> anyhow::Result<WebSocketStream<UnixStrea
         #[cfg(windows)]
         socket.ensure_non_elevated_peer()?;
         let config = WebSocketConfig::default()
-            .max_frame_size(Some(MAX_DAEMON_MESSAGE))
-            .max_message_size(Some(MAX_DAEMON_MESSAGE));
+            .max_frame_size(Some(max_message))
+            .max_message_size(Some(max_message));
         let (daemon, _) =
             tokio_tungstenite::client_async_with_config("ws://localhost/rpc", socket, Some(config))
                 .await?;
@@ -332,6 +342,7 @@ async fn connect_daemon(path: &Path) -> anyhow::Result<WebSocketStream<UnixStrea
 fn routes(state: Arc<WebState>) -> Router {
     Router::new()
         .route("/rpc", get(upgrade))
+        .route("/transcript/export", post(transcript::export))
         .route("/local-file/preview", post(local_files::preview))
         .route("/local-file/directories", post(local_files::directories))
         .route("/local-file/download", post(local_files::prepare))
@@ -2005,8 +2016,20 @@ impl DaemonRpc {
         client_name: &str,
         required_human_approval: bool,
     ) -> anyhow::Result<(Self, serde_json::Value)> {
+        Self::initialize(
+            connect_daemon(path).await?,
+            client_name,
+            required_human_approval,
+        )
+        .await
+    }
+    async fn initialize(
+        socket: WebSocketStream<UnixStream>,
+        client_name: &str,
+        required_human_approval: bool,
+    ) -> anyhow::Result<(Self, serde_json::Value)> {
         let mut peer = Self {
-            socket: connect_daemon(path).await?,
+            socket,
             id: 0,
             account_lookup: Default::default(),
         };
