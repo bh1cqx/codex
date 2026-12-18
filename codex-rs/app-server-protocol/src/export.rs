@@ -63,6 +63,7 @@ const EXPERIMENTAL_CLIENT_METHOD_DEPENDENCY_TYPES: &[&str] = &[
     "ThreadDirectoryPreview",
     "ThreadGuardianAssessment",
     "ThreadSearchOccurrence",
+    "ThreadSearchRole",
     "ThreadSearchTextRange",
     "TurnSettingsUpdateStatus",
     "UserVerificationBiometricType",
