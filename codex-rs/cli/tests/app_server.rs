@@ -128,6 +128,7 @@ fn agents_reject_inputs_that_cannot_be_applied() -> Result<()> {
             "requires a local daemon socket",
         ),
         (["agents", "--port", "8765"].as_slice(), "--web"),
+        (["agents", "--web-token-stdin"].as_slice(), "--web"),
         (
             ["--oss", "agents", "--remote", "ws://127.0.0.1:4512"].as_slice(),
             "cannot apply local provider or additional-directory overrides",
