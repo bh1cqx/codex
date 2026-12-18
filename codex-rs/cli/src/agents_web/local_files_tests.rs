@@ -187,7 +187,7 @@ async fn previews_utf16_and_declared_latin1_and_downloads_the_original_bytes() -
     assert_eq!(v["truncated"], true);
     assert_eq!(v["size"], raw.len());
 
-    let bytes = b"cost \x80 caf\xe9 / \xc3\xa9";
+    let bytes = b"\xef\xbb\xbfcost \x80 caf\xe9 / \xc3\xa9";
     fs::write(&path, bytes)?;
     assert_eq!(fixture.preview(&path).await?["kind"], "binary");
     let v = fixture
@@ -198,7 +198,8 @@ async fn previews_utf16_and_declared_latin1_and_downloads_the_original_bytes() -
         .error_for_status()?
         .json::<Value>()
         .await?;
-    assert_eq!(v["text"], "cost \u{80} café / Ã©");
+    assert_eq!(v["text"], "ï»¿cost \u{80} café / Ã©");
+    assert!(v.get("utf8Bom").is_none());
     assert_eq!(v["encoding"], "iso-8859-1");
     assert_eq!(v["size"], bytes.len());
     assert_eq!(
@@ -284,6 +285,7 @@ async fn previews_bounded_utf8_images_and_directories_without_loading_a_daemon()
     let v = fixture.preview(&notes).await?;
     assert_eq!(v["kind"], "text");
     assert_eq!(v["text"], "# Fixture\n<script>literal</script>\n");
+    assert_eq!(v["utf8Bom"], true);
     assert!(v.get("encoding").is_none());
     assert_eq!(v["truncated"], false);
     let mut bytes = vec![b'a'; PREVIEW_BYTES - 1];
@@ -293,6 +295,7 @@ async fn previews_bounded_utf8_images_and_directories_without_loading_a_daemon()
     assert_eq!(v["truncated"], true);
     assert_eq!(v["size"], bytes.len());
     assert_eq!(v["text"].as_str().unwrap().len(), PREVIEW_BYTES - 1);
+    assert!(v.get("utf8Bom").is_none());
     fs::write(&notes, [0, 1, 2])?;
     let v = fixture.preview(&notes).await?;
     assert_eq!(v["kind"], "binary");
