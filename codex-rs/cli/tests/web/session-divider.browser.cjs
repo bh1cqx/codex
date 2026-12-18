@@ -164,6 +164,7 @@ async function verifyFoldable(browser) {
     await page.setViewportSize({ width: 880, height: 660 });
     const mode = (name) => group.locator(`[data-mode="${name}"]`);
     await page.waitForFunction(() => document.getElementById("workspace").dataset.duoMode === "sessions-chat");
+    assert(await page.getByRole("button", { name: /^(Maximize conversation|Restore conversation layout)$/ }).isHidden());
     await page.waitForFunction((range) => {
       const glyph = range.getBoundingClientRect();
       const pane = document.getElementById("history").getBoundingClientRect();
