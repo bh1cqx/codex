@@ -4,8 +4,11 @@ const { fixture, origin } = require("./row-actions.browser.cjs");
 
 const threadId = "00000000-0000-4000-8000-000000000001";
 const turnId = "current";
-const message =
-  "Read this finished paragraph with a [guide](https://example.com/guide).\n\nCurrent answer with **bold** and text";
+const sections = Array.from({ length: 60 }, (_, i) =>
+  `### Section ${i + 1}\n\nA finished paragraph.\n\n`);
+const message = "Read this finished paragraph with a [guide](https://example.com/guide) " +
+  "and a [file](src/guide.md) in a [checkout](/checkout).\n\n" +
+  sections.join("") + "Current answer with **bold** and text";
 const rich = '[data-item-id="reply"] .rich';
 async function verify(browser, phone) {
   const context = await browser.newContext({
@@ -16,6 +19,10 @@ async function verify(browser, phone) {
   try {
     let socket;
     await fixture([threadId], ({ peer, id, method }) => {
+      if (method === "web/worktree/list") {
+        peer.send(JSON.stringify({ id, result: { worktrees: [{ path: "/checkout", branch: "topic" }] } }));
+        return true;
+      }
       if (method !== "thread/resume") return false;
       socket = peer;
       peer.send(
@@ -77,7 +84,35 @@ async function verify(browser, phone) {
     notify("thread/settings/updated", { threadSettings: { cwd: "/second/project" } });
     await directory.getByText("/second/project", { exact: true }).waitFor();
     assert.equal(await directory.getAttribute("title"), "/second/project");
+    append(" here");
+    await page.locator(rich).getByText(/with more text here/).waitFor();
+    const file = page.locator(rich).getByRole("link", { name: "file", exact: true });
+    assert.equal(await file.getAttribute("data-local-path"), "/second/project/src/guide.md");
+    const worktree = page.locator(rich).getByRole("link", { name: "View worktree diff" });
+    await worktree.waitFor();
+    notify("thread/settings/updated", { threadSettings: { cwd: "/project" } });
+    await directory.getByText("/project", { exact: true }).waitFor();
+    await worktree.waitFor({ state: "detached" });
+    notify("thread/settings/updated", { threadSettings: { cwd: "/second/project" } });
+    await directory.getByText("/second/project", { exact: true }).waitFor();
+    append(" once");
+    await page.locator(rich).getByText(/text here once/).waitFor();
+    await worktree.waitFor();
+    const reading = page.locator(rich).getByRole("heading", { name: "Section 30", exact: true });
+    await reading.evaluate(async (node) => {
+      await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+      node.scrollIntoView({ block: "center" });
+    });
+    await page.getByRole("button", { name: "Latest", exact: true }).waitFor();
+    const readingY = () => reading.evaluate((node) => node.getBoundingClientRect().top);
+    const before = await readingY();
     await page.locator(rich).evaluate((body) => {
+      window.newHeadings = 0;
+      const create = document.createElement.bind(document);
+      document.createElement = (tag, ...args) => {
+        if (tag === "h5") window.newHeadings++;
+        return create(tag, ...args);
+      };
       window.finishedParagraph = body.firstElementChild;
       window.replyNode = body.parentElement;
       const range = document.createRange();
@@ -98,8 +133,10 @@ async function verify(browser, phone) {
     append(" grows");
     await page
       .locator(rich)
-      .getByText(/text grows/)
+      .getByText(/text here once grows/)
       .waitFor();
+    assert.equal(await page.evaluate(() => window.newHeadings), 0);
+    assert(Math.abs((await readingY()) - before) <= 1);
     assert.deepEqual(
       await page
         .locator(rich)
@@ -141,12 +178,18 @@ async function verify(browser, phone) {
       .locator("pre")
       .getByText(/current/)
       .waitFor();
-    append(" value\n```\n");
+    append(" value\r\n\r\nmore");
+    await page.locator(rich).locator("pre").getByText(/more/).waitFor();
+    append(" lines\r\n```\r\n");
     await page.waitForFunction(
       () =>
         document.querySelector('[data-item-id="reply"] pre')?.textContent ===
-        "echo current value\n",
+        "echo current value\n\nmore lines\n",
     );
+    append("\r\nColumn A | Column B\r\n---");
+    await page.locator(rich).getByText("Column A | Column B", { exact: true }).waitFor();
+    append(" | ---\r\nOne | Two");
+    await page.locator(rich).getByRole("cell", { name: "Two" }).waitFor();
     notify("item/completed", {
       item: { id: "reply", type: "agentMessage", text: "Final replacement." },
     });
