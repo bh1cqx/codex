@@ -442,6 +442,7 @@ const client = createAgentClient({
   pinnedSectionId: document.querySelector('meta[name="codex-pinned-section"]')
     .content,
   beforeDisconnect(current) {
+    filePreview.disconnect();
     decisionInbox.clearDrafts();
     clearedCatalogFilters = null;
     if (!followingLatest && !pendingReading && !pendingTurnLink && !openingUnread &&
@@ -483,6 +484,7 @@ const client = createAgentClient({
     reconnectInputs.capture(current);
   },
   onConnected() {
+    filePreview.connect();
     draftScope.connected();
     reconnectInputs.connected(state);
     $("discard-pending-preferences")?.remove();
@@ -509,6 +511,10 @@ const client = createAgentClient({
         pendingDraftIdentity = null;
         draftScope.check(true);
         filePreview.closeMenu(true);
+        if ($("file-preview").open) {
+          filePreview.close();
+          syncFileRoute();
+        }
         rowMenu.dismissPending(false);
         diffPanel.resetReviewOwner();
       }
@@ -2454,7 +2460,7 @@ function fileTarget(url) {
     /[\u0000-\u001f\u007f]/.test(path)
   )
     return null;
-  const target = { path };
+  const target = { path, threadId: fileThread(url) };
   const encoding = url.searchParams.get("encoding");
   if (encoding !== null) target.encoding = encoding;
   const sourceLines = url.searchParams.get("sourceLines");
@@ -2476,6 +2482,10 @@ function fileTarget(url) {
   if (anchor) target.anchor = anchor;
   return target;
 }
+function fileThread(url) {
+  return url.searchParams.get("side") ?? url.searchParams.get("thread");
+}
+let openedFileRoute;
 function fileHref(target) {
   const url = new URL(location.href);
   clearFileTarget(url);
@@ -2513,7 +2523,9 @@ function openFile(target) {
     const depth = history.state?.fileDepth ?? 0;
     history.pushState({ fileDepth: depth + 1 }, "", url);
   }
-  filePreview.show(target);
+  const selected = { ...target, threadId: fileThread(new URL(url)) };
+  openedFileRoute = { href: location.href, target: selected };
+  filePreview.show(selected);
 }
 function openFileTab(target, popup = false) {
   const url = new URL(fileHref(target));
@@ -2568,19 +2580,20 @@ function closeFile() {
     const url = new URL(location.href);
     clearFileTarget(url);
     history.replaceState(history.state, "", url);
+    openedFileRoute = null;
     filePreview.close();
     syncDiffRoute();
   }
 }
-function postHostJson(path, params, signal, headers) {
-  return fetch(path, {
+async function postHostJson(path, params, signal, headers) {
+  const response = await fetch(path, {
     method: "POST",
     mode: "same-origin",
     credentials: "same-origin",
     // WebKit suppresses the POST Origin with the page’s no-referrer policy.
     referrerPolicy: "same-origin",
     referrer: `${location.origin}/`,
-    redirect: "error",
+    redirect: "manual",
     cache: "no-store",
     headers: {
       ...headers,
@@ -2590,6 +2603,9 @@ function postHostJson(path, params, signal, headers) {
     body: JSON.stringify(params),
     signal,
   });
+  if (response.type === "opaqueredirect")
+    throw new Error("The host redirected this request. Reopen the private Command Center link.");
+  return response;
 }
 const previewRevisionHeader = "X-Codex-Preview-Revision";
 async function fileRequest(operation, target, { signal, previous } = {}) {
@@ -2610,10 +2626,8 @@ async function fileRequest(operation, target, { signal, previous } = {}) {
     const error = new Error(
       result?.error || `The file request failed (HTTP ${response.status}).`,
     );
-    if (operation === "directories") {
-      error.status = response.status;
-      if (result?.canBrowseParent === true) error.canBrowseParent = true;
-    }
+    error.status = response.status;
+    if (operation === "directories" && result?.canBrowseParent === true) error.canBrowseParent = true;
     throw error;
   }
   if (previous === undefined) return response.json();
@@ -2637,12 +2651,22 @@ async function downloadFile(target) {
   link.click();
   link.remove();
 }
-const readLocalPreview = (target, options) =>
-  fileRequest("preview", target, options);
+async function readLocalPreview(target, options) {
+  try {
+    return await fileRequest("preview", target, options);
+  } catch (error) {
+    // Fetch and interrupted response bodies reject with TypeError. Invalid JSON throws SyntaxError.
+    if (error instanceof TypeError || [408, 429, 502, 503, 504].includes(error.status))
+      error.temporary = true;
+    throw error;
+  }
+}
 const filePreview = installFilePreview({
   getPreferences: () => state?.preferences,
   read: readLocalPreview,
   watch: client.watchFilePreview,
+  readOwner: readDraftIdentity,
+  downloadVisit: () => client.sessionVisit(state?.selectedId, { allowOffline: true }),
   updateMarkdownChildren,
   download: downloadFile,
   copyPath: (path) => copyText(path, "Path copied", "Copy this path"),
@@ -2658,7 +2682,8 @@ const filePreview = installFilePreview({
   detached: fileWindow,
 });
 function syncFileRoute() {
-  const target = fileTarget(new URL(location.href));
+  if (openedFileRoute?.href !== location.href) openedFileRoute = null;
+  const target = openedFileRoute?.target ?? fileTarget(new URL(location.href));
   if (target && token) filePreview.show(target);
   else if ($("file-preview").open) filePreview.close();
   return target;

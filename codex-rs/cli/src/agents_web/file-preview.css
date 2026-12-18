@@ -20,6 +20,14 @@
   display: flex;
   flex-direction: column;
 }
+#file-preview:not([data-checking-owner]) > #file-preview-connection,
+#file-preview[data-checking-owner] > :not(#file-preview-connection, header),
+#file-preview[data-checking-owner] > header > :not(#file-preview-close) {
+  display: none !important;
+}
+#file-preview-connection {
+  padding-inline: clamp(12px, 2.8vw, 36px);
+}
 .file-preview-header,
 .file-preview-tools {
   flex: none;

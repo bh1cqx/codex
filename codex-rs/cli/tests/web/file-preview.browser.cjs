@@ -707,6 +707,7 @@ async function verify(browser, width, capture = async () => {}) {
       "initialize",
       "initialized",
       "web/preferences/get",
+      "web/catalogViews/owner",
       "web/filePreview/watch",
       "web/filePreview/unwatch",
     ];
