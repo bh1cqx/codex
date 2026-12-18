@@ -176,7 +176,7 @@ async fn exercise_cloud_navigation(archived: bool) -> Result<()> {
     app.refresh_owned_transcript(tui)?;
     let frame = crate::app::owned_transcript::tests::buffer_text(tui.terminal.previous_buffer());
     let mut lines = frame.lines().map(str::trim);
-    insta::assert_snapshot!(lines.find(|l| l.contains(answers[0])).unwrap(), @"• saved response");
+    insta::assert_snapshot!(lines.find(|l| l.contains(answers[0])).unwrap(), @"▌ saved response");
     insta::assert_snapshot!(lines.find(|l| l.contains(&draft.text)).unwrap(), @"› abc");
 
     let config = toml::from_str("[editor]\nmove_line_start = 'pagedown'")?;
