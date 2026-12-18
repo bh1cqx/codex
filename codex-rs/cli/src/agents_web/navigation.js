@@ -2482,16 +2482,31 @@ export function sessionSearchPattern(query, { global = false, caseSensitive = fa
     : null;
 }
 
-export function literalSearchRanges(text, query, { caseSensitive = false } = {}) {
-  const starts = [], ends = [];
-  if (!query || query.length > 2 * text.length) return { starts, ends };
+// The visitor receives UTF-16 offsets and can return false to stop the search.
+export function compileLiteralSearch(query, { caseSensitive = false } = {}) {
+  if (!query) return () => {};
   if (query.length <= 2048) {
-    for (const match of text.matchAll(sessionSearchPattern(query, { global: true, caseSensitive }))) {
-      starts.push(match.index);
-      ends.push(match.index + match[0].length);
-    }
-    return { starts, ends };
+    const pattern = sessionSearchPattern(query, { global: true, caseSensitive });
+    return (text, visit) => {
+      let offset = 0;
+      while (offset < text.length) {
+        pattern.lastIndex = offset;
+        const match = pattern.exec(text);
+        if (!match) return;
+        offset = pattern.lastIndex;
+        if (visit(match.index, offset) === false) return;
+      }
+    };
   }
+  let search;
+  return (text, visit) => {
+    if (query.length > 2 * text.length) return;
+    search ??= longLiteralMatcher(query, caseSensitive);
+    search(text, visit);
+  };
+}
+
+function longLiteralMatcher(query, caseSensitive) {
   // A selected wrapped line can exceed the engine's regexp size limit. Use
   // the same Unicode case equivalence one character at a time for long terms.
   const chars = Array.from(query), patterns = new Map();
@@ -2510,21 +2525,30 @@ export function literalSearchRanges(text, query, { caseSensitive = false } = {})
     prefix[i] = length;
   }
   // Retain the input's UTF-16 positions for the last query-length characters.
-  const positions = new Uint32Array(chars.length);
-  let slot = 0, offset = 0;
-  length = 0;
-  for (const ch of text) {
-    positions[slot] = offset;
-    slot = (slot + 1) % chars.length;
-    offset += ch.length;
-    while (length && !equal(chars[length], ch)) length = prefix[length - 1];
-    if (equal(chars[length], ch)) length++;
-    if (length === chars.length) {
-      starts.push(positions[slot]);
-      ends.push(offset);
-      length = 0;
+  return (text, visit) => {
+    const positions = new Uint32Array(chars.length);
+    let slot = 0, offset = 0, matched = 0;
+    for (const ch of text) {
+      positions[slot] = offset;
+      slot = (slot + 1) % chars.length;
+      offset += ch.length;
+      while (matched && !equal(chars[matched], ch)) matched = prefix[matched - 1];
+      if (equal(chars[matched], ch)) matched++;
+      if (matched === chars.length) {
+        if (visit(positions[slot], offset) === false) return;
+        matched = 0;
+      }
     }
-  }
+  };
+}
+
+export function literalSearchRanges(text, query, options) {
+  const starts = [], ends = [];
+  const search = compileLiteralSearch(query, options);
+  search(text, (start, end) => {
+    starts.push(start);
+    ends.push(end);
+  });
   return { starts, ends };
 }
 
