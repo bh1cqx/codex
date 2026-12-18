@@ -146,21 +146,52 @@ pub(super) async fn load_export_transcript(
             return Err(format!("could not load conversation history: {error}"));
         }
     }
+    Ok(export_cells(
+        thread_id,
+        thread.cwd.as_path(),
+        thread.turns,
+        visibility,
+        config,
+    ))
+}
+
+/// Renders saved turns with the same Markdown and visibility rules as the terminal export.
+pub fn render_saved_transcript(
+    thread_id: ThreadId,
+    cwd: &Path,
+    turns: Vec<Turn>,
+    show_raw_reasoning: bool,
+) -> Result<String, String> {
+    let visibility = if show_raw_reasoning {
+        RawReasoningVisibility::Visible
+    } else {
+        RawReasoningVisibility::Hidden
+    };
+    render_markdown_transcript(&export_cells(thread_id, cwd, turns, visibility, None))
+}
+
+fn export_cells(
+    thread_id: ThreadId,
+    cwd: &Path,
+    turns: Vec<Turn>,
+    visibility: RawReasoningVisibility,
+    config: Option<&Config>,
+) -> Vec<Arc<dyn HistoryCell>> {
     let mut cells: Vec<Arc<dyn HistoryCell>> = Vec::new();
-    for item in visible_export_items(thread.turns) {
+    for item in visible_export_items(turns) {
         if let Some(cell) = export_activity_cell(&item) {
             cells.push(Arc::new(cell));
         } else {
             cells.extend(thread_items_to_transcript_cells(
                 Some(thread_id),
-                thread.cwd.as_path(),
+                cwd,
                 [item],
                 visibility,
                 config,
             ));
         }
     }
-    Ok(cells)
+    cells
 }
 
 fn export_activity_cell(item: &ThreadItemPayload) -> Option<PlainHistoryCell> {
