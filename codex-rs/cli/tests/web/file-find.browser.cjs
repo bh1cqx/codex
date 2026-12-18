@@ -143,6 +143,7 @@ async function verify(browser, mobile, detached) {
         ctx.waitForEvent("page"),
         hit(page.getByRole("button", { name: "Pop out", exact: true })),
       ]);
+      if (mobile) await popup.setViewportSize(page.viewportSize());
       page = popup;
     }
     const panel = page.locator("#file-preview"),
@@ -152,6 +153,7 @@ async function verify(browser, mobile, detached) {
         exact: true,
       }),
       query = panel.getByRole("textbox", { name: "Find in file", exact: true });
+    const matchCase = panel.getByRole("checkbox", { name: "Match case", exact: true });
     const previous = panel.getByRole("button", { name: "Previous match" }),
       next = panel.getByRole("button", { name: "Next match" }),
       close = panel.getByRole("button", { name: "Close find" });
@@ -175,7 +177,18 @@ async function verify(browser, mobile, detached) {
       await page.keyboard.press("Control+f");
     }
     assert(await query.evaluate((e) => e === document.activeElement));
+    assert.equal(await query.getAttribute("autocapitalize"), "none");
     assert.equal(await query.inputValue(), selectedTerm);
+    await count("2 of 3 in preview");
+    assert.equal(await matchCase.isChecked(), false);
+    await hit(matchCase);
+    await count("1 of 1 in preview");
+    const highlighted = () => page.evaluate(() => {
+      const [range] = CSS.highlights.get("file-preview-find");
+      return range.toString();
+    });
+    assert.equal(await highlighted(), selectedTerm);
+    await hit(matchCase);
     await count("2 of 3 in preview");
     const counter = await panel
       .locator("#file-preview-find-count")
@@ -267,8 +280,15 @@ async function verify(browser, mobile, detached) {
     await count("3 of 3 in preview");
     await query.fill("PRIVATE-DESTINATION");
     await count("1 of 1 in preview");
+    await hit(matchCase);
+    await count("No matches in preview");
+    assert(await next.isDisabled());
+    await query.fill("private-destination");
+    await count("1 of 1 in preview");
     await hit(panel.getByRole("button", { name: "Preview", exact: true }));
     await count("No matches in preview");
+    assert(await matchCase.isChecked());
+    await hit(matchCase);
     await query.fill("cobalt-marker");
     await count("1 of 3 in preview");
     await query.press("Enter");
@@ -313,12 +333,15 @@ async function verify(browser, mobile, detached) {
     peer.send(JSON.stringify({ method: "web/filePreview/changed", params: { watchId } }));
     await count("2 of 4 in preview");
     assert.match(await passage(), /^Second /);
+    await hit(matchCase);
+    await count("1 of 1 in preview");
+    assert.match(await passage(), /^Another /);
     if (mobile) {
       const tappable = await panel
-        .locator("#file-preview-find-form button")
-        .evaluateAll((buttons) =>
-          buttons.every((button) => {
-            const r = button.getBoundingClientRect();
+        .locator("#file-preview-find-form :is(label, button)")
+        .evaluateAll((controls) =>
+          controls.every((control) => {
+            const r = control.getBoundingClientRect();
             return (
               r.left >= 0 &&
               r.right <= innerWidth &&
@@ -326,7 +349,7 @@ async function verify(browser, mobile, detached) {
               r.height >= 44 &&
               document
                 .elementFromPoint(r.left + r.width / 2, r.top + r.height / 2)
-                ?.closest("button") === button
+                ?.closest("label, button") === control
             );
           }),
         );
@@ -341,6 +364,7 @@ async function verify(browser, mobile, detached) {
       !(await page.evaluate(() => CSS.highlights.has("file-preview-find"))),
     );
     await hit(find);
+    assert.equal(await matchCase.isChecked(), false);
     await query.fill("cobalt-marker");
     await count("1 of 4 in preview");
     await hit(close);
@@ -388,6 +412,21 @@ async function verify(browser, mobile, detached) {
       await hit(find);
       await query.fill("map");
       await count("1 of 1 in preview");
+      const longQuery = "AbCdEf".repeat(6400);
+      const lowercase = longQuery.toLowerCase();
+      doc = `First ${longQuery}.\n\nSecond ${lowercase}.`;
+      changed();
+      await count("No matches in preview");
+      await hit(matchCase);
+      await query.fill(longQuery);
+      await count("1 of 1 in preview");
+      assert.equal(await highlighted(), longQuery);
+      await hit(matchCase);
+      await count("1 of 2 in preview");
+      assert.equal(await highlighted(), longQuery);
+      await query.press("Enter");
+      await count("2 of 2 in preview");
+      assert.equal(await highlighted(), lowercase);
       await page.goBack();
       await panel.waitFor({ state: "hidden" });
       await hit(
@@ -470,6 +509,10 @@ async function verify(browser, mobile, detached) {
       const initialReads = readCount;
       await filenames.fill("q+決算");
       await panel.getByText("1 of 2 in preview", { exact: true }).waitFor();
+      await hit(matchCase);
+      await count("No matches in preview");
+      await filenames.fill("Q+決算");
+      await count("1 of 2 in preview");
       await filenames.press("Enter");
       await panel.getByText("2 of 2 in preview", { exact: true }).waitFor();
       const matchedName = () => pane.evaluate(() =>
@@ -477,10 +520,18 @@ async function verify(browser, mobile, detached) {
       );
       assert((await matchedName()).includes("weekly-Q+決算.md"));
       assert.equal(readCount, initialReads);
-      entries.unshift({ name: "daily-Q+決算.md", kind: "file" });
+      entries.unshift(
+        { name: "april-q+決算.md", kind: "file" },
+        { name: "daily-Q+決算.md", kind: "file" },
+      );
       peer.send(JSON.stringify({ method: "web/filePreview/changed", params: { watchId } }));
       await panel.getByText("3 of 3 in preview", { exact: true }).waitFor();
       assert((await matchedName()).includes("weekly-Q+決算.md"));
+      await matchCase.press("Shift+Enter");
+      await count("2 of 3 in preview");
+      assert((await matchedName()).includes("monthly-Q+決算.md"));
+      await matchCase.press("Enter");
+      await count("3 of 3 in preview");
       entries = entries.filter((e) => !e.name.startsWith("weekly"));
       peer.send(JSON.stringify({ method: "web/filePreview/changed", params: { watchId } }));
       await panel.getByText("2 of 2 in preview", { exact: true }).waitFor();
