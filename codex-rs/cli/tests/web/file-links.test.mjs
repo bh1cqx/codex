@@ -2,10 +2,39 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {
   proseFileRanges,
+  imageFilePath,
   resolveLocalLink,
   terminalFileAt, terminalFileReference,
   terminalReportedDirectory,
 } from "../../src/agents_web/diff.js";
+
+test("assistant links resolve in the message's captured file environment", () => {
+  const fileEnvironment = { environmentId: "local", cwd: "/when-written", workspaceRoots: ["/root"] };
+  const remote = { ...fileEnvironment, environmentId: "build" };
+  assert.deepEqual(resolveLocalLink("src/a.rs", "/now", { fileEnvironment }), { path: "/when-written/src/a.rs" });
+  assert.equal(resolveLocalLink("src/a.rs", "/now", { fileEnvironment: { ...fileEnvironment, cwd: null } }), null);
+  assert.equal(resolveLocalLink("/when-written/src/a.rs", "/now", { fileEnvironment: remote }), null);
+  assert.deepEqual([...proseFileRanges("src/a.rs:1-2", "/now", remote)], []);
+  assert.deepEqual([...proseFileRanges("src/a.rs:1-2", "/now", fileEnvironment)][0].target,
+    { path: "/when-written/src/a.rs", line: 1, endLine: 2 });
+  assert.deepEqual(resolveLocalLink("src/a.rs", "/now"), { path: "/now/src/a.rs" });
+});
+
+test("image paths retain their owner and display-only spellings never open a local file", () => {
+  const recorded = imageFilePath({ type: "imageView", path: "/work/photo", pathUri: "env://build/work/photo" });
+  assert.equal(recorded.path, "env://build/work/photo");
+  assert.equal(recorded.local, false);
+  assert.equal(resolveLocalLink(recorded.path, "/repo", { literal: true }), null);
+  const generated = imageFilePath({ type: "imageGeneration", savedPathUri: "env://local/work/a%20b%23c.png" });
+  assert.equal(generated.path, "/work/a b#c.png");
+  assert.equal(generated.local, true);
+  const display = imageFilePath({ type: "imageGeneration", savedPathDisplay: "D:/images/a.png" });
+  assert.deepEqual(display, { path: "D:/images/a.png", local: false });
+  assert.equal(imageFilePath({ type: "imageView", path: "/legacy" }).local, true);
+  assert.deepEqual(resolveLocalLink("env://local/C:/NUL/report.txt", null), { path: "C:/NUL/report.txt" });
+  for (const uri of ["env://local//server/share", "env://local/a%2Fb", "env://local/a%FF", "env://local/C:/NUL.txt"])
+    assert.equal(resolveLocalLink(uri, "/repo", { literal: true }), null);
+});
 
 test("a terminal click resolves the local reference under that cell", () => {
   const line = '界 first.rs:2 next ("/project/a file.rs":6-8) and src/final.rs:7: warning';
