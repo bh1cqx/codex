@@ -369,8 +369,11 @@ impl Temporary {
                     browser.send(BrowserMessage::text(frame)).await?
                 }
             }
-        } else if method == "model/safetyBuffering/updated" {
-            // Only live side views receive this status. Reopening replays turn and item history.
+        } else if matches!(
+            method,
+            "model/safetyBuffering/updated" | "item/mcpToolCall/progress"
+        ) {
+            // Send transient status only to the visible side.
             if self.visible && forward_daemon(text, tab) {
                 browser.send(BrowserMessage::text(text.to_owned())).await?;
             }
