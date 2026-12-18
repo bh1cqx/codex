@@ -1592,6 +1592,7 @@ impl ChatWidget {
             || !display.text_elements.is_empty()
             || !display.local_images.is_empty()
             || !display.remote_image_urls.is_empty()
+            || display.recorded_prompt.is_some()
         {
             self.add_to_history(
                 history_cell::new_user_prompt(
@@ -1600,6 +1601,7 @@ impl ChatWidget {
                     display.local_images,
                     display.remote_image_urls,
                 )
+                .with_recorded_prompt(display.recorded_prompt)
                 .with_async_replies(display.replies, self.config.cwd.as_path())
                 .with_cloud_prompt_id(cloud_prompt_id),
             );
