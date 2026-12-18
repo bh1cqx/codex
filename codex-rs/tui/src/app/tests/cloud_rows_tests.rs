@@ -86,10 +86,10 @@ async fn cloud_replies_can_finish_in_either_order_without_initial_history() -> R
         assert_eq!(app.chat_widget.last_agent_markdown_text(), Some(latest));
     }
     insta::assert_snapshot!(transcripts.join("\n"), @"
-    • First | • Second
-    • First | • Second
-    • First
-    • First
+    ▌ First | ▌ Second
+    ▌ First | ▌ Second
+    ▌ First
+    ▌ First
     ");
     Ok(())
 }
@@ -276,8 +276,8 @@ async fn exercise_cloud_navigation(navigation: CloudNavigation) -> Result<()> {
     assert!(!frame.contains("Earlier progress"), "{frame}");
     let mut lines = frame.lines().map(str::trim);
     insta::allow_duplicates! {
-        insta::assert_snapshot!(lines.find(|l| l.contains(answers[0])).unwrap(), @"• saved response");
-        insta::assert_snapshot!(lines.find(|l| l.contains("progress")).unwrap(), @"• Live progress");
+        insta::assert_snapshot!(lines.find(|l| l.contains(answers[0])).unwrap(), @"▌ saved response");
+        insta::assert_snapshot!(lines.find(|l| l.contains("progress")).unwrap(), @"· Live progress");
         insta::assert_snapshot!(lines.find(|l| l.contains(&draft.text)).unwrap(), @"› abc");
     }
 
