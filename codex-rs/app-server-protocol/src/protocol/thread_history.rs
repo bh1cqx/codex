@@ -329,6 +329,15 @@ impl ThreadHistoryBuilder {
             .or_else(|| self.turns.last().map(|turn| turn.id.as_str()))
     }
 
+    /// Raw rollout positions of explicit turn starts that survived rollbacks.
+    pub fn turn_start_indices<'a>(&'a self, turn_id: &'a str) -> impl Iterator<Item = usize> + 'a {
+        self.turns
+            .iter()
+            .chain(self.current_turn.iter())
+            .filter(move |turn| turn.opened_explicitly && turn.id == turn_id)
+            .map(|turn| turn.rollout_start_index)
+    }
+
     pub fn turn_snapshot(&self, turn_id: &str) -> Option<Turn> {
         self.current_turn
             .as_ref()
