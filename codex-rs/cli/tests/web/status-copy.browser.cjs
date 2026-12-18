@@ -3,7 +3,7 @@ const { chromium, webkit } = require("playwright");
 const { fixture, origin } = require("./row-actions.browser.cjs");
 const { open, source } = require("./account-usage.browser.cjs");
 
-async function copyBeforePaint(page, field, update, mobile) {
+async function copyBeforePaint(page, field, update, mobile, shortcut = "Enter") {
   await field.focus();
   const box = await field.boundingBox();
   await page.evaluate(
@@ -28,8 +28,38 @@ async function copyBeforePaint(page, field, update, mobile) {
   });
   if (mobile)
     await page.touchscreen.tap(box.x + box.width / 2, box.y + box.height / 2);
-  else await page.keyboard.press("Enter");
+  else await page.keyboard.press(shortcut);
   await page.evaluate(() => window.releaseStatusFrames());
+}
+
+async function staleManualCopy(browser) {
+  const host = source();
+  const { ctx, page } = await open(browser, 1360, "session", host);
+  try {
+    const native = browser.browserType().name() === "chromium";
+    if (native) await ctx.grantPermissions(["clipboard-read", "clipboard-write"]);
+    await page.evaluate(async (useNative) => {
+      const clipboard = navigator.clipboard;
+      if (useNative) await clipboard.writeText("Previous copy");
+      window.readClipboard = () => clipboard.readText();
+      Object.defineProperty(navigator, "clipboard", {
+        configurable: true,
+        value: { writeText: async () => { throw Error("Denied"); } },
+      });
+      document.addEventListener("copy", (event) => { window.nativeStatusCopy = event; }, true);
+    }, native);
+    await page.locator("#session-runtime").click();
+    const dlg = page.getByRole("dialog", { name: "Session status" });
+    await dlg.getByRole("button", { name: "Copy report" }).click();
+    const manual = dlg.getByRole("textbox", { name: "Report to copy" });
+    const snapshot = await manual.inputValue();
+    await copyBeforePaint(page, manual, () => host.changeAccount(), false, "Control+c");
+    assert(await page.evaluate(() => window.nativeStatusCopy?.defaultPrevented));
+    if (native) assert.notEqual(await page.evaluate(() => window.readClipboard()), snapshot);
+    await dlg.waitFor({ state: "hidden" });
+  } finally {
+    await ctx.close();
+  }
 }
 
 async function check(browser, mobile) {
@@ -456,6 +486,7 @@ async function workspaceRoots(browser, mobile) {
     process.argv.includes("--webkit") ? webkit : chromium
   ).launch();
   try {
+    await staleManualCopy(b);
     for (const mobile of [false, true]) {
       await check(b, mobile);
       await workspaceRoots(b, mobile);
