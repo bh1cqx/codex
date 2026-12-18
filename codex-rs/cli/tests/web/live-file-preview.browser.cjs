@@ -43,6 +43,7 @@ async function verify(browser, width) {
       pendingRead,
       unsupported = false;
     let text = article("Original"),
+      encoding = "utf-16le",
       entries = [];
     const turn = {
       id: "turn",
@@ -91,6 +92,7 @@ async function verify(browser, width) {
       const req = route.request();
       assert.equal(req.method(), "POST");
       assert.equal(req.headers().authorization, "Bearer test");
+      assert(!Object.hasOwn(req.postDataJSON(), "encoding"));
       const target = req.postDataJSON().path;
       assert([path, folder].includes(target));
       reads.push(target);
@@ -113,7 +115,8 @@ async function verify(browser, width) {
                   name: "guide.md",
                   kind: "text",
                   text,
-                  size: Buffer.byteLength(text),
+                  encoding,
+                  size: Buffer.byteLength(text, "utf16le") + 2,
                   truncated: false,
                 },
               };
@@ -193,6 +196,11 @@ async function verify(browser, width) {
     assert.equal(watches[0].path, path);
     register();
     await title("Registered").waitFor();
+    const metadata = dialog.locator("#file-preview-meta");
+    assert.match(await metadata.innerText(), /UTF-16LE/);
+    encoding = "utf-16be";
+    await change(fileWatch);
+    await metadata.filter({ hasText: "UTF-16BE" }).waitFor();
     assert(
       Math.abs((await paragraphOffset()) - offset) < 2,
       "reader stays on the same paragraph after a preceding insertion",

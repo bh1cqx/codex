@@ -25,10 +25,11 @@ const texts = new Map([
         20,
       ),
   ],
-  [data, "region,count\nnorth,12\nsouth,8\n"],
+  [data, "region,count\nnorth,12\nsouth,8\nQuébec,4\n"],
   [plainMarkdown, "An introduction without headings.\n"],
   [outside, "# Published report\n\nThe recorded sample has **20 rows**."],
 ]);
+const originalData = Buffer.from("\uFEFF" + texts.get(data), "utf16le").swap16();
 const turn = {
   id: "report",
   status: "completed",
@@ -89,6 +90,7 @@ async function serve(context, origin, tickets) {
     assert.equal(headers.origin, origin);
     assert.equal(headers.referer, `${origin}/`);
     const raw = req.postDataJSON().path;
+    assert(!Object.hasOwn(req.postDataJSON(), "encoding"));
     assert(raw.startsWith("/sample/"));
     const target = path.posix.resolve(raw);
     const name = path.posix.basename(target),
@@ -99,7 +101,7 @@ async function serve(context, origin, tickets) {
       const href = `/local-file/download/${randomBytes(32).toString("base64url")}`;
       tickets.set(href, {
         filename,
-        body: directory ? "fixture archive bytes" : text,
+        body: directory ? "fixture archive bytes" : target === data ? originalData : text,
       });
       return route.fulfill({ json: { url: href, filename } });
     }
@@ -128,7 +130,8 @@ async function serve(context, origin, tickets) {
         path: target,
         name,
         kind: "text",
-        size: Buffer.byteLength(text),
+        size: target === data ? originalData.length : Buffer.byteLength(text),
+        ...(target === data && { encoding: "utf-16be" }),
         truncated: false,
         text,
       },
@@ -146,7 +149,7 @@ async function download(page, action, filename, content) {
       (platform === "webkit" && suggested === filename.replaceAll(" ", "_")),
     suggested,
   );
-  assert.equal(await fs.readFile(await result.path(), "utf8"), content);
+  assert.deepEqual(await fs.readFile(await result.path()), Buffer.from(content));
   await result.delete();
 }
 async function verify(browser, width, capture = async () => {}) {
@@ -545,6 +548,9 @@ async function verify(browser, width, capture = async () => {}) {
     );
     assert(await target.isVisible());
     assert.equal(await target.textContent(), "north,12\nsouth,8");
+    const metadata = await dialog.locator("#file-preview-meta").innerText();
+    assert(metadata.includes("UTF-16BE"));
+    assert(metadata.includes(`${originalData.length} bytes`));
     await capture(page, "source");
     const copyPath = dialog.getByRole("button", {
       name: "Copy path",
@@ -579,7 +585,7 @@ async function verify(browser, width, capture = async () => {}) {
       page,
       () => open(downloadFile),
       "counts & totals.csv",
-      texts.get(data),
+      originalData,
     );
     await page.goBack();
     await heading.waitFor();

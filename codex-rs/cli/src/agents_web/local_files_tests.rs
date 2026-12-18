@@ -83,6 +83,151 @@ fn only_the_current_users_home_shorthand_is_expanded() -> anyhow::Result<()> {
 }
 
 #[tokio::test]
+async fn previews_utf16_and_declared_latin1_and_downloads_the_original_bytes() -> anyhow::Result<()>
+{
+    let fixture = Fixture::new().await?;
+    let path = fixture.home.path().canonicalize()?.join("notes");
+    let text = "Garden 🌵\r\n苗";
+    for (label, encode) in [
+        ("utf-16le", u16::to_le_bytes as fn(u16) -> [u8; 2]),
+        ("utf-16be", u16::to_be_bytes),
+    ] {
+        let bytes: Vec<_> = text.encode_utf16().flat_map(encode).collect();
+        for (bom, hint) in [
+            (true, None),
+            (true, Some("utf-16")),
+            (true, Some("utf-16le-bom")),
+            (false, Some(label)),
+        ] {
+            let mut raw = Vec::new();
+            if bom {
+                raw.extend_from_slice(&encode(0xfeff));
+            }
+            raw.extend_from_slice(&bytes);
+            fs::write(&path, &raw)?;
+            let v = fixture
+                .post("preview", &path)
+                .json(&json!({"path":path, "encoding":hint}))
+                .send()
+                .await?
+                .error_for_status()?
+                .json::<Value>()
+                .await?;
+            assert_eq!(v["kind"], "text");
+            assert_eq!(v["text"], text);
+            assert_eq!(v["encoding"], label);
+            assert_eq!(v["size"], raw.len());
+            assert_eq!(v["truncated"], false);
+            let ticket = fixture.prepare(&path).await?;
+            assert_eq!(
+                fixture.get(&ticket).send().await?.bytes().await?.as_ref(),
+                raw
+            );
+        }
+    }
+
+    let mut raw = vec![0xff, 0xfe];
+    let prefix = "a".repeat((PREVIEW_BYTES - 4) / 2);
+    raw.extend(
+        prefix
+            .encode_utf16()
+            .chain("🌵tail".encode_utf16())
+            .flat_map(u16::to_le_bytes),
+    );
+    fs::write(&path, &raw)?;
+    let v = fixture.preview(&path).await?;
+    assert_eq!(v["text"], prefix);
+    assert_eq!(v["truncated"], true);
+    assert_eq!(v["size"], raw.len());
+
+    let bytes = b"cost \x80 caf\xe9 / \xc3\xa9";
+    fs::write(&path, bytes)?;
+    assert_eq!(fixture.preview(&path).await?["kind"], "binary");
+    let v = fixture
+        .post("preview", &path)
+        .json(&json!({"path":path, "encoding":"iso-8859-1"}))
+        .send()
+        .await?
+        .error_for_status()?
+        .json::<Value>()
+        .await?;
+    assert_eq!(v["text"], "cost \u{80} café / Ã©");
+    assert_eq!(v["encoding"], "iso-8859-1");
+    assert_eq!(v["size"], bytes.len());
+    assert_eq!(
+        fixture
+            .post("preview", &path)
+            .json(&json!({"path": path, "encoding": "unknown"}))
+            .send()
+            .await?
+            .status(),
+        StatusCode::BAD_REQUEST
+    );
+    Ok(())
+}
+
+#[test]
+fn utf16_previews_validate_split_surrogates_and_reject_binary_text() {
+    use Encoding::*;
+    for (bytes, hint) in [
+        (&b"\xff\xfeA"[..], None),
+        (b"\xfe\xff\xdc\x00", None),
+        (b"\xff\xfe\x00\xd8", None),
+        (b"\xfe\xff\x00\x1b", None),
+        (b"\xff\xfe\x00\x00", None),
+        (b"\x00\x00\xfe\xff", Some(Utf16Be)),
+        (b"\xff\xfeA\x00", Some(Utf16Le)),
+        (b"\xfe\xff\x00A", Some(Utf16Le)),
+        (b"A\x00", Some(Utf16)),
+        (b"A\x00", None),
+        (b"ab\x00", Some(Latin1)),
+    ] {
+        assert!(
+            preview_text(bytes, PREVIEW_BYTES, bytes.len() as u64, hint).is_none(),
+            "{bytes:?} {hint:?}"
+        );
+    }
+    let preview = |bytes: &[u8], limit, hint| {
+        preview_text(bytes, limit, bytes.len() as u64, hint)
+            .map(|(text, encoding)| (text.into_owned(), encoding))
+    };
+    assert_eq!(preview(b"", 6, Some(Utf16)), Some((String::new(), Utf8)));
+    assert_eq!(
+        preview(b"\xfe\xff", 6, None),
+        Some((String::new(), Utf16Be))
+    );
+    assert_eq!(
+        preview(b"M\x00", 6, Some(Utf16LeBom)),
+        Some(("M".into(), Utf16Le))
+    );
+    let bytes = b"\xfe\xff\x00M\xd8\x3c\xdf\x35";
+    assert_eq!(preview(bytes, 6, None), Some(("M".into(), Utf16Be)));
+    assert_eq!(preview(bytes, 8, None), Some(("M🌵".into(), Utf16Be)));
+    assert!(preview(&bytes[..7], 6, None).is_none());
+    assert!(preview(b"\xfe\xff\x00M\xd8\x3c\x00x", 6, None).is_none());
+    assert!(preview(b"\xfe\xff\xdc\x00\xd8\x3c\xdf\x35", 6, None).is_none());
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn worktree_source_checks_share_the_preview_byte_limit_and_open_rules() -> anyhow::Result<()>
+{
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().canonicalize()?.join("notes");
+    let mut data = vec![b'x'; PREVIEW_BYTES];
+    data.push(0x1b);
+    fs::write(&path, &data)?;
+    assert!(can_preview_text(path.clone(), Encoding::Utf8).await);
+    data[PREVIEW_BYTES - 1] = 0x1b;
+    fs::write(&path, data)?;
+    assert!(!can_preview_text(path.clone(), Encoding::Utf8).await);
+    let alias = path.with_file_name("alias");
+    std::os::unix::fs::symlink(&path, &alias)?;
+    assert!(!can_preview_text(alias, Encoding::Utf8).await);
+    Ok(())
+}
+
+#[tokio::test]
 async fn previews_bounded_utf8_images_and_directories_without_loading_a_daemon()
 -> anyhow::Result<()> {
     use image::ImageEncoder;
@@ -92,6 +237,7 @@ async fn previews_bounded_utf8_images_and_directories_without_loading_a_daemon()
     let v = fixture.preview(&notes).await?;
     assert_eq!(v["kind"], "text");
     assert_eq!(v["text"], "# Fixture\n<script>literal</script>\n");
+    assert!(v.get("encoding").is_none());
     assert_eq!(v["truncated"], false);
     let mut bytes = vec![b'a'; PREVIEW_BYTES - 1];
     bytes.extend_from_slice("🌵tail".as_bytes());
@@ -402,7 +548,8 @@ async fn serve_directory_probes(
     listener: &tokio::net::UnixListener,
     expected: Vec<(PathBuf, Value)>,
 ) -> anyhow::Result<()> {
-    use futures::{SinkExt, StreamExt};
+    use futures::SinkExt;
+    use futures::StreamExt;
     use tokio_tungstenite::tungstenite::Message;
 
     let (socket, _) = listener.accept().await?;

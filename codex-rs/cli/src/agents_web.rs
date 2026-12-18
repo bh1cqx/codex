@@ -122,6 +122,9 @@ mod goal_actions;
 #[path = "agents_web/goal_objective.rs"]
 mod goal_objective;
 
+#[path = "agents_web/file_encoding.rs"]
+mod file_encoding;
+
 #[path = "agents_web/local_files.rs"]
 mod local_files;
 
