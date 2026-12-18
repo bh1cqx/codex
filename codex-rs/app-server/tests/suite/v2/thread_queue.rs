@@ -941,6 +941,7 @@ async fn queue_start_without_id_starts_the_head_when_idle(
                 thread_id: thread_id.clone(),
                 queued_submission_id: first.id,
                 input: vec![text("first queued message edited")],
+                expected_input: Some(first.input),
                 responsesapi_client_metadata: None,
             },
         })
