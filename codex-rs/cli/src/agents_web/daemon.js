@@ -1549,6 +1549,7 @@ export function createAgentClient({
     threadLoadError: null,
     thread: null,
     turns: [],
+    mcpProgress: null,
     hookRuns: [],
     tokenUsage: null,
     goal: null,
@@ -1586,6 +1587,8 @@ export function createAgentClient({
       if (delivery.threadId === threadId) sendingQuestions.delete(token);
   }
   const changed = () => {
+    if (state.mcpProgress && !attachedTurnId(state.selectedId))
+      state.mcpProgress = null;
     if (quotas.select(quotaThread(), state.thread?.modelProvider, catalogAccount)) {
       state.rateLimits = null;
       state.accountRateLimits = [];
@@ -5495,6 +5498,7 @@ export function createAgentClient({
           wasAttached && reply.thread.canAcceptDirectInput === true,
       };
       subscription = attached ? child : null;
+      state.mcpProgress = null;
       changed();
     }
     try {
@@ -7545,6 +7549,7 @@ export function createAgentClient({
       historyTurn: null,
       thread: null,
       turns: [],
+      mcpProgress: null,
       hasOlderTurns: false,
       activeTurnId: null,
       waitingForResponse: false,
@@ -8829,6 +8834,10 @@ export function createAgentClient({
         state.thread?.id === threadId &&
         loadedHistoryAccount === catalogAccount,
     );
+  }
+
+  function attachedTurnId(threadId) {
+    return subscription === threadId && hasLoadedHistory(threadId) ? state.activeTurnId : null;
   }
 
   function historyAvailability(threadId) {
@@ -10226,10 +10235,8 @@ export function createAgentClient({
     } else if (method === "model/safetyBuffering/updated") {
       if (
         frozenReceipt ||
-        subscription !== id ||
-        !hasLoadedHistory(id) ||
-        !state.activeTurnId ||
-        p.turnId !== state.activeTurnId ||
+        !p.turnId ||
+        p.turnId !== attachedTurnId(id) ||
         typeof p.showBufferingUi !== "boolean" ||
         respondingTurnId === p.turnId ||
         state.waitingForResponse === p.showBufferingUi
@@ -10248,6 +10255,7 @@ export function createAgentClient({
       }
       if (method === "turn/started" && state.activeTurnId !== turn.id) {
         state.activeTurnId = turn.id;
+        state.mcpProgress = null;
         state.waitingForResponse = false;
         respondingTurnId = null;
       } else if (method === "turn/completed" && state.activeTurnId === turn.id) {
@@ -10255,6 +10263,21 @@ export function createAgentClient({
         state.waitingForResponse = false;
         respondingTurnId = null;
       }
+    } else if (method === "item/mcpToolCall/progress") {
+      if (
+        !p.turnId || p.turnId !== attachedTurnId(id) ||
+        !p.itemId || typeof p.message !== "string" || !p.message.trim()
+      ) return;
+      const turn = state.turns.findLast((turn) => turn.id === p.turnId);
+      const item = turn?.items?.find((item) => item.id === p.itemId);
+      if (
+        turn?.status !== "inProgress" || item?.type !== "mcpToolCall" ||
+        !isExecutingTool(item) || state.mcpProgress?.get(item.id)?.message === p.message
+      ) return;
+      state.mcpProgress = new Map(state.mcpProgress).set(item.id, {
+        message: p.message,
+        [activityOrder]: ++nextActivityOrder,
+      });
     } else if (
       (method === "turn/plan/updated" || method === "turn/diff/updated") &&
       p.turnId
@@ -10282,6 +10305,8 @@ export function createAgentClient({
       const previous = turn.items.find((old) => old.id === (p.itemId ?? p.item?.id));
       let item = updateItem(method, p, previous);
       if (!item) return;
+      if (method === "item/completed" && p.turnId === state.activeTurnId)
+        state.mcpProgress?.delete(item.id);
       if (
         state.waitingForResponse &&
         p.turnId === state.activeTurnId &&
