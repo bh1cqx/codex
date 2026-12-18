@@ -2,7 +2,7 @@ const assert = require("node:assert/strict");
 const fs = require("node:fs/promises");
 const http = require("node:http");
 const path = require("node:path");
-const { randomBytes } = require("node:crypto");
+const { createHash, randomBytes } = require("node:crypto");
 const { chromium, webkit } = require("playwright");
 const { fixture } = require("./row-actions.browser.cjs");
 const id = "00000000-0000-4000-8000-000000000009";
@@ -30,6 +30,7 @@ const texts = new Map([
   [outside, "# Published report\n\nThe recorded sample has **20 rows**."],
 ]);
 const originalData = Buffer.from("\uFEFF" + texts.get(data), "utf16le").swap16();
+const originalProse = Buffer.from("\uFEFF" + texts.get(plainMarkdown));
 const turn = {
   id: "report",
   status: "completed",
@@ -95,13 +96,14 @@ async function serve(context, origin, tickets) {
     const target = path.posix.resolve(raw);
     const name = path.posix.basename(target),
       text = texts.get(target);
+    const contents = target === data ? originalData : target === plainMarkdown ? originalProse : text;
     if (url.pathname === "/local-file/download") {
       const directory = target === folder,
         filename = directory ? "notes.tar" : name;
       const href = `/local-file/download/${randomBytes(32).toString("base64url")}`;
       tickets.set(href, {
         filename,
-        body: directory ? "fixture archive bytes" : target === data ? originalData : text,
+        body: directory ? "fixture archive bytes" : contents,
       });
       return route.fulfill({ json: { url: href, filename } });
     }
@@ -130,8 +132,9 @@ async function serve(context, origin, tickets) {
         path: target,
         name,
         kind: "text",
-        size: target === data ? originalData.length : Buffer.byteLength(text),
+        size: Buffer.byteLength(contents),
         ...(target === data && { encoding: "utf-16be" }),
+        ...(target === plainMarkdown && { utf8Bom: true }),
         truncated: false,
         text,
       },
@@ -737,6 +740,14 @@ async function verify(browser, width, capture = async () => {}) {
       ),
       [],
     );
+    const firstLine = originalProse.toString().split("\n")[0];
+    url.searchParams.set("file", plainMarkdown);
+    url.searchParams.set("line", "1");
+    url.searchParams.set("lineHash", createHash("sha256").update(firstLine).digest("hex"));
+    await detached.goto(url.href);
+    const marked = preview.locator("[data-line-target]");
+    await marked.waitFor();
+    assert.equal(await marked.textContent(), firstLine);
     await detached.close();
     assert.equal(
       await page.evaluate(
