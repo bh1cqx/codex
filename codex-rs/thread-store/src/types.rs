@@ -5,6 +5,7 @@ use chrono::DateTime;
 use chrono::Utc;
 use codex_app_server_protocol::CodexErrorInfo;
 use codex_app_server_protocol::ThreadItemPayload;
+use codex_app_server_protocol::ThreadSearchRole;
 use codex_app_server_protocol::ThreadTimelineEntry;
 use codex_protocol::SanitizedGitUrl;
 use codex_protocol::SessionId;
@@ -739,6 +740,9 @@ pub struct SearchThreadOccurrencesParams {
     pub thread_id: ThreadId,
     /// Case-insensitive literal substring to find.
     pub search_term: String,
+    /// Optional author of the matching messages.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub role: Option<ThreadSearchRole>,
     /// Opaque cursor returned by a previous search call.
     pub cursor: Option<String>,
     /// Maximum number of occurrences to return.
@@ -757,6 +761,8 @@ pub struct SearchTextRange {
 pub struct StoredThreadOccurrence {
     pub turn_id: String,
     pub item_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub role: Option<ThreadSearchRole>,
     pub snippet: String,
     pub snippet_match_range: SearchTextRange,
     /// Inclusive cursor accepted by `thread/turns/list` for this turn.
