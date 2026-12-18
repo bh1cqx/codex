@@ -3,7 +3,7 @@ import test from "node:test";
 import {
   parsePatch,
   patchSourceRange,
-} from "../../src/agents_web/diff-patch.js";
+} from "../../src/agents_web/patch-view.js";
 
 test("checks hunk lengths before assigning original and new line numbers", () => {
   const text =
