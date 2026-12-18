@@ -1,30 +1,36 @@
 import { DEFAULT_VIEWER } from "./daemon.js";
 
 // Chromium clears the document selection when a toolbar button takes focus on pointer-down.
-export function installFindSelection(pane, find, options) {
+export function installFindSelection(pane, button, options, { source } = {}) {
   let pressed;
   function read() {
     const selection = pane.ownerDocument.getSelection();
+    const scope = source ? pane.querySelector(source) : pane;
     if (!selection || selection.rangeCount !== 1 || selection.isCollapsed ||
-        !pane.contains(selection.anchorNode) || !pane.contains(selection.focusNode)) return;
-    const text = selection.toString();
-    if (!text.trim() || /[\r\n]/.test(text)) return;
+        !scope?.contains(selection.anchorNode) || !scope.contains(selection.focusNode)) return;
     const range = selection.getRangeAt(0);
+    const text = source ? range.toString() : selection.toString();
+    if (!text || (!source && (!text.trim() || /[\r\n]/.test(text)))) return;
     return { text, range: range.cloneRange(), anchor: range.startContainer };
   }
   pane.ownerDocument.addEventListener("pointerdown", (event) => {
-    const inFind = find.contains(event.target);
+    const inButton = button.contains(event.target);
     const optionsOpen = options?.getAttribute("aria-expanded") === "true";
-    if (!event.button && (inFind || (!optionsOpen && options?.contains(event.target)))) {
-      pressed = read() ?? (inFind && optionsOpen ? pressed : undefined);
+    if (!event.button && (inButton || (!optionsOpen && options?.contains(event.target)))) {
+      pressed = read() ?? (inButton && optionsOpen ? pressed : undefined);
     } else pressed = undefined;
+  }, true);
+  if (source) pane.ownerDocument.addEventListener("pointerup", (event) => {
+    if (!button.contains(event.target)) pressed = undefined;
   }, true);
   pane.ownerDocument.addEventListener("pointercancel", () => { pressed = undefined; }, true);
   return (fromToolbar) => {
-    const saved = read() ?? (fromToolbar ? pressed : undefined);
+    const clicked = fromToolbar ? pressed : undefined;
+    const saved = source && clicked ? clicked : read() ?? clicked;
     pressed = undefined;
     if (saved && pane.contains(saved.anchor) && saved.range.startContainer === saved.anchor &&
         saved.range.toString() === saved.text) return saved;
+    if (saved && source) return { stale: true };
   };
 }
 
