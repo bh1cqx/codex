@@ -2344,6 +2344,7 @@ async fn maybe_backfill_turn_completed_items(
                     params: ThreadItemsListParams {
                         thread_id: payload.thread_id.clone(),
                         defer_images: false,
+                        omit_audio_data: false,
                         turn_id: Some(payload.turn.id.clone()),
                         cursor,
                         limit: None,
