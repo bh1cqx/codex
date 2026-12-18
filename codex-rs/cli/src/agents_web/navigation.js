@@ -3086,6 +3086,7 @@ export function installNavigator({
   let groupOptionId = 0;
   let seenSearchCursors = new Set();
   let projectedItems = new Map();
+  let messageCounts = new Map();
   let messageReturn, messageHistory, messagePageError, ownerVisit;
   let recallSelection, openedFromSearchAction;
   let historyAvailability;
@@ -3712,7 +3713,7 @@ export function installNavigator({
     return parents;
   }
 
-  function draw(rows, message, previous = matches?.[selected]?.id) {
+  function draw(rows, message, previous = matches?.[selected]?.id, appendFrom = 0) {
     const local = Boolean(refreshLocalSessions);
     const savedSearch = sessionSearch?.saved && sessionSearch;
     const sessions = local || Boolean(savedSearch);
@@ -3720,7 +3721,7 @@ export function installNavigator({
     const keyedMode =
       savedSearch ||
       (sessions || mode === "outline" || mode === "groups" ? mode : null);
-    let next = rows.findIndex((row) => row.id === previous);
+    let next = appendFrom ? selected : rows.findIndex((row) => row.id === previous);
     if (sessions && next < 0 && previous && rows.length) {
       const positions = new Map(rows.map((row, i) => [row.id, i]));
       const neighbor =
@@ -3755,7 +3756,7 @@ export function installNavigator({
     matches = rows;
     const search = sessionSearch;
     const archived = mode === "archived";
-    const hasActions = archived || rows.some((row) => row.findInSession);
+    const hasActions = archived || (mode !== "messages" && rows.some((row) => row.findInSession));
     const role = hasActions ? "grid" : "listbox";
     if (input.getAttribute("aria-haspopup") !== role)
       input.setAttribute("aria-haspopup", role);
@@ -4122,6 +4123,10 @@ export function installNavigator({
           },
         })),
       );
+    } else if (appendFrom) {
+      const page = document.createDocumentFragment();
+      for (let i = appendFrom; i < rows.length; i++) page.append(buildOption(rows[i], i));
+      list.append(page);
     } else {
       list.replaceChildren(...rows.map(buildOption));
     }
@@ -4246,6 +4251,7 @@ export function installNavigator({
         rows,
         cursor: searchCursor,
         seen: seenSearchCursors,
+        counts: messageCounts,
         projected: projectedItems,
       },
       notice: localSearch ? empty.textContent : messagePageError,
@@ -4352,16 +4358,12 @@ export function installNavigator({
         searchCursor = next;
         page = undefined;
       }
-      const rows = cursor ? [...matches] : [];
-      const counts = new Map();
-      for (const row of rows) {
-        const key = JSON.stringify([row.turnId, row.itemId]);
-        counts.set(key, (counts.get(key) || 0) + 1);
-      }
+      const rows = cursor ? matches : [];
+      const appendFrom = rows.length;
       for (const hit of page.data) {
         const key = JSON.stringify([hit.turnId, hit.itemId]);
-        const occurrence = counts.get(key) || 0;
-        counts.set(key, occurrence + 1);
+        const occurrence = messageCounts.get(key) || 0;
+        messageCounts.set(key, occurrence + 1);
         const previews = indexedPreview(hit, query, occurrence) ?? [
           {
             occurrence,
@@ -4389,6 +4391,8 @@ export function installNavigator({
           : searchCursor
             ? "No matches for this author on this page."
             : "No matching messages.",
+        matches[selected]?.id,
+        appendFrom,
       );
     } catch (error) {
       if (!current(n)) return;
@@ -4986,6 +4990,7 @@ export function installNavigator({
       localSearch = false;
       seenSearchCursors = new Set();
       projectedItems = new Map();
+      messageCounts = new Map();
       if (
         !query ||
         historyAvailability === "offline" ||
@@ -5550,6 +5555,7 @@ export function installNavigator({
         messageHistory = page.history;
         localSearch = false;
         seenSearchCursors = page.seen;
+        messageCounts = page.counts;
         projectedItems = page.projected;
         setMessagePage(page.cursor, saved.notice);
         draw(page.rows, saved.notice, saved.selected.id);
@@ -5912,6 +5918,7 @@ export function installNavigator({
     if (mode === "messages") {
       projectedItems = new Map();
       seenSearchCursors = new Set();
+      messageCounts = new Map();
       messageHistory = null;
       matches = [];
       list.replaceChildren();
