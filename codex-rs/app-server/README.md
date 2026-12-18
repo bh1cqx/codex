@@ -273,6 +273,12 @@ SQLite filesystem probe succeeds and reports a filesystem other than NFS.
 Omitting the flag or sending `false` keeps the usual inline response.
 File IDs, remote URLs and local paths stay unchanged.
 
+For catalog previews, `thread/items/list` and `thread/turns/list` accept
+`omitAudioData: true` with `experimentalApi`. A user recording with a data
+URL becomes `{"type":"audio"}` in its original position. Read the page without
+this option to play the recording. Uploaded file IDs, remote URLs and local
+paths remain available with either option.
+
 For example, a user image at content index 1 can appear as
 
 ```json
