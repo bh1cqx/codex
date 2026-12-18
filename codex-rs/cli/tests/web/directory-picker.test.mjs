@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { folderFilterChoice, folderRange, hostFolderPath, parentFolders } from "../../src/agents_web/directory-picker.js";
+import { folderFilterChoice, folderRange, hostFolderPath, matchingFolders, parentFolders } from "../../src/agents_web/directory-picker.js";
 
 test("go to folder keeps raw POSIX names and resolves relative input on the session host", () => {
   assert.equal(hostFolderPath("../Other set/列\n ", "/root/work", "/"), "/root/work/../Other set/列\n ");
@@ -21,6 +21,35 @@ test("go to folder uses the host drive or share even when the browser runs elsew
   assert.equal(hostFolderPath("\\\\second\\set\\Data", "C:\\", "C:\\"), "\\\\second\\set\\Data");
   assert.equal(hostFolderPath("D:Other", "C:\\work", "C:\\"), null);
   assert.equal(hostFolderPath("D:/Other", null), "D:/Other");
+});
+
+test("narrowing a folder filter scans only previous matches in the same directory listing", () => {
+  const reads = [];
+  const names = ["Cafe\u0301", "Café notes", "Cafeteria", "Notes"];
+  const data = {
+    directories: names.map(name => ({
+      get name() {
+        reads.push(name);
+        return name;
+      },
+    })),
+  };
+  assert.equal(matchingFolders(data, ""), data.directories);
+  assert.deepEqual(reads, []);
+
+  const matches = matchingFolders(data, "café");
+  assert.deepEqual(matches, data.directories.slice(0, 2));
+  const previous = { data, query: "café", matches };
+  reads.length = 0;
+  assert.equal(matchingFolders(data, "café", previous), matches);
+  assert.deepEqual(matchingFolders(data, "café n", previous), [data.directories[1]]);
+  assert.deepEqual(reads, names.slice(0, 2));
+  assert.deepEqual(matchingFolders(data, "caf", previous), data.directories.slice(0, 3));
+  assert.deepEqual(matchingFolders(data, "notes", previous), [data.directories[1], data.directories[3]]);
+  assert.equal(matchingFolders(data, "", previous), data.directories);
+
+  const refreshed = { directories: [{ name: "New café" }] };
+  assert.deepEqual(matchingFolders(refreshed, "café", previous), refreshed.directories);
 });
 
 test("filter Enter preserves exact host names and leaves ambiguous matches selectable", () => {
