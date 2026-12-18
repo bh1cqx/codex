@@ -22,7 +22,10 @@ use http::StatusCode;
 use http::header;
 use serde::Deserialize;
 use serde::Serialize;
+use serde_json::Value;
 use serde_json::json;
+use sha2::Digest;
+use sha2::Sha256;
 use std::collections::HashMap;
 use std::fmt::Write as _;
 use std::fs::File;
@@ -52,6 +55,7 @@ mod platform;
 const MAX_PATH_BYTES: usize = 8192;
 const IMAGE_BYTES: u64 = 4 * 1024 * 1024;
 const PREVIEW_BYTES: usize = 128 * 1024;
+const PREVIEW_REVISION_HEADER: &str = "x-codex-preview-revision";
 const DIRECTORY_ENTRIES: usize = 200;
 const ARCHIVE_DEPTH: usize = 128;
 const CHUNK_BYTES: usize = 64 * 1024;
@@ -138,7 +142,7 @@ impl Target {
         name
     }
 
-    fn preview(self, encoding: Option<Encoding>) -> Result<Response, Failure> {
+    fn preview(self, encoding: Option<Encoding>) -> Result<Value, Failure> {
         let Self {
             path,
             name,
@@ -147,7 +151,9 @@ impl Target {
         } = self;
         if metadata.is_dir() {
             let (entries, truncated) = platform::listing(&file, &path)?;
-            return Ok(Json(json!({"path":path,"name":name,"kind":"directory","size":null,"truncated":truncated,"entries":entries})).into_response());
+            return Ok(
+                json!({"path":path,"name":name,"kind":"directory","size":null,"truncated":truncated,"entries":entries}),
+            );
         }
         let mut bytes = preview_prefix(&mut file)?;
         let size = metadata.len();
@@ -173,7 +179,9 @@ impl Target {
                     })
             {
                 let data = base64::engine::general_purpose::STANDARD.encode(&bytes);
-                return Ok(Json(json!({"path":path,"name":name,"kind":"image","size":size,"truncated":false,"dataUrl":format!("data:{};base64,{data}",format.to_mime_type())})).into_response());
+                return Ok(
+                    json!({"path":path,"name":name,"kind":"image","size":size,"truncated":false,"dataUrl":format!("data:{};base64,{data}",format.to_mime_type())}),
+                );
             }
         }
         let truncated = bytes.len() > PREVIEW_BYTES;
@@ -187,7 +195,7 @@ impl Target {
                 result["encoding"] = json!(encoding);
             }
         }
-        Ok(Json(result).into_response())
+        Ok(result)
     }
 }
 
@@ -471,7 +479,18 @@ pub(super) async fn preview(
     let (permit, target, encoding) = selected(&state, &headers, body).await?;
     tokio::task::spawn_blocking(move || {
         let _permit = permit;
-        target.preview(encoding)
+        let preview = target.preview(encoding)?;
+        let Some(known) = headers.get(PREVIEW_REVISION_HEADER) else {
+            return Ok(Json(preview).into_response());
+        };
+        let body = serde_json::to_vec(&preview).map_err(|_| internal())?;
+        let revision = URL_SAFE_NO_PAD.encode(Sha256::digest(&body));
+        let response = if known.as_bytes() == revision.as_bytes() {
+            StatusCode::NO_CONTENT.into_response()
+        } else {
+            ([(header::CONTENT_TYPE, "application/json")], body).into_response()
+        };
+        Ok(([(PREVIEW_REVISION_HEADER, revision)], response).into_response())
     })
     .await
     .map_err(|_| internal())?
