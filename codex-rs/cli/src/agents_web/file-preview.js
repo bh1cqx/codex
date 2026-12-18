@@ -691,7 +691,7 @@ export function installFilePreview({
     stale = $("stale"),
     menu = $("menu");
   let current, controller, source, mode, refresh, resume;
-  let connected = false, owner, ownerCheck, connection = new AbortController();
+  let connected, owner, ownerCheck, connection = new AbortController();
   let linkAttempt = 0, copyError = false;
   let alternatePosition;
   // Scrolling the outer pane returns the reading point to the visible document.
@@ -1022,12 +1022,20 @@ export function installFilePreview({
       }
     });
   }
-  function suspendOwner() {
+  function suspendOwner(keepReading = false) {
     ownerCheck = null;
     connection.abort();
     connection = new AbortController();
     linkAttempt++;
     closeMenu();
+    if (activeInlineImage && pane.contains(activeInlineImage.ref) &&
+        !activeInlineImage.ref.querySelector(".markdown-image-display img")) activeInlineImage.close();
+    if (keepReading) {
+      stale.textContent = "Offline. Showing the last preview.";
+      stale.hidden = false;
+      syncProblem();
+      return;
+    }
     const selection = document.getSelection();
     if (panel.contains(selection?.anchorNode) || panel.contains(selection?.focusNode))
       selection.removeAllRanges();
@@ -1048,7 +1056,10 @@ export function installFilePreview({
   }
   function disconnect() {
     connected = false;
-    if (current && readOwner) suspendOwner();
+    if (current && readOwner) {
+      const verified = owner && source && !panel.hasAttribute("data-checking-owner");
+      suspendOwner(verified);
+    }
   }
   function problem(text = "", retry = false) {
     copyError = false;
@@ -1057,7 +1068,8 @@ export function installFilePreview({
   }
   function syncProblem(retry = false) {
     $("problem").hidden = stale.hidden && !$("error").textContent;
-    $("retry").hidden = stale.hidden && !retry;
+    $("retry").hidden = connected === false || (stale.hidden && !retry);
+    panel.toggleAttribute("data-offline", connected === false && !stale.hidden);
   }
   function closeMenu(restore = false) {
     if (!fileMenu) return;
@@ -1096,6 +1108,12 @@ export function installFilePreview({
     });
   }
   async function startDownload(target) {
+    if (connected === false) {
+      const message = "Reconnect to download this file.";
+      if (panel.open) problem(message);
+      else reportError?.(new Error(message));
+      return;
+    }
     const visit = downloadVisit?.();
     const preview = controller;
     const beforeConnect = !connected && connection.signal;
@@ -1471,6 +1489,11 @@ export function installFilePreview({
       pending = false;
     async function reread() {
       if (job.signal.aborted || !panel.open || panel.hasAttribute("data-checking-owner")) return;
+      if (connected === false) {
+        if (!source) notice("Reconnect to open this file.");
+        pane.removeAttribute("aria-busy");
+        return;
+      }
       if (reading) {
         pending = true;
         return;
@@ -1504,6 +1527,7 @@ export function installFilePreview({
       } catch (error) {
         if (signal.aborted || !panel.open) return;
         if (source && error?.temporary) {
+          stale.textContent = "Could not refresh. Showing the last preview.";
           stale.hidden = false;
           syncProblem();
           return;
