@@ -1175,6 +1175,10 @@ fn transcript_search_and_item_reads_require_the_selected_thread() -> anyhow::Res
             "thread/items/read",
             json!({"threadId":"selected", "turnId":"turn", "itemIds":["item"], "deferImages":true}),
         ),
+        (
+            "thread/items/read",
+            json!({"threadId":"selected", "turnId":"turn", "itemIds":["item"], "webItemTypes":true}),
+        ),
     ] {
         let request = |params: Value| json!({"id":1,"method":method,"params":params}).to_string();
         assert!(matches!(
@@ -1193,6 +1197,11 @@ fn transcript_search_and_item_reads_require_the_selected_thread() -> anyhow::Res
         "params": {"threadId":"selected", "turnId":"turn", "itemIds":["item"], "deferImages":"yes"}
     });
     assert!(client_message(&bad_image_option.to_string(), &mut tab, "/fixture").is_err());
+    let bad_type_option = json!({
+        "id":2, "method":"thread/items/read",
+        "params":{"threadId":"selected","turnId":"turn","itemIds":["item"],"webItemTypes":"yes"}
+    });
+    assert!(client_message(&bad_type_option.to_string(), &mut tab, "/fixture").is_err());
     Ok(())
 }
 
