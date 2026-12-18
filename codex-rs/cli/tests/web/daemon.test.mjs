@@ -171,6 +171,66 @@ test("network recovery starts one attempt and retains the timer if that attempt 
   assert.equal(attempts, 4);
 });
 
+test("a saved tab checks its work again before closing for a managed update", async (t) => {
+  let allow = true, delayed;
+  const id = "saved";
+  const { peer, client } = await fixture(t, (p, q) => {
+    if (q.method === "thread/resume") {
+      p.respond(q, { thread: row(id, 1, { ephemeral: false }), initialTurnsPage: page([turn("done")]) });
+    } else if (q.method === "web/tmux/list") {
+      delayed = q;
+    } else if (q.id !== undefined && !["initialize", "web/preferences/get", "thread/read"].includes(q.method)) {
+      p.respond(q, page());
+    } else return false;
+    return true;
+  }, { singleThreadId: id, canRestart: () => allow });
+  await until(() => client.state.turns.length && !client.state.loadingThread);
+  const check = (round) => {
+    peer.notify("web/restart/check", { round });
+    return peer.messages.at(-1).params.ready;
+  };
+  const close = (round) => peer.notify("web/restart/close", { round });
+  assert.equal(check(1), true);
+  allow = false;
+  close(1);
+  assert.equal(peer.readyState, 1);
+  assert.equal(check(2), false);
+  allow = true;
+  close(2);
+  assert.equal(peer.readyState, 1);
+  assert.equal(check(3), true);
+  const read = client.listTmuxSessions();
+  await until(() => delayed);
+  close(3);
+  assert.equal(peer.readyState, 1);
+  peer.respond(delayed, { sessions: [] });
+  await read;
+  peer.notify("turn/started", { threadId: id, turn: turn("running", [], "inProgress") });
+  assert.equal(check(4), false);
+  peer.notify("turn/completed", { threadId: id, turn: turn("running") });
+  peer.receive({ id: 9, method: "item/fileChange/requestApproval", params: { threadId: id } });
+  assert.equal(check(5), false);
+  peer.notify("serverRequest/resolved", { threadId: id, requestId: 9 });
+  assert.equal(check(6), true);
+  close(3);
+  assert.equal(peer.readyState, 1);
+  close(6);
+  assert.equal(peer.readyState, 3);
+});
+
+test("a catalog tab can yield without a selected thread", async (t) => {
+  const { client, peer } = await fixture(t, (p, q) => {
+    if (q.id === undefined || q.method === "initialize" || q.method === "web/preferences/get") return;
+    p.respond(q, page());
+    return true;
+  });
+  await until(() => client.state.catalogStatus === "ready");
+  peer.notify("web/restart/check", { round: 1 });
+  assert.deepEqual(peer.messages.at(-1), { method: "web/restart/vote", params: { round: 1, ready: true } });
+  peer.notify("web/restart/close", { round: 1 });
+  assert.equal(peer.readyState, 3);
+});
+
 function projectFixture(t, version, respond) {
   return fixture(t, (peer, q) => {
     if (q.method === "initialize")
