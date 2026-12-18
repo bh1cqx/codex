@@ -7,6 +7,13 @@
     }
   },
   "properties": {
+    "buildCommit": {
+      "description": "Full Git commit of the running app-server, when available to the web client.",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
     "codexHome": {
       "allOf": [
         {
@@ -22,6 +29,13 @@
     "platformOs": {
       "description": "Operating system for the running app-server target, for example `\"macos\"`, `\"linux\"`, or `\"windows\"`.",
       "type": "string"
+    },
+    "serverVersion": {
+      "description": "Compiled package version of the running app-server, reported to the web client.",
+      "type": [
+        "string",
+        "null"
+      ]
     },
     "userAgent": {
       "type": "string"
