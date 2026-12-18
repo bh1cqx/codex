@@ -56,6 +56,7 @@ import {
   previewLineHash as sha256Text,
   rasterMime,
   rasterUrl,
+  requiresRegularFile,
   wrapReadingPlace,
 } from "./file-preview.js";
 import { installStatusLine } from "./statusline.js";
@@ -2464,7 +2465,7 @@ function fileTarget(url) {
     target.fromPreview = true;
     target.lineHash = selection && target.line && (!selection[2] || target.endLine >= target.line)
       ? selection[3] : "";
-  } else if (lineHash !== null && (target.line || sourceLines !== null)) {
+  } else if (lineHash !== null) {
     target.lineHash = /^[0-9a-f]{64}$/.test(lineHash) ? lineHash : "";
   }
   const anchor = url.searchParams.get("anchor");
@@ -2598,7 +2599,7 @@ async function fileRequest(operation, target, { signal, previous } = {}) {
     path: target.path,
     ...(operation === "preview" && target.encoding && { encoding: target.encoding }),
     ...(operation === "directories" && target.nearestParent && { nearestParent: true }),
-    ...(target.lineHash !== undefined && !target.fromPreview && { regularFile: true }),
+    ...(requiresRegularFile(target) && { regularFile: true }),
   }, signal, headers);
   if (!response.ok) {
     const result = await response.json().catch(() => null);
