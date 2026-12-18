@@ -638,7 +638,9 @@ function threadTitle(thread, fallback = "Untitled session") {
   );
 }
 const responseWaitLabel = "Waiting for a response";
+const savedProgressLabel = "In progress when history was saved";
 function status(thread, selected = thread?.id && state?.thread?.id === thread.id) {
+  if (selected && client.showingSavedHistory) return ["saved", "Saved"];
   const reported = selected ? state.thread.status : thread?.status;
   const active = selected && state.activeTurnId;
   const requests =
@@ -11655,7 +11657,7 @@ function turnOutline(query = "") {
       const meta = [
         !entry.timeInTitle && started,
         turn.status === "inProgress"
-          ? "Working"
+          ? (client.showingSavedHistory ? savedProgressLabel : "Working")
           : turn.status === "failed"
             ? "Failed"
             : turn.status === "interrupted"
@@ -13924,6 +13926,12 @@ function renderHistory(changedThread) {
           ),
       });
     flush();
+    if (client.showingSavedHistory && turn.status === "inProgress")
+      entries.push({
+        key: `saved-progress/${turn.id}`,
+        version: turn.id,
+        build: () => el("p", "turn-recap", savedProgressLabel),
+      });
     if (needsLiveLink)
       entries.push({
         key: `turn-link/${turn.id}`,
@@ -16960,6 +16968,9 @@ function composerState() {
     sideSelected() ? "Message side conversation" : "Message Codex",
   );
   $("parent-session").hidden = !readOnly || !client.sessionOrigin("parent");
+  const reopen = $("reopen-session");
+  reopen.hidden = !client.showingSavedHistory;
+  reopen.disabled = !online || state.loadingThread || pendingButtons.has(reopen);
   const images = attachmentsFor(state.selectedId);
   renderAttachments(images);
   undoAttachment.hidden = !canUndoAttachment();
@@ -17211,6 +17222,11 @@ $("composer").onsubmit = async (event) => {
     composerState();
   }
 };
+$("reopen-session").onclick = (event) => busy(event.currentTarget, () => {
+  const saved = pendingReading?.saved ?? (!followingLatest && captureReadingPosition());
+  if (saved && readingOwner) pendingReading = { saved, owner: readingOwner };
+  return client.reopenSavedHistory();
+});
 $("parent-session").onclick = (event) =>
   visitSessionOrigin(event.currentTarget, state.selectedId, "parent");
 $("stop").onclick = (event) =>
