@@ -207,11 +207,15 @@ function daemonVersionAtLeast(version, minor) {
   );
 }
 
+function structuredCommit(value) {
+  return typeof value === "string" && value.length === 40 && /^[\da-f]+$/i.test(value)
+    ? value.toLowerCase() : "";
+}
+
 function reportedBuild(version, commit, fallback) {
   const release = [version, fallback].find(value => typeof value === "string" &&
     /^\d+\.\d+\.\d+(?:-[\da-z.-]+)?(?:\+[\da-z.-]+)?$/i.test(value));
-  const revision = typeof commit === "string" && /^[\da-f]{40}$/i.test(commit)
-    ? commit.toLowerCase() : "";
+  const revision = structuredCommit(commit);
   return [release, revision].filter(Boolean).join(" · ");
 }
 
@@ -1118,8 +1122,41 @@ function compactOperationLabel(text) {
   return clean?.length > 88 ? `${catalogPrefix(clean, 87)}…` : clean;
 }
 
+const legacyAttempt = Symbol("legacy turn occurrence");
+export const repeatedTurnNotice = "This turn ID belongs to multiple attempts.";
+
+export function repeatedTurn(turn) {
+  return turn?.[legacyAttempt] !== undefined;
+}
+
+export function turnViewId(turn) {
+  return turn?.[legacyAttempt] > 0 || turn?.id?.startsWith("\u001f")
+    ? "\u001f" + JSON.stringify([turn.id, turn[legacyAttempt] ?? 0])
+    : turn?.id;
+}
+
+function markLegacyAttempts(turns) {
+  const counts = new Map(), repeated = new Set();
+  let stale = false;
+  for (const [index, turn] of turns.entries()) {
+    const count = counts.get(turn.id) ?? 0;
+    if (count) repeated.add(turn.id);
+    counts.set(turn.id, count + 1);
+    if (index < turns.length - 1 && turn.status === "inProgress") stale = true;
+  }
+  if (!repeated.size && !stale) return turns;
+  return turns.map((turn, index) => {
+    if (index < turns.length - 1 && turn.status === "inProgress")
+      turn = { ...turn, status: "interrupted" };
+    if (!repeated.has(turn.id)) return turn;
+    const occurrence = counts.get(turn.id) - 1;
+    counts.set(turn.id, occurrence);
+    return turn[legacyAttempt] === occurrence ? turn : { ...turn, [legacyAttempt]: occurrence };
+  });
+}
+
 function replaceById(items, item) {
-  const index = items.findIndex((old) => old.id === item.id);
+  const index = items.findLastIndex((old) => old.id === item.id);
   return index === -1 ? [...items, item] : items.with(index, item);
 }
 
@@ -2558,6 +2595,7 @@ export function createAgentClient({
   const checkpointImpacts = new WeakMap();
   const savedImages = new WeakMap();
   const outputReads = new WeakMap();
+  let checkLegacyTail = false, matchingBuilds = false;
   const visitedHistoryCursors = new Set();
   let details = new Map();
   const liveCatalogTurns = new Map();
@@ -7496,6 +7534,7 @@ export function createAgentClient({
     olderCursor = null;
     olderRequest = initialHistory = null;
     visitedHistoryCursors.clear();
+    checkLegacyTail = false;
     Object.assign(state, {
       temporaryReplayComplete: false,
       threadLoadError: null,
@@ -7679,13 +7718,16 @@ export function createAgentClient({
           )
             modelRestoreSelection = selection;
           olderCursor = page.nextCursor;
-          state.turns = page.data.toReversed().map(safeTurn);
+          rememberSavedPage(page, undefined);
+          const recent = page.data.toReversed().map(safeTurn);
+          state.turns = thread.historyMode === "legacy" ? markLegacyAttempts(recent) : recent;
           loadedHistoryAccount = account;
           if (thread.canAcceptDirectInput !== false) unconfirmed.delete(id);
-          state.hasOlderTurns = Boolean(olderCursor);
           state.activeTurnId = readOnlyError
             ? null
             : state.turns.findLast((turn) => turn.status === "inProgress")?.id ?? null;
+          checkLegacyTail = !matchingBuilds && !olderCursor && thread.historyMode === "legacy" && legacyHasLiveTurn();
+          state.hasOlderTurns = Boolean(olderCursor || checkLegacyTail);
           state.loadingThread = false;
           if (openingSettings) {
             const settings = openingSettings;
@@ -7699,13 +7741,13 @@ export function createAgentClient({
           loadAutoAnswer();
           changed();
           const remaining = HISTORY.limit - page.data.length;
-          if (olderCursor && remaining > 0) {
+          if ((olderCursor && remaining > 0) || checkLegacyTail) {
             const cursor = olderCursor;
             initialHistory = new Promise((done) => {
               scheduleHistory(() => {
                 const hydration =
                   current() && olderCursor === cursor
-                    ? loadOlderTurns(remaining)
+                    ? loadOlderTurns(Math.max(1, remaining))
                     : Promise.resolve();
                 hydration
                   .catch((error) => {
@@ -8045,13 +8087,14 @@ export function createAgentClient({
             return id;
           }
           if (current()) {
+            rememberSavedPage(page, undefined);
             const snapshot = page.data.toReversed().map(safeTurn);
             for (const live of state.turns) {
-              const i = snapshot.findIndex((turn) => turn.id === live.id);
+              const i = snapshot.findLastIndex((turn) => turn.id === live.id);
               if (i === -1) snapshot.push(live);
               else snapshot[i] = mergeTurn(snapshot[i], live);
             }
-            state.turns = snapshot;
+            state.turns = state.thread?.historyMode === "legacy" ? markLegacyAttempts(snapshot) : snapshot;
             olderCursor = page.nextCursor;
             state.hasOlderTurns = Boolean(olderCursor);
             changed();
@@ -8666,42 +8709,61 @@ export function createAgentClient({
       if (!isCurrent) olderRequest.isCurrent = null;
       return olderRequest.promise;
     }
-    if (!olderCursor || state.connection !== "connected")
+    if ((!olderCursor && !checkLegacyTail) || state.connection !== "connected")
       return Promise.resolve();
-    const generation = selection;
-    const peer = socket;
+    const generation = selection, peer = socket, account = catalogAccount;
+    const owner = state.selectedId, parent = state.mainId, storage = activeSideStorage;
     const cursor = olderCursor;
     const job = { isCurrent };
-    job.promise = request("thread/turns/list", {
-      threadId: state.selectedId,
-      cursor,
-      ...conversationPage(HISTORY, activeSideStorage),
-      limit,
-    })
-      .then((page) => {
-        if (
-          generation !== selection ||
-          peer !== socket ||
-          job.isCurrent?.() === false
-        )
+    const current = () => generation === selection && peer === socket && account === catalogAccount &&
+      state.selectedId === owner && state.thread?.id === owner && job.isCurrent?.() !== false;
+    job.promise = (checkLegacyTail ? Promise.resolve({ data: [], nextCursor: null }) : request("thread/turns/list", {
+      threadId: owner, cursor, ...conversationPage(HISTORY, storage), limit,
+    }))
+      .then(async (page) => {
+        if (!current()) return;
+        const repeated = page.nextCursor && (page.nextCursor === cursor || visitedHistoryCursors.has(page.nextCursor));
+        // Older daemons can replace every same-ID row with the live turn in both paging orders.
+        let incomplete = !page.data.length || repeated || (!matchingBuilds && !page.nextCursor && legacyHasLiveTurn());
+        if (state.thread.historyMode === "legacy" && !matchingBuilds && !incomplete && !page.nextCursor) {
+          // Older descending cursors can skip a segment when the anchor ID was reused.
+          const ids = [...page.data.toReversed(), ...state.turns].map(turn => turn.id);
+          let index = 0;
+          const complete = await scanLegacyHeaders(owner, current, turn => turn.id === ids[index++]);
+          if (!current()) return;
+          incomplete = !complete || index !== ids.length;
+        }
+        if (state.thread.historyMode === "legacy" && incomplete) {
+          const previous = new Set(state.turns);
+          const full = await readLegacySnapshot(owner, parent, storage, current);
+          if (!full || !current()) return;
+          const snapshot = full.map(safeTurn);
+          for (const turn of state.turns) {
+            if (frozenReceipt || (previous.has(turn) && turn.status !== "inProgress")) continue;
+            const index = snapshot.findLastIndex((row) => row.id === turn.id);
+            if (index < 0) snapshot.push(turn);
+            else if (turn.status !== "inProgress" || snapshot[index].status === "inProgress") {
+              // Replay and live events can assign different item IDs to the same prompt or decision.
+              snapshot[index] = turn.items?.length ? turn : { ...turn, items: snapshot[index].items };
+            }
+          }
+          state.turns = markLegacyAttempts(snapshot);
+          state.historyTurn = null;
+          checkLegacyTail = false;
+          olderCursor = null;
+          state.hasOlderTurns = false;
+          changed();
           return;
-        if (
-          page.nextCursor &&
-          (page.nextCursor === cursor ||
-            visitedHistoryCursors.has(page.nextCursor))
-        )
-          throw new Error(
-            "Codex returned a repeated history cursor. Retry loading earlier turns.",
-          );
-        const loaded = new Set(state.turns.map((turn) => turn.id));
+        }
+        if (repeated) throw new Error("Codex returned a repeated history cursor. Retry loading earlier turns.");
         rememberSavedPage(page, cursor);
-        state.turns = [
-          ...page.data
-            .toReversed()
-            .filter((turn) => !loaded.has(turn.id))
-            .map(safeTurn),
-          ...state.turns,
-        ];
+        const older = page.data.toReversed().map(safeTurn);
+        if (state.thread?.historyMode === "legacy") {
+          state.turns = markLegacyAttempts([...older, ...state.turns]);
+        } else {
+          const loaded = new Set(state.turns.map((turn) => turn.id));
+          state.turns = [...older.filter((turn) => !loaded.has(turn.id)), ...state.turns];
+        }
         if (state.turns.some((turn) => turn.id === state.historyTurn?.id))
           state.historyTurn = null;
         visitedHistoryCursors.add(cursor);
@@ -8714,6 +8776,46 @@ export function createAgentClient({
       });
     olderRequest = job;
     return job.promise;
+  }
+
+  function legacyHasLiveTurn() {
+    return state.activeTurnId != null || state.thread?.status?.type === "active" ||
+      state.turns.some(turn => turn.status === "inProgress");
+  }
+
+  async function scanLegacyHeaders(threadId, current, visit) {
+    const seen = new Set();
+    let cursor;
+    do {
+      const page = await request("thread/turns/list", {
+        threadId, cursor, limit: 100, sortDirection: "asc", itemsView: "notLoaded",
+      });
+      if (!current() || !Array.isArray(page.data) || (cursor && !page.data.length)) return false;
+      for (const turn of page.data) if (!visit(turn)) return false;
+      cursor = page.nextCursor;
+      if (cursor && seen.has(cursor)) return false;
+      seen.add(cursor);
+    } while (cursor);
+    return true;
+  }
+
+  async function readLegacySnapshot(threadId, parent, storage, current) {
+    let response;
+    try {
+      response = await request("thread/read", { threadId, includeTurns: true });
+    } catch (error) {
+      if (!current()) return null;
+      throw new Error(`Could not read the complete saved history. Retry loading earlier turns. ${error.message}`);
+    }
+    if (!current()) return null;
+    const thread = response?.thread;
+    if (thread?.id !== threadId || thread.historyMode !== "legacy" || !Array.isArray(thread.turns) ||
+        (storage === "attached" && thread.attachedToThreadId !== parent) ||
+        (storage === "temporary" && (!thread.ephemeral || thread.forkedFromId !== parent)) ||
+        thread.turns.some(turn => !turn?.id || !Array.isArray(turn.items) ||
+          turn.items.some(item => !item?.id || typeof item.type !== "string")))
+      throw new Error("The daemon did not return this session’s complete legacy history. Retry loading earlier turns.");
+    return thread.turns;
   }
 
   function hasLoadedHistory(threadId) {
@@ -8769,9 +8871,10 @@ export function createAgentClient({
   }
 
   function rememberSavedPage(page, cursor, sortDirection = "desc") {
-    const location = { cursor, sortDirection };
-    for (const turn of page.data)
-      for (const item of turn.items)
+    for (const [index, turn] of page.data.entries()) {
+      const location = { cursor, sortDirection, anchor: page.backwardsCursor, index };
+      if (Array.isArray(turn.items)) savedItemPages.set(turn.items, location);
+      for (const item of turn.items ?? [])
         if (
           item.webOutputDeferred ||
           item.imageRef ||
@@ -8779,6 +8882,7 @@ export function createAgentClient({
             item.content?.some((part) => part.imageRef))
         )
           savedItemPages.set(item, location);
+    }
   }
 
   function conversationPage(page, storage, deferOutput = true) {
@@ -8792,6 +8896,43 @@ export function createAgentClient({
   }
 
   async function readSavedTurn(threadId, turnId, projection, start, current) {
+    if (isRepeatedTurn(turnId)) {
+      const unavailable = "The daemon cannot distinguish this saved item’s turn. Reopen the session to refresh its history.";
+      const cursors = new Set();
+      let selected;
+      for (const turn of state.turns.filter((turn) => turn.id === turnId)) {
+        const location = savedItemPages.get(turn.items)
+          ?? turn.items.map((item) => savedItemPages.get(item)).find(Boolean)
+          ?? (turn === state.turns.at(-1) ? { index: 0, sortDirection: "desc" } : null);
+        if (!location || (!location.anchor && turn !== state.turns.at(-1))) throw new Error(unavailable);
+        let cursor = location.anchor;
+        if (location.index) {
+          const prefix = await request("thread/turns/list", {
+            threadId, cursor, sortDirection: location.sortDirection,
+            limit: location.index, itemsView: "notLoaded",
+          });
+          current();
+          if (prefix.data?.length !== location.index || !prefix.nextCursor) throw new Error(unavailable);
+          cursor = prefix.nextCursor;
+        }
+        const row = await request("thread/turns/list", {
+          threadId, cursor, sortDirection: location.sortDirection, limit: 1, itemsView: "notLoaded",
+        });
+        current();
+        if (row.data?.[0]?.id !== turnId || !row.backwardsCursor || cursors.has(row.backwardsCursor))
+          throw new Error(unavailable);
+        cursors.add(row.backwardsCursor);
+        if (location === start) selected = row.backwardsCursor;
+      }
+      if (!selected) throw new Error(unavailable);
+      const page = await request("thread/turns/list", {
+        threadId, cursor: selected, sortDirection: "asc", limit: 1, itemsView: "full", ...projection,
+      });
+      current();
+      if (page.matchedTurn === true) return page;
+      if (page.matchedTurn === undefined && page.data?.[0]?.id === turnId) return { turn: page.data[0] };
+      throw new Error(unavailable);
+    }
     // A saved legacy turn can move onto a different page while the conversation is open.
     async function scan(cursor, sortDirection = "desc") {
       const seen = new Set();
@@ -8875,7 +9016,7 @@ export function createAgentClient({
   async function readSavedImage(threadId, item, ref, refresh = false) {
     function checkItem() {
       const turn =
-        state.turns.find((row) => row.id === ref.turnId) ??
+        state.turns.find((row) => row.id === ref.turnId && row.items.includes(item)) ??
         (state.historyTurn?.id === ref.turnId ? state.historyTurn : null);
       if (
         state.thread?.id !== threadId ||
@@ -8967,16 +9108,17 @@ export function createAgentClient({
     }
   }
 
-  async function readSavedToolOutputs(threadId, turnId, items) {
+  async function readSavedToolOutputs(threadId, viewId, items) {
     const current = historyAccess(
       threadId,
       "The session changed. Reopen the saved output.",
     );
     const turn =
-      state.turns.find((row) => row.id === turnId) ??
-      (state.historyTurn?.id === turnId ? state.historyTurn : null);
+      state.turns.find((row) => (turnViewId(row) === viewId || row.id === viewId) && row.items.includes(items[0])) ??
+      (turnViewId(state.historyTurn) === viewId ? state.historyTurn : null);
     if (!turn || items.some((item) => !turn.items.includes(item)))
       throw new Error("The saved item changed. Reopen its output.");
+    const turnId = turn.id;
     const ids = items.map((item) => item.id);
     const rows =
       state.thread.historyMode === "paginated"
@@ -9017,10 +9159,10 @@ export function createAgentClient({
         !turn.items.some((item) => replacements.has(item))
       )
         return turn;
-      return {
-        ...turn,
-        items: turn.items.map((item) => replacements.get(item) ?? item),
-      };
+      const items = turn.items.map((item) => replacements.get(item) ?? item);
+      const location = savedItemPages.get(turn.items);
+      if (location) savedItemPages.set(items, location);
+      return { ...turn, items };
     }
     state.turns = state.turns.map(replace);
     state.historyTurn = replace(state.historyTurn);
@@ -9150,6 +9292,7 @@ export function createAgentClient({
             "The reported blocked turn is no longer in the saved history.",
           );
         const id = first.turn.id;
+        if (isRepeatedTurn(id)) throw new Error(repeatedTurnNotice + " Use the session outline to choose the attempt.");
         const turn =
           state.turns.find((item) => item.id === id) ??
           (state.historyTurn?.id === id ? state.historyTurn : null) ??
@@ -9200,6 +9343,7 @@ export function createAgentClient({
         verify();
         if (!readTurns.has(turn))
           throw new Error("Choose a turn from this search.");
+        if (isRepeatedTurn(turn.id)) throw new Error(repeatedTurnNotice + " Use the session outline to choose the attempt.");
         if (
           state.historyTurn?.id !== turn.id &&
           !state.turns.some((t) => t.id === turn.id)
@@ -9325,7 +9469,7 @@ export function createAgentClient({
           hasLoadedHistory(threadId) &&
           isCurrent() &&
           (state.historyTurn?.id === turnId ||
-            state.turns.some((turn) => turn.id === turnId)),
+            state.turns.some((turn) => turnViewId(turn) === turnId)),
       );
     const verify = historyAccess(threadId);
     const current = () => {
@@ -9333,7 +9477,7 @@ export function createAgentClient({
       return isCurrent();
     };
     if (!turnId || !current()) return false;
-    if (state.turns.some((turn) => turn.id === turnId)) {
+    if (state.turns.some((turn) => turnViewId(turn) === turnId)) {
       state.historyTurn = null;
       changed();
       return true;
@@ -9401,10 +9545,10 @@ export function createAgentClient({
 
   function safeTurn(turn) {
     if (!turn.items?.some(isQuestionOutput)) return turn;
-    return {
-      ...turn,
-      items: turn.items.map((item) => safeQuestionItem(item, turn.id)),
-    };
+    const items = turn.items.map((item) => safeQuestionItem(item, turn.id));
+    const location = savedItemPages.get(turn.items);
+    if (location) savedItemPages.set(items, location);
+    return { ...turn, items };
   }
 
   function watchFilePreview({ path }, onChange) {
@@ -9982,7 +10126,7 @@ export function createAgentClient({
       const finished = prior && prior.status !== "running";
       if (finished && (!p.turnId || prior.turnId)) return;
       const turnId = p.turnId ?? prior?.turnId ?? null;
-      const turn = state.turns.find((t) => t.id === turnId);
+      const turn = state.turns.findLast((t) => t.id === turnId);
       const after =
         turn || !turnId ? (turn?.items?.at(-1)?.id ?? null) : undefined;
       const item = finished
@@ -10059,13 +10203,13 @@ export function createAgentClient({
     } else if (method === "turn/started" || method === "turn/completed") {
       receivedTrialTurn = true;
       const turn = safeTurn(p.turn);
-      state.turns = replaceById(
-        state.turns,
-        mergeTurn(
-          state.turns.find((old) => old.id === turn.id),
-          turn,
-        ),
-      );
+      const prior = state.turns.findLast((old) => old.id === turn.id);
+      if (method === "turn/started" && state.thread.historyMode === "legacy" &&
+          prior && prior.status !== "inProgress") {
+        state.turns = markLegacyAttempts([...state.turns, turn]);
+      } else {
+        state.turns = replaceById(state.turns, mergeTurn(prior, turn));
+      }
       if (method === "turn/started" && state.activeTurnId !== turn.id) {
         state.activeTurnId = turn.id;
         state.waitingForResponse = false;
@@ -10079,7 +10223,7 @@ export function createAgentClient({
       (method === "turn/plan/updated" || method === "turn/diff/updated") &&
       p.turnId
     ) {
-      const turn = state.turns.find((t) => t.id === p.turnId) ?? {
+      const turn = state.turns.findLast((t) => t.id === p.turnId) ?? {
         id: p.turnId,
         status: "inProgress",
         items: [],
@@ -10094,7 +10238,7 @@ export function createAgentClient({
       p.turnId &&
       (p.itemId || p.item?.id)
     ) {
-      const turn = state.turns.find((t) => t.id === p.turnId) ?? {
+      const turn = state.turns.findLast((t) => t.id === p.turnId) ?? {
         id: p.turnId,
         status: "inProgress",
         items: [],
@@ -10132,12 +10276,12 @@ export function createAgentClient({
     } else if (method === "error" && !p.willRetry) {
       if (
         isStreamRetryError(
-          state.turns.find((turn) => turn.id === p.turnId),
+          state.turns.findLast((turn) => turn.id === p.turnId),
           p.error.message,
         )
       )
         return;
-      const failed = state.turns.find(turn => turn.id === p.turnId);
+      const failed = state.turns.findLast(turn => turn.id === p.turnId);
       if (failed && conversationBlock(p.error)) {
         state.turns = replaceById(state.turns, { ...failed, error: p.error });
       }
@@ -10250,6 +10394,7 @@ export function createAgentClient({
     verifyLoadedMembership = false;
     daemonVersion = null;
     state.runtimeBuilds = null;
+    matchingBuilds = false;
     catalogMessageExcerptsSupported = false;
     projectListing = null;
     confirmedCatalogIds = null;
@@ -10339,6 +10484,8 @@ export function createAgentClient({
         catalogMessageExcerptsSupported = initialized?.webCatalogMessageExcerpts === true;
         const agent = initialized?.userAgent ?? "";
         daemonVersion = /^[^\s/]+\/(\d+)\.(\d+)\.(\d+)(-[^\s(]+)?(?=\s|$)/.exec(agent);
+        const daemonCommit = structuredCommit(initialized?.buildCommit);
+        matchingBuilds = Boolean(daemonCommit && daemonCommit === structuredCommit(initialized?.webServerBuildCommit));
         state.runtimeBuilds = {
           daemon: reportedBuild(initialized?.serverVersion, initialized?.buildCommit, legacyDaemonVersion(agent)),
           web: reportedBuild(initialized?.webServerVersion, initialized?.webServerBuildCommit),
@@ -10447,6 +10594,31 @@ export function createAgentClient({
       cursors.add(cursor);
     } while (cursor);
     return models;
+  }
+
+  function isRepeatedTurn(id) {
+    return state.turns.some((turn) => repeatedTurn(turn) && (turn.id === id || turnViewId(turn) === id));
+  }
+
+  async function requireUniqueTurn(threadId, turnId) {
+    if (isRepeatedTurn(turnId)) throw new Error(repeatedTurnNotice + " Choose another turn.");
+    if (state.thread?.historyMode !== "legacy") return;
+    if (state.connection !== "connected") throw new Error("Reconnect to check whether this turn ID is unique.");
+    const verify = historyAccess(threadId, "The session changed. Choose the turn again.");
+    const current = () => { verify(); return true; };
+    let count = 0;
+    const reliable = (matchingBuilds || !legacyHasLiveTurn()) && await scanLegacyHeaders(threadId, current, turn => {
+      if (turn.id === turnId) count++;
+      return count < 2;
+    });
+    if (!reliable && !(matchingBuilds && count > 1)) {
+      // An older ascending cursor can replay a segment, including a unique fork point.
+      const full = await readLegacySnapshot(threadId, state.mainId, activeSideStorage, current);
+      count = full.filter(turn => turn.id === turnId).length;
+    }
+    if (count > 1) throw new Error(repeatedTurnNotice + " Choose another turn.");
+    if (!count) throw new Error("The turn is no longer in saved history.");
+    if (isRepeatedTurn(turnId)) throw new Error(repeatedTurnNotice + " Choose another turn.");
   }
 
   function writableThread() {
@@ -10678,6 +10850,8 @@ export function createAgentClient({
   }
 
   async function answerAsyncQuestion(threadId, turnId, questionItemId, answer) {
+    if (isRepeatedTurn(turnId) && turnId !== state.activeTurnId)
+      throw new Error(repeatedTurnNotice + " Send your answer in a new message.");
     if (
       writableThread() !== threadId ||
       state.selectedId !== threadId ||
@@ -10687,7 +10861,7 @@ export function createAgentClient({
     const active = state.activeTurnId;
     if (active && active !== turnId)
       throw new Error("Answer after the current turn.");
-    const turn = state.turns.find((t) => t.id === turnId);
+    const turn = state.turns.findLast((t) => t.id === turnId);
     const { sources } = questionProjection(state.turns);
     const row = turn?.items
       ?.flatMap((item) => sources.get(item) ?? [])
@@ -11128,6 +11302,8 @@ export function createAgentClient({
     archiveSideConversation,
     loadOlderTurns,
     recoveryHistorySource,
+    isRepeatedTurn,
+    requireUniqueTurn,
     loadSavedToolOutputs,
     readSavedImage,
     get canUseStatusLine() { return daemonVersionAtLeast(daemonVersion, 178); },
@@ -11165,10 +11341,12 @@ export function createAgentClient({
     canForkBeforeTurn,
     sessionVisit,
     async forkBeforeTurn(beforeTurnId, threadId) {
+      if (isRepeatedTurn(beforeTurnId)) throw new Error(repeatedTurnNotice + " Choose a different fork point.");
       if (writableThread() !== threadId || !canForkBeforeTurn() ||
           !beforeTurnId || ![state.historyTurn, ...state.turns].some(turn => turn?.id === beforeTurnId)) {
         throw new Error("Choose a turn in the open session to fork before.");
       }
+      await requireUniqueTurn(threadId, beforeTurnId);
       return createSession(undefined, { forkFrom: threadId, beforeTurnId });
     },
     canRevert,
@@ -11177,6 +11355,7 @@ export function createAgentClient({
       if (singleThreadId) throw new Error(fixedWindow);
       const forkFrom = writableThread();
       if (lastTurnId !== undefined) {
+        if (isRepeatedTurn(lastTurnId)) throw new Error(repeatedTurnNotice + " Choose a different fork point.");
         const turn =
           state.historyTurn?.id === lastTurnId
             ? state.historyTurn
@@ -11192,6 +11371,7 @@ export function createAgentClient({
             "Choose a completed turn in the open session to fork.",
           );
       }
+      if (lastTurnId !== undefined) await requireUniqueTurn(forkFrom, lastTurnId);
       return createSession(undefined, { forkFrom, lastTurnId });
     },
     renameSession,
