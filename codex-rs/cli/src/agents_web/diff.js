@@ -1,6 +1,7 @@
 // Keep path matching lexical. A session diff never reads a file from the browser or the host.
 function normalizedPath(path, cwd = "") {
   if (typeof path !== "string" || !path || path === "/dev/null") return null;
+  if (/^env:\/\//i.test(path)) return path;
   const win = /^[A-Za-z]:[/\\]/.test(path) || /^[A-Za-z]:[/\\]/.test(cwd);
   if (win) {
     path = path.replaceAll("\\", "/");
@@ -29,7 +30,63 @@ function normalizedPath(path, cwd = "") {
 }
 
 function pathKey(path, cwd) {
-  return /^[A-Za-z]:[/\\]/.test(cwd) ? path.toLowerCase() : path;
+  return /^[A-Za-z]:[/\\]/.test(cwd) && !/^env:\/\//i.test(path) ? path.toLowerCase() : path;
+}
+
+function localEnvironmentPath(uri) {
+  const match = /^env:\/\/local(\/[^?#\\]*)$/i.exec(uri);
+  if (!match || match[1].startsWith("//") || /%2f/i.test(match[1])) return null;
+  let path;
+  try {
+    path = decodeURIComponent(match[1]);
+  } catch {
+    return null;
+  }
+  if (/^[\/\\]{2}|[\x00-\x1f\x7f]/.test(path) ||
+      path.split("/").some(part => part === "." || part === "..")) return null;
+  if (/^\/[a-z]:\//i.test(path)) {
+    const parts = path.slice(4).split("/");
+    const last = parts.at(-1);
+    const stem = last.split(".", 1)[0].replace(/ +$/, "");
+    if (parts.some(part => /[<>:"|?*\\]/.test(part) || part.endsWith(".")) ||
+        last.endsWith(" ") || /^(?:con|conin\$|conout\$|prn|aux|nul|(?:com|lpt)[1-9¹²³])$/i.test(stem)) {
+      return null;
+    }
+    return path.slice(1);
+  }
+  return path;
+}
+
+function recordedPath(raw, uri, otherUri) {
+  if (!raw && !uri) return null;
+  const owner = /^env:\/\/([^/]+)\//i.exec(uri || otherUri)?.[1];
+  if (uri) {
+    const local = localEnvironmentPath(uri);
+    return { path: local ?? uri, raw, owner, local: local !== null };
+  }
+  return { path: owner ? `[${owner}] ${raw}` : raw, raw, owner, local: !owner };
+}
+
+export function fileChangePaths(change) {
+  const move = change.kind?.move_path ?? change.kind?.movePath;
+  return [
+    recordedPath(change.path, change.pathUri, change.kind?.movePathUri),
+    recordedPath(move, change.kind?.movePathUri, change.pathUri),
+  ];
+}
+
+export function imageFilePath(item) {
+  if (item.type === "imageView") return recordedPath(item.path, item.pathUri);
+  if (item.type !== "imageGeneration") return null;
+  return recordedPath(item.savedPath, item.savedPathUri) ??
+    (item.savedPathDisplay ? { path: item.savedPathDisplay, local: false } : null);
+}
+
+export function fileChangeDiff(change) {
+  const text = change.diff || "";
+  const move = change.kind?.move_path ?? change.kind?.movePath;
+  const suffix = move && `\n\nMoved to: ${move}`;
+  return suffix && text.endsWith(suffix) ? text.slice(0, -suffix.length) : text;
 }
 
 const colonLocation =
@@ -75,7 +132,7 @@ export function isLocalDiffTarget(href) {
 }
 
 // Bare references need a complete range and an unambiguous file-shaped path.
-export function* proseFileRanges(text, cwd) {
+export function* proseFileRanges(text, cwd, fileEnvironment) {
   if (!/\d[-–](?:L)?\d/.test(text)) return;
   for (const { 0: token, index } of text.matchAll(/\S+/g)) {
     if (token.length > 8192 || !/[:#]/.test(token)) continue;
@@ -134,7 +191,7 @@ export function* proseFileRanges(text, cwd) {
       /^(?:[0-9]+[.]){3}[0-9]+$/.test(path)
     )
       continue;
-    const target = resolveLocalLink(path, cwd, { literal: true });
+    const target = resolveLocalLink(path, cwd, { literal: true, fileEnvironment });
     const location = (suffix[0][0] === "#" ? hashLocation : colonLocation).exec(
       suffix[0],
     );
@@ -256,8 +313,16 @@ export function terminalReportedDirectory(value, fileHost) {
 export function resolveLocalLink(
   href,
   cwd,
-  { literal = false, documentPath } = {},
+  { literal = false, documentPath, fileEnvironment } = {},
 ) {
+  if (fileEnvironment) {
+    if (fileEnvironment.environmentId !== "local") return null;
+    cwd = fileEnvironment.cwd;
+  }
+  if (/^env:\/\//i.test(href)) {
+    const path = localEnvironmentPath(href);
+    return path && resolveLocalLink(path, cwd, { literal: true });
+  }
   if (literal && /^[/\\]{2}/.test(href)) return null;
   const target = literal
     ? href
@@ -491,20 +556,63 @@ function rawBlocks(text) {
 }
 
 function itemChange(change, cwd, itemId) {
-  const path = normalizedPath(change.path, cwd);
-  const move = normalizedPath(change.kind?.move_path, cwd);
+  const [source, destination] = fileChangePaths(change);
+  const path = normalizedPath(source?.path, cwd);
+  const move = normalizedPath(destination?.path, cwd);
   const kind = move ? "rename" : change.kind?.type || "update";
   return {
     itemId,
     oldPath: kind === "add" ? null : path,
     newPath: kind === "delete" ? null : move || path,
     kind,
+    source,
+    destination,
+    canPreview: (destination ?? source)?.local,
     get text() {
-      const text = change.diff || "";
+      const text = fileChangeDiff(change);
       if (!text || (kind !== "add" && kind !== "delete")) return text;
       return text.replace(/[^\n]*\n|[^\n]+$/g, kind === "add" ? "+$&" : "-$&");
     },
   };
+}
+
+// Turn diff headers can use a bare path or prefix it with the executor's ID.
+function qualifyAggregatePaths(raw, items, cwd) {
+  if (!raw.length) return;
+  const ends = items.flatMap(item => [item.source, item.destination]).filter(Boolean);
+  if (!ends.some(end => end.owner)) return;
+  const byName = new Map();
+  const hasRemote = ends.some(end => end.owner && end.owner !== "local");
+  for (const end of ends) {
+    const path = normalizedPath(end.path, cwd);
+    const names = [end.raw, end.path];
+    if (end.owner && end.raw) {
+      names.push(`${end.owner}/${end.raw}`);
+      const relative = normalizedPath(end.raw, cwd);
+      if (relative) names.push(`${end.owner}/${relative}`);
+    }
+    for (const name of names) {
+      const normalized = normalizedPath(name, cwd);
+      if (!normalized) continue;
+      const key = pathKey(normalized, cwd);
+      if (!byName.has(key)) byName.set(key, { path, local: end.local, owner: end.owner });
+      else if (byName.get(key)?.path !== path) byName.set(key, null);
+    }
+  }
+  for (const block of raw) {
+    if (!block.oldPath && !block.newPath) continue;
+    const old = block.oldPath && byName.get(pathKey(block.oldPath, cwd));
+    const next = block.newPath && byName.get(pathKey(block.newPath, cwd));
+    if ((block.oldPath && (old === null || (hasRemote && !old))) ||
+        (block.newPath && (next === null || (hasRemote && !next))) ||
+        (old?.owner && next?.owner && old.owner !== next.owner)) {
+      block.oldPath = block.newPath = null;
+      continue;
+    }
+    if (old) block.oldPath = old.path;
+    if (next) block.newPath = next.path;
+    block.canPreview = (next || old)?.local;
+  }
 }
 
 export function sessionDiff(turns, cwd = "") {
@@ -540,6 +648,8 @@ export function sessionDiff(turns, cwd = "") {
     }
     if (oldKey && oldKey !== key) current.delete(oldKey);
     file.path = path;
+    if (change.canPreview === false) file.canPreview = false;
+    else delete file.canPreview;
     for (const alias of [oldPath, newPath])
       if (alias && !file.aliases.includes(alias)) file.aliases.push(alias);
     file.patches.push({
@@ -559,6 +669,7 @@ export function sessionDiff(turns, cwd = "") {
       .flatMap((item) =>
         (item.changes || []).map((change) => itemChange(change, cwd, item.id)),
       );
+    qualifyAggregatePaths(raw, items, cwd);
     // Older producers sometimes stream a hunk without file headers. Attribute it only with unique evidence.
     if (
       items.length &&
@@ -575,7 +686,7 @@ export function sessionDiff(turns, cwd = "") {
             change.newPath === first.newPath,
         )
       )
-        Object.assign(raw[0], { oldPath: first.oldPath, newPath: first.newPath, kind: first.kind });
+        Object.assign(raw[0], { oldPath: first.oldPath, newPath: first.newPath, kind: first.kind, canPreview: first.canPreview });
     }
     const covered = new Set(
       raw
