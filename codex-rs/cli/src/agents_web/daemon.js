@@ -8704,6 +8704,10 @@ export function createAgentClient({
     if (!hasLoadedHistory(threadId)) return "unavailable";
     return online ? "online" : "offline";
   }
+  function liveMcpInventory(threadId) {
+    return Boolean(threadId && subscription === threadId && !state.sessionUnavailable &&
+      historyAvailability(threadId) === "online" && daemonVersionAtLeast(daemonVersion, 135));
+  }
 
   function sessionVisit(threadId, { allowOffline = false } = {}) {
     const peer = socket,
@@ -10907,6 +10911,26 @@ export function createAgentClient({
     async listTmuxSessions() {
       const { sessions } = await request("web/tmux/list", {});
       return sessions;
+    },
+    get canListMcpServers() { return liveMcpInventory(state.selectedId); },
+    async listMcpServers(threadId, cursor, signal) {
+      const visit = sessionVisit(threadId);
+      const check = () => {
+        if (!visit() || !liveMcpInventory(threadId))
+          throw new Error("Open a live session on a compatible daemon to inspect its MCP tools.");
+      };
+      check();
+      const page = await request("web/mcp/list", { threadId, cursor }, undefined, signal);
+      check();
+      const name = (value) => typeof value === "string" && value.length > 0;
+      const optional = (value) => value === null || typeof value === "string";
+      if (!Array.isArray(page?.data) || (page.nextCursor !== null && !name(page.nextCursor)) ||
+          !page.data.every(server => name(server?.name) && optional(server.environmentId) &&
+            optional(server.runtimeStatus) && name(server.authStatus) &&
+            typeof server.discoveryFailed === "boolean" && Array.isArray(server.tools) &&
+            server.tools.every(tool => name(tool?.name) && optional(tool.description))))
+        throw new Error("The host returned an invalid MCP server list.");
+      return page;
     },
     async listBackgroundCommands(threadId, cursor = null, signal) {
       const current = historyAccess(threadId);

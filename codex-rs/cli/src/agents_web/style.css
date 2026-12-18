@@ -6282,12 +6282,12 @@ dialog h2 {
   font-size: var(--other-font-size, 14px);
   overflow-wrap: anywhere;
 }
-#dialog:has(.background-commands) {
+#dialog:has(.background-commands, .mcp-tools) {
   width: min(620px, calc(100% - 24px));
   max-width: calc(100% - 24px);
   padding: clamp(14px, 3vw, 24px);
 }
-#dialog:has(.background-commands) h2 {
+#dialog:has(.background-commands, .mcp-tools) h2 {
   font-size: clamp(18px, 4.5vw, 22px);
 }
 .background-commands ul {
@@ -6298,6 +6298,22 @@ dialog h2 {
   overflow: auto;
   overscroll-behavior: contain;
 }
+.mcp-tools > input { width: 100%; }
+.mcp-servers {
+  max-height: 48dvh;
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+.mcp-server { padding: 7px 0; border-top: 1px solid var(--line); }
+.mcp-server summary { cursor: pointer; }
+.mcp-server summary > * { margin-inline-end: 0.7em; }
+.mcp-server-name, .mcp-tool-list dt { color: var(--ink); font-weight: 600; }
+.mcp-tool-list dt { font-family: var(--mono); }
+.mcp-auth { display: flex; flex-wrap: wrap; gap: 0.5em; margin: 6px 0; }
+.mcp-auth dd, .mcp-tool-list dd { margin: 0; }
+.mcp-tool-list dt:not(:first-child) { margin-block-start: 8px; }
+.mcp-tool-list dd { white-space: pre-wrap; }
+.mcp-error { color: var(--error); }
 .background-command {
   display: grid;
   grid-template-columns: auto minmax(0, 1fr);
