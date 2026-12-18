@@ -37,6 +37,46 @@ fn truncate_mcp_tool_result_borrows_small_result() {
 }
 
 #[test]
+fn oversized_recordings_keep_the_surrounding_tool_output() {
+    let caption = serde_json::json!({"type":"text","text":"Field notes"});
+    let image = serde_json::json!({"type":"image","mimeType":"image/png","data":"YQ=="});
+    let audio = serde_json::json!({"type":"audio","mimeType":"audio/wav","data":"abcd".repeat(1024),"annotations":{"priority":0.8}});
+    let mut result = CallToolResult {
+        content: vec![caption.clone(), audio.clone(), image.clone(), audio],
+        structured_content: Some(serde_json::json!({"count": 2})),
+        is_error: Some(true),
+        meta: Some(
+            serde_json::json!({"note":"Retain this","mcp/www_authenticate":["private-challenge"]}),
+        ),
+    };
+    assert!(matches!(
+        truncate_mcp_tool_result(&result, 64 * 1024),
+        std::borrow::Cow::Borrowed(_)
+    ));
+    let compact = truncate_mcp_tool_result(&result, 1024).into_owned();
+    let label = serde_json::json!({"type":"text","text":"Audio recording (audio/wav) omitted from oversized tool output.","annotations":{"priority":0.8}});
+    assert_eq!(compact.content, vec![caption, label.clone(), image, label]);
+    assert_eq!(
+        compact.meta,
+        Some(serde_json::json!({"note":"Retain this"}))
+    );
+    assert_eq!(compact.structured_content, result.structured_content);
+    assert_eq!(compact.is_error, result.is_error);
+    assert!(matches!(
+        truncate_mcp_tool_result(&compact, 1024),
+        std::borrow::Cow::Borrowed(_)
+    ));
+    result
+        .content
+        .push(serde_json::json!({"type":"text","text":"more".repeat(1000)}));
+    let preview = truncate_mcp_tool_result(&result, 1024).into_owned();
+    assert!(serde_json::to_vec(&preview).unwrap().len() <= 1024);
+    let text = preview.content[0]["text"].as_str().unwrap();
+    assert!(text.contains("Field notes") && text.contains("chars truncated"));
+    assert!(!text.contains("abcd") && !text.contains("private-challenge"));
+}
+
+#[test]
 fn truncate_mcp_tool_result_compacts_large_result() {
     let max_bytes = 1024;
     let result = CallToolResult {
