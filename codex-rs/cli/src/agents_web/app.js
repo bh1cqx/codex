@@ -112,6 +112,7 @@ import {
   installHeaderActions,
   installNavigator,
   literalSearchRanges,
+  indexedMessageMatches,
   localDateLabel,
   localTimeLabel,
   loadedMessageMatch,
@@ -11733,18 +11734,16 @@ function turnOutline(query = "") {
 }
 function highlightSearchHit(
   article,
-  { title, range, occurrence = 0, loadedQuery },
+  { range, occurrence = 0, loadedQuery, indexedQuery },
 ) {
   CSS.highlights?.delete("conversation-find");
   if (
     !CSS.highlights ||
-    (!loadedQuery && !RegExp.escape) ||
+    (!loadedQuery && !indexedQuery) ||
     !range ||
     !article.classList.contains("message")
   )
     return;
-  const term = title.slice(range.start, range.end);
-  if (!term) return;
   const walker = document.createTreeWalker(article, NodeFilter.SHOW_TEXT);
   const nodes = [];
   let text = "",
@@ -11765,12 +11764,13 @@ function highlightSearchHit(
     if (!match) return;
     ({ start, end } = match);
   } else {
-    const pattern = new RegExp(RegExp.escape(term), "giu");
+    const matches = indexedMessageMatches(text, indexedQuery);
     let match;
-    for (let i = 0; i <= occurrence; i++)
-      if (!(match = pattern.exec(text))) return;
-    start = match.index;
-    end = pattern.lastIndex;
+    for (let i = 0; i <= occurrence; i++) {
+      match = matches.next().value;
+      if (!match) return;
+    }
+    ({ start, end } = match);
   }
   const first = nodes.findLast((x) => x.start <= start),
     last = nodes.findLast((x) => x.start < end);
