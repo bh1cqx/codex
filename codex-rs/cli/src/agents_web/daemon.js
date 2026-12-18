@@ -1484,6 +1484,7 @@ export function createAgentClient({
   connect,
   onConnected,
   beforeDisconnect,
+  canRestart = () => true,
   onChange,
   pinnedSectionId,
   singleThreadId = null,
@@ -1627,7 +1628,7 @@ export function createAgentClient({
     onChange(state);
   };
   const skillCatalogs = new Map();
-  let socket, poll, retry;
+  let socket, poll, retry, restartRound;
   let previewWatch;
   const reverting = new Set();
   let revertUnsupported = false;
@@ -9616,6 +9617,25 @@ export function createAgentClient({
   }
 
   function notify(method, p, local = false) {
+    if (method === "web/restart/check" || method === "web/restart/close") {
+      if (socket?.readyState !== 1 || !Number.isInteger(p.round)) return;
+      const catalog = !singleThreadId && !state.selectedId && !state.mainId && !subscription &&
+        !state.thread && state.catalogStatus === "ready";
+      const saved = hasLoadedHistory(state.mainId) && state.thread.ephemeral === false &&
+        state.thread.status?.type === "idle";
+      const ready = (catalog || saved) && state.connection === "connected" &&
+        !state.loadingThread && !state.sessionUnavailable &&
+        !state.activeTurnId && !state.waitingForResponse && !state.requests.length &&
+        !state.queued.length && !state.queueStartingId && !state.temporarySideId &&
+        !state.creatingSide && !pending.size && canRestart();
+      if (method === "web/restart/check") {
+        restartRound = ready ? p.round : undefined;
+        socket.send(JSON.stringify({ method: "web/restart/vote", params: { round: p.round, ready } }));
+      } else if (ready && restartRound !== undefined && restartRound === p.round) {
+        socket.close();
+      }
+      return;
+    }
     if (method === "web/filePreview/watchEnded") {
       if (previewWatch?.registered && previewWatch.watchId === p.watchId) {
         previewWatch.registered = false;
@@ -10374,6 +10394,7 @@ export function createAgentClient({
 
   function disconnected(peer) {
     if (peer !== socket) return;
+    restartRound = undefined;
     if (state.connection === "connected") beforeDisconnect?.(state);
     previousAttachedId = unavailableParent = null;
     cancelOriginLookup();
@@ -10495,6 +10516,7 @@ export function createAgentClient({
           webCatalogMessageExcerpts: true,
           webItemTypes: true,
           webModelLaunchDefaults: true,
+          webIdleRestart: true,
         });
         if (peer !== socket) return;
         // Earlier daemons silently ignore these request filters.
