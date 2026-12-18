@@ -3066,6 +3066,7 @@ fn client_message(
                 .as_ref()
                 .is_some_and(|params| params["webModelLaunchDefaults"] == true);
             tab.daemon_release = None;
+            tab.matching_daemon_build = false;
             req.params = Some(json!({
                 "clientInfo": {"name": "codex_agents_web", "version": env!("CARGO_PKG_VERSION")},
                 "capabilities": {"experimentalApi": true, "requiredHumanApproval": true}
@@ -3564,6 +3565,7 @@ struct BrowserTab {
     account_attached: bool,
     account_lookup: catalog_membership::AccountLookup,
     daemon_release: Option<(u32, u32, u32, bool)>,
+    matching_daemon_build: bool,
     confirmed_agent_parent: Option<agent_parent::Relation>,
     started_here: bool,
     resumed_here: bool,
@@ -4143,7 +4145,7 @@ impl BrowserTab {
             }
             _ => (),
         }
-        if let Some(projection) = saved_output::Projection::take(req)? {
+        if let Some(projection) = saved_output::Projection::take(req, self.matching_daemon_build)? {
             self.output_reads.insert(req.id.clone(), projection);
         }
         Ok(())
@@ -4194,6 +4196,9 @@ impl BrowserTab {
             self.initializing = None;
             if let Ok(reply) = serde_json::from_str::<serde_json::Value>(text) {
                 self.daemon_release = catalog_membership::daemon_release(&reply["result"]);
+                self.matching_daemon_build = BuildInfo::get().git_commit().is_some_and(|commit| {
+                    reply["result"]["buildCommit"].as_str() == Some(commit.as_str())
+                });
                 self.account_lookup = catalog_membership::account_lookup(&reply["result"]);
                 self.home = reply["result"]["codexHome"]
                     .as_str()
