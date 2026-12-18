@@ -281,6 +281,7 @@ fn thread_resume_params_accept_turns_page_bootstrap() {
     assert_eq!(
         params.initial_turns_page,
         Some(ThreadResumeInitialTurnsPageParams {
+            defer_images: false,
             limit: Some(25),
             sort_direction: Some(SortDirection::Asc),
             items_view: Some(TurnItemsView::Full),
