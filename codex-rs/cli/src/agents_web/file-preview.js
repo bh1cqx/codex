@@ -667,7 +667,9 @@ export function inlineImagePreview(link, alt, read) {
 export function installFilePreview({
   read,
   watch,
+  readOwner,
   download,
+  downloadVisit,
   copyPath,
   copyLink,
   navigate,
@@ -686,8 +688,10 @@ export function installFilePreview({
     document.getElementById(`file-preview${id ? "-" + id : ""}`);
   const panel = $(""),
     pane = $("content"),
+    stale = $("stale"),
     menu = $("menu");
   let current, controller, source, mode, refresh, resume;
+  let connected = false, owner, ownerCheck, connection = new AbortController();
   let linkAttempt = 0, copyError = false;
   let alternatePosition;
   // Scrolling the outer pane returns the reading point to the visible document.
@@ -996,11 +1000,64 @@ export function installFilePreview({
     $("notice").textContent = text;
     $("notice").hidden = !text;
   }
+  function checkOwner(restore) {
+    if (!readOwner || !current || !connected) return;
+    const job = controller;
+    const check = readOwner().catch(() => null);
+    ownerCheck = check;
+    check.then((identity) => {
+      if (ownerCheck !== check || controller !== job || !connected) return;
+      const next = identity?.accountPrincipal === true && typeof identity.owner === "string" &&
+        /^[a-f0-9]{64}$/.test(identity.owner)
+        ? identity.owner : null;
+      ownerCheck = null;
+      if (restore && (!next || owner !== next)) {
+        const target = current;
+        close();
+        void show(target, false, next);
+      } else {
+        owner = next;
+        clearOwnerCheck();
+        if (restore) void refresh();
+      }
+    });
+  }
+  function suspendOwner() {
+    ownerCheck = null;
+    connection.abort();
+    connection = new AbortController();
+    linkAttempt++;
+    closeMenu();
+    const selection = document.getSelection();
+    if (panel.contains(selection?.anchorNode) || panel.contains(selection?.focusNode))
+      selection.removeAllRanges();
+    panel.setAttribute("data-checking-owner", "");
+    panel.setAttribute("aria-labelledby", "file-preview-connection");
+    panel.removeAttribute("aria-describedby");
+  }
+  function clearOwnerCheck() {
+    panel.removeAttribute("data-checking-owner");
+    panel.setAttribute("aria-labelledby", "file-preview-title");
+    panel.setAttribute("aria-describedby", "file-preview-path file-preview-meta");
+  }
+  function connect() {
+    connected = true;
+    if (!current || !readOwner) return;
+    if (!panel.hasAttribute("data-checking-owner")) suspendOwner();
+    checkOwner(true);
+  }
+  function disconnect() {
+    connected = false;
+    if (current && readOwner) suspendOwner();
+  }
   function problem(text = "", retry = false) {
     copyError = false;
     $("error").textContent = text;
-    $("problem").hidden = !text;
-    $("retry").hidden = !retry;
+    syncProblem(retry);
+  }
+  function syncProblem(retry = false) {
+    $("problem").hidden = stale.hidden && !$("error").textContent;
+    $("retry").hidden = stale.hidden && !retry;
   }
   function closeMenu(restore = false) {
     if (!fileMenu) return;
@@ -1039,9 +1096,14 @@ export function installFilePreview({
     });
   }
   async function startDownload(target) {
+    const visit = downloadVisit?.();
+    const preview = controller;
+    const beforeConnect = !connected && connection.signal;
     try {
       await download(target);
     } catch (error) {
+      const sameOpening = beforeConnect && !beforeConnect.aborted && preview && preview === controller;
+      if (visit && !visit() && !sameOpening) return;
       const message = error?.message || "Download failed.";
       if (panel.open && [current?.path, source?.path].includes(target.path))
         problem(message);
@@ -1344,7 +1406,7 @@ export function installFilePreview({
     }
     refreshFind();
   }
-  async function show(target, force = false) {
+  async function show(target, force = false, verifiedOwner) {
     const sameFile =
       current?.path === target.path &&
       current?.encoding === target.encoding &&
@@ -1373,6 +1435,9 @@ export function installFilePreview({
     controller?.abort();
     const job = new AbortController();
     controller = job;
+    ownerCheck = null;
+    owner = verifiedOwner;
+    clearOwnerCheck();
     setLineForm(false);
     headings = [];
     headingSelect.replaceChildren();
@@ -1393,6 +1458,7 @@ export function installFilePreview({
     $("meta").textContent = "";
     pane.replaceChildren();
     pane.setAttribute("aria-busy", "true");
+    stale.hidden = true;
     problem();
     notice("Loading preview…");
     if (!panel.open) {
@@ -1404,15 +1470,21 @@ export function installFilePreview({
     let reading = false,
       pending = false;
     async function reread() {
-      if (job.signal.aborted || !panel.open) return;
+      if (job.signal.aborted || !panel.open || panel.hasAttribute("data-checking-owner")) return;
       if (reading) {
         pending = true;
         return;
       }
       reading = true;
+      const signal = AbortSignal.any([job.signal, connection.signal]);
       try {
-        const data = await read(target, { signal: job.signal, previous: source });
-        if (job.signal.aborted || !panel.open) return;
+        const data = await read(target, { signal, previous: source });
+        if (signal.aborted || !panel.open) return;
+        if (!stale.hidden) {
+          stale.hidden = true;
+          syncProblem();
+          keepPreviewFocus();
+        }
         if (source && source === data) return;
         if (
           !data ||
@@ -1430,7 +1502,13 @@ export function installFilePreview({
           await render(restore);
         } else source.previewRevision = data.previewRevision;
       } catch (error) {
-        if (job.signal.aborted || !panel.open || pending) return;
+        if (signal.aborted || !panel.open) return;
+        if (source && error?.temporary) {
+          stale.hidden = false;
+          syncProblem();
+          return;
+        }
+        stale.hidden = true;
         if (source) resume = readingPlace(pane, false, scrolledBlock);
         source = null;
         hideFind();
@@ -1459,10 +1537,13 @@ export function installFilePreview({
     const firstRead = refresh();
     const stop = watch?.(target, refresh);
     if (stop) job.signal.addEventListener("abort", stop, { once: true });
+    if (verifiedOwner === undefined) checkOwner(false);
     return firstRead;
   }
   function close() {
     controller?.abort();
+    owner = ownerCheck = null;
+    clearOwnerCheck();
     setFind(false);
     setLineForm(false);
     closeMenu();
@@ -1609,5 +1690,5 @@ export function installFilePreview({
   $("popout").onclick = () => {
     if (current && !detached) onPopOut?.(current);
   };
-  return { show, close, openMenu, closeMenu, syncDisplay: display.sync, syncWorktree };
+  return { show, close, connect, disconnect, openMenu, closeMenu, syncDisplay: display.sync, syncWorktree };
 }

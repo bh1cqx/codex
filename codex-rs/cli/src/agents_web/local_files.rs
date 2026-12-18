@@ -249,6 +249,10 @@ impl From<io::Error> for Failure {
             io::ErrorKind::PermissionDenied => {
                 Self(StatusCode::FORBIDDEN, "This path is not readable.")
             }
+            io::ErrorKind::WouldBlock => Self(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "The host could not read this path yet. Try again.",
+            ),
             io::ErrorKind::Unsupported
             | io::ErrorKind::InvalidInput
             | io::ErrorKind::InvalidData => Self(
