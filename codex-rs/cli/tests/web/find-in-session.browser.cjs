@@ -630,6 +630,53 @@ async function repeatedAttempts(browser) {
   }
 }
 
+async function reopenOfflineSearch(browser) {
+  const page = await browser.newPage();
+  const owner = { ...first, historyMode: "legacy" };
+  const earlier = turn("first", "Amber in the first sample.");
+  const later = turn("second", "Amber in the second sample.");
+  let peer, offline = false;
+  try {
+    await fixture([owner.id], ({ id, method, peer: socket }) => {
+      if (offline && method === "initialize") {
+        socket.close();
+        return true;
+      }
+      if (method !== "thread/resume" && method !== "thread/read") return false;
+      peer = socket;
+      socket.send(JSON.stringify({ id, result: {
+        thread: owner, initialTurnsPage: { data: [later, earlier], nextCursor: null },
+      } }));
+      return true;
+    })(page);
+    await page.goto(origin + "/?thread=" + owner.id + "#token=test");
+    await page.locator("#messages").getByText(earlier.items[0].text).waitFor();
+    offline = true;
+    await peer.close();
+    await page.waitForFunction(() => document.querySelector("#connection").dataset.state === "disconnected");
+    const open = page.locator("#find-prompt"), dialog = page.locator("#navigator[open]");
+    const query = dialog.locator("#navigator-search"), author = dialog.locator("#navigator-author select");
+    await open.click();
+    await author.selectOption("agentMessage");
+    await query.fill("Amber");
+    await dialog.getByRole("option").filter({ hasText: earlier.items[0].text }).click();
+    await dialog.waitFor({ state: "hidden" });
+    await open.click();
+    assert.equal(await query.inputValue(), "Amber");
+    assert.equal(await author.inputValue(), "agentMessage");
+    assert.equal(await dialog.locator('[aria-selected="true"] strong').innerText(), earlier.items[0].text);
+    await query.press("Enter");
+    await dialog.waitFor({ state: "hidden" });
+    assert.equal(await page.locator("#messages .message:focus").getAttribute("data-turn-id"), earlier.id);
+    offline = false;
+    await page.waitForFunction(() => document.querySelector("#connection").dataset.state === "connected");
+    await open.click();
+    assert.equal(await query.inputValue(), "");
+  } finally {
+    await page.close();
+  }
+}
+
 async function selectionFromHeader(browser, phone) {
   const page = await browser.newPage({
     viewport: { width: phone ? 390 : 1360, height: 820 },
@@ -780,6 +827,7 @@ async function selectionFromHeader(browser, phone) {
   ).launch();
   try {
     await repeatedAttempts(browser);
+    await reopenOfflineSearch(browser);
     for (const phone of [false, true]) {
       await check(browser, phone);
       await selectionFromHeader(browser, phone);
