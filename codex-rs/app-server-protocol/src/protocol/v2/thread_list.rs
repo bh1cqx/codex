@@ -45,6 +45,15 @@ pub struct ThreadImageRef {
 pub enum ThreadListInput {
     Input(UserInput),
     Deferred(DeferredImageInput),
+    Omitted(OmittedAudioInput),
+}
+
+/// A response-only marker in place of the inline recording.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, JsonSchema, TS)]
+#[serde(tag = "type", rename_all = "camelCase", deny_unknown_fields)]
+#[ts(tag = "type", export_to = "v2/")]
+pub enum OmittedAudioInput {
+    Audio {},
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, JsonSchema, TS)]
