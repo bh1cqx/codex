@@ -2413,7 +2413,7 @@ document.addEventListener("keydown", (event) => {
     enterSide("reuse").catch(showError);
 });
 
-let diffTurns, diffCwd, cachedDiff;
+let diffTurns, diffCwd, diffOwner, lastTurnDiff, cachedDiff;
 const turnDiffCache = new WeakMap();
 let latestDiffInput;
 function diffForTurn(turn, cwd) {
@@ -2456,10 +2456,23 @@ function currentDiff(snapshot = state, turnId = null) {
     const turn = turns.find((t) => turnViewId(t) === turnId);
     return turn ? diffForTurn(turn, thread?.cwd) : { files: [], other: [] };
   }
-  if (turns !== diffTurns || thread?.cwd !== diffCwd) {
+  if (turns !== diffTurns || thread?.cwd !== diffCwd || diffOwner !== snapshot.selectedId) {
+    const last = turns.at(-1);
+    const lastDiff = last && diffForTurn(last, thread?.cwd);
+    // Streaming replaces the latest turn while its recorded diff and earlier turns stay intact.
+    if (
+      diffOwner !== snapshot.selectedId ||
+      diffCwd !== thread?.cwd ||
+      diffTurns?.length !== turns.length ||
+      lastDiff !== lastTurnDiff ||
+      turns.some((turn, i) => i < turns.length - 1 && turn !== diffTurns[i])
+    ) {
+      cachedDiff = sessionDiff(turns, thread?.cwd);
+    }
     diffTurns = turns;
     diffCwd = thread?.cwd;
-    cachedDiff = sessionDiff(turns, diffCwd);
+    diffOwner = snapshot.selectedId;
+    lastTurnDiff = lastDiff;
   }
   return cachedDiff;
 }
