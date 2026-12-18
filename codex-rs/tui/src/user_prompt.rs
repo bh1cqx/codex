@@ -3,6 +3,9 @@
 use codex_app_server_protocol::ByteRange;
 use codex_app_server_protocol::TextElement;
 use codex_app_server_protocol::UserInput;
+use codex_protocol::models::local_audio_label_text;
+use codex_protocol::models::local_image_label_text;
+use std::collections::HashSet;
 
 // Context precedes this delimiter so transcript rendering across Codex surfaces can show the user's request.
 const PROMPT_REQUEST_BEGIN: &str = "## My request for Codex:";
@@ -50,6 +53,103 @@ pub(crate) fn extract_prompt_request_with_offset(message: &str) -> (&str, usize)
     let trimmed_request = request.trim();
     let leading_trimmed_len = request.len() - request.trim_start().len();
     (trimmed_request, request_start + leading_trimmed_len)
+}
+
+/// Render recorded inputs in their received order without retaining attachment payloads.
+pub(crate) fn recorded_prompt_text(items: &[UserInput]) -> Option<String> {
+    if !items
+        .iter()
+        .any(|part| matches!(part, UserInput::Audio { .. } | UserInput::LocalAudio { .. }))
+    {
+        return None;
+    }
+
+    let mut caption = String::new();
+    let mut placeholders = Vec::new();
+    for part in items {
+        if let UserInput::Text {
+            text,
+            text_elements,
+        } = part
+        {
+            for element in text_elements {
+                let range = &element.byte_range;
+                if let Some(slice) = text.get(range.start..range.end) {
+                    placeholders.push((
+                        caption.len() + range.start..caption.len() + range.end,
+                        element.placeholder().unwrap_or(slice),
+                    ));
+                }
+            }
+            caption.push_str(text);
+        }
+    }
+    let (request, mut skip) = extract_prompt_request_with_offset(&caption);
+    let placeholders: HashSet<_> = placeholders
+        .into_iter()
+        .filter_map(|(range, label)| {
+            (range.start >= skip && range.end <= skip + request.len()).then_some(label)
+        })
+        .collect();
+    let mut remaining = request.len();
+    let mut audio = 0;
+    let mut images = 0;
+    let mut text = String::new();
+    let mut after_attachment = false;
+    for part in items {
+        let caption_part = matches!(part, UserInput::Text { .. });
+        let value = match part {
+            UserInput::Text {
+                text,
+                text_elements,
+            } => {
+                let start = skip.min(text.len());
+                skip -= start;
+                let end = start + remaining.min(text.len() - start);
+                remaining -= end - start;
+                if start == end {
+                    continue;
+                }
+                let visible = &text[start..end];
+                let elements = text_elements
+                    .iter()
+                    .filter(|e| start <= e.byte_range.start && e.byte_range.end <= end)
+                    .cloned()
+                    .map(|element| {
+                        let mut element: codex_protocol::user_input::TextElement = element.into();
+                        element.byte_range.start -= start;
+                        element.byte_range.end -= start;
+                        element
+                    })
+                    .collect();
+                let (visible, _) = crate::task_mentions::decode_mention_links(visible, elements);
+                crate::async_question_reply::display_text(&visible).unwrap_or(visible)
+            }
+            UserInput::Audio { .. } | UserInput::LocalAudio { .. } => {
+                audio += 1;
+                local_audio_label_text(audio)
+            }
+            UserInput::Image { .. } | UserInput::LocalImage { .. } => {
+                images += 1;
+                let label = local_image_label_text(images);
+                if placeholders.contains(label.as_str()) {
+                    continue;
+                }
+                label
+            }
+            UserInput::Skill { .. } | UserInput::Mention { .. } => continue,
+        };
+        if (after_attachment || !caption_part)
+            && !text.is_empty()
+            && !text.ends_with('\n')
+            && !value.starts_with('\n')
+        {
+            text.push('\n');
+        }
+        text.push_str(&value);
+        after_attachment = !caption_part;
+    }
+    Some(text)
 }
 
 fn prefixed_text_input(prefix: String, text: String, text_elements: Vec<TextElement>) -> UserInput {
