@@ -1285,6 +1285,7 @@ export function installDiffPanel({
     findForm = $("diff-find-form"),
     findQuery = $("diff-find-query"),
     findCase = $("diff-find-case"),
+    findWords = $("diff-find-words"),
     findChangedOnly = $("diff-find-changed-only"),
     findCount = $("diff-find-count"),
     findCountText = findCount.appendChild(document.createTextNode("")),
@@ -1305,6 +1306,7 @@ export function installDiffPanel({
     find.setAttribute("aria-expanded", "false");
     findQuery.value = "";
     findCase.checked = false;
+    findWords.checked = false;
     findChangedOnly.checked = false;
     findHits = [];
     findIndex = -1;
@@ -1353,6 +1355,7 @@ export function installDiffPanel({
     if (findQuery.value && diff) {
       const visitMatches = compileLiteralSearch(findQuery.value, {
         caseSensitive: findCase.checked,
+        wholeWords: findWords.checked,
       });
       // Only a typed query scans patches. Stop at a bounded number of locations.
       search: for (const path of [
@@ -1493,7 +1496,7 @@ export function installDiffPanel({
     collectFind();
     paintFind(true);
   };
-  findCase.onchange = findChangedOnly.onchange = () => {
+  findWords.onchange = findCase.onchange = findChangedOnly.onchange = () => {
     collectFind();
     paintFind(true);
   };
