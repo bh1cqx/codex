@@ -11491,6 +11491,35 @@ test("author filters use a compatible item read when an older web gateway declin
   assert.equal(reads.length, 1);
 });
 
+test("scopes indexed search to an author and uses the role on each reported hit", async (t) => {
+  const answer = { turnId: "early", itemId: "answer", role: "assistant" };
+  const prompt = { turnId: "early", itemId: "prompt", role: "user" };
+  let supportsRole = true;
+  const searches = [];
+  const { client, peer } = await fixture(t, (p, q) => {
+    if (q.method === "thread/resume")
+      p.respond(q, { thread: row("one"), initialTurnsPage: page() });
+    else if (q.method === "thread/searchOccurrences") {
+      searches.push(q.params);
+      if (!supportsRole && q.params.role)
+        p.receive({ id: q.id, error: { code: -32601, message: "Unsupported browser request" } });
+      else p.respond(q, page(q.params.role === "assistant" ? [answer] : [prompt, answer]));
+    } else return false;
+    return true;
+  });
+  await client.openThread("one");
+  const search = (role, cursor = null) => client.searchMessages("one", "blue", cursor, role);
+  assert.deepEqual((await search("all")).data, [prompt, answer]);
+  assert.deepEqual((await search("agentMessage", "after")).data, [answer]);
+  assert.deepEqual(searches[1], { threadId: "one", searchTerm: "blue", cursor: "after", limit: 25, role: "assistant" });
+
+  supportsRole = false;
+  assert.deepEqual((await search("userMessage")).data, [prompt]);
+  assert.deepEqual((await search("agentMessage")).data, [answer]);
+  assert.deepEqual(searches.map(q => q.role), [undefined, "assistant", "user", undefined, undefined]);
+  assert.ok(!peer.messages.some(q => q.method === "thread/items/read"));
+});
+
 test("historical search jumps validate the inclusive cursor, preserve the live suffix, and discard stale owners", async (t) => {
   const old = turn("old", [assistant("match", "old match")]),
     latest = turn("latest", [user("latest-u", "Latest")]);

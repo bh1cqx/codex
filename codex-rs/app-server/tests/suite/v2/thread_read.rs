@@ -45,6 +45,7 @@ use codex_app_server_protocol::ThreadResumeParams;
 use codex_app_server_protocol::ThreadResumeResponse;
 use codex_app_server_protocol::ThreadSearchOccurrencesParams;
 use codex_app_server_protocol::ThreadSearchOccurrencesResponse;
+use codex_app_server_protocol::ThreadSearchRole;
 use codex_app_server_protocol::ThreadSetNameParams;
 use codex_app_server_protocol::ThreadSetNameResponse;
 use codex_app_server_protocol::ThreadStartParams;
@@ -789,6 +790,7 @@ async fn thread_search_occurrences_reads_paginated_projection() -> Result<()> {
         .send_thread_search_occurrences_request(ThreadSearchOccurrencesParams {
             thread_id: thread_id.to_string(),
             search_term: "needle".to_string(),
+            role: None,
             cursor: None,
             limit: Some(3),
         })
@@ -833,6 +835,7 @@ async fn thread_search_occurrences_reads_paginated_projection() -> Result<()> {
         .send_thread_search_occurrences_request(ThreadSearchOccurrencesParams {
             thread_id: thread_id.to_string(),
             search_term: "needle".to_string(),
+            role: None,
             cursor: Some(old_cursor.to_string()),
             limit: Some(3),
         })
@@ -848,6 +851,7 @@ async fn thread_search_occurrences_reads_paginated_projection() -> Result<()> {
         .send_thread_search_occurrences_request(ThreadSearchOccurrencesParams {
             thread_id: thread_id.to_string(),
             search_term: "needle".to_string(),
+            role: None,
             cursor: Some(next_cursor),
             limit: Some(3),
         })
@@ -875,6 +879,28 @@ async fn thread_search_occurrences_reads_paginated_projection() -> Result<()> {
     assert_eq!(data[2].snippet_match_range.start, 9);
     assert_eq!(data[2].snippet_match_range.end, 15);
     assert_eq!(next_cursor, None);
+    assert_eq!(
+        data.iter().map(|hit| hit.role).collect::<Vec<_>>(),
+        vec![
+            Some(ThreadSearchRole::User),
+            Some(ThreadSearchRole::User),
+            Some(ThreadSearchRole::Assistant)
+        ]
+    );
+
+    let request_id = mcp
+        .send_thread_search_occurrences_request(ThreadSearchOccurrencesParams {
+            thread_id: thread_id.to_string(),
+            search_term: "needle".to_string(),
+            role: Some(ThreadSearchRole::Assistant),
+            cursor: None,
+            limit: Some(1),
+        })
+        .await?;
+    let answer: ThreadSearchOccurrencesResponse =
+        timeout(DEFAULT_READ_TIMEOUT, mcp.read_response(request_id)).await??;
+    assert_eq!(answer.data, vec![data[2].clone()]);
+    assert_eq!(answer.next_cursor, None);
 
     for (term, expected_range) in [
         ("partial", 8..15),
@@ -889,6 +915,7 @@ async fn thread_search_occurrences_reads_paginated_projection() -> Result<()> {
             .send_thread_search_occurrences_request(ThreadSearchOccurrencesParams {
                 thread_id: thread_id.to_string(),
                 search_term: term.to_string(),
+                role: (term == "partial").then_some(ThreadSearchRole::Assistant),
                 cursor: None,
                 limit: Some(3),
             })
@@ -948,6 +975,7 @@ async fn thread_search_occurrences_reads_paginated_projection() -> Result<()> {
         .send_thread_search_occurrences_request(ThreadSearchOccurrencesParams {
             thread_id: forked_thread_id.clone(),
             search_term: "needle".to_string(),
+            role: None,
             cursor: None,
             limit: Some(6),
         })
@@ -964,6 +992,7 @@ async fn thread_search_occurrences_reads_paginated_projection() -> Result<()> {
         .send_thread_search_occurrences_request(ThreadSearchOccurrencesParams {
             thread_id: forked_thread_id,
             search_term: "needle".to_string(),
+            role: None,
             cursor: Some(next_cursor),
             limit: Some(6),
         })
