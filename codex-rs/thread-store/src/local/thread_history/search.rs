@@ -454,6 +454,15 @@ impl LiteralMatcher {
     }
 
     fn find_ranges(&self, text: &str, limit: usize) -> Vec<std::ops::Range<usize>> {
+        if text.is_ascii() {
+            return text
+                .to_ascii_lowercase()
+                .match_indices(&self.folded_needle)
+                .take(limit)
+                .map(|(start, matched)| start..start + matched.len())
+                .collect();
+        }
+
         let mut folded_text = String::with_capacity(text.len());
         let mut boundaries = Vec::with_capacity(text.chars().count() + 1);
         for (original_start, character) in text.char_indices() {
@@ -541,4 +550,17 @@ fn char_end_after(text: &str, byte_index: usize, chars_after: usize) -> usize {
         .nth(chars_after)
         .map(|(offset, _)| byte_index.saturating_add(offset))
         .unwrap_or(text.len())
+}
+
+#[cfg(test)]
+mod tests {
+    use pretty_assertions::assert_eq;
+
+    use super::LiteralMatcher;
+
+    #[test]
+    fn folded_query_matches_non_overlapping_ascii_ranges_up_to_the_limit() {
+        let matcher = LiteralMatcher::new("ß");
+        assert_eq!(matcher.find_ranges("XsSsSsS", 2), [1..3, 3..5]);
+    }
 }
