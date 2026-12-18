@@ -115,9 +115,7 @@ pub(super) fn open(path: &Path, regular_file: bool) -> io::Result<File> {
         }
         let file: File = openat(CWD, &canonical, READ | OFlags::NOFOLLOW, Mode::empty())?.into();
         let actual = file.metadata()?;
-        if (actual.dev(), actual.ino()) != (meta.dev(), meta.ino()) {
-            return Err(io::Error::other("Selected file changed."));
-        }
+        verify_identity((actual.dev(), actual.ino()), (meta.dev(), meta.ino()))?;
         Ok(file)
     }
 }
@@ -142,10 +140,32 @@ fn open_regular(path: &Path) -> io::Result<File> {
     }
     let file = openat(&dir, name, READ | OFlags::NOFOLLOW, Mode::empty())?;
     let actual = fstat(&file)?;
-    if (actual.st_dev, actual.st_ino) != (expected.st_dev, expected.st_ino) {
-        return Err(io::Error::other("Selected file changed."));
-    }
+    verify_identity(
+        (actual.st_dev, actual.st_ino),
+        (expected.st_dev, expected.st_ino),
+    )?;
     Ok(file.into())
+}
+
+#[cfg(any(not(target_os = "linux"), test))]
+fn verify_identity<T: PartialEq>(actual: T, expected: T) -> io::Result<()> {
+    if actual != expected {
+        return Err(io::Error::new(
+            io::ErrorKind::WouldBlock,
+            "Selected file changed.",
+        ));
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+#[test]
+fn replaced_inode_or_device_returns_a_retryable_read_error() {
+    assert!(verify_identity((1, 2), (1, 2)).is_ok());
+    for observed in [(1, 3), (2, 2)] {
+        let error = verify_identity(observed, (1, 2)).unwrap_err();
+        assert_eq!(Failure::from(error).0, StatusCode::SERVICE_UNAVAILABLE);
+    }
 }
 
 fn kind(file_type: FileType) -> &'static str {
