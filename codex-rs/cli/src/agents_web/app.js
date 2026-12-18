@@ -15422,6 +15422,8 @@ function statusFacts(thread) {
       ["State", status(thread)[1]],
       ["Session", threadTitle(thread)],
       ["Thread ID", thread.id],
+      ["Connected daemon build", state.runtimeBuilds?.daemon],
+      ["Web server build", state.runtimeBuilds?.web],
       ["Directory", thread.cwd],
       ...workspaceRootFacts(thread),
       ["Recorded Git branch", recordedGitBranch(gitInfo)],
@@ -15464,14 +15466,15 @@ function showSessionStatus() {
   feedback.setAttribute("role", "status");
   panel.append(facts, note);
   report.append(tabs, panel);
+  let visibleBuilds = state.runtimeBuilds;
   function ownsReport() {
     return state.thread?.id === id && state.selectedId === id && state.catalogAccount === account;
   }
   report.addEventListener("copy", (event) => {
-    if (ownsReport()) return;
+    if (ownsReport() && visibleBuilds === state.runtimeBuilds) return;
     event.preventDefault();
     event.stopPropagation();
-    if (report.closest("dialog[open]")) $("dialog").close();
+    if (report.closest("dialog[open]")) refresh();
   }, true);
   let sections,
     active,
@@ -15486,11 +15489,14 @@ function showSessionStatus() {
   }
   async function copy(text, label, multiline = false) {
     const generation = clearCopy();
+    const builds = state.runtimeBuilds;
     try {
       await navigator.clipboard.writeText(text);
-      if (generation === copying) feedback.textContent = `${label} copied`;
+      if (generation === copying && builds === state.runtimeBuilds)
+        feedback.textContent = `${label} copied`;
     } catch {
-      if (generation !== copying || !report.closest("dialog[open]") || !refresh()) return;
+      if (!report.closest("dialog[open]") || !refresh() || generation !== copying || builds !== state.runtimeBuilds)
+        return;
       const field = manualCopyField(String(text), multiline);
       manual = el("label", "", `${label} to copy`);
       manual.append(field);
@@ -15573,6 +15579,12 @@ function showSessionStatus() {
     if (!ownsReport()) {
       $("dialog").close();
       return false;
+    }
+    if (visibleBuilds !== state.runtimeBuilds) {
+      const focused = manual?.contains(document.activeElement);
+      clearCopy();
+      visibleBuilds = state.runtimeBuilds;
+      if (focused) copyAll.focus({ preventScroll: true });
     }
     sections = statusFacts(state.thread);
     for (const key of Object.keys(sections))
