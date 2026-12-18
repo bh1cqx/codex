@@ -173,7 +173,12 @@ fn persisted_transcript_includes_file_and_mcp_details() {
         serde_json::json!({
             "type": "fileChange", "id": "patch", "status": "completed",
             "changes": [{"path": "src/lib.rs", "kind": {"type": "add"},
-                "diff": "+fn answer() -> u8 { 42 }"}]
+                "diff": "+fn answer() -> u8 { 42 }"}, {
+                "path": "old.rs", "pathUri": "env://build/work/old.rs",
+                "kind": {"type": "update", "move_path": "new.rs",
+                    "movePathUri": "env://build/work/new.rs"},
+                "diff": "+updated\n\nMoved to: new.rs"
+            }]
         }),
         serde_json::json!({
             "type": "mcpToolCall", "id": "tool", "server": "docs", "tool": "search",
@@ -201,10 +206,13 @@ fn persisted_transcript_includes_file_and_mcp_details() {
     })
     .collect::<Vec<_>>();
     let markdown = render_markdown_transcript(&cells).expect("exported transcript");
+    assert!(!markdown.contains("Moved to: new.rs"));
 
     for detail in [
         "src/lib.rs",
         "+fn answer() -> u8 { 42 }",
+        "Update: env://build/work/old.rs → env://build/work/new.rs",
+        "+updated",
         r#"{"query":"export"}"#,
         "matching docs",
         "next line",
