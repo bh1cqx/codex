@@ -406,7 +406,8 @@ const JS_MODULES: &[(&str, &str)] = &[
     ("/row-actions.js", include_str!("agents_web/row-actions.js")),
     ("/diff.js", include_str!("agents_web/diff.js")),
     ("/diff-panel.js", include_str!("agents_web/diff-panel.js")),
-    ("/diff-patch.js", include_str!("agents_web/diff-patch.js")),
+    ("/diff-patch.js", include_str!("agents_web/patch-view.js")),
+    ("/patch-view.js", include_str!("agents_web/patch-view.js")),
     (
         "/copy-markdown.js",
         include_str!("agents_web/copy-markdown.js"),
