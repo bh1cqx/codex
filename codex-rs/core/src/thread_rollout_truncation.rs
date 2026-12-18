@@ -152,6 +152,28 @@ pub(crate) fn unfinished_turn(items: &[RolloutItem]) -> Option<UnfinishedTurn> {
     })
 }
 
+fn unique_fork_start(items: &[RolloutItem], turn_id: &str) -> CodexResult<Option<usize>> {
+    let mut starts = items.iter().enumerate().filter_map(|(index, item)| {
+        matches!(item, RolloutItem::EventMsg { event: EventMsg::TurnStarted(event), .. } if event.turn_id == turn_id).then_some(index)
+    });
+    let first = starts.next();
+    if starts.next().is_none() {
+        return Ok(first);
+    }
+    let mut history = ThreadHistoryBuilder::new();
+    for item in items {
+        history.handle_rollout_item(item);
+    }
+    let mut surviving = history.turn_start_indices(turn_id);
+    let first = surviving.next();
+    if surviving.next().is_some() {
+        return Err(CodexErr::InvalidRequest(
+            "This turn ID belongs to multiple attempts. Choose a different fork point.".to_owned(),
+        ));
+    }
+    Ok(first)
+}
+
 /// Return a rollout prefix ending after the requested persisted terminal turn.
 ///
 /// The turn must still be present in the effective post-rollback history and
@@ -172,20 +194,11 @@ pub fn truncate_rollout_after_turn_id(
             ))
         })?;
 
-    let target_start_index = items
-        .iter()
-        .position(|item| {
-            matches!(
-                item,
-                RolloutItem::EventMsg { event: EventMsg::TurnStarted(event), .. }
-                    if event.turn_id == last_turn_id
-            )
-        })
-        .ok_or_else(|| {
-            CodexErr::InvalidRequest(format!(
-                "lastTurnId '{last_turn_id}' is not a persisted canonical turn in the source thread"
-            ))
-        })?;
+    let target_start_index = unique_fork_start(&items, last_turn_id)?.ok_or_else(|| {
+        CodexErr::InvalidRequest(format!(
+            "lastTurnId '{last_turn_id}' is not a persisted canonical turn in the source thread"
+        ))
+    })?;
 
     if matches!(turn.status, TurnStatus::InProgress) {
         return Err(CodexErr::InvalidRequest(format!(
@@ -217,13 +230,7 @@ pub fn truncate_rollout_before_turn_id(
     mut items: Vec<RolloutItem>,
     before_turn_id: &str,
 ) -> CodexResult<Vec<RolloutItem>> {
-    let cut_index = items.iter().position(|item| {
-        matches!(
-            item,
-            RolloutItem::EventMsg { event: EventMsg::TurnStarted(event), .. }
-                if event.turn_id == before_turn_id
-        )
-    });
+    let cut_index = unique_fork_start(&items, before_turn_id)?;
 
     let Some(cut_index) = cut_index else {
         // Older rollouts can expose generated turn IDs without a TurnStarted item to fork at.
