@@ -81,6 +81,7 @@ impl Selection {
 #[derive(PartialEq)]
 struct HistoryBoundary {
     last_turn: Option<String>,
+    backwards_cursor: Option<String>,
     revision: Option<String>,
 }
 
@@ -101,6 +102,7 @@ async fn history_boundary(peer: &mut DaemonRpc, id: ThreadId) -> anyhow::Result<
         .transpose()?;
     Ok(HistoryBoundary {
         last_turn: last.map(str::to_owned),
+        backwards_cursor: serde_json::from_value(page["backwardsCursor"].clone())?,
         revision: serde_json::from_value(page["itemsRevision"].clone())?,
     })
 }
@@ -188,7 +190,6 @@ impl<'a> HistoryReader<'a> {
 
     async fn turn_pages(&mut self, view: &str) -> anyhow::Result<Vec<Turn>> {
         let mut turns = Vec::new();
-        let mut ids = HashSet::new();
         self.pages(
             "thread/turns/list",
             json!({"threadId":self.selected.thread_id,"itemsView":view,"sortDirection":"asc"}),
@@ -196,7 +197,7 @@ impl<'a> HistoryReader<'a> {
                 let turn: Turn = serde_json::from_value(row)
                     .context("Could not read the saved turn contents.")?;
                 ensure!(
-                    !turn.id.is_empty() && ids.insert(turn.id.clone()),
+                    !turn.id.is_empty(),
                     "Saved turns changed during export. Try again."
                 );
                 turns.push(turn);
@@ -207,7 +208,47 @@ impl<'a> HistoryReader<'a> {
         Ok(turns)
     }
 
-    async fn paginated(&mut self) -> anyhow::Result<Vec<Turn>> {
+    async fn load_items(
+        &mut self,
+        turns: &mut [Turn],
+        positions: &HashMap<String, usize>,
+    ) -> anyhow::Result<()> {
+        let mut item_ids = HashSet::new();
+        self.pages(
+            "thread/items/list",
+            json!({"threadId":self.selected.thread_id, "sortDirection":"asc", "deferImages":true}),
+            |mut row| {
+                let turn_id = row["turnId"]
+                    .as_str()
+                    .context("Missing saved item turn ID.")?
+                    .to_owned();
+                let index = *positions
+                    .get(&turn_id)
+                    .context("Saved turns changed during export. Try again.")?;
+                ensure!(
+                    row["outputDeferred"] != true,
+                    "The daemon omitted saved activity output."
+                );
+                let mut value = row.get_mut("item").context("Missing saved item.")?.take();
+                project_image_labels(&turn_id, &mut value)?;
+                let item: ThreadItem = serde_json::from_value(value)
+                    .context("Could not read a saved conversation item.")?;
+                ensure!(
+                    !item.id().is_empty() && item_ids.insert((index, item.id().to_owned())),
+                    "Repeated saved conversation item."
+                );
+                turns[index].items.push(item);
+                Ok(())
+            },
+        )
+        .await?;
+        for turn in turns {
+            turn.items_view = TurnItemsView::Full;
+        }
+        Ok(())
+    }
+
+    async fn paginated(&mut self, mode: ThreadHistoryMode) -> anyhow::Result<Vec<Turn>> {
         let id = self.selected.thread_id;
         let boundary = history_boundary(&mut self.peer, id).await?;
         let mut turns = self.turn_pages("notLoaded").await?;
@@ -219,46 +260,30 @@ impl<'a> HistoryReader<'a> {
                 (turn.id.clone(), index)
             })
             .collect();
-        let mut item_ids = HashSet::new();
-        let entries = self
-            .pages(
-                "thread/items/list",
-                json!({"threadId":id, "sortDirection":"asc", "deferImages":true}),
-                |mut row| {
-                    let turn_id = row["turnId"]
-                        .as_str()
-                        .context("Missing saved item turn ID.")?
-                        .to_owned();
-                    let index = *positions
-                        .get(&turn_id)
-                        .context("Saved turns changed during export. Try again.")?;
-                    ensure!(
-                        row["outputDeferred"] != true,
-                        "The daemon omitted saved activity output."
-                    );
-                    let mut value = row.get_mut("item").context("Missing saved item.")?.take();
-                    project_image_labels(&turn_id, &mut value)?;
-                    let item: ThreadItem = serde_json::from_value(value)
-                        .context("Could not read a saved conversation item.")?;
-                    ensure!(
-                        !item.id().is_empty() && item_ids.insert((index, item.id().to_owned())),
-                        "Repeated saved conversation item."
-                    );
-                    turns[index].items.push(item);
-                    Ok(())
-                },
-            )
-            .await;
-        match entries {
-            Ok(()) => {
-                for turn in &mut turns {
-                    turn.items_view = TurnItemsView::Full;
-                }
+        let need_full_turns = if positions.len() == turns.len() {
+            match self.load_items(&mut turns, &positions).await {
+                Ok(()) => false,
+                Err(error) if method_unavailable(&error, "thread/items/list") => true,
+                Err(error) => return Err(error),
             }
-            Err(error) if method_unavailable(&error, "thread/items/list") => {
-                turns = self.turn_pages("full").await?;
-            }
-            Err(error) => return Err(error),
+        } else {
+            // Item rows carry only a turn ID. Legacy recovery can reuse it for another attempt.
+            ensure!(
+                mode == ThreadHistoryMode::Legacy,
+                "Saved turns changed during export. Try again."
+            );
+            true
+        };
+        if need_full_turns {
+            let full = self.turn_pages("full").await?;
+            ensure!(
+                turns
+                    .iter()
+                    .map(|turn| &turn.id)
+                    .eq(full.iter().map(|turn| &turn.id)),
+                "Saved turns changed during export. Try again."
+            );
+            turns = full;
         }
         ensure!(
             turns.last().map(|turn| turn.id.as_str()) == boundary.last_turn.as_deref()
@@ -269,7 +294,7 @@ impl<'a> HistoryReader<'a> {
     }
 
     async fn saved_turns(&mut self, mode: ThreadHistoryMode) -> anyhow::Result<Vec<Turn>> {
-        match self.paginated().await {
+        match self.paginated(mode).await {
             Err(error)
                 if mode == ThreadHistoryMode::Legacy
                     && method_unavailable(&error, "thread/turns/list") =>
