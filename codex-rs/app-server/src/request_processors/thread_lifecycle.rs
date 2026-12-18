@@ -1379,6 +1379,20 @@ async fn handle_pending_thread_resume_request(
         items_backwards_cursor: history_head.items_backwards_cursor,
         items_revision: history_head.items_revision,
     };
+    let response = match crate::thread_image_references::project_resume(
+        response,
+        pending.defer_images,
+    )
+    .await
+    {
+        Ok(response) => response,
+        Err(_) => {
+            outgoing
+                .send_error(request_id, internal_error("image reference worker failed"))
+                .await;
+            return;
+        }
+    };
     // Retire the previous replay before the new response can reach this client.
     // The connection retains the receipt for any write already queued.
     let stopped = thread_state_manager
