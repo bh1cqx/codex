@@ -1029,6 +1029,7 @@ async fn run_worker_with_prepared(
                 let params = protocol::ThreadTurnsListParams {
                     thread_id,
                     defer_images: false,
+                    omit_audio_data: false,
                     cursor,
                     limit: Some(5),
                     sort_direction: Some(protocol::SortDirection::Desc),
