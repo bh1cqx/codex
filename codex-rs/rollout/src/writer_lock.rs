@@ -6,9 +6,12 @@ use std::fs;
 use std::fs::File;
 use std::fs::OpenOptions;
 use std::io;
+use std::io::Read;
+use std::io::Write;
 use std::path::Path;
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::sync::Mutex;
 use std::sync::atomic::AtomicBool;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
@@ -30,6 +33,8 @@ pub struct WriterLockCoordinator {
 pub struct WriterLockGuard {
     coordinator: Arc<WriterLockCoordinator>,
     path: PathBuf,
+    // Drop this before the ownership lock, including when cleanup cannot take coordination.
+    turn_tracking: Mutex<Option<File>>,
     file: Option<File>,
 }
 
@@ -108,9 +113,30 @@ impl WriterLockCoordinator {
             }
         }
 
+        // A held marker distinguishes a writer reporting turn IDs from an older owner.
+        let turn_tracking = (|| -> io::Result<File> {
+            let marker = OpenOptions::new()
+                .read(true)
+                .write(true)
+                .create(true)
+                .truncate(false)
+                .open(path.with_extension("tracked"))?;
+            for extension in ["next-turn", "turn"] {
+                if let Err(err) = fs::remove_file(path.with_extension(extension))
+                    && err.kind() != io::ErrorKind::NotFound
+                {
+                    return Err(err);
+                }
+            }
+            marker.try_lock()?;
+            Ok(marker)
+        })()
+        .inspect_err(|err| warn!("could not track turns for {thread_id}: {err}"))
+        .ok();
         Ok(WriterLockGuard {
             coordinator: Arc::clone(self),
             path,
+            turn_tracking: Mutex::new(turn_tracking),
             file: Some(file),
         })
     }
@@ -124,13 +150,44 @@ impl WriterLockCoordinator {
     ) -> io::Result<Option<File>> {
         let coordination_lock = self.lock_coordination()?;
         let path = self.directory.join(format!("{thread_id}.lock"));
+        Ok((!Self::is_locked(&path)?).then_some(coordination_lock))
+    }
+
+    /// Checks whether the newest unfinished turn in a saved snapshot could belong to its writer.
+    pub fn writer_may_own_turn(&self, thread_id: ThreadId, turn_id: &str) -> io::Result<bool> {
+        let path = self.directory.join(format!("{thread_id}.lock"));
+        if !path.try_exists()? {
+            return Ok(false);
+        }
+        let coordination = self.open_coordination()?;
+        let can_probe_owner = match coordination.try_lock() {
+            Ok(()) => true,
+            Err(fs::TryLockError::WouldBlock) => false,
+            Err(fs::TryLockError::Error(err)) => return Err(err),
+        };
+        if !Self::is_locked(&path.with_extension("tracked"))? {
+            // Probing the primary lock during acquisition could reject a legacy writer.
+            return Ok(!can_probe_owner || Self::is_locked(&path)?);
+        }
+        let file = match File::open(path.with_extension("turn")) {
+            Ok(file) => file,
+            Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(false),
+            Err(err) => return Err(err),
+        };
+        let mut saved = Vec::new();
+        file.take(turn_id.len() as u64 + 1)
+            .read_to_end(&mut saved)?;
+        Ok(saved == turn_id.as_bytes())
+    }
+
+    fn is_locked(path: &Path) -> io::Result<bool> {
         match OpenOptions::new().read(true).write(true).open(path) {
-            Ok(file) => match file.try_lock() {
-                Ok(()) => Ok(Some(coordination_lock)),
-                Err(std::fs::TryLockError::WouldBlock) => Ok(None),
+            Ok(file) => match file.try_lock_shared() {
+                Ok(()) => Ok(false),
+                Err(std::fs::TryLockError::WouldBlock) => Ok(true),
                 Err(std::fs::TryLockError::Error(err)) => Err(err),
             },
-            Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(Some(coordination_lock)),
+            Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(false),
             Err(err) => Err(err),
         }
     }
@@ -178,7 +235,10 @@ impl WriterLockCoordinator {
             let Some(file_name) = entry.file_name().to_str().map(str::to_owned) else {
                 continue;
             };
-            let Some(thread_id) = file_name.strip_suffix(".lock") else {
+            let Some(thread_id) = file_name
+                .strip_suffix(".lock")
+                .or_else(|| file_name.strip_suffix(".tracked"))
+            else {
                 continue;
             };
             if ThreadId::from_string(thread_id).is_err() {
@@ -197,17 +257,14 @@ impl WriterLockCoordinator {
                     continue;
                 }
             };
-            match file.try_lock() {
+            match file.try_lock_shared() {
                 Ok(()) => {
                     drop(file);
-                    if let Err(err) = fs::remove_file(&path)
-                        && err.kind() != io::ErrorKind::NotFound
-                    {
-                        warn!(
-                            "failed to remove stale thread writer lock {}: {err}",
-                            path.display()
-                        );
+                    if path.extension().is_some_and(|ext| ext == "tracked") {
+                        remove_lock_file(&path.with_extension("next-turn"));
+                        remove_lock_file(&path.with_extension("turn"));
                     }
+                    remove_lock_file(&path);
                 }
                 Err(std::fs::TryLockError::WouldBlock) => {}
                 Err(std::fs::TryLockError::Error(err)) => {
@@ -219,6 +276,47 @@ impl WriterLockCoordinator {
             }
         }
         Ok(())
+    }
+}
+
+fn remove_lock_file(path: &Path) {
+    if let Err(err) = fs::remove_file(path)
+        && err.kind() != io::ErrorKind::NotFound
+    {
+        warn!(
+            "failed to remove thread writer lock {}: {err}",
+            path.display()
+        );
+    }
+}
+
+impl WriterLockGuard {
+    pub(crate) fn record_turn_start(&self, turn_id: &str) {
+        let mut tracking = self
+            .turn_tracking
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if tracking.is_none() {
+            return;
+        }
+        let result = (|| -> io::Result<()> {
+            let next = self.path.with_extension("next-turn");
+            let mut options = OpenOptions::new();
+            options.write(true).create_new(true);
+            #[cfg(unix)]
+            std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+            let mut file = options.open(&next)?;
+            file.write_all(turn_id.as_bytes())?;
+            drop(file);
+            fs::rename(next, self.path.with_extension("turn"))
+        })();
+        if let Err(err) = result {
+            warn!(
+                "could not publish the current turn for {}: {err}",
+                self.path.display()
+            );
+            tracking.take();
+        }
     }
 }
 
@@ -243,15 +341,15 @@ impl Drop for WriterLockGuard {
         }
 
         // Close the writer lock before deleting it so cleanup works on Windows too.
+        self.turn_tracking
+            .get_mut()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take();
         drop(self.file.take());
-        if let Err(err) = fs::remove_file(&self.path)
-            && err.kind() != io::ErrorKind::NotFound
-        {
-            warn!(
-                "failed to remove thread writer lock {}: {err}",
-                self.path.display()
-            );
-        }
+        remove_lock_file(&self.path.with_extension("next-turn"));
+        remove_lock_file(&self.path.with_extension("turn"));
+        remove_lock_file(&self.path.with_extension("tracked"));
+        remove_lock_file(&self.path);
         drop(coordination_lock);
     }
 }
