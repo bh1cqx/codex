@@ -54,6 +54,9 @@ export function previewEncodingLabel(value) {
   return ["utf-16", "utf-16le", "utf-16be", "utf-16le-bom", "iso-8859-1"].includes(value)
     ? value.toUpperCase() : "";
 }
+export function requiresRegularFile(target) {
+  return target?.lineHash !== undefined && !target.fromPreview;
+}
 
 function displayPath(path) {
   return /^[a-z]:[/\\]/i.test(path) ? path.replaceAll("\\", "/") : path;
@@ -1346,8 +1349,7 @@ export function installFilePreview({
       current?.path === target.path &&
       current?.encoding === target.encoding &&
       current?.threadId === target.threadId &&
-      current?.fromPreview === target.fromPreview &&
-      (current?.lineHash !== undefined) === (target.lineHash !== undefined);
+      requiresRegularFile(current) === requiresRegularFile(target);
     const changedPosition =
       current?.line !== target.line ||
       current?.endLine !== target.endLine ||

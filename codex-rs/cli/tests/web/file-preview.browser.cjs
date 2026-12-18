@@ -808,11 +808,37 @@ async function verify(browser, width, capture = async () => {}) {
     await detached.goto(picked.href);
     await marked.waitFor();
     assert.equal(await marked.textContent(), "north,12\nsouth,8");
+    const offlineReads = [];
+    const previewRoute = "**/local-file/preview";
+    await detached.route(previewRoute, (route) => {
+      offlineReads.push(route.request().postDataJSON());
+      return route.fulfill({ status: 503, json: { error: "File host is offline." } });
+    });
+    await open(detached.locator("#file-preview-goto"));
+    await detached.locator("#file-preview-line-input").fill("4");
+    await detached.locator("#file-preview-line-input").press("Enter");
+    await preview.locator('[data-line-target="4"]').waitFor();
+    assert.deepEqual(offlineReads, []);
     picked.searchParams.set("lineHash", "invalid");
+    await detached.evaluate((href) => {
+      history.pushState(history.state, "", href);
+      dispatchEvent(new PopStateEvent("popstate"));
+    }, picked.href);
+    await detached.getByRole("alert").filter({ hasText: "File host is offline." }).waitFor();
+    assert.deepEqual(offlineReads, [{ path: data, regularFile: true }]);
+    await detached.unroute(previewRoute);
     const request = detached.waitForRequest((r) => r.url().endsWith("/local-file/preview"));
-    await detached.goto(picked.href);
+    await detached.reload();
     assert.equal((await request).postDataJSON().regularFile, true);
     await detached.locator("#file-preview-notice").filter({ hasText: /could not verify the selected lines/i }).waitFor();
+    await open(share);
+    await detached.waitForFunction(() => window.copiedSourceLink);
+    const malformed = new URL(await detached.evaluate(() => window.copiedSourceLink));
+    assert.equal(malformed.searchParams.get("lineHash"), "");
+    assert.equal(malformed.searchParams.has("line"), false);
+    const reopened = detached.waitForRequest((r) => r.url().endsWith("/local-file/preview"));
+    await detached.goto(malformed.href);
+    assert.equal((await reopened).postDataJSON().regularFile, true);
     url.searchParams.set("file", truncatedFile);
     await detached.goto(url.href);
     const truncatedNotice = detached.locator("#file-preview-notice").filter({ hasText: /Download the file/ });
