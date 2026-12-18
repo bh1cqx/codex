@@ -18,6 +18,11 @@
     <script type="module" src="/app.js"></script>
   </head>
   <body>
+    <dialog id="boot-error" aria-labelledby="boot-error-title" aria-describedby="boot-error-message">
+      <h2 id="boot-error-title">Command Center could not load</h2>
+      <p id="boot-error-message" role="status">Reload this page to try again.</p>
+      <button id="boot-reload" type="button">Reload page</button>
+    </dialog>
     <svg class="symbols" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
       <symbol id="terminal" viewBox="0 0 24 24">
         <path d="m5 6 6 6-6 6m8 0h6" />
