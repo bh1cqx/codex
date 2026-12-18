@@ -100,6 +100,11 @@ impl BuildInfo {
         &self.build_commit
     }
 
+    /// Return the full lowercase Git commit when the executable has a valid stamp.
+    pub fn git_commit(&self) -> Option<String> {
+        normalized_git_commit(&self.build_commit)
+    }
+
     /// Return the compiler target triple, or `None` for historical metadata without a target.
     pub fn target(&self) -> Option<&str> {
         self.target.as_deref()
@@ -122,6 +127,11 @@ impl BuildInfo {
     }
 }
 
+fn normalized_git_commit(stamp: &str) -> Option<String> {
+    (stamp.len() == 40 && stamp.bytes().all(|byte| byte.is_ascii_hexdigit()))
+        .then(|| stamp.to_ascii_lowercase())
+}
+
 /// Derive a standard build's opaque ID from its stamped commit and compiler target.
 ///
 /// Explicit inputs let CI identify cross-compiled builds without running them.
@@ -129,13 +139,11 @@ impl BuildInfo {
 /// encoding is SHA-256 of `git:<full lowercase commit>:<target>`, excluding version.
 /// This identifies a standard build configuration, not exact executable bytes.
 pub fn build_id(build_commit: &str, target: &str) -> Option<String> {
-    if build_commit.len() != 40
-        || !build_commit.bytes().all(|byte| byte.is_ascii_hexdigit())
-        || target.is_empty()
-    {
+    let commit = normalized_git_commit(build_commit)?;
+    if target.is_empty() {
         return None;
     }
-    let identity = format!("git:{}:{target}", build_commit.to_ascii_lowercase());
+    let identity = format!("git:{commit}:{target}");
     let digest = Sha256::digest(identity.as_bytes());
     Some(format!("sha256:{digest:x}"))
 }

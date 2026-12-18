@@ -5,6 +5,14 @@ import type { AbsolutePathBuf } from "./AbsolutePathBuf";
 
 export type InitializeResponse = { userAgent: string,
 /**
+ * Compiled package version of the running app-server, reported to the web client.
+ */
+serverVersion?: string,
+/**
+ * Full Git commit of the running app-server, when available to the web client.
+ */
+buildCommit?: string,
+/**
  * Absolute path to the server's $CODEX_HOME directory.
  */
 codexHome: AbsolutePathBuf,
