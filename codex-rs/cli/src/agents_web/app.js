@@ -1412,6 +1412,29 @@ function turnLinkButton(turnId) {
   return action;
 }
 let copyAttempt = 0;
+function manualCopyField(text, multiline) {
+  const field = el(
+    multiline || /[\r\n]/.test(text) ? "textarea" : "input",
+    "answer-field",
+  );
+  field.readOnly = true;
+  if (multiline) field.rows = 6;
+  field.value = text;
+  if (field.value !== text) {
+    // Textareas normalize CR and CRLF to LF. Preserve the original on a full copy.
+    field.oncopy = (event) => {
+      if (
+        !event.clipboardData ||
+        field.selectionStart !== 0 ||
+        field.selectionEnd !== field.value.length
+      )
+        return;
+      event.clipboardData.setData("text/plain", text);
+      event.preventDefault();
+    };
+  }
+  return field;
+}
 async function copyText(
   text,
   confirmation,
@@ -1447,26 +1470,7 @@ async function copyText(
   if (copied) rowFeedback(confirmation);
   else {
     $("row-feedback").hidden = true;
-    const field = el(
-      multiline || /[\r\n]/.test(text) ? "textarea" : "input",
-      "answer-field",
-    );
-    field.readOnly = true;
-    if (multiline) field.rows = 6;
-    field.value = text;
-    if (field.value !== text) {
-      // Textareas normalize CR and CRLF to LF. Preserve the original on a full copy.
-      field.oncopy = (event) => {
-        if (
-          !event.clipboardData ||
-          field.selectionStart !== 0 ||
-          field.selectionEnd !== field.value.length
-        )
-          return;
-        event.clipboardData.setData("text/plain", text);
-        event.preventDefault();
-      };
-    }
+    const field = manualCopyField(text, multiline);
     const label = el("label", "", description);
     label.append(field);
     const close = button("Close", "secondary", () => $("dialog").close());
@@ -15438,17 +15442,28 @@ function showSessionStatus() {
   let sections,
     active,
     last,
+    manual,
     copying = 0;
-  async function copy(text, label) {
-    const generation = ++copying;
+  function clearCopy() {
+    manual?.remove();
+    manual = null;
     feedback.textContent = "";
+    return ++copying;
+  }
+  async function copy(text, label, multiline = false) {
+    const generation = clearCopy();
     try {
       await navigator.clipboard.writeText(text);
       if (generation === copying) feedback.textContent = `${label} copied`;
     } catch {
-      if (generation === copying)
-        feedback.textContent =
-          "Could not copy. Check clipboard access in your browser.";
+      if (generation !== copying || !report.closest("dialog[open]") || !refresh()) return;
+      const field = manualCopyField(String(text), multiline);
+      manual = el("label", "", `${label} to copy`);
+      manual.append(field);
+      panel.before(manual);
+      feedback.textContent = "Clipboard unavailable. Copy the selected text.";
+      field.focus();
+      field.select();
     }
   }
   const copyAll = button("Copy report", "secondary", () => {
@@ -15461,7 +15476,7 @@ function showSessionStatus() {
         ),
       )
       .join("\n\n");
-    copy(`Session status\n\n${text}`, "Report");
+    copy(`Session status\n\n${text}`, "Report", true);
   });
   const close = button("Close", "secondary", () => $("dialog").close());
   function paint() {
@@ -15511,6 +15526,7 @@ function showSessionStatus() {
       active !== "Overview" || contextWindow(state.tokenUsage).percent === null;
   }
   function select(tab) {
+    clearCopy();
     active = tab.textContent;
     panel.setAttribute("aria-labelledby", tab.id);
     for (const item of tabs.children) {
