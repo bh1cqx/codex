@@ -57,7 +57,7 @@ const TICKET_LIFETIME: Duration = Duration::from_secs(60);
 
 pub(super) struct Downloads {
     pending: Mutex<HashMap<String, (Instant, Target)>>,
-    workers: Arc<Semaphore>,
+    pub(super) workers: Arc<Semaphore>,
 }
 
 impl Default for Downloads {
@@ -291,7 +291,7 @@ fn same_origin_site(headers: &HeaderMap) -> bool {
         )
 }
 
-fn authorize(state: &WebState, headers: &HeaderMap) -> Result<(), Failure> {
+pub(super) fn authorize(state: &WebState, headers: &HeaderMap) -> Result<(), Failure> {
     if !exact_header(headers, header::ORIGIN, &state.origin) || !same_origin_site(headers) {
         return Err(forbid());
     }
