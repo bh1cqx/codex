@@ -8,6 +8,26 @@ use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 
 const TEST_TOKEN: &str = "browser-capability-in-tests";
 
+#[test]
+fn reads_one_complete_private_launch_token() {
+    let token = URL_SAFE_NO_PAD.encode([0xff; 32]);
+    for ending in ["", "\n", "\r\n"] {
+        assert_eq!(
+            read_launch_token(format!("{token}{ending}").as_bytes()).unwrap(),
+            token
+        );
+    }
+    for invalid in [
+        String::new(),
+        token[..42].to_owned(),
+        format!("{token}="),
+        format!("{token}\nmore"),
+        "/".repeat(43),
+    ] {
+        assert!(read_launch_token(invalid.as_bytes()).is_err());
+    }
+}
+
 #[tokio::test]
 async fn browser_assets_report_the_same_revision_in_each_window() -> anyhow::Result<()> {
     let css = static_asset("/style.css".parse()?, HeaderMap::new()).await;
