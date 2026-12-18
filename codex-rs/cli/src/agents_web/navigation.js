@@ -1462,6 +1462,7 @@ export function installHeaderActions({
   canChooseStatusLine,
   canRevert,
   canShowOutline,
+  isAnswersOnly,
   canBrowseWorking,
   sessionWindow,
   terminalEnabled,
@@ -1527,8 +1528,9 @@ export function installHeaderActions({
         if (label && item.textContent !== label) item.textContent = label;
         continue;
       }
-      if (["turn-outline", "previous-answer", "next-answer"].includes(action)) {
+      if (["turn-outline", "previous-answer", "next-answer", "answers-only"].includes(action)) {
         item.hidden = !thread || !canShowOutline();
+        if (action === "answers-only") item.setAttribute("aria-checked", String(isAnswersOnly()));
         continue;
       }
       if (action === "export") {
