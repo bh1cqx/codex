@@ -5,6 +5,7 @@
 use super::*;
 use crate::ToolSuggestDiscoverablePlugin;
 use crate::ToolSuggestPluginDiscoveryInput;
+use crate::loader::refresh_curated_plugin_cache;
 use crate::loader::refresh_non_curated_plugin_cache;
 use crate::test_support::TEST_CURATED_PLUGIN_CACHE_VERSION;
 use crate::test_support::test_plugins_manager;
@@ -136,6 +137,35 @@ source = "{remote_repo_url}"
             ..expected
         }]
     );
+}
+
+#[test]
+fn interrupted_refresh_finishes_one_plugin_and_resumes_the_rest() {
+    let home = tempfile::tempdir().unwrap();
+    let names = ["first", "second"];
+    write_openai_curated_marketplace(&curated_plugins_repo_path(home.path()), &names);
+    write_curated_plugin_sha(home.path(), TEST_CURATED_PLUGIN_SHA);
+    let ids = names.map(|name| {
+        PluginId::new(name.to_owned(), OPENAI_CURATED_MARKETPLACE_NAME.to_owned()).unwrap()
+    });
+    let store = PluginStore::try_new(home.path().to_owned()).unwrap();
+    let installed = |index: usize| {
+        store.active_plugin_version(&ids[index]).as_deref()
+            == Some(TEST_CURATED_PLUGIN_CACHE_VERSION)
+    };
+
+    assert!(
+        refresh_curated_plugin_cache_while(home.path(), TEST_CURATED_PLUGIN_SHA, &ids, || {
+            !installed(0)
+        })
+        .unwrap()
+    );
+    assert!(installed(0));
+    assert!(!installed(1));
+
+    assert!(refresh_curated_plugin_cache(home.path(), TEST_CURATED_PLUGIN_SHA, &ids).unwrap());
+    assert!(installed(0));
+    assert!(installed(1));
 }
 
 #[test]
