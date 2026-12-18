@@ -9,7 +9,6 @@ import {
   canAcceptCatalogInput,
   editableQueueText,
   fullCatalogMessageText,
-  catalogPromptImageLabel,
   editPluginBindings,
   recalledPluginPrompt,
   catalogOperationLabel,
@@ -4462,11 +4461,11 @@ function syncCatalogPreview(calendarChanged = false) {
   if (!showUnread && document.activeElement === previewUnread)
     (previewMark.hidden ? previewOpen : previewMark).focus({ preventScroll: true });
   previewUnread.hidden = !showUnread;
-  const imageLabel = catalogPromptImageLabel(thread);
-  const prompt = imageLabel || thread.latestPrompt;
+  const attachment = thread.latestPromptAttachment;
+  const prompt = attachment || thread.latestPrompt;
   $("catalog-preview-prompt").classList.toggle(
-    "prompt-image-caption",
-    Boolean(imageLabel),
+    "prompt-attachment-caption",
+    Boolean(attachment),
   );
   const reply = thread.lastMessage;
   const available = prompt !== undefined || reply !== undefined;
@@ -6438,7 +6437,7 @@ function updateCatalogRowSearch(node, thread, search) {
     previous.preview === search.preview &&
     previous.operation === operation &&
     previous.latestPrompt === search.latestPrompt &&
-    previous.promptImageLabel === search.promptImageLabel &&
+    previous.promptAttachment === search.promptAttachment &&
     previous.lastMessage === search.lastMessage &&
     previous.pairedPreview === search.pairedPreview &&
     previous.projectName === search.projectName &&
@@ -6626,7 +6625,7 @@ function updateCatalogRowSearch(node, thread, search) {
     snippet.append(progress);
   }
   for (const [label, text] of [
-    ["You", search.promptImageLabel || thread.latestPrompt],
+    ["You", search.promptAttachment || thread.latestPrompt],
     ["Codex", thread.lastMessage],
   ]) {
     if (
@@ -6641,8 +6640,8 @@ function updateCatalogRowSearch(node, thread, search) {
       `snippet-line ${label === "You" ? "user" : "agent"}`,
     );
     const preview = el("bdi");
-    if (label === "You" && search.promptImageLabel)
-      preview.classList.add("prompt-image-caption");
+    if (label === "You" && search.promptAttachment)
+      preview.classList.add("prompt-attachment-caption");
     const found = catalogTextMatch(text, match, "compact-words");
     if (found) {
       appendSavedExcerpt(preview, text, found);
@@ -8506,7 +8505,7 @@ function renderCatalog(calendarChanged = false) {
       : match ? searchableShells?.filter(item => match.test(item.name) || match.test(item.program)) : undefined;
     if (terminalNumber !== null && !matchingShells?.length) continue;
     const visibleShells = matchingShells?.length ? matchingShells : ringingShells;
-    const promptImageLabel = catalogPromptImageLabel(thread);
+    const promptAttachment = thread.latestPromptAttachment;
     const outsideSearch = match &&
       !question &&
       !matchingShells?.length &&
@@ -8521,7 +8520,7 @@ function renderCatalog(calendarChanged = false) {
         agentName(thread),
         thread.id,
         thread.cwd,
-        promptImageLabel || thread.latestPrompt,
+        promptAttachment || thread.latestPrompt,
         thread.lastMessage,
         operation,
         lastTurnFailed && failedTurnLabel,
@@ -8542,14 +8541,14 @@ function renderCatalog(calendarChanged = false) {
       preview: savedMatch === "title" && thread.preview,
       operation,
       latestPrompt: thread.latestPrompt,
-      promptImageLabel,
+      promptAttachment,
       lastMessage: thread.lastMessage,
       pairedPreview: Boolean(
         !match &&
           !draft &&
           !lastTurnFailed &&
           (key === "idle" || key === "saved") &&
-          (thread.latestPrompt || promptImageLabel) &&
+          (thread.latestPrompt || promptAttachment) &&
           thread.lastMessage,
       ),
       directoryLabel: rowDirectorySuffixes.get(thread.cwd),
