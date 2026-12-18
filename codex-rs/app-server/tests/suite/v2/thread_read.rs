@@ -1511,6 +1511,7 @@ async fn thread_resume_initial_turns_page_matches_requested_turns_list_page() ->
             thread_id: conversation_id,
             exclude_turns: true,
             initial_turns_page: Some(ThreadResumeInitialTurnsPageParams {
+                defer_images: false,
                 limit: Some(2),
                 sort_direction: Some(SortDirection::Asc),
                 items_view: Some(TurnItemsView::NotLoaded),
@@ -1964,6 +1965,8 @@ async fn paginated_history_defers_and_reads_blob_backed_user_images() -> Result<
     use codex_protocol::user_input::UserInput as CoreUserInput;
 
     let home = TempDir::new()?;
+    let server = create_mock_responses_server_repeating_assistant("Done").await;
+    MockResponsesConfig::new(&server.uri()).write(home.path())?;
     let thread_id = codex_protocol::ThreadId::new();
     let store = create_paginated_thread_with_images(
         home.path(),
@@ -1999,6 +2002,17 @@ async fn paginated_history_defers_and_reads_blob_backed_user_images() -> Result<
     let items = vec![
         paginated_turn_started("turn"),
         paginated_completed_item(thread_id, "turn", message),
+        paginated_completed_item(
+            thread_id,
+            "turn",
+            CoreTurnItem::ImageGeneration(codex_protocol::items::ImageGenerationItem {
+                id: "picture".to_string(),
+                status: "completed".to_string(),
+                revised_prompt: None,
+                result: url.split_once(',').unwrap().1.into(),
+                saved_path: None,
+            }),
+        ),
         paginated_turn_completed("turn"),
     ];
     store
@@ -2025,7 +2039,7 @@ async fn paginated_history_defers_and_reads_blob_backed_user_images() -> Result<
         .await?;
     // Listing must not need the blob. On Unix we can move the database even if
     // SQLite is still closing the writer. Restore it only for the targeted read.
-    #[cfg(unix)]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     let (image_db, offline) = {
         let image_db = codex_rollout::image_db_path(home.path());
         let offline = home.path().join("offline.sqlite");
@@ -2041,21 +2055,58 @@ async fn paginated_history_defers_and_reads_blob_backed_user_images() -> Result<
             "width": 3, "height": 2, "sourceKey": "upload:2",
         }
     });
-    for (method, path) in [
-        ("thread/items/list", "/data/0/item/content/3"),
-        ("thread/items/read", "/data/0/item/content/3"),
-        ("thread/turns/list", "/data/0/items/0/content/3"),
+    for (method, params, path) in [
+        (
+            "thread/items/list",
+            json!({"threadId":thread_id,"deferImages":true}),
+            "/data/0/item/content/3",
+        ),
+        (
+            "thread/items/read",
+            json!({"threadId":thread_id,"turnId":"turn","itemIds":["user"],"deferImages":true}),
+            "/data/0/item/content/3",
+        ),
+        (
+            "thread/turns/list",
+            json!({"threadId":thread_id,"deferImages":true}),
+            "/data/0/items/0/content/3",
+        ),
+        (
+            "thread/turns/list",
+            json!({"threadId":thread_id,"itemsView":"full","deferImages":true}),
+            "/data/0/items/0/content/3",
+        ),
+        (
+            "thread/resume",
+            json!({"threadId":thread_id,"excludeTurns":true,"initialTurnsPage":{"itemsView":"full","deferImages":true}}),
+            "/initialTurnsPage/data/0/items/0/content/3",
+        ),
     ] {
-        let mut params = json!({"threadId": thread_id, "deferImages": true});
-        if method == "thread/items/read" {
-            params["turnId"] = "turn".into();
-            params["itemIds"] = json!(["user"]);
-        }
+        let full = params["itemsView"] == "full" || method == "thread/resume";
         let id = app.send_request(method, Some(params)).await?;
         let page: Value = timeout(DEFAULT_READ_TIMEOUT, app.read_response(id)).await??;
-        assert_eq!(page.pointer(path), Some(&expected), "{method}");
+        let eager = full && !cfg!(any(target_os = "linux", target_os = "macos"));
+        let image = page.pointer(path).unwrap();
+        if eager {
+            assert_eq!(image["url"], url);
+        } else {
+            assert_eq!(image, &expected, "{method}");
+        }
+        assert!(!page.to_string().contains("@codex-rollout-image:"));
+        if full {
+            let turns = page.get("initialTurnsPage").unwrap_or(&page);
+            let generated = &turns["data"][0]["items"][1];
+            assert_eq!(generated["type"], "imageGeneration");
+            if eager {
+                assert_eq!(generated["result"], url.split_once(',').unwrap().1);
+            } else {
+                assert_eq!(generated["imageRef"]["itemId"], "picture");
+                assert_eq!(generated["imageRef"]["width"], 3);
+                assert!(generated.get("result").is_none());
+            }
+        }
     }
-    #[cfg(unix)]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     std::fs::rename(offline, image_db)?;
 
     let id = app
@@ -2727,6 +2778,7 @@ async fn paginated_history_lists_and_legacy_reads_use_projected_turns_and_items(
             thread_id: thread_id.to_string(),
             exclude_turns: true,
             initial_turns_page: Some(ThreadResumeInitialTurnsPageParams {
+                defer_images: false,
                 limit: Some(1),
                 sort_direction: Some(SortDirection::Desc),
                 items_view: Some(TurnItemsView::Full),
@@ -2900,6 +2952,7 @@ async fn paginated_history_lists_and_legacy_reads_use_projected_turns_and_items(
             thread_id: thread_id.to_string(),
             exclude_turns: true,
             initial_turns_page: Some(ThreadResumeInitialTurnsPageParams {
+                defer_images: false,
                 limit: Some(1),
                 sort_direction: Some(SortDirection::Asc),
                 items_view: Some(TurnItemsView::Summary),
