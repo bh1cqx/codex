@@ -110,8 +110,33 @@ pub fn truncate_mcp_tool_result(
     }
     // Once metadata becomes preview text, history writers can no longer
     // identify the authentication challenge by its key.
-    if let Cow::Owned(redacted) = result.without_auth_challenge() {
-        serialized = serde_json::to_string(&redacted).unwrap_or_default();
+    let mut recorded = result.without_auth_challenge();
+    let inline_audio = |block: &serde_json::Value| {
+        block["type"] == "audio" && block["data"].as_str().is_some_and(|data| !data.is_empty())
+    };
+    let has_audio = recorded.content.iter().any(inline_audio);
+    if has_audio {
+        for block in &mut recorded.to_mut().content {
+            if inline_audio(block)
+                && let Some(fields) = block.as_object_mut()
+            {
+                let label = match fields.remove("mimeType") {
+                    Some(serde_json::Value::String(mime)) if !mime.is_empty() => {
+                        format!("Audio recording ({mime}) omitted from oversized tool output.")
+                    }
+                    _ => "Audio recording omitted from oversized tool output.".into(),
+                };
+                fields.remove("data");
+                fields.insert("type".into(), "text".into());
+                fields.insert("text".into(), label.into());
+            }
+        }
+    }
+    if let Cow::Owned(compact) = &recorded {
+        serialized = serde_json::to_string(compact).unwrap_or_default();
+        if has_audio && serialized.len() <= max_bytes {
+            return recorded;
+        }
     }
 
     let meta = None;
