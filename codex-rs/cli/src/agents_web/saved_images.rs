@@ -9,6 +9,7 @@ use codex_app_server_protocol::ThreadItem;
 use codex_app_server_protocol::ThreadItemPayload;
 use codex_app_server_protocol::ThreadListInput;
 use codex_app_server_protocol::ThreadListItem;
+use codex_context_fragments::UNAVAILABLE_IMAGE_TEXT;
 use serde::Deserialize;
 use serde_json::Value;
 use serde_json::json;
@@ -116,16 +117,23 @@ pub(super) fn project(turn_id: &str, raw: &mut Value) -> bool {
             let Some(parts) = raw["content"].as_array_mut() else {
                 return false;
             };
+            let mut missing = false;
+            let mut changed = false;
             for (part, projected) in parts.iter_mut().zip(content) {
+                // A missing image becomes text, so later attachment ordinals are ambiguous.
+                missing |= part["type"] == "text" && part["text"] == UNAVAILABLE_IMAGE_TEXT;
                 if let ThreadListInput::Deferred(DeferredImageInput::Image { image_ref, .. }) =
                     projected
+                    && !(missing && image_ref.source_key.is_some())
                     && part["url"].as_str().is_some_and(inline_raster)
                     && let Some(fields) = part.as_object_mut()
                 {
                     fields.remove("url");
                     fields.insert("imageRef".into(), json!(image_ref));
+                    changed = true;
                 }
             }
+            changed
         }
         DeferredImagePayload::ImageGeneration { image_ref, .. } => {
             let Some(fields) = raw.as_object_mut() else {
@@ -133,9 +141,9 @@ pub(super) fn project(turn_id: &str, raw: &mut Value) -> bool {
             };
             fields.remove("result");
             fields.insert("imageRef".into(), json!(image_ref));
+            true
         }
     }
-    true
 }
 
 #[cfg(test)]
@@ -147,6 +155,24 @@ mod tests {
     use super::*;
 
     const PNG: &str = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jPVsAAAAASUVORK5CYII=";
+
+    #[test]
+    fn keeps_keyed_images_inline_after_an_unavailable_image() {
+        let picture = json!({"type":"image","url":PNG});
+        let missing = json!({"type":"text","text":UNAVAILABLE_IMAGE_TEXT});
+        let mut prompt = json!({"type":"userMessage","id":"u","clientId":"upload","content":[picture, missing, picture]});
+        assert!(project("t", &mut prompt));
+        assert_eq!(prompt["content"][0]["imageRef"]["sourceKey"], "upload:0");
+        assert_eq!(prompt["content"][2], picture);
+
+        let mut prompt =
+            json!({"type":"userMessage","id":"u","clientId":"upload","content":[missing, picture]});
+        assert!(!project("t", &mut prompt));
+        assert_eq!(prompt["content"][1], picture);
+        prompt.as_object_mut().unwrap().remove("clientId");
+        assert!(project("t", &mut prompt));
+        assert_eq!(prompt["content"][1]["imageRef"]["index"], 1);
+    }
 
     #[test]
     fn conversation_images_preserve_attachment_positions_and_unrecognized_fields() {
