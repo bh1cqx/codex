@@ -1,5 +1,6 @@
 //! Project inline images and private rollout references onto public, item-scoped image refs.
 
+use codex_app_server_protocol::ClientResponsePayload;
 use codex_app_server_protocol::DeferredImageInput;
 use codex_app_server_protocol::DeferredImagePayload;
 use codex_app_server_protocol::GeneratedImageRef;
@@ -16,11 +17,14 @@ use codex_app_server_protocol::ThreadListInput;
 use codex_app_server_protocol::ThreadListItem;
 use codex_app_server_protocol::ThreadListRows;
 use codex_app_server_protocol::ThreadListTurn;
+use codex_app_server_protocol::ThreadResumeResponse;
+use codex_app_server_protocol::ThreadResumeTurn;
+use codex_app_server_protocol::ThreadResumeTurnsPage;
 use codex_app_server_protocol::ThreadTurnRows;
 use codex_app_server_protocol::ThreadTurnsListPage;
 use codex_app_server_protocol::ThreadTurnsListResponse;
-use codex_app_server_protocol::ThreadTurnsListTurn;
 use codex_app_server_protocol::Turn;
+use codex_app_server_protocol::TurnStatus;
 use codex_app_server_protocol::UserInput;
 use codex_rollout::is_rollout_image_reference;
 use codex_rollout::rollout_image_dimensions;
@@ -265,30 +269,79 @@ pub(crate) fn project_items(items: Vec<ThreadItemEntry>) -> ThreadItemRows {
     ThreadListRows::Projected(entries)
 }
 
-pub(crate) fn project_summaries(
-    page: ThreadTurnsListResponse,
-) -> ThreadTurnsListPage<ThreadTurnRows> {
+fn project_turn(turn: Turn, defer_images: bool) -> Turn<ThreadListItem> {
+    Turn {
+        items: turn
+            .items
+            .into_iter()
+            .map(|item| {
+                if defer_images {
+                    project_item(&turn.id, item)
+                } else {
+                    ThreadListItem::Item(item)
+                }
+            })
+            .collect(),
+        id: turn.id,
+        client_turn_id: turn.client_turn_id,
+        root_turn_id: turn.root_turn_id,
+        items_view: turn.items_view,
+        status: turn.status,
+        error: turn.error,
+        started_at: turn.started_at,
+        completed_at: turn.completed_at,
+        duration_ms: turn.duration_ms,
+    }
+}
+
+pub(crate) async fn project_resume(
+    response: ThreadResumeResponse,
+    defer_images: bool,
+) -> Result<ClientResponsePayload, tokio::task::JoinError> {
+    if !defer_images
+        || !response.initial_turns_page.as_ref().is_some_and(|page| {
+            page.data.iter().any(|turn| {
+                turn.status != TurnStatus::InProgress
+                    && turn.items.iter().any(may_have_deferrable_image)
+            })
+        })
+    {
+        return Ok(response.into());
+    }
+    tokio::task::spawn_blocking(move || {
+        ClientResponsePayload::ThreadResume(response.map_initial_turns_page(|page| {
+            ThreadResumeTurnsPage {
+                data: ThreadListRows::Projected(
+                    page.data
+                        .into_iter()
+                        .map(|turn| {
+                            let settled = turn.status != TurnStatus::InProgress;
+                            ThreadResumeTurn {
+                                turn: project_turn(turn, settled),
+                            }
+                        })
+                        .collect(),
+                ),
+                next_cursor: page.next_cursor,
+                backwards_cursor: page.backwards_cursor,
+            }
+        }))
+    })
+    .await
+}
+
+pub(crate) fn project_turns(page: ThreadTurnsListResponse) -> ThreadTurnsListPage<ThreadTurnRows> {
     let turns = page
         .data
         .into_iter()
-        .map(|ThreadTurnsListTurn { turn, metadata }| ThreadListTurn {
-            metadata,
-            turn: Turn {
-                items: turn
-                    .items
-                    .into_iter()
-                    .map(|item| project_item(&turn.id, item))
-                    .collect(),
-                id: turn.id,
-                client_turn_id: turn.client_turn_id,
-                root_turn_id: turn.root_turn_id,
-                items_view: turn.items_view,
-                status: turn.status,
-                error: turn.error,
-                started_at: turn.started_at,
-                completed_at: turn.completed_at,
-                duration_ms: turn.duration_ms,
+        .map(|entry| ThreadListTurn {
+            turn: {
+                let defer = entry.turn.items_view
+                    == codex_app_server_protocol::TurnItemsView::Summary
+                    || entry.turn.status != TurnStatus::InProgress;
+                project_turn(entry.turn, defer)
             },
+            metadata: entry.metadata,
         })
         .collect();
     ThreadTurnsListPage {
