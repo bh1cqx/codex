@@ -1175,6 +1175,11 @@ async fn handle_pending_thread_resume_request(
                 .as_ref()
                 .is_some_and(|turn| matches!(turn.status, TurnStatus::InProgress));
 
+    let running_turn_id = match &active_turn {
+        Some(turn) if turn.status == TurnStatus::InProgress => Some(turn.id.clone()),
+        _ => conversation.current_turn_id().await,
+    };
+
     let request_id = pending.request_id;
     let connection_id = request_id.connection_id;
     let mut thread = pending.thread_summary;
@@ -1204,8 +1209,9 @@ async fn handle_pending_thread_resume_request(
 
     set_thread_status_and_interrupt_stale_turns(
         &mut thread,
-        thread_status.clone(),
+        thread_status,
         has_live_in_progress_turn,
+        running_turn_id.as_deref(),
     );
     // Inline review pages use the delegate's ID, while replayed items use the parent's ID.
     let active_turn_id = active_turn.as_ref().map(|turn| turn.id.clone());
@@ -1223,17 +1229,15 @@ async fn handle_pending_thread_resume_request(
             }
             merge_active_turn_into_page(&mut page, active_turn, params);
         }
-        super::thread_processor::normalize_thread_turns_status(
-            &mut page.data,
-            thread_status,
-            has_live_in_progress_turn,
+        super::thread_processor::interrupt_other_turns(
+            page.data.iter_mut(),
+            running_turn_id.as_deref(),
         );
         Some(page)
     } else if let Some(params) = pending.initial_turns_page.as_ref() {
         match super::thread_processor::build_thread_resume_initial_turns_page(
             &pending.history_items,
-            thread.status.clone(),
-            has_live_in_progress_turn,
+            running_turn_id.as_deref(),
             active_turn,
             params,
         ) {
@@ -1664,14 +1668,8 @@ pub(super) fn set_thread_status_and_interrupt_stale_turns(
     thread: &mut Thread,
     loaded_status: ThreadStatus,
     has_live_in_progress_turn: bool,
+    running_turn_id: Option<&str>,
 ) {
-    let status = resolve_thread_status(loaded_status, has_live_in_progress_turn);
-    if !matches!(status, ThreadStatus::Active { .. }) {
-        for turn in &mut thread.turns {
-            if matches!(turn.status, TurnStatus::InProgress) {
-                turn.status = TurnStatus::Interrupted;
-            }
-        }
-    }
-    thread.status = status;
+    thread.status = resolve_thread_status(loaded_status, has_live_in_progress_turn);
+    super::thread_processor::interrupt_other_turns(thread.turns.iter_mut(), running_turn_id);
 }
