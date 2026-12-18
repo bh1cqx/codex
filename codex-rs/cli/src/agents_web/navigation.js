@@ -2725,7 +2725,8 @@ export function loadedMessageMatch(text, query, locale) {
 const CATALOG_MATCH_LEAD = 6;
 let excerptGraphemes;
 
-function excerptBounds(text, start, end) {
+function excerptBounds(source, start, end) {
+  const { text } = source;
   const touchesCluster = (offset) =>
     offset > 0 &&
     offset < text.length &&
@@ -2736,7 +2737,7 @@ function excerptBounds(text, start, end) {
       while (touchesCluster(end)) end++;
     } else {
       excerptGraphemes ??= new Intl.Segmenter();
-      const clusters = excerptGraphemes.segment(text);
+      const clusters = source.clusters ??= excerptGraphemes.segment(text);
       if (start) start = clusters.containing(start).index;
       if (end < text.length) {
         const last = clusters.containing(end - 1);
@@ -2747,9 +2748,14 @@ function excerptBounds(text, start, end) {
   return [start, end];
 }
 
-export function messageExcerpt(text, pos, length, before = 40) {
+export function messageExcerpt(text, pos, length, before) {
+  return messageExcerptFrom({ text }, pos, length, before);
+}
+
+function messageExcerptFrom(source, pos, length, before = 40) {
+  const { text } = source;
   const [start, end] = excerptBounds(
-    text,
+    source,
     Math.max(0, pos - before),
     Math.min(text.length, pos + length + 100),
   );
@@ -2794,7 +2800,7 @@ function matchAt(text, index, after, excerpt) {
       if (end < text.length)
         end = after + excerptDisplayEnd(text.slice(after, end), text.slice(end, end + 2));
     }
-    [start, end] = excerptBounds(text, start, end);
+    [start, end] = excerptBounds({ text }, start, end);
   }
   return {
     start,
@@ -3089,6 +3095,7 @@ export function installNavigator({
   let seenSearchCursors = new Set();
   let projectedItems = new Map();
   let messageCounts = new Map();
+  let excerptSource;
   let messageReturn, messageHistory, messagePageError, ownerVisit;
   let recallSelection, openedFromSearchAction;
   let historyAvailability;
@@ -4160,6 +4167,11 @@ export function installNavigator({
     );
   }
 
+  function excerptForHit(text, { start, end }) {
+    if (excerptSource?.text !== text) excerptSource = { text };
+    return messageExcerptFrom(excerptSource, start, end - start);
+  }
+
   function* loadedMessages(query, role) {
     if (!query) return;
     const turns = client.state.historyTurn
@@ -4191,7 +4203,7 @@ export function installNavigator({
             }),
             indexedQuery: query,
             occurrence: occurrence++,
-            ...messageExcerpt(text, hit.start, hit.end - hit.start),
+            ...excerptForHit(text, hit),
             detail: item.type === "userMessage" ? "You" : "Codex",
           };
         }
@@ -4322,7 +4334,7 @@ export function installNavigator({
     return match
       ? [
           {
-            ...messageExcerpt(projected.text, match.start, match.end - match.start),
+            ...excerptForHit(projected.text, match),
             occurrence: projected.occurrence++,
           },
         ]
@@ -4954,6 +4966,7 @@ export function installNavigator({
     const current = ++generation;
     clearTimeout(timer);
     client.cancelSavedSearches();
+    excerptSource = null;
     releaseSessionResult();
     sessionSearch = null;
     projectPage = null;
@@ -5920,6 +5933,7 @@ export function installNavigator({
     compositionStartValue = undefined;
     resultTab?.finish();
     if (dialog.open) return;
+    excerptSource = null;
     releaseSessionResult();
     if (document.activeElement === document.body || dialog.contains(document.activeElement)) {
       if (mode === "groups") {
