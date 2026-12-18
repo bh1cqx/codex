@@ -91,7 +91,7 @@ host_pattern = '^github[.]com$'
         manager.maybe_start_curated_repo_sync_for_config(
             &blocked, /*on_effective_plugins_changed*/ None,
         );
-        assert!(!CURATED_REPO_SYNC_STARTED.load(std::sync::atomic::Ordering::SeqCst));
+        assert!(manager.curated_sync.lock().unwrap().worker.is_none());
     }
 }
 
