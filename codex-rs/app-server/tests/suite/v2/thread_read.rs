@@ -2420,6 +2420,78 @@ fn mcp_output_deferral_items(thread_id: codex_protocol::ThreadId) -> Result<Vec<
 }
 
 #[tokio::test]
+async fn saved_turn_status_uses_the_owners_latest_turn_across_pages() -> Result<()> {
+    let server = create_mock_responses_server_repeating_assistant("Done").await;
+    let home = TempDir::new()?;
+    MockResponsesConfig::new(&server.uri()).write(home.path())?;
+    let thread_id = codex_protocol::ThreadId::new();
+    let store = create_paginated_thread(home.path(), thread_id).await?;
+    store
+        .append_items(AppendThreadItemsParams {
+            thread_id,
+            items: vec![
+                paginated_turn_started("abandoned"),
+                paginated_turn_started("latest"),
+            ],
+        })
+        .await?;
+    let mut reader = TestAppServer::builder()
+        .with_codex_home(home.path())
+        .without_auto_env()
+        .build_initialized()
+        .await?;
+
+    for latest_status in [TurnStatus::InProgress, TurnStatus::Interrupted] {
+        let read: ThreadReadResponse = reader
+            .request(|request_id| ClientRequest::ThreadRead {
+                request_id,
+                params: ThreadReadParams {
+                    thread_id: thread_id.to_string(),
+                    include_turns: true,
+                },
+            })
+            .await?;
+        assert_eq!(read.thread.status, ThreadStatus::NotLoaded);
+        assert_eq!(
+            read.thread
+                .turns
+                .iter()
+                .map(|turn| (&*turn.id, &turn.status))
+                .collect::<Vec<_>>(),
+            vec![
+                ("abandoned", &TurnStatus::Interrupted),
+                ("latest", &latest_status)
+            ]
+        );
+        let first = read_turns_page(
+            &mut reader,
+            thread_id,
+            None,
+            Some(1),
+            SortDirection::Desc,
+            Some(TurnItemsView::NotLoaded),
+        )
+        .await?;
+        assert_eq!(first.data[0].turn.status, latest_status);
+        let older = read_turns_page(
+            &mut reader,
+            thread_id,
+            first.next_cursor,
+            Some(1),
+            SortDirection::Desc,
+            Some(TurnItemsView::NotLoaded),
+        )
+        .await?;
+        assert_eq!(older.data[0].turn.id, "abandoned");
+        assert_eq!(older.data[0].turn.status, TurnStatus::Interrupted);
+        if latest_status == TurnStatus::InProgress {
+            store.shutdown_thread(thread_id).await?;
+        }
+    }
+    Ok(())
+}
+
+#[tokio::test]
 async fn paginated_history_lists_and_legacy_reads_use_projected_turns_and_items() -> Result<()> {
     let server = create_mock_responses_server_repeating_assistant("Done").await;
     let codex_home = TempDir::new()?;
