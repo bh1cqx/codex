@@ -50,6 +50,10 @@ export function previewLanguage(name) {
   const ext = name.toLowerCase().split(".").at(-1);
   return Object.hasOwn(languages, ext) ? languages[ext] : ["Plain text", ""];
 }
+export function previewEncodingLabel(value) {
+  return ["utf-16", "utf-16le", "utf-16be", "utf-16le-bom", "iso-8859-1"].includes(value)
+    ? value.toUpperCase() : "";
+}
 
 function displayPath(path) {
   return /^[a-z]:[/\\]/i.test(path) ? path.replaceAll("\\", "/") : path;
@@ -67,6 +71,7 @@ export function previewParent(path) {
 
 function childTarget(target, path) {
   const child = { ...target, path };
+  if (path !== target.path) delete child.encoding;
   delete child.line;
   delete child.endLine;
   delete child.lineHash;
@@ -118,14 +123,9 @@ export async function previewLineHash(text) {
   ).join("");
 }
 
-export async function verifiedPreviewLineSpan(
-  data,
-  { line, endLine = line, lineHash },
-) {
+export function previewSourceRange(data, { line, endLine = line }) {
   if (
     data.kind !== "text" ||
-    typeof lineHash !== "string" ||
-    !/^[0-9a-f]{64}$/.test(lineHash) ||
     !Number.isSafeInteger(endLine) ||
     endLine < line
   )
@@ -145,7 +145,12 @@ export async function verifiedPreviewLineSpan(
       ? span.end - 1
       : span.end;
   const selected = text.slice(span.start, end).replaceAll("\r\n", "\n");
-  return (await previewLineHash(selected)) === lineHash ? span : null;
+  return { span, text: selected };
+}
+export async function verifiedPreviewLineSpan(data, position) {
+  if (typeof position.lineHash !== "string" || !/^[0-9a-f]{64}$/.test(position.lineHash)) return null;
+  const range = previewSourceRange(data, position);
+  return range && (await previewLineHash(range.text)) === position.lineHash ? range.span : null;
 }
 
 const diffSelectionNotice =
@@ -235,7 +240,7 @@ function previewHeadings(root) {
 
 function samePreview(a, b) {
   return (
-    ["kind", "name", "path", "size", "truncated", "text", "dataUrl"].every(
+    ["kind", "name", "path", "size", "truncated", "text", "encoding", "dataUrl"].every(
       (key) => a[key] === b[key],
     ) &&
     (a.kind !== "directory" ||
@@ -1166,7 +1171,7 @@ export function installFilePreview({
       data.kind === "directory"
         ? `${data.entries.length}${data.truncated ? "+" : ""} ${data.entries.length === 1 && !data.truncated ? "entry" : "entries"}`
         : byteSize(data.size);
-    $("meta").textContent = [type, detail].filter(Boolean).join(" · ");
+    $("meta").textContent = [type, previewEncodingLabel(data.encoding), detail].filter(Boolean).join(" · ");
     let body, destination, sourceCode;
     function markSource(code, span) {
       const label =
@@ -1292,6 +1297,7 @@ export function installFilePreview({
   async function show(target, force = false) {
     const sameFile =
       current?.path === target.path &&
+      current?.encoding === target.encoding &&
       current?.threadId === target.threadId &&
       (current?.lineHash !== undefined) === (target.lineHash !== undefined);
     const changedPosition =
