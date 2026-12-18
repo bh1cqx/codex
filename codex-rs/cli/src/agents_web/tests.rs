@@ -29,6 +29,35 @@ fn reads_one_complete_private_launch_token() {
 }
 
 #[tokio::test]
+async fn idle_restart_waits_for_work_that_outlives_a_browser_connection() -> anyhow::Result<()> {
+    let home = tempfile::tempdir()?;
+    let state = WebState::new(
+        &home.path().join("daemon.sock"),
+        1,
+        TEST_TOKEN,
+        home.path(),
+        home.path(),
+    )?;
+    let connection = state.admit_request().context("open request")?;
+    let (finish, pending) = tokio::sync::oneshot::channel::<()>();
+    let worker = connection.task_tracker().spawn(pending);
+    assert!(!state.close_if_idle());
+    drop(connection);
+    assert!(!state.close_if_idle());
+    finish.send(()).expect("live worker");
+    worker.await??;
+    let id = ThreadId::new();
+    let run = state
+        .auto_answers
+        .enable(id, answer_choices::Run::armed("owner".into(), None))?;
+    assert!(!state.close_if_idle());
+    assert!(state.auto_answers.disable(id, &run)?);
+    assert!(state.close_if_idle());
+    assert!(state.admit_request().is_none());
+    Ok(())
+}
+
+#[tokio::test]
 async fn browser_assets_report_the_same_revision_in_each_window() -> anyhow::Result<()> {
     let css = static_asset("/style.css".parse()?, HeaderMap::new()).await;
     let revision = css.headers()[UI_REVISION_HEADER].to_str()?;
