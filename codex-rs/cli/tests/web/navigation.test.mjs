@@ -35,6 +35,9 @@ test("indexed conversation search counts all spellings and preserves source offs
   assert.deepEqual(spans("🙂 Straße STRASSE Straße", "strasse"), [[3, 9], [10, 17], [18, 24]]);
   assert.deepEqual(spans("ﬃ FFI ﬃ", "f"), [[0, 1], [2, 3], [3, 4], [6, 7]]);
   assert.deepEqual(spans("ﬃ FFI ﬃ", "fi"), [[0, 1], [3, 5], [6, 7]]);
+  assert.deepEqual(spans("ID_12 / ID_12", "id_12"), [[0, 5], [8, 13]]);
+  const mixed = "ﬃ: read 文 ID_12\r\nnext\tß!";
+  assert.deepEqual(spans(mixed, "fi: READ 文 id_12\r\nNEXT\ts"), [[0, mixed.length - 1]]);
   assert.deepEqual(spans("İ i ı I", "i"), [[0, 1], [2, 3], [6, 7]]);
   assert.deepEqual(spans("İ i ı I", "\u0307"), [[0, 1]]);
   assert.deepEqual(spans("ςΣſ", "σσs"), [[0, 3]]);
