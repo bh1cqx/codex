@@ -32,6 +32,7 @@ base64 = { workspace = true }
 codex-utils-process = { workspace = true }
 anyhow = { workspace = true }
 axum = { workspace = true, features = ["http1", "json", "tokio", "ws"] }
+caseless = { workspace = true }
 chrono = { workspace = true }
 clap = { workspace = true, features = ["derive", "env"] }
 clap_complete = { workspace = true }
@@ -125,6 +126,7 @@ toml = { workspace = true }
 tracing = { workspace = true }
 tracing-appender = { workspace = true }
 tracing-subscriber = { workspace = true }
+unicode-normalization = { workspace = true }
 unicode-segmentation = { workspace = true }
 url = { workspace = true }
 uuid = { workspace = true, features = ["v4"] }
