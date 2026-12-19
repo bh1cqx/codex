@@ -209,6 +209,9 @@ enum Subcommand {
     /// Queue a message for an existing session.
     Queue(QueueCommand),
 
+    /// Write a saved session as Markdown to standard output.
+    Export(SessionArchiveCommand),
+
     /// Archive a saved session by id or session name.
     Archive(SessionArchiveCommand),
 
@@ -970,37 +973,33 @@ fn run_execpolicycheck(cmd: ExecPolicyCheckCommand) -> anyhow::Result<()> {
     cmd.run()
 }
 
-async fn run_session_archive_cli_command(
-    action: codex_tui::SessionArchiveAction,
+fn saved_session_command_options(
     cmd: SessionArchiveCommand,
-    mut interactive: TuiCli,
+    interactive: TuiCli,
     root_config_overrides: CliConfigOverrides,
     root_remote: Option<String>,
     root_remote_auth_token_env: Option<String>,
     arg0_paths: Arg0DispatchPaths,
-) -> anyhow::Result<String> {
+) -> anyhow::Result<(String, codex_tui::SessionArchiveCommandOptions)> {
     let SessionArchiveCommand {
         target,
         remote,
         config_overrides,
     } = cmd;
-    interactive =
+    let interactive =
         finalize_session_archive_interactive(interactive, root_config_overrides, config_overrides);
     let explicit_remote_endpoint = resolve_remote_endpoint(
         remote.remote.or(root_remote),
         remote.remote_auth_token_env.or(root_remote_auth_token_env),
     )?;
-    codex_tui::run_session_archive_command(
-        action,
+    Ok((
         target,
         codex_tui::SessionArchiveCommandOptions {
             cli: interactive,
             arg0_paths,
             explicit_remote_endpoint,
         },
-    )
-    .await
-    .map_err(|err| anyhow::anyhow!("{err}"))
+    ))
 }
 
 fn delete_action(target: &str, force: bool) -> anyhow::Result<codex_tui::SessionArchiveAction> {
@@ -1193,6 +1192,7 @@ async fn dispatch_cli(
     };
     let session_remote = match &subcommand {
         Some(Subcommand::Agents(options)) => Some(("agents", &options.remote)),
+        Some(Subcommand::Export(options)) => Some(("export", &options.remote)),
         Some(Subcommand::Resume(options)) => Some(("resume", &options.remote)),
         Some(Subcommand::Fork(options)) => Some(("fork", &options.remote)),
         _ => None,
@@ -1231,6 +1231,16 @@ async fn dispatch_cli(
         handle_app_exit(exit_info, daemon_cli_executable.as_deref())
     };
     let open_agents_overview = matches!(&subcommand, Some(Subcommand::Agents(_)));
+    let session_options = |cmd, interactive| {
+        saved_session_command_options(
+            cmd,
+            interactive,
+            root_config_overrides.clone(),
+            root_remote.clone(),
+            root_remote_auth_token_env.clone(),
+            arg0_paths.clone(),
+        )
+    };
     match subcommand {
         Some(Subcommand::Agents(AgentsCommand {
             web: true,
@@ -1763,17 +1773,24 @@ async fn dispatch_cli(
                 arg0_paths,
             )));
         }
+        Some(Subcommand::Export(cmd)) => {
+            let (target, options) = session_options(cmd, interactive)?;
+            let markdown = codex_tui::run_session_export_command(target, options)
+                .await
+                .map_err(|err| anyhow::anyhow!("{err:#}"))?;
+            let mut stdout = std::io::stdout().lock();
+            stdout.write_all(markdown.as_bytes())?;
+            stdout.flush()?;
+        }
         Some(Subcommand::Archive(cmd)) => {
-            let output = run_session_archive_cli_command(
+            let (target, options) = session_options(cmd, interactive)?;
+            let output = codex_tui::run_session_archive_command(
                 codex_tui::SessionArchiveAction::Archive,
-                cmd,
-                interactive,
-                root_config_overrides.clone(),
-                root_remote.clone(),
-                root_remote_auth_token_env.clone(),
-                arg0_paths.clone(),
+                target,
+                options,
             )
-            .await?;
+            .await
+            .map_err(|err| anyhow::anyhow!("{err}"))?;
             println!("{output}");
         }
         Some(Subcommand::Queue(cmd)) => {
@@ -1790,16 +1807,10 @@ async fn dispatch_cli(
         }
         Some(Subcommand::Delete(DeleteCommand { session, force })) => {
             let action = delete_action(&session.target, force)?;
-            let output = run_session_archive_cli_command(
-                action,
-                session,
-                interactive,
-                root_config_overrides.clone(),
-                root_remote.clone(),
-                root_remote_auth_token_env.clone(),
-                arg0_paths.clone(),
-            )
-            .await?;
+            let (target, options) = session_options(session, interactive)?;
+            let output = codex_tui::run_session_archive_command(action, target, options)
+                .await
+                .map_err(|err| anyhow::anyhow!("{err}"))?;
             println!("{output}");
         }
         Some(Subcommand::MigrateRollouts(command)) => {
@@ -1824,16 +1835,14 @@ async fn dispatch_cli(
             .await?;
         }
         Some(Subcommand::Unarchive(cmd)) => {
-            let output = run_session_archive_cli_command(
+            let (target, options) = session_options(cmd, interactive)?;
+            let output = codex_tui::run_session_archive_command(
                 codex_tui::SessionArchiveAction::Unarchive,
-                cmd,
-                interactive,
-                root_config_overrides.clone(),
-                root_remote.clone(),
-                root_remote_auth_token_env.clone(),
-                arg0_paths.clone(),
+                target,
+                options,
             )
-            .await?;
+            .await
+            .map_err(|err| anyhow::anyhow!("{err}"))?;
             println!("{output}");
         }
         Some(Subcommand::Fork(ForkCommand {
@@ -2171,6 +2180,7 @@ fn profile_v2_for_subcommand<'a>(
         | Subcommand::Review(_)
         | Subcommand::Resume(_)
         | Subcommand::Queue(_)
+        | Subcommand::Export(_)
         | Subcommand::Archive(_)
         | Subcommand::Delete(_)
         | Subcommand::Unarchive(_)
@@ -2491,9 +2501,11 @@ fn reject_unsupported_worktree_for_subcommand(
         Some(Subcommand::Exec(command)) => command.shared.worktree,
         Some(Subcommand::Resume(command)) => command.config_overrides.0.shared.worktree,
         Some(Subcommand::Fork(command)) => command.config_overrides.0.shared.worktree,
-        Some(Subcommand::Archive(command)) | Some(Subcommand::Unarchive(command)) => {
-            command.config_overrides.shared.worktree
-        }
+        Some(
+            Subcommand::Export(command)
+            | Subcommand::Archive(command)
+            | Subcommand::Unarchive(command),
+        ) => command.config_overrides.shared.worktree,
         Some(Subcommand::Delete(command)) => command.session.config_overrides.shared.worktree,
         Some(Subcommand::Queue(command)) => command.config_overrides.shared.worktree,
         _ => false,
@@ -2565,6 +2577,7 @@ fn unsupported_subcommand_name_for_strict_config(
         | Some(Subcommand::ExecServer(_))
         | Some(Subcommand::Resume(_))
         | Some(Subcommand::Queue(_))
+        | Some(Subcommand::Export(_))
         | Some(Subcommand::Archive(_))
         | Some(Subcommand::Delete(_))
         | Some(Subcommand::Unarchive(_))
@@ -3234,6 +3247,26 @@ enabled = true
                 .as_deref(),
             Some("work")
         );
+    }
+
+    #[test]
+    fn export_parses_session_options() {
+        let cli = MultitoolCli::try_parse_from([
+            "codex",
+            "export",
+            "Design review",
+            "--remote",
+            "ws://127.0.0.1:8766",
+            "--strict-config",
+        ])
+        .expect("parse export");
+        let Some(Subcommand::Export(cmd)) = cli.subcommand else {
+            panic!("expected export subcommand");
+        };
+        assert_eq!(cmd.target, "Design review");
+        assert_eq!(cmd.remote.remote.as_deref(), Some("ws://127.0.0.1:8766"));
+        assert!(cmd.config_overrides.strict_config);
+        assert!(MultitoolCli::try_parse_from(["codex", "export"]).is_err());
     }
 
     #[test]
