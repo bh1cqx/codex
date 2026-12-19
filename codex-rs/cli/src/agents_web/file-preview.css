@@ -130,6 +130,12 @@
   min-width: 0;
   font: inherit;
 }
+#diff-find-lines {
+  width: auto;
+  max-width: 100%;
+  color: var(--ink);
+  font: inherit;
+}
 #diff-find-count,
 #file-preview-find-count {
   flex: 1 1 5em;
