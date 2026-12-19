@@ -369,8 +369,9 @@ fn merge_persisted_resume_metadata(
     }
 }
 
-fn normalize_thread_list_cwd_filters(
+fn normalize_thread_cwd_filters(
     cwd: Option<ThreadListCwdFilter>,
+    method: &str,
 ) -> Result<Option<Vec<PathBuf>>, JSONRPCErrorError> {
     let Some(cwd) = cwd else {
         return Ok(None);
@@ -384,9 +385,7 @@ fn normalize_thread_list_cwd_filters(
     for cwd in cwds {
         let cwd = AbsolutePathBuf::relative_to_current_dir(cwd.as_str())
             .map(AbsolutePathBuf::into_path_buf)
-            .map_err(|err| {
-                invalid_params(format!("invalid thread/list cwd filter `{cwd}`: {err}"))
-            })?;
+            .map_err(|err| invalid_params(format!("invalid {method} cwd filter `{cwd}`: {err}")))?;
         normalized_cwds.push(cwd);
     }
 
@@ -3120,7 +3119,7 @@ impl ThreadRequestProcessor {
                 }
             }
         }
-        let cwd_filters = normalize_thread_list_cwd_filters(cwd)?;
+        let cwd_filters = normalize_thread_cwd_filters(cwd, "thread/list")?;
         if include_attached_threads
             && search_term
                 .as_ref()
@@ -3270,6 +3269,7 @@ impl ThreadRequestProcessor {
             sort_direction,
             source_kinds,
             archived,
+            cwd,
             search_term,
         } = params;
         let search_term = search_term.trim().to_string();
@@ -3283,6 +3283,8 @@ impl ThreadRequestProcessor {
                 "thread/search/stream searchTerm exceeds {MAX_STREAM_SEARCH_TERM_BYTES} UTF-8 bytes"
             )));
         }
+        let cwd_filters = normalize_thread_cwd_filters(cwd, "thread/search")?;
+        let cwd_filter_applied = cwd_filters.is_some();
         let requested_page_size = limit
             .map(|value| value as usize)
             .unwrap_or(THREAD_LIST_DEFAULT_LIMIT)
@@ -3334,6 +3336,7 @@ impl ThreadRequestProcessor {
                 },
                 allowed_sources,
                 source_kinds,
+                cwd_filters,
                 archived: archived.unwrap_or(false),
                 search_term,
             },
@@ -3420,6 +3423,7 @@ impl ThreadRequestProcessor {
             data = self.thread_search_rows(search_results) => data?,
         };
         Ok(ThreadSearchResponse {
+            cwd_filter_applied,
             data,
             next_cursor,
             backwards_cursor,
