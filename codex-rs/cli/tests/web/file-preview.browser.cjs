@@ -113,11 +113,21 @@ async function serve(context, origin, tickets) {
     if (target === folder + "/archive") {
       const cursor = headers["x-codex-folder-page"];
       assert(["first", "nfYg", "pfYw"].includes(cursor));
+      const filter = Buffer.from(headers["x-codex-folder-filter"], "base64url").toString();
+      if (filter) {
+        assert.equal(cursor, "first");
+        assert.equal(filter, "雪");
+        return route.fulfill({ json: {
+          path: target, name, kind: "directory", size: null, truncated: false,
+          entries: [{ name: "c雪", kind: "file" }],
+          page: { offset: 0, total: 1, previous: null, next: null, filter },
+        } });
+      }
       const last = cursor === "nfYg";
       return route.fulfill({ json: {
         path: target, name, kind: "directory", size: null, truncated: true,
         entries: (last ? ["c"] : ["a", "b"]).map(name => ({ name, kind: "file" })),
-        page: { offset: last ? 2 : 0, total: 3, previous: last ? "pfYw" : null, next: last ? null : "nfYg" },
+        page: { offset: last ? 2 : 0, total: 3, filter, previous: last ? "pfYw" : null, next: last ? null : "nfYg" },
       } });
     }
     if (target === folder)
@@ -729,6 +739,27 @@ async function verify(browser, width, capture = async () => {}) {
     await detached.locator("#file-preview-meta").filter({ hasText: "Entries 1–2 of 3" }).waitFor();
     await detached.goBack();
     await detached.locator("#file-preview-meta").filter({ hasText: "Entry 3 of 3" }).waitFor();
+    const folderFilter = detached.getByRole("searchbox", { name: "Filter folder names" });
+    await folderFilter.fill("雪");
+    await folderFilter.press("Enter");
+    await detached.locator(".preview-entries bdi").filter({ hasText: "c雪" }).waitFor();
+    assert(!new URL(detached.url()).searchParams.has("folderPage"));
+    assert.equal(new URL(detached.url()).searchParams.get("folderFilter"), "雪");
+    assert(!new URL(await detached.locator(".preview-entries a").getAttribute("href")).searchParams.has("folderFilter"));
+    await detached.reload();
+    await folderFilter.waitFor();
+    assert.equal(await folderFilter.inputValue(), "雪");
+    await open(detached.getByRole("link", { name: "Clear filter" }));
+    await detached.locator("#file-preview-meta").filter({ hasText: "Entries 1–2 of 3" }).waitFor();
+    assert(!new URL(detached.url()).searchParams.has("folderFilter"));
+    const legacy = new URL(url);
+    legacy.searchParams.set("folderFilter", "雪");
+    await detached.goto(legacy.href);
+    await detached.locator("#file-preview-notice").filter({ hasText: "Showing unfiltered entries" }).waitFor();
+    assert(await folderFilter.isDisabled());
+    await open(detached.getByRole("link", { name: "Clear filter" }));
+    await detached.locator(".preview-entries bdi").filter({ hasText: "guide.md" }).waitFor();
+    assert(await folderFilter.isHidden());
     await detached.goto(url.href);
     const preview = detached.locator("#file-preview-content");
     const guideEntry = preview.getByRole("link", { name: /guide\.md/ });
