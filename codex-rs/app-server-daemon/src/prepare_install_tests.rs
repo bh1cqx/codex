@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 use super::InstallMode;
 use super::prepare_from_package;
 use super::validate_package;
+use crate::UpdateStatus;
 use crate::release_pruning;
 use crate::settings::DaemonSettings;
 use pretty_assertions::assert_eq;
@@ -361,8 +362,8 @@ async fn explicit_selection_requires_unchanged_cli_and_pins_all_versions() {
             )
             .unwrap();
             let before = std::fs::read(previous.join("bin/codex")).unwrap();
-            assert!(
-                !prepare_from_package(
+            assert_eq!(
+                prepare_from_package(
                     &daemon,
                     &settings,
                     InstallMode::Replace,
@@ -374,7 +375,8 @@ async fn explicit_selection_requires_unchanged_cli_and_pins_all_versions() {
                     }
                 )
                 .await
-                .unwrap()
+                .unwrap(),
+                None
             );
             assert_eq!(crate::managed_install::package_root(&home), previous_root);
             assert_eq!(
@@ -502,10 +504,10 @@ async fn broken_selection_requires_explicit_repair() {
         );
     }
 
-    assert!(repair().await.unwrap());
+    assert_eq!(repair().await.unwrap(), Some(UpdateStatus::Updated));
     let pinned = current.canonicalize().unwrap();
     std::fs::remove_file(pinned.join("bin/codex")).unwrap();
-    assert!(repair().await.unwrap());
+    assert_eq!(repair().await.unwrap(), Some(UpdateStatus::Updated));
     assert!(pinned.is_dir());
     assert_eq!(
         std::fs::read(current.join("bin/codex")).unwrap(),
@@ -513,7 +515,216 @@ async fn broken_selection_requires_explicit_repair() {
     );
     let repaired = current.canonicalize().unwrap();
     std::fs::remove_file(&current).unwrap();
-    assert!(repair().await.unwrap());
+    assert_eq!(repair().await.unwrap(), Some(UpdateStatus::Updated));
     assert_eq!(current.canonicalize().unwrap(), repaired);
     assert!(!current.with_file_name("auto-update-version").exists());
+}
+
+#[tokio::test]
+async fn conditional_update_leaves_a_live_backend_and_its_package_untouched() {
+    let settings = DaemonSettings::default();
+    for legacy in [false, true] {
+        let temp = tempfile::TempDir::new().unwrap();
+        let home = temp.path().join("home");
+        let state = home.join("app-server-daemon");
+        std::fs::create_dir_all(&state).unwrap();
+        let root = if legacy {
+            std::fs::write(state.join("app-server.stderr.log"), b"").unwrap();
+            home.join("packages/standalone")
+        } else {
+            home.join("packages/app-server-daemon")
+        };
+        let selected = root.join("releases/old");
+        let installed = package(&selected, "1.0.0");
+        codex_utils_cargo_bin::write_executable(
+            &installed,
+            "#!/bin/sh\nif [ \"$3\" = --help ]; then exit 0; fi\nexec sleep 30\n",
+        )
+        .unwrap();
+        std::os::unix::fs::symlink(&selected, root.join("current")).unwrap();
+        std::fs::write(root.join("auto-update-version"), "old").unwrap();
+        let source = temp.path().join("new");
+        let bin = package(&source, "2.0.0");
+        let daemon = daemon(&home).current_installation().unwrap();
+        let pid = if legacy {
+            crate::LEGACY_PID_FILE_NAME
+        } else {
+            crate::DAEMON_PID_FILE_NAME
+        };
+        assert_eq!(daemon.pid_file, state.join(pid));
+        let backend = crate::backend::pid_backend(daemon.backend_paths(&settings));
+        backend.start().await.unwrap();
+        let before = std::fs::read(&daemon.pid_file).unwrap();
+        let result = prepare_from_package(
+            &daemon,
+            &settings,
+            InstallMode::ReplaceIfStopped,
+            Some(&source),
+            &bin,
+            |_| panic!("a live backend must defer without asking for confirmation"),
+        )
+        .await;
+        let after = std::fs::read(&daemon.pid_file);
+        let alive = backend.is_starting_or_running().await;
+        backend.stop().await.unwrap();
+        assert_eq!(result.unwrap(), Some(UpdateStatus::Deferred));
+        assert_eq!(after.unwrap(), before);
+        assert!(alive.unwrap());
+        assert_eq!(std::fs::read_link(root.join("current")).unwrap(), selected);
+        assert_eq!(
+            std::fs::read(root.join("auto-update-version")).unwrap(),
+            b"old"
+        );
+        assert_eq!(std::fs::read_dir(root.join("releases")).unwrap().count(), 1);
+        if legacy {
+            assert!(!home.join("packages/app-server-daemon/current").exists());
+        }
+    }
+}
+
+#[tokio::test]
+async fn conditional_update_rechecks_launch_reservations_after_confirmation() {
+    let temp = tempfile::TempDir::new().unwrap();
+    let home = temp.path().join("home");
+    let root = home.join("packages/app-server-daemon");
+    let selected = root.join("releases/old");
+    package(&selected, "1.0.0");
+    std::os::unix::fs::symlink(&selected, root.join("current")).unwrap();
+    std::fs::write(root.join("auto-update-version"), "old").unwrap();
+    let settings = DaemonSettings::default();
+    let daemon = daemon(&home).current_installation().unwrap();
+    let state = daemon.pid_file.parent().unwrap();
+    std::fs::create_dir_all(state).unwrap();
+    let source = temp.path().join("new");
+    let bin = package(&source, "2.0.0");
+    for name in [crate::DAEMON_PID_FILE_NAME, crate::LEGACY_PID_FILE_NAME] {
+        let pid = state.join(name);
+        let reservation = std::fs::File::create(pid.with_extension("pid.lock")).unwrap();
+        let outcome = prepare_from_package(
+            &daemon,
+            &settings,
+            InstallMode::ReplaceIfStopped,
+            Some(&source),
+            &bin,
+            |request| {
+                assert!(!request.restart_required);
+                reservation.lock()?;
+                std::fs::write(&pid, b"")?;
+                Ok(true)
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(outcome, Some(UpdateStatus::Deferred));
+        assert_eq!(std::fs::read(&pid).unwrap(), b"");
+        assert_eq!(std::fs::read_link(root.join("current")).unwrap(), selected);
+        assert_eq!(
+            std::fs::read(root.join("auto-update-version")).unwrap(),
+            b"old"
+        );
+        assert_eq!(std::fs::read_dir(root.join("releases")).unwrap().count(), 1);
+        std::fs::remove_file(&pid).unwrap();
+        assert_eq!(
+            prepare_from_package(
+                &daemon,
+                &settings,
+                InstallMode::ReplaceIfStopped,
+                Some(&source),
+                &bin,
+                |_| panic!("a lock alone reserves a launch"),
+            )
+            .await
+            .unwrap(),
+            Some(UpdateStatus::Deferred)
+        );
+        std::fs::write(&pid, b"").unwrap();
+    }
+    for confirm in [false, true] {
+        let outcome = prepare_from_package(
+            &daemon,
+            &settings,
+            InstallMode::ReplaceIfStopped,
+            Some(&source),
+            &bin,
+            |request| {
+                assert!(!request.restart_required);
+                Ok(confirm)
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(outcome, confirm.then_some(UpdateStatus::Updated));
+        assert_eq!(root.join("auto-update-version").exists(), !confirm);
+        assert_eq!(
+            std::fs::read_link(root.join("current")).unwrap() == selected,
+            !confirm
+        );
+    }
+    assert!(daemon.running_backend(&settings).await.unwrap().is_none());
+}
+
+#[tokio::test]
+async fn conditional_update_reports_invalid_packages_and_pid_records() {
+    let temp = tempfile::TempDir::new().unwrap();
+    let home = temp.path().join("home");
+    let daemon = daemon(&home).current_installation().unwrap();
+    std::fs::create_dir_all(daemon.pid_file.parent().unwrap()).unwrap();
+    let reservation = std::fs::File::create(daemon.pid_file.with_extension("pid.lock")).unwrap();
+    reservation.lock().unwrap();
+    let source = temp.path().join("source");
+    let bin = package(&source, "2.0.0");
+    let different_bin = package(&temp.path().join("other"), "3.0.0");
+    let settings = DaemonSettings::default();
+    let request = async || {
+        let daemon = daemon.current_installation().unwrap();
+        prepare_from_package(
+            &daemon,
+            &settings,
+            InstallMode::ReplaceIfStopped,
+            Some(&source),
+            &different_bin,
+            |_| panic!("invalid input must fail before confirmation"),
+        )
+        .await
+    };
+    let error = request().await.unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .contains("differs from the running executable")
+    );
+    std::fs::remove_file(source.join("codex-path/rg")).unwrap();
+    let error = request().await.unwrap_err();
+    assert!(error.to_string().contains("missing codex-path/rg"));
+    std::fs::write(&daemon.pid_file, b"invalid").unwrap();
+    let error = request().await.unwrap_err();
+    assert!(error.to_string().contains("invalid pid file contents"));
+    std::fs::remove_file(&daemon.pid_file).unwrap();
+    reservation.unlock().unwrap();
+    for record in [
+        &daemon.pid_file,
+        &daemon.pid_file.with_file_name(crate::LEGACY_PID_FILE_NAME),
+    ] {
+        std::os::unix::fs::symlink(&different_bin, record).unwrap();
+        let error = request().await.unwrap_err();
+        assert!(error.to_string().contains("cannot verify daemon PID file"));
+        std::fs::remove_file(record).unwrap();
+    }
+    package(&source, "2.0.0");
+    let error = prepare_from_package(
+        &daemon,
+        &settings,
+        InstallMode::ReplaceIfStopped,
+        Some(&source),
+        &bin,
+        |_| {
+            reservation.lock()?;
+            std::fs::write(&daemon.settings_file, r#"{"shutdownGraceSeconds":3600}"#)?;
+            Ok(true)
+        },
+    )
+    .await
+    .unwrap_err();
+    assert!(error.to_string().contains("shutdown grace must be between"));
+    assert!(!home.join("packages/app-server-daemon/current").exists());
 }
