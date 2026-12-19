@@ -331,9 +331,9 @@ impl DirectoryListing {
         false
     }
 
-    fn push(&mut self, entry: Entry) {
+    fn push(&mut self, name: &OsStr, kind: &'static str) {
         self.total += 1;
-        let key = entry.key();
+        let key = (kind != "directory", name.as_encoded_bytes());
         if let Some((group, name)) = &self.boundary {
             let boundary = (*group, name.as_slice());
             if self.backwards && key >= boundary {
@@ -361,7 +361,13 @@ impl DirectoryListing {
                 self.entries.pop();
             }
         }
-        self.entries.insert(index, entry);
+        self.entries.insert(
+            index,
+            Entry {
+                name: name.to_owned(),
+                kind,
+            },
+        );
     }
 
     fn page(&self) -> Value {
