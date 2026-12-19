@@ -150,6 +150,7 @@ async fn remove_pending_thread_metadata(
 }
 
 struct ThreadListFilters {
+    update_window: codex_state::ThreadUpdateWindow,
     account: Option<LocalHistoryAccount>,
     model_providers: Option<Vec<String>>,
     source_kinds: Option<Vec<ThreadSourceKind>>,
@@ -3071,6 +3072,8 @@ impl ThreadRequestProcessor {
             limit,
             included_thread_ids,
             excluded_thread_ids,
+            updated_since,
+            updated_before,
             sort_key,
             sort_direction,
             model_providers,
@@ -3193,6 +3196,10 @@ impl ThreadRequestProcessor {
                 store_sort_key,
                 sort_direction,
                 ThreadListFilters {
+                    update_window: codex_state::ThreadUpdateWindow {
+                        since: updated_since,
+                        before: updated_before,
+                    },
                     account: self.local_history_account(current_account_only),
                     model_providers,
                     source_kinds,
@@ -3265,6 +3272,8 @@ impl ThreadRequestProcessor {
             current_account_only,
             cursor,
             limit,
+            updated_since,
+            updated_before,
             sort_key,
             sort_direction,
             source_kinds,
@@ -3325,6 +3334,10 @@ impl ThreadRequestProcessor {
         };
         let search = self.thread_store.search_threads_observed(
             StoreSearchThreadsParams {
+                update_window: codex_state::ThreadUpdateWindow {
+                    since: updated_since,
+                    before: updated_before,
+                },
                 include_attached_threads,
                 account,
                 page_size: requested_page_size,
@@ -6686,6 +6699,7 @@ impl ThreadRequestProcessor {
         filters: ThreadListFilters,
     ) -> Result<(Vec<StoredThread>, Option<String>), JSONRPCErrorError> {
         let ThreadListFilters {
+            update_window,
             account,
             model_providers,
             source_kinds,
@@ -6734,6 +6748,7 @@ impl ThreadRequestProcessor {
             let page = self
                 .thread_store
                 .list_threads(StoreListThreadsParams {
+                    update_window,
                     page_size,
                     included_thread_ids: included_thread_ids.clone(),
                     cursor: cursor_obj.clone(),
