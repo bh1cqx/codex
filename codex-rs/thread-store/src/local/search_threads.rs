@@ -181,6 +181,40 @@ struct SearchContext<'a, 'term> {
     matcher: &'a mut RolloutSnippetMatcher<'term>,
 }
 
+/// SQLite orders the search results. Only paths found by content discovery need a filesystem probe.
+async fn search_state_page(
+    db: &codex_state::StateRuntime,
+    limit: usize,
+    filters: codex_state::ThreadFilterOptions<'_>,
+    include_attached: bool,
+    candidates: &std::collections::HashSet<PathBuf>,
+) -> ThreadStoreResult<codex_rollout::ThreadsPage> {
+    let mut page = if include_attached {
+        db.list_threads_by_relation(
+            limit,
+            codex_state::ThreadRelationFilter::IncludeAttached,
+            filters,
+        )
+        .await
+    } else {
+        db.list_threads(limit, filters).await
+    }
+    .map_err(|err| ThreadStoreError::Internal {
+        message: format!("failed to list content search candidates: {err}"),
+    })?;
+    let mut selected = Vec::new();
+    for mut row in page.items {
+        if candidates.contains(&rollout_search_path(&row.rollout_path))
+            && let Some(path) = codex_rollout::existing_rollout_path(&row.rollout_path).await
+        {
+            row.rollout_path = path;
+            selected.push(row);
+        }
+    }
+    page.items = selected;
+    Ok(page.into())
+}
+
 async fn finish_search(
     context: SearchContext<'_, '_>,
     matching_rollouts: codex_rollout::RolloutSearchMatches,
@@ -227,18 +261,43 @@ async fn finish_search(
         .map(|path| rollout_search_path(&path))
         .collect::<std::collections::HashSet<_>>();
 
+    let allowed_sources = codex_rollout::state_db::stored_session_sources(&params.allowed_sources);
     loop {
-        let page = list_rollout_threads(
-            state_db.clone(),
-            rollout_config,
-            store.config.default_model_provider_id.as_str(),
-            &scan_params,
-            page_cursor.as_ref(),
-            sort_key,
-            sort_direction,
-        )
-        .await?;
-        let page = codex_rollout::ThreadsPage::from(page);
+        let page = if let Some(db) = &state_db {
+            let anchor = codex_rollout::state_db::cursor_to_anchor(page_cursor.as_ref());
+            search_state_page(
+                db,
+                scan_page_size,
+                codex_state::ThreadFilterOptions {
+                    included_thread_ids: None,
+                    archived_only: params.archived,
+                    allowed_sources: &allowed_sources,
+                    model_providers: None,
+                    cwd_filters: None,
+                    section: None,
+                    project_id: None,
+                    anchor: anchor.as_ref(),
+                    sort_key: sort_key.into(),
+                    sort_direction: sort_direction.into(),
+                    search_term: None,
+                },
+                params.include_attached_threads,
+                &remaining_rollouts,
+            )
+            .await?
+        } else {
+            list_rollout_threads(
+                None,
+                rollout_config,
+                store.config.default_model_provider_id.as_str(),
+                &scan_params,
+                page_cursor.as_ref(),
+                sort_key,
+                sort_direction,
+            )
+            .await?
+            .into()
+        };
         let page_thread_ids: Vec<_> = page
             .items
             .iter()
