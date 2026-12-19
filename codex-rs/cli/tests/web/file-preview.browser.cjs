@@ -124,6 +124,17 @@ async function serve(context, origin, tickets) {
           })),
         },
       });
+    if (name === "field.wav" || name === "invalid.wav") {
+      assert.equal(headers["x-codex-preview-audio"], "wav");
+      return route.fulfill({
+        json: {
+          path: target, name, kind: "audio", size: 46, truncated: false,
+          dataUrl: name === "field.wav"
+            ? "data:audio/wav;base64,UklGRiYAAABXQVZFZm10IBAAAAABAAEAwF0AAIC7AAACABAAZGF0YQIAAAAAAA=="
+            : "https://example.invalid/invalid.wav",
+        },
+      });
+    }
     if (text === undefined)
       return route.fulfill({
         status: 404,
@@ -882,6 +893,19 @@ async function verify(browser, width, capture = async () => {}) {
       await detached.waitForFunction(() => window.copiedSourceLink);
       assert.equal(new URL(await detached.evaluate(() => window.copiedSourceLink)).searchParams.has("sourceLines"), false);
     }
+    const recordingPreview = new URL("/", origin);
+    recordingPreview.searchParams.set("view", "file");
+    recordingPreview.hash = "token=test";
+    recordingPreview.searchParams.set("file", folder + "/field.wav");
+    await detached.goto(recordingPreview.href);
+    const player = preview.locator('audio[aria-label="field.wav"]');
+    await player.waitFor();
+    assert(await player.evaluate(el => el.controls && el.paused && el.preload === "none"));
+    assert(await detached.getByRole("button", { name: "Download file", exact: true }).isVisible());
+    recordingPreview.searchParams.set("file", folder + "/invalid.wav");
+    await detached.goto(recordingPreview.href);
+    await preview.getByText("Download this file to open it in a compatible application.").waitFor();
+    assert.equal(await preview.locator("audio").count(), 0);
     await detached.close();
     assert.equal(
       await page.evaluate(
