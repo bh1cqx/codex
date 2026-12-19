@@ -1,6 +1,7 @@
 //! Bounded app-server transcript loading for resume, fork, and transcript views.
 
 use codex_app_server_protocol::ThreadItem;
+use serde::de::DeserializeOwned;
 use std::collections::HashMap;
 use std::collections::HashSet;
 use std::path::Path;
@@ -594,6 +595,16 @@ impl AppServerSession {
         limit: u32,
         items_view: TurnItemsView,
     ) -> impl Future<Output = Result<TurnsPage>> + use<> {
+        self.read_turns_page(thread_id, cursor, limit, items_view)
+    }
+
+    pub(crate) fn read_turns_page<T: DeserializeOwned>(
+        &mut self,
+        thread_id: ThreadId,
+        cursor: Option<String>,
+        limit: u32,
+        items_view: TurnItemsView,
+    ) -> impl Future<Output = Result<T>> + use<T> {
         let request_id = self.next_request_id();
         let handle = self.request_handle();
         async move {
