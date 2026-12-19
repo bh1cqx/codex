@@ -54,7 +54,7 @@ async function verify(browser, touch) {
         ...(position !== "start" && { startsMidLine: start > 0 && text[start - 1] !== "\n" }),
         ...(position === "window" && { endsMidLine: end < text.length && end > 0 && text[end - 1] !== "\n" }),
         ...(paging && knownSize && { textPage: {
-          start: String(start), end: String(end),
+          start: String(start), end: String(end), total: String(text.length),
           previous: start ? `before:${start}` : null,
           next: end < text.length ? `after:${end}` : null,
         } }),
@@ -143,6 +143,13 @@ async function verify(browser, touch) {
     await pane.locator("code").filter({ hasText: "poppy-0-" }).waitFor();
     await page.locator("#file-preview-notice-text").filter({ hasText: /beginning/i }).waitFor();
     assert(await next.isHidden() && await previous.isHidden());
+    const goTo = page.locator("#file-preview-goto");
+    const positionMode = panel.getByRole("button", { name: "File position", exact: true });
+    const byte = panel.getByLabel("Byte or percentage", { exact: true });
+    const line = panel.getByLabel("Line or range", { exact: true });
+    await act(goTo);
+    assert(await line.isVisible() && await positionMode.isHidden());
+    await act(panel.getByRole("button", { name: "Cancel", exact: true }));
 
     paging = true;
     await page.goto(pageUrl("after:18446744073709551615"));
@@ -158,16 +165,79 @@ async function verify(browser, touch) {
     const cited = new URL(pageUrl(null));
     cited.searchParams.set("line", "1");
     cited.searchParams.set("lineHash", createHash("sha256").update(text.slice(0, text.indexOf("\n"))).digest("hex"));
+    const limit = 2 * initial;
+    cited.searchParams.set("previewBytes", String(limit));
     await page.goto(cited.href);
     const mark = pane.locator("[data-line-target]");
     await mark.waitFor();
     const before = requests.length;
     await act(next);
-    await pane.locator("code").filter({ hasText: needle }).waitFor();
+    await pane.locator("code").filter({ hasText: `poppy-${records(limit, 2 * limit)[1]}-` }).waitFor();
     assert.equal(await mark.count(), 0);
     await page.goBack();
     await mark.waitFor();
     assert(requests.slice(before).every(req => req.regularFile === true));
+
+    async function openPosition() {
+      if (touch) await act(goTo);
+      else {
+        await goTo.focus();
+        await page.keyboard.press("Control+g");
+        assert(await line.evaluate(el => el === document.activeElement));
+      }
+      await act(positionMode);
+      assert(await byte.evaluate(el => el === document.activeElement));
+    }
+    const submit = () => touch ? act(page.locator("#file-preview-line-submit")) : byte.press("Enter");
+    await openPosition();
+    if (touch) {
+      for (const control of [byte, positionMode, page.locator("#file-preview-line-submit")]) {
+        const box = await control.boundingBox();
+        assert(box.height >= 44 && box.x >= 0 && box.x + box.width <= 320);
+      }
+    }
+    const countBeforeInvalid = requests.length, citedUrl = page.url();
+    for (const invalid of ["100.5%", String(text.length + 1), "0"]) {
+      await byte.fill(invalid);
+      await submit();
+      assert(await page.locator("#file-preview-line-error").textContent());
+      assert.equal(await byte.getAttribute("aria-invalid"), "true");
+      assert.equal(page.url(), citedUrl);
+      assert.equal(requests.length, countBeforeInvalid);
+    }
+    await byte.fill("12.5%");
+    await act(panel.getByRole("button", { name: "Line", exact: true }));
+    assert.equal(await line.inputValue(), "1");
+    await act(positionMode);
+    assert.equal(await byte.inputValue(), "12.5%");
+    await submit();
+    const offset = Math.floor(text.length / 8);
+    await code.filter({ hasText: `poppy-${records(offset, offset + limit)[1]}-` }).waitFor();
+    assert.equal(await code.textContent(), text.slice(offset, offset + limit));
+    assert.equal(new URL(page.url()).searchParams.get("textPage"), `after:${offset}`);
+    assert.equal(await mark.count(), 0);
+    await openPosition();
+    const nextOffset = 3 * initial + 7;
+    await byte.fill(String(nextOffset + 1));
+    await submit();
+    await code.filter({ hasText: `poppy-${records(nextOffset, nextOffset + limit)[1]}-` }).waitFor();
+    assert.equal(await code.textContent(), text.slice(nextOffset, nextOffset + limit));
+    assert.equal(new URL(page.url()).searchParams.get("textPage"), `after:${nextOffset}`);
+    await openPosition();
+    await byte.fill("100%");
+    await submit();
+    await code.filter({ hasText: "poppy-1999-" }).waitFor();
+    assert.equal(new URL(page.url()).searchParams.get("previewPosition"), "end");
+    await openPosition();
+    await byte.fill("1");
+    await submit();
+    await code.filter({ hasText: "poppy-0-" }).waitFor();
+    assert.equal(await mark.count(), 0);
+    assert.equal(new URL(page.url()).searchParams.get("textPage"), "after:0");
+    for (const req of requests.slice(countBeforeInvalid)) {
+      assert.equal(req.limit, limit);
+      assert.equal(req.regularFile, true);
+    }
 
     knownSize = false;
     await page.goto(pageUrl(null));
