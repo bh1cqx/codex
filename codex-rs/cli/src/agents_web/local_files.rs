@@ -59,6 +59,8 @@ mod platform;
 const MAX_PATH_BYTES: usize = 8192;
 const MEDIA_PREVIEW_BYTES: u64 = 4 * 1024 * 1024;
 const PREVIEW_BYTES: usize = 128 * 1024;
+const MAX_TEXT_PREVIEW_BYTES: usize = 1024 * 1024;
+const TEXT_PREVIEW_HEADER: &str = "x-codex-preview-text-bytes";
 const PREVIEW_REVISION_HEADER: &str = "x-codex-preview-revision";
 const DIRECTORY_ENTRIES: usize = 200;
 const ARCHIVE_DEPTH: usize = 128;
@@ -183,7 +185,9 @@ impl Target {
             }
             return preview_response(data, known, None, |_| {});
         }
-        let mut bytes = preview_prefix(&mut file)?;
+        let requested_bytes = text_preview_budget(headers)?;
+        let limit = requested_bytes.unwrap_or(PREVIEW_BYTES);
+        let mut bytes = preview_prefix(&mut file, limit)?;
         let size = metadata.len();
         let image = image::guess_format(&bytes).ok().filter(|format| {
             matches!(
@@ -231,11 +235,15 @@ impl Target {
                 );
             }
         }
-        let truncated = bytes.len() > PREVIEW_BYTES;
+        let truncated = bytes.len() > limit;
         let mut result =
             json!({"path":path,"name":name,"kind":"binary","size":size,"truncated":false});
-        if let Some((text, encoding)) = preview_text(&bytes, PREVIEW_BYTES, size, encoding) {
+        if let Some((text, encoding)) = preview_text(&bytes, limit, size, encoding) {
             result["kind"] = json!("text");
+            if let Some(requested) = requested_bytes {
+                result["textPreviewBytes"] = json!(requested);
+                result["maxTextPreviewBytes"] = json!(MAX_TEXT_PREVIEW_BYTES);
+            }
             result["truncated"] = json!(truncated);
             result["text"] = Value::Null;
             if encoding != Encoding::Utf8 {
@@ -251,10 +259,28 @@ impl Target {
     }
 }
 
-fn preview_prefix(file: &mut File) -> io::Result<Vec<u8>> {
+fn text_preview_budget(headers: &HeaderMap) -> Result<Option<usize>, Failure> {
+    let mut values = headers.get_all(TEXT_PREVIEW_HEADER).iter();
+    let Some(value) = values.next() else {
+        return Ok(None);
+    };
+    let budget = value
+        .to_str()
+        .ok()
+        .filter(|raw| raw.bytes().all(|byte| byte.is_ascii_digit()))
+        .and_then(|raw| raw.parse::<usize>().ok())
+        .filter(|size| {
+            (PREVIEW_BYTES..=MAX_TEXT_PREVIEW_BYTES).contains(size) && values.next().is_none()
+        });
+    budget.map(Some).ok_or(Failure(
+        StatusCode::BAD_REQUEST,
+        "Invalid text preview byte limit.",
+    ))
+}
+
+fn preview_prefix(file: &mut File, limit: usize) -> io::Result<Vec<u8>> {
     let mut bytes = Vec::new();
-    file.take((PREVIEW_BYTES + 2) as u64)
-        .read_to_end(&mut bytes)?;
+    file.take((limit + 2) as u64).read_to_end(&mut bytes)?;
     Ok(bytes)
 }
 
@@ -262,7 +288,7 @@ fn preview_prefix(file: &mut File) -> io::Result<Vec<u8>> {
 pub(super) async fn can_preview_text(path: PathBuf, encoding: Encoding) -> bool {
     tokio::task::spawn_blocking(move || {
         let mut target = Target::selected(path, true).ok()?;
-        let bytes = preview_prefix(&mut target.file).ok()?;
+        let bytes = preview_prefix(&mut target.file, PREVIEW_BYTES).ok()?;
         let hint = (encoding != Encoding::Utf8).then_some(encoding);
         preview_text(&bytes, PREVIEW_BYTES, target.metadata.len(), hint).map(|_| ())
     })
