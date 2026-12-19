@@ -119,6 +119,15 @@ async function verify(browser, touch) {
     await field.press("Control+f"); await query.fill("X".repeat(33000) + "k");
     await expect(count).toHaveText("1 of 1 · Line 161");
     assert.equal(await selection(), long);
+    await query.fill(reference);
+    await expect(count).toHaveText("1 of 2 · Line 31");
+    const lastStart = await field.evaluate((el, text) => el.value.lastIndexOf(text), reference);
+    await field.evaluate((el, at) => el.setSelectionRange(at, at), lastStart);
+    await hit(next); await expect(count).toHaveText("2 of 2 · Line 131");
+    await field.evaluate((el, at) => el.setSelectionRange(at, at), lastStart);
+    await hit(prev); await expect(count).toHaveText("1 of 2 · Line 31");
+    await field.evaluate(el => el.setSelectionRange(0, 0));
+    await hit(prev); await expect(count).toHaveText("2 of 2 · Line 131");
     send(1, "web/terminal/accountChanged", {}); await expect(dialog).toBeHidden();
     await expect(page.locator("#terminal-output-query")).toHaveValue(""); await expect(page.locator("#terminal-output-after")).toBeEmpty();
     await expect(page.locator("#terminal-output-text")).toHaveValue("");
