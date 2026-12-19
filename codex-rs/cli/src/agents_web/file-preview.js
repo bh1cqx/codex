@@ -1589,13 +1589,15 @@ export function installFilePreview({
       notes.push("This host cannot filter folder names. Showing unfiltered entries.");
       filterForm.hidden = false;
     }
-    if (data.truncated && !page)
-      notes.push(
-        data.kind === "directory"
-          ? `Showing ${data.entries.length} entries. Download the folder for the full listing.`
-          : data.textPreviewBytes ? `Showing the first ${byteSize(data.textPreviewBytes)} of ${byteSize(data.size)}.${nextLimit ? "" : " Download the file to read it all."}`
-          : "Showing the beginning of this file. Download the file to read it all.",
-      );
+    if (data.truncated && !page) {
+      if (data.kind === "directory") {
+        notes.push(`Showing ${data.entries.length} entries. Download the folder for the full listing.`);
+      } else if (data.textPreviewBytes) {
+        const excerpt = byteSize(data.textPreviewBytes), total = byteSize(data.size);
+        const amount = excerpt === total ? excerpt : `${excerpt} of ${total}`;
+        notes.push(`Showing the first ${amount}.${nextLimit ? "" : " Download the file to read it all."}`);
+      } else notes.push("Showing the beginning of this file. Download the file to read it all.");
+    }
     $("modes").hidden = !markdown && !delimiter && !json;
     $("modes").setAttribute("aria-label", json ? "JSON display" : markdown ? "Markdown display" : "Table display");
     $("rendered").textContent = json ? "Formatted" : delimiter ? "Table" : "Preview";
