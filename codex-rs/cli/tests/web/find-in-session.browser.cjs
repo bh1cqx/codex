@@ -580,8 +580,16 @@ async function check(browser, phone) {
 async function repeatedAttempts(browser) {
   const page = await browser.newPage();
   const owner = { ...first, historyMode: "legacy" };
-  const earlier = turn("reused", "Cobalt from the earlier attempt.");
-  const later = turn("reused", "Cobalt from the later attempt.");
+  const repeated = (text) => {
+    const entry = turn("reused", text);
+    entry.items.push({
+      type: "userMessage", id: "steer",
+      content: [{ type: "text", text: text.replace("Cobalt", "Retry") }],
+    });
+    return entry;
+  };
+  const earlier = repeated("Cobalt from the earlier attempt.");
+  const later = repeated("Cobalt from the later attempt.");
   let peer;
   try {
     await fixture([owner.id], ({ id, method, peer: socket }) => {
@@ -603,7 +611,7 @@ async function repeatedAttempts(browser) {
     await search.fill("Cobalt");
     await results.filter({ hasText: expected }).waitFor();
     async function attempt(text) {
-      const next = turn("reused", text);
+      const next = repeated(text);
       for (const [method, status] of [["turn/started", "inProgress"], ["turn/completed", "completed"]]) {
         peer.send(JSON.stringify({ method, params: { threadId: owner.id, turn: { ...next, status } } }));
       }
@@ -621,6 +629,21 @@ async function repeatedAttempts(browser) {
     await attempt("Cobalt from the third attempt.");
     await results.filter({ hasText: expected }).click();
     await checkFocus();
+    const openOutline = async () => {
+      await page.locator("#thread-actions").click();
+      await page.getByRole("menuitem", { name: "Turn outline" }).click();
+    };
+    await openOutline();
+    await search.fill("retry");
+    const prompt = results.filter({ hasText: "earlier attempt" });
+    await prompt.click();
+    await popup.waitFor({ state: "hidden" });
+    await attempt("Cobalt from another attempt.");
+    await openOutline();
+    assert.equal(await search.inputValue(), "retry");
+    assert.equal(await prompt.getAttribute("aria-selected"), "true");
+    await search.press("Escape");
+    await popup.waitFor({ state: "hidden" });
     await attempt("Cobalt from the fourth attempt.");
     await open.click();
     assert.equal(await search.inputValue(), "Cobalt");
