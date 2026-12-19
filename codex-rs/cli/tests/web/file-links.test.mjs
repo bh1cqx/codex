@@ -57,12 +57,12 @@ test("a terminal click resolves the local reference under that cell", () => {
 
 test("terminal references keep literal filenames and resolve compiler and stack locations", () => {
   for (const [input, path, range = {}] of [
-    ["/work tree/log%20name#part.rs:12:5", "/work tree/log%20name#part.rs", { line: 12 }],
+    ["/work tree/log%20name#part.rs:12:5", "/work tree/log%20name#part.rs", { line: 12, column: 5 }],
     ['"src/my file.rs":11–14', "src/my file.rs", { line: 11, endLine: 14 }],
-    ["--> src/main.rs:8:3", "src/main.rs", { line: 8 }],
-    ["src/main.rs:8:3: error: missing item", "src/main.rs", { line: 8 }],
-    [String.raw`at load (C:\work tree\src\a.ts:24:8)`, String.raw`C:\work tree\src\a.ts`, { line: 24 }],
-    ["file:///C:/my%20file.js#L3C2-L5C8", "C:/my file.js", { line: 3, endLine: 5 }],
+    ["--> src/main.rs:8:3", "src/main.rs", { line: 8, column: 3 }],
+    ["src/main.rs:8:3: error: missing item", "src/main.rs", { line: 8, column: 3 }],
+    [String.raw`at load (C:\work tree\src\a.ts:24:8)`, String.raw`C:\work tree\src\a.ts`, { line: 24, column: 8 }],
+    ["file:///C:/my%20file.js#L3C2-L5C8", "C:/my file.js", { line: 3, column: 2, endLine: 5, endColumn: 8 }],
     ["Makefile:9", "Makefile", { line: 9 }], ["./127.0.0.1:2", "./127.0.0.1", { line: 2 }],
     [".gitignore", ".gitignore"], ["a%20b.txt", "a%20b.txt"],
   ]) assert.deepEqual(terminalFileReference(input), { path, ...range }, input);
@@ -104,15 +104,13 @@ test("whole prose tokens preserve balanced path characters, Windows drives and r
       "[id]/route.rs#L42C5-L44C10;",
       "[id]/route.rs#L42C5-L44C10",
       "/repo/[id]/route.rs",
-      42,
-      44,
+      42, 44, 5, 10,
     ],
     [
       String.raw`"C:\work\logs\main.rs:5:2-7:9".`,
       String.raw`C:\work\logs\main.rs:5:2-7:9`,
       "C:/work/logs/main.rs",
-      5,
-      7,
+      5, 7, 2, 9,
     ],
     ["C:/work/io.c:4-4", "C:/work/io.c:4-4", "C:/work/io.c", 4, undefined],
     [
@@ -148,16 +146,15 @@ test("whole prose tokens preserve balanced path characters, Windows drives and r
       "'./src/C#/f:7:2-7:5'",
       "./src/C#/f:7:2-7:5",
       "/repo/src/C#/f",
-      7,
-      undefined,
+      7, 7, 2, 5,
     ],
   ];
-  for (const [source, label, path, line, endLine] of cases) {
+  for (const [source, label, path, line, endLine, column, endColumn] of cases) {
     const spans = [...proseFileRanges(source, "/repo")];
     assert.equal(spans.length, 1, source);
     const [span] = spans;
     assert.equal(source.slice(span.start, span.end), label);
-    assert.deepEqual(span.target, { path, line, ...(endLine && { endLine }) });
+    assert.deepEqual(span.target, { path, line, ...(column && { column }), ...(endLine && { endLine }), ...(endColumn && { endColumn }) });
   }
   for (const source of [
     "https://example.invalid/src/report.rs:3-6",
@@ -200,6 +197,7 @@ test("resolves local links from the session or containing document and decodes e
     {
       path: "/project/source/a%20b.rs",
       line: 2,
+      column: 3,
       endLine: 5,
     },
   );
@@ -212,6 +210,7 @@ test("resolves local links from the session or containing document and decodes e
     {
       path: "/reports/my file.md",
       line: 12,
+      column: 3,
     },
   );
   assert.deepEqual(resolveLocalLink("~/.config/", base), { path: "~/.config" });
@@ -245,7 +244,7 @@ test("keeps internet and remote host addresses out of local file previews", () =
 });
 
 test("opens the complete line range in a local source citation", () => {
-  for (const suffix of [":42-44", ":42–44", ":42:5-44:10", "#L42-L44"]) {
+  for (const [suffix, columns] of [[":42-44"], [":42–44"], [":42:5-44:10", { column: 5, endColumn: 10 }], ["#L42-L44"]]) {
     for (const [href, path] of [
       ["Makefile", "/repo/Makefile"],
       ["src/tool.rs", "/repo/src/tool.rs"],
@@ -256,9 +255,12 @@ test("opens the complete line range in a local source citation", () => {
         path,
         line: 42,
         endLine: 44,
+        ...columns,
       });
     }
   }
+  assert.deepEqual(terminalFileAt("src/a.rs:12:6", 3).target, { path: "src/a.rs", line: 12, column: 6 });
+  assert.deepEqual(resolveLocalLink("a.rs:4:2-4", "/repo"), { path: "/repo/a.rs", line: 4, column: 2, endLine: 4 });
   assert.deepEqual(resolveLocalLink("a.rs:42-42", "/repo"), {
     path: "/repo/a.rs",
     line: 42,
