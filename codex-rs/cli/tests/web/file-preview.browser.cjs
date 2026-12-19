@@ -14,6 +14,7 @@ const folder = `${cwd}/notes`;
 const plainMarkdown = `${folder}/prose.md`;
 const truncatedFile = `${folder}/large.txt`;
 const longFile = `${folder}/monthly.txt`;
+const reportJson = `${folder}/report.json`;
 const longText = "values\n".repeat(40000) + "final record\n";
 const texts = new Map([
   [
@@ -30,6 +31,7 @@ const texts = new Map([
   ],
   [data, "region,count\nnorth,12\nsouth,8\nQuébec,4\n"],
   [plainMarkdown, "An introduction without headings.\n"],
+  [reportJson, '{"total":9007199254740993,"total":1.20e1000,"values":[{},[]]}'],
   [truncatedFile, "Complete first line\nPartial last line"],
   [outside, "Published\n**report**\n===\n\nThe recorded sample has **20 rows**.\n\n---"],
 ]);
@@ -986,6 +988,25 @@ async function verify(browser, width, capture = async () => {}) {
     assert(await more.isHidden());
     await detached.goBack();
     await expandedLine.waitFor();
+    const jsonUrl = new URL(url);
+    jsonUrl.search = new URLSearchParams({ view: "file", file: reportJson });
+    await detached.goto(jsonUrl.href);
+    const jsonText = preview.locator("pre[data-formatted]");
+    await jsonText.waitFor();
+    assert.equal(await jsonText.textContent(),
+      '{\n  "total": 9007199254740993,\n  "total": 1.20e1000,\n  "values": [\n    {},\n    []\n  ]\n}');
+    await selectSource(4, 9);
+    await open(share);
+    await detached.waitForFunction(() => window.copiedSourceLink);
+    const jsonLink = new URL(await detached.evaluate(() => window.copiedSourceLink));
+    assert.equal(jsonLink.searchParams.has("sourceLines"), false);
+    await open(detached.getByRole("button", { name: "Source", exact: true }));
+    assert.equal(await preview.locator("pre").textContent(), texts.get(reportJson));
+    jsonUrl.searchParams.set("line", "1");
+    jsonUrl.searchParams.set("column", "3");
+    await detached.goto(jsonUrl.href);
+    await marked.waitFor();
+    assert.equal(await marked.textContent(), "t");
     const tableUrl = new URL(url);
     tableUrl.search = new URLSearchParams({ view: "file", file: data });
     await detached.goto(tableUrl.href);
