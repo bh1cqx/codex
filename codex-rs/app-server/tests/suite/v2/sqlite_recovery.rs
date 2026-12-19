@@ -236,6 +236,8 @@ async fn state_recovery_restores_saved_threads() -> Result<()> {
         .await?;
     let request = server
         .send_thread_list_request(ThreadListParams {
+            updated_since: None,
+            updated_before: None,
             include_attached_threads: false,
             current_account_only: false,
             included_thread_ids: None,
