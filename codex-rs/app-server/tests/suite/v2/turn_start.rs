@@ -5142,6 +5142,8 @@ async fn direct_input_to_multi_agent_v2_subagent_is_rejected(
         .request(|request_id| ClientRequest::ThreadList {
             request_id,
             params: codex_app_server_protocol::ThreadListParams {
+                updated_since: None,
+                updated_before: None,
                 include_attached_threads: false,
                 current_account_only: false,
                 included_thread_ids: None,
