@@ -188,6 +188,8 @@ fn list_params(
     limit: u32,
 ) -> ThreadListParams {
     ThreadListParams {
+        updated_since: None,
+        updated_before: None,
         include_attached_threads: false,
         current_account_only: false,
         included_thread_ids: None,
@@ -280,6 +282,8 @@ impl SourcePages {
                 }
                 Query::Content(term) => {
                     let params = ThreadSearchParams {
+                        updated_since: None,
+                        updated_before: None,
                         include_attached_threads: false,
                         current_account_only: false,
                         cursor: self.cursor.clone(),

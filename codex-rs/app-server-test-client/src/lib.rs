@@ -1168,6 +1168,8 @@ async fn thread_list(endpoint: &Endpoint, config_overrides: &[String], limit: u3
         println!("< initialize response: {initialize:?}");
 
         let response = client.thread_list(ThreadListParams {
+            updated_since: None,
+            updated_before: None,
             include_attached_threads: false,
             current_account_only: false,
             included_thread_ids: None,

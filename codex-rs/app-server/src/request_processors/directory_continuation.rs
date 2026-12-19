@@ -619,6 +619,7 @@ impl ThreadRequestProcessor {
             let attached = self
                 .thread_store
                 .list_threads(StoreListThreadsParams {
+                    update_window: Default::default(),
                     included_thread_ids: None,
                     page_size: 100,
                     cursor,
