@@ -19,6 +19,7 @@ use crate::app_server_session::AppServerSession;
 use crate::app_server_session::ThreadParamsMode;
 use crate::legacy_core::config::Config;
 use crate::legacy_core::config::ConfigBuilder;
+use crate::session_export_command::export_session;
 use crate::session_queue_commands::run_session_queue_action_with_app_server;
 use crate::tests::start_test_embedded_app_server;
 
@@ -372,6 +373,137 @@ async fn session_commands_require_unique_explicit_exec_names() -> color_eyre::Re
 }
 
 #[tokio::test]
+async fn export_reads_active_and_archived_sessions_by_uuid_and_label() -> color_eyre::Result<()> {
+    let temp_dir = TempDir::new()?;
+    let config = build_config(&temp_dir).await?;
+    let runtime = state_runtime(&config).await?;
+    let mut server = start_app_server(config.clone()).await?;
+    for (label, archived) in [("current ledger", false), ("past ledger", true)] {
+        let id = ThreadId::new();
+        let path = write_rollout(
+            &config,
+            id,
+            archived,
+            "2025-02-01T10:00:00Z",
+            label,
+            SessionSource::Cli,
+        )?;
+        runtime
+            .upsert_thread(&thread_metadata(&config, id, path.clone(), label, archived))
+            .await
+            .map_err(std::io::Error::other)?;
+        let original = std::fs::read(&path)?;
+        for target in [id.to_string(), label.to_string()] {
+            let text = export_session(&mut server, config.codex_home.as_path(), &target).await?;
+            assert_eq!(
+                text,
+                format!("# Codex conversation\n\n## User\n\n{label}\n")
+            );
+        }
+        assert_eq!(std::fs::read(&path)?, original);
+        let record = runtime
+            .get_thread(id)
+            .await
+            .map_err(std::io::Error::other)?
+            .expect("saved metadata");
+        assert_eq!(record.archived_at.is_some(), archived);
+    }
+    let missing = export_session(&mut server, config.codex_home.as_path(), "unlisted ledger")
+        .await
+        .unwrap_err();
+    assert!(
+        missing
+            .to_string()
+            .contains("No active or archived session found")
+    );
+    server.shutdown().await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn export_rejects_changed_history_and_uses_server_display_settings() -> color_eyre::Result<()>
+{
+    use codex_app_server_client::AppServerClient;
+    use codex_app_server_client::CloudClient;
+    use codex_app_server_client::CloudOperation;
+    use codex_app_server_protocol::ClientRequest;
+    use codex_app_server_protocol::TurnItemsView;
+    use serde_json::json;
+
+    let (client, mut requests, _events) = CloudClient::channel(1);
+    let mut server = AppServerSession::new(
+        crate::backend_id::BackendId::new(),
+        AppServerClient::Cloud(client),
+        ThreadParamsMode::Remote,
+    );
+    let id = ThreadId::new();
+    let cwd = r"C:\Users\reader";
+    let replies = tokio::spawn(async move {
+        for (show_raw, changed) in [(false, false), (true, false), (false, true)] {
+            let mut boundaries = 0;
+            while boundaries < 2 {
+                let request = requests.recv().await.expect("request");
+                let CloudOperation::Request(rpc) = request.operation else {
+                    panic!("expected a read request");
+                };
+                let result = match *rpc {
+                    ClientRequest::ThreadRead { params, .. } => {
+                        assert!(!params.include_turns);
+                        json!({"thread":{"id":id,"sessionId":id,"preview":"","ephemeral":false,
+                            "modelProvider":"fixture","createdAt":1,"updatedAt":2,"status":{"type":"idle"},
+                            "cwd":cwd,"cliVersion":"test","source":"cli","historyMode":"paginated","turns":[]}})
+                    }
+                    ClientRequest::ConfigRead { params, .. } => {
+                        assert_eq!(params.cwd.as_deref(), Some(cwd));
+                        assert!(!params.include_layers);
+                        if show_raw {
+                            json!({"config":{"show_raw_agent_reasoning":true}})
+                        } else {
+                            json!({"config":{}})
+                        }
+                    }
+                    ClientRequest::ThreadTurnsList { params, .. } => match params.items_view {
+                        Some(TurnItemsView::NotLoaded) => {
+                            boundaries += 1;
+                            json!({"data":[{"id":"newer"}],"nextCursor":"prior","backwardsCursor":"last",
+                                "itemsRevision":if changed && boundaries == 2 {"after"} else {"before"}})
+                        }
+                        Some(TurnItemsView::Full) if params.cursor.is_none() => json!({
+                            "data":[{"id":"newer","status":"completed","items":[{"type":"reasoning",
+                                "id":"r","summary":[],"content":["detailed reasoning"]},
+                                {"type":"agentMessage","id":"a","text":"**Finished**"}]}],
+                            "nextCursor":"prior"
+                        }),
+                        Some(TurnItemsView::Full) if params.cursor.as_deref() == Some("prior") => {
+                            json!({
+                                "data":[{"id":"older","status":"failed","error":{"message":"Recorded failure"},"items":[]}],
+                                "nextCursor":null
+                            })
+                        }
+                        _ => panic!("unexpected history page"),
+                    },
+                    _ => panic!("unexpected request in saved conversation export"),
+                };
+                request.response.send(Ok(Ok(result))).unwrap();
+            }
+        }
+    });
+    let temp = TempDir::new()?;
+    for show_raw in [false, true] {
+        let markdown = export_session(&mut server, temp.path(), &id.to_string()).await?;
+        assert!(markdown.contains("Recorded failure"));
+        assert!(markdown.ends_with("## Assistant\n\n**Finished**\n"));
+        assert_eq!(markdown.contains("detailed reasoning"), show_raw);
+    }
+    let error = export_session(&mut server, temp.path(), &id.to_string())
+        .await
+        .unwrap_err();
+    assert!(error.to_string().contains("changed during export"));
+    replies.await?;
+    Ok(())
+}
+
+#[tokio::test]
 async fn delete_refuses_same_label_in_active_and_archived_sessions() -> color_eyre::Result<()> {
     let temp_dir = TempDir::new()?;
     let config = build_config(&temp_dir).await?;
@@ -403,6 +535,10 @@ async fn delete_refuses_same_label_in_active_and_archived_sessions() -> color_ey
     }
 
     let mut app_server = start_app_server(config.clone()).await?;
+    let error = export_session(&mut app_server, config.codex_home.as_path(), "preview text")
+        .await
+        .expect_err("a label shared by active and archived sessions is ambiguous");
+    assert!(error.to_string().contains("Multiple sessions match"));
     let error = run_session_archive_action_with_app_server(
         &mut app_server,
         config.codex_home.as_path(),
