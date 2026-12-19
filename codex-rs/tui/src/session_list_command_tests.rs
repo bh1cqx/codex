@@ -98,6 +98,7 @@ async fn merges_short_pages_and_falls_back_only_for_an_older_source_enum() -> co
                     &mut server,
                     archived,
                     &Query::Titles(Some("notes".into())),
+                    None,
                     limit,
                 )
                 .await?;
@@ -180,6 +181,7 @@ async fn content_search_keeps_server_snippets_with_their_threads() -> color_eyre
             &mut server,
             archived,
             &Query::Content("deep sample".into()),
+            None,
             Some(2),
         )
         .await?;
@@ -217,9 +219,15 @@ async fn unsupported_content_search_does_not_become_a_title_search() -> color_ey
             .unwrap();
         assert!(requests.recv().await.is_none());
     });
-    let err = list_sessions(&mut server, false, &Query::Content("match".into()), None)
-        .await
-        .unwrap_err();
+    let err = list_sessions(
+        &mut server,
+        false,
+        &Query::Content("match".into()),
+        None,
+        None,
+    )
+    .await
+    .unwrap_err();
     assert!(
         err.to_string()
             .contains("does not support saved conversation content search")
@@ -256,7 +264,7 @@ async fn ignores_children_duplicates_and_empty_pages_and_rejects_repeated_cursor
                 command.response.send(Ok(Ok(response))).unwrap();
             }
         });
-        let result = list_sessions(&mut server, false, &Query::Titles(None), None).await;
+        let result = list_sessions(&mut server, false, &Query::Titles(None), None, None).await;
         if cycle {
             assert!(result.unwrap_err().to_string().contains("repeated"));
         } else {
@@ -266,5 +274,130 @@ async fn ignores_children_duplicates_and_empty_pages_and_rejects_repeated_cursor
         }
         job.await?;
     }
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_confirmed_remote_directory_uses_the_saved_search_page_directly() -> color_eyre::Result<()>
+{
+    use codex_app_server_protocol::ThreadListCwdFilter;
+
+    let (client, mut requests, _events) = CloudClient::channel(1);
+    let mut server = AppServerSession::new(
+        crate::backend_id::BackendId::new(),
+        AppServerClient::Cloud(client),
+        ThreadParamsMode::Remote,
+    );
+    let alias = r"C:\remote\link";
+    let task = tokio::spawn(async move {
+        let command = requests.recv().await.unwrap();
+        let CloudOperation::Request(rpc) = command.operation else {
+            panic!("expected a scoped content search")
+        };
+        let ClientRequest::ThreadSearch { params, .. } = *rpc else {
+            panic!("expected thread/search")
+        };
+        assert_eq!(params.cwd, Some(ThreadListCwdFilter::One(alias.into())));
+        let response = json!({"data":[{"thread":row(3,3,json!("exec")), "snippet":"native hit"}],
+            "nextCursor":"older","cwdFilterApplied":true});
+        command.response.send(Ok(Ok(response))).unwrap();
+        assert!(
+            requests.recv().await.is_none(),
+            "a scoped page at its limit is complete"
+        );
+    });
+    let rows = list_sessions(
+        &mut server,
+        false,
+        &Query::Content("hit".into()),
+        Some(alias),
+        Some(1),
+    )
+    .await?;
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].cwd, r"C:\notes");
+    assert_eq!(rows[0].snippet.as_deref(), Some("native hit"));
+    drop(server);
+    task.await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn verifies_every_unconfirmed_hit_and_keeps_paging_to_the_directory_limit()
+-> color_eyre::Result<()> {
+    use codex_app_server_protocol::ThreadListCwdFilter;
+
+    let (client, mut requests, _events) = CloudClient::channel(2);
+    let mut server = AppServerSession::new(
+        crate::backend_id::BackendId::new(),
+        AppServerClient::Cloud(client),
+        ThreadParamsMode::Remote,
+    );
+    let alias = "../link";
+    let job = tokio::spawn(async move {
+        let mut calls = Vec::new();
+        let mut out_of_directory = row(0, 5, json!("cli"));
+        out_of_directory["cwd"] = json!(alias);
+        let target = row(1, 4, json!({"custom":"chatgpt"}));
+        let second = row(2, 3, json!("exec"));
+        while let Some(command) = requests.recv().await {
+            let CloudOperation::Request(rpc) = command.operation else {
+                panic!("only metadata queries expected")
+            };
+            let page = match *rpc {
+                ClientRequest::ThreadSearch { params, .. } => {
+                    assert_eq!(params.cwd, Some(ThreadListCwdFilter::One(alias.into())));
+                    assert_eq!(params.archived, Some(true));
+                    calls.push("search");
+                    if params.cursor.is_none() {
+                        assert_eq!(params.limit, Some(1));
+                        json!({"data":[{"thread":out_of_directory,"snippet":"outside"}],"nextCursor":"search2"})
+                    } else {
+                        assert_eq!(params.limit, Some(100));
+                        assert_eq!(params.cursor.as_deref(), Some("search2"));
+                        json!({"data":[{"thread":target,"snippet":"inside 😃"},{"thread":second,"snippet":"later"}]})
+                    }
+                }
+                ClientRequest::ThreadList { params, .. } => {
+                    assert_eq!(params.cwd, Some(ThreadListCwdFilter::One(alias.into())));
+                    assert_eq!(params.archived, Some(true));
+                    assert_eq!(params.search_term, None);
+                    let ids = params
+                        .included_thread_ids
+                        .expect("same requested membership IDs on both pages");
+                    assert_eq!(
+                        ids,
+                        vec![out_of_directory["id"].as_str().unwrap().to_owned()]
+                    );
+                    calls.push("list");
+                    // The old list server ignores includedThreadIds, but resolves the alias and pages the directory.
+                    if params.cursor.is_none() {
+                        json!({"data":[second],"nextCursor":"members2"})
+                    } else {
+                        assert_eq!(params.cursor.as_deref(), Some("members2"));
+                        json!({"data":[target]})
+                    }
+                }
+                _ => panic!("unexpected request"),
+            };
+            command.response.send(Ok(Ok(page))).unwrap();
+        }
+        calls
+    });
+    let rows = list_sessions(
+        &mut server,
+        true,
+        &Query::Content("inside".into()),
+        Some(alias),
+        Some(1),
+    )
+    .await?;
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].id, "00000000-0000-4000-8000-000000000001");
+    assert_eq!(rows[0].cwd, r"C:\notes");
+    assert_eq!(rows[0].preview, "original preview");
+    assert_eq!(rows[0].snippet.as_deref(), Some("inside 😃"));
+    drop(server);
+    assert_eq!(job.await?, ["search", "list", "list", "search"]);
     Ok(())
 }
