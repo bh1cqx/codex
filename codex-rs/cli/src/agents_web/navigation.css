@@ -208,7 +208,8 @@
   white-space: nowrap;
 }
 #navigator-date-filter {
-  margin-inline-start: 0;
+  align-self: flex-start;
+  margin: 4px 0;
 }
 #navigator-date-filter[data-active] {
   color: var(--accent);
