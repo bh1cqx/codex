@@ -185,30 +185,27 @@ fn dot(name: &CStr) -> bool {
     name.to_bytes() == b"." || name.to_bytes() == b".."
 }
 
-pub(super) fn listing(file: &File, _: &Path) -> io::Result<(Vec<Entry>, bool)> {
-    let mut entries = Vec::new();
+pub(super) fn listing(file: &File, _: &Path, page: &mut DirectoryListing) -> io::Result<()> {
     for entry in Dir::read_from(file)? {
         let entry = entry?;
         let name = entry.file_name();
         if dot(name) {
             continue;
         }
-        if entries.len() == DIRECTORY_ENTRIES {
-            sort_entries(&mut entries);
-            return Ok((entries, true));
+        if page.full_legacy_page() {
+            break;
         }
         let file_type = if entry.file_type() == FileType::Unknown {
             child_type(file, name)?
         } else {
             entry.file_type()
         };
-        entries.push(Entry {
-            name: name.to_string_lossy().into_owned(),
+        page.push(Entry {
+            name: OsStr::from_bytes(name.to_bytes()).to_owned(),
             kind: kind(file_type),
         });
     }
-    sort_entries(&mut entries);
-    Ok((entries, false))
+    Ok(())
 }
 
 pub(super) fn archive(writer: &mut impl Write, target: Target) -> io::Result<()> {
