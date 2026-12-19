@@ -97,6 +97,13 @@
   min-width: 34px;
   padding: 0;
 }
+.file-preview-tools .file-section {
+  min-width: 44px;
+  padding-inline: 0;
+}
+#file-preview-text-next .icon {
+  transform: rotate(180deg);
+}
 #file-preview-download .icon {
   display: none;
 }
