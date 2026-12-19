@@ -719,6 +719,46 @@ async fn directory_pages_reach_every_entry_in_both_directions() -> anyhow::Resul
     Ok(())
 }
 
+#[test]
+fn fast_name_matching_agrees_with_canonical_caseless_substrings() {
+    let queries = [
+        "",
+        "x",
+        "SS",
+        "ß",
+        "fi",
+        "ﬁ",
+        "K",
+        "K",
+        "É",
+        "e\u{301}",
+        "�",
+        ".",
+        "_90Z",
+        "TOO-LONG-TO-FIT",
+    ];
+    for name in [
+        "",
+        "a",
+        "File-TEST-90z.01",
+        "KELVIN",
+        "ss",
+        "PREFIX_90z",
+        "ßﬁ",
+        "Cafe\u{301} K",
+        "bad�",
+    ] {
+        for query in queries {
+            let query = fold_name(query);
+            assert_eq!(
+                matches_name(OsStr::new(name), &query),
+                fold_name(name).contains(&query),
+                "{name:?} {query:?}"
+            );
+        }
+    }
+}
+
 #[tokio::test]
 async fn directory_filters_match_names_before_paging_and_preserve_native_spelling()
 -> anyhow::Result<()> {
