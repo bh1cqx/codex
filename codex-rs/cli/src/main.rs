@@ -707,6 +707,9 @@ enum AppServerDaemonSubcommand {
         /// Copy and pin this CLI package.
         #[arg(long)]
         from_cli: bool,
+        /// Defer package replacement while the managed daemon is running or starting.
+        #[arg(long, requires = "from_cli")]
+        if_stopped: bool,
         /// Confirm replacing the daemon package without an interactive prompt.
         #[arg(short = 'y', long, requires = "from_cli")]
         yes: bool,
@@ -1606,12 +1609,17 @@ async fn dispatch_cli(
                     }
                     AppServerDaemonSubcommand::Update {
                         from_cli: true,
+                        if_stopped,
                         yes,
                     } => {
-                        let result = codex_app_server_daemon::update_from_cli(|request| {
+                        let confirm = |request: &codex_app_server_daemon::InstallRequest| {
                             daemon_install::confirm_install(request, yes)
-                        })
-                        .await;
+                        };
+                        let result = if if_stopped {
+                            codex_app_server_daemon::update_from_cli_if_stopped(confirm).await
+                        } else {
+                            codex_app_server_daemon::update_from_cli(confirm).await
+                        };
                         daemon_telemetry::record_command(
                             &root_config_overrides,
                             analytics_default_enabled,
@@ -4900,6 +4908,31 @@ enabled = true
             app_server.subcommand,
             Some(AppServerSubcommand::Proxy(AppServerProxyCommand {
                 socket_path: None
+            }))
+        ));
+    }
+
+    #[test]
+    fn daemon_update_if_stopped_requires_the_cli_package_source() {
+        let args = ["codex", "app-server", "daemon", "update", "--if-stopped"];
+        assert!(MultitoolCli::try_parse_from(args).is_err());
+        assert!(matches!(
+            app_server_from_args(&[
+                "codex",
+                "app-server",
+                "daemon",
+                "update",
+                "--from-cli",
+                "--if-stopped",
+                "--yes"
+            ])
+            .subcommand,
+            Some(AppServerSubcommand::Daemon(AppServerDaemonCommand {
+                subcommand: AppServerDaemonSubcommand::Update {
+                    from_cli: true,
+                    if_stopped: true,
+                    yes: true
+                }
             }))
         ));
     }
