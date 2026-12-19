@@ -2586,23 +2586,28 @@ const newerLowercase = new Map([
   ["\ua7d2", "\ua7d3"], ["\ua7d4", "\ua7d5"], ["\ua7da", "\ua7db"], ["\ua7dc", "\u019b"],
 ]);
 
-function foldIndexedCharacter(char) {
-  if (char === "ı") return char;
-  const code = char.codePointAt(0);
-  if (code < 128) return char.toUpperCase();
-  const lower = char.toLowerCase();
-  if (lower !== char) return lower.toUpperCase();
+function foldIndexedPart(part) {
+  if (part === "ı") return part;
+  const code = part.codePointAt(0);
+  if (code < 128) return part.toUpperCase();
+  const lower = part.toLowerCase();
+  if (lower !== part) return lower.toUpperCase();
   if (code >= 0x10d50 && code <= 0x10d65) return String.fromCodePoint(code + 32).toUpperCase();
   if (code >= 0x16ea0 && code <= 0x16eb8) return String.fromCodePoint(code + 27).toUpperCase();
   // Uppercase also expands ligatures and sharp s.
-  return (newerLowercase.get(char) ?? char).toUpperCase();
+  return (newerLowercase.get(part) ?? part).toUpperCase();
+}
+
+function foldIndexedText(text) {
+  if (!/[a-z]|[^\x00-\x7f]/.test(text)) return text;
+  // An older browser can classify a character in the newer case tables as unassigned.
+  return text.replace(/[\x00-\x7f]+|[\p{Cased}\p{Unassigned}]/gu, foldIndexedPart);
 }
 
 export function* indexedMessageMatches(text, query) {
-  const fold = value => value.replace(/[a-z]+|[^\x00-\x7f]/gu, foldIndexedCharacter);
-  const needle = fold(query);
+  const needle = foldIndexedText(query);
   if (!needle) return;
-  const folded = fold(text);
+  const folded = foldIndexedText(text);
   let source = 0, offset = 0;
   for (let at; (at = folded.indexOf(needle, offset)) >= 0;) {
     const end = at + needle.length;
@@ -2615,8 +2620,14 @@ export function* indexedMessageMatches(text, query) {
     let start = source;
     while (offset < end) {
       if (offset <= at) start = source;
-      const char = String.fromCodePoint(text.codePointAt(source));
-      offset += foldIndexedCharacter(char).length;
+      const code = text.codePointAt(source);
+      if (code < 128) {
+        source++;
+        offset++;
+        continue;
+      }
+      const char = String.fromCodePoint(code);
+      offset += foldIndexedPart(char).length;
       source += char.length;
     }
     yield { start, end: source };
