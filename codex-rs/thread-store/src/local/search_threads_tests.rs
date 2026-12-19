@@ -679,13 +679,15 @@ async fn streaming_search_never_reports_undiscovered_rows_from_a_shared_database
         ThreadHistoryMode::Legacy,
     )
     .unwrap();
-    let metadata = codex_state::ThreadMetadataBuilder::new(
+    let mut metadata = codex_state::ThreadMetadataBuilder::new(
         ThreadId::from_u128(uuid.as_u128()),
         path,
         Utc::now(),
         SessionSource::Cli,
     )
     .build("test-provider");
+    metadata.cwd = codex_rollout::state_db::normalize_cwd_for_state_db(home.path());
+    metadata.first_user_message = Some("private needle".to_owned());
     db.upsert_thread(&metadata).await.unwrap();
     let store = LocalThreadStore::new(config, Some(db));
     let params = SearchThreadsParams {
@@ -701,17 +703,22 @@ async fn streaming_search_never_reports_undiscovered_rows_from_a_shared_database
         archived: false,
         search_term: "needle".into(),
     };
-    let (tx, mut rx) = tokio::sync::mpsc::channel(4);
-    let page = store
-        .search_threads_observed(
-            params,
-            crate::ThreadSearchObserver {
-                progress: Some(tx),
-                cancelled: Box::pin(std::future::pending()),
-            },
-        )
-        .await
-        .unwrap();
-    assert!(page.items.is_empty());
-    assert!(rx.recv().await.is_none());
+    for cwd_filters in [None, Some(vec![home.path().to_path_buf()])] {
+        let (tx, mut rx) = tokio::sync::mpsc::channel(4);
+        let page = store
+            .search_threads_observed(
+                SearchThreadsParams {
+                    cwd_filters,
+                    ..params.clone()
+                },
+                crate::ThreadSearchObserver {
+                    progress: Some(tx),
+                    cancelled: Box::pin(std::future::pending()),
+                },
+            )
+            .await
+            .unwrap();
+        assert!(page.items.is_empty());
+        assert!(rx.recv().await.is_none());
+    }
 }
