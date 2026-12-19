@@ -76,6 +76,12 @@ and running versions. A running daemon restarts, so active or queued work may be
 interrupted; a stopped daemon stays stopped. Installer errors return nonzero.
 The updater uses saved network settings; CLI `-c` overrides do not reach it.
 
+Use `codex app-server daemon update --from-cli --if-stopped --yes` to copy and
+pin the invoking CLI package when the managed daemon is stopped. If the daemon
+is running or starting, the command exits successfully with JSON status
+`deferred` and keeps the current package. Retry after the daemon stops.
+An installation returns `updated`. Omit `--yes` for interactive confirmation.
+
 For all managed app-server shutdowns, including explicit stop and restart and
 updater-triggered restarts, `shutdownGraceSeconds` defaults to 60 and accepts
 an integer from 0 through 300. Zero forces shutdown immediately after requesting
