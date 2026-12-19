@@ -556,6 +556,16 @@ async function verify(browser, width) {
         entry.querySelector(".row-more"),
       ];
     });
+    const countLayoutReads = await page.evaluateHandle(() => {
+      const button = document.getElementById("catalog-search-options");
+      const width = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "offsetWidth").get;
+      let reads = 0;
+      Object.defineProperty(button, "offsetWidth", {
+        configurable: true,
+        get() { reads++; return width.call(this); },
+      });
+      return () => { delete button.offsetWidth; return reads; };
+    });
     for (const term of [
       "Cedar",
       "Cedar [v2]",
@@ -586,6 +596,8 @@ async function verify(browser, width) {
       else assert.equal(await row(0).locator("mark").count(), 0);
     }
     await stable.dispose();
+    assert.equal(await countLayoutReads.evaluate(finish => finish()), 0);
+    await countLayoutReads.dispose();
     await page.locator("#grouping").selectOption("project");
     await query.fill("cedar [v2]");
     await count.getByText(phone ? "3 found" : "3 matches", { exact: true }).waitFor();
