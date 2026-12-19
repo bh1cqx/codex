@@ -74,6 +74,7 @@ mod remote_control_cmd;
 #[cfg(target_os = "windows")]
 mod sandbox_setup;
 mod sandbox_uninstall;
+mod sessions_cmd;
 mod state_db_recovery;
 #[cfg(not(windows))]
 mod wsl_paths;
@@ -208,6 +209,9 @@ enum Subcommand {
 
     /// Queue a message for an existing session.
     Queue(QueueCommand),
+
+    /// List saved sessions, most recently updated first.
+    Sessions(sessions_cmd::SessionsCommand),
 
     /// Write a saved session as Markdown to standard output.
     Export(SessionArchiveCommand),
@@ -974,32 +978,25 @@ fn run_execpolicycheck(cmd: ExecPolicyCheckCommand) -> anyhow::Result<()> {
 }
 
 fn saved_session_command_options(
-    cmd: SessionArchiveCommand,
+    remote: InteractiveRemoteOptions,
+    config_overrides: SessionArchiveConfigOverrides,
     interactive: TuiCli,
     root_config_overrides: CliConfigOverrides,
     root_remote: Option<String>,
     root_remote_auth_token_env: Option<String>,
     arg0_paths: Arg0DispatchPaths,
-) -> anyhow::Result<(String, codex_tui::SessionArchiveCommandOptions)> {
-    let SessionArchiveCommand {
-        target,
-        remote,
-        config_overrides,
-    } = cmd;
+) -> anyhow::Result<codex_tui::SessionArchiveCommandOptions> {
     let interactive =
         finalize_session_archive_interactive(interactive, root_config_overrides, config_overrides);
     let explicit_remote_endpoint = resolve_remote_endpoint(
         remote.remote.or(root_remote),
         remote.remote_auth_token_env.or(root_remote_auth_token_env),
     )?;
-    Ok((
-        target,
-        codex_tui::SessionArchiveCommandOptions {
-            cli: interactive,
-            arg0_paths,
-            explicit_remote_endpoint,
-        },
-    ))
+    Ok(codex_tui::SessionArchiveCommandOptions {
+        cli: interactive,
+        arg0_paths,
+        explicit_remote_endpoint,
+    })
 }
 
 fn delete_action(target: &str, force: bool) -> anyhow::Result<codex_tui::SessionArchiveAction> {
@@ -1193,6 +1190,7 @@ async fn dispatch_cli(
     let session_remote = match &subcommand {
         Some(Subcommand::Agents(options)) => Some(("agents", &options.remote)),
         Some(Subcommand::Export(options)) => Some(("export", &options.remote)),
+        Some(Subcommand::Sessions(options)) => Some(("sessions", &options.remote)),
         Some(Subcommand::Resume(options)) => Some(("resume", &options.remote)),
         Some(Subcommand::Fork(options)) => Some(("fork", &options.remote)),
         _ => None,
@@ -1231,9 +1229,10 @@ async fn dispatch_cli(
         handle_app_exit(exit_info, daemon_cli_executable.as_deref())
     };
     let open_agents_overview = matches!(&subcommand, Some(Subcommand::Agents(_)));
-    let session_options = |cmd, interactive| {
+    let session_options = |remote, config_overrides, interactive| {
         saved_session_command_options(
-            cmd,
+            remote,
+            config_overrides,
             interactive,
             root_config_overrides.clone(),
             root_remote.clone(),
@@ -1773,9 +1772,13 @@ async fn dispatch_cli(
                 arg0_paths,
             )));
         }
+        Some(Subcommand::Sessions(cmd)) => {
+            let options = session_options(cmd.remote, cmd.config_overrides, interactive)?;
+            sessions_cmd::run(cmd.list, options).await?;
+        }
         Some(Subcommand::Export(cmd)) => {
-            let (target, options) = session_options(cmd, interactive)?;
-            let markdown = codex_tui::run_session_export_command(target, options)
+            let options = session_options(cmd.remote, cmd.config_overrides, interactive)?;
+            let markdown = codex_tui::run_session_export_command(cmd.target, options)
                 .await
                 .map_err(|err| anyhow::anyhow!("{err:#}"))?;
             let mut stdout = std::io::stdout().lock();
@@ -1783,10 +1786,10 @@ async fn dispatch_cli(
             stdout.flush()?;
         }
         Some(Subcommand::Archive(cmd)) => {
-            let (target, options) = session_options(cmd, interactive)?;
+            let options = session_options(cmd.remote, cmd.config_overrides, interactive)?;
             let output = codex_tui::run_session_archive_command(
                 codex_tui::SessionArchiveAction::Archive,
-                target,
+                cmd.target,
                 options,
             )
             .await
@@ -1807,8 +1810,8 @@ async fn dispatch_cli(
         }
         Some(Subcommand::Delete(DeleteCommand { session, force })) => {
             let action = delete_action(&session.target, force)?;
-            let (target, options) = session_options(session, interactive)?;
-            let output = codex_tui::run_session_archive_command(action, target, options)
+            let options = session_options(session.remote, session.config_overrides, interactive)?;
+            let output = codex_tui::run_session_archive_command(action, session.target, options)
                 .await
                 .map_err(|err| anyhow::anyhow!("{err}"))?;
             println!("{output}");
@@ -1835,10 +1838,10 @@ async fn dispatch_cli(
             .await?;
         }
         Some(Subcommand::Unarchive(cmd)) => {
-            let (target, options) = session_options(cmd, interactive)?;
+            let options = session_options(cmd.remote, cmd.config_overrides, interactive)?;
             let output = codex_tui::run_session_archive_command(
                 codex_tui::SessionArchiveAction::Unarchive,
-                target,
+                cmd.target,
                 options,
             )
             .await
@@ -2181,6 +2184,7 @@ fn profile_v2_for_subcommand<'a>(
         | Subcommand::Resume(_)
         | Subcommand::Queue(_)
         | Subcommand::Export(_)
+        | Subcommand::Sessions(_)
         | Subcommand::Archive(_)
         | Subcommand::Delete(_)
         | Subcommand::Unarchive(_)
@@ -2508,6 +2512,7 @@ fn reject_unsupported_worktree_for_subcommand(
         ) => command.config_overrides.shared.worktree,
         Some(Subcommand::Delete(command)) => command.session.config_overrides.shared.worktree,
         Some(Subcommand::Queue(command)) => command.config_overrides.shared.worktree,
+        Some(Subcommand::Sessions(command)) => command.config_overrides.shared.worktree,
         _ => false,
     };
 
@@ -2578,6 +2583,7 @@ fn unsupported_subcommand_name_for_strict_config(
         | Some(Subcommand::Resume(_))
         | Some(Subcommand::Queue(_))
         | Some(Subcommand::Export(_))
+        | Some(Subcommand::Sessions(_))
         | Some(Subcommand::Archive(_))
         | Some(Subcommand::Delete(_))
         | Some(Subcommand::Unarchive(_))
@@ -3246,6 +3252,26 @@ enabled = true
                 .expect("sandbox supports config profile")
                 .as_deref(),
             Some("work")
+        );
+    }
+
+    #[test]
+    fn sessions_parses_search_and_rejects_conflicting_limits() {
+        let cli = MultitoolCli::try_parse_from([
+            "codex",
+            "sessions",
+            "--archived",
+            "--search",
+            "Design review",
+            "--json",
+            "--limit",
+            "7",
+        ])
+        .expect("parse sessions");
+        assert!(matches!(cli.subcommand, Some(Subcommand::Sessions(_))));
+        assert!(MultitoolCli::try_parse_from(["codex", "sessions", "--limit", "0"]).is_err());
+        assert!(
+            MultitoolCli::try_parse_from(["codex", "sessions", "--all", "--limit", "1"]).is_err()
         );
     }
 
