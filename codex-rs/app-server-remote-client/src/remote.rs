@@ -160,6 +160,7 @@ enum RemoteClientCommand {
 #[derive(Default)]
 struct RemoteServerMetadata {
     server_version: Option<String>,
+    build_commit: Option<String>,
     codex_home: Option<String>,
     platform_family: Option<String>,
     platform_os: Option<String>,
@@ -232,6 +233,10 @@ impl RemoteAppServerClient {
 
     pub fn server_version(&self) -> Option<&str> {
         self.metadata.server_version.as_deref()
+    }
+
+    pub fn build_commit(&self) -> Option<&str> {
+        self.metadata.build_commit.as_deref()
     }
 
     pub fn codex_home(&self) -> Option<&str> {
@@ -920,6 +925,7 @@ where
                                     let (_, rest) = user_agent.split_once('/')?;
                                     rest.split_whitespace().next().map(str::to_string)
                                 });
+                            metadata.build_commit = response.result.get("buildCommit").and_then(serde_json::Value::as_str).map(str::to_string);
                             metadata.codex_home = response
                                 .result
                                 .get("codexHome")
