@@ -683,3 +683,28 @@ saved-image-loader:not([hidden]) {
     padding: 0;
   }
 }
+@media (max-height: 30rem) {
+  #file-preview-find-form {
+    max-height: 40dvh;
+    overflow-y: auto;
+  }
+  #file-preview-query {
+    flex-basis: 8ch;
+  }
+  #file-preview:has(#file-preview-find-form:not([hidden])) > :is(header, .file-preview-tools, #file-preview-notice) {
+    padding-block: 0;
+  }
+  #file-preview:has(#file-preview-find-form:not([hidden])) .file-preview-tools {
+    flex-wrap: nowrap;
+    overflow-x: auto;
+  }
+  #file-preview:has(#file-preview-find-form:not([hidden])) .file-preview-tools > * {
+    flex-shrink: 0;
+  }
+  #file-preview:has(#file-preview-find-form:not([hidden])) #file-preview-meta {
+    flex: 1 0 auto;
+  }
+  #file-preview:has(#file-preview-find-form:not([hidden])) #file-preview-content {
+    padding-block: 4px;
+  }
+}
