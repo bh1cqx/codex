@@ -14,8 +14,14 @@ const folder = `${cwd}/notes`;
 const plainMarkdown = `${folder}/prose.md`;
 const truncatedFile = `${folder}/large.txt`;
 const longFile = `${folder}/monthly.txt`;
+const annualGuide = `${folder}/annual.md`;
+const fieldsGuide = `${folder}/fields.md`;
 const reportJson = `${folder}/report.json`;
-const longText = "values\n".repeat(40000) + "final record\n";
+const budgetedFiles = new Set([longFile, annualGuide, fieldsGuide]);
+function longReport(intro, excerptEnd, remainder) {
+  const paragraph = "The sample count varied across the region. ".repeat(32) + "\n\n";
+  return intro.padEnd(131072 - excerptEnd.length, paragraph) + excerptEnd + remainder;
+}
 const texts = new Map([
   [
     guide,
@@ -31,6 +37,15 @@ const texts = new Map([
   ],
   [data, "region,count\nnorth,12\nsouth,8\nQuébec,4\n"],
   [plainMarkdown, "An introduction without headings.\n"],
+  [longFile, "values\n".repeat(40000) + "final record\n"],
+  [
+    annualGuide,
+    longReport(
+      "# Annual summary\n\nSee the [archived totals](#archived-totals) and [field totals](fields.md#fields--totals).\n\n",
+      "\n\n## Archived totals", " by region\n\n## Appendix\n\nRegional totals.\n",
+    ),
+  ],
+  [fieldsGuide, longReport("# Regional fields\n\n", "\n\n## Fields | Totals\n--", "-|---\nArea | 12\n")],
   [reportJson, '{"total":9007199254740993,"total":1.20e1000,"values":[{},[]]}'],
   [truncatedFile, "Complete first line\nPartial last line"],
   [outside, "Published\n**report**\n===\n\nThe recorded sample has **20 rows**.\n\n---"],
@@ -57,7 +72,7 @@ const turn = {
       id: "links",
       type: "agentMessage",
       phase: "final_answer",
-      text: "Read the [report guide](notes/guide.md), browse the [notes directory](notes/), or open the [published report](file:///sample/reports/unchanged.md). The [public guide](https://example.org/guide) explains the [monthly figures](notes/monthly.txt:30000-30001).",
+      text: "Read the [report guide](notes/guide.md), browse the [notes directory](notes/), or open the [published report](file:///sample/reports/unchanged.md). The [public guide](https://example.org/guide) explains the [monthly figures](notes/monthly.txt:30000-30001). See the [annual summary](notes/annual.md#Annual-Summary) and its [appendix](notes/annual.md#appendix).",
     },
   ],
 };
@@ -114,13 +129,13 @@ async function serve(context, origin, tickets) {
       return route.fulfill({ json: { url: href, filename } });
     }
     assert.equal(url.pathname, "/local-file/preview");
-    if (target === longFile) {
+    if (budgetedFiles.has(target)) {
       const limit = Number(headers["x-codex-preview-text-bytes"]);
       assert([131072, 262144, 524288, 1048576].includes(limit));
       return route.fulfill({ json: {
-        path: target, name, kind: "text", size: longText.length,
+        path: target, name, kind: "text", size: text.length,
         textPreviewBytes: limit, maxTextPreviewBytes: 1048576,
-        truncated: longText.length > limit, text: longText.slice(0, limit),
+        truncated: text.length > limit, text: text.slice(0, limit),
       } });
     }
     if (target === folder + "/archive") {
@@ -289,7 +304,7 @@ async function verify(browser, width, capture = async () => {}) {
     await local.waitFor();
     const budgets = [];
     const recordBudget = (request) => {
-      if (request.url().endsWith("/local-file/preview") && request.postDataJSON()?.path === longFile)
+      if (request.url().endsWith("/local-file/preview") && budgetedFiles.has(request.postDataJSON()?.path))
         budgets.push(Number(request.headers()["x-codex-preview-text-bytes"]));
     };
     page.on("request", recordBudget);
@@ -298,6 +313,43 @@ async function verify(browser, width, capture = async () => {}) {
     await monthlyRange.waitFor();
     assert.equal(await monthlyRange.textContent(), "values\nvalues");
     assert.deepEqual(budgets, [131072, 1048576]);
+    await page.goBack();
+    await dialog.waitFor({ state: "hidden" });
+    budgets.length = 0;
+    await open(transcript.getByRole("link", { name: "annual summary" }));
+    await body.getByRole("heading", { name: "Annual summary" }).waitFor();
+    const summaryUrl = page.url();
+    assert(!new URL(summaryUrl).searchParams.has("previewBytes"));
+    assert.deepEqual(budgets, [131072]);
+    await open(body.getByRole("link", { name: "archived totals" }));
+    const appendix = body.getByRole("heading", { name: "Appendix", exact: true });
+    await appendix.waitFor();
+    const missingHeading = dialog.locator("#file-preview-notice").filter({ hasText: "No heading in this file matches the link." });
+    await missingHeading.waitFor();
+    assert.deepEqual(budgets, [131072, 1048576]);
+    await page.goBack();
+    await page.waitForURL(summaryUrl);
+    await appendix.waitFor({ state: "hidden" });
+    budgets.length = 0;
+    await open(body.getByRole("link", { name: "field totals" }));
+    await body.getByRole("columnheader", { name: "Totals", exact: true }).waitFor();
+    await missingHeading.waitFor();
+    assert.deepEqual(budgets, [131072, 1048576]);
+    await page.goBack();
+    await page.waitForURL(summaryUrl);
+    await body.getByRole("heading", { name: "Annual summary" }).waitFor();
+    await page.goBack();
+    await dialog.waitFor({ state: "hidden" });
+    budgets.length = 0;
+    await open(transcript.getByRole("link", { name: "appendix" }));
+    await appendix.waitFor();
+    assert.equal(new URL(page.url()).searchParams.get("previewBytes"), "1048576");
+    assert.deepEqual(budgets, [131072, 1048576]);
+    assert(await appendix.evaluate((node) => {
+      const pane = node.closest("#file-preview-content");
+      const rect = node.getBoundingClientRect(), bounds = pane.getBoundingClientRect();
+      return pane.scrollTop > 0 && rect.top >= bounds.top - 1 && rect.bottom <= bounds.bottom + 1;
+    }));
     page.off("request", recordBudget);
     await page.goBack();
     await dialog.waitFor({ state: "hidden" });
