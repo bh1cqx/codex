@@ -1084,6 +1084,19 @@ export function installFilePreview({
       if (cursor && connected !== false) navigate({ ...current, previewPosition: undefined, textPage: cursor });
     };
   }
+  function atBottom() {
+    return pane.scrollHeight - pane.clientHeight - pane.scrollTop <= 1;
+  }
+  pane.addEventListener("keydown", (event) => {
+    if (event.target !== pane || !source?.textPage || event.defaultPrevented || event.repeat ||
+        event.altKey || event.ctrlKey || event.metaKey || event.shiftKey || isCompositionKey(event)) return;
+    let button;
+    if (event.key === "PageUp" && pane.scrollTop <= 1) button = previousSection;
+    if (event.key === "PageDown" && atBottom()) button = nextSection;
+    if (!button || button.hidden || button.disabled) return;
+    event.preventDefault();
+    button.click();
+  });
   let headings = [];
   function headingForAnchor(anchor) {
     if (!anchor) return;
@@ -1949,6 +1962,7 @@ export function installFilePreview({
       current?.threadId === target.threadId &&
       requiresRegularFile(current) === requiresRegularFile(target);
     const changingExcerpt = panel.open && sameFile && excerptPosition(current) !== excerptPosition(target);
+    const openingPrevious = changingExcerpt && target.textPage && target.textPage === source?.textPage?.previous;
     const changedPosition =
       current?.line !== target.line ||
       current?.endLine !== target.endLine ||
@@ -2070,9 +2084,9 @@ export function installFilePreview({
           const restore = source ? readingPlace(pane, true, scrolledBlock) : resume;
           const expanding = source?.truncated === true && data.textPreviewBytes > source.textPreviewBytes;
           const revealMatch = (!restore && !request.textPage) || (expanding && !matches.starts.length);
-          const followEnd = data.textPreviewPosition === "end" &&
-            (!source || pane.scrollHeight - pane.clientHeight - pane.scrollTop <= 1) &&
-            !(expanding && !findForm.hidden && query.value && !matches.starts.length);
+          const scrollToBottom = (openingPrevious && !restore && data.textPreviewPosition === "window") ||
+            (data.textPreviewPosition === "end" && (!source || atBottom()) &&
+              !(expanding && !findForm.hidden && query.value && !matches.starts.length));
           const mark = expanding && pane.querySelector("[data-line-target]");
           const missingLocation = current.line && (!mark ||
             ((current.column || current.endColumn) && !mark.classList.contains("preview-column-target")));
@@ -2081,8 +2095,8 @@ export function installFilePreview({
           source = data;
           problem();
           resume = null;
-          await render(restore, revealMatch && !followEnd, revealTarget);
-          if (followEnd && !signal.aborted && current === request) pane.scrollTop = pane.scrollHeight;
+          await render(restore, revealMatch && !scrollToBottom, revealTarget);
+          if (scrollToBottom && !signal.aborted && current === request) pane.scrollTop = pane.scrollHeight;
           if (checkLocation && !signal.aborted && request.previewBytes === current?.previewBytes)
             expandLinkedLocation();
         } else source.previewRevision = data.previewRevision;
