@@ -57,6 +57,19 @@ const initial = [
   `| Row | ${"x".repeat(400)} nested-table-target |`,
 ].join("\n");
 
+async function checkTouchTargets(form) {
+  const controls = await form.locator(":is(label, button):not([hidden])")
+    .evaluateAll(elements => elements.map(el => {
+      const r = el.getBoundingClientRect();
+      return {
+        target: el.getAttribute("aria-label") || el.textContent.trim(),
+        tappable: r.left >= 0 && r.right <= innerWidth && r.width >= 44 && r.height >= 44 &&
+          document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2)?.closest("label, button") === el,
+      };
+    }));
+  for (const { target, tappable } of controls) assert(tappable, target);
+}
+
 async function verify(browser, mobile, detached) {
   const ctx = await browser.newContext({
     viewport: { width: mobile ? 320 : 1100, height: 800 },
@@ -357,23 +370,7 @@ async function verify(browser, mobile, detached) {
     await count("1 of 1 in preview");
     assert.match(await passage(), /^Another /);
     if (mobile) {
-      const tappable = await panel
-        .locator("#file-preview-find-form :is(label, button)")
-        .evaluateAll((controls) =>
-          controls.every((control) => {
-            const r = control.getBoundingClientRect();
-            return (
-              r.left >= 0 &&
-              r.right <= innerWidth &&
-              r.width >= 44 &&
-              r.height >= 44 &&
-              document
-                .elementFromPoint(r.left + r.width / 2, r.top + r.height / 2)
-                ?.closest("label, button") === control
-            );
-          }),
-        );
-      assert(tappable);
+      await checkTouchTargets(panel.locator("#file-preview-find-form"));
     }
     await query.focus();
     await page.keyboard.press("Escape");
@@ -571,7 +568,7 @@ async function verify(browser, mobile, detached) {
     await ctx.close();
   }
 }
-(async () => {
+if (require.main === module) (async () => {
   const browser = await (
     process.argv.includes("--webkit") ? webkit : chromium
   ).launch();
@@ -586,3 +583,4 @@ async function verify(browser, mobile, detached) {
   console.error(e);
   process.exitCode = 1;
 });
+module.exports = { checkTouchTargets };
