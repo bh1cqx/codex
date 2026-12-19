@@ -255,7 +255,10 @@ async function verify(browser, mobile, detached) {
         const [range] = CSS.highlights.get("file-preview-find");
         return (
           range.toString() === "Copper interval" &&
-          range.startContainer !== range.endContainer
+          range.startContainer !== range.endContainer &&
+          range.startOffset === 0 &&
+          range.endContainer.textContent === "interval" &&
+          range.endOffset === range.endContainer.length
         );
       }),
     );
