@@ -56,7 +56,9 @@ import { installImageSize, revealViewerRange } from "./viewer-display.js";
 import {
   caretAt,
   inlineImagePreview,
+  initialTextBytes,
   installFilePreview,
+  maxTextBytes,
   previewEncodingLabel,
   previewLineHash as sha256Text,
   rasterMime,
@@ -2498,7 +2500,7 @@ function diffUrl(path, turnId, scope = null, git = null) {
   return url;
 }
 
-const fileRouteKeys = ["file", "line", "column", "endLine", "endColumn", "lineHash", "sourceLines", "anchor", "encoding", "audioTime", "folderPage", "folderFilter"];
+const fileRouteKeys = ["file", "line", "column", "endLine", "endColumn", "lineHash", "sourceLines", "anchor", "encoding", "audioTime", "folderPage", "folderFilter", "previewBytes"];
 function clearFileTarget(url) {
   for (const key of fileRouteKeys) url.searchParams.delete(key);
 }
@@ -2511,6 +2513,8 @@ function fileTarget(url) {
   )
     return null;
   const target = { path, threadId: fileThread(url) };
+  const bytes = Number(url.searchParams.get("previewBytes"));
+  if (Number.isSafeInteger(bytes) && bytes > initialTextBytes && bytes <= maxTextBytes) target.previewBytes = bytes;
   const folderFilter = url.searchParams.get("folderFilter");
   if (folderFilter) target.folderFilter = folderFilter;
   const folderPage = url.searchParams.get("folderPage");
@@ -2573,16 +2577,17 @@ function fileHref(target) {
     for (const key of ["line", "column", "endLine", "endColumn", "lineHash"])
       if (target[key] != null) url.searchParams.set(key, target[key]);
   }
-  for (const key of ["anchor", "encoding", "audioTime", "folderPage", "folderFilter"])
+  for (const key of ["anchor", "encoding", "audioTime", "folderPage", "folderFilter", "previewBytes"])
     if (target[key] != null) url.searchParams.set(key, target[key]);
   url.hash = "";
   return url.href;
 }
-function openFile(target) {
+function openFile(target, replace = false) {
   const url = fileHref(target);
   if (url !== location.href) {
     const depth = history.state?.fileDepth ?? 0;
-    history.pushState({ fileDepth: depth + 1 }, "", url);
+    if (replace) history.replaceState(history.state, "", url);
+    else history.pushState({ fileDepth: depth + 1 }, "", url);
   }
   const selected = { ...target, threadId: fileThread(new URL(url)) };
   openedFileRoute = { href: location.href, target: selected };
@@ -2630,7 +2635,7 @@ function closeFile() {
   if (fileWindow) {
     window.close();
     if (!window.closed) {
-      $("file-preview-notice").textContent = "You can close this browser tab.";
+      $("file-preview-notice-text").textContent = "You can close this browser tab.";
       $("file-preview-notice").hidden = false;
     }
     return;
@@ -2676,6 +2681,7 @@ async function fileRequest(operation, target, { signal, previous } = {}) {
   const headers = {};
   if (operation === "preview") {
     headers["X-Codex-Preview-Audio"] = "wav";
+    headers["X-Codex-Preview-Text-Bytes"] = String(target.previewBytes ?? initialTextBytes);
     headers["X-Codex-Folder-Page"] = target.folderPage ?? "first";
     const bytes = new TextEncoder().encode(target.folderFilter ?? "");
     headers["X-Codex-Folder-Filter"] = btoa(Array.from(bytes, byte => String.fromCharCode(byte)).join(""))
@@ -9251,8 +9257,10 @@ function inlineText(
         (!image || (!url.username && !url.password));
       const local =
         links && resolveLocalLink(target, state?.thread?.cwd, { documentPath: documentTarget?.path, fileEnvironment });
-      if (local && documentTarget?.encoding && local.path === documentTarget.path)
-        local.encoding = documentTarget.encoding;
+      if (local && local.path === documentTarget?.path) {
+        if (documentTarget.encoding) local.encoding = documentTarget.encoding;
+        if (documentTarget.previewBytes) local.previewBytes = documentTarget.previewBytes;
+      }
       const thread = links && !image && !citation && threadLinkId(target);
       const link = thread
         ? threadAnchor(thread)
