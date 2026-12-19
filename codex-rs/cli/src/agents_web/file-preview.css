@@ -125,6 +125,7 @@
   font-size: var(--other-font-size, 13px);
 }
 #diff-find-query,
+#file-preview-heading-filter,
 #file-preview-query {
   flex: 1 1 12em;
   min-width: 0;
@@ -227,6 +228,7 @@
     font-family: var(--mono);
   }
   #file-preview-line-input,
+  #file-preview-heading-filter,
   #file-preview-query,
   #file-preview-heading-select {
     font-size: max(16px, var(--other-font-size, 16px));
