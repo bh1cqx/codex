@@ -2498,7 +2498,7 @@ function diffUrl(path, turnId, scope = null, git = null) {
   return url;
 }
 
-const fileRouteKeys = ["file", "line", "column", "endLine", "endColumn", "lineHash", "sourceLines", "anchor", "encoding", "audioTime", "folderPage"];
+const fileRouteKeys = ["file", "line", "column", "endLine", "endColumn", "lineHash", "sourceLines", "anchor", "encoding", "audioTime", "folderPage", "folderFilter"];
 function clearFileTarget(url) {
   for (const key of fileRouteKeys) url.searchParams.delete(key);
 }
@@ -2511,6 +2511,8 @@ function fileTarget(url) {
   )
     return null;
   const target = { path, threadId: fileThread(url) };
+  const folderFilter = url.searchParams.get("folderFilter");
+  if (folderFilter) target.folderFilter = folderFilter;
   const folderPage = url.searchParams.get("folderPage");
   if (/^[pn][df][A-Za-z0-9_-]+$/.test(folderPage ?? "")) target.folderPage = folderPage;
   const encoding = url.searchParams.get("encoding");
@@ -2571,7 +2573,7 @@ function fileHref(target) {
     for (const key of ["line", "column", "endLine", "endColumn", "lineHash"])
       if (target[key] != null) url.searchParams.set(key, target[key]);
   }
-  for (const key of ["anchor", "encoding", "audioTime", "folderPage"])
+  for (const key of ["anchor", "encoding", "audioTime", "folderPage", "folderFilter"])
     if (target[key] != null) url.searchParams.set(key, target[key]);
   url.hash = "";
   return url.href;
@@ -2675,6 +2677,9 @@ async function fileRequest(operation, target, { signal, previous } = {}) {
   if (operation === "preview") {
     headers["X-Codex-Preview-Audio"] = "wav";
     headers["X-Codex-Folder-Page"] = target.folderPage ?? "first";
+    const bytes = new TextEncoder().encode(target.folderFilter ?? "");
+    headers["X-Codex-Folder-Filter"] = btoa(Array.from(bytes, byte => String.fromCharCode(byte)).join(""))
+      .replaceAll("+", "-").replaceAll("/", "_").replace(/=+$/, "");
   }
   if (previous !== undefined) headers[previewRevisionHeader] = previous?.previewRevision ?? "";
   const response = await postHostJson(`/local-file/${operation}`, {
