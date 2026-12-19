@@ -90,6 +90,7 @@ pub use session_archive_commands::SessionArchiveCommandOptions;
 pub use session_archive_commands::run_session_archive_command;
 pub use session_export_command::run_session_export_command;
 pub use session_list_command::SavedSessionRow;
+pub use session_list_command::run_session_content_search_command;
 pub use session_list_command::run_session_list_command;
 pub use session_queue_commands::run_session_queue_command;
 use std::fs::OpenOptions;
