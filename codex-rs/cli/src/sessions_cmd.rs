@@ -6,6 +6,8 @@ use crate::SessionArchiveConfigOverrides;
 use chrono::DateTime;
 use clap::Args;
 use clap::builder::NonEmptyStringValueParser;
+use codex_app_server_protocol::SortDirection;
+use codex_tui::SavedSessionQuery;
 use codex_tui::SavedSessionRow;
 use codex_tui::SessionArchiveCommandOptions;
 use codex_tui::SessionUpdateRange;
@@ -55,6 +57,10 @@ pub(crate) struct ListOptions {
     #[arg(long)]
     archived: bool,
 
+    /// Show the least recently updated sessions first.
+    #[arg(long)]
+    oldest_first: bool,
+
     /// Maximum number of sessions to print (default: 25).
     #[arg(long, value_name = "N", conflicts_with = "all")]
     limit: Option<NonZeroUsize>,
@@ -74,30 +80,25 @@ pub(crate) async fn run(
 ) -> anyhow::Result<()> {
     let range = update_range(list.since, list.before)?;
     let limit = (!list.all).then(|| list.limit.map_or(25, NonZeroUsize::get));
-    let rows = match list.contains {
-        Some(text) => {
-            codex_tui::run_session_content_search_command_with_range(
-                list.archived,
-                text,
-                list.working_directory,
-                range,
-                limit,
-                options,
-            )
-            .await
-        }
-        None => {
-            codex_tui::run_session_list_command_with_range(
-                list.archived,
-                list.search,
-                list.working_directory,
-                range,
-                limit,
-                options,
-            )
-            .await
-        }
-    }
+    let query = match list.contains {
+        Some(text) => SavedSessionQuery::Content(text),
+        None => SavedSessionQuery::Titles(list.search),
+    };
+    let sort_direction = if list.oldest_first {
+        SortDirection::Asc
+    } else {
+        SortDirection::Desc
+    };
+    let rows = codex_tui::run_saved_session_query(
+        list.archived,
+        query,
+        list.working_directory,
+        range,
+        sort_direction,
+        limit,
+        options,
+    )
+    .await
     .map_err(|err| anyhow::anyhow!("{err:#}"))?;
     match write_rows(std::io::stdout().lock(), &rows, list.json) {
         Err(error) if error.kind() == std::io::ErrorKind::BrokenPipe => Ok(()),
