@@ -57,6 +57,14 @@ test("formatting JSON Lines keeps complete records and reports physical error li
   assert.ok(previewFormattedJson('{"a":1}', false, true).error);
 });
 
+test("JSON Lines endings keep complete records through EOF and omit a cut first record", () => {
+  const tail = (text, startsMidLine) => previewFormattedJson(text, true, true, startsMidLine);
+  assert.deepEqual(tail('part"}\r\nfalse\n[]', true), { text: "false\n\n[]", partial: true });
+  assert.deepEqual(tail('true\n[]', false), { text: "true\n\n[]", partial: false });
+  assert.deepEqual(tail('false', true), { text: "", partial: true });
+  assert.equal(tail("cut\ninvalid", true).error, "Invalid JSON record in this file ending.");
+});
+
 test("source locations retain surrounding blank lines, CRLF and final newline", () => {
   assert.deepEqual(previewLineSpan("a\r\n\r\nlast", 1, 2), {
     start: 0,
@@ -110,6 +118,8 @@ test("diff selections hash the exact Unicode line bodies joined by LF", async ()
     text: "before\r\nβ 🚲 \r\n\r\ninterior\rCR\r\nafter",
   };
   const target = { line: 2, endLine: 4, lineHash: digest(literal) };
+  assert.equal(await verifiedPreviewLineSpan({ ...file, truncated: true, textPreviewPosition: "end" }, target), null);
+  assert.equal(await verifiedPreviewLineSpan({ ...file, textPreviewPosition: "unrecognized" }, target), null);
   assert.deepEqual(
     await verifiedPreviewLineSpan(file, target),
     previewLineSpan(file.text, 2, 4),
