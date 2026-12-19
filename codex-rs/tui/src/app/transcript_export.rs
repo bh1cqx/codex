@@ -178,14 +178,52 @@ fn saved_markdown(
     visibility: RawReasoningVisibility,
     config: Option<&Config>,
 ) -> Result<String, String> {
-    let cells = visible_export_items(turns).flat_map(|item| {
-        if let Some(cell) = export_activity_cell(&item) {
-            vec![Arc::new(cell) as Arc<dyn HistoryCell>]
-        } else {
-            thread_items_to_transcript_cells(Some(thread_id), cwd, [item], visibility, config)
-        }
+    let cells = visible_export_turns(turns).flat_map(|(turn, outcome)| {
+        turn.items
+            .into_iter()
+            .flat_map(|item| {
+                if let Some(cell) = export_activity_cell(&item.payload) {
+                    vec![Arc::new(cell) as Arc<dyn HistoryCell>]
+                } else {
+                    thread_items_to_transcript_cells(
+                        Some(thread_id),
+                        cwd,
+                        [item.payload],
+                        visibility,
+                        config,
+                    )
+                }
+            })
+            .chain(outcome)
     });
     render_markdown_transcript(cells)
+}
+
+fn turn_outcome_cell(turn: &Turn) -> Option<Arc<dyn HistoryCell>> {
+    let message = match turn.status {
+        TurnStatus::Failed => "Turn failed",
+        TurnStatus::Interrupted => "Turn interrupted",
+        _ => return None,
+    };
+    if crate::stream_retry::latest_input_is_carrier(turn) == Some(true)
+        && turn
+            .error
+            .as_ref()
+            .is_some_and(crate::stream_retry::is_stream_eof)
+    {
+        return None;
+    }
+    let mut lines = vec![message.into()];
+    if let Some(detail) = turn
+        .error
+        .as_ref()
+        .map(|error| crate::history_cell::sanitize_user_text(error.message.as_str().into()))
+        && !detail.trim().is_empty()
+        && detail.trim() != message
+    {
+        lines.extend(raw_lines_from_source(&detail));
+    }
+    Some(Arc::new(PlainHistoryCell::new(lines)))
 }
 
 fn export_activity_cell(item: &ThreadItemPayload) -> Option<PlainHistoryCell> {
@@ -261,15 +299,19 @@ fn export_activity_cell(item: &ThreadItemPayload) -> Option<PlainHistoryCell> {
     Some(PlainHistoryCell::new(lines))
 }
 
-fn visible_export_items(mut turns: Vec<Turn>) -> impl Iterator<Item = ThreadItemPayload> {
+fn visible_export_turns(
+    turns: Vec<Turn>,
+) -> impl Iterator<Item = (Turn, Option<Arc<dyn HistoryCell>>)> {
     let admissions = crate::stream_retry::Admissions::from_turns(&turns);
     let mut review_mode = false;
     let mut hidden_nested_review = false;
-    let mut history = turns.iter_mut().peekable();
-    while let Some(turn) = history.next() {
+    let mut history = turns.into_iter().peekable();
+    std::iter::from_fn(move || {
+        let mut turn = history.next()?;
+        let outcome = turn_outcome_cell(&turn);
         let hide_next = history
             .peek()
-            .is_some_and(|next| crate::app_backtrack::is_hidden_nested_review_turn(turn, next));
+            .is_some_and(|next| crate::app_backtrack::is_hidden_nested_review_turn(&turn, next));
         turn.items.retain_mut(|item| {
             admissions.remove_from(&turn.id, &mut item.payload);
             match &item.payload {
@@ -286,10 +328,8 @@ fn visible_export_items(mut turns: Vec<Turn>) -> impl Iterator<Item = ThreadItem
             review_mode = false;
         }
         hidden_nested_review = hide_next;
-    }
-    turns
-        .into_iter()
-        .flat_map(|turn| turn.items.into_iter().map(|item| item.payload))
+        Some((turn, outcome))
+    })
 }
 
 fn render_markdown_transcript(
