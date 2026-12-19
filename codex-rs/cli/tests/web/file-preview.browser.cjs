@@ -16,12 +16,12 @@ const truncatedFile = `${folder}/large.txt`;
 const texts = new Map([
   [
     guide,
-    "# Report guide\n\n## Coast\n\n### Checklist\n\n```md\n### Not a heading\n```\n\n" +
+    "# Report guide\n\nCoast\n-----\n\n  ### Checklist\n\n```md\n### Not a heading\n```\n\n" +
       "Review each region before comparing the figures. The second column gives this week's total for the region.\n\n".repeat(
         12,
       ) +
       "Compare [sample counts](../samples/counts%20%26%20totals.csv:2:1-3:7) with the [public guide](https://example.org/guide).\n\n" +
-      "## Forest\n\n### Checklist\n\n" +
+      "Forest\n------\n\n   ### Checklist\n\n" +
       "The appendix lists the same figures in alphabetical order.\n\n".repeat(
         20,
       ),
@@ -29,7 +29,7 @@ const texts = new Map([
   [data, "region,count\nnorth,12\nsouth,8\nQuébec,4\n"],
   [plainMarkdown, "An introduction without headings.\n"],
   [truncatedFile, "Complete first line\nPartial last line"],
-  [outside, "# Published report\n\nThe recorded sample has **20 rows**."],
+  [outside, "Published\n**report**\n===\n\nThe recorded sample has **20 rows**.\n\n---"],
 ]);
 const originalData = Buffer.from("\uFEFF" + texts.get(data), "utf16le").swap16();
 const originalGuide = Buffer.from("\uFEFF" + texts.get(guide));
@@ -388,6 +388,7 @@ async function verify(browser, width, capture = async () => {}) {
       name: "Heading",
       exact: true,
     });
+    const filter = dialog.getByRole("textbox", { name: "Filter headings" });
     const line = dialog.getByLabel("Line or range", { exact: true });
     const openGo = () => (mobile ? goTo.tap() : goTo.press("Enter"));
     const originalUrl = page.url();
@@ -413,6 +414,13 @@ async function verify(browser, width, capture = async () => {}) {
       forest.startsWith("Checklist") &&
         forest.indexOf("Forest") < forest.indexOf("Report guide"),
     );
+    await filter.fill("oReSt");
+    assert.equal(await picker.locator("option").count(), 3);
+    assert.equal(await picker.inputValue(), "forest");
+    await filter.fill("no such section");
+    assert.equal(await picker.locator("option").textContent(), "No matching headings");
+    assert(await dialog.getByRole("button", { name: "Go", exact: true }).isDisabled());
+    await filter.fill("");
     await picker.selectOption({ label: forest });
     await capture(page, "headings");
     await open(dialog.getByRole("button", { name: "Cancel", exact: true }));
@@ -632,6 +640,8 @@ async function verify(browser, width, capture = async () => {}) {
     );
     await open(unchanged);
     await body.getByRole("heading", { name: "Published report" }).waitFor();
+    assert.equal(await body.locator("[data-markdown-level]").getAttribute("data-markdown-level"), "1");
+    assert.equal(await body.locator("hr").count(), 1);
     assert.equal(new URL(page.url()).searchParams.get("file"), outside);
     await open(dialog.locator("#file-preview-close"));
     await dialog.waitFor({ state: "hidden" });
