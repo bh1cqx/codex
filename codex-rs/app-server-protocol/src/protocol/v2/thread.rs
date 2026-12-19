@@ -1753,6 +1753,10 @@ pub struct ThreadSearchParams {
     /// If false or null, only non-archived threads are returned.
     #[ts(optional = nullable)]
     pub archived: Option<bool>,
+    /// Optional cwd filter or filters; when set, only threads whose session cwd
+    /// exactly matches one of these paths are returned.
+    #[ts(optional = nullable, type = "string | Array<string> | null")]
+    pub cwd: Option<ThreadListCwdFilter>,
     /// Required substring/full-text query. `thread/search/stream` limits this to 65,536
     /// UTF-8 bytes after trimming surrounding whitespace.
     pub search_term: String,
@@ -1848,6 +1852,9 @@ pub struct ThreadSearchResult {
 #[serde(rename_all = "camelCase")]
 #[ts(export_to = "v2/")]
 pub struct ThreadSearchResponse {
+    /// True when the server applied the requested working-directory filter.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub cwd_filter_applied: bool,
     pub data: Vec<ThreadSearchResult>,
     /// Opaque cursor to pass to the next call to continue after the last item.
     /// if None, there are no more items to return.
