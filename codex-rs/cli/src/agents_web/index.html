@@ -2832,7 +2832,10 @@
         <a id="file-preview-previous-page" hidden>Previous page</a>
         <a id="file-preview-next-page" hidden>Next page</a>
       </nav>
-      <p id="file-preview-notice" role="status" hidden></p>
+      <div id="file-preview-notice" hidden>
+        <span id="file-preview-notice-text" role="status"></span>
+        <button id="file-preview-more" type="button" class="secondary" aria-controls="file-preview-content" hidden>Show more</button>
+      </div>
       <div id="file-preview-problem" hidden>
         <span id="file-preview-stale" role="status" hidden></span>
         <span id="file-preview-error" role="alert"></span>
