@@ -105,7 +105,16 @@ pub async fn run_session_list_command_with_range(
     limit: Option<usize>,
     options: SessionArchiveCommandOptions,
 ) -> Result<Vec<SavedSessionRow>> {
-    run_session_query(archived, Query::Titles(search), cwd, range, limit, options).await
+    run_saved_session_query(
+        archived,
+        SavedSessionQuery::Titles(search),
+        cwd,
+        range,
+        SortDirection::Desc,
+        limit,
+        options,
+    )
+    .await
 }
 
 pub async fn run_session_content_search_command(
@@ -143,26 +152,39 @@ pub async fn run_session_content_search_command_with_range(
     limit: Option<usize>,
     options: SessionArchiveCommandOptions,
 ) -> Result<Vec<SavedSessionRow>> {
-    ensure!(
-        !search.trim().is_empty(),
-        "Provide text to search in saved conversations."
-    );
-    run_session_query(archived, Query::Content(search), cwd, range, limit, options).await
+    run_saved_session_query(
+        archived,
+        SavedSessionQuery::Content(search),
+        cwd,
+        range,
+        SortDirection::Desc,
+        limit,
+        options,
+    )
+    .await
 }
 
-enum Query {
+pub enum SavedSessionQuery {
     Titles(Option<String>),
     Content(String),
 }
 
-async fn run_session_query(
+/// List matching sessions in last-update order up to the requested limit.
+pub async fn run_saved_session_query(
     archived: bool,
-    query: Query,
+    query: SavedSessionQuery,
     cwd: Option<String>,
     range: SessionUpdateRange,
+    sort_direction: SortDirection,
     limit: Option<usize>,
     options: SessionArchiveCommandOptions,
 ) -> Result<Vec<SavedSessionRow>> {
+    if let SavedSessionQuery::Content(search) = &query {
+        ensure!(
+            !search.trim().is_empty(),
+            "Provide text to search in saved conversations."
+        );
+    }
     if let (Some(since), Some(before)) = (range.since, range.before) {
         ensure!(
             since <= before,
@@ -190,15 +212,25 @@ async fn run_session_query(
     let mut server =
         start_app_server_for_session_command(options, home.to_path_buf(), SessionCommand::List)
             .await?;
-    list_sessions(&mut server, archived, &query, cwd.as_deref(), range, limit).await
+    list_sessions(
+        &mut server,
+        archived,
+        &query,
+        cwd.as_deref(),
+        range,
+        sort_direction,
+        limit,
+    )
+    .await
 }
 
 async fn list_sessions(
     server: &mut AppServerSession,
     archived: bool,
-    query: &Query,
+    query: &SavedSessionQuery,
     cwd: Option<&str>,
     range: SessionUpdateRange,
+    sort_direction: SortDirection,
     limit: Option<usize>,
 ) -> Result<Vec<SavedSessionRow>> {
     let maximum = limit.unwrap_or(usize::MAX);
@@ -206,6 +238,7 @@ async fn list_sessions(
         archived,
         cwd,
         range,
+        sort_direction,
     };
     let result = collect_sessions(
         server,
@@ -252,6 +285,7 @@ struct Scope<'a> {
     archived: bool,
     cwd: Option<&'a str>,
     range: SessionUpdateRange,
+    sort_direction: SortDirection,
 }
 
 fn list_params(
@@ -273,7 +307,7 @@ fn list_params(
         updated_since: scope.range.since,
         updated_before: scope.range.before,
         sort_key: Some(ThreadSortKey::UpdatedAt),
-        sort_direction: Some(SortDirection::Desc),
+        sort_direction: Some(scope.sort_direction),
         model_providers: Some(Vec::new()),
         source_kinds: Some(kinds.to_vec()),
         archived: Some(scope.archived),
@@ -339,7 +373,7 @@ impl SourcePages {
         &mut self,
         server: &mut AppServerSession,
         scope: &Scope<'_>,
-        query: &Query,
+        query: &SavedSessionQuery,
         remaining: usize,
     ) -> Result<()> {
         while self.rows.is_empty() && !self.exhausted {
@@ -352,7 +386,7 @@ impl SourcePages {
                 remaining.min(100) as u32
             };
             let next = match query {
-                Query::Titles(search) => {
+                SavedSessionQuery::Titles(search) => {
                     let params = list_params(
                         &Scope {
                             range: self.request_range,
@@ -381,7 +415,7 @@ impl SourcePages {
                         .extend(page.data.into_iter().map(|thread| (thread, None)));
                     page.next_cursor
                 }
-                Query::Content(term) => {
+                SavedSessionQuery::Content(term) => {
                     let params = ThreadSearchParams {
                         include_attached_threads: false,
                         current_account_only: false,
@@ -390,7 +424,7 @@ impl SourcePages {
                         updated_since: self.request_range.since,
                         updated_before: self.request_range.before,
                         sort_key: Some(ThreadSearchSortKey::UpdatedAt),
-                        sort_direction: Some(SortDirection::Desc),
+                        sort_direction: Some(scope.sort_direction),
                         source_kinds: Some(self.kinds.clone()),
                         archived: Some(scope.archived),
                         cwd: scope
@@ -550,26 +584,29 @@ async fn search_page(
 async fn collect_sessions(
     server: &mut AppServerSession,
     scope: &Scope<'_>,
-    query: &Query,
+    query: &SavedSessionQuery,
     sources: &mut [SourcePages],
     limit: usize,
 ) -> Result<Vec<SavedSessionRow>> {
     let mut seen = HashSet::new();
     let mut sessions = Vec::new();
     while sessions.len() < limit {
-        let mut newest = None;
+        let mut next = None;
         for (index, source) in sources.iter_mut().enumerate() {
             source
                 .fill(server, scope, query, limit - sessions.len())
                 .await?;
             if let Some((row, _)) = source.rows.front()
-                && newest.is_none_or(|(_, updated)| row.updated_at > updated)
+                && next.is_none_or(|(_, updated)| match scope.sort_direction {
+                    SortDirection::Asc => row.updated_at < updated,
+                    SortDirection::Desc => row.updated_at > updated,
+                })
             {
                 // Older daemons expose seconds. Equal timestamps retain each source's native order.
-                newest = Some((index, row.updated_at));
+                next = Some((index, row.updated_at));
             }
         }
-        let Some((index, _)) = newest else { break };
+        let Some((index, _)) = next else { break };
         let (thread, snippet) = sources[index]
             .rows
             .pop_front()
