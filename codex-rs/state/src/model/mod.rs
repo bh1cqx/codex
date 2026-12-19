@@ -42,6 +42,7 @@ pub use thread_goal::ThreadGoalStatus;
 pub use thread_metadata::Anchor;
 pub use thread_metadata::BackfillStats;
 pub use thread_metadata::ExtractionOutcome;
+pub(crate) use thread_metadata::MIN_EPOCH_MILLIS;
 pub use thread_metadata::SortDirection;
 pub use thread_metadata::SortKey;
 pub use thread_metadata::ThreadMetadata;
@@ -49,6 +50,7 @@ pub use thread_metadata::ThreadRelationFilter;
 pub use thread_metadata::ThreadSection;
 pub use thread_metadata::ThreadSectionAppearance;
 pub use thread_metadata::ThreadSectionsPage;
+pub use thread_metadata::ThreadUpdateWindow;
 pub use thread_metadata::ThreadsPage;
 pub use thread_metadata_builder::ThreadMetadataBuilder;
 
