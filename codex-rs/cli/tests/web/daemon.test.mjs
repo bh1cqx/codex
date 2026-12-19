@@ -3641,6 +3641,237 @@ test("archive search cannot reuse results after restore, close, account change o
   }
 });
 
+function directoryArchiveRead(client, mode, cursor = null, limit = 25, directory = messageDirectory) {
+  return mode === "saved messages"
+    ? client.searchArchivedMessages("lighthouse", cursor, "created_at", directory)
+    : client.listArchived(cursor, limit, "created_at", directory);
+}
+
+function directoryArchivePage(mode, rows, cursor, scoped) {
+  const data = mode === "saved messages"
+    ? rows.map(thread => ({ thread, snippet: `Passage · ${thread.name}` }))
+    : rows;
+  return { ...page(data, cursor), ...(scoped && mode === "saved messages" && { cwdFilterApplied: true }) };
+}
+
+test("scoped archive pages retain exact directory membership before and after preview", async t => {
+  for (const mode of ["session details", "saved messages"]) {
+    await t.test(mode, async t => {
+      const method = mode === "saved messages" ? "thread/search" : "thread/list";
+      const kept = [projectRow(78, 3, { cwd: messageDirectory }), projectRow(79, 2, { cwd: messageDirectory, source: "exec" })];
+      const excluded = [
+        projectRow(80, 5, { cwd: messageDirectory + "/sub" }),
+        projectRow(81, 4, { cwd: messageDirectory + " East" }),
+        projectRow(82, 1, { cwd: messageDirectory, archived: false }),
+        projectRow(83, 1, { cwd: messageDirectory, ephemeral: true }),
+        projectRow(84, 1, { cwd: messageDirectory, attachedToThreadId: kept[0].id }),
+        projectRow(85, 1, { cwd: messageDirectory, source: { custom: "atlas" } }),
+      ];
+      const reads = [], memberships = [], history = [], mutations = [];
+      let current = kept[1];
+      const { client } = await fixture(t, (p, q) => {
+        if (q.method === "initialize") p.respond(q, { userAgent: "codex/0.180.0" });
+        else if (q.method === "thread/list" && q.params.archived && q.params.includedThreadIds) {
+          memberships.push(q.params);
+          p.respond(q, page([current]));
+        } else if (q.method === method && q.params.archived) {
+          reads.push(q.params);
+          const { cursor } = q.params;
+          const rows = !cursor ? [kept[0], ...excluded] : [kept[1]];
+          p.respond(q, directoryArchivePage(mode, rows, cursor ? null : "native:older+/=", true));
+        } else if (q.method === "thread/turns/list") {
+          history.push(q.params);
+          p.respond(q, page([turn("last", [assistant("a", "lighthouse passage")])]));
+        } else if (q.method === "thread/unarchive") {
+          mutations.push(q.params);
+          p.respond(q, { thread: kept[0] });
+        } else return false;
+        return true;
+      });
+      const read = (cursor, directory) => directoryArchiveRead(client, mode, cursor, 25, directory);
+      const one = await read(null);
+      assert.equal(one.nextCursor, "native:older+/=");
+      assert.deepEqual(one.data, mode === "session details" ? [kept[0]] : [{ ...kept[0], searchSnippet: "Passage · Note 78" }]);
+      await assert.rejects(read(one.nextCursor, "/other"), /Refresh the archive/);
+      const two = await read(one.nextCursor);
+      assert.equal(two.nextCursor, null);
+      assert.deepEqual(two.data, mode === "session details" ? [kept[1]] : [{ ...kept[1], searchSnippet: "Passage · Note 79" }]);
+      assert.deepEqual(reads.map(q => [q.cwd, q.cursor, q.limit]), [
+        [messageDirectory, mode === "session details" ? null : undefined, 25],
+        [messageDirectory, "native:older+/=", 25],
+      ]);
+      assert(reads.every(q => q.archived && q.currentAccountOnly && q.sortKey === "created_at"));
+      for (const q of reads)
+        assert.deepEqual(q.sourceKinds, ["cli", "vscode", "exec", "appServer", "subAgent"]);
+      assert(excluded.every(row => !client.hasArchivedSession(row.id)));
+      assert(kept.every(row => client.hasArchivedSession(row.id)));
+      const preview = await client.readArchivedPage(kept[1].id);
+      assert.deepEqual(preview.turns[0].items, [assistant("a", "lighthouse passage")]);
+      assert.equal(memberships.length, 2);
+      assert(memberships.every(q => !q.cwd && q.archived && q.currentAccountOnly && q.includedThreadIds[0] === kept[1].id));
+      current = { ...current, cwd: messageDirectory + " East" };
+      await assert.rejects(client.readArchivedPage(kept[1].id), { code: "ARCHIVE_UNAVAILABLE" });
+      assert(!client.hasArchivedSession(kept[1].id));
+      assert.equal(history.length, 1);
+      assert.deepEqual(mutations, []);
+      assert(await client.restoreSession(kept[0].id));
+      assert.deepEqual(mutations, [{ threadId: kept[0].id }]);
+      assert(!client.hasArchivedSession(kept[0].id));
+    });
+  }
+});
+
+test("old archive directories skip nonmatching pages and recheck the exact source cursor", async t => {
+  for (const mode of ["session details", "saved messages"]) {
+    for (const support of ["ignored", "rejected"]) await t.test(`${mode}, ${support}`, async t => {
+      const method = mode === "saved messages" ? "thread/search" : "thread/list";
+      const rows = [projectRow(88, 2, { cwd: messageDirectory }), projectRow(90, 1, { cwd: messageDirectory })];
+      const off = projectRow(87, 3, { cwd: messageDirectory + "/sub" });
+      const calls = [];
+      let target = rows[1];
+      const { client, peer } = await fixture(t, (p, q) => {
+        if (q.method === "initialize") p.respond(q, { userAgent: "codex/0.170.0" });
+        else if (q.method === method && q.params.archived) {
+          calls.push(q.params);
+          if (q.params.cwd && support === "rejected") {
+            const error = mode === "saved messages"
+              ? { code: -32601, message: "Unsupported browser request" }
+              : { code: -32602, message: "Invalid request: unknown field `cwd`, expected `cursor`" };
+            p.receive({ id: q.id, error });
+          } else {
+            const { cursor } = q.params;
+            if (!cursor) p.respond(q, directoryArchivePage(mode, [off], "skip+/="));
+            else if (cursor === "skip+/=") p.respond(q, directoryArchivePage(mode, [rows[0]], "keep/2"));
+            else p.respond(q, directoryArchivePage(mode, [target], null));
+          }
+        } else if (q.method === "thread/turns/list") p.respond(q, page());
+        else return false;
+        return true;
+      });
+      const a = await directoryArchiveRead(client, mode);
+      assert.deepEqual(a.data.map(r => r.id), [rows[0].id]);
+      assert.equal(a.nextCursor, "keep/2");
+      const b = await directoryArchiveRead(client, mode, a.nextCursor, 100);
+      assert.deepEqual(b.data.map(r => r.id), [target.id]);
+      assert.equal(b.nextCursor, null);
+      assert(!client.hasArchivedSession(off.id));
+      const origin = calls.at(-1);
+      assert.equal(origin.cursor, "keep/2");
+      assert(!origin.cwd);
+      assert.equal(origin.limit, mode === "session details" ? 100 : 25);
+      const n = calls.length;
+      assert.deepEqual(await client.readArchivedPage(target.id), { turns: [], nextCursor: null });
+      assert.deepEqual(calls.slice(n), [origin, origin]);
+      target = { ...target, cwd: off.cwd };
+      await assert.rejects(client.readArchivedPage(target.id), { code: "ARCHIVE_UNAVAILABLE" });
+      assert.deepEqual(calls.at(-1), origin);
+      assert(!client.hasArchivedSession(target.id));
+      assert(!peer.messages.some(q => ["thread/resume", "thread/readState/update", "thread/unarchive"].includes(q.method)));
+    });
+  }
+});
+
+test("scoped archive preview replays its source when an ID filter is unavailable", async t => {
+  const target = projectRow(91, 2, { cwd: messageDirectory });
+  const other = projectRow(92, 1, { cwd: messageDirectory });
+  for (const indexed of ["ignored", "rejected"]) await t.test(indexed, async t => {
+    const calls = [];
+    const { client } = await fixture(t, (p, q) => {
+      if (q.method === "initialize") p.respond(q, { userAgent: "codex/0.180.0" });
+      else if (q.method === "thread/list" && q.params.includedThreadIds && q.params.archived) {
+        calls.push("index");
+        if (indexed === "ignored") p.respond(q, page([other], "another"));
+        else p.receive({ id: q.id, error: { code: -32602, message: "unknown field `includedThreadIds`" } });
+      } else if (q.method === "thread/search") {
+        calls.push(q.params);
+        p.respond(q, directoryArchivePage("saved messages", q.params.cursor ? [target] : [other],
+          q.params.cursor ? null : "selected-page", true));
+      } else if (q.method === "thread/turns/list") {
+        calls.push("history");
+        p.respond(q, page([turn("older", [assistant("a", "lighthouse")])]));
+      } else return false;
+      return true;
+    });
+    const first = await directoryArchiveRead(client, "saved messages");
+    await directoryArchiveRead(client, "saved messages", first.nextCursor);
+    const source = calls.at(-1);
+    assert.equal(source.cwd, messageDirectory);
+    assert.equal(source.cursor, "selected-page");
+    const checked = await client.readArchivedPage(target.id);
+    assert.equal(checked.turns[0].id, "older");
+    assert.deepEqual(calls.slice(2), ["index", source, "history", "index", source]);
+    assert(client.hasArchivedSession(target.id));
+  });
+});
+
+test("archived symlink searches recover alias-only rows from a terminal scoped page", async t => {
+  for (const mode of ["session details", "saved messages"]) {
+    for (const scenario of ["canonical matches", "no scoped matches"]) await t.test(`${mode}, ${scenario}`, async t => {
+      const method = mode === "saved messages" ? "thread/search" : "thread/list";
+      const alias = projectRow(91, 1, { cwd: messageDirectory });
+      const canonical = projectRow(92, 2, { cwd: "/resolved" });
+      const calls = [];
+      const { client } = await fixture(t, (p, q) => {
+        if (!q.params?.archived) return false;
+        calls.push(q);
+        if (q.method !== method) {
+          assert.equal(q.method, "thread/list");
+          assert.equal(q.params.limit, 1);
+          assert.equal(q.params.cwd, messageDirectory);
+          assert(q.params.currentAccountOnly && q.params.useStateDbOnly);
+          p.respond(q, page([canonical]));
+        } else {
+          const { cwd } = q.params;
+          const rows = cwd ? (scenario === "canonical matches" ? [canonical] : []) : [canonical, alias];
+          p.respond(q, directoryArchivePage(mode, rows, null, Boolean(cwd)));
+        }
+        return true;
+      });
+      const result = await directoryArchiveRead(client, mode);
+      assert.deepEqual(result.data.map(row => row.id), [alias.id]);
+      assert.equal(result.nextCursor, null);
+      assert(!client.hasArchivedSession(canonical.id));
+      assert(client.hasArchivedSession(alias.id));
+      assert.deepEqual(calls.map(q => [q.method, q.params.cwd]), [
+        [method, messageDirectory],
+        ...(mode === "saved messages" && scenario === "no scoped matches" ? [["thread/list", messageDirectory]] : []),
+        [method, undefined],
+      ]);
+    });
+  }
+});
+
+test("a directory archive scan stops on close or a repeated cursor", async t => {
+  for (const mode of ["session details", "saved messages"]) {
+    for (const event of ["close", "repeat"]) await t.test(`${mode}, ${event}`, async t => {
+      const method = mode === "saved messages" ? "thread/search" : "thread/list";
+      let waiting;
+      const calls = [];
+      const { client, peer } = await fixture(t, (p, q) => {
+        if (q.method === "initialize") p.respond(q, { userAgent: "codex/0.180.0" });
+        else if (q.method === method && q.params.archived) {
+          calls.push(q);
+          if (q.params.cursor && event === "close") waiting = q;
+          else p.respond(q, directoryArchivePage(mode, [], "same", true));
+        } else if (q.method === "thread/search/cancel") p.respond(q, {});
+        else return false;
+        return true;
+      });
+      const pending = directoryArchiveRead(client, mode);
+      if (event === "repeat") await assert.rejects(pending, /repeated archive cursor/);
+      else {
+        await until(() => waiting);
+        client.closeArchived();
+        await assert.rejects(pending, { name: "AbortError" });
+        const late = projectRow(98, 1, { cwd: messageDirectory });
+        peer.respond(waiting, directoryArchivePage(mode, [late], null, true));
+        assert(!client.hasArchivedSession(late.id));
+      }
+      assert.equal(calls.length, 2);
+    });
+  }
+});
+
 test("an oversized archive search response cannot register preview origins", async (t) => {
   const rows = Array.from({ length: 26 }, (_, i) => ({
     thread: projectRow(100 + i),
