@@ -842,7 +842,7 @@ function installTerminalFileOpener(openFile) {
   return { show, close };
 }
 
-function installMatchCase(button, owner, refresh) {
+function installFindOption(button, owner, refresh) {
   activateOnEnterRelease(button, () => {
     if (!owner()) return;
     button.setAttribute("aria-pressed", String(button.getAttribute("aria-pressed") !== "true"));
@@ -865,7 +865,7 @@ function installOutputFind(dialog, field, { current, prepare, reveal, changed })
   const toggle = byId("terminal-output-find-toggle"), form = byId("terminal-output-find");
   const query = byId("terminal-output-query"), count = byId("terminal-output-find-count");
   const previous = byId("terminal-output-prev"), next = byId("terminal-output-next");
-  const matchCase = byId("terminal-output-find-case");
+  const matchCase = byId("terminal-output-find-case"), wholeWords = byId("terminal-output-find-words");
   const result = byId("terminal-output-result"), before = byId("terminal-output-before");
   const word = byId("terminal-output-word"), after = byId("terminal-output-after");
   let search;
@@ -906,6 +906,7 @@ function installOutputFind(dialog, field, { current, prepare, reveal, changed })
     const anchor = field.selectionStart;
     const { starts: offsets, ends } = literalSearchRanges(search.text, query.value, {
       caseSensitive: matchCase.getAttribute("aria-pressed") === "true",
+      wholeWords: wholeWords.getAttribute("aria-pressed") === "true",
     });
     search.ends = ends;
     search.offsets = offsets;
@@ -953,6 +954,7 @@ function installOutputFind(dialog, field, { current, prepare, reveal, changed })
     search = undefined;
     form.hidden = result.hidden = true;
     matchCase.setAttribute("aria-pressed", "false");
+    wholeWords.setAttribute("aria-pressed", "false");
     previous.disabled = next.disabled = true;
     query.value = count.textContent = "";
     clearExcerpt();
@@ -977,7 +979,8 @@ function installOutputFind(dialog, field, { current, prepare, reveal, changed })
     query.select();
   }
   activateOnEnterRelease(toggle, () => search ? close(true) : open(), () => search ?? current());
-  installMatchCase(matchCase, () => search?.composing ? null : search, searchText);
+  for (const option of [matchCase, wholeWords])
+    installFindOption(option, () => search?.composing ? null : search, searchText);
   const owner = () => search?.match ?? search?.offsets;
   activateOnEnterRelease(previous, () => step(-1), owner);
   activateOnEnterRelease(next, () => step(1), owner);
@@ -2451,7 +2454,7 @@ export function installWorkspaceTerminal({ enabled, connect, prepareSession, bef
     if (findBar.hidden) void openFind();
     else closeFind(true);
   }, () => active);
-  installMatchCase(findCase, () => search, () => {
+  installFindOption(findCase, () => search, () => {
     // The same query needs a fresh set of highlights after its matching mode changes.
     search.clearDecorations();
     searchOutput();
