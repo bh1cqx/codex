@@ -510,6 +510,9 @@ saved-image-loader:not([hidden]) {
     min-height: 44px;
   }
 }
+.preview-audio {
+  max-width: 100%;
+}
 .preview-image {
   display: block;
   width: auto;
