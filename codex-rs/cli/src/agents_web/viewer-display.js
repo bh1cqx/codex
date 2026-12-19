@@ -73,6 +73,37 @@ export function revealViewerRange(range, pane) {
   }
 }
 
+export function installImageSize(area, button) {
+  const fitTabIndex = area.tabIndex;
+  function setActual(actual) {
+    area.toggleAttribute("data-actual-size", actual);
+    area.tabIndex = actual ? 0 : fitTabIndex;
+    const label = actual ? "Fit to screen" : "Actual size";
+    button.setAttribute("aria-label", label);
+    button.firstElementChild.textContent = label;
+    button.lastElementChild.textContent = actual ? "Fit" : "1:1";
+  }
+  function fit() {
+    setActual(false);
+    area.scrollTo(0, 0);
+  }
+  button.onclick = () => {
+    if (area.hasAttribute("data-actual-size")) fit();
+    else {
+      setActual(true);
+      area.focus({ preventScroll: true });
+    }
+  };
+  return {
+    fit,
+    sync(image) {
+      if (!image?.naturalWidth || !area.clientWidth || !area.clientHeight) return;
+      button.hidden = image.naturalWidth <= area.clientWidth && image.naturalHeight <= area.clientHeight;
+      if (button.hidden) fit();
+    },
+  };
+}
+
 export function installViewerDisplay(
   panel,
   button,
