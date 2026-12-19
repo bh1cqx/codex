@@ -116,10 +116,7 @@ pub(super) fn listing(file: &File, path: &Path, page: &mut DirectoryListing) -> 
         if page.full_legacy_page() {
             break;
         }
-        page.push(Entry {
-            name: entry.file_name(),
-            kind: kind(&std::fs::symlink_metadata(entry.path())?),
-        });
+        page.push(&entry.file_name(), kind(&entry.metadata()?));
     }
     Ok(())
 }
