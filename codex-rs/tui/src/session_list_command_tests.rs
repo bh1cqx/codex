@@ -1,4 +1,5 @@
 use super::Query;
+use super::SessionUpdateRange;
 use super::list_sessions;
 use crate::app_server_session::AppServerSession;
 use crate::app_server_session::ThreadParamsMode;
@@ -99,6 +100,7 @@ async fn merges_short_pages_and_falls_back_only_for_an_older_source_enum() -> co
                     archived,
                     &Query::Titles(Some("notes".into())),
                     None,
+                    SessionUpdateRange::default(),
                     limit,
                 )
                 .await?;
@@ -182,6 +184,7 @@ async fn content_search_keeps_server_snippets_with_their_threads() -> color_eyre
             archived,
             &Query::Content("deep sample".into()),
             None,
+            SessionUpdateRange::default(),
             Some(2),
         )
         .await?;
@@ -224,6 +227,7 @@ async fn unsupported_content_search_does_not_become_a_title_search() -> color_ey
         false,
         &Query::Content("match".into()),
         None,
+        SessionUpdateRange::default(),
         None,
     )
     .await
@@ -264,7 +268,15 @@ async fn ignores_children_duplicates_and_empty_pages_and_rejects_repeated_cursor
                 command.response.send(Ok(Ok(response))).unwrap();
             }
         });
-        let result = list_sessions(&mut server, false, &Query::Titles(None), None, None).await;
+        let result = list_sessions(
+            &mut server,
+            false,
+            &Query::Titles(None),
+            None,
+            SessionUpdateRange::default(),
+            None,
+        )
+        .await;
         if cycle {
             assert!(result.unwrap_err().to_string().contains("repeated"));
         } else {
@@ -311,6 +323,7 @@ async fn a_confirmed_remote_directory_uses_the_saved_search_page_directly() -> c
         false,
         &Query::Content("hit".into()),
         Some(alias),
+        SessionUpdateRange::default(),
         Some(1),
     )
     .await?;
@@ -389,6 +402,7 @@ async fn verifies_every_unconfirmed_hit_and_keeps_paging_to_the_directory_limit(
         true,
         &Query::Content("inside".into()),
         Some(alias),
+        SessionUpdateRange::default(),
         Some(1),
     )
     .await?;
@@ -399,5 +413,328 @@ async fn verifies_every_unconfirmed_hit_and_keeps_paging_to_the_directory_limit(
     assert_eq!(rows[0].snippet.as_deref(), Some("inside 😃"));
     drop(server);
     assert_eq!(job.await?, ["search", "list", "list", "search"]);
+    Ok(())
+}
+
+#[tokio::test]
+async fn update_range_keeps_legacy_seconds_after_a_page_of_older_millisecond_rows()
+-> color_eyre::Result<()> {
+    for content in [false, true] {
+        for reject_range in [false, true] {
+            let (client, mut requests, _events) = CloudClient::channel(2);
+            let mut server = AppServerSession::new(
+                crate::backend_id::BackendId::new(),
+                AppServerClient::Cloud(client),
+                ThreadParamsMode::Remote,
+            );
+            let job = tokio::spawn(async move {
+                let mut sizes = Vec::new();
+                while let Some(command) = requests.recv().await {
+                    let CloudOperation::Request(rpc) = command.operation else {
+                        panic!("expected a read");
+                    };
+                    let (since, before, archived, cursor, limit) = match *rpc {
+                        ClientRequest::ThreadSearch { params, .. } if content => {
+                            assert_eq!(
+                                params.sort_key,
+                                Some(codex_app_server_protocol::ThreadSearchSortKey::UpdatedAt)
+                            );
+                            assert_eq!(params.search_term, "needle");
+                            (
+                                params.updated_since,
+                                params.updated_before,
+                                params.archived,
+                                params.cursor,
+                                params.limit,
+                            )
+                        }
+                        ClientRequest::ThreadList { params, .. } if !content => {
+                            assert_eq!(params.sort_key, Some(ThreadSortKey::UpdatedAt));
+                            assert_eq!(params.search_term.as_deref(), Some("notes"));
+                            (
+                                params.updated_since,
+                                params.updated_before,
+                                params.archived,
+                                params.cursor,
+                                params.limit,
+                            )
+                        }
+                        _ => panic!("unexpected request"),
+                    };
+                    assert_eq!(archived, Some(content));
+                    sizes.push(limit.unwrap());
+                    if sizes.len() == 1 || !reject_range {
+                        assert_eq!((since, before), (Some(5), Some(8)));
+                    } else {
+                        assert_eq!((since, before), (None, None));
+                    }
+                    if reject_range && before.is_some() {
+                        command
+                            .response
+                            .send(Ok(Err(JSONRPCErrorError {
+                                code: -32602,
+                                message: "unknown field `updatedBefore`, expected `cursor`".into(),
+                                data: None,
+                            })))
+                            .unwrap();
+                        continue;
+                    }
+                    let (rows, next) = match cursor.as_deref() {
+                        None => (vec![row(1, 8, json!("exec"))], Some("after-boundary")),
+                        Some("after-boundary") => (
+                            vec![
+                                row(2, 7, json!("exec")),
+                                row(3, 5, json!("cli")),
+                                row(4, 4, json!("cli")),
+                            ],
+                            Some("legacy-seconds"),
+                        ),
+                        Some("legacy-seconds") => (vec![row(5, 7, json!("exec"))], None),
+                        _ => panic!("unexpected cursor"),
+                    };
+                    let data = if content {
+                        rows.into_iter()
+                            .map(|thread| json!({"thread":thread, "snippet":"matched 🧭"}))
+                            .collect()
+                    } else {
+                        rows
+                    };
+                    command
+                        .response
+                        .send(Ok(Ok(json!({"data":data,"nextCursor":next}))))
+                        .unwrap();
+                }
+                sizes
+            });
+            let query = if content {
+                Query::Content("needle".into())
+            } else {
+                Query::Titles(Some("notes".into()))
+            };
+            let got = list_sessions(
+                &mut server,
+                content,
+                &query,
+                None,
+                SessionUpdateRange {
+                    since: Some(5),
+                    before: Some(8),
+                },
+                None,
+            )
+            .await?;
+            assert_eq!(
+                got.iter().map(|r| r.updated_at).collect::<Vec<_>>(),
+                [7, 5, 7]
+            );
+            for r in got {
+                assert_eq!(r.preview, "original preview");
+                assert_eq!(r.snippet.as_deref(), content.then_some("matched 🧭"));
+            }
+            drop(server);
+            assert_eq!(
+                job.await?,
+                if reject_range {
+                    vec![100, 100, 100, 100]
+                } else {
+                    vec![100, 100, 100]
+                }
+            );
+        }
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_small_update_range_limit_skips_newer_pages_before_checking_directory_ids()
+-> color_eyre::Result<()> {
+    let (client, mut requests, _events) = CloudClient::channel(1);
+    let mut server = AppServerSession::new(
+        crate::backend_id::BackendId::new(),
+        AppServerClient::Cloud(client),
+        ThreadParamsMode::Remote,
+    );
+    let task = tokio::spawn(async move {
+        let target = row(90, 9, json!({"custom":"atlas"}));
+        let mut methods = Vec::new();
+        while let Some(command) = requests.recv().await {
+            let CloudOperation::Request(rpc) = command.operation else {
+                panic!("expected a read")
+            };
+            let response = match *rpc {
+                ClientRequest::ThreadSearch { params, .. } => {
+                    methods.push("search");
+                    assert_eq!(params.updated_since, Some(9));
+                    assert_eq!(params.updated_before, Some(10));
+                    if params.cursor.is_none() {
+                        assert_eq!(params.limit, Some(1));
+                        json!({"data":[{"thread":row(1,88,json!("exec")),"snippet":"new"}],"nextCursor":"older"})
+                    } else {
+                        assert_eq!(params.limit, Some(100));
+                        let newer = (2..90)
+                            .map(|i| json!({"thread":row(i,77,json!("cli")),"snippet":"new"}));
+                        let data: Vec<_> = newer
+                            .chain([
+                                json!({"thread":target,"snippet":"from conversation"}),
+                                json!({"thread":row(91,8,json!("cli")),"snippet":"too old"}),
+                            ])
+                            .collect();
+                        json!({"data":data,"nextCursor":"skip"})
+                    }
+                }
+                ClientRequest::ThreadList { params, .. } => {
+                    methods.push("members");
+                    if params.updated_before.is_some() {
+                        assert_eq!(params.updated_since, Some(9));
+                        command
+                            .response
+                            .send(Ok(Err(JSONRPCErrorError {
+                                code: -32602,
+                                message: "unknown field `updatedSince`".into(),
+                                data: None,
+                            })))
+                            .unwrap();
+                        continue;
+                    }
+                    assert_eq!(params.updated_since, None);
+                    assert_eq!(
+                        params.cwd,
+                        Some(codex_app_server_protocol::ThreadListCwdFilter::One(
+                            "../alias".into()
+                        ))
+                    );
+                    assert_eq!(
+                        params.included_thread_ids,
+                        Some(vec![target["id"].as_str().unwrap().to_owned()])
+                    );
+                    if params.cursor.is_none() {
+                        json!({"data":[row(91,8,json!("cli"))],"nextCursor":"members-legacy-seconds"})
+                    } else {
+                        assert_eq!(params.cursor.as_deref(), Some("members-legacy-seconds"));
+                        json!({"data":[target],"nextCursor":null})
+                    }
+                }
+                _ => panic!("unexpected request"),
+            };
+            command.response.send(Ok(Ok(response))).unwrap();
+        }
+        methods
+    });
+    let rows = list_sessions(
+        &mut server,
+        false,
+        &Query::Content("journal".into()),
+        Some("../alias"),
+        SessionUpdateRange {
+            since: Some(9),
+            before: Some(10),
+        },
+        Some(1),
+    )
+    .await?;
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].updated_at, 9);
+    assert_eq!(rows[0].snippet.as_deref(), Some("from conversation"));
+    drop(server);
+    assert_eq!(
+        task.await?,
+        ["search", "search", "members", "members", "members"]
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_server_error_after_an_in_range_page_discards_accumulated_rows() -> color_eyre::Result<()>
+{
+    let (client, mut requests, _events) = CloudClient::channel(1);
+    let mut server = AppServerSession::new(
+        crate::backend_id::BackendId::new(),
+        AppServerClient::Cloud(client),
+        ThreadParamsMode::Remote,
+    );
+    let task = tokio::spawn(async move {
+        let first = requests.recv().await.unwrap();
+        first
+            .response
+            .send(Ok(Ok(
+                json!({"data":[row(4,9,json!("cli"))],"nextCursor":"later"}),
+            )))
+            .unwrap();
+        let second = requests.recv().await.unwrap();
+        second
+            .response
+            .send(Ok(Err(JSONRPCErrorError {
+                code: -32602,
+                message: "unknown field `searchTerm`, expected `updatedSince`".into(),
+                data: None,
+            })))
+            .unwrap();
+        assert!(requests.recv().await.is_none());
+    });
+    let result = list_sessions(
+        &mut server,
+        false,
+        &Query::Titles(None),
+        None,
+        SessionUpdateRange {
+            since: Some(7),
+            before: None,
+        },
+        None,
+    )
+    .await;
+    assert!(format!("{:#}", result.unwrap_err()).contains("unknown field `searchTerm`"));
+    drop(server);
+    task.await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn empty_and_inverted_ranges_finish_before_connecting() -> color_eyre::Result<()> {
+    use crate::RemoteAppServerEndpoint;
+    use crate::SessionArchiveCommandOptions;
+    use clap::Parser;
+
+    let options = || SessionArchiveCommandOptions {
+        cli: crate::Cli::parse_from(["codex"]),
+        arg0_paths: Default::default(),
+        explicit_remote_endpoint: Some(RemoteAppServerEndpoint::WebSocket {
+            websocket_url: "ws://127.0.0.1:0".into(),
+            auth_token: None,
+        }),
+    };
+    let empty = SessionUpdateRange {
+        since: Some(-4),
+        before: Some(-4),
+    };
+    assert!(
+        super::run_session_list_command_with_range(false, None, None, empty, None, options())
+            .await?
+            .is_empty()
+    );
+    assert!(
+        super::run_session_content_search_command_with_range(
+            true,
+            "needle".into(),
+            None,
+            empty,
+            None,
+            options()
+        )
+        .await?
+        .is_empty()
+    );
+    let inverted = SessionUpdateRange {
+        since: Some(1),
+        before: Some(0),
+    };
+    let err =
+        super::run_session_list_command_with_range(false, None, None, inverted, None, options())
+            .await
+            .unwrap_err();
+    assert!(
+        err.to_string()
+            .contains("start of the update range is after its end")
+    );
     Ok(())
 }
