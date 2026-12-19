@@ -3298,6 +3298,7 @@ impl ThreadRequestProcessor {
             kinds
                 .into_iter()
                 .map(|kind| match kind {
+                    ThreadSourceKind::Interactive => ThreadSearchSourceKind::Interactive,
                     ThreadSourceKind::Cli => ThreadSearchSourceKind::Cli,
                     ThreadSourceKind::VsCode => ThreadSearchSourceKind::VsCode,
                     ThreadSourceKind::Exec => ThreadSearchSourceKind::Exec,
