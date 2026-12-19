@@ -24,6 +24,7 @@ const languages = {
   tsv: ["TSV", ""],
   json: ["JSON", "json"],
   jsonl: ["JSON lines", "json"],
+  ndjson: ["JSON lines", "json"],
   ipynb: ["Notebook JSON", "json"],
   py: ["Python", "python"],
   pyi: ["Python", "python"],
@@ -55,6 +56,44 @@ export function previewLanguage(name) {
 }
 export const initialTextBytes = 128 * 1024;
 export const maxTextBytes = 1024 * 1024;
+
+export function previewFormattedJson(text, lines, truncated = false) {
+  if (!lines && truncated) return { error: "The JSON document is incomplete." };
+  let output = "", record = 0;
+  const partial = lines && truncated && text.length > 0 && !text.endsWith("\n");
+  // The host can cut a preview in the middle of a JSON Lines record.
+  if (partial) text = text.slice(0, text.lastIndexOf("\n") + 1);
+  function format(value) {
+    JSON.parse(value);
+    let depth = 0, previous = "";
+    // Change only whitespace outside tokens, preserving duplicate keys and literal spellings.
+    for (const [token] of value.matchAll(/"(?:[^"\\]|\\.)*"|[{}\[\],:]|[^\s{}\[\],:"]+/g)) {
+      const closes = token === "]" || token === "}";
+      if (closes) depth--;
+      const opened = previous === "[" || previous === "{";
+      if (closes !== opened || previous === ",")
+        output += "\n" + "  ".repeat(depth);
+      else if (previous === ":") output += " ";
+      output += token;
+      if (output.length > 4 * maxTextBytes) return false;
+      if (token === "[" || token === "{") depth++;
+      previous = token;
+    }
+    return true;
+  }
+  try {
+    for (const value of lines ? text.split("\n") : [text]) {
+      record++;
+      if (lines && /^[\t\r ]*$/.test(value)) continue;
+      if (output) output += "\n\n";
+      if (!format(value)) return { error: "The formatted preview is too large." };
+    }
+  } catch (error) {
+    if (!(error instanceof SyntaxError)) throw error;
+    return { error: lines ? `Invalid JSON on line ${record}.` : "Invalid JSON." };
+  }
+  return { text: output, partial };
+}
 
 // Bound the number of cells added to the DOM for delimiter-heavy files.
 const tableCellLimit = 10000;
@@ -1355,7 +1394,7 @@ export function installFilePreview({
   const linkButton = $("copy-link");
   const linkTitle = linkButton.title;
   linkButton.hidden = !copyLink;
-  const sourceSelector = ":scope > pre.preview-source";
+  const sourceSelector = ":scope > pre.preview-source:not([data-formatted])";
   const readLinkSelection = installFindSelection(pane, linkButton, null, { source: sourceSelector });
   linkButton.onclick = async (event) => {
     const attempt = beginCopy();
@@ -1470,6 +1509,9 @@ export function installFilePreview({
     const delimiter = data.kind === "text" && /\.(csv|tsv)$/i.exec(data.name)?.[1].toLowerCase();
     const table = delimiter && mode === "rendered" &&
       previewDelimitedTable(data.text, delimiter === "csv" ? "," : "\t", data.truncated);
+    const json = data.kind === "text" && syntax === "json";
+    const formatted = json && mode === "rendered" && previewFormattedJson(data.text, name === "JSON lines", data.truncated);
+    const showFormatted = formatted && !formatted.error;
     if (table?.error) mode = "source";
     if ((data.kind === "text" && data.text) ||
         (data.kind === "directory" && data.entries.length)) {
@@ -1500,11 +1542,14 @@ export function installFilePreview({
           : data.textPreviewBytes ? `Showing the first ${byteSize(data.textPreviewBytes)} of ${byteSize(data.size)}.${nextLimit ? "" : " Download the file to read it all."}`
           : "Showing the beginning of this file. Download the file to read it all.",
       );
-    $("modes").hidden = !markdown && !delimiter;
-    $("modes").setAttribute("aria-label", markdown ? "Markdown display" : "Table display");
-    $("rendered").textContent = delimiter ? "Table" : "Preview";
-    $("source").setAttribute("aria-pressed", String(mode === "source"));
-    $("rendered").setAttribute("aria-pressed", String(mode === "rendered"));
+    $("modes").hidden = !markdown && !delimiter && !json;
+    $("modes").setAttribute("aria-label", json ? "JSON display" : markdown ? "Markdown display" : "Table display");
+    $("rendered").textContent = json ? "Formatted" : delimiter ? "Table" : "Preview";
+    const rendered = mode === "rendered" && !formatted?.error;
+    $("source").setAttribute("aria-pressed", String(!rendered));
+    $("rendered").setAttribute("aria-pressed", String(rendered));
+    if (formatted?.error) notes.push(`${formatted.error} Showing Source.`);
+    if (formatted?.partial) notes.push("Formatted view shows complete records only.");
     if (table?.error) notes.push(`${table.error} Showing Source.`);
     if (table?.partial) notes.push("Table shows complete records only.");
     $("download").hidden = false;
@@ -1592,12 +1637,13 @@ export function installFilePreview({
       if (!data.text) body = node("p", "preview-empty", "This file is empty.");
     } else {
       body = node("pre", "preview-source");
+      body.toggleAttribute("data-formatted", Boolean(showFormatted));
       const code = node("code");
-      sourceCode = code;
+      if (!showFormatted) sourceCode = code;
       body.append(code);
-      const text = position.lineHash === undefined ? data.text : gitSourceText(data);
+      const text = showFormatted ? formatted.text : position.lineHash === undefined ? data.text : gitSourceText(data);
       highlightToolText(code, text, syntax, { filePreview: true });
-      if (current.line && current.lineHash === undefined) {
+      if (!showFormatted && current.line && current.lineHash === undefined) {
         const span = previewLineSpan(text, current.line, current.endLine);
         if (span && (position.column || position.endColumn)) {
           const exact = previewColumnSpan(text, span, position, data.truncated);
@@ -1607,7 +1653,7 @@ export function installFilePreview({
         else notes.push(`Line ${current.line} is outside this preview.`);
       }
       if (!text && !destination)
-        body = node("p", "preview-empty", "This file is empty.");
+        body = node("p", "preview-empty", showFormatted && data.text ? "No JSON records in this preview." : "This file is empty.");
     }
     const previous = pane.firstElementChild;
     if (
