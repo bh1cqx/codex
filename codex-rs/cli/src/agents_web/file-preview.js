@@ -452,6 +452,16 @@ function previewSearchText(pane) {
   return { text, parts };
 }
 
+function searchTextPart(parts, offset) {
+  let low = 0, high = parts.length;
+  while (low + 1 < high) {
+    const middle = Math.floor((low + high) / 2);
+    if (parts[middle].start <= offset) low = middle;
+    else high = middle;
+  }
+  return parts[low];
+}
+
 export function caretAt(x, y) {
   const point = document.caretPositionFromPoint?.(x, y);
   // Text control caret offsets index the value. DOM ranges index their child nodes.
@@ -1003,8 +1013,8 @@ export function installFilePreview({
     }
     const start = matches.starts[matchIndex],
       end = matches.ends[matchIndex];
-    const first = searchBody.parts.findLast((p) => p.start <= start);
-    const last = searchBody.parts.findLast((p) => p.start < end);
+    const first = searchTextPart(searchBody.parts, start);
+    const last = searchTextPart(searchBody.parts, end - 1);
     const range = new Range();
     range.setStart(first.node, start - first.start);
     range.setEnd(last.node, end - last.start);
