@@ -89,6 +89,7 @@ pub async fn search_rollout_matches_with_progress(
         rg_command,
         &root,
         &json_search_term,
+        None,
         progress.clone(),
         &mut cancellation,
     )
@@ -112,6 +113,91 @@ pub async fn search_rollout_matches_with_progress(
     Ok(matches)
 }
 
+/// Search a bounded set of ordinary rollouts selected by the local catalog. Other layouts
+/// fall back to normal discovery so shared databases, archives and links keep their semantics.
+pub async fn search_selected_rollouts(
+    rg_command: &Path,
+    root: &Path,
+    paths: &[PathBuf],
+    term: &str,
+    progress: Option<mpsc::Sender<RolloutSearchCandidate>>,
+    mut cancelled: BoxFuture<'_, ()>,
+) -> io::Result<Option<RolloutSearchMatches>> {
+    if paths.is_empty() {
+        return Ok(Some(HashSet::new()));
+    }
+    let root = root.to_path_buf();
+    let paths = paths.to_vec();
+    let selected = tokio::task::spawn_blocking(move || {
+        if !std::fs::symlink_metadata(&root).is_ok_and(|m| m.is_dir()) {
+            return None;
+        }
+        let mut directories = HashSet::new();
+        let mut bytes = 0usize;
+        for path in &paths {
+            if !ordinary_rollout_in(&root, path, &mut directories) {
+                return None;
+            }
+            bytes += path.as_os_str().as_encoded_bytes().len() + 1;
+            // Reserve room for quoting and flags within Windows' command-line limit.
+            if bytes > 16 * 1024 {
+                return None;
+            }
+        }
+        Some((root, paths))
+    });
+    let selected = tokio::select! {
+        biased;
+        () = &mut cancelled => return Err(search_cancelled()),
+        result = selected => result.map_err(io::Error::other)?,
+    };
+    let Some((root, paths)) = selected else {
+        return Ok(None);
+    };
+    let encoded = json_escaped_search_term(term)?;
+    ripgrep_rollout_paths(
+        rg_command,
+        &root,
+        &encoded,
+        Some(&paths),
+        progress,
+        &mut cancelled,
+    )
+    .await
+}
+
+/// Explicit ripgrep paths must also be discoverable by the ordinary directory walk.
+fn ordinary_rollout_in(root: &Path, path: &Path, checked: &mut HashSet<PathBuf>) -> bool {
+    let Ok(relative) = path.strip_prefix(root) else {
+        return false;
+    };
+    let Some(name) = relative.file_name().and_then(|name| name.to_str()) else {
+        return false;
+    };
+    if !name.starts_with("rollout-") || !name.ends_with(".jsonl") {
+        return false;
+    }
+    let Some(parent) = relative.parent() else {
+        return false;
+    };
+    let mut prefix = root.to_path_buf();
+    for component in parent.components() {
+        let std::path::Component::Normal(component) = component else {
+            return false;
+        };
+        if component.as_encoded_bytes().starts_with(b".") {
+            return false;
+        }
+        prefix.push(component);
+        if checked.insert(prefix.clone())
+            && !std::fs::symlink_metadata(&prefix).is_ok_and(|m| m.is_dir())
+        {
+            return false;
+        }
+    }
+    std::fs::symlink_metadata(path).is_ok_and(|m| m.is_file())
+}
+
 fn search_cancelled() -> io::Error {
     io::Error::new(io::ErrorKind::Interrupted, "rollout search cancelled")
 }
@@ -120,6 +206,7 @@ async fn ripgrep_rollout_paths(
     rg_command: &Path,
     root: &Path,
     search_term: &str,
+    selected_files: Option<&[PathBuf]>,
     mut progress: Option<mpsc::Sender<RolloutSearchCandidate>>,
     cancelled: &mut BoxFuture<'_, ()>,
 ) -> io::Result<Option<HashSet<PathBuf>>> {
@@ -137,19 +224,24 @@ async fn ripgrep_rollout_paths(
     command.arg("--no-config");
     // A NUL-only file listing does not flush through ripgrep's line buffer. A one-match
     // count adds a newline after each NUL-delimited path and still stops at the first hit.
-    command.args(["--count", "--max-count", "1", "--null"]);
+    command.args(["--count", "--max-count", "1", "--null", "--with-filename"]);
     if progress.is_some() {
         command.arg("--line-buffered");
     }
-    let mut child = match command
+    command
         .arg("--fixed-strings")
         .arg("--ignore-case")
         .arg("--no-ignore")
         .arg("--glob")
         .arg("*.jsonl")
         .arg("--")
-        .arg(search_term)
-        .arg(root)
+        .arg(search_term);
+    if let Some(files) = selected_files {
+        command.args(files);
+    } else {
+        command.arg(root);
+    }
+    let mut child = match command
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -217,6 +309,10 @@ async fn ripgrep_rollout_paths(
     if !status.success() {
         if status.code() == Some(1) && stderr_bytes == 0 {
             return Ok(Some(HashSet::new()));
+        }
+        if selected_files.is_some() {
+            // A listed file can disappear while ripgrep starts. Retry the ordinary directory walk.
+            return Ok(None);
         }
         return Err(io::Error::other(format!(
             "ripgrep rollout search failed under {}",
