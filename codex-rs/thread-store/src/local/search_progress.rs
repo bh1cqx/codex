@@ -81,7 +81,7 @@ impl SearchProgressContext<'_, '_> {
                 self.sort_direction,
                 &self.params.allowed_sources,
                 /*model_providers*/ None,
-                /*cwd_filters*/ None,
+                self.params.cwd_filters.as_deref(),
                 Some(&ids),
                 relation,
                 self.params.archived,
