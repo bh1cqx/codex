@@ -113,6 +113,7 @@ function serialize(root, range, markdown) {
   }
   function flow(node, rich, raw) {
     let result = "",
+      previous = "",
       previousBlock = false;
     const display = !rich && !raw && getComputedStyle(node).display;
     const spaced =
@@ -127,17 +128,19 @@ function serialize(root, range, markdown) {
         !(child.nodeType === 1 && child.matches("summary:first-of-type"))
       )
         continue;
-      const content = render(child, rich, raw);
+      let content = render(child, rich, raw);
       if (!content) continue;
       const block = blocks.has(child.localName);
-      if (!raw && result) {
+      if (!raw && previous) {
         if (block || previousBlock) {
-          if (markdown || !result.endsWith("\n")) result += "\n\n";
-          else if (!result.endsWith("\n\n")) result += "\n";
-        } else if (spaced && !/\s$/.test(result) && !/^\s/.test(content))
-          result += " ";
+          if (markdown || !previous.endsWith("\n")) content = "\n\n" + content;
+          else if (!previous.endsWith("\n\n")) content = "\n" + content;
+        } else if (spaced && !/\s$/.test(previous) && !/^\s/.test(content))
+          content = " " + content;
       }
       result += content;
+      // A blank line can span adjacent children.
+      previous = content === "\n" && previous.endsWith("\n") ? "\n\n" : content;
       previousBlock = block;
     }
     return result;
