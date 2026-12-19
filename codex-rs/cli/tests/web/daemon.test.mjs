@@ -15,6 +15,7 @@ import {
   DEFAULT_VIEWER,
   reasoningPreview,
   turnViewId,
+  withinUpdateRange,
 } from "../../src/agents_web/daemon.js";
 
 const row = (id, updatedAt = 1, extra = {}) => ({
@@ -1230,6 +1231,258 @@ test("directory message search rejects malformed cursor and overlong replies", a
     client.searchSessions(term, null, "recency_at", messageDirectory),
     new RegExp(`invalid session search ${term}`),
   );
+});
+
+test("saved finder bounds use the reported update second", () => {
+  const range = { updatedSince: 0, updatedBefore: 5 };
+  for (const [updatedAt, expected] of [
+    [-1, false], [0, true], [4, true], [5, false], [8, false],
+    [null, false], [undefined, false], ["0", false], [NaN, false], [0.5, false],
+  ]) {
+    assert.equal(withinUpdateRange({ updatedAt, createdAt: 2, recencyAt: 3 }, range), expected);
+  }
+  assert(withinUpdateRange({}, { updatedSince: null }));
+  assert(withinUpdateRange(undefined));
+  assert(withinUpdateRange({ updatedAt: -1 }, { updatedBefore: 0 }));
+  assert(!withinUpdateRange({ updatedAt: 0 }, { updatedBefore: 0 }));
+  assert(withinUpdateRange({ updatedAt: 0 }, { updatedSince: 0 }));
+});
+
+const finderRange = { updatedSince: 5, updatedBefore: 10 };
+const finderModes = ["browse", "search", "archive", "archive search"];
+const archiveMode = mode => mode.startsWith("archive");
+const searchMode = mode => mode.endsWith("search");
+function readFinderRange(client, mode, cursor = null, directory = "", range = finderRange, sort = "created_at") {
+  if (mode === "browse") return client.listSavedSessions(cursor, sort, directory, range);
+  if (mode === "search") return client.searchSessions("word", cursor, sort, directory, range);
+  if (mode === "archive") return client.listArchived(cursor, 25, sort, directory, range);
+  return client.searchArchivedMessages("word", cursor, sort, directory, range);
+}
+function finderPage(mode, rows, cursor, cwd) {
+  const data = searchMode(mode) ? rows.map(thread => ({ thread, snippet: `saved word 🧭 ${thread.name}` })) : rows;
+  return { ...page(data, cursor), ...(cwd && searchMode(mode) && { cwdFilterApplied: true }) };
+}
+
+test("ranged saved finders skip empty and too-old pages while preserving native rows and snippets", async t => {
+  for (const mode of finderModes) for (const directory of ["", messageDirectory]) {
+    await t.test(`${mode}, ${directory || "global"}`, async t => {
+      const calls = [];
+      const make = (i, updatedAt, fields = {}) => projectRow(i, updatedAt, {
+        cwd: messageDirectory, createdAt: 90 - i, recencyAt: 2, ...fields,
+      });
+      const first = make(10, 9), late = make(20, 5, { source: "exec" });
+      const off = [
+        make(1, 10), make(2, 12), make(3, null), make(4, 6, { ephemeral: true }),
+        make(5, 6, { attachedToThreadId: late.id }), make(6, 8, { archived: !archiveMode(mode) }),
+        ...(directory ? [make(7, 9, { cwd: directory + "/sub" })] : []),
+      ];
+      const expectedKinds = !archiveMode(mode) && (directory || mode === "browse")
+        ? catalogSources : ["cli", "vscode", "exec", "appServer", "subAgent"];
+      const method = searchMode(mode) ? "thread/search" : "thread/list";
+      const { client, peer } = await fixture(t, (p, q) => {
+        if (q.method !== method || q.params.updatedSince == null) return false;
+        calls.push(q.params);
+        const { cursor } = q.params;
+        const rows = !cursor ? off : cursor === "one" ? [first]
+          : cursor === "two" ? [make(15, -10)] : [late];
+        const next = !cursor ? "one" : cursor === "one" ? "two" : cursor === "two" ? "three" : null;
+        p.respond(q, finderPage(mode, rows, next, directory));
+        return true;
+      });
+      const a = await readFinderRange(client, mode, null, directory);
+      assert.deepEqual(a.data, [searchMode(mode) ? { ...first, searchSnippet: "saved word 🧭 Note 10" } : first]);
+      assert(a.nextCursor);
+      await assert.rejects(readFinderRange(client, mode, a.nextCursor, directory, { updatedBefore: 10 }), /Refresh/);
+      const b = await readFinderRange(client, mode, a.nextCursor, directory);
+      assert.deepEqual(b.data, [searchMode(mode) ? { ...late, searchSnippet: "saved word 🧭 Note 20" } : late]);
+      assert.equal(b.nextCursor, null);
+      assert.deepEqual(calls.map(q => q.cursor ?? null), [null, "one", "two", "three"]);
+      for (const q of calls) {
+        assert.equal(q.sortKey, "created_at");
+        assert.equal(q.currentAccountOnly, true);
+        assert.equal(q.archived === true, archiveMode(mode));
+        assert.equal(q.updatedSince, 5);
+        assert.equal(q.updatedBefore, 10);
+        assert.equal(q.cwd, directory || undefined);
+        assert.deepEqual(q.sourceKinds, expectedKinds);
+      }
+      if (archiveMode(mode)) {
+        assert(client.hasArchivedSession(first.id));
+        assert(client.hasArchivedSession(late.id));
+        assert(off.every(r => !client.hasArchivedSession(r.id)));
+      }
+      assert(!peer.messages.some(q => ["thread/resume", "thread/unarchive", "thread/readState/update"].includes(q.method)));
+    });
+  }
+});
+
+test("date filters retry explicit field or old bridge rejections and propagate unrelated errors", async t => {
+  for (const mode of finderModes) for (const oldBridge of [true, false]) {
+    await t.test(`${mode}, old bridge ${oldBridge}`, async t => {
+      const calls = [];
+      const method = searchMode(mode) ? "thread/search" : "thread/list";
+      const target = projectRow(30, -3, { cwd: messageDirectory, createdAt: 500 });
+      let running = false, fail = false;
+      const { client } = await fixture(t, (p, q) => {
+        if (!running || q.method !== method ||
+          (!searchMode(mode) && q.params.archived !== archiveMode(mode))) return false;
+        calls.push(q.params);
+        if (q.params.updatedBefore != null || (q.params.cwd && oldBridge)) {
+          const message = fail ? "unknown field `sortKey`, expected `updatedBefore`"
+            : oldBridge ? "Unsupported browser request" : "unknown field `updatedBefore`, expected `cursor`";
+          p.receive({ id: q.id, error: { message, code: oldBridge && !fail ? -32601 : -32602 } });
+        } else p.respond(q, finderPage(mode, [projectRow(32, 0, { cwd: messageDirectory }), target], null, q.params.cwd));
+        return true;
+      });
+      await until(() => client.state.catalogStatus === "ready");
+      running = true;
+      const bounds = { updatedBefore: 0 };
+      const result = await readFinderRange(client, mode, null, messageDirectory, bounds);
+      assert.deepEqual(result.data.map(r => r.id), [target.id]);
+      assert.deepEqual(calls.map(q => [q.updatedSince, q.updatedBefore, q.cwd]), [
+        [undefined, 0, messageDirectory], [undefined, undefined, messageDirectory],
+        ...(oldBridge ? [[undefined, undefined, undefined]] : []),
+      ]);
+      fail = true;
+      const count = calls.length;
+      await assert.rejects(readFinderRange(client, mode, null, messageDirectory, bounds), { code: -32602 });
+      assert.equal(calls.length, count + 1);
+    });
+  }
+});
+
+test("archive range membership rechecks the reported update time before returning preview history", async t => {
+  for (const indexed of [true, false]) {
+    await t.test(indexed ? "indexed" : "source page", async t => {
+      let target = projectRow(40, 5, { archived: true });
+      const calls = [], ids = [], history = [];
+      const { client } = await fixture(t, (p, q) => {
+        if (q.method === "initialize") p.respond(q, { userAgent: `codex/0.${indexed ? 180 : 170}.0` });
+        else if (q.method === "thread/search") {
+          calls.push(q.params);
+          p.respond(q, q.params.cursor ? finderPage("archive search", [target], null) : page([], "deep:2"));
+        } else if (q.method === "thread/list" && q.params.includedThreadIds && q.params.archived) {
+          ids.push(q.params);
+          p.respond(q, page([target]));
+        } else if (q.method === "thread/turns/list") {
+          history.push(q.params);
+          target = { ...target, updatedAt: 10 };
+          p.respond(q, page([turn("t", [assistant("part", "unverified")])]));
+        } else return false;
+        return true;
+      });
+      const result = await readFinderRange(client, "archive search");
+      assert.deepEqual(result.data.map(x => x.id), [target.id]);
+      assert(client.hasArchivedSession(target.id));
+      await assert.rejects(client.readArchivedPage(target.id), { code: "ARCHIVE_UNAVAILABLE" });
+      assert(!client.hasArchivedSession(target.id));
+      assert.equal(history.length, 1);
+      if (indexed) {
+        assert.equal(ids.length, 2);
+        assert.equal(calls.length, 2);
+      } else {
+        assert.deepEqual(calls.slice(2), [calls[1], calls[1]]);
+        assert.deepEqual([calls[1].updatedSince, calls[1].updatedBefore, calls[1].cursor], [5, 10, "deep:2"]);
+      }
+    });
+  }
+});
+
+test("a date-only listing merges both older catalog source groups in the requested order", async t => {
+  let running = false;
+  const read = [];
+  const session = (i, createdAt, source) => projectRow(i, 8, { createdAt, source });
+  const a = session(21, 30, {custom:"atlas"}), b = session(22, 20, "exec");
+  const c = session(23, 10, "vscode"), d = session(24, 10, "appServer");
+  const { client } = await fixture(t, (p, q) => {
+    if (!running || q.method !== "thread/list") return false;
+    const { sourceKinds: kinds, cursor, updatedSince, updatedBefore } = q.params;
+    read.push(q.params);
+    if (kinds.includes("interactive")) {
+      p.receive({ id: q.id, error: { code: -32600, message: "unknown variant `interactive`, expected `cli`" } });
+    } else {
+      assert.equal(updatedSince, 5);
+      assert.equal(updatedBefore, 10);
+      if (!kinds.length) p.respond(q, cursor ? page([c]) : page([a], "interactive-2"));
+      else p.respond(q, cursor ? page([b, d]) : page([projectRow(25, 3, { source: "exec" })], "other-2"));
+    }
+    return true;
+  });
+  await until(() => client.state.catalogStatus === "ready");
+  running = true;
+  const rows = [];
+  let cursor = null;
+  do {
+    const result = await client.listSavedSessions(cursor, "created_at", "", finderRange);
+    rows.push(...result.data);
+    cursor = result.nextCursor;
+  } while (cursor);
+  assert.deepEqual(rows, [a, b, c, d]);
+  assert.deepEqual(read.map(q => [q.sourceKinds, q.cursor]), [
+    [catalogSources, null], [[], null], [["exec", "appServer", "subAgent"], null],
+    [["exec", "appServer", "subAgent"], "other-2"], [[], "interactive-2"],
+  ]);
+});
+
+test("an empty native date-only directory listing checks a symlink using unbounded catalog metadata", async t => {
+  const rows = [projectRow(3, 8, { cwd: messageDirectory }), projectRow(4, 9, { cwd: "/resolved" })];
+  const calls = [];
+  let running = false;
+  const { client } = await fixture(t, (p, q) => {
+    if (!running || q.method !== "thread/list") return false;
+    const { cwd, updatedSince } = q.params;
+    calls.push(q.params);
+    if (cwd && updatedSince == null) p.respond(q, page([rows[1]]));
+    else p.respond(q, page(cwd ? [] : rows));
+    return true;
+  });
+  await until(() => client.state.catalogStatus === "ready");
+  running = true;
+  const result = await client.listSavedSessions(null, "recency_at", messageDirectory, finderRange);
+  assert.deepEqual(result, page([rows[0]]));
+  assert.deepEqual(calls.map(p => [p.cwd, p.updatedSince, p.limit]), [
+    [messageDirectory, 5, 25], [messageDirectory, undefined, 1], [undefined, 5, 25],
+  ]);
+});
+
+test("an empty update range reads no sessions and an unbounded query omits the wire bounds", async t => {
+  const { client, peer } = await fixture(t);
+  await until(() => client.state.catalogStatus === "ready");
+  const count = peer.messages.length;
+  for (const mode of finderModes) {
+    const rows = await readFinderRange(client, mode, null, "", { updatedSince: 0, updatedBefore: 0 });
+    assert.deepEqual(rows, page());
+    for (const range of [{ updatedSince: 2, updatedBefore: 1 }, { updatedBefore: NaN }, { updatedSince: "0" }, "yesterday"])
+      await assert.rejects(readFinderRange(client, mode, null, "", range), /update date range/);
+  }
+  assert.equal(peer.messages.length, count);
+  const pending = client.searchSessions("word", null, "recency_at", "", { updatedBefore: null });
+  const q = peer.messages.at(-1);
+  assert.equal(q.method, "thread/search");
+  assert(!Object.hasOwn(q.params, "updatedBefore") && !Object.hasOwn(q.params, "updatedSince"));
+  peer.respond(q, page());
+  await pending;
+});
+
+test("changing finder dates aborts a pending active list and rejects repeated skipped cursors", async t => {
+  let read, repeat = false;
+  const calls = [];
+  const { client, peer } = await fixture(t, (p, q) => {
+    if (q.method !== "thread/list" || q.params.updatedSince == null) return false;
+    calls.push(q.params);
+    if (!repeat && !read) read = q;
+    else p.respond(q, page([projectRow(1, 5)], repeat ? "repeat" : null));
+    return true;
+  });
+  const old = client.listSavedSessions(null, "recency_at", "", finderRange);
+  const discarded = assert.rejects(old, { name: "AbortError" });
+  const current = await client.listSavedSessions(null, "recency_at", "", { updatedSince: 5 });
+  assert.deepEqual(current.data.map(row => row.updatedAt), [5]);
+  await discarded;
+  peer.respond(read, page([projectRow(2, 7)]));
+  repeat = true;
+  await assert.rejects(client.listSavedSessions(null, "recency_at", "", { updatedSince: 8 }), /repeated/);
+  assert.deepEqual(calls.map(q => q.cursor), [null, null, null, "repeat"]);
 });
 
 test("only a matching stream-retry envelope suppresses its terminal disconnect notice", async (t) => {
