@@ -937,6 +937,8 @@ fn latest_session_lookup_params(
     lookup_mode: LatestSessionLookupMode,
 ) -> ThreadListParams {
     ThreadListParams {
+        updated_since: None,
+        updated_before: None,
         include_attached_threads: false,
         current_account_only: true,
         included_thread_ids: None,

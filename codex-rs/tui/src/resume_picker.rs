@@ -2638,6 +2638,8 @@ fn thread_list_params(
     use_state_db_only: bool,
 ) -> ThreadListParams {
     ThreadListParams {
+        updated_since: None,
+        updated_before: None,
         include_attached_threads: false,
         current_account_only: true,
         included_thread_ids: None,
