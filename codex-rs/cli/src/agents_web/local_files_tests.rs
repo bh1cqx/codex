@@ -143,6 +143,163 @@ async fn rechecks_the_rendered_preview_before_omitting_its_body() -> anyhow::Res
 }
 
 #[tokio::test]
+async fn text_preview_budgets_keep_legacy_prefixes_and_revalidate_expanded_bytes()
+-> anyhow::Result<()> {
+    let fixture = Fixture::new().await?;
+    let path = fixture.home.path().join("long.txt");
+    let mut content = vec![b'x'; MAX_TEXT_PREVIEW_BYTES + 1];
+    fs::write(&path, &content)?;
+    let legacy = fixture.preview(&path).await?;
+    assert_eq!(legacy["text"].as_str().unwrap().len(), PREVIEW_BYTES);
+    assert!(legacy.get("textPreviewBytes").is_none());
+    let read = |limit: usize, rev: &str| {
+        fixture
+            .post("preview", &path)
+            .header(TEXT_PREVIEW_HEADER, limit.to_string())
+            .header(PREVIEW_REVISION_HEADER, rev)
+    };
+    let limit = PREVIEW_BYTES * 2;
+    let first = read(PREVIEW_BYTES, "").send().await?.error_for_status()?;
+    let rev = first.headers()[PREVIEW_REVISION_HEADER]
+        .to_str()?
+        .to_owned();
+    let first = first.json::<Value>().await?;
+    assert_eq!(first["text"], legacy["text"]);
+    assert_eq!(first["textPreviewBytes"], PREVIEW_BYTES);
+    assert_eq!(first["maxTextPreviewBytes"], MAX_TEXT_PREVIEW_BYTES);
+    let expanded = read(limit, &rev).send().await?.error_for_status()?;
+    assert_eq!(expanded.status(), StatusCode::OK);
+    let rev = expanded.headers()[PREVIEW_REVISION_HEADER]
+        .to_str()?
+        .to_owned();
+    let expanded = expanded.json::<Value>().await?;
+    assert_eq!(expanded["text"].as_str().unwrap().len(), limit);
+    assert_eq!(expanded["textPreviewBytes"], limit);
+    assert_eq!(expanded["truncated"], true);
+    content[limit] = b'z';
+    fs::write(&path, &content)?;
+    assert_eq!(
+        read(limit, &rev).send().await?.status(),
+        StatusCode::NO_CONTENT
+    );
+    content[limit - 1] = b'y';
+    fs::write(&path, &content)?;
+    assert_eq!(read(limit, &rev).send().await?.status(), StatusCode::OK);
+    let largest = read(MAX_TEXT_PREVIEW_BYTES, "")
+        .send()
+        .await?
+        .error_for_status()?
+        .json::<Value>()
+        .await?;
+    assert_eq!(
+        largest["text"].as_str().unwrap().len(),
+        MAX_TEXT_PREVIEW_BYTES
+    );
+    assert_eq!(largest["truncated"], true);
+    fs::write(&path, &content[..MAX_TEXT_PREVIEW_BYTES])?;
+    let exact = read(MAX_TEXT_PREVIEW_BYTES, "")
+        .send()
+        .await?
+        .error_for_status()?
+        .json::<Value>()
+        .await?;
+    assert_eq!(exact["truncated"], false);
+    for bad in [
+        "131071",
+        "1048577",
+        "+131072",
+        "1.5",
+        "999999999999999999999",
+        "",
+    ] {
+        let response = fixture
+            .post("preview", &path)
+            .header(TEXT_PREVIEW_HEADER, bad)
+            .send()
+            .await?;
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{bad}");
+    }
+    let duplicate = read(PREVIEW_BYTES, "")
+        .header(TEXT_PREVIEW_HEADER, "131072")
+        .send()
+        .await?;
+    assert_eq!(duplicate.status(), StatusCode::BAD_REQUEST);
+    Ok(())
+}
+
+#[tokio::test]
+async fn expanded_text_uses_encoded_byte_boundaries() -> anyhow::Result<()> {
+    let fixture = Fixture::new().await?;
+    let path = fixture.home.path().join("encoded");
+    let limit = PREVIEW_BYTES * 2;
+    let read = |limit: usize| {
+        fixture
+            .post("preview", &path)
+            .header(TEXT_PREVIEW_HEADER, limit.to_string())
+    };
+    let mut utf8 = vec![b'b'; limit - 2];
+    utf8.extend_from_slice("🌵end".as_bytes());
+    fs::write(&path, &utf8)?;
+    let split = read(limit)
+        .send()
+        .await?
+        .error_for_status()?
+        .json::<Value>()
+        .await?;
+    assert_eq!(split["text"].as_str().unwrap().len(), limit - 2);
+    let entire = read(limit + 2)
+        .send()
+        .await?
+        .error_for_status()?
+        .json::<Value>()
+        .await?;
+    assert!(entire["text"].as_str().unwrap().ends_with('🌵'));
+
+    for little in [true, false] {
+        let encode = |unit: u16| {
+            if little {
+                unit.to_le_bytes()
+            } else {
+                unit.to_be_bytes()
+            }
+        };
+        let mut bytes = encode(0xfeff).to_vec();
+        let head = "x".repeat((limit - 4) / 2);
+        bytes.extend(
+            head.encode_utf16()
+                .chain("🎵z".encode_utf16())
+                .flat_map(encode),
+        );
+        fs::write(&path, &bytes)?;
+        for (extra, suffix) in [(0, ""), (1, ""), (2, "🎵"), (3, "🎵"), (4, "🎵z")] {
+            let data = read(limit + extra)
+                .send()
+                .await?
+                .error_for_status()?
+                .json::<Value>()
+                .await?;
+            assert_eq!(data["text"], format!("{head}{suffix}"));
+            assert_eq!(data["truncated"], extra < 4);
+            assert_eq!(
+                data["encoding"],
+                if little { "utf-16le" } else { "utf-16be" }
+            );
+        }
+        bytes[limit..limit + 2].copy_from_slice(&encode(0x0041));
+        fs::write(&path, &bytes)?;
+        let invalid = read(limit + 1)
+            .send()
+            .await?
+            .error_for_status()?
+            .json::<Value>()
+            .await?;
+        assert_eq!(invalid["kind"], "binary");
+        assert!(invalid.get("maxTextPreviewBytes").is_none());
+    }
+    Ok(())
+}
+
+#[tokio::test]
 async fn a_watched_recording_revision_covers_its_path_and_original_bytes() -> anyhow::Result<()> {
     let fixture = Fixture::new().await?;
     let file = fixture.home.path().join("sample.wav");
