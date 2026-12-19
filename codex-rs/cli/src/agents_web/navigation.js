@@ -4575,6 +4575,7 @@ export function installNavigator({
   }
 
   function linkInScope(link, thread) {
+    if (!dateRange && !scope && !catalogLinkScope) return true;
     const parent = thread ?? client.catalogSessionById(link.main);
     if (parent && !withinUpdateRange(parent, dateRange)) return false;
     if (!scope && !catalogLinkScope) return true;
