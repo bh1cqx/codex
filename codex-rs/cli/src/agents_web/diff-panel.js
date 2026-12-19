@@ -1287,6 +1287,7 @@ export function installDiffPanel({
     findCase = $("diff-find-case"),
     findWords = $("diff-find-words"),
     findLines = $("diff-find-lines"),
+    findCurrent = $("diff-find-current"),
     findCount = $("diff-find-count"),
     findCountText = findCount.appendChild(document.createTextNode("")),
     findPrev = $("diff-find-prev"),
@@ -1294,7 +1295,7 @@ export function installDiffPanel({
   const readFindSelection = installFindSelection(content, find, $("diff-options-toggle"));
   let findHits = [],
     findIndex = -1,
-    findDiff,
+    findDiff, findPath = null,
     painted,
     incompleteFind = false,
     skippedRaw = false,
@@ -1314,6 +1315,7 @@ export function installDiffPanel({
     findCase.checked = false;
     findWords.checked = false;
     findLines.value = "all";
+    findCurrent.checked = false;
     findHits = [];
     findIndex = -1;
     findDiff = painted = undefined;
@@ -1364,11 +1366,12 @@ export function installDiffPanel({
         wholeWords: findWords.checked,
       });
       // Only a typed query scans patches. Stop at a bounded number of locations.
-      search: for (const path of [
+      const paths = findCurrent.checked ? [findPath] : [
         ...diff.files.map((file) => file.path),
         ...(diff.other.length ? [null] : []),
-      ]) {
-        for (const model of filesByPath.get(path).models) {
+      ];
+      search: for (const path of paths) {
+        for (const model of filesByPath.get(path)?.models ?? []) {
           const { text, lines } = model.patch;
           if (
             !text ||
@@ -1501,7 +1504,7 @@ export function installDiffPanel({
     collectFind();
     paintFind(true);
   };
-  findWords.onchange = findCase.onchange = findLines.onchange = () => {
+  findWords.onchange = findCase.onchange = findLines.onchange = findCurrent.onchange = () => {
     collectFind();
     paintFind(true);
   };
@@ -2383,6 +2386,7 @@ export function installDiffPanel({
         countable ? { added, removed, partial } : null,
       );
     }
+    let revealFind = false;
     if (changed || layoutChanged || lastSelection !== reference) {
       const selected =
         reference === null
@@ -2391,6 +2395,14 @@ export function installDiffPanel({
               resolveDiffFile?.(files, reference, cwd, true, turnId)) ||
             files.find((file) => file.path === reference) ||
             resolveDiffFile?.(files, reference, cwd, false, turnId);
+      const path = selected?.path ?? reference;
+      if (findCurrent.checked && path !== findPath) {
+        findDiff = undefined;
+        revealFind = path !== null;
+      }
+      findPath = path;
+      findCurrent.disabled = path === null;
+      if (findCurrent.disabled) findCurrent.checked = false;
       lastSelection = reference;
       if (openSelected && selected) {
         folded.delete(selected.path);
@@ -2569,7 +2581,7 @@ export function installDiffPanel({
       else ask.disabled = !canAskPick();
     }
     restoreAnchor(details, anchor);
-    if (!findForm.hidden) paintFind(false);
+    if (!findForm.hidden) paintFind(revealFind);
     syncLinkActions();
     if (
       pendingPick && confirmed && pendingPick.snapshot !== diff &&
