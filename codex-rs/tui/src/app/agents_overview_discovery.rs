@@ -45,6 +45,8 @@ fn listed_threads(page: ThreadListResponse) -> impl Iterator<Item = (Thread, boo
 
 fn pin_query(archived: bool, source_kinds: Vec<ThreadSourceKind>) -> ThreadListParams {
     ThreadListParams {
+        updated_since: None,
+        updated_before: None,
         include_attached_threads: false,
         current_account_only: true,
         included_thread_ids: None,
@@ -497,6 +499,8 @@ impl SourcePage {
                 .request_typed::<ThreadListResponse>(ClientRequest::ThreadList {
                     request_id: RequestId::String(Uuid::new_v4().to_string()),
                     params: ThreadListParams {
+                        updated_since: None,
+                        updated_before: None,
                         include_attached_threads: false,
                         current_account_only: true,
                         included_thread_ids: None,
