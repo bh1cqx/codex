@@ -47,6 +47,7 @@ impl Fixture {
     async fn preview(&self, path: &Path) -> anyhow::Result<Value> {
         Ok(self
             .post("preview", path)
+            .header("X-Codex-Preview-Audio", "wav")
             .send()
             .await?
             .error_for_status()?
@@ -347,6 +348,32 @@ async fn previews_bounded_utf8_images_and_directories_without_loading_a_daemon()
         )
     );
     fs::write(&notes, b"\x89PNG\r\n\x1a\nnot an image")?;
+    assert_eq!(fixture.preview(&notes).await?["kind"], "binary");
+    let wav = base64::engine::general_purpose::STANDARD
+        .decode("UklGRiYAAABXQVZFZm10IBAAAAABAAEAwF0AAIC7AAACABAAZGF0YQIAAAAAAA==")?;
+    fs::write(&notes, &wav)?;
+    let legacy = fixture
+        .post("preview", &notes)
+        .send()
+        .await?
+        .json::<Value>()
+        .await?;
+    assert_eq!(legacy["kind"], "binary");
+    assert!(legacy.get("dataUrl").is_none());
+    let v = fixture.preview(&notes).await?;
+    assert_eq!(v["kind"], "audio");
+    assert_eq!(
+        v["dataUrl"],
+        codex_utils_audio::audio_data_url("audio/wav", &wav)
+    );
+    fs::OpenOptions::new()
+        .write(true)
+        .open(&notes)?
+        .set_len(MEDIA_PREVIEW_BYTES + 1)?;
+    let too_large = fixture.preview(&notes).await?;
+    assert_eq!(too_large["kind"], "binary");
+    assert!(too_large.get("dataUrl").is_none());
+    fs::write(&notes, &wav[..16])?;
     assert_eq!(fixture.preview(&notes).await?["kind"], "binary");
     let dir = fixture.home.path().join("directory");
     fs::create_dir(&dir)?;
