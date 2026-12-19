@@ -2500,7 +2500,7 @@ function diffUrl(path, turnId, scope = null, git = null) {
   return url;
 }
 
-const fileRouteKeys = ["file", "line", "column", "endLine", "endColumn", "lineHash", "sourceLines", "anchor", "encoding", "audioTime", "folderPage", "folderFilter", "previewBytes"];
+const fileRouteKeys = ["file", "line", "column", "endLine", "endColumn", "lineHash", "sourceLines", "anchor", "encoding", "audioTime", "folderPage", "folderFilter", "previewBytes", "previewPosition"];
 function clearFileTarget(url) {
   for (const key of fileRouteKeys) url.searchParams.delete(key);
 }
@@ -2513,6 +2513,7 @@ function fileTarget(url) {
   )
     return null;
   const target = { path, threadId: fileThread(url) };
+  if (url.searchParams.get("previewPosition") === "end") target.previewPosition = "end";
   const bytes = Number(url.searchParams.get("previewBytes"));
   if (Number.isSafeInteger(bytes) && bytes > initialTextBytes && bytes <= maxTextBytes) target.previewBytes = bytes;
   const folderFilter = url.searchParams.get("folderFilter");
@@ -2577,6 +2578,7 @@ function fileHref(target) {
     for (const key of ["line", "column", "endLine", "endColumn", "lineHash"])
       if (target[key] != null) url.searchParams.set(key, target[key]);
   }
+  if (target.previewPosition === "end") url.searchParams.set("previewPosition", "end");
   for (const key of ["anchor", "encoding", "audioTime", "folderPage", "folderFilter", "previewBytes"])
     if (target[key] != null) url.searchParams.set(key, target[key]);
   url.hash = "";
@@ -2680,14 +2682,19 @@ async function fileRequest(operation, target, { signal, previous } = {}) {
   // An empty revision requests the first digest for a watched preview.
   const headers = {};
   if (operation === "preview") {
+    const position = target.previewPosition === "end" ? "end" : "start";
+    headers["X-Codex-Preview-Text-Position"] = position;
     headers["X-Codex-Preview-Audio"] = "wav";
     headers["X-Codex-Preview-Text-Bytes"] = String(target.previewBytes ?? initialTextBytes);
     headers["X-Codex-Folder-Page"] = target.folderPage ?? "first";
     const bytes = new TextEncoder().encode(target.folderFilter ?? "");
     headers["X-Codex-Folder-Filter"] = btoa(Array.from(bytes, byte => String.fromCharCode(byte)).join(""))
       .replaceAll("+", "-").replaceAll("/", "_").replace(/=+$/, "");
+    if (previous !== undefined) {
+      headers[previewRevisionHeader] = (previous?.textPreviewPosition ?? "start") === position
+        ? previous?.previewRevision ?? "" : "";
+    }
   }
-  if (previous !== undefined) headers[previewRevisionHeader] = previous?.previewRevision ?? "";
   const response = await postHostJson(`/local-file/${operation}`, {
     path: target.path,
     ...(operation === "preview" && target.encoding && { encoding: target.encoding }),
@@ -2706,7 +2713,7 @@ async function fileRequest(operation, target, { signal, previous } = {}) {
   if (previous === undefined) return response.json();
   const revision = response.headers.get(previewRevisionHeader);
   if (response.status === 204) {
-    if (revision && revision === previous?.previewRevision) return previous;
+    if (revision && revision === headers[previewRevisionHeader]) return previous;
     throw new Error("The host returned an invalid preview revision.");
   }
   const data = await response.json();
