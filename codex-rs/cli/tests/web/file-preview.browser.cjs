@@ -126,11 +126,17 @@ async function serve(context, origin, tickets) {
       });
     if (name === "field.wav" || name === "invalid.wav") {
       assert.equal(headers["x-codex-preview-audio"], "wav");
+      const wav = Buffer.concat([
+        Buffer.from("UklGRiYAAABXQVZFZm10IBAAAAABAAEAwF0AAIC7AAACABAAZGF0YQIAAAAAAA==", "base64").subarray(0, 44),
+        Buffer.alloc(96000),
+      ]);
+      wav.writeUInt32LE(wav.length - 8, 4);
+      wav.writeUInt32LE(wav.length - 44, 40);
       return route.fulfill({
         json: {
-          path: target, name, kind: "audio", size: 46, truncated: false,
+          path: target, name, kind: "audio", size: wav.length, truncated: false,
           dataUrl: name === "field.wav"
-            ? "data:audio/wav;base64,UklGRiYAAABXQVZFZm10IBAAAAABAAEAwF0AAIC7AAACABAAZGF0YQIAAAAAAA=="
+            ? "data:audio/wav;base64," + wav.toString("base64")
             : "https://example.invalid/invalid.wav",
         },
       });
@@ -902,6 +908,19 @@ async function verify(browser, width, capture = async () => {}) {
     await player.waitFor();
     assert(await player.evaluate(el => el.controls && el.paused && el.preload === "none"));
     assert(await detached.getByRole("button", { name: "Download file", exact: true }).isVisible());
+    recordingPreview.searchParams.set("audioTime", "1.125");
+    await detached.goto(recordingPreview.href);
+    await detached.waitForFunction(() => document.querySelector(".preview-audio")?.currentTime === 1.125);
+    assert(await player.evaluate(el => el.paused));
+    for (const seconds of [0.5, 0]) {
+      await player.evaluate((el, time) => { el.currentTime = time; }, seconds);
+      await detached.evaluate(() => { window.copiedSourceLink = null; });
+      await open(detached.locator("#file-preview-copy-link"));
+      await detached.waitForFunction(() => window.copiedSourceLink);
+      const copied = new URL(await detached.evaluate(() => window.copiedSourceLink));
+      assert.equal(copied.searchParams.get("audioTime"), seconds ? String(seconds) : null);
+      assert.equal(copied.hash, "");
+    }
     recordingPreview.searchParams.set("file", folder + "/invalid.wav");
     await detached.goto(recordingPreview.href);
     await preview.getByText("Download this file to open it in a compatible application.").waitFor();
