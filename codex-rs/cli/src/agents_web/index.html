@@ -2817,6 +2817,12 @@
         </button>
         <span id="file-preview-line-error" role="status"></span>
       </form>
+      <form id="file-preview-folder-filter-form" role="search" aria-label="Filter folder names" hidden>
+        <input id="file-preview-folder-filter" class="answer-field" type="search"
+          aria-label="Filter folder names" placeholder="Filter folder names" autocomplete="off" spellcheck="false" />
+        <button id="file-preview-folder-filter-apply" type="submit" class="secondary">Filter</button>
+        <a id="file-preview-folder-filter-clear" hidden>Clear filter</a>
+      </form>
       <nav id="file-preview-pages" aria-label="Folder pages" hidden>
         <a id="file-preview-first-page" hidden>First page</a>
         <a id="file-preview-previous-page" hidden>Previous page</a>
