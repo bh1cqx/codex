@@ -530,6 +530,19 @@ saved-image-loader:not([hidden]) {
   min-height: 0;
   object-fit: contain;
 }
+#file-preview-pages {
+  display: flex;
+  align-items: center;
+  gap: 1em;
+  padding-inline: clamp(12px, 2.8vw, 36px);
+  border-bottom: 1px solid var(--line);
+}
+#file-preview-pages a {
+  display: inline-flex;
+  align-items: center;
+  min-height: 34px;
+  color: var(--link);
+}
 .preview-entries {
   list-style: none;
   padding: 0;
@@ -574,6 +587,7 @@ saved-image-loader:not([hidden]) {
   #file-preview button:not(.copy-code),
   #file-preview-heading-select,
   #file-preview-up,
+  #file-preview-pages a,
   .preview-entries a {
     min-height: 44px;
   }
