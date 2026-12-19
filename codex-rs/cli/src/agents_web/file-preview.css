@@ -309,6 +309,10 @@
   -webkit-text-size-adjust: 100%;
   text-size-adjust: 100%;
 }
+/* Stop pending keyboard scrolls when the viewer replaces a section. */
+#file-preview-content[aria-busy]:empty {
+  overflow: clip;
+}
 #file-preview-content:focus-visible {
   outline-offset: -2px;
 }
