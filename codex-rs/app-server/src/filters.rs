@@ -14,6 +14,25 @@ pub(crate) fn compute_source_filters(
         return (INTERACTIVE_SESSION_SOURCES.to_vec(), None);
     }
 
+    if source_kinds.contains(&ThreadSourceKind::Interactive) {
+        // Concrete source values let the store filter before ordering and paging.
+        let mut sources = INTERACTIVE_SESSION_SOURCES.to_vec();
+        for kind in &source_kinds {
+            let source = match kind {
+                ThreadSourceKind::Interactive
+                | ThreadSourceKind::Cli
+                | ThreadSourceKind::VsCode => continue,
+                ThreadSourceKind::Exec => CoreSessionSource::Exec,
+                ThreadSourceKind::AppServer => CoreSessionSource::Mcp,
+                _ => return (Vec::new(), Some(source_kinds)),
+            };
+            if !sources.contains(&source) {
+                sources.push(source);
+            }
+        }
+        return (sources, None);
+    }
+
     let requires_post_filter = source_kinds.iter().any(|kind| {
         matches!(
             kind,
@@ -34,6 +53,7 @@ pub(crate) fn compute_source_filters(
         let interactive_sources = source_kinds
             .iter()
             .filter_map(|kind| match kind {
+                ThreadSourceKind::Interactive => unreachable!("handled above"),
                 ThreadSourceKind::Cli => Some(CoreSessionSource::Cli),
                 ThreadSourceKind::VsCode => Some(CoreSessionSource::VSCode),
                 ThreadSourceKind::Exec
@@ -52,6 +72,7 @@ pub(crate) fn compute_source_filters(
 
 pub(crate) fn source_kind_matches(source: &CoreSessionSource, filter: &[ThreadSourceKind]) -> bool {
     filter.iter().any(|kind| match kind {
+        ThreadSourceKind::Interactive => INTERACTIVE_SESSION_SOURCES.contains(source),
         ThreadSourceKind::Cli => matches!(source, CoreSessionSource::Cli),
         ThreadSourceKind::VsCode => matches!(source, CoreSessionSource::VSCode),
         ThreadSourceKind::Exec => matches!(source, CoreSessionSource::Exec),
@@ -123,6 +144,33 @@ mod tests {
 
         assert_eq!(allowed_sources, Vec::new());
         assert_eq!(filter, Some(source_kinds));
+    }
+
+    #[test]
+    fn interactive_can_be_combined_with_explicit_sources() {
+        let (sources, post_filter) = compute_source_filters(Some(vec![
+            ThreadSourceKind::Interactive,
+            ThreadSourceKind::Exec,
+            ThreadSourceKind::AppServer,
+        ]));
+        let mut expected = INTERACTIVE_SESSION_SOURCES.to_vec();
+        expected.extend([CoreSessionSource::Exec, CoreSessionSource::Mcp]);
+        assert_eq!(sources, expected);
+        assert_eq!(post_filter, None);
+
+        let kinds = vec![
+            ThreadSourceKind::Interactive,
+            ThreadSourceKind::SubAgentReview,
+        ];
+        assert!(source_kind_matches(
+            &CoreSessionSource::Custom("atlas".into()),
+            &kinds
+        ));
+        assert!(!source_kind_matches(&CoreSessionSource::Exec, &kinds));
+        assert_eq!(
+            compute_source_filters(Some(kinds.clone())),
+            (Vec::new(), Some(kinds))
+        );
     }
 
     #[test]
