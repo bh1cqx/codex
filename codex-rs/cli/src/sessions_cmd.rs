@@ -8,6 +8,7 @@ use clap::Args;
 use clap::builder::NonEmptyStringValueParser;
 use codex_tui::SavedSessionRow;
 use codex_tui::SessionArchiveCommandOptions;
+use codex_tui::SessionUpdateRange;
 use codex_utils_cli::sanitize_terminal_text;
 
 #[derive(Debug, Args)]
@@ -42,6 +43,14 @@ pub(crate) struct ListOptions {
     )]
     working_directory: Option<String>,
 
+    /// Include sessions updated at or after a UTC date or an RFC 3339 timestamp.
+    #[arg(long, value_name = "WHEN", value_parser = parse_update_bound)]
+    since: Option<UpdateBound>,
+
+    /// Include sessions updated before a UTC date or an RFC 3339 timestamp.
+    #[arg(long, value_name = "WHEN", value_parser = parse_update_bound)]
+    before: Option<UpdateBound>,
+
     /// List archived sessions.
     #[arg(long)]
     archived: bool,
@@ -63,23 +72,26 @@ pub(crate) async fn run(
     list: ListOptions,
     options: SessionArchiveCommandOptions,
 ) -> anyhow::Result<()> {
+    let range = update_range(list.since, list.before)?;
     let limit = (!list.all).then(|| list.limit.map_or(25, NonZeroUsize::get));
     let rows = match list.contains {
         Some(text) => {
-            codex_tui::run_session_content_search_command_in_directory(
+            codex_tui::run_session_content_search_command_with_range(
                 list.archived,
                 text,
                 list.working_directory,
+                range,
                 limit,
                 options,
             )
             .await
         }
         None => {
-            codex_tui::run_session_list_command_in_directory(
+            codex_tui::run_session_list_command_with_range(
                 list.archived,
                 list.search,
                 list.working_directory,
+                range,
                 limit,
                 options,
             )
@@ -91,6 +103,48 @@ pub(crate) async fn run(
         Err(error) if error.kind() == std::io::ErrorKind::BrokenPipe => Ok(()),
         result => Ok(result?),
     }
+}
+
+#[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
+struct UpdateBound {
+    seconds: i64,
+    leap_second: bool,
+    fraction: String,
+}
+
+fn parse_update_bound(value: &str) -> Result<UpdateBound, String> {
+    let timestamp = if value.len() == 10 {
+        DateTime::parse_from_rfc3339(&format!("{value}T00:00:00Z"))
+    } else {
+        DateTime::parse_from_rfc3339(value)
+    }
+    .map_err(|_| "expected YYYY-MM-DD or an RFC 3339 timestamp with a time zone".to_string())?;
+    // Keep fractional digits beyond chrono's nanosecond precision when comparing the bounds.
+    let fraction = value.split_once('.').map_or("", |(_, suffix)| suffix);
+    let digits = fraction.bytes().take_while(u8::is_ascii_digit).count();
+    Ok(UpdateBound {
+        seconds: timestamp.timestamp(),
+        leap_second: timestamp.timestamp_subsec_nanos() >= 1_000_000_000,
+        fraction: fraction[..digits].trim_end_matches('0').to_owned(),
+    })
+}
+
+fn update_range(
+    since: Option<UpdateBound>,
+    before: Option<UpdateBound>,
+) -> anyhow::Result<SessionUpdateRange> {
+    anyhow::ensure!(
+        !matches!((&since, &before), (Some(start), Some(end)) if start > end),
+        "--since must be at or before --before"
+    );
+    // Both bounds round up because updatedAt is reported in whole seconds.
+    let boundary = |bound: UpdateBound| {
+        bound.seconds + i64::from(bound.leap_second || !bound.fraction.is_empty())
+    };
+    Ok(SessionUpdateRange {
+        since: since.map(boundary),
+        before: before.map(boundary),
+    })
 }
 
 fn message_query(text: &str) -> Result<String, String> {
@@ -149,6 +203,27 @@ mod tests {
     use super::*;
     use codex_app_server_protocol::SessionSource;
     use serde_json::json;
+
+    #[test]
+    fn update_bounds_respect_offsets_and_compare_fractions_before_rounding() {
+        let bound = |text| parse_update_bound(text).expect("valid timestamp");
+        assert_eq!(bound("1970-01-01"), bound("1969-12-31T19:00:00-05:00"));
+        let low = bound("1969-12-31T23:59:59.00000000001Z");
+        let high = bound("1969-12-31T23:59:59.000000000020Z");
+        let range = update_range(Some(low.clone()), Some(high.clone())).unwrap();
+        assert_eq!((range.since, range.before), (Some(0), Some(0)));
+        assert!(update_range(Some(high), Some(low)).is_err());
+        let leap = bound("2016-12-31T23:59:60Z");
+        let midnight = bound("2017-01-01");
+        let range = update_range(Some(leap), Some(midnight)).unwrap();
+        assert_eq!(
+            (range.since, range.before),
+            (Some(1_483_228_800), Some(1_483_228_800))
+        );
+        for value in ["2025-02-29", "2024-2-9", "2024-02-29T10:00:00", "today", ""] {
+            assert!(parse_update_bound(value).is_err(), "{value}");
+        }
+    }
 
     #[test]
     fn human_rows_stay_on_one_line_and_json_preserves_metadata() -> anyhow::Result<()> {
