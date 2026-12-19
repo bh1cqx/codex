@@ -1,4 +1,4 @@
-use super::Query;
+use super::SavedSessionQuery;
 use super::SessionUpdateRange;
 use super::list_sessions;
 use crate::app_server_session::AppServerSession;
@@ -15,8 +15,12 @@ use pretty_assertions::assert_eq;
 use serde_json::Value;
 use serde_json::json;
 
+fn thread_id(id: usize) -> String {
+    format!("00000000-0000-4000-8000-{id:012}")
+}
+
 fn row(id: usize, updated_at: i64, source: Value) -> Value {
-    let id = format!("00000000-0000-4000-8000-{id:012}");
+    let id = thread_id(id);
     json!({
         "id":id, "sessionId":id, "name":"Field notes", "preview":"original preview",
         "updatedAt":updated_at, "createdAt":1, "cwd":r"C:\notes", "source":source,
@@ -28,7 +32,12 @@ fn row(id: usize, updated_at: i64, source: Value) -> Value {
 #[tokio::test]
 async fn merges_short_pages_and_falls_back_only_for_an_older_source_enum() -> color_eyre::Result<()>
 {
-    for archived in [false, true] {
+    for (archived, sort_direction) in [
+        (false, SortDirection::Desc),
+        (true, SortDirection::Desc),
+        (false, SortDirection::Asc),
+        (true, SortDirection::Asc),
+    ] {
         for legacy in [false, true] {
             for limit in [Some(3), None] {
                 let (client, mut requests, _events) = CloudClient::channel(2);
@@ -49,7 +58,7 @@ async fn merges_short_pages_and_falls_back_only_for_an_older_source_enum() -> co
                         assert_eq!(params.archived, Some(archived));
                         assert_eq!(params.search_term.as_deref(), Some("notes"));
                         assert_eq!(params.sort_key, Some(ThreadSortKey::UpdatedAt));
-                        assert_eq!(params.sort_direction, Some(SortDirection::Desc));
+                        assert_eq!(params.sort_direction, Some(sort_direction));
                         assert_eq!(params.model_providers, Some(Vec::new()));
                         assert!(!params.include_attached_threads);
                         assert!(params.use_state_db_only);
@@ -75,13 +84,16 @@ async fn merges_short_pages_and_falls_back_only_for_an_older_source_enum() -> co
                                 row(5, 8, json!("vscode")),
                             ];
                             // The combined server knows the interleaved millisecond order.
-                            let order: &[usize] = if combined {
-                                &[0, 1, 2, 3, 4]
+                            let mut order = if combined {
+                                vec![0, 1, 2, 3, 4]
                             } else if interactive {
-                                &[0, 2, 4]
+                                vec![0, 2, 4]
                             } else {
-                                &[1, 3]
+                                vec![1, 3]
                             };
+                            if sort_direction == SortDirection::Asc {
+                                order.reverse();
+                            }
                             let end =
                                 (offset + 2.min(params.limit.unwrap() as usize)).min(order.len());
                             let next = (end < order.len()).then(|| end.to_string());
@@ -98,9 +110,10 @@ async fn merges_short_pages_and_falls_back_only_for_an_older_source_enum() -> co
                 let got = list_sessions(
                     &mut server,
                     archived,
-                    &Query::Titles(Some("notes".into())),
+                    &SavedSessionQuery::Titles(Some("notes".into())),
                     None,
                     SessionUpdateRange::default(),
+                    sort_direction,
                     limit,
                 )
                 .await?;
@@ -108,10 +121,11 @@ async fn merges_short_pages_and_falls_back_only_for_an_older_source_enum() -> co
                     .iter()
                     .map(|s| s.id[24..].parse::<usize>().unwrap())
                     .collect();
-                let mut expected = if legacy {
-                    vec![1, 3, 2, 4, 5]
-                } else {
-                    vec![1, 2, 3, 4, 5]
+                let mut expected = match (sort_direction, legacy) {
+                    (SortDirection::Desc, false) => vec![1, 2, 3, 4, 5],
+                    (SortDirection::Desc, true) => vec![1, 3, 2, 4, 5],
+                    (SortDirection::Asc, false) => vec![5, 4, 3, 2, 1],
+                    (SortDirection::Asc, true) => vec![5, 3, 1, 4, 2],
                 };
                 expected.truncate(limit.unwrap_or(5));
                 assert_eq!(ids, expected);
@@ -132,7 +146,12 @@ async fn merges_short_pages_and_falls_back_only_for_an_older_source_enum() -> co
 async fn content_search_keeps_server_snippets_with_their_threads() -> color_eyre::Result<()> {
     use codex_app_server_protocol::ThreadSearchSortKey;
 
-    for (legacy, archived) in [(false, false), (true, true)] {
+    for (legacy, archived, sort_direction) in [
+        (false, false, SortDirection::Desc),
+        (true, true, SortDirection::Desc),
+        (false, true, SortDirection::Asc),
+        (true, false, SortDirection::Asc),
+    ] {
         let (client, mut requests, _events) = CloudClient::channel(2);
         let mut server = AppServerSession::new(
             crate::backend_id::BackendId::new(),
@@ -151,7 +170,7 @@ async fn content_search_keeps_server_snippets_with_their_threads() -> color_eyre
                 assert_eq!(params.archived, Some(archived));
                 assert_eq!(params.search_term, "deep sample");
                 assert_eq!(params.sort_key, Some(ThreadSearchSortKey::UpdatedAt));
-                assert_eq!(params.sort_direction, Some(SortDirection::Desc));
+                assert_eq!(params.sort_direction, Some(sort_direction));
                 assert!(!params.include_attached_threads && !params.current_account_only);
                 let kinds = params.source_kinds.unwrap();
                 let combined = kinds.contains(&ThreadSourceKind::Interactive);
@@ -164,12 +183,17 @@ async fn content_search_keeps_server_snippets_with_their_threads() -> color_eyre
                         data: None,
                     })
                 } else {
-                    let (id, updated, src, next) =
-                        if (combined && first) || (legacy && kinds.is_empty()) {
-                            (1, 9, json!({"custom":"atlas"}), combined.then_some("next"))
-                        } else {
-                            (2, 8, json!("exec"), None)
-                        };
+                    let custom = match (combined, sort_direction) {
+                        (true, SortDirection::Desc) => first,
+                        (true, SortDirection::Asc) => !first,
+                        (false, _) => kinds.is_empty(),
+                    };
+                    let (id, updated, src) = if custom {
+                        (1, 9, json!({"custom":"atlas"}))
+                    } else {
+                        (2, 8, json!("exec"))
+                    };
+                    let next = (combined && first).then_some("next");
                     Ok(
                         json!({"data":[{"thread":row(id,updated,src),"snippet":format!("deep sample {id} 🧭")}],"nextCursor":next}),
                     )
@@ -182,16 +206,22 @@ async fn content_search_keeps_server_snippets_with_their_threads() -> color_eyre
         let got = list_sessions(
             &mut server,
             archived,
-            &Query::Content("deep sample".into()),
+            &SavedSessionQuery::Content("deep sample".into()),
             None,
             SessionUpdateRange::default(),
+            sort_direction,
             Some(2),
         )
         .await?;
         assert_eq!(got.len(), 2);
-        for (i, row) in got.iter().enumerate() {
+        let expected_ids = match sort_direction {
+            SortDirection::Asc => [2, 1],
+            SortDirection::Desc => [1, 2],
+        };
+        for (row, id) in got.iter().zip(expected_ids) {
+            assert_eq!(row.id, thread_id(id));
             assert_eq!(row.preview, "original preview");
-            assert_eq!(row.snippet, Some(format!("deep sample {} 🧭", i + 1)));
+            assert_eq!(row.snippet, Some(format!("deep sample {id} 🧭")));
         }
         drop(server);
         assert_eq!(job.await?, if legacy { 3 } else { 2 });
@@ -225,9 +255,10 @@ async fn unsupported_content_search_does_not_become_a_title_search() -> color_ey
     let err = list_sessions(
         &mut server,
         false,
-        &Query::Content("match".into()),
+        &SavedSessionQuery::Content("match".into()),
         None,
         SessionUpdateRange::default(),
+        SortDirection::Desc,
         None,
     )
     .await
@@ -271,9 +302,10 @@ async fn ignores_children_duplicates_and_empty_pages_and_rejects_repeated_cursor
         let result = list_sessions(
             &mut server,
             false,
-            &Query::Titles(None),
+            &SavedSessionQuery::Titles(None),
             None,
             SessionUpdateRange::default(),
+            SortDirection::Desc,
             None,
         )
         .await;
@@ -321,9 +353,10 @@ async fn a_confirmed_remote_directory_uses_the_saved_search_page_directly() -> c
     let rows = list_sessions(
         &mut server,
         false,
-        &Query::Content("hit".into()),
+        &SavedSessionQuery::Content("hit".into()),
         Some(alias),
         SessionUpdateRange::default(),
+        SortDirection::Desc,
         Some(1),
     )
     .await?;
@@ -349,10 +382,10 @@ async fn verifies_every_unconfirmed_hit_and_keeps_paging_to_the_directory_limit(
     let alias = "../link";
     let job = tokio::spawn(async move {
         let mut calls = Vec::new();
-        let mut out_of_directory = row(0, 5, json!("cli"));
+        let mut out_of_directory = row(0, 3, json!("cli"));
         out_of_directory["cwd"] = json!(alias);
         let target = row(1, 4, json!({"custom":"chatgpt"}));
-        let second = row(2, 3, json!("exec"));
+        let second = row(2, 5, json!("exec"));
         while let Some(command) = requests.recv().await {
             let CloudOperation::Request(rpc) = command.operation else {
                 panic!("only metadata queries expected")
@@ -361,6 +394,7 @@ async fn verifies_every_unconfirmed_hit_and_keeps_paging_to_the_directory_limit(
                 ClientRequest::ThreadSearch { params, .. } => {
                     assert_eq!(params.cwd, Some(ThreadListCwdFilter::One(alias.into())));
                     assert_eq!(params.archived, Some(true));
+                    assert_eq!(params.sort_direction, Some(SortDirection::Asc));
                     calls.push("search");
                     if params.cursor.is_none() {
                         assert_eq!(params.limit, Some(1));
@@ -374,6 +408,7 @@ async fn verifies_every_unconfirmed_hit_and_keeps_paging_to_the_directory_limit(
                 ClientRequest::ThreadList { params, .. } => {
                     assert_eq!(params.cwd, Some(ThreadListCwdFilter::One(alias.into())));
                     assert_eq!(params.archived, Some(true));
+                    assert_eq!(params.sort_direction, Some(SortDirection::Asc));
                     assert_eq!(params.search_term, None);
                     let ids = params
                         .included_thread_ids
@@ -385,10 +420,10 @@ async fn verifies_every_unconfirmed_hit_and_keeps_paging_to_the_directory_limit(
                     calls.push("list");
                     // The old list server ignores includedThreadIds, but resolves the alias and pages the directory.
                     if params.cursor.is_none() {
-                        json!({"data":[second],"nextCursor":"members2"})
+                        json!({"data":[target],"nextCursor":"members2"})
                     } else {
                         assert_eq!(params.cursor.as_deref(), Some("members2"));
-                        json!({"data":[target]})
+                        json!({"data":[second]})
                     }
                 }
                 _ => panic!("unexpected request"),
@@ -400,9 +435,10 @@ async fn verifies_every_unconfirmed_hit_and_keeps_paging_to_the_directory_limit(
     let rows = list_sessions(
         &mut server,
         true,
-        &Query::Content("inside".into()),
+        &SavedSessionQuery::Content("inside".into()),
         Some(alias),
         SessionUpdateRange::default(),
+        SortDirection::Asc,
         Some(1),
     )
     .await?;
@@ -507,9 +543,9 @@ async fn update_range_keeps_legacy_seconds_after_a_page_of_older_millisecond_row
                 sizes
             });
             let query = if content {
-                Query::Content("needle".into())
+                SavedSessionQuery::Content("needle".into())
             } else {
-                Query::Titles(Some("notes".into()))
+                SavedSessionQuery::Titles(Some("notes".into()))
             };
             let got = list_sessions(
                 &mut server,
@@ -520,6 +556,7 @@ async fn update_range_keeps_legacy_seconds_after_a_page_of_older_millisecond_row
                     since: Some(5),
                     before: Some(8),
                 },
+                SortDirection::Desc,
                 None,
             )
             .await?;
@@ -623,12 +660,13 @@ async fn a_small_update_range_limit_skips_newer_pages_before_checking_directory_
     let rows = list_sessions(
         &mut server,
         false,
-        &Query::Content("journal".into()),
+        &SavedSessionQuery::Content("journal".into()),
         Some("../alias"),
         SessionUpdateRange {
             since: Some(9),
             before: Some(10),
         },
+        SortDirection::Desc,
         Some(1),
     )
     .await?;
@@ -674,12 +712,13 @@ async fn a_server_error_after_an_in_range_page_discards_accumulated_rows() -> co
     let result = list_sessions(
         &mut server,
         false,
-        &Query::Titles(None),
+        &SavedSessionQuery::Titles(None),
         None,
         SessionUpdateRange {
             since: Some(7),
             before: None,
         },
+        SortDirection::Desc,
         None,
     )
     .await;
