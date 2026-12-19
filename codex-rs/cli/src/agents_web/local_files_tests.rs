@@ -312,14 +312,247 @@ fn ending_reads_stop_at_the_captured_length_and_detect_truncation() -> anyhow::R
     file.write_all(b"earlier records\nlast record")?;
     let size = file.stream_position()?;
     file.write_all(b"\na later record")?;
-    let end = preview_ending(&mut file, size, 11).unwrap();
+    let range = size - 11..size;
+    let (_, end) = read_text_window(&mut file, size, &range).unwrap();
     assert!(end.ends_with(b"last record"));
     assert!(end.len() <= 16);
     assert_eq!(file.stream_position()?, size);
     file.set_len(size - 1)?;
     assert_eq!(
-        preview_ending(&mut file, size, 11).unwrap_err().0,
+        read_text_window(&mut file, size, &range).unwrap_err().0,
         StatusCode::SERVICE_UNAVAILABLE
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn adjacent_text_pages_reconstruct_each_encoding_in_both_directions() -> anyhow::Result<()> {
+    let fixture = Fixture::new().await?;
+    let temp = tempfile::tempdir()?;
+    let path = temp.path().join("journal");
+    let budget = PREVIEW_BYTES + 1;
+    for encoding in [
+        Encoding::Utf8,
+        Encoding::Utf16Le,
+        Encoding::Utf16Be,
+        Encoding::Latin1,
+    ] {
+        let record = if encoding == Encoding::Latin1 {
+            "café\r\n"
+        } else {
+            "🌱é\u{feff}茶\r\n"
+        };
+        let text = record.repeat(PREVIEW_BYTES / 2);
+        let (bytes, bom, lf): (Vec<_>, usize, &[u8]) = match encoding {
+            Encoding::Latin1 => (text.chars().map(|c| c as u8).collect(), 0, b"\n"),
+            Encoding::Utf8 => (["\u{feff}".as_bytes(), text.as_bytes()].concat(), 3, b"\n"),
+            Encoding::Utf16Le | Encoding::Utf16Be => {
+                let little = encoding == Encoding::Utf16Le;
+                let encode = if little {
+                    u16::to_le_bytes
+                } else {
+                    u16::to_be_bytes
+                };
+                (
+                    std::iter::once(0xfeff)
+                        .chain(text.encode_utf16())
+                        .flat_map(encode)
+                        .collect(),
+                    2,
+                    if little { b"\n\x00" } else { b"\x00\n" },
+                )
+            }
+            _ => unreachable!(),
+        };
+        fs::write(&path, &bytes)?;
+        let mid_line = |offset: usize| offset > bom && !bytes[..offset].ends_with(lf);
+        for forward in [true, false] {
+            let mut cursor = "current".to_owned();
+            let mut boundary = if forward { 0 } else { bytes.len() };
+            let mut pages = Vec::new();
+            loop {
+                let position = if !forward && cursor == "current" {
+                    "end"
+                } else {
+                    "start"
+                };
+                let mut request = fixture
+                    .post("preview", &path)
+                    .header(TEXT_PAGE_HEADER, &cursor)
+                    .header(TEXT_POSITION_HEADER, position)
+                    .header(TEXT_PREVIEW_HEADER, budget.to_string());
+                if encoding == Encoding::Latin1 {
+                    request = request.json(&json!({"path":path,"encoding":"iso-8859-1"}));
+                }
+                let body = request
+                    .send()
+                    .await?
+                    .error_for_status()?
+                    .json::<Value>()
+                    .await?;
+                let page = &body["textPage"];
+                let start = page["start"].as_str().unwrap().parse::<usize>()?;
+                let end = page["end"].as_str().unwrap().parse::<usize>()?;
+                assert!(start < end && end - start <= budget);
+                assert_eq!(
+                    page["previous"],
+                    json!((start > 0).then(|| format!("before:{start}")))
+                );
+                assert_eq!(
+                    page["next"],
+                    json!((end < bytes.len()).then(|| format!("after:{end}")))
+                );
+                if cursor != "current" {
+                    assert_eq!(body["textPreviewPosition"], "window");
+                    assert_eq!(body["startsMidLine"], mid_line(start));
+                    assert_eq!(body["endsMidLine"], end < bytes.len() && mid_line(end));
+                }
+                let next = if forward {
+                    assert_eq!(start, boundary);
+                    boundary = end;
+                    &page["next"]
+                } else {
+                    assert_eq!(end, boundary);
+                    boundary = start;
+                    &page["previous"]
+                };
+                pages.push(body["text"].as_str().unwrap().to_owned());
+                assert!(pages.len() < 20);
+                let Some(next) = next.as_str() else { break };
+                cursor = next.to_owned();
+            }
+            if !forward {
+                pages.reverse();
+            }
+            assert_eq!(pages.concat(), text);
+        }
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_changing_prefix_remains_readable_without_stale_page_cursors() -> anyhow::Result<()> {
+    let temp = tempfile::tempdir()?;
+    let path = temp.path().join("journal");
+    let mut headers = HeaderMap::new();
+    headers.insert(TEXT_PAGE_HEADER, HeaderValue::from_static("current"));
+    for units in [7, PREVIEW_BYTES] {
+        fs::write(&path, b"x")?;
+        let target = Target::open(path.clone()).unwrap();
+        let bytes: Vec<_> = std::iter::once(0xfeffu16)
+            .chain(std::iter::repeat_n('a' as u16, units))
+            .flat_map(u16::to_le_bytes)
+            .collect();
+        fs::write(&path, &bytes)?;
+        let response = target.preview(None, false, &headers).unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let body: Value = serde_json::from_slice(
+            &axum::body::to_bytes(response.into_body(), PREVIEW_BYTES + 1024).await?,
+        )?;
+        assert_eq!(body["kind"], "text");
+        assert!(body.get("textPage").is_none());
+        assert_eq!(body["textPreviewPosition"], "start");
+        assert_eq!(
+            body["text"].as_str().unwrap().len(),
+            units.min(PREVIEW_BYTES / 2 - 1)
+        );
+        assert_eq!(body["truncated"], bytes.len() > PREVIEW_BYTES);
+        assert_eq!(
+            body["size"],
+            json!((bytes.len() <= PREVIEW_BYTES).then_some(bytes.len()))
+        );
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn text_page_cursors_validate_and_track_the_requested_range() -> anyhow::Result<()> {
+    let fixture = Fixture::new().await?;
+    let temp = tempfile::tempdir()?;
+    let path = temp.path().join("notes");
+    let mut bytes = vec![b'x'; PREVIEW_BYTES * 3];
+    fs::write(&path, &bytes)?;
+    let request = |page: &str, revision: &str| {
+        fixture
+            .post("preview", &path)
+            .header(TEXT_PAGE_HEADER, page)
+            .header(PREVIEW_REVISION_HEADER, revision)
+    };
+    assert!(fixture.preview(&path).await?.get("textPage").is_none());
+    let first = request("current", "")
+        .send()
+        .await?
+        .error_for_status()?
+        .json::<Value>()
+        .await?;
+    assert_eq!(first["textPreviewPosition"], "start");
+    let cursor = first["textPage"]["next"].as_str().unwrap();
+    let middle = request(cursor, "").send().await?.error_for_status()?;
+    let rev = middle.headers()[PREVIEW_REVISION_HEADER]
+        .to_str()?
+        .to_owned();
+    *bytes.last_mut().unwrap() = b'y';
+    fs::write(&path, &bytes)?;
+    assert_eq!(
+        request(cursor, &rev).send().await?.status(),
+        StatusCode::NO_CONTENT
+    );
+    bytes[PREVIEW_BYTES - 1] = b'\n';
+    fs::write(&path, &bytes)?;
+    let changed = request(cursor, &rev)
+        .send()
+        .await?
+        .error_for_status()?
+        .json::<Value>()
+        .await?;
+    assert_eq!(changed["startsMidLine"], false);
+    fs::write(&path, b"short")?;
+    for (cursor, start, end, text) in [
+        ("after:18446744073709551615", "5", "5", ""),
+        ("before:18446744073709551615", "0", "5", "short"),
+        ("before:0", "0", "0", ""),
+        ("after:0", "0", "5", "short"),
+    ] {
+        let result = request(cursor, &rev)
+            .send()
+            .await?
+            .error_for_status()?
+            .json::<Value>()
+            .await?;
+        assert_eq!(result["textPage"]["start"], start);
+        assert_eq!(result["textPage"]["end"], end);
+        assert_eq!(result["text"], text);
+    }
+    for invalid in [
+        "",
+        "after:",
+        "before:01",
+        "after:+123",
+        "after:-1",
+        "after:1.0",
+        "previous:1",
+        "before:18446744073709551616",
+    ] {
+        assert_eq!(
+            request(invalid, "").send().await?.status(),
+            StatusCode::BAD_REQUEST
+        );
+    }
+    assert_eq!(
+        request("after:1", "")
+            .header(TEXT_PAGE_HEADER, "current")
+            .send()
+            .await?
+            .status(),
+        StatusCode::BAD_REQUEST
+    );
+    assert_eq!(
+        request("after:1", "")
+            .header(TEXT_POSITION_HEADER, "end")
+            .send()
+            .await?
+            .status(),
+        StatusCode::BAD_REQUEST
     );
     Ok(())
 }
@@ -363,17 +596,21 @@ fn text_ending_uses_complete_scalars_and_preserves_interior_boms() {
         }
         for cut in 1..bytes.len() {
             let from = cut.saturating_sub(4) & !1;
-            let (tail, mid_line) = preview_text_end(
+            let window = preview_text_window(
                 &bytes[from..],
-                bytes.len() - cut,
-                bytes.len() as u64,
+                from as u64,
+                cut as u64..bytes.len() as u64,
+                Some(bytes.len() as u64),
                 encoding,
             )
             .unwrap_or_else(|| panic!("{encoding:?} at {cut}"));
             let visible = &characters[characters.partition_point(|(offset, _, _)| *offset < cut)..];
-            assert_eq!(tail, visible.iter().map(|(_, c, _)| *c).collect::<String>());
             assert_eq!(
-                mid_line,
+                window.text,
+                visible.iter().map(|(_, c, _)| *c).collect::<String>()
+            );
+            assert_eq!(
+                window.starts_mid_line,
                 !visible.first().map_or(line_start, |c| c.2),
                 "{encoding:?} at {cut}"
             );
@@ -388,7 +625,14 @@ fn text_ending_uses_complete_scalars_and_preserves_interior_boms() {
         (b"a\0b\0x", 3, Utf16Le),
     ] {
         assert!(
-            preview_text_end(bytes, limit, bytes.len() as u64, encoding).is_none(),
+            preview_text_window(
+                bytes,
+                0,
+                (bytes.len() - limit) as u64..bytes.len() as u64,
+                Some(bytes.len() as u64),
+                encoding
+            )
+            .is_none(),
             "{bytes:?}"
         );
     }
@@ -651,13 +895,13 @@ fn utf16_previews_validate_split_surrogates_and_reject_binary_text() {
         (b"ab\x00", Some(Latin1)),
     ] {
         assert!(
-            preview_text(bytes, PREVIEW_BYTES, bytes.len() as u64, hint).is_none(),
+            preview_text(bytes, PREVIEW_BYTES, Some(bytes.len() as u64), hint).is_none(),
             "{bytes:?} {hint:?}"
         );
     }
     let preview = |bytes: &[u8], limit, hint| {
-        preview_text(bytes, limit, bytes.len() as u64, hint)
-            .map(|(text, encoding)| (text.into_owned(), encoding))
+        preview_text(bytes, limit, Some(bytes.len() as u64), hint)
+            .map(|(window, encoding)| (window.text.into_owned(), encoding))
     };
     assert_eq!(preview(b"", 6, Some(Utf16)), Some((String::new(), Utf8)));
     assert_eq!(
