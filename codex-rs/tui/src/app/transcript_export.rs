@@ -6,16 +6,19 @@ use std::path::Path;
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use anyhow::Context;
 use cap_fs_ext::DirExt;
 use cap_fs_ext::MetadataExt;
 use cap_std::fs::Dir;
 use codex_app_server_client::TypedRequestError;
 use codex_app_server_protocol::PatchChangeKind;
+use codex_app_server_protocol::ThreadImageRef;
 use codex_app_server_protocol::ThreadItemPayload;
 use codex_app_server_protocol::Turn;
 use codex_app_server_protocol::TurnItemsView;
 use codex_app_server_protocol::TurnStatus;
 use codex_protocol::ThreadId;
+use serde_json::Value;
 
 use super::App;
 use crate::app_event::TranscriptExportDestination;
@@ -153,6 +156,60 @@ pub(super) async fn load_export_transcript(
         visibility,
         config,
     )
+}
+
+/// Decode a full saved turn that may contain media references instead of inline bytes.
+pub fn decode_saved_export_turn(mut row: Value) -> anyhow::Result<Turn> {
+    let id = row["id"]
+        .as_str()
+        .context("Missing saved turn ID.")?
+        .to_owned();
+    if let Some(items) = row.get_mut("items").and_then(Value::as_array_mut) {
+        for item in items {
+            project_saved_export_media(&id, item)?;
+        }
+    }
+    serde_json::from_value(row).context("Could not read the saved turn contents.")
+}
+
+/// Restore the renderer’s media labels from a saved history response.
+pub fn project_saved_export_media(turn: &str, item: &mut Value) -> anyhow::Result<()> {
+    let id = item["id"]
+        .as_str()
+        .context("Missing saved item ID.")?
+        .to_owned();
+    let check = |reference: Value, index: usize| -> anyhow::Result<()> {
+        let image: ThreadImageRef =
+            serde_json::from_value(reference).context("Invalid saved image reference.")?;
+        anyhow::ensure!(
+            image.turn_id == turn && image.item_id == id && usize::try_from(image.index)? == index,
+            "Unexpected saved image reference."
+        );
+        Ok(())
+    };
+    // The Markdown formatter uses the attachment count and generated-image status, without raster bytes.
+    if item["type"] == "userMessage" {
+        if let Some(parts) = item.get_mut("content").and_then(Value::as_array_mut) {
+            for (index, part) in parts.iter_mut().enumerate() {
+                if part["type"] == "image"
+                    && let Some(reference) = part.get_mut("imageRef")
+                {
+                    check(reference.take(), index)?;
+                    part["url"] = Value::String(String::new());
+                } else if part["type"] == "audio"
+                    && part.as_object().is_some_and(|fields| fields.len() == 1)
+                {
+                    part["url"] = Value::String(String::new());
+                }
+            }
+        }
+    } else if item["type"] == "imageGeneration"
+        && let Some(reference) = item.get_mut("imageRef")
+    {
+        check(reference.take(), 0)?;
+        item["result"] = Value::String(String::new());
+    }
+    Ok(())
 }
 
 /// Renders saved turns with the same Markdown and visibility rules as the terminal export.
