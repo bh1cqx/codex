@@ -91,21 +91,41 @@ async function verify(browser, touch) {
     await query.fill(needle);
     await page.locator("#file-preview-find-case").check();
     await counter.filter({ hasText: "No matches in preview" }).waitFor();
-    await act(next);
+    if (touch) await act(next);
+    else {
+      const firstUrl = page.url();
+      await pane.press("PageDown");
+      await page.waitForFunction(() => document.getElementById("file-preview-content").scrollTop > 1);
+      assert.equal(page.url(), firstUrl);
+      await pane.evaluate(el => { el.scrollTop = el.scrollHeight; });
+      await query.press("PageDown");
+      await pane.focus();
+      for (const options of [{ shiftKey: true }, { repeat: true }, { isComposing: true }]) {
+        assert(await pane.evaluate((el, options) => el.dispatchEvent(new KeyboardEvent("keydown", {
+          key: "PageDown", bubbles: true, cancelable: true, ...options,
+        })), options));
+      }
+      assert.equal(page.url(), firstUrl);
+      await pane.press("PageDown");
+    }
     await showPage(initial, 2 * initial);
     assert.equal(new URL(page.url()).searchParams.get("textPage"), `after:${initial}`);
     assert.equal(await query.inputValue(), needle);
     assert(await page.locator("#file-preview-find-case").isChecked());
     await counter.filter({ hasText: "1 of 1 in preview" }).waitFor();
     assert(await pane.evaluate(el => el.scrollTop < 2));
+    if (!touch) assert(await pane.evaluate(el => el === document.activeElement));
     await query.press("Enter");
     assert(await pane.evaluate(el => el.scrollTop > el.clientHeight));
     await act(page.locator("#file-preview-find-close"));
     await act(next);
     await showPage(2 * initial, 3 * initial);
-    await act(previous);
+    if (touch) await act(previous);
+    else await pane.press("PageUp");
     await showPage(initial, 2 * initial);
     assert.equal(new URL(page.url()).searchParams.get("textPage"), `before:${2 * initial}`);
+    assert(await pane.evaluate(el => el.scrollHeight - el.clientHeight - el.scrollTop <= 1));
+    if (!touch) assert(await pane.evaluate(el => el === document.activeElement));
     await act(page.locator("#file-preview-source"));
     const code = pane.locator("pre.preview-source:not([data-formatted]) code");
     await code.waitFor();
@@ -133,6 +153,7 @@ async function verify(browser, touch) {
     shared.hash = "token=fixture";
     await page.goto(shared.href);
     await showPage(initial, 2 * initial);
+    assert(await pane.evaluate(el => el.scrollTop < 2));
     await act(page.locator("#file-preview-text-end"));
     await showPage(text.length - initial, text.length);
     await act(previous);
@@ -155,6 +176,9 @@ async function verify(browser, touch) {
     await page.goto(pageUrl("after:18446744073709551615"));
     await previous.waitFor();
     assert(await next.isHidden() || await next.isDisabled());
+    const eofUrl = page.url();
+    await pane.press("PageDown");
+    assert.equal(page.url(), eofUrl);
     await act(previous);
     await showPage(text.length - initial, text.length);
     const count = requests.length;
@@ -244,6 +268,10 @@ async function verify(browser, touch) {
     await showPage(0, initial);
     await page.locator("#file-preview-notice-text").filter({ hasText: "Showing the first 128.0 KiB." }).waitFor();
     assert(await previous.isHidden() && await next.isHidden());
+    const unpagedUrl = page.url();
+    await pane.evaluate(el => { el.scrollTop = el.scrollHeight; });
+    await pane.press("PageDown");
+    assert.equal(page.url(), unpagedUrl);
   } finally {
     await context.close();
   }
