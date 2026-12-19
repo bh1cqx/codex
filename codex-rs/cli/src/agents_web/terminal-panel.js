@@ -850,6 +850,16 @@ function installMatchCase(button, owner, refresh) {
   }, owner);
 }
 
+function lowerBound(offsets, target) {
+  let low = 0, high = offsets.length;
+  while (low < high) {
+    const middle = Math.floor((low + high) / 2);
+    if (offsets[middle] < target) low = middle + 1;
+    else high = middle;
+  }
+  return low;
+}
+
 function installOutputFind(dialog, field, { current, prepare, reveal, changed }) {
   const byId = id => document.getElementById(id);
   const toggle = byId("terminal-output-find-toggle"), form = byId("terminal-output-find");
@@ -865,7 +875,7 @@ function installOutputFind(dialog, field, { current, prepare, reveal, changed })
   function selectMatch(index) {
     const { text, offsets, ends, lines } = search, start = offsets[index], end = ends[index];
     const matched = text.slice(start, end);
-    const line = lines.findLastIndex(offset => offset <= start);
+    const line = lowerBound(lines, start + 1) - 1;
     const lineStart = lines[line], lineEnd = (lines[line + 1] ?? text.length + 1) - 1;
     search.match = { index, start, end };
     count.textContent = (index + 1) + " of " + offsets.length + " · Line " + (line + 1);
@@ -903,8 +913,8 @@ function installOutputFind(dialog, field, { current, prepare, reveal, changed })
     previous.disabled = next.disabled = !offsets.length;
     result.hidden = !query.value;
     if (offsets.length) {
-      const index = offsets.findIndex(offset => offset >= anchor);
-      selectMatch(index < 0 ? 0 : index);
+      const index = lowerBound(offsets, anchor);
+      selectMatch(index === offsets.length ? 0 : index);
     } else {
       count.textContent = query.value ? "No matches" : "";
       clearExcerpt();
@@ -922,10 +932,10 @@ function installOutputFind(dialog, field, { current, prepare, reveal, changed })
     if (match && field.selectionStart === match.start && field.selectionEnd === match.end)
       index = (match.index + delta + offsets.length) % offsets.length;
     else if (delta > 0) {
-      index = offsets.findIndex(offset => offset >= field.selectionEnd);
-      if (index < 0) index = 0;
+      index = lowerBound(offsets, field.selectionEnd);
+      if (index === offsets.length) index = 0;
     } else {
-      index = offsets.findLastIndex(offset => offset < field.selectionStart);
+      index = lowerBound(offsets, field.selectionStart) - 1;
       if (index < 0) index = offsets.length - 1;
     }
     selectMatch(index);
@@ -1199,7 +1209,7 @@ function installOutputReader(readButton, { currentSession, currentDraft, copyTex
     const range = reading?.range;
     if (!range) return;
     const caret = outputField.selectionStart;
-    const line = reading.lines.findLastIndex(offset => offset <= caret) + 1;
+    const line = lowerBound(reading.lines, caret + 1);
     if (!range.firstLine) {
       range.firstLine = line;
       from.value = String(line);
