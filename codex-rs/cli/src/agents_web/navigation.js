@@ -5072,7 +5072,7 @@ export function installNavigator({
     if (mode === "archived") {
       client.closeArchived();
       archiveOnline = client.state.connection === "connected";
-      if (!archiveOnline) searchingArchiveMessages = false;
+      if (!term || (!archiveOnline && !searchDirectory)) searchingArchiveMessages = false;
       archiveMessages.textContent = searchingArchiveMessages
         ? "Session details"
         : "Search saved messages";
@@ -5097,7 +5097,7 @@ export function installNavigator({
       );
       timer = setTimeout(
         () => loadArchived(current, term, null, note),
-        term && !searchingArchiveMessages ? 220 : 0,
+        term && (searchDirectory || !searchingArchiveMessages) ? 220 : 0,
       );
       return;
     }
@@ -5450,8 +5450,8 @@ export function installNavigator({
     try {
       do {
         const page = messages
-          ? await client.searchArchivedMessages(query, cursor, sort)
-          : await client.listArchived(cursor, query ? 100 : 25, sort);
+          ? await client.searchArchivedMessages(query, cursor, sort, searchDirectory)
+          : await client.listArchived(cursor, query ? 100 : 25, sort, searchDirectory);
         if (!current(requestGeneration)) return;
         for (const thread of page.data) {
           const row = archiveSearchResult(
@@ -5578,7 +5578,7 @@ export function installNavigator({
     input.parentElement.hidden = choosingLink;
     if (choosingLink) list.tabIndex = 0;
     else list.removeAttribute("tabindex");
-    archive.hidden = !sessions || Boolean(scope || searchDirectory) || choosingLink;
+    archive.hidden = !sessions || Boolean(scope) || choosingLink;
     createInProject.hidden = mode !== "project";
     archive.setAttribute("aria-pressed", "false");
     const caption = byId("navigator-project");
@@ -5775,16 +5775,15 @@ export function installNavigator({
   archive.onclick = () => {
     if (sessionWindow) return;
     if (mode === "archived") client.closeArchived();
-    searchingArchiveMessages = false;
     mode = mode === "archived" ? "sessions" : "archived";
     const archived = mode === "archived";
+    searchingArchiveMessages = Boolean(archived && searchDirectory && input.value.trim());
     archive.setAttribute("aria-pressed", String(archived));
-    byId("navigator-title").textContent = archived
-      ? "Archived sessions"
-      : titles.sessions;
+    if (!archived)
+      byId("navigator-title").textContent = searchDirectory ? "Search messages" : titles.sessions;
     input.placeholder = archived
       ? "Search archived sessions"
-      : "Search titles, text, or status";
+      : searchDirectory ? "Search saved messages" : "Search titles, text, or status";
     matches = [];
     update();
     input.focus();
@@ -5826,13 +5825,13 @@ export function installNavigator({
     const previous = compositionStartValue;
     compositionStartValue = undefined;
     if (dialog.open && previous !== undefined && previous !== input.value) {
-      searchingArchiveMessages = false;
+      if (!searchDirectory) searchingArchiveMessages = false;
       update();
     }
   });
   input.oninput = (event) => {
     if (compositionStartValue !== undefined || event.isComposing) return;
-    searchingArchiveMessages = false;
+    if (!searchDirectory) searchingArchiveMessages = false;
     update();
   };
   dialog.addEventListener("keydown", (event) => {
