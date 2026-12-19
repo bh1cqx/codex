@@ -1,4 +1,5 @@
 import { highlightToolText } from "./tool-syntax.js";
+import { lineRange } from "./diff.js";
 import { installFindSelection, installViewerDisplay, revealViewerRange } from "./viewer-display.js";
 import {
   isCompositionKey,
@@ -82,6 +83,7 @@ function childTarget(target, path) {
   delete child.anchor;
   delete child.audioTime;
   delete child.column;
+  delete child.endColumn;
   return child;
 }
 
@@ -118,6 +120,40 @@ export function previewLineSpan(text, line, endLine = line) {
     if (n < last) end++;
   }
   return { start, end, endLine: last };
+}
+
+// Columns count Unicode code points. The DOM range uses UTF-16 offsets.
+function columnSpan(text, start, column, truncated) {
+  let offset = start;
+  for (const char of text.slice(start)) {
+    if (char === "\n" || (char === "\r" && text[offset + 1] === "\n")) break;
+    if (--column === 0) return { start: offset, end: offset + char.length };
+    offset += char.length;
+  }
+  return column === 1 && (offset < text.length || !truncated) ? { start: offset, end: offset } : null;
+}
+
+export function previewColumnSpan(text, span, position, truncated = false) {
+  const lastLine = position.endLine ?? position.line;
+  if (span.endLine !== lastLine ||
+      (position.line === lastLine && position.endColumn < position.column)) return null;
+  const first = position.column ? columnSpan(text, span.start, position.column, truncated) : span;
+  if (!first) return null;
+  let end = span.end;
+  if (position.endColumn) {
+    const lastStart = position.line === lastLine ? span.start : text.lastIndexOf("\n", span.end - 1) + 1;
+    const last = columnSpan(text, lastStart, position.endColumn, truncated);
+    if (!last) return null;
+    end = last.end;
+  } else if (position.endLine === undefined && position.column) {
+    end = first.end;
+  }
+  return { ...span, start: first.start, end };
+}
+
+function locationText({ line, column, endLine, endColumn }) {
+  const start = column ? `${line}:${column}` : String(line);
+  return endLine || endColumn ? `${start}–${endLine ?? line}${endColumn ? `:${endColumn}` : ""}` : start;
 }
 
 export async function previewLineHash(text) {
@@ -902,9 +938,7 @@ export function installFilePreview({
     lineInput.removeAttribute("aria-invalid");
     if (open) {
       setFind(false);
-      lineInput.value = current?.line
-        ? [current.line, current.endLine].filter(Boolean).join("–")
-        : "";
+      lineInput.value = current?.line ? locationText(current) : "";
       goMode.hidden = !headings.length;
       if (headings.length)
         fillHeadings(headings.find((h) => h.anchor === current?.anchor));
@@ -935,34 +969,31 @@ export function installFilePreview({
         });
       return;
     }
-    const match = /^(\d+)(?:\s*[-–]\s*(\d+))?$/.exec(lineInput.value.trim());
-    const line = Number(match?.[1]),
-      end = Number(match?.[2] ?? line);
+    const match = /^(\d+)(?::(\d+))?(?:\s*[-–]\s*(\d+)(?::(\d+))?)?$/.exec(lineInput.value.trim());
+    const position = match && lineRange(match);
+    const span = position && previewLineSpan(source.text, position.line, position.endLine);
     let error = "";
-    if (
-      !Number.isSafeInteger(line) ||
-      !Number.isSafeInteger(end) ||
-      line < 1 ||
-      end < line
-    )
+    if (!position)
       error = "Enter a line or an ascending range.";
-    else if (!previewLineSpan(source.text, end))
-      error = `Line ${end} is outside this preview.`;
+    else if (!span || span.endLine !== (position.endLine ?? position.line))
+      error = `Line ${position.endLine ?? position.line} is outside this preview.`;
+    else if ((position.column || position.endColumn) &&
+        !previewColumnSpan(source.text, span, position, source.truncated))
+      error = "Column is outside this preview.";
     if (error) {
       $("line-error").textContent = error;
       lineInput.setAttribute("aria-invalid", "true");
       lineInput.focus();
       return;
     }
-    const target = { ...childTarget(current, current.path), line };
-    if (end > line) target.endLine = end;
+    const target = { ...childTarget(current, current.path), ...position };
     setLineForm(false, true);
     alternatePosition = null;
     mode = "source";
     if (
       current.lineHash === undefined &&
-      current.line === line &&
-      current.endLine === target.endLine
+      current.line === target.line && current.column === target.column &&
+      current.endLine === target.endLine && current.endColumn === target.endColumn
     )
       render();
     else navigate(target);
@@ -1312,13 +1343,15 @@ export function installFilePreview({
         : byteSize(data.size);
     $("meta").textContent = [type, previewEncodingLabel(data.encoding), detail].filter(Boolean).join(" · ");
     let body, destination, sourceCode;
-    function markSource(code, span) {
+    function markSource(code, span, columnRange = false) {
       const label =
-        span.endLine === position.line
+        columnRange ? `Location ${locationText(position)}` : span.endLine === position.line
           ? `Line ${position.line}`
           : `Lines ${position.line}–${span.endLine}`;
       $("meta").append(" ", node("span", "preview-line-label", label));
-      return markLines(code, span, position.line);
+      const mark = markLines(code, span, position.line);
+      if (columnRange) mark.classList.add("preview-column-target");
+      return mark;
     }
     if (data.kind === "directory") body = directory(data, target);
     else if (data.kind !== "text") {
@@ -1364,7 +1397,11 @@ export function installFilePreview({
       highlightToolText(code, text, syntax, { filePreview: true });
       if (current.line && current.lineHash === undefined) {
         const span = previewLineSpan(text, current.line, current.endLine);
-        if (span) destination = markSource(code, span);
+        if (span && (position.column || position.endColumn)) {
+          const exact = previewColumnSpan(text, span, position, data.truncated);
+          if (!exact) notes.push("Column is outside this preview.");
+          destination = markSource(code, exact ?? span, Boolean(exact));
+        } else if (span) destination = markSource(code, span);
         else notes.push(`Line ${current.line} is outside this preview.`);
       }
       if (!text && !destination)
@@ -1458,6 +1495,8 @@ export function installFilePreview({
     const changedPosition =
       current?.line !== target.line ||
       current?.endLine !== target.endLine ||
+      current?.column !== target.column ||
+      current?.endColumn !== target.endColumn ||
       current?.lineHash !== target.lineHash ||
       current?.anchor !== target.anchor ||
       current?.audioTime !== target.audioTime;
