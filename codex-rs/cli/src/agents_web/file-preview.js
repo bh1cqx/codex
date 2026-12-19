@@ -53,6 +53,9 @@ export function previewLanguage(name) {
   const ext = name.toLowerCase().split(".").at(-1);
   return Object.hasOwn(languages, ext) ? languages[ext] : ["Plain text", ""];
 }
+export const initialTextBytes = 128 * 1024;
+export const maxTextBytes = 1024 * 1024;
+
 // Bound the number of cells added to the DOM for delimiter-heavy files.
 const tableCellLimit = 10000;
 
@@ -145,7 +148,10 @@ export function previewParent(path) {
 
 function childTarget(target, path) {
   const child = { ...target, path };
-  if (path !== target.path) delete child.encoding;
+  if (path !== target.path) {
+    delete child.encoding;
+    delete child.previewBytes;
+  }
   delete child.line;
   delete child.endLine;
   delete child.lineHash;
@@ -358,7 +364,7 @@ function previewHeadings(root) {
 
 function samePreview(a, b) {
   return (
-    ["kind", "name", "path", "size", "truncated", "text", "encoding", "utf8Bom", "dataUrl"].every(
+    ["kind", "name", "path", "size", "truncated", "text", "encoding", "utf8Bom", "dataUrl", "textPreviewBytes", "maxTextPreviewBytes"].every(
       (key) => a[key] === b[key],
     ) &&
     (a.kind !== "directory" ||
@@ -876,6 +882,25 @@ export function installFilePreview({
     headingFilter = $("heading-filter"),
     headingSelect = $("heading-select"),
     goMode = $("goto-mode");
+  const more = $("more");
+  function nextTextLimit(data = source) {
+    if (data?.kind !== "text" || !data.truncated ||
+        !Number.isSafeInteger(data.textPreviewBytes) || !Number.isSafeInteger(data.maxTextPreviewBytes) ||
+        data.textPreviewBytes < initialTextBytes) return;
+    const next = Math.min(data.textPreviewBytes * 2, data.maxTextPreviewBytes, maxTextBytes);
+    if (next > data.textPreviewBytes) return next;
+  }
+  more.onmousedown = (event) => {
+    if (event.button === 0 && !document.getSelection()?.isCollapsed) event.preventDefault();
+  };
+  more.onclick = () => {
+    const previewBytes = nextTextLimit();
+    if (previewBytes && connected !== false) {
+      more.disabled = true;
+      if (previewBytes === current.previewBytes) void refresh();
+      else navigate({ ...current, previewBytes }, true);
+    }
+  };
   let headings = [];
   const find = $("find"),
     findForm = $("find-form"),
@@ -1084,18 +1109,24 @@ export function installFilePreview({
     else if ((position.column || position.endColumn) &&
         !previewColumnSpan(source.text, span, position, source.truncated))
       error = "Column is outside this preview.";
-    if (error) {
+    const lastLine = position?.endLine ?? position?.line;
+    const beyondPrefix = !span || span.endLine < lastLine || (span.end === source.text.length &&
+      ((position.column && position.line === span.endLine) || position.endColumn));
+    const loadForLine = position && error && beyondPrefix && nextTextLimit() && connected !== false;
+    if (error && !loadForLine) {
       $("line-error").textContent = error;
       lineInput.setAttribute("aria-invalid", "true");
       lineInput.focus();
       return;
     }
     const target = { ...childTarget(current, current.path), ...position };
+    if (loadForLine) target.previewBytes = Math.min(source.maxTextPreviewBytes, maxTextBytes);
     setLineForm(false, true);
     alternatePosition = null;
     mode = "source";
     if (
       current.lineHash === undefined &&
+      current.previewBytes === target.previewBytes &&
       current.line === target.line && current.column === target.column &&
       current.endLine === target.endLine && current.endColumn === target.endColumn
     )
@@ -1141,7 +1172,7 @@ export function installFilePreview({
     }
   });
   function notice(text = "") {
-    $("notice").textContent = text;
+    $("notice-text").textContent = text;
     $("notice").hidden = !text;
   }
   function checkOwner(restore) {
@@ -1200,6 +1231,7 @@ export function installFilePreview({
   }
   function disconnect() {
     connected = false;
+    more.disabled = true;
     if (current && readOwner) {
       const verified = owner && source && !panel.hasAttribute("data-checking-owner");
       suspendOwner(verified);
@@ -1404,7 +1436,7 @@ export function installFilePreview({
     const empty = data.page?.filter ? "No entries match this filter." : "This folder is empty.";
     return node("p", "preview-empty", data.page?.total ? "No entries remain on this page." : empty);
   }
-  function render(restore, revealMatch = !restore) {
+  function render(restore, revealMatch = !restore, revealTarget = !restore) {
     if (!source || !current) return;
     const position = current;
     const previousHeading =
@@ -1451,6 +1483,10 @@ export function installFilePreview({
     goTo.hidden = data.kind !== "text" || !data.text;
     if (goTo.hidden && !lineForm.hidden) setLineForm(false);
     const notes = [];
+    const nextLimit = nextTextLimit(data);
+    more.hidden = !nextLimit;
+    more.disabled = connected === false;
+    if (nextLimit) more.title = `Read up to ${byteSize(nextLimit)}`;
     const unsupportedFilter = data.kind === "directory" && target.folderFilter && page?.filter !== target.folderFilter;
     filterInput.disabled = $("folder-filter-apply").disabled = Boolean(unsupportedFilter);
     if (unsupportedFilter) {
@@ -1461,6 +1497,7 @@ export function installFilePreview({
       notes.push(
         data.kind === "directory"
           ? `Showing ${data.entries.length} entries. Download the folder for the full listing.`
+          : data.textPreviewBytes ? `Showing the first ${byteSize(data.textPreviewBytes)} of ${byteSize(data.size)}.${nextLimit ? "" : " Download the file to read it all."}`
           : "Showing the beginning of this file. Download the file to read it all.",
       );
     $("modes").hidden = !markdown && !delimiter;
@@ -1618,11 +1655,9 @@ export function installFilePreview({
       scrolledBlock = restore((el) => {
         restoredScroll.set(el, { left: el.scrollLeft, top: el.scrollTop });
       });
-    } else {
-      pane.scroll(0, 0);
-      destination?.scrollIntoView({ block: "center", inline: "nearest" });
-    }
+    } else pane.scroll(0, 0);
     keepPreviewFocus();
+    if (revealTarget) destination?.scrollIntoView({ block: "center", inline: "nearest" });
     const refreshFind = () => {
       const previousText = searchBody?.text;
       const previousOffset = !revealMatch ? matches.starts[matchIndex] : undefined;
@@ -1643,7 +1678,7 @@ export function installFilePreview({
           if (!span) notice([...notes, selectionNotice].join(" "));
           else if (sourceCode?.isConnected) {
             const mark = markSource(sourceCode, span);
-            if (!restore)
+            if (revealTarget)
               mark.scrollIntoView({ block: "center", inline: "nearest" });
           }
           refreshFind();
@@ -1668,18 +1703,19 @@ export function installFilePreview({
       current?.anchor !== target.anchor ||
       current?.audioTime !== target.audioTime;
     if (panel.open && sameFile) {
+      const changedLimit = current.previewBytes !== target.previewBytes;
       let rendered;
+      if (changedLimit || changedPosition) current = { ...target };
       if (changedPosition) {
         alternatePosition = null;
         setFind(false);
         setLineForm(false);
-        current = { ...target };
         if (target.line || target.lineHash !== undefined) mode = "source";
         else if (target.anchor) mode = "rendered";
         resume = null;
         rendered = render();
       }
-      if (force) return refresh();
+      if (changedLimit || force) return refresh();
       return rendered;
     }
     controller?.abort();
@@ -1693,6 +1729,7 @@ export function installFilePreview({
     headings = [];
     headingSelect.replaceChildren();
     goTo.hidden = true;
+    more.hidden = true;
     closeMenu();
     current = { ...target };
     alternatePosition = null;
@@ -1734,9 +1771,11 @@ export function installFilePreview({
       }
       reading = true;
       const signal = AbortSignal.any([job.signal, connection.signal]);
+      const request = current;
       try {
-        const data = await read(target, { signal, previous: source });
-        if (signal.aborted || !panel.open) return;
+        const data = await read(request, { signal, previous: source });
+        if (signal.aborted || !panel.open || request.previewBytes !== current?.previewBytes) return;
+        more.disabled = false;
         if (!stale.hidden) {
           stale.hidden = true;
           syncProblem();
@@ -1753,14 +1792,21 @@ export function installFilePreview({
           throw new Error("The host returned an invalid preview.");
         if (!source || !samePreview(source, data)) {
           const restore = source ? readingPlace(pane, true, scrolledBlock) : resume;
+          const expanding = source?.truncated && data.textPreviewBytes > source.textPreviewBytes;
+          const mark = expanding && pane.querySelector("[data-line-target]");
+          const missingLocation = current.line && (!mark ||
+            ((current.column || current.endColumn) && !mark.classList.contains("preview-column-target")));
+          const revealTarget = !restore || (expanding && (missingLocation ||
+              (current.anchor && !headings.some((h) => h.anchor === current.anchor))));
           source = data;
           problem();
           resume = null;
-          await render(restore);
+          await render(restore, !restore, revealTarget);
         } else source.previewRevision = data.previewRevision;
       } catch (error) {
-        if (signal.aborted || !panel.open) return;
+        if (signal.aborted || !panel.open || request.previewBytes !== current?.previewBytes) return;
         if (source && error?.temporary) {
+          more.disabled = false;
           stale.textContent = "Could not refresh. Showing the last preview.";
           stale.hidden = false;
           syncProblem();
@@ -1769,6 +1815,7 @@ export function installFilePreview({
         stale.hidden = true;
         if (source) resume = readingPlace(pane, false, scrolledBlock);
         source = null;
+        more.hidden = true;
         resetImageSize();
         hideFind();
         headings = [];
