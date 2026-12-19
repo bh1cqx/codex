@@ -90,6 +90,12 @@ pub(super) async fn search_threads_observed(
         SortDirection::Asc => codex_rollout::SortDirection::Asc,
         SortDirection::Desc => codex_rollout::SortDirection::Desc,
     };
+    if params.cwd_filters.as_ref().is_some_and(Vec::is_empty) {
+        return Ok(ThreadSearchPage {
+            items: Vec::new(),
+            next_cursor: None,
+        });
+    }
     let state_db = tokio::select! {
         biased;
         () = cancelled.clone() => return Err(search_cancelled()),
@@ -246,7 +252,7 @@ async fn finish_search(
         sort_direction: params.sort_direction,
         allowed_sources: params.allowed_sources.clone(),
         model_providers: None,
-        cwd_filters: None,
+        cwd_filters: params.cwd_filters.clone(),
         section: None,
         project_id: None,
         archived: params.archived,
@@ -262,6 +268,12 @@ async fn finish_search(
         .collect::<std::collections::HashSet<_>>();
 
     let allowed_sources = codex_rollout::state_db::stored_session_sources(&params.allowed_sources);
+    let normalized_cwds = params.cwd_filters.as_ref().map(|paths| {
+        paths
+            .iter()
+            .map(|path| codex_rollout::state_db::normalize_cwd_for_state_db(path))
+            .collect::<Vec<_>>()
+    });
     loop {
         let page = if let Some(db) = &state_db {
             let anchor = codex_rollout::state_db::cursor_to_anchor(page_cursor.as_ref());
@@ -273,7 +285,7 @@ async fn finish_search(
                     archived_only: params.archived,
                     allowed_sources: &allowed_sources,
                     model_providers: None,
-                    cwd_filters: None,
+                    cwd_filters: normalized_cwds.as_deref(),
                     section: None,
                     project_id: None,
                     anchor: anchor.as_ref(),
