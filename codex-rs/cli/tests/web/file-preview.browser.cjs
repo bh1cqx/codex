@@ -57,7 +57,7 @@ const turn = {
       id: "links",
       type: "agentMessage",
       phase: "final_answer",
-      text: "Read the [report guide](notes/guide.md), browse the [notes directory](notes/), or open the [published report](file:///sample/reports/unchanged.md). The [public guide](https://example.org/guide) has background information.",
+      text: "Read the [report guide](notes/guide.md), browse the [notes directory](notes/), or open the [published report](file:///sample/reports/unchanged.md). The [public guide](https://example.org/guide) explains the [monthly figures](notes/monthly.txt:30000-30001).",
     },
   ],
 };
@@ -287,6 +287,20 @@ async function verify(browser, width, capture = async () => {}) {
       exact: true,
     });
     await local.waitFor();
+    const budgets = [];
+    const recordBudget = (request) => {
+      if (request.url().endsWith("/local-file/preview") && request.postDataJSON()?.path === longFile)
+        budgets.push(Number(request.headers()["x-codex-preview-text-bytes"]));
+    };
+    page.on("request", recordBudget);
+    await open(transcript.getByRole("link", { name: "monthly figures" }));
+    const monthlyRange = body.locator('[data-line-target="30000"]');
+    await monthlyRange.waitFor();
+    assert.equal(await monthlyRange.textContent(), "values\nvalues");
+    assert.deepEqual(budgets, [131072, 1048576]);
+    page.off("request", recordBudget);
+    await page.goBack();
+    await dialog.waitFor({ state: "hidden" });
     const internal = new URL(await local.getAttribute("href"), origin);
     assert.equal(internal.origin, origin);
     assert.equal(internal.searchParams.get("file"), guide);
@@ -944,9 +958,11 @@ async function verify(browser, width, capture = async () => {}) {
     await detached.goto(malformed.href);
     assert.equal((await reopened).postDataJSON().regularFile, true);
     url.searchParams.set("file", truncatedFile);
+    url.searchParams.set("endLine", "3");
     await detached.goto(url.href);
     const truncatedNotice = detached.locator("#file-preview-notice").filter({ hasText: /Download the file/ });
-    await truncatedNotice.waitFor();
+    await truncatedNotice.filter({ hasText: "Line 3 is outside this preview." }).waitFor();
+    assert(!new URL(detached.url()).searchParams.has("previewBytes"));
     await selectSource(24, 26);
     await open(share);
     await detached.getByRole("alert").filter({ hasText: /incomplete preview line/ }).waitFor();
@@ -957,9 +973,10 @@ async function verify(browser, width, capture = async () => {}) {
     assert(await detached.locator("#file-preview-problem").isHidden());
     assert(await truncatedNotice.isVisible());
     const longUrl = new URL("/", origin);
-    longUrl.search = new URLSearchParams({ view: "file", file: longFile, line: "30000" });
+    longUrl.search = new URLSearchParams({ view: "file", file: longFile, line: "2" });
     await detached.goto(longUrl.href);
-    await detached.locator("#file-preview-notice").filter({ hasText: "Line 30000 is outside this preview." }).waitFor();
+    const earlyLine = preview.locator('[data-line-target="2"]');
+    await earlyLine.waitFor();
     const more = detached.getByRole("button", { name: "Show more", exact: true });
     await detached.evaluate(() => { window.close = () => {}; });
     await open(detached.locator("#file-preview-close"));
@@ -973,12 +990,10 @@ async function verify(browser, width, capture = async () => {}) {
     assert(!new URL(detached.url()).searchParams.has("previewBytes"));
     await goLine.press("Escape");
     await open(more);
-    const expandedLine = preview.locator('[data-line-target="30000"]');
-    await expandedLine.waitFor();
-    assert.equal(await expandedLine.textContent(), "values");
+    await detached.locator("#file-preview-notice").filter({ hasText: "256.0 KiB" }).waitFor();
     assert.equal(new URL(detached.url()).searchParams.get("previewBytes"), "262144");
     await detached.reload();
-    await expandedLine.waitFor();
+    await earlyLine.waitFor();
     await open(detached.locator("#file-preview-goto"));
     await goLine.fill("40001:2");
     await goLine.press("Enter");
@@ -987,7 +1002,18 @@ async function verify(browser, width, capture = async () => {}) {
     assert.equal(await lastMark.textContent(), "i");
     assert(await more.isHidden());
     await detached.goBack();
-    await expandedLine.waitFor();
+    await earlyLine.waitFor();
+    longUrl.searchParams.delete("line");
+    const boundaryLine = Math.floor(131072 / "values\n".length) + 1;
+    const digest = createHash("sha256").update("values").digest("hex");
+    longUrl.searchParams.set("sourceLines", `${boundaryLine}.${digest}`);
+    await detached.goto(longUrl.href);
+    const boundaryMark = preview.locator(`[data-line-target="${boundaryLine}"]`);
+    await boundaryMark.waitFor();
+    assert.equal(await boundaryMark.textContent(), "values");
+    assert.equal(new URL(detached.url()).searchParams.get("previewBytes"), "1048576");
+    await detached.goBack();
+    await earlyLine.waitFor();
     const jsonUrl = new URL(url);
     jsonUrl.search = new URLSearchParams({ view: "file", file: reportJson });
     await detached.goto(jsonUrl.href);
