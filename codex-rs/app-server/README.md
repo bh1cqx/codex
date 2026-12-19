@@ -156,6 +156,14 @@ across account switches. Resume and revert preserve that distinction; forks are 
 Scoped requests skip candidates whose rollout header cannot be read. API-key
 logins see all local history. Direct access by thread ID remains available.
 
+# Filter local history by update time
+
+`thread/list`, `thread/search`, and `thread/search/stream` accept optional integer
+bounds in Unix seconds. `updatedSince` includes sessions with `updatedAt` at or
+after that second. `updatedBefore` excludes sessions updated at or after its
+value. Keep the same bounds when following a page cursor. Older servers can
+ignore these fields.
+
 # Streaming thread search (experimental)
 
 `thread/search` continues to return a single paginated response. Clients that initialize
