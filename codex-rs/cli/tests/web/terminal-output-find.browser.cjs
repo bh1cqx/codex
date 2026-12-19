@@ -73,6 +73,21 @@ async function verify(browser, touch) {
     await expect(dialog.locator("#terminal-output-word")).toHaveText("K.[7]");
     await query.press("Enter"); await expect(count).toHaveText("3 of 3 · Line 141");
     assert.equal(await selection(), "k.[7]");
+    const originalTop = await field.evaluate(el => {
+      const { get, set } = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value");
+      el.valueWrites = 0;
+      Object.defineProperty(el, "value", {
+        configurable: true, get, set(value) { el.valueWrites++; set.call(this, value); },
+      });
+      const top = el.scrollTop;
+      el.scrollTop = 0;
+      return top;
+    });
+    await query.fill("k.[");
+    assert.equal(await selection(), "k.[");
+    await expect(count).toHaveText("3 of 3 · Line 141");
+    assert.deepEqual(await field.evaluate(el => [el.valueWrites, el.scrollTop]), [0, originalTop]);
+    await field.evaluate(el => { delete el.value; });
     await hit(next); await expect(count).toHaveText("1 of 3 · Line 10");
     await hit(prev); await expect(count).toHaveText("3 of 3 · Line 141");
     await query.focus(); await query.press("Shift+Enter"); await expect(count).toHaveText("2 of 3 · Line 80");
