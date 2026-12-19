@@ -283,7 +283,8 @@
   background: var(--error-bg);
   color: var(--error);
 }
-#file-preview-retry {
+#file-preview-retry,
+#file-preview-more {
   margin-inline-start: 8px;
 }
 #file-preview-content {
