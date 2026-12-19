@@ -996,6 +996,242 @@ test("saved search passes the requested order with its opaque cursor and timesta
   ]);
 });
 
+const messageDirectory = "/work/Field Notes";
+const catalogSources = ["interactive", "exec", "appServer", "subAgent"];
+const directoryHit = (n, fields = {}) => ({
+  thread: projectRow(n, n, { cwd: messageDirectory, preview: "original preview", ...fields }),
+  snippet: `matched passage … ${n}`,
+});
+
+test("directory message search returns exact saved hits in native order with their excerpts", async (t) => {
+  const calls = [];
+  const first = directoryHit(3, { source: { custom: "atlas" } });
+  const second = directoryHit(2, { source: "exec" });
+  const last = directoryHit(1, { source: { subAgent: { thread_spawn: {} } } });
+  const { client } = await fixture(t, (peer, req) => {
+    if (req.method !== "thread/search") return false;
+    calls.push(req.params);
+    const cursor = req.params.cursor;
+    const rows = !cursor ? [] : cursor === "wait:/" ? [
+      first, second, directoryHit(7, { cwd: messageDirectory + "/child" }),
+      directoryHit(8, { archived: true }), directoryHit(9, { ephemeral: true }),
+      directoryHit(10, { attachedToThreadId: "parent" }), directoryHit(11, { source: "unknown" }),
+    ] : [second, last];
+    peer.respond(req, { ...page(rows, !cursor ? "wait:/" : cursor === "wait:/" ? "+=more/" : null), cwdFilterApplied: true });
+    return true;
+  });
+  const read = cursor => client.searchSessions("needle", cursor, "created_at", messageDirectory);
+  const a = await read(null);
+  assert.deepEqual(a.data, [first, second].map(({ thread, snippet }) => ({ ...thread, searchSnippet: snippet })));
+  assert(a.nextCursor);
+  await assert.rejects(client.searchSessions("needle", a.nextCursor, "created_at", messageDirectory + "/child"), /Refresh/);
+  await assert.rejects(client.searchSessions("other", a.nextCursor, "created_at", messageDirectory), /Refresh/);
+  await assert.rejects(client.searchSessions("needle", a.nextCursor, "recency_at", messageDirectory), /Refresh/);
+  assert.deepEqual(await read(a.nextCursor), { data: [{ ...last.thread, searchSnippet: last.snippet }], nextCursor: null });
+  assert.deepEqual(calls, [undefined, "wait:/", "+=more/"].map(cursor => ({
+    searchTerm: "needle", ...(cursor && { cursor }), cwd: messageDirectory,
+    currentAccountOnly: true, sourceKinds: catalogSources, sortKey: "created_at", limit: 25,
+  })));
+});
+
+test("unconfirmed directory searches skip globally matched pages and retain native cursors", async (t) => {
+  const calls = [];
+  const { client } = await fixture(t, (peer, req) => {
+    if (req.method !== "thread/search") return false;
+    const { cursor } = req.params;
+    calls.push(req.params);
+    const unrelated = Array.from({ length: 25 }, (_, i) => directoryHit(i, { cwd: messageDirectory + (i % 2 ? "/child" : " 2") }));
+    peer.respond(req, !cursor ? page(unrelated, "after/25") : cursor === "after/25"
+      ? page([null, directoryHit(31), directoryHit(30, { cwd: "/other" })], "after/27")
+      : page([directoryHit(29)]));
+    return true;
+  });
+  const a = await client.searchSessions("all pages", null, "recency_at", messageDirectory);
+  const b = await client.searchSessions("all pages", a.nextCursor, "recency_at", messageDirectory);
+  assert.deepEqual([...a.data, ...b.data].map(r => [r.id, r.searchSnippet]),
+    [31, 29].map(i => [projectRow(i).id, directoryHit(i).snippet]));
+  assert.equal(b.nextCursor, null);
+  assert.deepEqual(calls.map(p => [p.cwd, p.cursor, p.limit]), [
+    [messageDirectory, undefined, 25], [undefined, "after/25", 25], [undefined, "after/27", 25],
+  ]);
+});
+
+test("an empty acknowledged search distinguishes a literal catalog folder from a symlink", async (t) => {
+  for (const spelling of ["same", "canonical", "missing", "canonical-hit"]) {
+    await t.test(spelling, async t => {
+      const calls = [];
+      const target = directoryHit(42);
+      const { client } = await fixture(t, (peer, req) => {
+        const cwd = req.params?.cwd;
+        if (req.method === "thread/search") {
+          calls.push([req.method, cwd]);
+          peer.respond(req, cwd ? {
+            ...page(spelling === "canonical-hit" ? [directoryHit(88, { cwd: "/target" })] : []),
+            cwdFilterApplied: true,
+          } : page([directoryHit(1, { cwd: "/target" }), target]));
+        } else if (req.method === "thread/list" && cwd) {
+          calls.push([req.method, cwd]);
+          assert.equal(req.params.limit, 1);
+          assert.equal(req.params.currentAccountOnly, true);
+          assert.equal(req.params.archived, false);
+          assert.equal(req.params.useStateDbOnly, true);
+          peer.respond(req, page(spelling === "missing" ? [] : [projectRow(3, 3, { cwd: spelling === "same" ? messageDirectory : "/target" })]));
+        } else return false;
+        return true;
+      });
+      const result = await client.searchSessions("needle", null, "recency_at", messageDirectory);
+      assert.deepEqual(result.data.map(row => [row.cwd, row.searchSnippet]), spelling === "same" ? [] : [[messageDirectory, target.snippet]]);
+      assert.equal(result.nextCursor, null);
+      assert.deepEqual(calls, [
+        ["thread/search", messageDirectory],
+        ...(spelling === "canonical-hit" ? [] : [["thread/list", messageDirectory]]),
+        ...(spelling === "same" ? [] : [["thread/search", undefined]]),
+      ]);
+    });
+  }
+});
+
+test("directory message search retries only explicit cwd and earlier bridge rejections", async (t) => {
+  for (const [code, message, compatible] of [
+    [-32601, "Unsupported browser request", true],
+    [-32602, "Invalid request: unknown field `cwd`, expected `cursor`", true],
+    [-32600, "Invalid request: unknown field `sortKey`, expected `cwd`", false],
+    [-32602, "invalid thread/search cwd filter", false],
+    [-32601, "Method not found", false],
+    [-32001, "Unknown field `cwd`", false],
+  ]) {
+    await t.test(message, async t => {
+      const calls = [];
+      const { client } = await fixture(t, (peer, req) => {
+        if (req.method !== "thread/search") return false;
+        calls.push(req.params);
+        if (req.params.cwd) peer.receive({ id: req.id, error: { code, message } });
+        else peer.respond(req, page([directoryHit(2), directoryHit(3, { cwd: "/elsewhere" })]));
+        return true;
+      });
+      const result = client.searchSessions("needle", null, "created_at", messageDirectory);
+      if (compatible) assert.deepEqual((await result).data.map(row => row.id), [projectRow(2).id]);
+      else await assert.rejects(result, { code, message });
+      assert.deepEqual(calls.map(p => p.cwd), compatible ? [messageDirectory, undefined] : [messageDirectory]);
+    });
+  }
+});
+
+test("an older directory search merges both catalog source groups across pages and retries", async (t) => {
+  for (const sortKey of ["created_at", "recency_at"]) await t.test(sortKey, async t => {
+    const calls = [];
+    const times = (n, created, recent, source) => directoryHit(n, { source, createdAt: created, recencyAt: recent, updatedAt: 999 });
+    const interactive = [times(2, 20, 10, { custom: "atlas" }), times(1, 10, 20, "vscode")];
+    const other = [times(3, 30, 20, "exec"), times(4, 20, 30, "appServer"), times(5, 5, 5, { subAgent: "review" })];
+    const sort = (a, b) => sortKey === "created_at" ? b.thread.createdAt - a.thread.createdAt : b.thread.recencyAt - a.thread.recencyAt;
+    const [i1, i2] = interactive.toSorted(sort), [o1, o2, o3] = other.toSorted(sort);
+    let failOnce = true;
+    const { client } = await fixture(t, (peer, req) => {
+      if (req.method !== "thread/search") return false;
+      const { sourceKinds: kinds, cursor, cwd } = req.params;
+      calls.push({ kinds, cursor, cwd });
+      if (kinds.includes("interactive"))
+        peer.receive({ id: req.id, error: { code: -32600, message: "Invalid request: unknown variant `interactive`, expected `cli`" } });
+      else if (!kinds.length) peer.respond(req, !cursor
+        ? page([directoryHit(99, { cwd: "/other" }), i1], "i-2")
+        : page([i1, i2, { ...o1, thread: { ...o1.thread, source: "cli" } }]));
+      else if (cursor && failOnce) {
+        failOnce = false;
+        peer.receive({ id: req.id, error: { code: -32000, message: "Please retry this page" } });
+      } else peer.respond(req, !cursor ? page([o1], "o-2") : page([o2, o3]));
+      return true;
+    });
+    const read = cursor => client.searchSessions("needle", cursor, sortKey, messageDirectory);
+    let result = await read(null);
+    const rows = [...result.data];
+    while (result.nextCursor) {
+      try { result = await read(result.nextCursor); }
+      catch (error) {
+        assert.equal(error.message, "Please retry this page");
+        result = await read(result.nextCursor);
+      }
+      rows.push(...result.data);
+    }
+    const order = sortKey === "created_at" ? [3, 2, 4, 1, 5] : [4, 1, 3, 2, 5];
+    assert.deepEqual(rows.map(row => row.id), order.map(i => projectRow(i).id));
+    assert.deepEqual(rows.map(row => row.searchSnippet), order.map(i => directoryHit(i).snippet));
+    assert.equal(calls.filter(call => call.kinds.includes("interactive")).length, 1);
+    assert.deepEqual(calls.filter(call => call.kinds.length === 3).map(call => call.cursor), [undefined, "o-2", "o-2"]);
+    assert.deepEqual(calls.filter(call => !call.kinds.length).map(call => call.cursor), [undefined, "i-2"]);
+  });
+});
+
+test("a repeated cursor behind an empty filtered directory page stops the search", async (t) => {
+  let count = 0;
+  const { client } = await fixture(t, (peer, req) => {
+    if (req.method !== "thread/search") return false;
+    count++;
+    peer.respond(req, page([directoryHit(3, { cwd: "/other" })], count % 2 ? "a" : "b"));
+    return true;
+  });
+  await assert.rejects(client.searchSessions("needle", null, "recency_at", messageDirectory), /repeated session search cursor/);
+  assert.equal(count, 3);
+});
+
+test("cancelling an in-flight directory scan retires the native request and its cursor", async (t) => {
+  const searches = [], cancels = [];
+  const { client, peer } = await fixture(t, (p, q) => {
+    if (q.method === "initialize") p.respond(q, { userAgent: "codex/0.180.0" });
+    else if (q.method === "thread/search") {
+      searches.push(q);
+      if (searches.length === 1) p.respond(q, page([directoryHit(4)], "next"));
+      if (q.params.cursor === "next") p.respond(q, page([directoryHit(2, { cwd: "/other" })], "wait"));
+    } else if (q.method === "thread/search/cancel") {
+      cancels.push(q.params.requestId);
+      p.respond(q, {});
+    } else return false;
+    return true;
+  });
+  const read = cursor => client.searchSessions("needle", cursor, "recency_at", messageDirectory);
+  const a = await read(null);
+  const pending = read(a.nextCursor);
+  await until(() => searches.at(-1).params.cursor === "wait");
+  client.cancelSavedSearches();
+  await assert.rejects(pending, { name: "AbortError" });
+  assert.deepEqual(cancels, [searches.at(-1).id]);
+  peer.respond(searches.at(-1), page([directoryHit(3)]));
+  await assert.rejects(read(a.nextCursor), /Refresh/);
+  assert.equal(searches.length, 3);
+});
+
+test("changing accounts during the directory spelling probe discards the late reply", async (t) => {
+  const searches = [];
+  let listing;
+  const { client, peer } = await fixture(t, (p, q) => {
+    if (q.method === "thread/search") {
+      searches.push(q.params);
+      p.respond(q, { ...page(), cwdFilterApplied: true });
+    } else if (q.method === "thread/list" && q.params.cwd) listing = q;
+    else return false;
+    return true;
+  });
+  const pending = client.searchSessions("needle", null, "recency_at", messageDirectory);
+  await until(() => listing);
+  peer.notify("account/updated", { authMode: "chatgpt" });
+  await assert.rejects(pending, { name: "AbortError" });
+  peer.respond(listing, page());
+  await setImmediate();
+  assert.equal(searches.length, 1);
+});
+
+test("directory message search rejects malformed cursor and overlong replies", async (t) => {
+  const { client } = await fixture(t, (peer, req) => {
+    if (req.method !== "thread/search") return false;
+    peer.respond(req, req.params.searchTerm === "cursor" ? page([], {})
+      : page(Array.from({ length: 26 }, (_, i) => directoryHit(i))));
+    return true;
+  });
+  for (const term of ["cursor", "page"]) await assert.rejects(
+    client.searchSessions(term, null, "recency_at", messageDirectory),
+    new RegExp(`invalid session search ${term}`),
+  );
+});
+
 test("only a matching stream-retry envelope suppresses its terminal disconnect notice", async (t) => {
   const token = "12e450b4-b953-41f0-a529-8b41d8ad4073";
   const content = [
