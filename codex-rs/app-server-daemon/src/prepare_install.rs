@@ -13,6 +13,7 @@ use codex_install_context::CodexPackageManifest;
 use codex_install_context::InstallContext;
 
 use crate::Daemon;
+use crate::UpdateStatus;
 use crate::install_lock::acquire_install_lock;
 use crate::managed_install;
 use crate::settings::DaemonSettings;
@@ -47,6 +48,21 @@ pub(super) async fn prepare(daemon: &Daemon, settings: &DaemonSettings) -> Resul
 pub async fn update_from_cli(
     confirm: impl FnOnce(&InstallRequest) -> Result<bool>,
 ) -> Result<Option<crate::UpdateOutput>> {
+    update_from_cli_with_mode(InstallMode::Replace, confirm).await
+}
+
+/// Select this CLI's package only while the managed daemon is stopped.
+/// Returns a deferred status if a running process or pending launch owns the daemon.
+pub async fn update_from_cli_if_stopped(
+    confirm: impl FnOnce(&InstallRequest) -> Result<bool>,
+) -> Result<Option<crate::UpdateOutput>> {
+    update_from_cli_with_mode(InstallMode::ReplaceIfStopped, confirm).await
+}
+
+async fn update_from_cli_with_mode(
+    mode: InstallMode,
+    confirm: impl FnOnce(&InstallRequest) -> Result<bool>,
+) -> Result<Option<crate::UpdateOutput>> {
     crate::ensure_supported_platform()?;
     #[cfg(windows)]
     crate::backend::windows::ensure_not_elevated()?;
@@ -54,21 +70,31 @@ pub async fn update_from_cli(
     crate::update_policy::ensure_allowed(&daemon).await?;
     let settings = daemon.load_settings().await?;
     let source = InstallContext::current().package_layout.as_ref();
-    if !Box::pin(prepare_from_package(
+    let Some(status) = Box::pin(prepare_from_package(
         &daemon,
         &settings,
-        InstallMode::Replace,
+        mode,
         source.map(|layout| layout.package_dir.as_path()),
         &std::env::current_exe()?,
         confirm,
     ))
     .await?
-    {
+    else {
         return Ok(None);
-    }
+    };
     let managed_codex_path = daemon.current_managed_codex_bin()?;
+    if status == UpdateStatus::Deferred {
+        return Ok(Some(crate::UpdateOutput {
+            status,
+            managed_codex_path,
+            installed_version: None,
+            running_version: None,
+            message: "Daemon update deferred. Retry when the managed daemon has stopped."
+                .to_string(),
+        }));
+    }
     Ok(Some(crate::UpdateOutput {
-        status: crate::UpdateStatus::Updated,
+        status,
         installed_version: Some(managed_install::managed_codex_version(&managed_codex_path).await?),
         running_version: crate::client::probe(&daemon.socket_path)
             .await
@@ -83,6 +109,54 @@ pub async fn update_from_cli(
 enum InstallMode {
     Missing,
     Replace,
+    ReplaceIfStopped,
+}
+
+async fn managed_daemon_active(daemon: &Daemon, settings: &DaemonSettings) -> Result<bool> {
+    // A startup reservation may precede the PID file that selects its package namespace.
+    for pid in [crate::DAEMON_PID_FILE_NAME, crate::LEGACY_PID_FILE_NAME] {
+        let mut paths = daemon.backend_paths(settings);
+        paths.pid_file.set_file_name(pid);
+        anyhow::ensure!(
+            !paths.pid_file.is_symlink(),
+            "cannot verify daemon PID file {}",
+            paths.pid_file.display()
+        );
+        let backend = crate::backend::pid_backend(paths);
+        if backend.is_starting_or_running().await? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+fn package_executable<'a>(root: &Path, entrypoint: &'a str) -> &'a Path {
+    if cfg!(target_os = "macos") && root.join("CodexCLI.app").is_dir() {
+        Path::new("CodexCLI.app/Contents/MacOS/codex")
+    } else {
+        Path::new(entrypoint)
+    }
+}
+
+async fn deferred_update(
+    source: &Path,
+    entrypoint: &str,
+    running_identity: &managed_install::ExecutableIdentity,
+) -> Result<Option<UpdateStatus>> {
+    let exe = source
+        .join(package_executable(source, entrypoint))
+        .canonicalize()?;
+    anyhow::ensure!(
+        exe.starts_with(source.canonicalize()?),
+        "package link escapes its root"
+    );
+    anyhow::ensure!(
+        managed_install::executable_identity(&exe)
+            .await?
+            .same_contents(running_identity),
+        "the CLI package differs from the running executable"
+    );
+    Ok(Some(UpdateStatus::Deferred))
 }
 
 async fn prepare_from_package(
@@ -92,7 +166,7 @@ async fn prepare_from_package(
     source: Option<&Path>,
     running_exe: &Path,
     confirm: impl FnOnce(&InstallRequest) -> Result<bool>,
-) -> Result<bool> {
+) -> Result<Option<UpdateStatus>> {
     let home = daemon
         .settings_file
         .parent()
@@ -109,12 +183,12 @@ async fn prepare_from_package(
             || daemon.running_backend_instance(settings).await?.is_some()
             || crate::client::probe(&daemon.socket_path).await.is_ok()
         {
-            return Ok(true);
+            return Ok(Some(UpdateStatus::NoUpdate));
         }
         if !matches!(root.join("current").symlink_metadata(), Err(error) if error.kind() == std::io::ErrorKind::NotFound)
         {
             daemon.ensure_managed_codex_bin()?;
-            return Ok(true);
+            return Ok(Some(UpdateStatus::NoUpdate));
         }
     }
     std::fs::create_dir_all(&root)?;
@@ -122,9 +196,14 @@ async fn prepare_from_package(
         managed_install::package_root(home) == previous_root,
         "daemon package location changed; retry the command"
     );
-    let backend = daemon.running_backend_instance(settings).await?;
+    let conditional = mode == InstallMode::ReplaceIfStopped;
+    let running = if conditional {
+        managed_daemon_active(daemon, settings).await?
+    } else {
+        daemon.running_backend_instance(settings).await?.is_some()
+    };
     anyhow::ensure!(
-        backend.is_some() || crate::client::probe(&daemon.socket_path).await.is_err(),
+        running || crate::client::probe(&daemon.socket_path).await.is_err(),
         "app server is running but is not managed by codex app-server daemon"
     );
     let selected = managed_install::managed_codex_bin(home);
@@ -140,7 +219,7 @@ async fn prepare_from_package(
     };
     if !installed {
         anyhow::ensure!(
-            backend.is_none(),
+            !running || conditional,
             "stop the daemon with `codex app-server daemon stop` before repairing its package"
         );
         if previous_root == root && previous_link.is_none() {
@@ -152,7 +231,7 @@ async fn prepare_from_package(
         }
     }
     anyhow::ensure!(
-        mode == InstallMode::Replace || (previous_link.is_none() && !installed),
+        mode != InstallMode::Missing || (previous_link.is_none() && !installed),
         "daemon selection changed; retry the command"
     );
     let source = source.context(
@@ -183,7 +262,10 @@ async fn prepare_from_package(
     validate_package(source, source_entrypoint)?;
     // A local build may replace the executable while confirmation is pending.
     let running_identity = managed_install::executable_identity(running_exe).await?;
-    if mode == InstallMode::Replace {
+    if conditional && running {
+        return deferred_update(source, source_entrypoint, &running_identity).await;
+    }
+    if mode != InstallMode::Missing {
         if !confirm(&InstallRequest {
             source: source.to_path_buf(),
             version: version.clone(),
@@ -195,9 +277,9 @@ async fn prepare_from_package(
             .await
             .ok()
             .and_then(Result::ok),
-            restart_required: backend.is_some(),
+            restart_required: running,
         })? {
-            return Ok(false);
+            return Ok(None);
         }
     } else {
         daemon.diagnostic(format_args!(
@@ -207,12 +289,12 @@ async fn prepare_from_package(
     }
     // Confirmation must not block lifecycle commands. Recheck the approved
     // selection and running state once this operation owns both locks.
-    let _operation_lock = if mode == InstallMode::Replace {
+    let _operation_lock = if mode != InstallMode::Missing {
         Some(daemon.acquire_operation_lock().await?)
     } else {
         None // Initial startup already holds the operation lock.
     };
-    let current_settings = if mode == InstallMode::Replace {
+    let current_settings = if mode != InstallMode::Missing {
         crate::update_policy::ensure_allowed(daemon).await?;
         Some(daemon.load_settings().await?)
     } else {
@@ -220,23 +302,31 @@ async fn prepare_from_package(
     };
     let settings = current_settings.as_ref().unwrap_or(settings);
     let _install_lock = acquire_install_lock(&root).await?;
+    // A concurrent start can create the initial selection and change the selected PID namespace.
+    if conditional && managed_daemon_active(daemon, settings).await? {
+        return deferred_update(source, source_entrypoint, &running_identity).await;
+    }
     anyhow::ensure!(
         managed_install::package_root(home) == previous_root,
         "daemon package location changed; retry the command"
     );
     if mode == InstallMode::Missing && managed_install::managed_codex_bin(home).is_file() {
-        return Ok(true);
+        return Ok(Some(UpdateStatus::NoUpdate));
     }
     anyhow::ensure!(
         selection_unchanged(),
         "daemon selection changed while awaiting confirmation; retry the command"
     );
-    let current_backend = daemon.running_backend_instance(settings).await?;
-    anyhow::ensure!(
-        current_backend.is_some() == backend.is_some(),
-        "daemon running state changed while awaiting confirmation; retry the command"
-    );
-    let backend = current_backend;
+    let backend = if conditional {
+        None
+    } else {
+        let backend = daemon.running_backend_instance(settings).await?;
+        anyhow::ensure!(
+            backend.is_some() == running,
+            "daemon running state changed while awaiting confirmation; retry the command"
+        );
+        backend
+    };
     let stable = stable_version(&version).is_some();
     let releases = root.join("releases");
     std::fs::create_dir_all(&releases)?;
@@ -245,11 +335,7 @@ async fn prepare_from_package(
         .tempdir_in(&releases)?;
     let mut staged_digests = BTreeMap::new();
     let digest = package_tree(source, Some(stage.path()), &mut staged_digests)?;
-    let staged_exe = if cfg!(target_os = "macos") && stage.path().join("CodexCLI.app").is_dir() {
-        Path::new("CodexCLI.app/Contents/MacOS/codex")
-    } else {
-        Path::new(source_entrypoint)
-    };
+    let staged_exe = package_executable(stage.path(), source_entrypoint);
     anyhow::ensure!(
         package_tree(source, /*destination*/ None, &mut BTreeMap::new())? == digest
             && std::fs::read(stage.path().join("codex-package.json"))? == manifest_bytes
@@ -315,7 +401,7 @@ async fn prepare_from_package(
     let mut release = releases.join(&name);
     // A pinned copy of this very CLI may have lost its executable. Keep that
     // directory intact and use a distinct, reusable local release name.
-    while mode == InstallMode::Replace
+    while mode != InstallMode::Missing
         && release.is_dir()
         && !release.join(entrypoint).try_exists()?
     {
@@ -324,7 +410,7 @@ async fn prepare_from_package(
         release = releases.join(&name);
     }
     if !installed {
-        if mode == InstallMode::Replace {
+        if mode != InstallMode::Missing {
             crate::update_policy::ensure_allowed(daemon).await?;
         }
         // Check both PID namespaces under the locks before publishing: even
@@ -404,7 +490,7 @@ async fn prepare_from_package(
     if backend.is_some() {
         crate::backend::windows::ensure_detached_launch(&release.join(entrypoint))?;
     }
-    if mode == InstallMode::Replace && installed {
+    if mode != InstallMode::Missing && installed {
         crate::update_policy::ensure_allowed(daemon).await?;
         let stopped = async {
             crate::backend::pid_update_loop_backend(daemon.backend_paths(settings))
@@ -484,7 +570,7 @@ async fn prepare_from_package(
     if let Err(error) = crate::release_pruning::prune(daemon, &root, settings).await {
         tracing::debug!(%error, "skipped daemon release pruning");
     }
-    Ok(true)
+    Ok(Some(UpdateStatus::Updated))
 }
 
 /// Hash the complete tree and optionally copy those same bytes. Relative file
