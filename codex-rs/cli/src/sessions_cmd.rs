@@ -1,5 +1,6 @@
 use std::io::Write;
 use std::num::NonZeroUsize;
+use std::ops::ControlFlow;
 
 use crate::InteractiveRemoteOptions;
 use crate::SessionArchiveConfigOverrides;
@@ -72,6 +73,10 @@ pub(crate) struct ListOptions {
     /// Print the results as a JSON array.
     #[arg(long)]
     json: bool,
+
+    /// Write one JSON object per matching session as pages arrive.
+    #[arg(long, conflicts_with = "json")]
+    jsonl: bool,
 }
 
 pub(crate) async fn run(
@@ -89,6 +94,27 @@ pub(crate) async fn run(
     } else {
         SortDirection::Desc
     };
+    if list.jsonl {
+        let stdout = std::io::stdout();
+        return codex_tui::visit_saved_sessions(
+            list.archived,
+            query,
+            list.working_directory,
+            range,
+            sort_direction,
+            limit,
+            options,
+            |row| match write_json_line(stdout.lock(), &row) {
+                Ok(()) => Ok(ControlFlow::Continue(())),
+                Err(error) if error.kind() == std::io::ErrorKind::BrokenPipe => {
+                    Ok(ControlFlow::Break(()))
+                }
+                Err(error) => Err(error),
+            },
+        )
+        .await
+        .map_err(|err| anyhow::anyhow!("{err:#}"));
+    }
     let rows = codex_tui::run_saved_session_query(
         list.archived,
         query,
@@ -158,6 +184,12 @@ fn message_query(text: &str) -> Result<String, String> {
 
 fn single_line(text: &str) -> String {
     sanitize_terminal_text(text.into()).replace(['\n', '\t', '\u{2028}', '\u{2029}'], " ")
+}
+
+fn write_json_line(mut out: impl Write, row: &SavedSessionRow) -> std::io::Result<()> {
+    serde_json::to_writer(&mut out, row)?;
+    writeln!(out)?;
+    out.flush()
 }
 
 fn write_rows(mut out: impl Write, rows: &[SavedSessionRow], json: bool) -> std::io::Result<()> {
@@ -268,6 +300,15 @@ mod tests {
         let result: serde_json::Value = serde_json::from_slice(&bytes)?;
         assert_eq!(result[0]["snippet"], snippet);
         assert_eq!(result[0]["preview"], rows[0].preview);
+        let mut lines = Vec::new();
+        write_json_line(&mut lines, &rows[0])?;
+        write_json_line(&mut lines, &rows[0])?;
+        let lines = String::from_utf8(lines)?;
+        assert!(lines.ends_with('\n'));
+        assert_eq!(lines.lines().count(), 2);
+        for line in lines.lines() {
+            assert_eq!(serde_json::from_str::<serde_json::Value>(line)?, result[0]);
+        }
         Ok(())
     }
 }
