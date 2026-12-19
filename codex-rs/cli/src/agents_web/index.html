@@ -2795,6 +2795,9 @@
           <button type="button" id="file-preview-goto-line" aria-pressed="true">
             Line
           </button>
+          <button type="button" id="file-preview-goto-position" aria-pressed="false" hidden>
+            File position
+          </button>
         </div>
         <input
           id="file-preview-heading-filter"
@@ -2831,6 +2834,17 @@
           spellcheck="false"
           placeholder="12, 12:5, or 12–18"
           aria-describedby="file-preview-line-error"
+        />
+        <label id="file-preview-byte-label" for="file-preview-byte-input" hidden>Byte or percentage</label>
+        <input
+          id="file-preview-byte-input"
+          type="text"
+          size="20"
+          autocomplete="off"
+          spellcheck="false"
+          placeholder="1024 or 50%"
+          aria-describedby="file-preview-line-error"
+          hidden
         />
         <button type="submit" id="file-preview-line-submit" class="secondary">
           Go
