@@ -278,7 +278,8 @@ async fn require_backfill_complete(
     }
 }
 
-fn cursor_to_anchor(cursor: Option<&Cursor>) -> Option<codex_state::Anchor> {
+/// SQLite page anchor for a rollout list or search cursor.
+pub fn cursor_to_anchor(cursor: Option<&Cursor>) -> Option<codex_state::Anchor> {
     let cursor = cursor?;
     let millis = cursor.timestamp().unix_timestamp_nanos() / 1_000_000;
     let millis = i64::try_from(millis).ok()?;
@@ -291,6 +292,37 @@ fn cursor_to_anchor(cursor: Option<&Cursor>) -> Option<codex_state::Anchor> {
 
 pub fn normalize_cwd_for_state_db(cwd: &Path) -> PathBuf {
     normalize_for_path_comparison(cwd).unwrap_or_else(|_| cwd.to_path_buf())
+}
+
+/// Session source values as stored in the SQLite catalog.
+pub fn stored_session_sources(sources: &[SessionSource]) -> Vec<String> {
+    sources
+        .iter()
+        .map(|source| match serde_json::to_value(source) {
+            Ok(Value::String(s)) => s,
+            Ok(other) => other.to_string(),
+            Err(_) => String::new(),
+        })
+        .collect()
+}
+
+impl From<ThreadSortKey> for codex_state::SortKey {
+    fn from(key: ThreadSortKey) -> Self {
+        match key {
+            ThreadSortKey::CreatedAt => Self::CreatedAt,
+            ThreadSortKey::UpdatedAt => Self::UpdatedAt,
+            ThreadSortKey::RecencyAt => Self::RecencyAt,
+        }
+    }
+}
+
+impl From<SortDirection> for codex_state::SortDirection {
+    fn from(direction: SortDirection) -> Self {
+        match direction {
+            SortDirection::Asc => Self::Asc,
+            SortDirection::Desc => Self::Desc,
+        }
+    }
 }
 
 /// List thread metadata from SQLite without rollout directory traversal.
@@ -323,14 +355,7 @@ pub async fn list_threads_db(
     }
 
     let mut anchor = cursor_to_anchor(cursor);
-    let allowed_sources: Vec<String> = allowed_sources
-        .iter()
-        .map(|value| match serde_json::to_value(value) {
-            Ok(Value::String(s)) => s,
-            Ok(other) => other.to_string(),
-            Err(_) => String::new(),
-        })
-        .collect();
+    let allowed_sources = stored_session_sources(allowed_sources);
     let model_providers = model_providers.map(<[String]>::to_vec);
     let normalized_cwd_filters = cwd_filters.map(|filters| {
         filters
@@ -338,16 +363,6 @@ pub async fn list_threads_db(
             .map(|cwd| normalize_cwd_for_state_db(cwd))
             .collect::<Vec<_>>()
     });
-    let state_sort_key = match sort_key {
-        ThreadSortKey::CreatedAt => codex_state::SortKey::CreatedAt,
-        ThreadSortKey::UpdatedAt => codex_state::SortKey::UpdatedAt,
-        ThreadSortKey::RecencyAt => codex_state::SortKey::RecencyAt,
-    };
-    let state_sort_direction = match sort_direction {
-        SortDirection::Asc => codex_state::SortDirection::Asc,
-        SortDirection::Desc => codex_state::SortDirection::Desc,
-    };
-
     let mut items = Vec::with_capacity(page_size);
     let mut next_anchor = None;
     let mut num_scanned_rows = 0usize;
@@ -361,8 +376,8 @@ pub async fn list_threads_db(
             cwd_filters: normalized_cwd_filters.as_deref(),
             project_id,
             anchor: anchor.as_ref(),
-            sort_key: state_sort_key,
-            sort_direction: state_sort_direction,
+            sort_key: sort_key.into(),
+            sort_direction: sort_direction.into(),
             search_term,
         };
         let page = match relation_filter {
