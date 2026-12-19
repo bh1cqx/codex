@@ -228,6 +228,173 @@ async fn text_preview_budgets_keep_legacy_prefixes_and_revalidate_expanded_bytes
 }
 
 #[tokio::test]
+async fn text_ending_tracks_its_contents_and_first_record_boundary() -> anyhow::Result<()> {
+    let fixture = Fixture::new().await?;
+    let path = fixture.home.path().join("journal.jsonl");
+    let mut bytes = vec![b'x'; PREVIEW_BYTES * 3];
+    let cut = bytes.len() - PREVIEW_BYTES;
+    bytes[cut..].fill(b'z');
+    fs::write(&path, &bytes)?;
+    let request = |position: &str, revision: &str| {
+        fixture
+            .post("preview", &path)
+            .header(TEXT_POSITION_HEADER, position)
+            .header(TEXT_PREVIEW_HEADER, PREVIEW_BYTES.to_string())
+            .header(PREVIEW_REVISION_HEADER, revision)
+    };
+    let prefix = request("start", "").send().await?.error_for_status()?;
+    let revision = prefix.headers()[PREVIEW_REVISION_HEADER]
+        .to_str()?
+        .to_owned();
+    let prefix = prefix.json::<Value>().await?;
+    assert_eq!(prefix["textPreviewPosition"], "start");
+    assert_eq!(prefix["text"], "x".repeat(PREVIEW_BYTES));
+    assert!(prefix.get("startsMidLine").is_none());
+
+    let end = request("end", &revision).send().await?.error_for_status()?;
+    let revision = end.headers()[PREVIEW_REVISION_HEADER].to_str()?.to_owned();
+    let end = end.json::<Value>().await?;
+    assert_eq!(end["textPreviewPosition"], "end");
+    assert_eq!(end["startsMidLine"], true);
+    assert_eq!(end["truncated"], true);
+    assert_eq!(end["text"], "z".repeat(PREVIEW_BYTES));
+    let expanded = fixture
+        .post("preview", &path)
+        .header(TEXT_POSITION_HEADER, "end")
+        .header(TEXT_PREVIEW_HEADER, (PREVIEW_BYTES * 2).to_string())
+        .header(PREVIEW_REVISION_HEADER, &revision)
+        .send()
+        .await?
+        .error_for_status()?
+        .json::<Value>()
+        .await?;
+    assert_eq!(
+        expanded["text"],
+        std::str::from_utf8(&bytes[PREVIEW_BYTES..])?
+    );
+    assert_eq!(expanded["textPreviewBytes"], PREVIEW_BYTES * 2);
+    bytes[PREVIEW_BYTES + 2] = b'y';
+    fs::write(&path, &bytes)?;
+    assert_eq!(
+        request("end", &revision).send().await?.status(),
+        StatusCode::NO_CONTENT
+    );
+    bytes[cut - 1] = b'\n';
+    fs::write(&path, &bytes)?;
+    let fresh = request("end", &revision).send().await?.error_for_status()?;
+    assert_ne!(fresh.headers()[PREVIEW_REVISION_HEADER], revision);
+    assert_eq!(fresh.json::<Value>().await?["startsMidLine"], false);
+    fs::write(&path, b"whole file")?;
+    let end = request("end", &revision)
+        .send()
+        .await?
+        .error_for_status()?
+        .json::<Value>()
+        .await?;
+    assert_eq!(end["text"], "whole file");
+    assert_eq!(end["startsMidLine"], false);
+    assert_eq!(end["truncated"], false);
+    let legacy = fixture.preview(&path).await?;
+    assert!(legacy.get("textPreviewPosition").is_none());
+    assert!(legacy.get("startsMidLine").is_none());
+    for invalid in [
+        request("last", ""),
+        request("start", "").header(TEXT_POSITION_HEADER, "end"),
+    ] {
+        assert_eq!(invalid.send().await?.status(), StatusCode::BAD_REQUEST);
+    }
+    Ok(())
+}
+
+#[test]
+fn ending_reads_stop_at_the_captured_length_and_detect_truncation() -> anyhow::Result<()> {
+    let mut file = tempfile::tempfile()?;
+    file.write_all(b"earlier records\nlast record")?;
+    let size = file.stream_position()?;
+    file.write_all(b"\na later record")?;
+    let end = preview_ending(&mut file, size, 11).unwrap();
+    assert!(end.ends_with(b"last record"));
+    assert!(end.len() <= 16);
+    assert_eq!(file.stream_position()?, size);
+    file.set_len(size - 1)?;
+    assert_eq!(
+        preview_ending(&mut file, size, 11).unwrap_err().0,
+        StatusCode::SERVICE_UNAVAILABLE
+    );
+    Ok(())
+}
+
+#[test]
+fn text_ending_uses_complete_scalars_and_preserves_interior_boms() {
+    use Encoding::*;
+    for (encoding, bom) in [
+        (Utf8, true),
+        (Utf8, false),
+        (Utf16Be, true),
+        (Utf16Le, false),
+        (Latin1, false),
+    ] {
+        let text = if encoding == Latin1 {
+            "café\r\nà"
+        } else {
+            "a\r\n🌵\u{feff}X\n茶"
+        };
+        let mut bytes = Vec::new();
+        let mut characters = Vec::new();
+        let mut line_start = true;
+        for c in bom.then_some('\u{feff}').into_iter().chain(text.chars()) {
+            if !bom || !bytes.is_empty() {
+                characters.push((bytes.len(), c, line_start));
+                line_start = c == '\n';
+            }
+            match encoding {
+                Utf8 => bytes.extend_from_slice(c.encode_utf8(&mut [0; 4]).as_bytes()),
+                Latin1 => bytes.push(c as u8),
+                _ => {
+                    for unit in c.encode_utf16(&mut [0; 2]) {
+                        bytes.extend(if encoding == Utf16Le {
+                            unit.to_le_bytes()
+                        } else {
+                            unit.to_be_bytes()
+                        });
+                    }
+                }
+            }
+        }
+        for cut in 1..bytes.len() {
+            let from = cut.saturating_sub(4) & !1;
+            let (tail, mid_line) = preview_text_end(
+                &bytes[from..],
+                bytes.len() - cut,
+                bytes.len() as u64,
+                encoding,
+            )
+            .unwrap_or_else(|| panic!("{encoding:?} at {cut}"));
+            let visible = &characters[characters.partition_point(|(offset, _, _)| *offset < cut)..];
+            assert_eq!(tail, visible.iter().map(|(_, c, _)| *c).collect::<String>());
+            assert_eq!(
+                mid_line,
+                !visible.first().map_or(line_start, |c| c.2),
+                "{encoding:?} at {cut}"
+            );
+        }
+    }
+    for (bytes, limit, encoding) in [
+        (&b"a\x80end"[..], 4, Utf8),
+        (b"a\xffend", 4, Utf8),
+        (b"start\xf0\x9f", 4, Utf8),
+        (b"a\0\x00\xdcx\0", 4, Utf16Le),
+        (b"\0a\xd8\x3c\0x", 3, Utf16Be),
+        (b"a\0b\0x", 3, Utf16Le),
+    ] {
+        assert!(
+            preview_text_end(bytes, limit, bytes.len() as u64, encoding).is_none(),
+            "{bytes:?}"
+        );
+    }
+}
+
+#[tokio::test]
 async fn expanded_text_uses_encoded_byte_boundaries() -> anyhow::Result<()> {
     let fixture = Fixture::new().await?;
     let path = fixture.home.path().join("encoded");

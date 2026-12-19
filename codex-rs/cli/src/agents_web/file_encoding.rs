@@ -54,6 +54,93 @@ pub(super) fn preview_text(
         Some(Utf16Le | Utf16Be) if bom.is_some() => return None,
         Some(encoding) => (encoding, 0),
     };
+    let skip = if encoding == Utf8 && bytes.starts_with("\u{feff}".as_bytes()) {
+        3
+    } else {
+        skip
+    };
+    let text = decode_text(
+        bytes.get(skip..)?,
+        limit.saturating_sub(skip),
+        size,
+        encoding,
+    )?;
+    Some((text, encoding))
+}
+
+/// The buffer starts on an even file offset and includes up to five preceding bytes.
+pub(super) fn preview_text_end(
+    bytes: &[u8],
+    limit: usize,
+    size: u64,
+    encoding: Encoding,
+) -> Option<(Cow<'_, str>, bool)> {
+    use Encoding::*;
+    let cut = bytes.len().checked_sub(limit)?;
+    if cut == 0 || limit == 0 {
+        return None;
+    }
+    let from_start = bytes.len() as u64 == size;
+    let (start, starts_line) = match encoding {
+        Utf8 | Latin1 => {
+            let mut start = cut;
+            if encoding == Utf8 && bytes[cut] & 0xc0 == 0x80 {
+                let lead = bytes[..cut].iter().rposition(|b| b & 0xc0 != 0x80)?;
+                let scalar = bytes[lead..bytes.len().min(lead + 4)]
+                    .utf8_chunks()
+                    .next()?
+                    .valid()
+                    .chars()
+                    .next()?;
+                start = lead + scalar.len_utf8();
+                if start <= cut {
+                    return None;
+                }
+            }
+            let after_bom = from_start
+                && encoding == Utf8
+                && start == 3
+                && bytes.starts_with("\u{feff}".as_bytes());
+            (start, after_bom || bytes[start - 1] == b'\n')
+        }
+        Utf16Le | Utf16Be => {
+            let decode = if encoding == Utf16Le {
+                u16::from_le_bytes
+            } else {
+                u16::from_be_bytes
+            };
+            let unit = |at: usize| Some(decode(*bytes.get(at..)?.first_chunk()?));
+            let word = cut & !1;
+            let lead = if (0xdc00..=0xdfff).contains(&unit(word)?) {
+                word.checked_sub(2)?
+            } else {
+                word
+            };
+            let mut start = cut;
+            if lead < cut {
+                let (pairs, _) = bytes[lead..].as_chunks::<2>();
+                let scalar = char::decode_utf16(pairs.iter().take(2).copied().map(decode))
+                    .next()?
+                    .ok()?;
+                start = lead + 2 * scalar.len_utf16();
+                if start <= cut {
+                    return None;
+                }
+            }
+            let previous = unit(start - 2)?;
+            (
+                start,
+                previous == 10 || (from_start && start == 2 && previous == 0xfeff),
+            )
+        }
+        Utf16 | Utf16LeBom => return None,
+    };
+    let tail = bytes.get(start..)?;
+    Some((decode_text(tail, tail.len(), size, encoding)?, !starts_line))
+}
+
+fn decode_text(bytes: &[u8], limit: usize, size: u64, encoding: Encoding) -> Option<Cow<'_, str>> {
+    use Encoding::*;
     let end = limit.min(bytes.len());
     // A byte budget can end between the two bytes of a UTF-16 code unit.
     let end = if matches!(encoding, Utf16Le | Utf16Be) {
@@ -61,7 +148,7 @@ pub(super) fn preview_text(
     } else {
         end
     };
-    let prefix = bytes.get(skip..end)?;
+    let prefix = bytes.get(..end)?;
     let text: Cow<'_, str> = match encoding {
         Utf8 => {
             let text = match std::str::from_utf8(prefix) {
@@ -71,7 +158,7 @@ pub(super) fn preview_text(
                 }
                 Err(_) => return None,
             };
-            text.strip_prefix('\u{feff}').unwrap_or(text).into()
+            text.into()
         }
         Latin1 => prefix
             .iter()
@@ -116,5 +203,5 @@ pub(super) fn preview_text(
     {
         return None;
     }
-    Some((text, encoding))
+    Some(text)
 }
