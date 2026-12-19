@@ -258,8 +258,12 @@ body:has(#workspace-terminal[data-maximized]) > :is(#workspace, #workspace-bar, 
 .terminal-output-search-controls, #terminal-output-result { display: flex; align-items: center; gap: 4px; }
 #terminal-output-query { flex: 1; min-width: 0; width: auto; margin: 0; }
 .terminal-output-search-controls button { flex: none; min-width: 32px; }
+@media (max-width: 520px) {
+  .terminal-output-search-controls { flex-wrap: wrap; }
+  #terminal-output-query { flex-basis: 100%; }
+}
 #terminal-output-find-toggle[aria-expanded="true"] { border-color: var(--focus); }
-:is(#terminal-find-case, #terminal-output-find-case)[aria-pressed="true"] {
+:is(#terminal-find-case, .terminal-output-search-controls button)[aria-pressed="true"] {
   color: var(--accent);
   background: var(--selected);
   border-color: var(--focus);
