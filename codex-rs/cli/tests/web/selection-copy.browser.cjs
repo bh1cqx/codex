@@ -674,7 +674,7 @@ async function wholeMessage(browser, mobile) {
     hasTouch: mobile,
   });
   const text =
-    "## Example\n\n```js\nconst value = 42;\n```\n\n| Name | Count |\n| --- | --- |\n| Tools | 2 |";
+    "## Example\n\n```js\nconst value = 42;\n\n```\n\n```text\n\n```\n\n| Name | Count |\n| --- | --- |\n| Tools | 2 |";
   try {
     await ctx.addInitScript(() =>
       Object.defineProperty(navigator, "clipboard", {
@@ -702,7 +702,7 @@ async function wholeMessage(browser, mobile) {
     await page.waitForFunction(() => window.copied !== undefined);
     assert.equal(
       await page.evaluate(() => window.copied),
-      "Example\n\nconst value = 42;\n\nName\tCount\nTools\t2",
+      "Example\n\nconst value = 42;\n\n\nName\tCount\nTools\t2",
     );
     await save(page, { copyFormat: "markdown" });
     if (!mobile) await article.hover();
