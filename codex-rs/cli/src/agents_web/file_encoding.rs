@@ -3,6 +3,7 @@
 use serde::Deserialize;
 use serde::Serialize;
 use std::borrow::Cow;
+use std::ops::Range;
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub(super) enum Encoding {
@@ -33,12 +34,19 @@ impl Encoding {
     }
 }
 
+pub(super) struct TextWindow<'a> {
+    pub text: Cow<'a, str>,
+    pub range: Range<u64>,
+    pub starts_mid_line: bool,
+    pub ends_mid_line: bool,
+}
+
 pub(super) fn preview_text(
     bytes: &[u8],
     limit: usize,
-    size: u64,
+    size: Option<u64>,
     hint: Option<Encoding>,
-) -> Option<(Cow<'_, str>, Encoding)> {
+) -> Option<(TextWindow<'_>, Encoding)> {
     use Encoding::*;
 
     let bom = match bytes {
@@ -46,62 +54,44 @@ pub(super) fn preview_text(
         [0xfe, 0xff, ..] => Some(Utf16Be),
         _ => None,
     };
-    let (encoding, skip) = match hint {
-        None => bom.map_or((Utf8, 0), |order| (order, 2)),
-        Some(Utf16) if bytes.is_empty() => (Utf8, 0),
-        Some(Utf16) => (bom?, 2),
-        Some(Utf16LeBom) => bom.map_or((Utf16Le, 0), |order| (order, 2)),
+    let encoding = match hint {
+        None => bom.unwrap_or(Utf8),
+        Some(Utf16) if bytes.is_empty() => Utf8,
+        Some(Utf16) => bom?,
+        Some(Utf16LeBom) => bom.unwrap_or(Utf16Le),
         Some(Utf16Le | Utf16Be) if bom.is_some() => return None,
-        Some(encoding) => (encoding, 0),
+        Some(encoding) => encoding,
     };
-    let skip = if encoding == Utf8 && bytes.starts_with("\u{feff}".as_bytes()) {
-        3
-    } else {
-        skip
-    };
-    let text = decode_text(
-        bytes.get(skip..)?,
-        limit.saturating_sub(skip),
-        size,
+    let end = limit.min(bytes.len()) as u64;
+    Some((
+        preview_text_window(bytes, 0, 0..end, size, encoding)?,
         encoding,
-    )?;
-    Some((text, encoding))
+    ))
 }
 
-/// The buffer starts on an even file offset and includes up to five preceding bytes.
-pub(super) fn preview_text_end(
+/// Decode whole scalars within an on-disk range. The buffer includes its boundary context.
+pub(super) fn preview_text_window(
     bytes: &[u8],
-    limit: usize,
-    size: u64,
+    base: u64,
+    range: Range<u64>,
+    size: Option<u64>,
     encoding: Encoding,
-) -> Option<(Cow<'_, str>, bool)> {
+) -> Option<TextWindow<'_>> {
     use Encoding::*;
-    let cut = bytes.len().checked_sub(limit)?;
-    if cut == 0 || limit == 0 {
-        return None;
-    }
-    let from_start = bytes.len() as u64 == size;
-    let (start, starts_line) = match encoding {
-        Utf8 | Latin1 => {
-            let mut start = cut;
-            if encoding == Utf8 && bytes[cut] & 0xc0 == 0x80 {
-                let lead = bytes[..cut].iter().rposition(|b| b & 0xc0 != 0x80)?;
-                let scalar = bytes[lead..bytes.len().min(lead + 4)]
-                    .utf8_chunks()
-                    .next()?
-                    .valid()
-                    .chars()
-                    .next()?;
-                start = lead + scalar.len_utf8();
-                if start <= cut {
-                    return None;
-                }
-            }
-            let after_bom = from_start
-                && encoding == Utf8
-                && start == 3
-                && bytes.starts_with("\u{feff}".as_bytes());
-            (start, after_bom || bytes[start - 1] == b'\n')
+    let cut = usize::try_from(range.start.checked_sub(base)?).ok()?;
+    let end = usize::try_from(range.end.checked_sub(base)?).ok()?;
+    let start = match encoding {
+        _ if cut == 0 || cut == bytes.len() => cut,
+        Utf8 if bytes.get(cut)? & 0xc0 == 0x80 => {
+            let lead = bytes[..cut].iter().rposition(|b| b & 0xc0 != 0x80)?;
+            let scalar = bytes[lead..bytes.len().min(lead + 4)]
+                .utf8_chunks()
+                .next()?
+                .valid()
+                .chars()
+                .next()?;
+            let next = lead + scalar.len_utf8();
+            (next > cut).then_some(next)?
         }
         Utf16Le | Utf16Be => {
             let decode = if encoding == Utf16Le {
@@ -116,34 +106,68 @@ pub(super) fn preview_text_end(
             } else {
                 word
             };
-            let mut start = cut;
             if lead < cut {
                 let (pairs, _) = bytes[lead..].as_chunks::<2>();
                 let scalar = char::decode_utf16(pairs.iter().take(2).copied().map(decode))
                     .next()?
                     .ok()?;
-                start = lead + 2 * scalar.len_utf16();
-                if start <= cut {
-                    return None;
-                }
+                let next = lead + 2 * scalar.len_utf16();
+                (next > cut).then_some(next)?
+            } else {
+                cut
             }
-            let previous = unit(start - 2)?;
-            (
-                start,
-                previous == 10 || (from_start && start == 2 && previous == 0xfeff),
-            )
         }
+        Utf8 | Latin1 => cut,
         Utf16 | Utf16LeBom => return None,
     };
-    let tail = bytes.get(start..)?;
-    Some((decode_text(tail, tail.len(), size, encoding)?, !starts_line))
+    let bom = match (base, encoding, bytes) {
+        (0, Utf8, [0xef, 0xbb, 0xbf, ..]) => 3,
+        (0, Utf16Le, [0xff, 0xfe, ..]) | (0, Utf16Be, [0xfe, 0xff, ..]) => 2,
+        _ => 0,
+    };
+    let data_start = if start == 0 && end >= bom { bom } else { start };
+    let (text, used) = decode_text(
+        bytes.get(data_start..)?,
+        end.checked_sub(data_start)?,
+        size,
+        encoding,
+    )?;
+    let starts_mid_line = if base == 0 && start <= bom {
+        false
+    } else {
+        let before = bytes.get(..start)?;
+        !match encoding {
+            Utf8 | Latin1 => before.ends_with(b"\n"),
+            Utf16Le => before.ends_with(b"\n\x00"),
+            Utf16Be => before.ends_with(b"\x00\n"),
+            Utf16 | Utf16LeBom => return None,
+        }
+    };
+    let range = base + start as u64..base + (data_start + used) as u64;
+    let ends_mid_line = size.is_none_or(|size| range.end < size)
+        && if text.is_empty() {
+            starts_mid_line
+        } else {
+            !text.ends_with('\n')
+        };
+    Some(TextWindow {
+        text,
+        range,
+        starts_mid_line,
+        ends_mid_line,
+    })
 }
 
-fn decode_text(bytes: &[u8], limit: usize, size: u64, encoding: Encoding) -> Option<Cow<'_, str>> {
+fn decode_text(
+    bytes: &[u8],
+    limit: usize,
+    size: Option<u64>,
+    encoding: Encoding,
+) -> Option<(Cow<'_, str>, usize)> {
     use Encoding::*;
     let end = limit.min(bytes.len());
     // A byte budget can end between the two bytes of a UTF-16 code unit.
-    let end = if matches!(encoding, Utf16Le | Utf16Be) {
+    let mut end = if matches!(encoding, Utf16Le | Utf16Be) {
         end & !1
     } else {
         end
@@ -154,7 +178,8 @@ fn decode_text(bytes: &[u8], limit: usize, size: u64, encoding: Encoding) -> Opt
             let text = match std::str::from_utf8(prefix) {
                 Ok(text) => text,
                 Err(e) if end < bytes.len() && e.error_len().is_none() => {
-                    std::str::from_utf8(&prefix[..e.valid_up_to()]).ok()?
+                    end = e.valid_up_to();
+                    std::str::from_utf8(&prefix[..end]).ok()?
                 }
                 Err(_) => return None,
             };
@@ -173,7 +198,7 @@ fn decode_text(bytes: &[u8], limit: usize, size: u64, encoding: Encoding) -> Opt
                 u16::from_be_bytes
             };
             let (pairs, remainder) = prefix.as_chunks::<2>();
-            if !size.is_multiple_of(2) || !remainder.is_empty() {
+            if size.is_some_and(|n| !n.is_multiple_of(2)) || !remainder.is_empty() {
                 return None;
             }
             let mut units = pairs.iter().copied().map(decode);
@@ -189,6 +214,7 @@ fn decode_text(bytes: &[u8], limit: usize, size: u64, encoding: Encoding) -> Opt
                     return None;
                 }
                 units.next_back();
+                end -= 2;
             }
             char::decode_utf16(units)
                 .collect::<Result<String, _>>()
@@ -203,5 +229,5 @@ fn decode_text(bytes: &[u8], limit: usize, size: u64, encoding: Encoding) -> Opt
     {
         return None;
     }
-    Some(text)
+    Some((text, end))
 }
