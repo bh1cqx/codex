@@ -352,6 +352,13 @@
   min-height: 1em;
   vertical-align: text-bottom;
 }
+.preview-column-target::before {
+  content: "";
+  position: absolute;
+  height: 1em;
+  border-inline-start: 2px solid var(--accent);
+  pointer-events: none;
+}
 .tool-token-deletion {
   color: var(--error);
 }
