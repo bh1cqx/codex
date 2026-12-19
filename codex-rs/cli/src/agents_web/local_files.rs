@@ -4,6 +4,7 @@ use super::WebState;
 use super::exact_header;
 use super::file_encoding::Encoding;
 use super::file_encoding::preview_text;
+use super::file_encoding::preview_text_end;
 use axum::Json;
 use axum::body::Body;
 use axum::body::Bytes;
@@ -35,6 +36,8 @@ use std::fs::File;
 use std::fs::Metadata;
 use std::io;
 use std::io::Read;
+use std::io::Seek;
+use std::io::SeekFrom;
 use std::io::Write;
 use std::path::Path;
 use std::path::PathBuf;
@@ -61,6 +64,7 @@ const MEDIA_PREVIEW_BYTES: u64 = 4 * 1024 * 1024;
 const PREVIEW_BYTES: usize = 128 * 1024;
 const MAX_TEXT_PREVIEW_BYTES: usize = 1024 * 1024;
 const TEXT_PREVIEW_HEADER: &str = "x-codex-preview-text-bytes";
+const TEXT_POSITION_HEADER: &str = "x-codex-preview-text-position";
 const PREVIEW_REVISION_HEADER: &str = "x-codex-preview-revision";
 const DIRECTORY_ENTRIES: usize = 200;
 const ARCHIVE_DEPTH: usize = 128;
@@ -173,6 +177,7 @@ impl Target {
             metadata,
         } = self;
         let known = headers.get(PREVIEW_REVISION_HEADER);
+        let position = text_preview_position(headers)?;
         if metadata.is_dir() {
             let directory_page = headers.get("x-codex-folder-page");
             let mut listing =
@@ -187,8 +192,18 @@ impl Target {
         }
         let requested_bytes = text_preview_budget(headers)?;
         let limit = requested_bytes.unwrap_or(PREVIEW_BYTES);
-        let mut bytes = preview_prefix(&mut file, limit)?;
-        let size = metadata.len();
+        let at_end = position == Some("end");
+        let size = if at_end {
+            file.metadata()?.len()
+        } else {
+            metadata.len()
+        };
+        let partial_end = at_end && size > limit as u64;
+        let prefix_limit = if partial_end { PREVIEW_BYTES } else { limit };
+        let mut bytes = preview_prefix(&mut file, prefix_limit)?;
+        if at_end && bytes.len() as u64 != size.min((prefix_limit + 2) as u64) {
+            return Err(file_changed());
+        }
         let image = image::guess_format(&bytes).ok().filter(|format| {
             matches!(
                 format,
@@ -200,9 +215,17 @@ impl Target {
         });
         let wave = accepts_wav && bytes.starts_with(b"RIFF") && bytes.get(8..12) == Some(b"WAVE");
         if size <= MEDIA_PREVIEW_BYTES && (wave || image.is_some()) {
+            let media_limit = if at_end {
+                size
+            } else {
+                MEDIA_PREVIEW_BYTES + 1
+            };
             Read::by_ref(&mut file)
-                .take(MEDIA_PREVIEW_BYTES + 1 - bytes.len() as u64)
+                .take(media_limit - bytes.len() as u64)
                 .read_to_end(&mut bytes)?;
+            if at_end && bytes.len() as u64 != size {
+                return Err(file_changed());
+            }
             let media = if wave
                 && codex_utils_audio::wav_duration_seconds(&bytes).is_some_and(|secs| secs > 0.0)
             {
@@ -235,16 +258,30 @@ impl Target {
                 );
             }
         }
-        let truncated = bytes.len() > limit;
+        let ending;
+        let decoded = match preview_text(&bytes, prefix_limit, size, encoding) {
+            Some((_, encoding)) if partial_end => {
+                ending = preview_ending(&mut file, size, limit)?;
+                preview_text_end(&ending, limit, size, encoding)
+                    .map(|(text, mid_line)| (text, encoding, mid_line))
+            }
+            decoded => decoded.map(|(text, encoding)| (text, encoding, false)),
+        };
         let mut result =
             json!({"path":path,"name":name,"kind":"binary","size":size,"truncated":false});
-        if let Some((text, encoding)) = preview_text(&bytes, limit, size, encoding) {
+        if let Some((text, encoding, starts_mid_line)) = decoded {
             result["kind"] = json!("text");
             if let Some(requested) = requested_bytes {
                 result["textPreviewBytes"] = json!(requested);
                 result["maxTextPreviewBytes"] = json!(MAX_TEXT_PREVIEW_BYTES);
             }
-            result["truncated"] = json!(truncated);
+            if let Some(position) = position {
+                result["textPreviewPosition"] = json!(position);
+                if at_end {
+                    result["startsMidLine"] = json!(starts_mid_line);
+                }
+            }
+            result["truncated"] = json!(partial_end || bytes.len() > limit);
             result["text"] = Value::Null;
             if encoding != Encoding::Utf8 {
                 result["encoding"] = json!(encoding);
@@ -257,6 +294,41 @@ impl Target {
         }
         preview_response(result, known, None, |_| {})
     }
+}
+
+fn text_preview_position(headers: &HeaderMap) -> Result<Option<&'static str>, Failure> {
+    let mut values = headers.get_all(TEXT_POSITION_HEADER).iter();
+    match (values.next().map(HeaderValue::as_bytes), values.next()) {
+        (None, None) => Ok(None),
+        (Some(b"start"), None) => Ok(Some("start")),
+        (Some(b"end"), None) => Ok(Some("end")),
+        _ => Err(Failure(
+            StatusCode::BAD_REQUEST,
+            "Invalid text preview position.",
+        )),
+    }
+}
+
+fn file_changed() -> Failure {
+    Failure(
+        StatusCode::SERVICE_UNAVAILABLE,
+        "The file changed while reading its end. Try again.",
+    )
+}
+
+fn preview_ending(file: &mut File, size: u64, limit: usize) -> Result<Vec<u8>, Failure> {
+    // Keep the preceding scalar and align the read for UTF-16 code units.
+    let offset = size.saturating_sub(limit as u64 + 4) & !1;
+    file.seek(SeekFrom::Start(offset))?;
+    let mut bytes = vec![0; (size - offset) as usize];
+    file.read_exact(&mut bytes).map_err(|error| {
+        if error.kind() == io::ErrorKind::UnexpectedEof {
+            file_changed()
+        } else {
+            Failure::from(error)
+        }
+    })?;
+    Ok(bytes)
 }
 
 fn text_preview_budget(headers: &HeaderMap) -> Result<Option<usize>, Failure> {
