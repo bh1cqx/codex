@@ -1105,6 +1105,7 @@ async fn thread_search_returns_content_matches() -> Result<()> {
         .await?;
     let request_id = mcp
         .send_thread_search_request(codex_app_server_protocol::ThreadSearchParams {
+            cwd: None,
             include_attached_threads: false,
             current_account_only: false,
             cursor: None,
@@ -1162,6 +1163,7 @@ async fn thread_search_returns_content_matches() -> Result<()> {
 
     let request_id = mcp
         .send_thread_search_request(codex_app_server_protocol::ThreadSearchParams {
+            cwd: None,
             include_attached_threads: false,
             current_account_only: false,
             cursor: None,
@@ -1209,6 +1211,62 @@ async fn thread_search_returns_content_matches() -> Result<()> {
 }
 
 #[tokio::test]
+async fn thread_search_acknowledges_scoped_content_pages() -> Result<()> {
+    let home = TempDir::new()?;
+    create_minimal_config(home.path())?;
+    let selected = home.path().join("selected");
+    let nested = selected.join("nested");
+    fs::create_dir_all(&nested)?;
+    let mut ids = Vec::new();
+    for (hour, cwd) in [&selected, &nested, &selected].into_iter().enumerate() {
+        let timestamp = format!("2025-01-02T{hour:02}-00-00");
+        let id = create_fake_rollout(
+            home.path(),
+            &timestamp,
+            &format!("2025-01-02T{hour:02}:00:00Z"),
+            "text in multiple folders",
+            Some("mock_provider"),
+            None,
+        )?;
+        set_rollout_cwd(&rollout_path(home.path(), &timestamp, &id), cwd)?;
+        ids.push(id);
+    }
+    let mut mcp = init_mcp(home.path()).await?;
+    let mut params = codex_app_server_protocol::ThreadSearchParams {
+        include_attached_threads: false,
+        current_account_only: false,
+        cursor: None,
+        limit: Some(1),
+        sort_key: None,
+        sort_direction: None,
+        source_kinds: None,
+        archived: None,
+        cwd: Some(ThreadListCwdFilter::One(
+            selected.to_string_lossy().into_owned(),
+        )),
+        search_term: "multiple folders".to_owned(),
+    };
+    for (index, more) in [(2, true), (0, false)] {
+        let request = mcp.send_thread_search_request(params.clone()).await?;
+        let page: ThreadSearchResponse =
+            timeout(DEFAULT_READ_TIMEOUT, mcp.read_response(request)).await??;
+        assert!(page.cwd_filter_applied);
+        assert_eq!(page.data.len(), 1);
+        assert_eq!(page.data[0].thread.id, ids[index]);
+        assert_eq!(page.next_cursor.is_some(), more);
+        params.cursor = page.next_cursor;
+    }
+    params.cwd = Some(ThreadListCwdFilter::Many(Vec::new()));
+    let request = mcp.send_thread_search_request(params).await?;
+    let empty: ThreadSearchResponse =
+        timeout(DEFAULT_READ_TIMEOUT, mcp.read_response(request)).await??;
+    assert!(empty.cwd_filter_applied);
+    assert!(empty.data.is_empty());
+    assert_eq!(empty.next_cursor, None);
+    Ok(())
+}
+
+#[tokio::test]
 async fn thread_search_matches_json_escaped_content() -> Result<()> {
     let codex_home = TempDir::new()?;
     create_minimal_config(codex_home.path())?;
@@ -1226,6 +1284,7 @@ async fn thread_search_matches_json_escaped_content() -> Result<()> {
     let mut mcp = init_mcp(codex_home.path()).await?;
     let request_id = mcp
         .send_thread_search_request(codex_app_server_protocol::ThreadSearchParams {
+            cwd: None,
             include_attached_threads: false,
             current_account_only: false,
             cursor: None,
@@ -1273,6 +1332,7 @@ async fn thread_search_filters_by_source_kind() -> Result<()> {
     let mut mcp = init_mcp(codex_home.path()).await?;
     let request_id = mcp
         .send_thread_search_request(codex_app_server_protocol::ThreadSearchParams {
+            cwd: None,
             include_attached_threads: false,
             current_account_only: false,
             cursor: None,
@@ -2047,6 +2107,7 @@ async fn thread_list_reports_loaded_subagent_direct_input_capability() -> Result
 
     let request_id = mcp
         .send_thread_search_request(codex_app_server_protocol::ThreadSearchParams {
+            cwd: None,
             include_attached_threads: false,
             current_account_only: false,
             cursor: None,

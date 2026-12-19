@@ -83,6 +83,7 @@ async fn authoritative_search_rechecks_stale_compressed_discovery() {
         generate_memories: false,
     };
     let params = SearchThreadsParams {
+        cwd_filters: None,
         include_attached_threads: false,
         account: None,
         page_size: 10,
@@ -209,6 +210,7 @@ async fn search_matches_selected_rollout_across_path_spellings_and_compression()
                 ] {
                     let page = store
                         .search_threads(SearchThreadsParams {
+                            cwd_filters: None,
                             include_attached_threads: false,
                             account: None,
                             page_size: 10,
@@ -286,6 +288,7 @@ async fn source_kind_filter_applies_before_search_pagination() {
 
     let store = LocalThreadStore::new(config, Some(state_db));
     let mut params = SearchThreadsParams {
+        cwd_filters: None,
         include_attached_threads: false,
         account: None,
         page_size: 1,
@@ -320,6 +323,104 @@ async fn source_kind_filter_applies_before_search_pagination() {
         ),
         (vec![review_ids[0]], true, vec![review_ids[1]], None),
     );
+}
+
+#[tokio::test]
+async fn directory_scope_filters_content_before_paging_and_partial_delivery()
+-> Result<(), Box<dyn std::error::Error>> {
+    let home = TempDir::new()?;
+    let config = test_config(home.path());
+    let db = codex_state::StateRuntime::init(
+        config.sqlite.clone(),
+        config.default_model_provider_id.clone(),
+    )
+    .await?;
+    let a = home.path().join("work");
+    let b = home.path().join("other");
+    let child = a.join("nested");
+    for cwd in [&a, &b, &child] {
+        std::fs::create_dir_all(cwd)?;
+    }
+    let start = Utc::now();
+    let mut ids = Vec::new();
+    for (hour, cwd) in [&a, &child, &b, &a].into_iter().enumerate() {
+        let uuid = Uuid::new_v4();
+        let id = ThreadId::from_u128(uuid.as_u128());
+        let path = write_session_file_with(
+            cwd,
+            home.path().join("sessions/2025/01/03"),
+            &format!("2025-01-03T{hour:02}-00-00"),
+            uuid,
+            "shared needle",
+            Some("test-provider"),
+            ThreadHistoryMode::Legacy,
+        )?;
+        let mut row = codex_state::ThreadMetadataBuilder::new(
+            id,
+            path,
+            start + chrono::TimeDelta::hours(i64::try_from(hour)?),
+            SessionSource::Cli,
+        )
+        .build("test-provider");
+        row.cwd = codex_rollout::state_db::normalize_cwd_for_state_db(cwd);
+        row.first_user_message = Some("shared needle".into());
+        db.upsert_thread(&row).await?;
+        ids.push(id);
+    }
+    for database in [None, Some(db)] {
+        let store = LocalThreadStore::new(config.clone(), database);
+        for (filter, expected) in [
+            (Some(vec![a.clone()]), vec![ids[3], ids[0]]),
+            (
+                Some(vec![a.clone(), b.clone()]),
+                vec![ids[3], ids[2], ids[0]],
+            ),
+            (Some(Vec::new()), vec![]),
+            (None, vec![ids[3], ids[2], ids[1], ids[0]]),
+        ] {
+            let mut params = SearchThreadsParams {
+                cwd_filters: filter,
+                include_attached_threads: false,
+                account: None,
+                page_size: 1,
+                cursor: None,
+                sort_key: ThreadSortKey::CreatedAt,
+                sort_direction: SortDirection::Desc,
+                allowed_sources: vec![SessionSource::Cli],
+                source_kinds: None,
+                archived: false,
+                search_term: "shared needle".into(),
+            };
+            let mut actual = Vec::new();
+            loop {
+                let (tx, mut rx) = tokio::sync::mpsc::channel(8);
+                let page = store
+                    .search_threads_observed(
+                        params.clone(),
+                        crate::ThreadSearchObserver {
+                            progress: Some(tx),
+                            cancelled: Box::pin(std::future::pending()),
+                        },
+                    )
+                    .await?;
+                while let Some(batch) = rx.recv().await {
+                    assert!(
+                        batch
+                            .iter()
+                            .all(|hit| expected.contains(&hit.thread.thread_id))
+                    );
+                }
+                actual.extend(page.items.into_iter().map(|hit| hit.thread.thread_id));
+                assert!(actual.len() <= expected.len());
+                params.cursor = page.next_cursor;
+                if params.cursor.is_none() {
+                    break;
+                }
+            }
+            assert_eq!(actual, expected);
+        }
+    }
+    Ok(())
 }
 
 #[tokio::test]
@@ -364,6 +465,7 @@ async fn searches_are_independent_across_catalog_refills() -> Result<(), Box<dyn
     let search = async |query: &str| {
         let page = store
             .search_threads(SearchThreadsParams {
+                cwd_filters: None,
                 include_attached_threads: false,
                 account: None,
                 page_size: 2,
@@ -472,6 +574,7 @@ async fn title_and_content_search_return_attached_parent_without_state_db() {
 
     let search = store
         .search_threads(SearchThreadsParams {
+            cwd_filters: None,
             page_size: 10,
             cursor: None,
             sort_key: ThreadSortKey::CreatedAt,
@@ -586,6 +689,7 @@ async fn streaming_search_never_reports_undiscovered_rows_from_a_shared_database
     db.upsert_thread(&metadata).await.unwrap();
     let store = LocalThreadStore::new(config, Some(db));
     let params = SearchThreadsParams {
+        cwd_filters: None,
         include_attached_threads: false,
         account: None,
         page_size: 10,
