@@ -345,6 +345,8 @@ To save a conversation, choose **Session actions → Export conversation** or en
 
 From a shell, run `ccx sessions` to list the 25 most recently updated saved sessions. Use `--search TEXT` to filter by title, `--archived` to browse archived sessions, and `--limit N` or `--all` to change how many rows you get. `--json` writes an array of session IDs, names, previews, update times, working directories and sources. The `updatedAt` field is in Unix seconds. On older servers, sessions from different sources updated within the same second can appear in a different order.
 
+Run `ccx sessions --archived --oldest-first --limit 5` to list the five least recently updated archived sessions. Title and message searches also accept `--oldest-first`. Older servers whose catalogs mix second and millisecond timestamps can misorder or skip sessions when paging in either direction.
+
 Run `ccx export "Session name" > conversation.md` to save the same Markdown. You can use a session UUID or an exact name, including for archived sessions. Use the UUID when several sessions share a name. Both `ccx sessions` and `ccx export` accept `--remote` to read from the selected server.
 
 To find a session by something you wrote or the assistant said, use `ccx sessions --contains "retry limit"`. Each matching session appears once with an excerpt in the **MATCH** column. Add `--archived` to search the archive, or `--json` to get the original excerpt in the `snippet` field alongside the usual session metadata.
