@@ -11,6 +11,7 @@ async function check(browser, width, height, touch) {
   const matchCase = live.getByRole("button", { name: "Match case", exact: true });
   const reader = page.locator("#terminal-output-dialog"), field = reader.locator("#terminal-output-text");
   const readerCase = reader.getByRole("button", { name: "Match case", exact: true });
+  const wholeWords = reader.getByRole("button", { name: "Whole words", exact: true });
   const term = reader.locator("#terminal-output-query"), found = reader.locator("#terminal-output-find-count");
   const word = reader.locator("#terminal-output-word"), input = panel.locator(".xterm-helper-textarea");
   const writes = [], errors = [];
@@ -35,7 +36,7 @@ async function check(browser, width, height, touch) {
     await hit(page.getByRole("button", { name: "Toggle workspace terminal" }));
     await expect(panel.locator("#terminal-directory")).toHaveText("/project");
     await hit(panel.getByRole("button", {name:"Maximize terminal panel"}));
-    output("mixed Err[1]\r\nupper ERR[1]\r\nlower err[1]\r\n$ ");
+    output("mixed Err[1]\r\nupper ERR[1]\r\nlower err[1]\r\nport report port_name PORT πport port\u0301 port.rs\r\n$ ");
     await expect(panel.locator(".xterm-rows")).toContainText("lower err[1]");
     await input.press("x");
     await expect.poll(() => writes.join("")).toBe("x");
@@ -82,11 +83,35 @@ async function check(browser, width, height, touch) {
     const [dl] = await Promise.all([page.waitForEvent("download"), hit(reader.getByRole("menuitem",{name:"Selection",exact:true}))]);
     assert.equal(dl.suggestedFilename(),"terminal-1-selection.txt");
     assert.deepEqual(await readFile(await dl.path()),Buffer.from("err[1]"));
+    await term.fill("port");
+    await expect(found).toHaveText("1 of 6 · Line 4");
+    if (touch) await hit(wholeWords);
+    else await wholeWords.press("Enter");
+    await expect(wholeWords).toHaveAttribute("aria-pressed","true");
+    await expect(found).toHaveText("1 of 2 · Line 4");
+    await hit(readerCase);
+    await expect(found).toHaveText("1 of 3 · Line 4");
+    await term.press("Enter");
+    await expect(word).toHaveText("PORT");
+    const queryBox = await term.boundingBox(), fieldBox = await field.boundingBox();
+    const controls = reader.locator(".terminal-output-search-controls button");
+    for (const button of await controls.all()) {
+      const box = await button.boundingBox();
+      assert(box.x >= fieldBox.x - 1 && box.x + box.width <= fieldBox.x + fieldBox.width + 1);
+      assert(!touch || (box.height >= 44 && box.width >= 44));
+      if (width === 320) assert(queryBox.y + queryBox.height <= box.y);
+    }
+    if (width === 320) {
+      assert(queryBox.width >= fieldBox.width - 1);
+      const lineHeight = await field.evaluate(el => parseFloat(getComputedStyle(el).lineHeight));
+      assert(fieldBox.height >= 3 * lineHeight);
+    }
     await term.focus(); await term.press("Escape");
     await expect(readerCase).toBeHidden();
     await hit(reader.getByRole("button",{name:"Find in terminal output",exact:true}));
     await expect(readerCase).toHaveAttribute("aria-pressed","false");
-    await expect(found).toHaveText(/of 3 · Line [123]/);
+    await expect(wholeWords).toHaveAttribute("aria-pressed","false");
+    await expect(found).toHaveText(/of 7 · Line 4$/);
     await hit(reader.getByRole("button",{name:"Close",exact:true}));
     await expect(query).toHaveValue("ERR[1]");
     await expect(matchCase).toHaveAttribute("aria-pressed","true");
