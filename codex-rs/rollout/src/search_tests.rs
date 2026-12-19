@@ -77,6 +77,38 @@ async fn compressed_search_preserves_error_handling() -> io::Result<()> {
     Ok(())
 }
 
+#[cfg(unix)]
+#[test]
+fn explicitly_selected_rollouts_stay_within_the_discovery_tree() -> io::Result<()> {
+    use std::os::unix::fs::symlink;
+
+    let home = TempDir::new()?;
+    let root = home.path().join("sessions");
+    let other = home.path().join("elsewhere");
+    for dir in [&root, &other, &root.join(".hidden")] {
+        std::fs::create_dir(dir)?;
+    }
+    let path = root.join("rollout-plain.jsonl");
+    std::fs::write(&path, "text")?;
+    let outside = other.join("rollout-plain.jsonl");
+    std::fs::write(&outside, "text")?;
+    std::fs::write(root.join(".hidden/rollout-plain.jsonl"), "text")?;
+    symlink(&outside, root.join("rollout-link.jsonl"))?;
+    symlink(&other, root.join("linked-dir"))?;
+    let mut checked = HashSet::new();
+    assert!(ordinary_rollout_in(&root, &path, &mut checked));
+    for excluded in [
+        outside,
+        root.join("rollout-link.jsonl"),
+        root.join("linked-dir/rollout-plain.jsonl"),
+        root.join(".hidden/rollout-plain.jsonl"),
+        root.join("rollout-missing.jsonl"),
+    ] {
+        assert!(!ordinary_rollout_in(&root, &excluded, &mut checked));
+    }
+    Ok(())
+}
+
 #[tokio::test]
 async fn fallback_reports_plain_and_compressed_candidates() -> io::Result<()> {
     let home = TempDir::new()?;
