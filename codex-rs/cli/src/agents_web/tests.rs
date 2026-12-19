@@ -1908,9 +1908,27 @@ fn session_search_forwards_the_opaque_cursor_with_the_current_account_filter() -
         bail!("expected a forwarded search")
     };
     assert_eq!(serde_json::from_str::<Value>(&message)?["params"], p);
+    for directory in [
+        "/field notes/土",
+        "/field notes/line\nbreak",
+        r"C:\Field notes",
+    ] {
+        let mut scoped = p.clone();
+        scoped["cwd"] = json!(directory);
+        let Some(BrowserRequest::Forward(wire)) =
+            client_message(&request(scoped.clone()), &mut tab, "/workspace")
+                .map_err(anyhow::Error::msg)?
+        else {
+            bail!("expected a directory-scoped search")
+        };
+        assert_eq!(serde_json::from_str::<Value>(&wire)?["params"], scoped);
+    }
     for (name, value) in [
         ("currentAccountOnly", json!(false)),
         ("cursor", json!({"offset":25})),
+        ("cwd", json!("")),
+        ("cwd", json!("/some\0path")),
+        ("cwd", json!(["one", "two"])),
     ] {
         let mut invalid = p.clone();
         invalid[name] = value;
