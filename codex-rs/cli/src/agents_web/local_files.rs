@@ -154,7 +154,12 @@ impl Target {
         name
     }
 
-    fn preview(self, encoding: Option<Encoding>, accepts_wav: bool) -> Result<Value, Failure> {
+    fn preview(
+        self,
+        encoding: Option<Encoding>,
+        accepts_wav: bool,
+        known: Option<&HeaderValue>,
+    ) -> Result<Response, Failure> {
         let Self {
             path,
             name,
@@ -163,8 +168,11 @@ impl Target {
         } = self;
         if metadata.is_dir() {
             let (entries, truncated) = platform::listing(&file, &path)?;
-            return Ok(
+            return preview_response(
                 json!({"path":path,"name":name,"kind":"directory","size":null,"truncated":truncated,"entries":entries}),
+                known,
+                None,
+                |_| {},
             );
         }
         let mut bytes = preview_prefix(&mut file)?;
@@ -202,9 +210,16 @@ impl Target {
             if bytes.len() as u64 == size
                 && let Some((kind, mime)) = media
             {
-                let data = base64::engine::general_purpose::STANDARD.encode(&bytes);
-                return Ok(
-                    json!({"path":path,"name":name,"kind":kind,"size":size,"truncated":false,"dataUrl":format!("data:{mime};base64,{data}")}),
+                let prefix = format!("data:{mime};base64,");
+                return preview_response(
+                    json!({"path":path,"name":name,"kind":kind,"size":size,"truncated":false,"dataUrl":prefix}),
+                    known,
+                    Some(&bytes),
+                    |preview| {
+                        let mut url = prefix;
+                        base64::engine::general_purpose::STANDARD.encode_string(&bytes, &mut url);
+                        preview["dataUrl"] = url.into();
+                    },
                 );
             }
         }
@@ -214,14 +229,17 @@ impl Target {
         if let Some((text, encoding)) = preview_text(&bytes, PREVIEW_BYTES, size, encoding) {
             result["kind"] = json!("text");
             result["truncated"] = json!(truncated);
-            result["text"] = json!(text);
+            result["text"] = Value::Null;
             if encoding != Encoding::Utf8 {
                 result["encoding"] = json!(encoding);
             } else if bytes.starts_with("\u{feff}".as_bytes()) {
                 result["utf8Bom"] = json!(true);
             }
+            return preview_response(result, known, Some(text.as_bytes()), |preview| {
+                preview["text"] = json!(text);
+            });
         }
-        Ok(result)
+        preview_response(result, known, None, |_| {})
     }
 }
 
@@ -512,21 +530,40 @@ pub(super) async fn preview(
         let accepts_wav = headers
             .get("x-codex-preview-audio")
             .is_some_and(|value| value == "wav");
-        let preview = target.preview(encoding, accepts_wav)?;
-        let Some(known) = headers.get(PREVIEW_REVISION_HEADER) else {
-            return Ok(Json(preview).into_response());
-        };
-        let body = serde_json::to_vec(&preview).map_err(|_| internal())?;
-        let revision = URL_SAFE_NO_PAD.encode(Sha256::digest(&body));
-        let response = if known.as_bytes() == revision.as_bytes() {
-            StatusCode::NO_CONTENT.into_response()
-        } else {
-            ([(header::CONTENT_TYPE, "application/json")], body).into_response()
-        };
-        Ok(([(PREVIEW_REVISION_HEADER, revision)], response).into_response())
+        target.preview(encoding, accepts_wav, headers.get(PREVIEW_REVISION_HEADER))
     })
     .await
     .map_err(|_| internal())?
+}
+
+fn preview_response(
+    mut preview: Value,
+    known: Option<&HeaderValue>,
+    content: Option<&[u8]>,
+    finish: impl FnOnce(&mut Value),
+) -> Result<Response, Failure> {
+    let Some(known) = known else {
+        finish(&mut preview);
+        return Ok(Json(preview).into_response());
+    };
+    // JSON contains no literal NUL, so the fields and unexpanded payload have an unambiguous boundary.
+    let fields = serde_json::to_vec(&preview).map_err(|_| internal())?;
+    let mut hash = Sha256::new();
+    hash.update(&fields);
+    if let Some(bytes) = content {
+        hash.update([0]);
+        hash.update(bytes);
+    }
+    let revision = URL_SAFE_NO_PAD.encode(hash.finalize());
+    let response = if known.as_bytes() == revision.as_bytes() {
+        StatusCode::NO_CONTENT.into_response()
+    } else if content.is_none() {
+        ([(header::CONTENT_TYPE, "application/json")], fields).into_response()
+    } else {
+        finish(&mut preview);
+        Json(preview).into_response()
+    };
+    Ok(([(PREVIEW_REVISION_HEADER, revision)], response).into_response())
 }
 
 pub(super) async fn prepare(
