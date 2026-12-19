@@ -96,7 +96,10 @@ fn explicitly_selected_rollouts_stay_within_the_discovery_tree() -> io::Result<(
     symlink(&outside, root.join("rollout-link.jsonl"))?;
     symlink(&other, root.join("linked-dir"))?;
     let mut checked = HashSet::new();
-    assert!(ordinary_rollout_in(&root, &path, &mut checked));
+    assert!(
+        ordinary_rollout_parent(&root, &path, &mut checked)
+            && walk_file_type(&path).is_some_and(|kind| kind.is_file())
+    );
     for excluded in [
         outside,
         root.join("rollout-link.jsonl"),
@@ -104,7 +107,10 @@ fn explicitly_selected_rollouts_stay_within_the_discovery_tree() -> io::Result<(
         root.join(".hidden/rollout-plain.jsonl"),
         root.join("rollout-missing.jsonl"),
     ] {
-        assert!(!ordinary_rollout_in(&root, &excluded, &mut checked));
+        assert!(
+            !ordinary_rollout_parent(&root, &excluded, &mut checked)
+                || !walk_file_type(&excluded).is_some_and(|kind| kind.is_file())
+        );
     }
     Ok(())
 }
@@ -122,11 +128,42 @@ fn explicit_rollouts_fall_back_for_windows_hidden_attributes() -> io::Result<()>
         .create_new(true)
         .attributes(FILE_ATTRIBUTE_HIDDEN)
         .open(&hidden)?;
-    assert!(!ordinary_rollout_in(
-        dir.path(),
-        &hidden,
-        &mut HashSet::new()
-    ));
+    assert!(walk_file_type(&hidden).is_none());
+    Ok(())
+}
+
+#[tokio::test]
+async fn selected_archives_return_logical_matches_and_skip_unrelated_files() -> io::Result<()> {
+    let home = TempDir::new()?;
+    let root = home.path().join(SESSIONS_SUBDIR);
+    std::fs::create_dir(&root)?;
+    let line = br#"{"timestamp":"2025-01-01T00:00:00Z","type":"event_msg","payload":{"type":"agent_message","message":"a needle"}}"#;
+    let selected = root.join("rollout-selected.jsonl");
+    let packed = compression::compressed_rollout_path(&selected);
+    let data = zstd::stream::encode_all(&line[..], 3)?;
+    std::fs::write(&packed, &data)?;
+    std::fs::write(root.join("rollout-unrelated.jsonl.zst"), data)?;
+    std::fs::write(root.join("rollout-broken.jsonl.zst"), "corrupt")?;
+    for stored in [&selected, &packed] {
+        let (tx, mut updates) = mpsc::channel(8);
+        let found = search_selected_rollouts(
+            &home.path().join("no-rg"),
+            &root,
+            &[stored.clone(), root.join("rollout-broken.jsonl")],
+            "needle",
+            Some(tx),
+            Box::pin(pending()),
+        )
+        .await?;
+        assert_eq!(found, Some(HashSet::from([selected.clone()])));
+        assert_eq!(
+            updates.recv().await,
+            Some(RolloutSearchCandidate {
+                path: selected.clone()
+            })
+        );
+        assert_eq!(updates.recv().await, None);
+    }
     Ok(())
 }
 
@@ -308,6 +345,54 @@ printf '%s\0001\n' "$root/second.jsonl"
         assert!(!child.exists());
         Ok(())
     }
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn selected_mixed_search_retries_when_a_plain_sibling_appears() -> anyhow::Result<()> {
+    let home = TempDir::new()?;
+    let root = home.path().join(SESSIONS_SUBDIR);
+    std::fs::create_dir(&root)?;
+    let plain = root.join("rollout-live.jsonl");
+    let archive = root.join("rollout-cold.jsonl.zst");
+    let restored = compression::plain_rollout_path(&archive);
+    std::fs::write(&plain, "")?;
+    std::fs::write(&archive, zstd::stream::encode_all(&b"original"[..], 1)?)?;
+    let rg = home.path().join("gated");
+    codex_utils_cargo_bin::write_executable(
+        &rg,
+        r#"#!/bin/sh
+for target do :; done
+cd "$(dirname "$target")" || exit 2
+printf '%s\0001\n' "$target"
+read release < gate
+exit 0
+"#,
+    )?;
+    let gate = root.join("gate");
+    assert!(
+        std::process::Command::new("mkfifo")
+            .arg(&gate)
+            .status()?
+            .success()
+    );
+    let paths = [plain.clone(), archive];
+    let (tx, mut updates) = mpsc::channel(4);
+    let search =
+        search_selected_rollouts(&rg, &root, &paths, "needle", Some(tx), Box::pin(pending()));
+    tokio::pin!(search);
+    tokio::select! {
+        result = &mut search => panic!("search ended before transition: {result:?}"),
+        hit = updates.recv() => assert_eq!(hit.unwrap().path, plain),
+    }
+    std::fs::write(
+        restored,
+        r#"{"timestamp":"2025-01-01T00:00:00Z","type":"event_msg","payload":{"type":"agent_message","message":"needle"}}"#,
+    )?;
+    let release = tokio::task::spawn_blocking(move || std::fs::write(gate, "go\n"));
+    assert_eq!(search.await?, None);
+    release.await??;
+    Ok(())
 }
 
 #[cfg(unix)]
