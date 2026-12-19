@@ -271,6 +271,8 @@ struct Entry {
     #[serde(serialize_with = "display_name")]
     name: OsString,
     kind: &'static str,
+    #[serde(skip)]
+    directory: bool,
 }
 
 fn display_name<S: serde::Serializer>(name: &OsStr, serializer: S) -> Result<S::Ok, S::Error> {
@@ -279,11 +281,11 @@ fn display_name<S: serde::Serializer>(name: &OsStr, serializer: S) -> Result<S::
 
 impl Entry {
     fn key(&self) -> (bool, &[u8]) {
-        (self.kind != "directory", self.name.as_encoded_bytes())
+        (!self.directory, self.name.as_encoded_bytes())
     }
 
     fn cursor(&self, direction: char) -> String {
-        let group = if self.kind == "directory" { 'd' } else { 'f' };
+        let group = if self.directory { 'd' } else { 'f' };
         format!(
             "{direction}{group}{}",
             URL_SAFE_NO_PAD.encode(self.name.as_encoded_bytes())
@@ -365,7 +367,12 @@ impl DirectoryListing {
             index,
             Entry {
                 name: name.to_owned(),
-                kind,
+                kind: if name.to_str().is_some() {
+                    kind
+                } else {
+                    "unavailable"
+                },
+                directory: kind == "directory",
             },
         );
     }

@@ -1293,6 +1293,7 @@ export function installFilePreview({
           directory: "Folder",
           symlink: "Symbolic link",
           other: "Special file",
+          unavailable: "Name unavailable",
         }[entry.kind] || "Special file";
       entryEl.append(node("small", "", kind));
       row.append(entryEl);

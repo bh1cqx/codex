@@ -562,6 +562,64 @@ async fn directory_pages_reach_every_entry_in_both_directions() -> anyhow::Resul
     Ok(())
 }
 
+#[cfg(unix)]
+#[tokio::test]
+async fn folder_pages_distinguish_native_names_with_the_same_display_text() -> anyhow::Result<()> {
+    use std::os::unix::ffi::OsStrExt;
+
+    let fixture = Fixture::new().await?;
+    let dir = fixture.home.path().join("names");
+    fs::create_dir(&dir)?;
+    fs::create_dir(dir.join(OsStr::from_bytes(b"z\xff")))?;
+    for i in 0..DIRECTORY_ENTRIES - 2 {
+        fs::write(dir.join(format!("a{i}")), [])?;
+    }
+    fs::write(dir.join("bad�"), "valid")?;
+    fs::write(dir.join(OsStr::from_bytes(b"bad\xff")), "other")?;
+    let read = |cursor: &str| {
+        fixture
+            .post("preview", &dir)
+            .header("X-Codex-Folder-Page", cursor)
+    };
+    let first = read("first")
+        .send()
+        .await?
+        .error_for_status()?
+        .json::<Value>()
+        .await?;
+    assert_eq!(
+        first["entries"][0],
+        json!({"name":"z�","kind":"unavailable"})
+    );
+    assert_eq!(
+        first["entries"][DIRECTORY_ENTRIES - 1],
+        json!({"name":"bad�","kind":"file"})
+    );
+    let last = read(first["page"]["next"].as_str().unwrap())
+        .send()
+        .await?
+        .error_for_status()?
+        .json::<Value>()
+        .await?;
+    assert_eq!(
+        last["entries"],
+        json!([{"name":"bad�","kind":"unavailable"}])
+    );
+    let back = read(last["page"]["previous"].as_str().unwrap())
+        .send()
+        .await?
+        .error_for_status()?
+        .json::<Value>()
+        .await?;
+    assert_eq!(back, first);
+
+    let small = fixture.home.path().join("legacy");
+    fs::create_dir(&small)?;
+    fs::write(small.join(OsStr::from_bytes(b"bad\xff")), [])?;
+    assert_eq!(fixture.preview(&small).await?["entries"], last["entries"]);
+    Ok(())
+}
+
 #[tokio::test]
 async fn file_requests_require_the_launch_token_and_download_grants_are_one_use()
 -> anyhow::Result<()> {
