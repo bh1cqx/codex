@@ -22,6 +22,7 @@ const latest = {
     patch(paths[1], `check${needle}()`, "validate()") +
     patch(paths[2], "old()", `check${needle.toUpperCase()}()`) +
     patch(longFile, longQuery, longQuery.toLowerCase()) +
+    patch("second.txt", "Before AbCdEf", "After abcdef") +
     "diff --git a/rates.txt b/rates.txt\n@@ -8,2 +10,3 @@ base_surcharge\n" +
     " surcharge率 unchanged\n-surcharge retired\n+SURCHARGE active\n+surcharge pending\n" +
     "diff --git a/raw.txt b/raw.txt\n+surcharge unclassified\n",
@@ -155,7 +156,7 @@ async function check(browser, phone) {
         },
         { file, text, side, line, ordinal },
       );
-      assert(await focused.evaluate((n) => n === document.activeElement));
+      if (focused) assert(await focused.evaluate((n) => n === document.activeElement));
     }
     await hit(paths[1], needle, "oldLine", 12, "1 of 2");
     assert.equal(await group(paths[1]).getByRole("checkbox").isChecked(), true);
@@ -286,6 +287,23 @@ async function check(browser, phone) {
     await hit(longFile, "AbCdEf", "oldLine", 12, "1000 of 1000+");
     await searchLines("Added lines");
     await hit(longFile, "abcdef", "newLine", 30, "1 of 1000+", lineScope);
+    const currentFile = panel.getByRole("checkbox", { name: "Current file only" });
+    await choose("second.txt");
+    await toggle(currentFile);
+    await hit("second.txt", "abcdef", "newLine", 30, "1 of 1", currentFile);
+    await searchLines("Removed lines");
+    await hit("second.txt", "AbCdEf", "oldLine", 12, "1 of 1", lineScope);
+    await choose(paths[1]);
+    await panel.getByText("No matches", { exact: true }).waitFor();
+    await choose("second.txt");
+    await hit("second.txt", "AbCdEf", "oldLine", 12, "1 of 1", null);
+    const fileMenu = page.locator("#diff-files-toggle");
+    if (await fileMenu.isVisible() && await fileMenu.getAttribute("aria-expanded") !== "true")
+      await act(fileMenu);
+    await act(page.locator("#diff-this-turn"));
+    assert(await currentFile.isDisabled());
+    assert(!(await currentFile.isChecked()));
+    await panel.getByText("1 of 1000+", { exact: true }).waitFor();
     await query.press("Escape");
     const menu = page.locator("#diff-files-toggle");
     if (
