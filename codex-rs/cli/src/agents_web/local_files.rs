@@ -310,7 +310,7 @@ impl Target {
             if page.is_some() && size_matches {
                 let Range { start, end } = window.range;
                 result["textPage"] = json!({
-                    "start": start.to_string(), "end": end.to_string(),
+                    "start": start.to_string(), "end": end.to_string(), "total": size.to_string(),
                     "previous": (start > 0).then(|| format!("before:{start}")),
                     "next": (end < size).then(|| format!("after:{end}")),
                 });
