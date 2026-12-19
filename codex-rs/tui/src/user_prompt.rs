@@ -1,6 +1,7 @@
 //! Combines model-visible context with the user request while preserving transcript rendering.
 
 use codex_app_server_protocol::ByteRange;
+use codex_app_server_protocol::ImageReference;
 use codex_app_server_protocol::TextElement;
 use codex_app_server_protocol::UserInput;
 use codex_protocol::models::local_audio_label_text;
@@ -63,10 +64,17 @@ pub(crate) fn extract_prompt_request_with_offset(message: &str) -> (&str, usize)
 
 /// Render recorded inputs in their received order without retaining attachment payloads.
 pub(crate) fn recorded_prompt_text(items: &[UserInput]) -> Option<String> {
-    if !items
-        .iter()
-        .any(|part| matches!(part, UserInput::Audio { .. } | UserInput::LocalAudio { .. }))
-    {
+    if !items.iter().any(|part| {
+        matches!(
+            part,
+            UserInput::Audio { .. }
+                | UserInput::LocalAudio { .. }
+                | UserInput::Image {
+                    image: ImageReference::File { .. },
+                    ..
+                }
+        )
+    }) {
         return None;
     }
 
