@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import test from "node:test";
 import {
+  previewColumnSpan,
   previewLanguage,
   previewLineHash,
   previewLineSpan,
@@ -44,6 +45,29 @@ test("source locations retain surrounding blank lines, CRLF and final newline", 
   });
   assert.equal(previewLineSpan("a", 3), null);
   assert.equal(previewLineSpan("", 0), null);
+});
+
+test("source columns count Unicode code points including tabs, with an inclusive end", () => {
+  const text = "\nA🙂e\u0301Z\r\n\tX\rY\n";
+  function selected(line, column, endLine, endColumn) {
+    const span = previewLineSpan(text, line, endLine);
+    const exact = previewColumnSpan(text, span, { line, column, endLine, endColumn });
+    return exact && text.slice(exact.start, exact.end);
+  }
+  assert.equal(selected(2, 2), "🙂");
+  assert.equal(selected(2, 3, 2, 4), "e\u0301");
+  assert.equal(selected(2, 6), "");
+  assert.equal(selected(2, 7), null);
+  assert.equal(selected(2, 4, 2, 3), null);
+  assert.equal(selected(2, 4, 3, 1), "\u0301Z\r\n\t");
+  assert.equal(selected(2, 1, 3, 7), null);
+  assert.equal(selected(2, 1, 7), null);
+  assert.equal(selected(3, 3), "\r");
+  assert.equal(selected(3, 2, 3), "X\rY");
+  assert.equal(selected(3, undefined, 3, 2), "\tX");
+  assert.equal(selected(1, 1, 1, 1), "");
+  assert.equal(selected(4, 1), "");
+  assert.equal(previewColumnSpan("cut", previewLineSpan("cut", 1), { line: 1, column: 4 }, true), null);
 });
 
 test("diff selections hash the exact Unicode line bodies joined by LF", async () => {
