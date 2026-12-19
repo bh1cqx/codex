@@ -196,6 +196,7 @@ impl SourcePages {
                 }
                 Query::Content(term) => {
                     let params = ThreadSearchParams {
+                        cwd: None,
                         include_attached_threads: false,
                         current_account_only: false,
                         cursor: self.cursor.clone(),
