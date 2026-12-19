@@ -1141,20 +1141,6 @@ impl ChatWidget {
         spans: Vec<TextElement>,
         unassigned: &HashSet<usize>,
     ) -> UserMessageDisplay {
-        // TODO(kc) preserve file-backed images when the TUI can resolve or replay them.
-        if items.iter().any(|item| {
-            matches!(
-                item,
-                UserInput::Image {
-                    image: ImageReference::File { .. },
-                    ..
-                }
-            )
-        }) {
-            tracing::warn!(
-                "file-backed image inputs are not supported by the TUI and will be omitted"
-            );
-        }
         let mut message = String::new();
         let mut remote_image_urls = Vec::new();
         let mut local_images = Vec::new();
