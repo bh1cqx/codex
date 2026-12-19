@@ -110,6 +110,16 @@ async function serve(context, origin, tickets) {
       return route.fulfill({ json: { url: href, filename } });
     }
     assert.equal(url.pathname, "/local-file/preview");
+    if (target === folder + "/archive") {
+      const cursor = headers["x-codex-folder-page"];
+      assert(["first", "nfYg", "pfYw"].includes(cursor));
+      const last = cursor === "nfYg";
+      return route.fulfill({ json: {
+        path: target, name, kind: "directory", size: null, truncated: true,
+        entries: (last ? ["c"] : ["a", "b"]).map(name => ({ name, kind: "file" })),
+        page: { offset: last ? 2 : 0, total: 3, previous: last ? "pfYw" : null, next: last ? null : "nfYg" },
+      } });
+    }
     if (target === folder)
       return route.fulfill({
         json: {
@@ -693,6 +703,22 @@ async function verify(browser, width, capture = async () => {}) {
     url.searchParams.set("view", "file");
     url.searchParams.set("file", folder);
     url.hash = "token=test";
+    const archive = new URL(url);
+    archive.searchParams.set("file", folder + "/archive");
+    await detached.goto(archive.href);
+    const firstPage = detached.getByRole("link", { name: "Next page" });
+    await open(firstPage);
+    await detached.locator("#file-preview-meta").filter({ hasText: "Entry 3 of 3" }).waitFor();
+    assert.equal(new URL(detached.url()).searchParams.get("folderPage"), "nfYg");
+    assert(!(await firstPage.isVisible()));
+    const lastEntry = detached.locator(".preview-entries a");
+    assert.equal(new URL(await lastEntry.getAttribute("href")).searchParams.has("folderPage"), false);
+    await detached.reload();
+    await detached.getByRole("button", { name: "Find on this page", exact: true }).waitFor();
+    await open(detached.getByRole("link", { name: "Previous page" }));
+    await detached.locator("#file-preview-meta").filter({ hasText: "Entries 1–2 of 3" }).waitFor();
+    await detached.goBack();
+    await detached.locator("#file-preview-meta").filter({ hasText: "Entry 3 of 3" }).waitFor();
     await detached.goto(url.href);
     const preview = detached.locator("#file-preview-content");
     const guideEntry = preview.getByRole("link", { name: /guide\.md/ });
