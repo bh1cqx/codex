@@ -104,6 +104,8 @@ async function verify(browser, mobile) {
     });
     assert.deepEqual(reads, [initial, maximum]);
     assert.equal(new URL(page.url()).searchParams.get("previewBytes"), String(maximum));
+    assert.equal(await panel.locator("#file-preview-notice-text").textContent(),
+      "Showing the first 1.0 MiB. Download the file to read it all.");
     assert.equal(await query.inputValue(), "Waypoint");
     assert(await matchCase.isChecked() && await wholeWords.isChecked());
     assert(await more.isHidden() || await more.isDisabled());
