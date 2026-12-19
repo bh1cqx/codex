@@ -67,19 +67,28 @@ export function validTextPageCursor(value) {
   return Boolean(prefix && validByteOffset(value.slice(prefix[0].length)));
 }
 
+function textPageSize(data) {
+  const page = data.textPage;
+  if (page.total !== undefined) return BigInt(page.total);
+  if (Number.isSafeInteger(data.size)) return BigInt(data.size);
+  return page.next === null ? BigInt(page.end) : null;
+}
+
 export function validTextPage(data, cursor) {
   const page = data.textPage;
   const position = data.textPreviewPosition;
   if (page === undefined) return position !== "window";
   if (data.kind !== "text" || !["start", "end", "window"].includes(position) ||
       !validByteOffset(page?.start) || !validByteOffset(page?.end) ||
-      !Number.isInteger(data.size) || data.size < 0) return false;
+      !Number.isInteger(data.size) || data.size < 0 ||
+      (page.total !== undefined && (!validByteOffset(page.total) || Number(page.total) !== data.size))) return false;
   const start = BigInt(page.start), end = BigInt(page.end);
   if (start > end || page.previous !== (start === 0n ? null : `before:${page.start}`) ||
       (page.next !== null && page.next !== `after:${page.end}`) ||
       data.truncated !== Boolean(page.previous || page.next)) return false;
+  const size = textPageSize(data);
   if (Number(end) > data.size || (page.next === null && Number(end) !== data.size) ||
-      (page.next !== null && Number.isSafeInteger(data.size) && end === BigInt(data.size)) ||
+      (size !== null && (page.next === null ? end !== size : end >= size)) ||
       (Number.isSafeInteger(data.textPreviewBytes) && end - start > BigInt(data.textPreviewBytes))) return false;
   if (position === "start") return start === 0n;
   if (position === "end") return page.next === null;
@@ -90,6 +99,30 @@ export function validTextPage(data, cursor) {
   // A byte cursor can land inside a four-byte Unicode scalar or past a shortened file.
   if (cursor.startsWith("before:")) return end <= at && (at - end < 4n || !page.next);
   return start < at ? start === end && !page.next : start - at < 4n;
+}
+
+export function parseFilePosition(input, data) {
+  const value = input.trim().replace(/^0+(?=\d)/, "");
+  const size = textPageSize(data);
+  const percent = /^(\d*)(?:\.(\d+))?%$/.exec(value);
+  if (percent && (percent[1] || percent[2])) {
+    const whole = Number(percent[1]), fraction = percent[2] ?? "";
+    if (whole > 100 || (whole === 100 && /[1-9]/.test(fraction)))
+      return { error: "Enter a percentage from 0% to 100%." };
+    if (whole === 100) return { previewPosition: "end" };
+    if (whole === 0 && !/[1-9]/.test(fraction)) return { textPage: "after:0" };
+    if (size === null) return { error: "This host could not give the exact file size. Enter a byte number." };
+    const numerator = BigInt(percent[1] + fraction);
+    const denominator = 100n * 10n ** BigInt(fraction.length);
+    return { textPage: `after:${size * numerator / denominator}` };
+  }
+  if (!validByteOffset(value) || value === "0")
+    return { error: "Enter a byte number starting at 1 or a percentage such as 50%." };
+  const byte = BigInt(value);
+  if ((size !== null && byte > size) || Number(byte) > data.size)
+    return { error: "That byte is outside this file." };
+  if (byte === size && byte > 1n) return { previewPosition: "end" };
+  return { textPage: `after:${byte - 1n}` };
 }
 
 function excerptPosition(target) {
@@ -455,7 +488,7 @@ function samePreview(a, b) {
     ["kind", "name", "path", "size", "truncated", "text", "encoding", "utf8Bom", "dataUrl", "textPreviewBytes", "maxTextPreviewBytes", "textPreviewPosition", "startsMidLine", "endsMidLine"].every(
       (key) => a[key] === b[key],
     ) &&
-    ["start", "end", "previous", "next"].every((key) => a.textPage?.[key] === b.textPage?.[key]) &&
+    ["start", "end", "total", "previous", "next"].every((key) => a.textPage?.[key] === b.textPage?.[key]) &&
     (a.kind !== "directory" ||
       (a.page?.offset === b.page?.offset && a.page?.total === b.page?.total &&
         a.page?.previous === b.page?.previous && a.page?.next === b.page?.next &&
@@ -978,6 +1011,7 @@ export function installFilePreview({
   const goTo = $("goto"),
     lineForm = $("line-form"),
     lineInput = $("line-input"),
+    byteInput = $("byte-input"),
     headingFilter = $("heading-filter"),
     headingSelect = $("heading-select"),
     goMode = $("goto-mode");
@@ -1184,18 +1218,19 @@ export function installFilePreview({
     stepFind(1);
   };
 
-  function lineMode(isLine) {
-    $("line-label").hidden = lineInput.hidden = !isLine;
-    $("heading-label").hidden = headingSelect.hidden = headingFilter.hidden = isLine;
-    $("goto-line").setAttribute("aria-pressed", String(isLine));
-    $("goto-heading").setAttribute("aria-pressed", String(!isLine));
-    $("line-submit").disabled = !isLine && !headingSelect.value;
+  function setGoMode(selected) {
+    for (const name of ["heading", "line", "position"])
+      $("goto-" + name).setAttribute("aria-pressed", String(name === selected));
+    $("line-label").hidden = lineInput.hidden = selected !== "line";
+    $("byte-label").hidden = byteInput.hidden = selected !== "position";
+    $("heading-label").hidden = headingSelect.hidden = headingFilter.hidden = selected !== "heading";
+    $("line-submit").disabled = selected === "heading" && !headingSelect.value;
     $("line-error").textContent = "";
     lineInput.removeAttribute("aria-invalid");
-    if (isLine) {
-      lineInput.focus();
-      lineInput.select();
-    } else headingFilter.focus();
+    byteInput.removeAttribute("aria-invalid");
+    const input = selected === "line" ? lineInput : selected === "position" ? byteInput : headingFilter;
+    input.focus();
+    if (input !== headingFilter) input.select();
   }
   function fillHeadings(selected, pickFirst = false) {
     const options = document.createDocumentFragment();
@@ -1225,15 +1260,15 @@ export function installFilePreview({
     if (open) {
       setFind(false);
       lineInput.value = current?.line && !excerptPosition(current) ? locationText(current) : "";
+      byteInput.value = "";
       headingFilter.value = "";
-      goMode.hidden = !headings.length;
       if (headings.length) fillHeadings(headingForAnchor(current?.anchor));
-      lineMode(numeric || !headings.length);
+      setGoMode(numeric || !headings.length ? "line" : "heading");
     } else if (restoreFocus) goTo.focus({ preventScroll: true });
   }
   goTo.onclick = () => setLineForm(lineForm.hidden, false, false);
-  $("goto-line").onclick = () => lineMode(true);
-  $("goto-heading").onclick = () => lineMode(false);
+  for (const name of ["heading", "line", "position"])
+    $("goto-" + name).onclick = () => setGoMode(name);
   headingFilter.oninput = () => {
     fillHeadings(undefined, true);
     $("line-error").textContent = "";
@@ -1246,6 +1281,21 @@ export function installFilePreview({
   lineForm.onsubmit = (event) => {
     event.preventDefault();
     if (source?.kind !== "text") return;
+    if (!byteInput.hidden) {
+      if (!source.textPage) return;
+      const position = parseFilePosition(byteInput.value, source);
+      if (position.error || connected === false) {
+        $("line-error").textContent = position.error ?? "Reconnect to jump to a file position.";
+        if (position.error) byteInput.setAttribute("aria-invalid", "true");
+        byteInput.focus();
+        return;
+      }
+      setLineForm(false, true);
+      if (excerptPosition(current) === excerptPosition(position))
+        pane.scroll(0, position.previewPosition === "end" ? pane.scrollHeight : 0);
+      else navigate({ ...current, textPage: position.textPage, previewPosition: position.previewPosition });
+      return;
+    }
     if (!headingSelect.hidden) {
       const entry = headings.find((h) => h.anchor === headingSelect.value);
       if (!entry) return;
@@ -1827,14 +1877,16 @@ export function installFilePreview({
       if (!destination)
         notes.push(data.truncated ? "The linked heading is outside this preview." : "No heading in this file matches the link.");
     }
-    const goLabel = headings.length ? "Go to line or heading" : "Go to line";
+    $("goto-heading").hidden = !headings.length;
+    $("goto-position").hidden = !textPage;
+    goMode.hidden = !headings.length && !textPage;
+    const goLabel = textPage
+      ? (headings.length ? "Go to line, heading or file position" : "Go to line or file position")
+      : (headings.length ? "Go to line or heading" : "Go to line");
     goTo.setAttribute("aria-label", goLabel);
     goTo.title = goLabel;
-    goTo.querySelector(".line-shortcut-label").textContent = headings.length
-      ? "Go to…"
-      : "Go to line";
+    goTo.querySelector(".line-shortcut-label").textContent = goMode.hidden ? "Go to line" : "Go to…";
     if (!lineForm.hidden) {
-      goMode.hidden = !headings.length;
       if (headings.length) {
         const selected =
           previousHeading &&
@@ -1845,10 +1897,12 @@ export function installFilePreview({
               (h.count === 1 || h.node === previousHeading.node),
           );
         fillHeadings(selected);
-        if (previousHeading && !selected)
+        if (previousHeading && !selected && !headingSelect.hidden)
           $("line-error").textContent =
             "Headings changed. Choose a heading again.";
-      } else if (!headingSelect.hidden) lineMode(true);
+      }
+      if ((!headings.length && !headingSelect.hidden) || (!textPage && !byteInput.hidden))
+        setGoMode("line");
     }
     notice(notes.join(" "));
     if (restore) {

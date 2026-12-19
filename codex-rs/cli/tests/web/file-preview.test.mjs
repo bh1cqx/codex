@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import test from "node:test";
 import {
+  parseFilePosition,
   previewFormattedJson,
   previewColumnSpan,
   previewDelimitedTable,
@@ -59,6 +60,9 @@ test("text page cursors keep exact byte offsets and progress within file bounds"
     assert.equal(validTextPageCursor(cursor), false);
   assert(validTextPage(data, `after:${start}`));
   assert(validTextPage(data, `before:${end}`));
+  assert(validTextPage({ ...data, textPage: { ...page, total: String(data.size) } }, `after:${start}`));
+  for (const total of [data.size, "09007199254740993", "18446744073709551616", "5"])
+    assert(!validTextPage({ ...data, textPage: { ...page, total } }, `after:${start}`));
   assert(!validTextPage(data, page.next));
   assert(!validTextPage(data, page.previous));
   assert(!validTextPage(data, "after:12"));
@@ -70,6 +74,34 @@ test("text page cursors keep exact byte offsets and progress within file bounds"
     textPage: { start: "8", end: "8", previous: "before:8", next: null } };
   assert(validTextPage(empty, "after:20"));
   assert(!validTextPage({ ...empty, size: 5 }, "after:20"));
+  const rounded = { ...data, size: Number(end), textPage: { ...page, total: end } };
+  assert(!validTextPage(rounded, `after:${start}`));
+  const last = { ...page, total: String(BigInt(end) - 1n), next: null };
+  assert(!validTextPage({ ...rounded, textPage: last }, `after:${start}`));
+});
+
+test("file positions convert bytes and decimal percentages to exact bounded cursors", () => {
+  const total = "18446744073709551615";
+  const data = { size: Number(total), textPage: { total, next: "after:4096" } };
+  const after = n => ({ textPage: `after:${n}` });
+  const end = { previewPosition: "end" };
+  for (const [value, position] of [
+    ["1", after(0)], [" 0002 ", after(1)], ["0%", after(0)], ["100.00%", end],
+    ["0.00000000000000001%", after(1)], [" 50% ", after("9223372036854775807")],
+    ["12.5%", after("2305843009213693951")], [".5%", after("92233720368547758")],
+    ["9007199254740993", after("9007199254740992")],
+    ["18446744073709551614", after("18446744073709551613")], [total, end],
+  ]) assert.deepEqual(parseFilePosition(value, data), position, value);
+  for (const value of ["", "0", "-1", "+1", "1.5", "%", "1e2%", "100.001%", "101%", "18446744073709551616"])
+    assert(parseFilePosition(value, data).error, value);
+  const previousHost = { size: 103, textPage: { end: "10", next: "after:10" } };
+  assert.deepEqual(parseFilePosition("50%", previousHost), after(51));
+  assert(parseFilePosition("104", previousHost).error);
+  const rounded = { size: Number(total), textPage: { end: "20", next: "after:20" } };
+  assert(parseFilePosition("50%", rounded).error);
+  assert.deepEqual(parseFilePosition("100%", rounded), end);
+  assert.deepEqual(parseFilePosition(total, rounded), after("18446744073709551614"));
+  assert.deepEqual(parseFilePosition("50%", { ...rounded, textPage: { end: total, next: null } }), after("9223372036854775807"));
 });
 
 test("middle JSON Lines sections omit only cut records on either edge", () => {
