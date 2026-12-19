@@ -687,6 +687,33 @@ export function sessionTime(seconds) {
     : null;
 }
 
+export function withinUpdateRange(thread, range) {
+  if (range?.updatedSince == null && range?.updatedBefore == null) return true;
+  const updated = sessionTime(thread?.updatedAt);
+  return updated !== null &&
+    (range.updatedSince == null || updated >= range.updatedSince) &&
+    (range.updatedBefore == null || updated < range.updatedBefore);
+}
+
+function checkedUpdateRange(range) {
+  if (range != null && (typeof range !== "object" || Array.isArray(range)))
+    throw new Error("Choose a valid update date range.");
+  const updatedSince = range?.updatedSince, updatedBefore = range?.updatedBefore;
+  if (updatedSince == null && updatedBefore == null) return null;
+  if ((updatedSince != null && !Number.isSafeInteger(updatedSince)) ||
+      (updatedBefore != null && !Number.isSafeInteger(updatedBefore)) ||
+      (updatedSince != null && updatedBefore != null && updatedSince > updatedBefore))
+    throw new Error("Choose a valid update date range.");
+  return {
+    ...(updatedSince != null && { updatedSince }),
+    ...(updatedBefore != null && { updatedBefore }),
+  };
+}
+
+function sameUpdateRange(a, b) {
+  return a?.updatedSince === b?.updatedSince && a?.updatedBefore === b?.updatedBefore;
+}
+
 export function recency(thread) {
   return sessionTime(thread.recencyAt ?? thread.updatedAt);
 }
@@ -1654,14 +1681,14 @@ export function createAgentClient({
   let serial = 0;
   let nextActivityOrder = 0;
   const pending = new Map();
-  let savedSearchVisit, savedSearchRenames, directoryMessageSearch, childAgentVisit;
+  let savedSearchVisit, savedSearchRenames, savedFinder, childAgentVisit;
   let visible = THREAD_PAGE;
   let catalogCreationOrder = null;
   let listing, catalogPeer, sessionBatch;
   let catalogAgents;
   const projectNames = new Map();
   let projectLookup, projectListing;
-  let recentArchive, archiveDirectory;
+  let recentArchive, archiveFilter;
   const restoringArchives = new Set();
   const archiveOrigins = new Map();
   const archiveListings = new Set();
@@ -4228,8 +4255,8 @@ export function createAgentClient({
   }
 
   function closeArchived() {
-    archiveDirectory?.controller.abort();
-    archiveDirectory = null;
+    archiveFilter?.controller.abort();
+    archiveFilter = null;
     archiveListings.clear();
     archiveOrigins.clear();
   }
@@ -4282,14 +4309,14 @@ export function createAgentClient({
     savedSearchVisit?.abort();
     savedSearchVisit = null;
     savedSearchRenames = null;
-    directoryMessageSearch?.controller.abort();
-    directoryMessageSearch = null;
-    if (archiveDirectory?.searchTerm !== undefined)
-      archiveDirectory.controller.abort();
+    savedFinder?.controller.abort();
+    savedFinder = null;
+    if (archiveFilter?.range || archiveFilter?.searchTerm !== undefined)
+      archiveFilter.controller.abort();
   }
 
   async function readSavedSearchPage(
-    { searchTerm, cursor, sortKey, sourceKinds = NAMED_SOURCES, cwd },
+    { searchTerm, cursor, sortKey, sourceKinds = NAMED_SOURCES, cwd, updatedSince, updatedBefore },
     archived,
     signal,
   ) {
@@ -4307,6 +4334,8 @@ export function createAgentClient({
         ...(cursor !== null && { cursor }),
         ...(archived && { archived: true }),
         ...(cwd && { cwd }),
+        ...(updatedSince != null && { updatedSince }),
+        ...(updatedBefore != null && { updatedBefore }),
         currentAccountOnly: true,
         sourceKinds,
         sortKey,
@@ -4332,9 +4361,9 @@ export function createAgentClient({
     return { data, nextCursor: nextCursor ?? null, cwdFilterApplied };
   }
 
-  async function savedSearchPage(page, archived, signal) {
+  async function savedSearchPage(page, archived, signal, bounded = archived) {
     const { data, nextCursor, cwdFilterApplied } = await readSavedSearchPage(page, archived, signal);
-    if (archived && data.length > THREAD_PAGE)
+    if (bounded && data.length > THREAD_PAGE)
       throw new Error("Codex returned an invalid session search page.");
     return {
       data: data
@@ -4349,7 +4378,7 @@ export function createAgentClient({
     };
   }
 
-  function directoryMessageSource(kinds) {
+  function savedFinderSource(kinds) {
     return { kinds, rows: [], cursor: null, seen: new Set(), done: false };
   }
 
@@ -4378,61 +4407,77 @@ export function createAgentClient({
     return probe.data[0]?.cwd;
   }
 
-  async function fillDirectoryMessageSource(search, source) {
+  function rejectsUpdateRange(error, range) {
+    if (!range) return false;
+    const oldBridge = error.code === -32601 && error.message === "Unsupported browser request";
+    return oldBridge ||
+      Object.keys(range).some(field => rejectsSearchArgument(error, `unknown field \`${field}\``));
+  }
+
+  async function fillSavedFinderSource(search, source) {
     const { directory, searchTerm, sortKey } = search;
     const { signal } = search.controller;
+    const listing = searchTerm === undefined;
+    const groups = source.kinds === CATALOG_SOURCES ? SOURCES : [source.kinds];
     while (!source.rows.length && !source.done) {
       const cwd = !source.unscoped && !search.rejectsCwd && directory;
+      const range = search.rejectsRange ? null : search.range;
+      const wire = { ...(cwd && { cwd }), ...range, sortKey };
       let page;
       try {
-        page = await readSavedSearchPage({
-          cwd, searchTerm, sortKey, sourceKinds: source.kinds, cursor: source.cursor,
-        }, false, signal);
+        page = listing ? await catalogPage(
+          source.kinds, THREAD_PAGE, source.cursor, { ...wire, archived: false },
+          (method, params) => request(method, params, null, signal),
+        ) : await savedSearchPage({
+          ...wire, searchTerm, sourceKinds: source.kinds, cursor: source.cursor,
+        }, false, signal, true);
       } catch (error) {
-        if (!cwd || !rejectsSearchDirectory(error))
-          throw error;
-        search.rejectsCwd = true;
+        if (rejectsUpdateRange(error, range)) search.rejectsRange = true;
+        else if (cwd && rejectsSearchDirectory(error)) search.rejectsCwd = true;
+        else throw error;
+        signal.throwIfAborted();
         continue;
       }
       signal.throwIfAborted();
       const { data, nextCursor } = page;
-      if (data.length > THREAD_PAGE)
+      if (!Array.isArray(data) || data.length > THREAD_PAGE ||
+          (nextCursor != null && (typeof nextCursor !== "string" || !nextCursor)))
         throw new Error("Codex returned an invalid session search page.");
       if (nextCursor && source.seen.has(nextCursor))
         throw new Error("Codex returned a repeated session search cursor.");
-      if (cwd && page.cwdFilterApplied === true && !source.checkedSpelling) {
-        const first = data.find(hit => typeof hit?.thread?.cwd === "string")?.thread;
-        const spelling = await recordedDirectorySpelling(first, nextCursor, cwd, source.kinds, false, signal);
-        if (spelling === directory) source.checkedSpelling = true;
-        else if (spelling || !nextCursor) {
-          source.unscoped = true;
-          source.cursor = null;
-          source.seen.clear();
-          continue;
-        }
-      } else if (page.cwdFilterApplied !== true) source.unscoped = true;
-      const groups = source.kinds === CATALOG_SOURCES ? SOURCES : [source.kinds];
-      source.rows = data
-        .filter(hit => hit?.thread?.cwd === directory && savedDirectoryRow(hit.thread) &&
-          typeof hit.snippet === "string" && groups.some(kinds => listedSource(hit.thread, kinds)))
-        .map(({ thread, snippet }) => ({ ...thread, searchSnippet: snippet }));
+      if (cwd && !source.checkedSpelling) {
+        if (listing || page.cwdFilterApplied === true) {
+          const first = data.find(row => typeof row?.cwd === "string");
+          const spelling = await recordedDirectorySpelling(first, nextCursor, cwd, source.kinds, false, signal);
+          if (spelling === directory) source.checkedSpelling = true;
+          else if (spelling || !nextCursor) {
+            source.unscoped = true;
+            source.cursor = null;
+            source.seen.clear();
+            continue;
+          }
+        } else source.unscoped = true;
+      }
+      source.rows = data.filter(row => (!directory || row?.cwd === directory) &&
+        savedDirectoryRow(row) && (listing || typeof row.searchSnippet === "string") &&
+        withinUpdateRange(row, search.range) && groups.some(kinds => listedSource(row, kinds)));
       source.cursor = nextCursor;
       if (nextCursor) source.seen.add(nextCursor);
       else source.done = true;
     }
   }
 
-  async function directoryMessagePage(search) {
+  async function savedFinderPage(search) {
     const data = [];
     const timestamp = search.sortKey === "created_at" ? row => sessionTime(row.createdAt) : recency;
     do {
       try {
         for (const source of search.sources)
-          await fillDirectoryMessageSource(search, source);
+          await fillSavedFinderSource(search, source);
       } catch (error) {
-        if (search.sources.length !== 1 || !rejectsSearchArgument(error, "unknown variant `interactive`"))
-          throw error;
-        search.sources = SOURCES.map(directoryMessageSource);
+        if (search.sources.length !== 1 || search.sources[0].kinds !== CATALOG_SOURCES ||
+            !rejectsSearchArgument(error, "unknown variant `interactive`")) throw error;
+        search.sources = SOURCES.map(savedFinderSource);
         continue;
       }
       // Preserve each native order. Older daemons expose whole seconds for cross-source ties.
@@ -4454,22 +4499,25 @@ export function createAgentClient({
     return { data, nextCursor: search.cursor };
   }
 
-  async function searchDirectoryMessages(searchTerm, cursor, sortKey, directory) {
+  async function readSavedFinder(searchTerm, cursor, sortKey, directory, range) {
     if (singleThreadId || filePreviewOnly) throw new Error(fixedWindow);
-    if (typeof directory !== "string" || typeof searchTerm !== "string" || !searchTerm.trim())
-      throw new Error("Choose a directory and enter words to search saved messages.");
+    if (typeof directory !== "string") throw new Error("Choose a session directory.");
+    if (searchTerm !== undefined && (typeof searchTerm !== "string" || !searchTerm.trim()))
+      throw new Error("Enter words to search saved messages.");
     if (cursor === null) {
-      directoryMessageSearch?.controller.abort();
-      directoryMessageSearch = {
-        directory, searchTerm, sortKey, cursor, controller: new AbortController(),
-        sources: [directoryMessageSource(CATALOG_SOURCES)], ids: new Set(),
+      savedFinder?.controller.abort();
+      const kinds = directory || searchTerm === undefined ? CATALOG_SOURCES : NAMED_SOURCES;
+      savedFinder = {
+        directory, searchTerm, sortKey, range, cursor, controller: new AbortController(),
+        sources: [savedFinderSource(kinds)], ids: new Set(),
       };
     }
-    const search = directoryMessageSearch;
+    const search = savedFinder;
     if (!search || directory !== search.directory || searchTerm !== search.searchTerm ||
-        sortKey !== search.sortKey || cursor !== search.cursor)
-      throw new Error("Refresh the search in this directory.");
-    search.pending ??= directoryMessagePage(search).finally(() => { search.pending = null; });
+        sortKey !== search.sortKey || !sameUpdateRange(range, search.range) || cursor !== search.cursor)
+      throw new Error("Refresh the saved session search.");
+    if (range && range.updatedSince === range.updatedBefore) return { data: [], nextCursor: null };
+    search.pending ??= savedFinderPage(search).finally(() => { search.pending = null; });
     return search.pending;
   }
 
@@ -4487,19 +4535,22 @@ export function createAgentClient({
     }, null, signal);
   }
 
-  async function loadArchivePage(origin, directory = "") {
+  async function loadArchivePage(origin, directory = "", bounds) {
     if (singleThreadId || filePreviewOnly) throw new Error(fixedWindow);
     if (typeof directory !== "string") throw new Error("Choose an archive directory.");
-    if (directory && origin.cursor === null) {
+    const range = checkedUpdateRange(bounds);
+    const filtered = Boolean(directory || range);
+    if (filtered && origin.cursor === null) {
       closeArchived();
-      archiveDirectory = {
-        directory, ...origin, seen: new Set(), controller: new AbortController(),
+      archiveFilter = {
+        directory, range, ...origin, seen: new Set(), controller: new AbortController(),
       };
-    } else if (!directory && archiveDirectory) closeArchived();
-    const scoped = archiveDirectory;
-    if (directory && (!scoped || directory !== scoped.directory || origin.cursor !== scoped.cursor ||
-        origin.searchTerm !== scoped.searchTerm || origin.sortKey !== scoped.sortKey))
-      throw new Error("Refresh the archive in this directory.");
+    } else if (!filtered && archiveFilter) closeArchived();
+    const scoped = archiveFilter;
+    if (filtered && (!scoped || directory !== scoped.directory || origin.cursor !== scoped.cursor ||
+        origin.searchTerm !== scoped.searchTerm || origin.sortKey !== scoped.sortKey || !sameUpdateRange(range, scoped.range)))
+      throw new Error("Refresh the archive for these filters.");
+    if (range && range.updatedSince === range.updatedBefore) return { data: [], nextCursor: null };
     if (!scoped) return readArchivePage(origin, null);
     scoped.pending ??= readArchivePage(origin, scoped)
       .finally(() => { scoped.pending = null; });
@@ -4523,14 +4574,16 @@ export function createAgentClient({
       const seen = new Set();
       while (true) {
         const cwd = !scoped?.unscoped && directory;
-        const wire = { ...origin, cursor, ...(cwd && { cwd }) };
+        const range = scoped?.rejectsRange ? null : scoped?.range;
+        const wire = { ...origin, cursor, ...(cwd && { cwd }), ...range };
         let page;
         try {
           page = await archivePage(wire, undefined, signal);
         } catch (error) {
-          if (!cwd || !rejectsSearchDirectory(error)) throw error;
+          if (rejectsUpdateRange(error, range)) scoped.rejectsRange = true;
+          else if (cwd && rejectsSearchDirectory(error)) scoped.unscoped = true;
+          else throw error;
           check();
-          scoped.unscoped = true;
           continue;
         }
         check();
@@ -4546,7 +4599,7 @@ export function createAgentClient({
             if (!listing && page.cwdFilterApplied !== true) scoped.unscoped = true;
             else {
               const first = data.find(row => typeof row?.cwd === "string");
-              const spelling = listing ? first?.cwd : await recordedDirectorySpelling(
+              const spelling = listing && !range ? first?.cwd : await recordedDirectorySpelling(
                 first, nextCursor, directory, NAMED_SOURCES, true, signal,
               );
               check();
@@ -4562,7 +4615,8 @@ export function createAgentClient({
           if (nextCursor) seen.add(nextCursor);
         }
         const data = page.data.filter(row => row && !removed.has(row.id) &&
-          (!directory || (row.cwd === directory && archivedRow(row))));
+          (!scoped || (archivedRow(row) && (!directory || row.cwd === directory) &&
+            withinUpdateRange(row, scoped.range))));
         if (scoped && !data.length && page.nextCursor) {
           cursor = page.nextCursor;
           continue;
@@ -4573,6 +4627,7 @@ export function createAgentClient({
           const visit = archiveOrigins.get(row.id) ?? {};
           visit.page = wire;
           visit.directory = directory;
+          visit.range = scoped?.range;
           archiveOrigins.set(row.id, visit);
         }
         if (!scoped) return { ...page, data };
@@ -4617,13 +4672,13 @@ export function createAgentClient({
         try {
           page = await archivePage({ cursor: null, limit: 1, sortKey: "recency_at" }, threadId, signal);
         } catch (error) {
-          if (!visit.directory || !rejectsSearchArgument(error, "unknown field `includedThreadIds`"))
+          if (!(visit.directory || visit.range) || !rejectsSearchArgument(error, "unknown field `includedThreadIds`"))
             throw error;
         }
         checkVisit();
         if (Array.isArray(page?.data) &&
             (page.nextCursor !== null || page.data.some(row => row?.id !== threadId))) {
-          if (!visit.directory) throw new Error("Codex returned an invalid archive membership page.");
+          if (!visit.directory && !visit.range) throw new Error("Codex returned an invalid archive membership page.");
           page = undefined;
         }
       }
@@ -4632,7 +4687,7 @@ export function createAgentClient({
       if (!Array.isArray(page?.data))
         throw new Error("Codex returned an invalid archive membership page.");
       const member = page.data.find(row => row?.id === threadId && archivedRow(row));
-      if (!member || (visit.directory && member.cwd !== visit.directory)) {
+      if (!member || (visit.directory && member.cwd !== visit.directory) || !withinUpdateRange(member, visit.range)) {
         forgetArchived(threadId);
         throw archiveUnavailable();
       }
@@ -11366,18 +11421,19 @@ export function createAgentClient({
     closeProjectSessions() {
       projectListing = null;
     },
-    listArchived(cursor = null, limit = THREAD_PAGE, sortKey = "recency_at", directory = "") {
-      return loadArchivePage({ cursor, limit, sortKey }, directory);
+    listArchived(cursor = null, limit = THREAD_PAGE, sortKey = "recency_at", directory = "", range) {
+      return loadArchivePage({ cursor, limit, sortKey }, directory, range);
     },
     async searchArchivedMessages(
       searchTerm,
       cursor = null,
       sortKey = "recency_at",
       directory = "",
+      range,
     ) {
       if (typeof searchTerm !== "string" || !searchTerm.trim())
         throw new Error("Enter words to search saved messages.");
-      return loadArchivePage({ cursor, sortKey, searchTerm }, directory);
+      return loadArchivePage({ cursor, sortKey, searchTerm }, directory, range);
     },
     closeArchived,
     cancelSavedSearches,
@@ -11399,10 +11455,15 @@ export function createAgentClient({
     savedSearchName(id) {
       return savedSearchRenames?.get(id);
     },
-    searchSessions(searchTerm, cursor = null, sortKey = "recency_at", directory = "") {
+    async searchSessions(searchTerm, cursor = null, sortKey = "recency_at", directory = "", bounds) {
       savedSearchRenames ??= new Map();
-      if (directory) return searchDirectoryMessages(searchTerm, cursor, sortKey, directory);
+      const range = checkedUpdateRange(bounds);
+      if (directory || range) return readSavedFinder(searchTerm, cursor, sortKey, directory, range);
       return savedSearchPage({ cursor, sortKey, searchTerm }, false);
+    },
+    async listSavedSessions(cursor = null, sortKey = "recency_at", directory = "", bounds) {
+      savedSearchRenames ??= new Map();
+      return readSavedFinder(undefined, cursor, sortKey, directory, checkedUpdateRange(bounds));
     },
     async listTmuxSessions() {
       const { sessions } = await request("web/tmux/list", {});
