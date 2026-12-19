@@ -4,17 +4,22 @@ use std::collections::HashSet;
 use std::path::Path;
 
 use crate::app_server_session::AppServerSession;
+use crate::app_server_session::is_history_pagination_unsupported;
 use crate::named_session_lookup::LabelVerification;
 use crate::named_session_lookup::SessionCollection;
 use crate::named_session_lookup::lookup;
 use crate::session_archive_commands::SessionArchiveCommandOptions;
 use crate::session_archive_commands::SessionCommand;
 use crate::session_archive_commands::start_app_server_for_session_command;
+use codex_app_server_client::TypedRequestError;
 use codex_app_server_protocol::ClientRequest;
 use codex_app_server_protocol::ConfigReadParams;
+use codex_app_server_protocol::SortDirection;
 use codex_app_server_protocol::Thread;
 use codex_app_server_protocol::ThreadHistoryMode;
+use codex_app_server_protocol::ThreadStatus;
 use codex_app_server_protocol::ThreadTurnsListPage;
+use codex_app_server_protocol::ThreadTurnsListParams;
 use codex_app_server_protocol::Turn;
 use codex_app_server_protocol::TurnItemsView;
 use codex_protocol::ThreadId;
@@ -109,36 +114,107 @@ async fn saved_turns(
     id: ThreadId,
     metadata: &Thread,
 ) -> Result<Vec<Turn>> {
-    if metadata.history_mode == ThreadHistoryMode::Legacy {
-        let full = app_server.thread_read(id, /*include_turns*/ true).await?;
-        ensure!(
-            !full.ephemeral && full.history_mode == metadata.history_mode,
-            "Saved session changed during export. Try again."
-        );
-        return Ok(full.turns);
+    let legacy = metadata.history_mode == ThreadHistoryMode::Legacy;
+    let same_build = app_server.uses_embedded_app_server()
+        || app_server.server_build_commit().is_some_and(|remote| {
+            codex_build_info::BuildInfo::get().git_commit().as_deref() == Some(remote)
+        });
+    // Older servers can collapse repeated attempts with the running turn's ID.
+    if !legacy || same_build || !matches!(metadata.status, ThreadStatus::Active { .. }) {
+        let result = paged_turns(app_server, id, same_build, legacy).await;
+        let needs_full_legacy_read = legacy && result.as_ref().is_err_and(|error| {
+            error.is::<AmbiguousLegacyPages>() ||
+                matches!(error.downcast_ref::<TypedRequestError>(),
+                    Some(TypedRequestError::Server { source, .. }) if is_history_pagination_unsupported(source))
+        });
+        if !needs_full_legacy_read {
+            return result;
+        }
     }
+    let full = app_server.thread_read(id, /*include_turns*/ true).await.map_err(|error| {
+        eyre!("Could not read complete legacy history. This session requires a full response from the server: {error:#}")
+    })?;
+    ensure!(
+        !full.ephemeral && full.history_mode == metadata.history_mode,
+        "Saved session changed during export. Try again."
+    );
+    Ok(full.turns)
+}
 
+#[derive(Debug, thiserror::Error)]
+#[error("The legacy turn pages do not identify individual attempts.")]
+struct AmbiguousLegacyPages;
+
+async fn paged_turns(
+    app_server: &mut AppServerSession,
+    id: ThreadId,
+    same_build: bool,
+    legacy: bool,
+) -> Result<Vec<Turn>> {
     let initial = history_boundary(app_server, id).await?;
     let mut turns = Vec::new();
     let mut cursor = None;
     let mut cursors = HashSet::new();
     let mut ids = HashSet::new();
+    let mut compact = true;
     loop {
+        // Older servers may ignore the projection and return inline bytes for an entire page.
+        let limit = if same_build && compact { 8 } else { 1 };
         let page = app_server
-            .thread_turns_page_with_view(id, cursor, 8, TurnItemsView::Full)
-            .await?;
-        for turn in page.data {
-            ensure!(
-                ids.insert(turn.id.clone()),
-                "The server repeated a saved turn during export."
-            );
+            .request_handle()
+            .request_typed::<ThreadTurnsListPage<Vec<Value>>>(ClientRequest::ThreadTurnsList {
+                request_id: app_server.next_request_id(),
+                params: ThreadTurnsListParams {
+                    thread_id: id.to_string(),
+                    cursor: cursor.clone(),
+                    limit: Some(limit),
+                    sort_direction: Some(SortDirection::Desc),
+                    items_view: Some(TurnItemsView::Full),
+                    defer_images: compact,
+                    omit_audio_data: compact,
+                },
+            })
+            .await;
+        let page = match page {
+            Err(TypedRequestError::Server { ref source, .. })
+                if compact
+                    && matches!(source.code, -32600 | -32602)
+                    && ["omitAudioData", "deferImages"]
+                        .iter()
+                        .any(|field| source.message.contains(field)) =>
+            {
+                compact = false;
+                continue;
+            }
+            result => result.wrap_err("Could not read a full page of saved turns.")?,
+        };
+        for row in page.data {
+            let turn = crate::decode_saved_export_turn(row).map_err(|error| eyre!("{error:#}"))?;
+            if !ids.insert(turn.id.clone()) {
+                if legacy {
+                    return Err(AmbiguousLegacyPages.into());
+                }
+                return Err(eyre!("The server repeated a saved turn during export."));
+            }
+            if legacy
+                && !same_build
+                && turn.status == codex_app_server_protocol::TurnStatus::InProgress
+            {
+                return Err(AmbiguousLegacyPages.into());
+            }
             turns.push(turn);
         }
         let Some(next) = page.next_cursor else { break };
         ensure!(
-            cursors.insert(next.clone()),
-            "The server repeated a saved history cursor."
+            !next.is_empty(),
+            "The server returned an empty saved history cursor."
         );
+        if !cursors.insert(next.clone()) {
+            if legacy {
+                return Err(AmbiguousLegacyPages.into());
+            }
+            return Err(eyre!("The server repeated a saved history cursor."));
+        }
         cursor = Some(next);
     }
     ensure!(

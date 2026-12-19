@@ -29,6 +29,8 @@ pub use app::AppExitInfo;
 pub use app::DisconnectInfo;
 pub use app::ExitReason;
 pub use app::ResumableThread;
+pub use app::transcript_export::decode_saved_export_turn;
+pub use app::transcript_export::project_saved_export_media;
 pub use app::transcript_export::render_saved_transcript;
 use app_server_session::AppServerSession;
 use app_server_session::ThreadParamsMode;
