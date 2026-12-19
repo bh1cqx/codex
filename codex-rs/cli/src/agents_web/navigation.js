@@ -3099,7 +3099,7 @@ export function installNavigator({
   let messageReturn, messageHistory, messagePageError, ownerVisit;
   let recallSelection, openedFromSearchAction;
   let historyAvailability;
-  let outlineRecent, outlineEarlier;
+  let outlineRecent, outlineEarlier, outlineReturn;
   function availableHistory() {
     if (mode === "messages" || mode === "outline" || mode === "recall")
       return client.historyAvailability(sourceThreadId);
@@ -3206,6 +3206,17 @@ export function installNavigator({
           () => current(n) && token === lookup,
           () => {
             if (mode === "messages") rememberMessageSearch(point);
+            else {
+              const turn = client.state.thread.historyMode === "legacy" &&
+                client.state.turns.find(turn => turnViewId(turn) === point.turnId);
+              outlineReturn = {
+                current: client.sessionVisit(sourceThreadId, { allowOffline: true }),
+                query: input.value,
+                selected: turn
+                  ? { ...point, nativeTurnId: turn.id, openingItem: turn.items[0] }
+                  : point,
+              };
+            }
             dialog.close();
           },
         );
@@ -4212,11 +4223,11 @@ export function installNavigator({
   }
 
   function currentMessagePoint(row) {
-    if (!row.loadedItem || !client.isRepeatedTurn(row.nativeTurnId)) return row;
+    if (!row.nativeTurnId || !client.isRepeatedTurn(row.nativeTurnId)) return row;
     // A new attempt can change the view ID of a result already on screen.
     const turn = client.state.turns.find(
       t => t.id === row.nativeTurnId &&
-        (t.items[0] === row.openingItem || t.items.includes(row.loadedItem)),
+        ((row.openingItem && t.items[0] === row.openingItem) || t.items.includes(row.loadedItem)),
     );
     if (!turn) return null;
     const turnId = turnViewId(turn);
@@ -4944,7 +4955,7 @@ export function installNavigator({
       : "No sessions yet.";
   }
 
-  function drawOutline() {
+  function drawOutline(selectedId) {
     outlineRecent = client.state.turns;
     outlineEarlier = client.state.historyTurn;
     const turns = turnOutline(input.value.trim().toLocaleLowerCase());
@@ -4955,6 +4966,7 @@ export function installNavigator({
     draw(
       turns,
       offline ? `Offline · ${message || "Showing loaded turns."}` : message,
+      selectedId,
     );
   }
 
@@ -5006,7 +5018,7 @@ export function installNavigator({
       return;
     }
     if (mode === "outline") {
-      drawOutline();
+      drawOutline(restoreId);
       return;
     }
     if (mode === "messages") {
@@ -5504,6 +5516,9 @@ export function installNavigator({
       messageReturn?.current()
         ? messageReturn
         : null;
+    const outline = next === "outline" && !query && outlineReturn?.current()
+      ? outlineReturn : null;
+    if (next === "outline") outlineReturn = null;
     if (next !== "outline") messageReturn = null;
     if (mode === "archived") client.closeArchived();
     dialog.removeAttribute("aria-busy");
@@ -5529,7 +5544,7 @@ export function installNavigator({
     recallSelection = next === "recall" ? readComposerSelection() : null;
     matches = [];
     input.readOnly = false;
-    input.value = saved?.query ?? query;
+    input.value = saved?.query ?? outline?.query ?? query;
     const sessions = mode === "sessions";
     const choosingLink = Boolean(catalogLinkScope);
     keyboardTarget.removeAttribute("aria-activedescendant");
@@ -5585,10 +5600,10 @@ export function installNavigator({
         draw(page.rows, saved.notice, saved.selected.id);
       } else loadedResults(saved.query.trim(), saved.notice, currentMessagePoint(saved.selected)?.id, saved.visibleMatches);
       highlightedOption?.scrollIntoView({ block: "nearest" });
-    } else update("", initialGroup);
+    } else update("", outline ? currentMessagePoint(outline.selected)?.turnId : initialGroup);
     keyboardTarget.focus();
-    if (saved) input.select();
-    if (initialGroup && matches[selected]?.id === initialGroup)
+    if (saved || outline) input.select();
+    if (outline || (initialGroup && matches[selected]?.id === initialGroup))
       highlightedOption?.scrollIntoView({ block: "nearest" });
   }
 
@@ -6161,6 +6176,7 @@ export function installNavigator({
       show("sessions", "", query, matches),
     checkSearchOwner(calendarChanged) {
       if (messageReturn && !messageReturn.current()) messageReturn = null;
+      if (outlineReturn && !outlineReturn.current()) outlineReturn = null;
       if (dialog.open && mode === "messages")
         outlineButton.hidden = !canSwitchToOutline();
       if (!dialog.open) {
