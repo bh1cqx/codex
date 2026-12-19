@@ -487,6 +487,9 @@ pub struct SearchThreadsParams {
     /// Exact source categories to apply before pagination. None accepts any allowed source.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source_kinds: Option<Vec<ThreadSearchSourceKind>>,
+    /// Match any of the requested session working directories before paging.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cwd_filters: Option<Vec<PathBuf>>,
     /// Whether archived threads should be searched instead of active threads.
     pub archived: bool,
     /// Visible thread content to search for.
