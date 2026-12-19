@@ -2517,18 +2517,25 @@ impl CallToolResult {
         self.is_error != Some(true)
     }
 
+    const AUTH_CHALLENGE: &str = "mcp/www_authenticate";
+
     /// Keep the server's WWW-Authenticate header available for interactive sign-in
     /// without recording it in history or diagnostic traces.
     pub fn without_auth_challenge(&self) -> Cow<'_, Self> {
-        const CHALLENGE: &str = "mcp/www_authenticate";
         let mut recorded = Cow::Borrowed(self);
         if let Some(meta) = &self.meta
-            && meta.get(CHALLENGE).is_some()
-            && let Some(serde_json::Value::Object(meta)) = &mut recorded.to_mut().meta
+            && meta.get(Self::AUTH_CHALLENGE).is_some()
         {
-            meta.remove(CHALLENGE);
+            recorded.to_mut().remove_auth_challenge();
         }
         recorded
+    }
+
+    /// Removes the interactive sign-in challenge from an owned result.
+    pub fn remove_auth_challenge(&mut self) {
+        if let Some(serde_json::Value::Object(meta)) = &mut self.meta {
+            meta.remove(Self::AUTH_CHALLENGE);
+        }
     }
 
     pub fn as_function_call_output_payload(
