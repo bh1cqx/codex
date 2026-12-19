@@ -1048,6 +1048,13 @@ impl AppServerSession {
         client.server_version()
     }
 
+    pub(crate) fn server_build_commit(&self) -> Option<&str> {
+        let Some(AppServerClient::Remote(client)) = &self.connection_owner else {
+            return None;
+        };
+        client.build_commit()
+    }
+
     pub(crate) fn server_codex_home(&self) -> Option<&str> {
         let Some(AppServerClient::Remote(client)) = &self.connection_owner else {
             return None;
