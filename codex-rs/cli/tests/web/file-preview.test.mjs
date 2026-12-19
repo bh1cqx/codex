@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import test from "node:test";
 import {
+  previewFormattedJson,
   previewColumnSpan,
   previewDelimitedTable,
   previewLanguage,
@@ -25,6 +26,35 @@ test("workspace parents and file labels use the supplied lexical path", () => {
   assert.equal(previewLanguage("source.TSX")[1], "typescript");
   assert.equal(previewLanguage("a.constructor")[1], "");
   assert.equal(previewLanguage("drawing.svg")[1], "html");
+});
+
+test("formatting JSON preserves member order, duplicates and token spellings", () => {
+  const raw = String.raw`{"2":900719925474099312345,"1":1.200e+400,"2":-0,"s":"\\u0061,{[]}:\" x","empty":[{},[]]}`;
+  const expected = String.raw`{
+  "2": 900719925474099312345,
+  "1": 1.200e+400,
+  "2": -0,
+  "s": "\\u0061,{[]}:\" x",
+  "empty": [
+    {},
+    []
+  ]
+}`;
+  assert.deepEqual(previewFormattedJson(raw, false), { text: expected, partial: false });
+  assert.equal(previewFormattedJson('"  one  two  "', false).text, '"  one  two  "');
+  assert.equal(previewFormattedJson("true", false).text, "true");
+  assert.equal(previewFormattedJson("[false,]", false).error, "Invalid JSON.");
+  assert.ok(previewFormattedJson("[".repeat(2000) + "]".repeat(2000), false).error);
+});
+
+test("formatting JSON Lines keeps complete records and reports physical error lines", () => {
+  const prefix = '{"a":1}\r\n\nfalse\n';
+  assert.deepEqual(previewFormattedJson(prefix + '{"cut"', true, true),
+    { text: '{\n  "a": 1\n}\n\nfalse', partial: true });
+  assert.deepEqual(previewFormattedJson(prefix + '[]', true, false),
+    { text: '{\n  "a": 1\n}\n\nfalse\n\n[]', partial: false });
+  assert.equal(previewFormattedJson(prefix + "oops\n", true).error, "Invalid JSON on line 4.");
+  assert.ok(previewFormattedJson('{"a":1}', false, true).error);
 });
 
 test("source locations retain surrounding blank lines, CRLF and final newline", () => {
