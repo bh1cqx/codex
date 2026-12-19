@@ -16,7 +16,6 @@ use axum::extract::rejection::JsonRejection;
 use axum::response::IntoResponse;
 use axum::response::Response;
 use codex_app_server_protocol::ThreadHistoryMode;
-use codex_app_server_protocol::ThreadImageRef;
 use codex_app_server_protocol::ThreadItem;
 use codex_app_server_protocol::Turn;
 use codex_app_server_protocol::TurnItemsView;
@@ -240,14 +239,8 @@ impl<'a> HistoryReader<'a> {
         self.pages(
             "thread/turns/list",
             json!({"threadId":self.selected.thread_id,"itemsView":view,"sortDirection":"asc"}),
-            |mut row| {
-                if let Some(items) = row.get_mut("items").and_then(Value::as_array_mut) {
-                    for item in items {
-                        project_audio_labels(item);
-                    }
-                }
-                let turn: Turn = serde_json::from_value(row)
-                    .context("Could not read the saved turn contents.")?;
+            |row| {
+                let turn = codex_tui::decode_saved_export_turn(row)?;
                 ensure!(
                     !turn.id.is_empty(),
                     "Saved turns changed during export. Try again."
@@ -282,8 +275,7 @@ impl<'a> HistoryReader<'a> {
                     "The daemon omitted saved activity output."
                 );
                 let mut value = row.get_mut("item").context("Missing saved item.")?.take();
-                project_image_labels(&turn_id, &mut value)?;
-                project_audio_labels(&mut value);
+                codex_tui::project_saved_export_media(&turn_id, &mut value)?;
                 let item: ThreadItem = serde_json::from_value(value)
                     .context("Could not read a saved conversation item.")?;
                 ensure!(
@@ -402,54 +394,6 @@ fn method_unavailable(error: &anyhow::Error, method: &str) -> bool {
                         .message
                         .starts_with(&format!("Invalid request: unknown variant `{method}`")))
         })
-}
-
-fn project_image_labels(turn: &str, item: &mut Value) -> anyhow::Result<()> {
-    let id = item["id"]
-        .as_str()
-        .context("Missing saved item ID.")?
-        .to_owned();
-    let check = |reference: Value, index: usize| -> anyhow::Result<()> {
-        let image: ThreadImageRef =
-            serde_json::from_value(reference).context("Invalid saved image reference.")?;
-        ensure!(
-            image.turn_id == turn && image.item_id == id && usize::try_from(image.index)? == index,
-            "Unexpected saved image reference."
-        );
-        Ok(())
-    };
-    // The Markdown formatter uses the attachment count and generated-image status, without raster bytes.
-    if item["type"] == "userMessage" {
-        if let Some(parts) = item.get_mut("content").and_then(Value::as_array_mut) {
-            for (index, part) in parts.iter_mut().enumerate() {
-                if part["type"] == "image"
-                    && let Some(reference) = part.get_mut("imageRef")
-                {
-                    check(reference.take(), index)?;
-                    part["url"] = Value::String(String::new());
-                }
-            }
-        }
-    } else if item["type"] == "imageGeneration"
-        && let Some(reference) = item.get_mut("imageRef")
-    {
-        check(reference.take(), 0)?;
-        item["result"] = Value::String(String::new());
-    }
-    Ok(())
-}
-
-fn project_audio_labels(item: &mut Value) {
-    if item["type"] == "userMessage"
-        && let Some(parts) = item.get_mut("content").and_then(Value::as_array_mut)
-    {
-        for part in parts {
-            // The list API sends only the type for omitted inline recordings.
-            if part["type"] == "audio" && part.as_object().is_some_and(|fields| fields.len() == 1) {
-                part["url"] = Value::String(String::new());
-            }
-        }
-    }
 }
 
 pub(super) async fn markdown(
