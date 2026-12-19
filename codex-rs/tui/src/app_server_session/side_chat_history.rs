@@ -182,6 +182,8 @@ impl AppServerSession {
             return Ok(None);
         }
         let query = ThreadListParams {
+            updated_since: None,
+            updated_before: None,
             attached_to_thread_id: Some(parent.to_string()),
             include_attached_threads: false,
             current_account_only: true,
