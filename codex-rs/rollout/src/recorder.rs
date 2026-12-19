@@ -482,6 +482,7 @@ impl RolloutRecorder {
             ThreadListRepairMode::ScanAndRepair,
             search_term,
             include_attached_threads,
+            Default::default(),
         )
         .await
     }
@@ -515,6 +516,7 @@ impl RolloutRecorder {
             ThreadListRepairMode::StateDbOnly,
             search_term,
             /*include_attached_threads*/ false,
+            Default::default(),
         )
         .await
     }
@@ -550,6 +552,48 @@ impl RolloutRecorder {
             ThreadListRepairMode::ScanAndRepair,
             search_term,
             include_attached_threads,
+            Default::default(),
+        )
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub async fn list_threads_in_update_window(
+        state_db_ctx: Option<StateDbHandle>,
+        config: &impl RolloutConfigView,
+        page_size: usize,
+        cursor: Option<&Cursor>,
+        sort_key: ThreadSortKey,
+        sort_direction: SortDirection,
+        allowed_sources: &[SessionSource],
+        model_providers: Option<&[String]>,
+        cwd_filters: Option<&[PathBuf]>,
+        default_provider: &str,
+        archived: bool,
+        update_window: codex_state::ThreadUpdateWindow,
+        search_term: Option<&str>,
+        include_attached_threads: bool,
+    ) -> std::io::Result<ThreadsPage> {
+        Self::list_threads_with_db_fallback(
+            state_db_ctx,
+            config,
+            page_size,
+            cursor,
+            sort_key,
+            sort_direction,
+            allowed_sources,
+            model_providers,
+            cwd_filters,
+            default_provider,
+            if archived {
+                ThreadListArchiveFilter::Archived
+            } else {
+                ThreadListArchiveFilter::Active
+            },
+            ThreadListRepairMode::ScanAndRepair,
+            search_term,
+            include_attached_threads,
+            update_window,
         )
         .await
     }
@@ -570,6 +614,7 @@ impl RolloutRecorder {
         repair_mode: ThreadListRepairMode,
         search_term: Option<&str>,
         include_attached_threads: bool,
+        update_window: codex_state::ThreadUpdateWindow,
     ) -> std::io::Result<ThreadsPage> {
         let codex_home = config.codex_home();
         let sqlite = config.sqlite_config();
@@ -580,7 +625,7 @@ impl RolloutRecorder {
         let relation_filter =
             include_attached_threads.then_some(codex_state::ThreadRelationFilter::IncludeAttached);
         if matches!(repair_mode, ThreadListRepairMode::StateDbOnly) {
-            return state_db::list_threads_db(
+            return state_db::list_threads_db_with_window(
                 state_db_ctx.as_deref(),
                 sqlite,
                 page_size,
@@ -596,6 +641,7 @@ impl RolloutRecorder {
                 /*section*/ None,
                 /*project_id*/ None,
                 search_term,
+                update_window,
             )
             .await
             .map(Into::into)
@@ -608,11 +654,13 @@ impl RolloutRecorder {
         let listing_has_metadata_filters = !allowed_sources.is_empty()
             || model_providers.is_some()
             || cwd_filters.is_some()
-            || search_term.is_some();
+            || search_term.is_some()
+            || !update_window.is_unbounded();
         // Filesystem-first listing intentionally overfetches so we can repair stale/missing
         // SQLite rows before returning the scan page for filtered listings or the DB page for
         // unfiltered listings.
         let file_config = ThreadListConfig {
+            update_window,
             allowed_sources,
             model_providers,
             cwd_filters,
@@ -703,7 +751,7 @@ impl RolloutRecorder {
             }
         }
 
-        let db_page = state_db::list_threads_db(
+        let db_page = state_db::list_threads_db_with_window(
             state_db_ctx.as_deref(),
             sqlite,
             page_size,
@@ -719,6 +767,7 @@ impl RolloutRecorder {
             /*section*/ None,
             /*project_id*/ None,
             search_term,
+            update_window,
         )
         .await;
         if let Some(db_page) = db_page {
@@ -735,7 +784,7 @@ impl RolloutRecorder {
                     )
                     .await;
                 }
-                if let Some(repaired_db_page) = state_db::list_threads_db(
+                if let Some(repaired_db_page) = state_db::list_threads_db_with_window(
                     state_db_ctx.as_deref(),
                     sqlite,
                     page_size,
@@ -751,6 +800,7 @@ impl RolloutRecorder {
                     /*section*/ None,
                     /*project_id*/ None,
                     search_term,
+                    update_window,
                 )
                 .await
                 {
@@ -778,7 +828,7 @@ impl RolloutRecorder {
                     .await;
                 }
                 if sort_key == ThreadSortKey::RecencyAt {
-                    if let Some(repaired_db_page) = state_db::list_threads_db(
+                    if let Some(repaired_db_page) = state_db::list_threads_db_with_window(
                         state_db_ctx.as_deref(),
                         sqlite,
                         page_size,
@@ -794,6 +844,7 @@ impl RolloutRecorder {
                         /*section*/ None,
                         /*project_id*/ None,
                         search_term,
+                        update_window,
                     )
                     .await
                     {
