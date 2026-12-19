@@ -387,6 +387,12 @@ impl ThreadRelationFilter {
 /// Parameters for listing threads.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ListThreadsParams {
+    /// Restrict the reported last-update time to this whole-second window.
+    #[serde(
+        default,
+        skip_serializing_if = "codex_state::ThreadUpdateWindow::is_unbounded"
+    )]
+    pub update_window: codex_state::ThreadUpdateWindow,
     /// Restrict the list to these IDs. An empty list matches nothing.
     pub included_thread_ids: Option<Vec<ThreadId>>,
     /// Maximum number of threads to return.
@@ -469,6 +475,12 @@ impl ThreadSearchSourceKind {
 /// Parameters for searching thread content.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SearchThreadsParams {
+    /// Restrict the reported last-update time to this whole-second window.
+    #[serde(
+        default,
+        skip_serializing_if = "codex_state::ThreadUpdateWindow::is_unbounded"
+    )]
+    pub update_window: codex_state::ThreadUpdateWindow,
     #[serde(default)]
     pub include_attached_threads: bool,
     /// The current login when searching account-scoped local history.
