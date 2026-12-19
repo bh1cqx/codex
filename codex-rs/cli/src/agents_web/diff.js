@@ -218,7 +218,7 @@ function decodedPath(value) {
   }
 }
 
-function lineRange(hint) {
+export function lineRange(hint) {
   const line = Number(hint[1]),
     end = Number(hint[3]);
   const coordinates = hint
@@ -231,7 +231,11 @@ function lineRange(hint) {
     (end === line && Number(hint[4]) < Number(hint[2]))
   )
     return null;
-  return { line, ...(end > line && { endLine: end }) };
+  const target = { line };
+  if (hint[2]) target.column = Number(hint[2]);
+  if (hint[3] && (end !== line || hint[2] || hint[4])) target.endLine = end;
+  if (hint[4]) target.endColumn = Number(hint[4]);
+  return target;
 }
 
 // The file service accepts 8 KiB paths. Allow URI escaping and line coordinates.
@@ -376,7 +380,7 @@ export function resolveLocalLink(
   if (!path) return null;
   if (home) path = path === "/" ? "~" : `~${path}`;
   const line = Number(lineHint?.[1]);
-  if (lineHint?.[3]) {
+  if (lineHint?.[2] || lineHint?.[3]) {
     const range = lineRange(lineHint);
     return range && { path, ...range };
   }
