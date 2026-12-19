@@ -29,6 +29,7 @@ pub(crate) async fn record_command(
             UpdateStatus::Updated => "updated",
             UpdateStatus::NoUpdate => "no_update",
             UpdateStatus::Unsupported => "unsupported",
+            UpdateStatus::Deferred => "deferred",
         },
         Ok(None) => "cancelled",
         Err(_) => "unconfirmed",
