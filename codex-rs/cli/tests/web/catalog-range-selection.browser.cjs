@@ -127,6 +127,25 @@ async function verify(browser, touch) {
       key: "PageDown", shiftKey: true, bubbles: true, cancelable: true, ...modifiers,
     })))));
     assert.deepEqual(await selected(), preserved);
+    await page.keyboard.press("Escape");
+    await expect.poll(selected).toEqual([]);
+    await page.locator("#query").fill("Field notes");
+    const filtered = await visible();
+    await start();
+    await hit(row(filtered.at(-4)));
+    await hit(row(filtered.at(-3)));
+    await row(filtered.at(-3)).evaluate(el => el.scrollIntoView({ block: "center" }));
+    await expect.poll(selected).toEqual(filtered.slice(-4, -2));
+    if (touch) await clear();
+    else await page.locator("#clear-session-selection").press("Enter");
+    await expect.poll(selected).toEqual([]);
+    const focusedRow = page.locator("#session-list .session-row:focus");
+    await expect(focusedRow).toBeInViewport();
+    const position = filtered.indexOf(await focusedRow.getAttribute("data-thread-id"));
+    assert(position > 0 && position < filtered.length - 1);
+    await page.keyboard.press("ArrowDown");
+    await expect(row(filtered[position + 1])).toBeFocused();
+    await expect.poll(selected).toEqual([]);
     assert(!requests.slice(initialRequests).some(method => [
       "thread/resume", "thread/archive", "thread/section/move", "thread/readState/update", "turn/start", "turn/steer",
     ].includes(method)));
