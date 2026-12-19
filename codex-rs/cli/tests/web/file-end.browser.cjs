@@ -16,7 +16,7 @@ async function verify(browser, touch) {
     isMobile: touch, hasTouch: touch, reducedMotion: "reduce",
   });
   try {
-    let contents = ledger, watch, legacy = false;
+    let contents = ledger, watch, heldEnd, legacy = false;
     const reads = [];
     await fixture([id], ({ method, params, peer, id: rpc }) => {
       let result;
@@ -50,12 +50,22 @@ async function verify(browser, touch) {
       const responseHeaders = { "x-codex-preview-revision": revision };
       if (headers["x-codex-preview-revision"] === revision)
         return route.fulfill({ status: 204, headers: responseHeaders });
-      await route.fulfill({ headers: responseHeaders, json: {
+      const response = { headers: responseHeaders, json: {
         name: "trail.jsonl", path: file, kind: "text", size: contents.length, text,
         truncated: contents.length > limit, textPreviewBytes: limit, maxTextPreviewBytes: maximum,
         ...(!legacy && header && { textPreviewPosition: position }),
         ...(!legacy && position === "end" && { startsMidLine: start > 0 && contents[start - 1] !== "\n" }),
-      } });
+      } };
+      const held = requested === "end" && heldEnd;
+      if (held) {
+        heldEnd = null;
+        await held.resume;
+      }
+      try {
+        await route.fulfill(response);
+      } finally {
+        if (held) held.finished();
+      }
     });
     await context.addInitScript(() => Object.defineProperty(navigator, "clipboard", {
       value: { writeText: async value => { window.copiedFileLink = value; } },
@@ -127,6 +137,11 @@ async function verify(browser, touch) {
     assert.equal(await query.inputValue(), "Last checkpoint");
     assert(await page.locator("#file-preview-find-case").isChecked());
     await findCount.filter({ hasText: "No matches in preview" }).waitFor();
+    const close = page.locator("#file-preview-close");
+    await click(close);
+    await page.locator("#file-preview").waitFor({ state: "hidden" });
+    assert(!new URL(page.url()).searchParams.has("file"));
+    assert.equal(new URL(page.url()).searchParams.get("thread"), id);
 
     shared.hash = "token=fixture";
     await page.goto(shared.href);
@@ -150,6 +165,22 @@ async function verify(browser, touch) {
     const switched = reads.slice(before);
     assert(switched.some(r => r.requested === "end"));
     assert(switched.every(r => r.regularFile === true));
+
+    let release, finished;
+    const done = new Promise(resolve => { finished = resolve; });
+    heldEnd = { resume: new Promise(resolve => { release = resolve; }), finished };
+    await Promise.all([
+      page.waitForRequest(req => req.headers()["x-codex-preview-text-position"] === "end"),
+      click(position),
+    ]);
+    await click(close);
+    await page.locator("#file-preview").waitFor({ state: "hidden" });
+    const closed = new URL(page.url());
+    assert.equal(closed.searchParams.get("thread"), id);
+    for (const key of ["file", "line", "lineHash", "previewPosition"]) assert(!closed.searchParams.has(key));
+    release();
+    await done;
+    assert(await pane.isHidden());
   } finally {
     await context.close();
   }
