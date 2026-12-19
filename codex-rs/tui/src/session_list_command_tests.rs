@@ -1,6 +1,8 @@
 use super::SavedSessionQuery;
+use super::SavedSessionRow;
+use super::Scope;
 use super::SessionUpdateRange;
-use super::list_sessions;
+use super::read_session_pages;
 use crate::app_server_session::AppServerSession;
 use crate::app_server_session::ThreadParamsMode;
 use codex_app_server_client::AppServerClient;
@@ -14,6 +16,34 @@ use codex_app_server_protocol::ThreadSourceKind;
 use pretty_assertions::assert_eq;
 use serde_json::Value;
 use serde_json::json;
+use std::io;
+use std::ops::ControlFlow;
+
+async fn list_sessions(
+    server: &mut AppServerSession,
+    archived: bool,
+    query: &SavedSessionQuery,
+    cwd: Option<&str>,
+    range: SessionUpdateRange,
+    sort_direction: SortDirection,
+    limit: Option<usize>,
+) -> color_eyre::Result<Vec<SavedSessionRow>> {
+    let mut rows = Vec::new();
+    read_session_pages(
+        server,
+        &Scope {
+            archived,
+            cwd,
+            range,
+            sort_direction,
+        },
+        query,
+        limit,
+        &mut rows,
+    )
+    .await?;
+    Ok(rows)
+}
 
 fn thread_id(id: usize) -> String {
     format!("00000000-0000-4000-8000-{id:012}")
@@ -203,14 +233,21 @@ async fn content_search_keeps_server_snippets_with_their_threads() -> color_eyre
             }
             calls
         });
-        let got = list_sessions(
+        let mut got = Vec::new();
+        read_session_pages(
             &mut server,
-            archived,
+            &Scope {
+                archived,
+                cwd: None,
+                range: SessionUpdateRange::default(),
+                sort_direction,
+            },
             &SavedSessionQuery::Content("deep sample".into()),
-            None,
-            SessionUpdateRange::default(),
-            sort_direction,
             Some(2),
+            &mut |row: SavedSessionRow| {
+                got.push(row);
+                Ok(ControlFlow::Continue(()))
+            },
         )
         .await?;
         assert_eq!(got.len(), 2);
@@ -725,6 +762,140 @@ async fn a_server_error_after_an_in_range_page_discards_accumulated_rows() -> co
     assert!(format!("{:#}", result.unwrap_err()).contains("unknown field `searchTerm`"));
     drop(server);
     task.await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn stopping_or_failing_the_visitor_leaves_later_pages_unread() -> color_eyre::Result<()> {
+    for fail in [false, true] {
+        let (client, mut requests, _events) = CloudClient::channel(1);
+        let mut server = AppServerSession::new(
+            crate::backend_id::BackendId::new(),
+            AppServerClient::Cloud(client),
+            ThreadParamsMode::Remote,
+        );
+        let job = tokio::spawn(async move {
+            let page =
+                json!({"data":[row(1,9,json!("cli")),row(2,8,json!("cli"))],"nextCursor":"later"});
+            let first = requests.recv().await.unwrap();
+            first.response.send(Ok(Ok(page))).unwrap();
+            assert!(requests.recv().await.is_none());
+        });
+        let mut seen = Vec::new();
+        let result = read_session_pages(
+            &mut server,
+            &Scope {
+                archived: false,
+                cwd: None,
+                range: SessionUpdateRange::default(),
+                sort_direction: SortDirection::Desc,
+            },
+            &SavedSessionQuery::Titles(None),
+            None,
+            &mut |row: SavedSessionRow| {
+                seen.push(row.id);
+                if fail {
+                    Err(io::Error::other("output closed"))
+                } else {
+                    Ok(ControlFlow::Break(()))
+                }
+            },
+        )
+        .await;
+        assert_eq!(seen, [thread_id(1)]);
+        if fail {
+            let error = result.unwrap_err().downcast::<io::Error>()?;
+            assert_eq!(error.to_string(), "output closed");
+        } else {
+            result?;
+        }
+        drop(server);
+        job.await?;
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn only_buffered_output_restarts_after_a_late_source_rejection() -> color_eyre::Result<()> {
+    for stream in [false, true] {
+        let (client, mut requests, _events) = CloudClient::channel(1);
+        let mut server = AppServerSession::new(
+            crate::backend_id::BackendId::new(),
+            AppServerClient::Cloud(client),
+            ThreadParamsMode::Remote,
+        );
+        let (delivered, observed) = std::sync::mpsc::channel();
+        let job = tokio::spawn(async move {
+            let mut count = 0;
+            while let Some(command) = requests.recv().await {
+                let CloudOperation::Request(rpc) = command.operation else {
+                    panic!("expected a listing")
+                };
+                let ClientRequest::ThreadList { params, .. } = *rpc else {
+                    panic!("expected thread/list")
+                };
+                let kinds = params.source_kinds.unwrap();
+                let page = match count {
+                    0 => Ok(json!({"data":[row(1,8,json!("exec"))], "nextCursor":"late"})),
+                    1 => {
+                        assert!(kinds.contains(&ThreadSourceKind::Interactive));
+                        assert_eq!(params.cursor.as_deref(), Some("late"));
+                        if stream {
+                            assert_eq!(observed.try_recv().unwrap(), thread_id(1));
+                        }
+                        Err(JSONRPCErrorError {
+                            code: -32602,
+                            message: "unknown variant `interactive`, expected `cli`".into(),
+                            data: None,
+                        })
+                    }
+                    2 if !stream && kinds.is_empty() => Ok(json!({"data":[row(2,9,json!("cli"))]})),
+                    3 if !stream
+                        && kinds == [ThreadSourceKind::Exec, ThreadSourceKind::AppServer] =>
+                    {
+                        Ok(json!({"data":[row(1,8,json!("exec"))]}))
+                    }
+                    _ => panic!("unexpected page"),
+                };
+                command.response.send(Ok(page)).unwrap();
+                count += 1;
+            }
+            count
+        });
+        let scope = Scope {
+            archived: false,
+            cwd: None,
+            range: SessionUpdateRange::default(),
+            sort_direction: SortDirection::Desc,
+        };
+        let query = SavedSessionQuery::Titles(None);
+        if stream {
+            let mut seen = Vec::new();
+            let result = read_session_pages(
+                &mut server,
+                &scope,
+                &query,
+                None,
+                &mut |row: SavedSessionRow| {
+                    delivered.send(row.id.clone()).unwrap();
+                    seen.push(row.id);
+                    Ok(ControlFlow::Continue(()))
+                },
+            )
+            .await;
+            assert!(format!("{:#}", result.unwrap_err()).contains("unknown variant `interactive`"));
+            assert_eq!(seen, [thread_id(1)]);
+        } else {
+            let mut rows = Vec::new();
+            read_session_pages(&mut server, &scope, &query, None, &mut rows).await?;
+            assert_eq!(
+                rows.into_iter().map(|r| r.id).collect::<Vec<_>>(),
+                [thread_id(2), thread_id(1)]
+            );
+        }
+        drop(server);
+        assert_eq!(job.await?, if stream { 2 } else { 4 });
+    }
     Ok(())
 }
 
