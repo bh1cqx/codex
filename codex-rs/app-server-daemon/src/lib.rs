@@ -20,6 +20,7 @@ mod prepare_install;
 mod release_pruning;
 pub use prepare_install::InstallRequest;
 pub use prepare_install::update_from_cli;
+pub use prepare_install::update_from_cli_if_stopped;
 mod remote_control_client;
 mod settings;
 pub mod telemetry;
@@ -152,6 +153,7 @@ pub enum UpdateStatus {
     Updated,
     NoUpdate,
     Unsupported,
+    Deferred,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, serde::Deserialize)]
