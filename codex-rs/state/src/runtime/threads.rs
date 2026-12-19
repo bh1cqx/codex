@@ -513,15 +513,11 @@ ON CONFLICT(child_thread_id) DO NOTHING
         let limit = page_size.saturating_add(1);
 
         let mut builder = QueryBuilder::<Sqlite>::new("");
-        push_list_threads_query(&mut builder, filters, relation_filter, limit);
-
-        let check_legacy_units = match filters.sort_key {
-            SortKey::UpdatedAt => true,
-            SortKey::CreatedAt | SortKey::RecencyAt => !filters.update_window.is_unbounded(),
-            SortKey::SectionPosition => false,
-        };
-        let rows = if check_legacy_units {
-            // Keep the indexed common case and detect historical second-unit keys in the same read snapshot.
+        let rows = if matches!(filters.sort_key, SortKey::SectionPosition) {
+            push_list_threads_query(&mut builder, filters, relation_filter, limit);
+            builder.build().fetch_all(self.pool.as_ref()).await?
+        } else {
+            // Read the unit probe and page from one snapshot so a concurrent write cannot change the ordering between them.
             let mut tx = self.pool.begin().await?;
             let mut probe =
                 QueryBuilder::<Sqlite>::new("SELECT EXISTS(SELECT 1 FROM threads WHERE ");
@@ -531,15 +527,10 @@ ON CONFLICT(child_thread_id) DO NOTHING
                 .push_bind(crate::model::MIN_EPOCH_MILLIS)
                 .push(")");
             let legacy: bool = probe.build_query_scalar().fetch_one(&mut *tx).await?;
-            if legacy {
-                builder.reset();
-                push_list_threads_page(&mut builder, filters, relation_filter, limit, true);
-            }
+            push_list_threads_page(&mut builder, filters, relation_filter, limit, legacy);
             let rows = builder.build().fetch_all(&mut *tx).await?;
             tx.commit().await?;
             rows
-        } else {
-            builder.build().fetch_all(self.pool.as_ref()).await?
         };
         let mut items = Vec::with_capacity(rows.len());
         let mut parent_thread_ids = std::collections::HashMap::new();
@@ -2961,7 +2952,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn update_window_pages_mixed_epochs_in_reported_time_order() -> Result<()> {
+    async fn timestamp_pages_use_reported_time_and_id_for_mixed_epoch_units() -> Result<()> {
         let home = unique_temp_dir();
         let db = StateRuntime::init(
             crate::SqliteConfig::new_for_testing(home.as_path().abs()),
@@ -2969,7 +2960,14 @@ mod tests {
         )
         .await?;
         let t = 1_709_164_800_i64;
-        let times = [(t + 1) * 1000 + 999, (t - 2) * 1000, t + 2, t + 1, t];
+        let times = [
+            (t + 1) * 1000 + 999,
+            (t - 2) * 1000,
+            t + 2,
+            t + 1,
+            t,
+            (t + 1) * 1000,
+        ];
         let ids: Vec<_> = (1..=times.len())
             .map(|n| ThreadId::from_u128(n as u128))
             .collect();
@@ -2983,11 +2981,11 @@ mod tests {
                 .await?;
         }
         for (since, before, mut indices) in [
-            (None, None, vec![1, 4, 3, 0, 2]),
-            (Some(t), Some(t + 2), vec![4, 3, 0]),
-            (Some(t + 1), Some(t + 2), vec![3, 0]),
+            (None, None, vec![1, 4, 3, 5, 0, 2]),
+            (Some(t), Some(t + 2), vec![4, 3, 5, 0]),
+            (Some(t + 1), Some(t + 2), vec![3, 5, 0]),
             (None, Some(t), vec![1]),
-            (Some(i64::MIN), Some(i64::MAX), vec![1, 4, 3, 0, 2]),
+            (Some(i64::MIN), Some(i64::MAX), vec![1, 4, 3, 5, 0, 2]),
             (Some(i64::MAX), None, vec![]),
             (None, Some(i64::MIN), vec![]),
             (Some(t), Some(t), vec![]),
