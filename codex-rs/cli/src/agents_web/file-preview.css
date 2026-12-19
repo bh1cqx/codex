@@ -368,9 +368,9 @@
 .preview-empty {
   color: var(--muted);
 }
-#file-preview-content:has(.preview-image) {
-  display: grid;
-  place-items: center;
+#file-preview-content:has(> .preview-image) {
+  display: flex;
+  padding: 0;
   background: var(--canvas);
 }
 .markdown-image-toggle {
@@ -505,11 +505,13 @@ saved-image-loader:not([hidden]) {
   overscroll-behavior: contain;
   background: var(--canvas);
 }
-#recorded-image-area img {
+#recorded-image-area img,
+#file-preview-content > .preview-image {
   flex: none;
   margin: auto;
 }
-#recorded-image-area[data-actual-size] img {
+#recorded-image-area[data-actual-size] img,
+#file-preview-content[data-actual-size] > .preview-image {
   max-width: none;
   max-height: none;
 }
@@ -635,8 +637,14 @@ saved-image-loader:not([hidden]) {
   #file-preview-meta {
     flex-basis: calc(
       100% - var(--file-link-slot, 0px) - var(--file-download-slot, 0px) -
-        var(--file-navigation-slot, 0px)
+        var(--file-navigation-slot, 0px) - var(--file-image-size-slot, 0px)
     );
+  }
+  #file-preview-meta:has(~ #file-preview-image-size:not([hidden])) {
+    --file-image-size-slot: 48px;
+  }
+  #file-preview-image-size > span:first-child {
+    display: none;
   }
   #file-preview-meta:has(~ #file-preview-copy-link:not([hidden])) {
     --file-link-slot: 48px;
@@ -655,6 +663,7 @@ saved-image-loader:not([hidden]) {
     display: none;
   }
   .file-preview-tools:has(#file-preview-find[hidden]) #file-preview-up,
+  #file-preview-image-size,
   #file-preview-copy-link,
   #file-preview-download,
   #file-preview-find {
