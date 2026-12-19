@@ -83,6 +83,7 @@ function childTarget(target, path) {
   delete child.anchor;
   delete child.audioTime;
   delete child.folderPage;
+  delete child.folderFilter;
   delete child.column;
   delete child.endColumn;
   return child;
@@ -293,6 +294,7 @@ function samePreview(a, b) {
     (a.kind !== "directory" ||
       (a.page?.offset === b.page?.offset && a.page?.total === b.page?.total &&
         a.page?.previous === b.page?.previous && a.page?.next === b.page?.next &&
+        a.page?.filter === b.page?.filter &&
         a.entries.length === b.entries.length &&
         a.entries.every(
           (entry, i) =>
@@ -771,6 +773,15 @@ export function installFilePreview({
       wrap.focus({ preventScroll: true });
     }
   });
+  const filterForm = $("folder-filter-form");
+  const filterInput = $("folder-filter");
+  filterForm.onsubmit = (event) => {
+    event.preventDefault();
+    if (!current || filterForm.hidden) return;
+    const target = childTarget(current, current.path);
+    if (filterInput.value) target.folderFilter = filterInput.value;
+    navigate(target);
+  };
   const display = installViewerDisplay(panel, wrap, getPreferences, () => {
     if (source?.kind === "text")
       return wrapReadingPlace(
@@ -1311,9 +1322,9 @@ export function installFilePreview({
       row.append(entryEl);
       list.append(row);
     }
-    return list.childElementCount
-      ? list
-      : node("p", "preview-empty", data.page?.total ? "No entries remain on this page." : "This folder is empty.");
+    if (list.childElementCount) return list;
+    const empty = data.page?.filter ? "No entries match this filter." : "This folder is empty.";
+    return node("p", "preview-empty", data.page?.total ? "No entries remain on this page." : empty);
   }
   function render(restore, revealMatch = !restore) {
     if (!source || !current) return;
@@ -1327,6 +1338,10 @@ export function installFilePreview({
     syncWorktree();
     showLocation(target);
     const page = data.kind === "directory" && data.page;
+    filterForm.hidden = typeof page?.filter !== "string";
+    const clear = $("folder-filter-clear");
+    clear.hidden = !target.folderFilter;
+    if (target.folderFilter) linkTo(clear, childTarget(target, target.path));
     const paging = page && (data.truncated || target.folderPage);
     $("pages").hidden = !paging;
     if (paging) {
@@ -1338,13 +1353,13 @@ export function installFilePreview({
       }
       // A directory can shrink beyond a bookmarked page.
       $("first-page").hidden = Boolean(data.entries.length);
-      if (!data.entries.length) linkTo($("first-page"), childTarget(target, target.path));
+      if (!data.entries.length) linkTo($("first-page"), { ...target, folderPage: undefined });
     }
     const [name, syntax] = previewLanguage(data.name);
     const markdown = data.kind === "text" && syntax === "markdown";
     if ((data.kind === "text" && data.text) ||
         (data.kind === "directory" && data.entries.length)) {
-      const label = data.kind === "directory" ? (paging ? "Find on this page" : "Find in folder") : "Find in file";
+      const label = data.kind === "directory" ? (paging || page?.filter ? "Find on this page" : "Find in folder") : "Find in file";
       if (find.title !== label) {
         find.title = query.placeholder = label;
         for (const control of [find, findForm, query]) control.setAttribute("aria-label", label);
@@ -1354,6 +1369,12 @@ export function installFilePreview({
     goTo.hidden = data.kind !== "text" || !data.text;
     if (goTo.hidden && !lineForm.hidden) setLineForm(false);
     const notes = [];
+    const unsupportedFilter = data.kind === "directory" && target.folderFilter && page?.filter !== target.folderFilter;
+    filterInput.disabled = $("folder-filter-apply").disabled = Boolean(unsupportedFilter);
+    if (unsupportedFilter) {
+      notes.push("This host cannot filter folder names. Showing unfiltered entries.");
+      filterForm.hidden = false;
+    }
     if (data.truncated && !page)
       notes.push(
         data.kind === "directory"
@@ -1376,6 +1397,11 @@ export function installFilePreview({
     else if (paging && data.entries.length)
       description = `Entries ${page.offset + 1}–${page.offset + data.entries.length} of ${page.total}`;
     else if (paging) description = `${page.total} ${page.total === 1 ? "entry" : "entries"}`;
+    if (page?.filter) {
+      if (!paging || !data.entries.length)
+        description = `${page.total} ${page.total === 1 ? "match" : "matches"}`;
+      else description += " matches";
+    }
     $("meta").textContent = [type, previewEncodingLabel(data.encoding), description].filter(Boolean).join(" · ");
     let body, destination, sourceCode;
     function markSource(code, span, columnRange = false) {
@@ -1526,6 +1552,7 @@ export function installFilePreview({
       current?.path === target.path &&
       current?.encoding === target.encoding &&
       current?.folderPage === target.folderPage &&
+      current?.folderFilter === target.folderFilter &&
       current?.threadId === target.threadId &&
       requiresRegularFile(current) === requiresRegularFile(target);
     const changedPosition =
@@ -1573,7 +1600,8 @@ export function installFilePreview({
     $("title").textContent = name;
     showLocation(target);
     $("popout").hidden = detached || !onPopOut;
-    $("pages").hidden = $("modes").hidden = $("download").hidden = true;
+    filterInput.value = target.folderFilter ?? "";
+    filterForm.hidden = $("pages").hidden = $("modes").hidden = $("download").hidden = true;
     $("meta").textContent = "";
     pane.replaceChildren();
     pane.setAttribute("aria-busy", "true");
@@ -1642,7 +1670,7 @@ export function installFilePreview({
         notice(current.lineHash === undefined ? "" : selectionNotice);
         setLineForm(false);
         syncWorktree();
-        $("pages").hidden = $("modes").hidden = $("download").hidden = goTo.hidden = true;
+        filterForm.hidden = $("pages").hidden = $("modes").hidden = $("download").hidden = goTo.hidden = true;
         $("meta").textContent = "";
         pane.replaceChildren();
         problem(error?.message || "Could not open this file.", true);

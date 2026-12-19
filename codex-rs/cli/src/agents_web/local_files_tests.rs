@@ -562,6 +562,97 @@ async fn directory_pages_reach_every_entry_in_both_directions() -> anyhow::Resul
     Ok(())
 }
 
+#[tokio::test]
+async fn directory_filters_match_names_before_paging_and_preserve_native_spelling()
+-> anyhow::Result<()> {
+    let fixture = Fixture::new().await?;
+    let dir = fixture.home.path().join("logs");
+    fs::create_dir(&dir)?;
+    for n in 0..=DIRECTORY_ENTRIES {
+        fs::write(dir.join(format!("field-{n:03} data")), [])?;
+        fs::write(dir.join(format!("alpha {n:03}")), [])?;
+    }
+    let name = "z-Cafe\u{301} Straße";
+    fs::write(dir.join(name), [])?;
+    let read = |cursor: &str, filter: &str| {
+        fixture
+            .post("preview", &dir)
+            .header("X-Codex-Folder-Page", cursor)
+            .header("X-Codex-Folder-Filter", URL_SAFE_NO_PAD.encode(filter))
+    };
+    let all = read("first", "")
+        .send()
+        .await?
+        .error_for_status()?
+        .json::<Value>()
+        .await?;
+    assert_eq!(all["page"]["filter"], "");
+    assert!(
+        !all["entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|row| row["name"] == name)
+    );
+    let query = "CAFÉ STRASSE";
+    let exact = read("first", query)
+        .send()
+        .await?
+        .error_for_status()?
+        .json::<Value>()
+        .await?;
+    assert_eq!(exact["entries"], json!([{"name":name, "kind":"file"}]));
+    assert_eq!(exact["page"]["total"], 1);
+    assert_eq!(exact["page"]["filter"], query);
+    let first = read("first", "FIELD")
+        .send()
+        .await?
+        .error_for_status()?
+        .json::<Value>()
+        .await?;
+    assert_eq!(first["page"]["total"], DIRECTORY_ENTRIES + 1);
+    assert_eq!(
+        first["entries"].as_array().unwrap().len(),
+        DIRECTORY_ENTRIES
+    );
+    let last = read(first["page"]["next"].as_str().unwrap(), "FIELD")
+        .send()
+        .await?
+        .error_for_status()?
+        .json::<Value>()
+        .await?;
+    assert_eq!(last["page"]["offset"], DIRECTORY_ENTRIES);
+    assert_eq!(
+        last["entries"],
+        json!([{"name":format!("field-{DIRECTORY_ENTRIES:03} data"), "kind":"file"}])
+    );
+    let back = read(last["page"]["previous"].as_str().unwrap(), "FIELD")
+        .send()
+        .await?
+        .error_for_status()?
+        .json::<Value>()
+        .await?;
+    assert_eq!(back, first);
+    let empty = read("first", "/")
+        .send()
+        .await?
+        .error_for_status()?
+        .json::<Value>()
+        .await?;
+    assert_eq!(empty["entries"], json!([]));
+    assert_eq!(empty["page"]["total"], 0);
+    let old = fixture
+        .post("preview", &dir)
+        .header("X-Codex-Folder-Page", "first")
+        .send()
+        .await?
+        .error_for_status()?
+        .json::<Value>()
+        .await?;
+    assert!(old["page"].get("filter").is_none());
+    Ok(())
+}
+
 #[cfg(unix)]
 #[tokio::test]
 async fn folder_pages_distinguish_native_names_with_the_same_display_text() -> anyhow::Result<()> {
