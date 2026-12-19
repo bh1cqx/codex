@@ -486,6 +486,83 @@ async fn previews_bounded_utf8_images_and_directories_without_loading_a_daemon()
 }
 
 #[tokio::test]
+async fn directory_pages_reach_every_entry_in_both_directions() -> anyhow::Result<()> {
+    let fixture = Fixture::new().await?;
+    let dir = fixture.home.path().join("reports");
+    fs::create_dir(&dir)?;
+    fs::create_dir(dir.join("z folder"))?;
+    let mut names = vec!["z folder".to_string()];
+    names.extend((0..DIRECTORY_ENTRIES * 2 + 1).map(|n| format!("{n:03} ü & %.txt")));
+    for name in names[1..].iter().rev() {
+        fs::write(dir.join(name), [])?;
+    }
+    let read = |cursor: &str| {
+        fixture
+            .post("preview", &dir)
+            .header("X-Codex-Folder-Page", cursor)
+    };
+    let mut cursor = "first".to_owned();
+    let mut pages = Vec::new();
+    for (n, chunk) in names.chunks(DIRECTORY_ENTRIES).enumerate() {
+        let page = read(&cursor)
+            .send()
+            .await?
+            .error_for_status()?
+            .json::<Value>()
+            .await?;
+        assert_eq!(page["page"]["offset"], n * DIRECTORY_ENTRIES);
+        assert_eq!(page["page"]["total"], names.len());
+        assert_eq!(page["page"]["previous"].is_null(), n == 0);
+        let rows = page["entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|row| row["name"].as_str().unwrap())
+            .collect::<Vec<_>>();
+        assert_eq!(rows, chunk);
+        cursor = page["page"]["next"].as_str().unwrap_or_default().to_owned();
+        pages.push(page);
+    }
+    assert!(cursor.is_empty());
+    for n in (1..pages.len()).rev() {
+        let back = read(pages[n]["page"]["previous"].as_str().unwrap())
+            .send()
+            .await?
+            .error_for_status()?
+            .json::<Value>()
+            .await?;
+        assert_eq!(back, pages[n - 1]);
+    }
+    let next = pages[0]["page"]["next"].as_str().unwrap();
+    fs::remove_file(dir.join(&names[DIRECTORY_ENTRIES - 1]))?;
+    let refreshed = read(next)
+        .send()
+        .await?
+        .error_for_status()?
+        .json::<Value>()
+        .await?;
+    assert_eq!(refreshed["entries"], pages[1]["entries"]);
+    assert_eq!(refreshed["page"]["offset"], DIRECTORY_ENTRIES - 1);
+    for name in &names[DIRECTORY_ENTRIES..] {
+        fs::remove_file(dir.join(name))?;
+    }
+    let empty = read(next)
+        .send()
+        .await?
+        .error_for_status()?
+        .json::<Value>()
+        .await?;
+    assert_eq!(empty["entries"], json!([]));
+    assert_eq!(empty["page"]["total"], DIRECTORY_ENTRIES - 1);
+    assert_eq!(
+        read("bad-page").send().await?.status(),
+        StatusCode::BAD_REQUEST
+    );
+    assert!(fixture.preview(&dir).await?.get("page").is_none());
+    Ok(())
+}
+
+#[tokio::test]
 async fn file_requests_require_the_launch_token_and_download_grants_are_one_use()
 -> anyhow::Result<()> {
     let f = Fixture::new().await?;
