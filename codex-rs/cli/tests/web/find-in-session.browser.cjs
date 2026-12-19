@@ -726,6 +726,19 @@ async function reopenOfflineSearch(browser) {
     await query.press("Enter");
     await dialog.waitFor({ state: "hidden" });
     assert.equal(await page.locator("#messages .message:focus").getAttribute("data-turn-id"), earlier.id);
+    const branch = page.locator('#messages [data-item-id="answer-second"] > .rich');
+    await branch.evaluate(body => {
+      const p = document.createElement("p");
+      p.innerHTML = '<span>Glazed <strong>clay</strong></span><span hidden>private dye</span>' +
+        '<button>Dismiss</button><span> fins</span>';
+      body.append(p, Object.assign(document.createElement("p"), { textContent: "shine" }));
+    });
+    await open.click();
+    await query.fill("glazed clay fins shine");
+    await results.first().waitFor();
+    assert.match(await results.first().innerText(), /Glazed clay fins shine/);
+    await query.fill("private dye");
+    await dialog.getByText("Offline · No matches in loaded messages.").waitFor();
     offline = false;
     await page.waitForFunction(() => document.querySelector("#connection").dataset.state === "connected");
     await open.click();
