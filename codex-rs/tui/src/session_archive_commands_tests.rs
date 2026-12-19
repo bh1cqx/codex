@@ -468,12 +468,19 @@ async fn export_rejects_changed_history_and_uses_server_display_settings() -> co
                             json!({"data":[{"id":"newer"}],"nextCursor":"prior","backwardsCursor":"last",
                                 "itemsRevision":if changed && boundaries == 2 {"after"} else {"before"}})
                         }
-                        Some(TurnItemsView::Full) if params.cursor.is_none() => json!({
-                            "data":[{"id":"newer","status":"completed","items":[{"type":"reasoning",
-                                "id":"r","summary":[],"content":["detailed reasoning"]},
-                                {"type":"agentMessage","id":"a","text":"**Finished**"}]}],
-                            "nextCursor":"prior"
-                        }),
+                        Some(TurnItemsView::Full) if params.cursor.is_none() => {
+                            assert!(params.defer_images && params.omit_audio_data);
+                            json!({
+                                "data":[{"id":"newer","status":"completed","items":[
+                                    {"type":"userMessage","id":"mixed","content":[{"type":"audio"},
+                                    {"type":"text","text":"Review the media."},
+                                    {"type":"image","imageRef":{"turnId":"newer","itemId":"mixed","index":2}}]},
+                                    {"type":"reasoning",
+                                    "id":"r","summary":[],"content":["detailed reasoning"]},
+                                    {"type":"agentMessage","id":"a","text":"**Finished**"}]}],
+                                "nextCursor":"prior"
+                            })
+                        }
                         Some(TurnItemsView::Full) if params.cursor.as_deref() == Some("prior") => {
                             json!({
                                 "data":[{"id":"older","status":"failed","error":{"message":"Recorded failure"},"items":[]}],
@@ -492,6 +499,7 @@ async fn export_rejects_changed_history_and_uses_server_display_settings() -> co
     for show_raw in [false, true] {
         let markdown = export_session(&mut server, temp.path(), &id.to_string()).await?;
         assert!(markdown.contains("Recorded failure"));
+        assert!(markdown.contains("[Audio #1]\nReview the media.\n[Image #1]"));
         assert!(markdown.ends_with("## Assistant\n\n**Finished**\n"));
         assert_eq!(markdown.contains("detailed reasoning"), show_raw);
     }
