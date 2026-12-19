@@ -108,23 +108,20 @@ fn kind(m: &Metadata) -> &'static str {
         "other"
     }
 }
-pub(super) fn listing(file: &File, path: &Path) -> io::Result<(Vec<Entry>, bool)> {
+pub(super) fn listing(file: &File, path: &Path, page: &mut DirectoryListing) -> io::Result<()> {
     let (canonical, _locks) = directory_path(path)?;
     same_file(file, &canonical)?;
-    let mut entries = Vec::new();
     for item in std::fs::read_dir(canonical)? {
         let entry = item?;
-        if entries.len() == DIRECTORY_ENTRIES {
-            sort_entries(&mut entries);
-            return Ok((entries, true));
+        if page.full_legacy_page() {
+            break;
         }
-        entries.push(Entry {
-            name: entry.file_name().to_string_lossy().into_owned(),
+        page.push(Entry {
+            name: entry.file_name(),
             kind: kind(&std::fs::symlink_metadata(entry.path())?),
         });
     }
-    sort_entries(&mut entries);
-    Ok((entries, false))
+    Ok(())
 }
 fn same_file(selected: &File, path: &Path) -> io::Result<()> {
     use windows_sys::Win32::Storage::FileSystem::BY_HANDLE_FILE_INFORMATION;
