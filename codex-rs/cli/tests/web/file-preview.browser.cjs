@@ -998,6 +998,39 @@ async function verify(browser, width, capture = async () => {}) {
     await detached.goto(recordingPreview.href);
     await preview.getByText("Download this file to open it in a compatible application.").waitFor();
     assert.equal(await preview.locator("audio").count(), 0);
+    const picture = await detached.evaluate(() => {
+      const canvas = document.createElement("canvas");
+      canvas.width = 1800;
+      canvas.height = 1200;
+      return canvas.toDataURL("image/png");
+    });
+    const imagePath = folder + "/diagram.png";
+    await detached.route("**/local-file/preview", (route) => {
+      assert.equal(route.request().postDataJSON().path, imagePath);
+      return route.fulfill({ json: {
+        path: imagePath, name: "diagram.png", kind: "image", truncated: false, dataUrl: picture,
+        size: Buffer.from(picture.split(",")[1], "base64").length,
+      } });
+    });
+    recordingPreview.searchParams.set("file", imagePath);
+    await detached.goto(recordingPreview.href);
+    await detached.locator("#file-preview-meta").filter({ hasText: "1800 × 1200 px" }).waitFor();
+    const picturePane = detached.locator("#file-preview-content");
+    const img = picturePane.getByRole("img", { name: "diagram.png" });
+    const fitted = await img.boundingBox();
+    const space = await picturePane.boundingBox();
+    assert(fitted.width <= space.width && fitted.height <= space.height);
+    await open(detached.getByRole("button", { name: "Actual size", exact: true }));
+    const actual = await img.boundingBox();
+    assert.equal(actual.width, 1800);
+    assert.equal(actual.height, 1200);
+    assert(await picturePane.evaluate((e) => {
+      e.scrollTo(e.scrollWidth, e.scrollHeight);
+      return e.scrollLeft > 0 && e.scrollTop > 0;
+    }));
+    await open(detached.getByRole("button", { name: "Fit to screen", exact: true }));
+    assert.equal((await img.boundingBox()).width, fitted.width);
+    assert.deepEqual(await picturePane.evaluate((e) => [e.scrollLeft, e.scrollTop]), [0, 0]);
     await detached.close();
     assert.equal(
       await page.evaluate(
