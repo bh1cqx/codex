@@ -14,6 +14,7 @@ use axum::response::IntoResponse;
 use axum::response::Response;
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use caseless::Caseless;
 use codex_websocket_auth::authorize_upgrade;
 use http::HeaderMap;
 use http::HeaderValue;
@@ -43,6 +44,7 @@ use std::time::Duration;
 use std::time::Instant;
 use tokio::sync::Semaphore;
 use tokio::sync::mpsc;
+use unicode_normalization::UnicodeNormalization;
 
 #[path = "local_file_watch.rs"]
 pub(super) mod watch;
@@ -160,8 +162,7 @@ impl Target {
         self,
         encoding: Option<Encoding>,
         accepts_wav: bool,
-        known: Option<&HeaderValue>,
-        directory_page: Option<&HeaderValue>,
+        headers: &HeaderMap,
     ) -> Result<Response, Failure> {
         let Self {
             path,
@@ -169,8 +170,11 @@ impl Target {
             mut file,
             metadata,
         } = self;
+        let known = headers.get(PREVIEW_REVISION_HEADER);
         if metadata.is_dir() {
-            let mut listing = DirectoryListing::new(directory_page)?;
+            let directory_page = headers.get("x-codex-folder-page");
+            let mut listing =
+                DirectoryListing::new(directory_page, headers.get("x-codex-folder-filter"))?;
             platform::listing(&file, &path, &mut listing)?;
             let mut data = json!({"path":path,"name":name,"kind":"directory","size":null,
                 "truncated":listing.total > listing.entries.len(),"entries":listing.entries});
@@ -301,13 +305,31 @@ struct DirectoryListing {
     paged: bool,
     backwards: bool,
     boundary: Option<(bool, Vec<u8>)>,
+    filter: Option<String>,
+    folded_filter: String,
+}
+
+fn fold_name(value: &str) -> String {
+    value.nfd().default_case_fold().nfd().collect()
 }
 
 impl DirectoryListing {
-    fn new(page: Option<&HeaderValue>) -> Result<Self, Failure> {
+    fn new(page: Option<&HeaderValue>, filter: Option<&HeaderValue>) -> Result<Self, Failure> {
         let mut listing = Self::default();
         let Some(page) = page else { return Ok(listing) };
         listing.paged = true;
+        if let Some(encoded) = filter {
+            let invalid = || Failure(StatusCode::BAD_REQUEST, "Invalid folder name filter.");
+            if encoded.len() > MAX_PATH_BYTES {
+                return Err(invalid());
+            }
+            let bytes = URL_SAFE_NO_PAD
+                .decode(encoded.as_bytes())
+                .map_err(|_| invalid())?;
+            let query = String::from_utf8(bytes).map_err(|_| invalid())?;
+            listing.folded_filter = fold_name(&query);
+            listing.filter = Some(query);
+        }
         if page == "first" {
             return Ok(listing);
         }
@@ -334,6 +356,11 @@ impl DirectoryListing {
     }
 
     fn push(&mut self, name: &OsStr, kind: &'static str) {
+        if !self.folded_filter.is_empty()
+            && !fold_name(&name.to_string_lossy()).contains(&self.folded_filter)
+        {
+            return;
+        }
         self.total += 1;
         let key = (kind != "directory", name.as_encoded_bytes());
         if let Some((group, name)) = &self.boundary {
@@ -388,7 +415,12 @@ impl DirectoryListing {
             .last()
             .filter(|_| self.start + self.entries.len() < self.total)
             .map(|row| row.cursor('n'));
-        json!({"offset":self.start,"total":self.total,"previous":previous,"next":next})
+        let mut page =
+            json!({"offset":self.start,"total":self.total,"previous":previous,"next":next});
+        if let Some(filter) = &self.filter {
+            page["filter"] = json!(filter);
+        }
+        page
     }
 }
 
@@ -650,12 +682,7 @@ pub(super) async fn preview(
         let accepts_wav = headers
             .get("x-codex-preview-audio")
             .is_some_and(|value| value == "wav");
-        target.preview(
-            encoding,
-            accepts_wav,
-            headers.get(PREVIEW_REVISION_HEADER),
-            headers.get("x-codex-folder-page"),
-        )
+        target.preview(encoding, accepts_wav, &headers)
     })
     .await
     .map_err(|_| internal())?
