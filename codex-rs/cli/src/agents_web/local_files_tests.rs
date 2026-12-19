@@ -391,6 +391,7 @@ async fn adjacent_text_pages_reconstruct_each_encoding_in_both_directions() -> a
                     .json::<Value>()
                     .await?;
                 let page = &body["textPage"];
+                assert_eq!(page["total"], bytes.len().to_string());
                 let start = page["start"].as_str().unwrap().parse::<usize>()?;
                 let end = page["end"].as_str().unwrap().parse::<usize>()?;
                 assert!(start < end && end - start <= budget);
