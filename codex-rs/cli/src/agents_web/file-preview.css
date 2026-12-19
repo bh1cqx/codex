@@ -284,7 +284,8 @@
   color: var(--error);
 }
 #file-preview-retry,
-#file-preview-more {
+#file-preview-more,
+#file-preview-position {
   margin-inline-start: 8px;
 }
 #file-preview-content {
@@ -706,5 +707,14 @@ saved-image-loader:not([hidden]) {
   }
   #file-preview:has(#file-preview-find-form:not([hidden])) #file-preview-content {
     padding-block: 4px;
+  }
+}
+@media (max-height: 30rem) and (min-width: 30rem) {
+  #file-preview-notice:has(#file-preview-position:not([hidden])) {
+    display: flex;
+    align-items: center;
+  }
+  #file-preview-notice button {
+    flex: none;
   }
 }
