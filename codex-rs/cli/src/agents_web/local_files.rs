@@ -27,6 +27,8 @@ use serde_json::json;
 use sha2::Digest;
 use sha2::Sha256;
 use std::collections::HashMap;
+use std::ffi::OsStr;
+use std::ffi::OsString;
 use std::fmt::Write as _;
 use std::fs::File;
 use std::fs::Metadata;
@@ -159,6 +161,7 @@ impl Target {
         encoding: Option<Encoding>,
         accepts_wav: bool,
         known: Option<&HeaderValue>,
+        directory_page: Option<&HeaderValue>,
     ) -> Result<Response, Failure> {
         let Self {
             path,
@@ -167,13 +170,14 @@ impl Target {
             metadata,
         } = self;
         if metadata.is_dir() {
-            let (entries, truncated) = platform::listing(&file, &path)?;
-            return preview_response(
-                json!({"path":path,"name":name,"kind":"directory","size":null,"truncated":truncated,"entries":entries}),
-                known,
-                None,
-                |_| {},
-            );
+            let mut listing = DirectoryListing::new(directory_page)?;
+            platform::listing(&file, &path, &mut listing)?;
+            let mut data = json!({"path":path,"name":name,"kind":"directory","size":null,
+                "truncated":listing.total > listing.entries.len(),"entries":listing.entries});
+            if directory_page.is_some() {
+                data["page"] = listing.page();
+            }
+            return preview_response(data, known, None, |_| {});
         }
         let mut bytes = preview_prefix(&mut file)?;
         let size = metadata.len();
@@ -264,12 +268,115 @@ pub(super) async fn can_preview_text(path: PathBuf, encoding: Encoding) -> bool 
 
 #[derive(Serialize)]
 struct Entry {
-    name: String,
+    #[serde(serialize_with = "display_name")]
+    name: OsString,
     kind: &'static str,
 }
 
-fn sort_entries(entries: &mut [Entry]) {
-    entries.sort_by(|a, b| (a.kind != "directory", &a.name).cmp(&(b.kind != "directory", &b.name)));
+fn display_name<S: serde::Serializer>(name: &OsStr, serializer: S) -> Result<S::Ok, S::Error> {
+    serializer.serialize_str(&name.to_string_lossy())
+}
+
+impl Entry {
+    fn key(&self) -> (bool, &[u8]) {
+        (self.kind != "directory", self.name.as_encoded_bytes())
+    }
+
+    fn cursor(&self, direction: char) -> String {
+        let group = if self.kind == "directory" { 'd' } else { 'f' };
+        format!(
+            "{direction}{group}{}",
+            URL_SAFE_NO_PAD.encode(self.name.as_encoded_bytes())
+        )
+    }
+}
+
+#[derive(Default)]
+struct DirectoryListing {
+    entries: Vec<Entry>,
+    total: usize,
+    start: usize,
+    paged: bool,
+    backwards: bool,
+    boundary: Option<(bool, Vec<u8>)>,
+}
+
+impl DirectoryListing {
+    fn new(page: Option<&HeaderValue>) -> Result<Self, Failure> {
+        let mut listing = Self::default();
+        let Some(page) = page else { return Ok(listing) };
+        listing.paged = true;
+        if page == "first" {
+            return Ok(listing);
+        }
+        let invalid = || Failure(StatusCode::BAD_REQUEST, "Invalid folder page.");
+        let page = page.as_bytes();
+        let [direction @ (b'p' | b'n'), group @ (b'd' | b'f'), name @ ..] = page else {
+            return Err(invalid());
+        };
+        if name.is_empty() || name.len() > MAX_PATH_BYTES {
+            return Err(invalid());
+        }
+        let name = URL_SAFE_NO_PAD.decode(name).map_err(|_| invalid())?;
+        listing.backwards = *direction == b'p';
+        listing.boundary = Some((*group == b'f', name));
+        Ok(listing)
+    }
+
+    fn full_legacy_page(&mut self) -> bool {
+        if !self.paged && self.entries.len() == DIRECTORY_ENTRIES {
+            self.total += 1;
+            return true;
+        }
+        false
+    }
+
+    fn push(&mut self, entry: Entry) {
+        self.total += 1;
+        let key = entry.key();
+        if let Some((group, name)) = &self.boundary {
+            let boundary = (*group, name.as_slice());
+            if self.backwards && key >= boundary {
+                return;
+            }
+            if !self.backwards && key <= boundary {
+                self.start += 1;
+                return;
+            }
+        }
+        // Keep the nearest page of entries on the requested side of the cursor.
+        let mut index = self.entries.partition_point(|row| row.key() < key);
+        if self.entries.len() == DIRECTORY_ENTRIES {
+            if self.backwards {
+                self.start += 1;
+                if index == 0 {
+                    return;
+                }
+                self.entries.remove(0);
+                index -= 1;
+            } else {
+                if index == DIRECTORY_ENTRIES {
+                    return;
+                }
+                self.entries.pop();
+            }
+        }
+        self.entries.insert(index, entry);
+    }
+
+    fn page(&self) -> Value {
+        let previous = self
+            .entries
+            .first()
+            .filter(|_| self.start > 0)
+            .map(|row| row.cursor('p'));
+        let next = self
+            .entries
+            .last()
+            .filter(|_| self.start + self.entries.len() < self.total)
+            .map(|row| row.cursor('n'));
+        json!({"offset":self.start,"total":self.total,"previous":previous,"next":next})
+    }
 }
 
 fn unsupported() -> io::Error {
@@ -530,7 +637,12 @@ pub(super) async fn preview(
         let accepts_wav = headers
             .get("x-codex-preview-audio")
             .is_some_and(|value| value == "wav");
-        target.preview(encoding, accepts_wav, headers.get(PREVIEW_REVISION_HEADER))
+        target.preview(
+            encoding,
+            accepts_wav,
+            headers.get(PREVIEW_REVISION_HEADER),
+            headers.get("x-codex-folder-page"),
+        )
     })
     .await
     .map_err(|_| internal())?
