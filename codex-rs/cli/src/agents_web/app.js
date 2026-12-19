@@ -9374,7 +9374,13 @@ function markdown(text, documentTarget, citations, ranges = false, tail, fileEnv
     inlineText(parent, part, documentTarget, true, citations, ranges, fileEnvironment);
   const body = el("div", "rich");
   const lines = String(text || "").split(/\r?\n/);
-  let paragraph, quote;
+  function heading(level) {
+    const node = el(`h${Math.min(6, level + 2)}`);
+    node.dir = "auto";
+    node.dataset.markdownLevel = String(level);
+    return node;
+  }
+  let paragraph, paragraphStart, quote;
   const lists = [];
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i];
@@ -9491,12 +9497,16 @@ function markdown(text, documentTarget, citations, ranges = false, tail, fileEnv
       }
       continue;
     }
-    const heading = /^(#{1,6})\s+(.+?)(?:\s+#+)?$/.exec(line);
-    if (heading) {
-      const node = el(`h${Math.min(6, heading[1].length + 2)}`);
-      node.dir = "auto";
-      node.dataset.markdownLevel = String(heading[1].length);
-      inline(node, heading[2]);
+    const atx = /^ {0,3}(#{1,6})[ \t]+(.+?)(?:[ \t]+#+)?[ \t]*$/.exec(line);
+    const underline = paragraph && /^ {0,3}(=+|-+)[ \t]*$/.exec(line);
+    if (underline && !/^(?: {4}| {0,3}\t)/.test(lines[paragraphStart])) {
+      const node = heading(underline[1][0] === "=" ? 1 : 2);
+      while (paragraph.firstChild) node.append(paragraph.firstChild);
+      paragraph.replaceWith(node);
+      paragraph = null;
+    } else if (atx) {
+      const node = heading(atx[1].length);
+      inline(node, atx[2]);
       body.append(node);
       paragraph = null;
     } else if (
@@ -9507,6 +9517,7 @@ function markdown(text, documentTarget, citations, ranges = false, tail, fileEnv
     } else {
       if (!paragraph) {
         paragraph = el("p");
+        paragraphStart = i;
         paragraph.dir = "auto";
         body.append(paragraph);
       } else paragraph.append("\n");
