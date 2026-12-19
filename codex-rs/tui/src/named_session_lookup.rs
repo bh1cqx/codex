@@ -83,6 +83,8 @@ pub(super) async fn lookup(
             loop {
                 let response = app_server
                     .thread_list(ThreadListParams {
+                        updated_since: None,
+                        updated_before: None,
                         include_attached_threads: false,
                         current_account_only: false,
                         included_thread_ids: None,

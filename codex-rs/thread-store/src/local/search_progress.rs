@@ -11,7 +11,7 @@ use super::verified_snippet;
 use codex_protocol::ThreadId;
 use codex_rollout::RolloutSearchCandidate;
 use codex_rollout::RolloutSnippetMatcher;
-use codex_rollout::state_db::list_threads_db;
+use codex_rollout::state_db::list_threads_db_with_window;
 use std::collections::HashMap;
 use std::collections::HashSet;
 use tokio::sync::mpsc;
@@ -72,7 +72,7 @@ impl SearchProgressContext<'_, '_> {
                 .params
                 .include_attached_threads
                 .then_some(codex_state::ThreadRelationFilter::IncludeAttached);
-            let Some(page) = list_threads_db(
+            let Some(page) = list_threads_db_with_window(
                 Some(db),
                 db.sqlite(),
                 ids.len(),
@@ -88,6 +88,7 @@ impl SearchProgressContext<'_, '_> {
                 /*section*/ None,
                 /*project_id*/ None,
                 /*search_term*/ None,
+                self.params.update_window,
             )
             .await
             else {
