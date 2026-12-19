@@ -1,3 +1,4 @@
+use super::Query;
 use super::list_sessions;
 use crate::app_server_session::AppServerSession;
 use crate::app_server_session::ThreadParamsMode;
@@ -93,7 +94,13 @@ async fn merges_short_pages_and_falls_back_only_for_an_older_source_enum() -> co
                     }
                     calls
                 });
-                let got = list_sessions(&mut server, archived, Some("notes".into()), limit).await?;
+                let got = list_sessions(
+                    &mut server,
+                    archived,
+                    &Query::Titles(Some("notes".into())),
+                    limit,
+                )
+                .await?;
                 let ids: Vec<_> = got
                     .iter()
                     .map(|s| s.id[24..].parse::<usize>().unwrap())
@@ -115,6 +122,110 @@ async fn merges_short_pages_and_falls_back_only_for_an_older_source_enum() -> co
             }
         }
     }
+    Ok(())
+}
+
+#[tokio::test]
+async fn content_search_keeps_server_snippets_with_their_threads() -> color_eyre::Result<()> {
+    use codex_app_server_protocol::ThreadSearchSortKey;
+
+    for (legacy, archived) in [(false, false), (true, true)] {
+        let (client, mut requests, _events) = CloudClient::channel(2);
+        let mut server = AppServerSession::new(
+            crate::backend_id::BackendId::new(),
+            AppServerClient::Cloud(client),
+            ThreadParamsMode::Remote,
+        );
+        let job = tokio::spawn(async move {
+            let mut calls = 0;
+            while let Some(command) = requests.recv().await {
+                let CloudOperation::Request(rpc) = command.operation else {
+                    panic!("expected only searches")
+                };
+                let ClientRequest::ThreadSearch { params, .. } = *rpc else {
+                    panic!("no title search or history reads")
+                };
+                assert_eq!(params.archived, Some(archived));
+                assert_eq!(params.search_term, "deep sample");
+                assert_eq!(params.sort_key, Some(ThreadSearchSortKey::UpdatedAt));
+                assert_eq!(params.sort_direction, Some(SortDirection::Desc));
+                assert!(!params.include_attached_threads && !params.current_account_only);
+                let kinds = params.source_kinds.unwrap();
+                let combined = kinds.contains(&ThreadSourceKind::Interactive);
+                let first = params.cursor.is_none();
+                let response = if combined && legacy {
+                    Err(JSONRPCErrorError {
+                        code: -32600,
+                        message: "Invalid request: unknown variant `interactive`, expected `cli`"
+                            .into(),
+                        data: None,
+                    })
+                } else {
+                    let (id, updated, src, next) =
+                        if (combined && first) || (legacy && kinds.is_empty()) {
+                            (1, 9, json!({"custom":"atlas"}), combined.then_some("next"))
+                        } else {
+                            (2, 8, json!("exec"), None)
+                        };
+                    Ok(
+                        json!({"data":[{"thread":row(id,updated,src),"snippet":format!("deep sample {id} 🧭")}],"nextCursor":next}),
+                    )
+                };
+                calls += 1;
+                command.response.send(Ok(response)).unwrap();
+            }
+            calls
+        });
+        let got = list_sessions(
+            &mut server,
+            archived,
+            &Query::Content("deep sample".into()),
+            Some(2),
+        )
+        .await?;
+        assert_eq!(got.len(), 2);
+        for (i, row) in got.iter().enumerate() {
+            assert_eq!(row.preview, "original preview");
+            assert_eq!(row.snippet, Some(format!("deep sample {} 🧭", i + 1)));
+        }
+        drop(server);
+        assert_eq!(job.await?, if legacy { 3 } else { 2 });
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn unsupported_content_search_does_not_become_a_title_search() -> color_eyre::Result<()> {
+    let (client, mut requests, _events) = CloudClient::channel(1);
+    let mut server = AppServerSession::new(
+        crate::backend_id::BackendId::new(),
+        AppServerClient::Cloud(client),
+        ThreadParamsMode::Remote,
+    );
+    let job = tokio::spawn(async move {
+        let req = requests.recv().await.unwrap();
+        let CloudOperation::Request(rpc) = req.operation else {
+            panic!("expected a content search request");
+        };
+        assert!(matches!(*rpc, ClientRequest::ThreadSearch { .. }));
+        req.response
+            .send(Ok(Err(JSONRPCErrorError {
+                code: -32601,
+                message: "Method not found".to_string(),
+                data: None,
+            })))
+            .unwrap();
+        assert!(requests.recv().await.is_none());
+    });
+    let err = list_sessions(&mut server, false, &Query::Content("match".into()), None)
+        .await
+        .unwrap_err();
+    assert!(
+        err.to_string()
+            .contains("does not support saved conversation content search")
+    );
+    drop(server);
+    job.await?;
     Ok(())
 }
 
@@ -145,7 +256,7 @@ async fn ignores_children_duplicates_and_empty_pages_and_rejects_repeated_cursor
                 command.response.send(Ok(Ok(response))).unwrap();
             }
         });
-        let result = list_sessions(&mut server, false, None, None).await;
+        let result = list_sessions(&mut server, false, &Query::Titles(None), None).await;
         if cycle {
             assert!(result.unwrap_err().to_string().contains("repeated"));
         } else {
