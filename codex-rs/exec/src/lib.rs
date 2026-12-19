@@ -2511,6 +2511,8 @@ async fn resolve_resume_thread_id(
                 ClientRequest::ThreadList {
                     request_id: RequestId::Integer(0),
                     params: ThreadListParams {
+                        updated_since: None,
+                        updated_before: None,
                         include_attached_threads: false,
                         current_account_only: true,
                         included_thread_ids: None,
@@ -2602,6 +2604,8 @@ async fn resolve_resume_thread_id(
             ClientRequest::ThreadList {
                 request_id: RequestId::Integer(0),
                 params: ThreadListParams {
+                    updated_since: None,
+                    updated_before: None,
                     include_attached_threads: false,
                     current_account_only: false,
                     included_thread_ids: None,
