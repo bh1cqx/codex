@@ -428,6 +428,7 @@ pub struct ListThreadsParams {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum ThreadSearchSourceKind {
+    Interactive,
     Cli,
     VsCode,
     Exec,
@@ -444,6 +445,7 @@ impl ThreadSearchSourceKind {
     /// Determine whether a stored session source belongs to this category.
     pub fn matches(self, source: &SessionSource) -> bool {
         match self {
+            Self::Interactive => codex_rollout::INTERACTIVE_SESSION_SOURCES.contains(source),
             Self::Cli => matches!(source, SessionSource::Cli),
             Self::VsCode => matches!(source, SessionSource::VSCode),
             Self::Exec => matches!(source, SessionSource::Exec),
