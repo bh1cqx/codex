@@ -114,6 +114,7 @@
 }
 #diff-find-form,
 #file-preview-find-form,
+#file-preview-folder-filter-form,
 #file-preview-line-form {
   flex: none;
   display: flex;
@@ -532,6 +533,15 @@ saved-image-loader:not([hidden]) {
   min-height: 0;
   object-fit: contain;
 }
+#file-preview-folder-filter {
+  flex: 1 1 8em;
+  min-width: 0;
+}
+#file-preview-folder-filter-clear {
+  display: inline-flex;
+  align-items: center;
+  color: var(--link);
+}
 #file-preview-pages {
   display: flex;
   align-items: center;
@@ -590,6 +600,8 @@ saved-image-loader:not([hidden]) {
   #file-preview-heading-select,
   #file-preview-up,
   #file-preview-pages a,
+  #file-preview-folder-filter,
+  #file-preview-folder-filter-clear,
   .preview-entries a {
     min-height: 44px;
   }
