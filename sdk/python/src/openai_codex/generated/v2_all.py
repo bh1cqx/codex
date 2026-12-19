@@ -7155,6 +7155,7 @@ class ThreadSource(str, Enum):
 
 
 class ThreadSourceKind(Enum):
+    interactive = "interactive"
     cli = "cli"
     vscode = "vscode"
     exec = "exec"
