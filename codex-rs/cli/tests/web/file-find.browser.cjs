@@ -161,6 +161,8 @@ async function verify(browser, mobile, detached) {
       ]);
       if (mobile) await popup.setViewportSize(page.viewportSize());
       page = popup;
+      // Connecting the popup can replace its initial preview and clear the selection.
+      await page.locator('#connection[data-state="connected"]').waitFor({ state: "attached" });
     }
     const panel = page.locator("#file-preview"),
       pane = page.locator("#file-preview-content");
