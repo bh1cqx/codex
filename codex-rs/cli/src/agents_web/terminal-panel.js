@@ -875,7 +875,20 @@ function installOutputFind(dialog, field, { current, prepare, reveal, changed })
     before.textContent = (start - lineStart > 96 ? "…" : "") + prefix;
     word.textContent = matched;
     after.textContent = suffix + (lineEnd - end > 96 ? "…" : "");
-    reveal(text, start, end);
+    // Refining a query can keep the same start on the same wrapped line.
+    const last = search.position;
+    const style = getComputedStyle(field);
+    if (last?.start === start && field.clientWidth === last.width && field.clientHeight === last.height &&
+        field.scrollHeight === last.scrollHeight && style.font === last.font && style.lineHeight === last.lineHeight) {
+      field.setSelectionRange(start, end);
+      field.scrollTop = last.top;
+    } else {
+      reveal(text, start, end);
+      search.position = {
+        start, top: field.scrollTop, width: field.clientWidth, height: field.clientHeight,
+        scrollHeight: field.scrollHeight, font: style.font, lineHeight: style.lineHeight,
+      };
+    }
     changed();
   }
   function searchText() {
