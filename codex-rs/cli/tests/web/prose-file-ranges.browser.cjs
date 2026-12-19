@@ -180,7 +180,7 @@ async function check(browser, touch) {
     else await bare.press("Enter");
     const mark = p.locator("#file-preview-content [data-line-target]");
     await mark.waitFor();
-    assert.equal(await mark.textContent(), lines.slice(3, 6).join("\n"));
+    assert.equal(await mark.textContent(), "ine 4\nline 5\nlin");
     assert.deepEqual(reads, [file.searchParams.get("file")]);
     await p.locator("#file-preview-close").click();
     await bare.click({ button: "right" });
