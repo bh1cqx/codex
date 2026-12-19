@@ -535,7 +535,12 @@ mod tests {
                         json!({"id":41,"error":{"code":-32000,"message":UNAVAILABLE}})
                     );
                     assert!(watch.next().await.is_none());
-                    assert!(Target::open(file.clone()).unwrap().preview(None).is_ok());
+                    assert!(
+                        Target::open(file.clone())
+                            .unwrap()
+                            .preview(None, false)
+                            .is_ok()
+                    );
                 }
             }
             anyhow::Ok(())
