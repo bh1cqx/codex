@@ -538,7 +538,7 @@ mod tests {
                     assert!(
                         Target::open(file.clone())
                             .unwrap()
-                            .preview(None, false)
+                            .preview(None, false, None)
                             .is_ok()
                     );
                 }
