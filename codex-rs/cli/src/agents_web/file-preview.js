@@ -579,26 +579,31 @@ export function rasterMime(header) {
   return null;
 }
 
-// Limit inline raster data to 4 MiB before base64 expansion.
-export function rasterUrl(value) {
+// Limit local inline media to 4 MiB before base64 expansion.
+function previewMediaHeader(value, pattern) {
   if (
     typeof value !== "string" ||
     value.length > Math.ceil((4 * 1024 ** 2) / 3) * 4 + 32
   )
     return null;
-  if (
-    !/^data:image\/(?:png|jpeg|gif|webp);base64,[A-Za-z0-9+/]+={0,2}$/.test(
-      value,
-    )
-  )
-    return null;
+  if (!pattern.test(value)) return null;
   const start = value.indexOf(",") + 1;
   const length = value.length - start;
   const padding = value.endsWith("==") ? 2 : value.endsWith("=") ? 1 : 0;
   if (length < 16 || length % 4 || (length / 4) * 3 - padding > 4 * 1024 ** 2)
     return null;
-  const mime = rasterMime(atob(value.slice(start, start + 16)));
+  return atob(value.slice(start, start + 16));
+}
+
+export function rasterUrl(value) {
+  const header = previewMediaHeader(value, /^data:image\/(?:png|jpeg|gif|webp);base64,[A-Za-z0-9+/]+={0,2}$/);
+  const mime = header && rasterMime(header);
   return mime && value.startsWith(`data:${mime};`) ? value : null;
+}
+
+function waveUrl(value) {
+  const header = previewMediaHeader(value, /^data:audio\/wav;base64,[A-Za-z0-9+/]+={0,2}$/);
+  return header?.startsWith("RIFF") && header.slice(8) === "WAVE" ? value : null;
 }
 
 let activeInlineImage;
@@ -1291,14 +1296,7 @@ export function installFilePreview({
     $("download").hidden = false;
     $("download").title = $("download-label").textContent =
       data.kind === "directory" ? "Download folder" : "Download file";
-    const type =
-      data.kind === "directory"
-        ? "Folder"
-        : data.kind === "binary" || data.kind === "image"
-          ? data.kind === "image"
-            ? "Image"
-            : "Binary file"
-          : name;
+    const type = { directory: "Folder", binary: "Binary file", image: "Image", audio: "WAV audio" }[data.kind] ?? name;
     const detail =
       data.kind === "directory"
         ? `${data.entries.length}${data.truncated ? "+" : ""} ${data.entries.length === 1 && !data.truncated ? "entry" : "entries"}`
@@ -1314,7 +1312,7 @@ export function installFilePreview({
       return markLines(code, span, position.line);
     }
     if (data.kind === "directory") body = directory(data, target);
-    else if (data.kind === "binary" || data.kind === "image") {
+    else if (data.kind !== "text") {
       body = node(
         "p",
         "preview-empty",
@@ -1329,6 +1327,15 @@ export function installFilePreview({
         image.onerror = () => image.replaceWith(fallback);
         image.src = url;
         body = image;
+      } else if (data.kind === "audio" && waveUrl(data.dataUrl)) {
+        const fallback = body;
+        const player = node("audio", "preview-audio");
+        player.controls = true;
+        player.preload = "none";
+        player.setAttribute("aria-label", data.name);
+        player.onerror = () => player.replaceWith(fallback);
+        player.src = data.dataUrl;
+        body = player;
       }
     } else if (markdown && mode === "rendered") {
       body = renderMarkdown(data.text, target);
@@ -1515,7 +1522,7 @@ export function installFilePreview({
         if (
           !data ||
           typeof data.name !== "string" ||
-          !["text", "binary", "image", "directory"].includes(data.kind) ||
+          !["text", "binary", "image", "audio", "directory"].includes(data.kind) ||
           (data.kind === "text" && typeof data.text !== "string") ||
           (data.kind === "directory" && !Array.isArray(data.entries))
         )
