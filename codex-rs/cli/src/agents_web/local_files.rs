@@ -339,6 +339,20 @@ fn fold_name(value: &str) -> String {
     value.nfd().default_case_fold().nfd().collect()
 }
 
+fn matches_name(name: &OsStr, folded_filter: &str) -> bool {
+    if folded_filter.is_empty() {
+        return true;
+    }
+    let bytes = name.as_encoded_bytes();
+    if bytes.is_ascii() {
+        let query = folded_filter.as_bytes();
+        return bytes
+            .windows(query.len())
+            .any(|part| part.eq_ignore_ascii_case(query));
+    }
+    fold_name(&name.to_string_lossy()).contains(folded_filter)
+}
+
 impl DirectoryListing {
     fn new(page: Option<&HeaderValue>, filter: Option<&HeaderValue>) -> Result<Self, Failure> {
         let mut listing = Self::default();
@@ -382,9 +396,7 @@ impl DirectoryListing {
     }
 
     fn push(&mut self, name: &OsStr, kind: &'static str) {
-        if !self.folded_filter.is_empty()
-            && !fold_name(&name.to_string_lossy()).contains(&self.folded_filter)
-        {
+        if !matches_name(name, &self.folded_filter) {
             return;
         }
         self.total += 1;
