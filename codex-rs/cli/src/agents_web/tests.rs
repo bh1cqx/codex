@@ -1915,6 +1915,8 @@ fn session_search_forwards_the_opaque_cursor_with_the_current_account_filter() -
     ] {
         let mut scoped = p.clone();
         scoped["cwd"] = json!(directory);
+        scoped["updatedSince"] = json!(-1);
+        scoped["updatedBefore"] = json!(0);
         let Some(BrowserRequest::Forward(wire)) =
             client_message(&request(scoped.clone()), &mut tab, "/workspace")
                 .map_err(anyhow::Error::msg)?
@@ -1929,6 +1931,8 @@ fn session_search_forwards_the_opaque_cursor_with_the_current_account_filter() -
         ("cwd", json!("")),
         ("cwd", json!("/some\0path")),
         ("cwd", json!(["one", "two"])),
+        ("updatedSince", json!("2025-01-01")),
+        ("updatedBefore", json!(0.75)),
     ] {
         let mut invalid = p.clone();
         invalid[name] = value;

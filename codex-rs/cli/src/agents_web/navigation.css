@@ -201,11 +201,40 @@
   flex: 1 1 12ch;
   min-width: 0;
 }
-:is(#navigator-sort, #group-needs-you) {
+:is(#navigator-sort, #group-needs-you, #navigator-date-filter) {
   margin-inline-start: auto;
   padding-inline: 8px;
   font-size: var(--other-font-size, 12px);
   white-space: nowrap;
+}
+#navigator-date-filter {
+  margin-inline-start: 0;
+}
+#navigator-date-filter[data-active] {
+  color: var(--accent);
+  background: var(--selected);
+}
+#navigator-dates {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 10px;
+  align-items: end;
+  margin-block-end: 6px;
+  font-size: var(--other-font-size, 12px);
+}
+#navigator-dates label {
+  flex: 1 1 10rem;
+  min-inline-size: 0;
+}
+#navigator-dates input {
+  display: block;
+  width: 100%;
+  min-width: 0;
+}
+@media (pointer: coarse) {
+  :is(#navigator-dates input, #navigator-date-filter, #navigator-clear-dates) {
+    min-height: 44px;
+  }
 }
 .navigator-option time {
   color: var(--muted);
