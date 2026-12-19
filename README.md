@@ -393,6 +393,8 @@ A count marked **in preview** covers the loaded excerpt of a larger file. Choose
 
 Choose **Show end** to read the latest lines of a large text file. **Show more** includes earlier text from the same ending, up to 1 MiB. New lines stay in view while you are at the bottom. If you scroll up, the viewer keeps your place while the passage remains in the excerpt. A copied end link opens the file’s current ending. **Show beginning** returns to the front of the file.
 
+Use **Next section** and **Previous section** to read through the middle of a large file. The viewer shows the byte range for the open section. **Copy preview link** reopens that byte location, so an edit earlier in the file can change which text appears there. Find searches the displayed section.
+
 JSON files open in **Formatted** view. Indentation makes nested values easier to read while preserving field order, duplicate keys, numeric literals, and string escapes. JSON Lines files (`.jsonl` and `.ndjson`) display complete records, including when you open the end of a file. A partial ending of a Markdown, CSV, TSV or JSON document opens in **Source**. From the beginning of the file, switch to **Source** to select physical lines or copy a link to them. A line link opens the original source. Invalid or oversized formatted output falls back to Source.
 
 CSV and TSV files open in **Table** view. Quoted fields keep embedded delimiters and line breaks. Choose **Source** to read or link to the original text. Table view shows complete records from the preview, and **Download file** saves the full original.
