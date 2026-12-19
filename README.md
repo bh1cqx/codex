@@ -369,7 +369,7 @@ An open preview refreshes when an editor saves a file, including when it renames
 
 Choose **Find in file** or press **Ctrl+F** or **⌘F** to search the displayed text. Select **Match case** to match the capitalization you typed. Select **Whole words** to find `port` in `port.rs` and skip `report` and `port_name`. For Markdown, **Preview** searches the rendered text and **Source** searches the markup. Use **Enter** and **Shift+Enter** to move between matches. **Esc** closes Find. A count marked **in preview** covers the loaded excerpt of a larger file.
 
-Use **Find in folder** in a directory preview to search the displayed entry names. **Enter** and **Shift+Enter** move between matches.
+Directory previews list folders first and show up to 200 entries per page. Choose **Next page** or **Previous page** to browse larger folders. Use **Find in folder** or **Find on this page** to search the displayed names. **Enter** and **Shift+Enter** move between matches.
 
 In a rendered Markdown preview, choose **Go to…** (**#** on a phone), pick a heading and choose **Go**. Nested headings include their parent sections so you can distinguish repeated names. The browser’s Back button returns to the previous preview location. Press **Ctrl+G** or **⌘G** to enter a source line or range directly.
 
