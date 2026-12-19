@@ -90,7 +90,10 @@ async function check(browser, touch) {
         .then((x) => x.map((s) => s.trim())),
       [
         "Copy session link",
+        "Export conversation",
         "Turn outline",
+        "Previous answer",
+        "Next answer",
         "Terminal",
         "Background commands",
         "Roll back session…",
@@ -102,9 +105,16 @@ async function check(browser, touch) {
       await outline.getByRole("option").locator("strong").allTextContents(),
       ["Saved side prompt"],
     );
-    await page.keyboard.press("Escape");
+    const filter = outline.getByRole("combobox");
+    await filter.fill("side prompt");
+    await hit(outline.getByRole("option"));
     await outline.waitFor({ state: "hidden" });
     assert.equal(page.url().split("#")[0], sideUrl);
+    await hit(header);
+    await hit(headerMenu.getByRole("menuitem", { name: "Turn outline" }));
+    assert.equal(await filter.inputValue(), "side prompt");
+    await page.keyboard.press("Escape");
+    await outline.waitFor({ state: "hidden" });
     await hit(header);
     await hit(link(headerMenu));
     assert.equal(await latest(), sideUrl);
