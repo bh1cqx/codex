@@ -238,6 +238,7 @@ fn confirm_session_delete(target: &ResolvedSessionTarget) -> Result<bool> {
 pub(super) enum SessionCommand {
     Archive,
     Export,
+    List,
     Queue,
 }
 
