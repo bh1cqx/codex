@@ -1,6 +1,6 @@
 import { highlightToolText } from "./tool-syntax.js";
 import { lineRange } from "./diff.js";
-import { installFindSelection, installViewerDisplay, revealViewerRange } from "./viewer-display.js";
+import { installFindSelection, installImageSize, installViewerDisplay, revealViewerRange } from "./viewer-display.js";
 import {
   isCompositionKey,
   literalSearchRanges,
@@ -737,6 +737,14 @@ export function installFilePreview({
     pane = $("content"),
     stale = $("stale"),
     menu = $("menu");
+  const imageSizeButton = $("image-size");
+  const imageSize = installImageSize(pane, imageSizeButton);
+  const imageResize = new ResizeObserver(() => imageSize.sync(pane.querySelector(":scope > .preview-image")));
+  function resetImageSize() {
+    imageResize.disconnect();
+    imageSizeButton.hidden = true;
+    if (pane.hasAttribute("data-actual-size")) imageSize.fit();
+  }
   let current, controller, source, mode, refresh, resume;
   let connected, owner, ownerCheck, connection = new AbortController();
   let linkAttempt = 0, copyError = false;
@@ -1403,6 +1411,7 @@ export function installFilePreview({
       else description += " matches";
     }
     $("meta").textContent = [type, previewEncodingLabel(data.encoding), description].filter(Boolean).join(" · ");
+    if (data.kind !== "image") resetImageSize();
     let body, destination, sourceCode;
     function markSource(code, span, columnRange = false) {
       const label =
@@ -1427,9 +1436,23 @@ export function installFilePreview({
         const image = node("img", "preview-image");
         image.alt = data.name;
         image.decoding = "async";
-        image.onerror = () => image.replaceWith(fallback);
+        const left = pane.scrollLeft, top = pane.scrollTop;
+        image.onload = () => {
+          if (pane.firstElementChild !== image) return;
+          $("meta").append(` · ${image.naturalWidth} × ${image.naturalHeight} px`);
+          imageSize.sync(image);
+          imageResize.observe(pane);
+          if (pane.hasAttribute("data-actual-size")) pane.scrollTo(left, top);
+        };
+        image.onerror = () => {
+          if (pane.firstElementChild !== image) return;
+          resetImageSize();
+          image.replaceWith(fallback);
+        };
         image.src = url;
         body = image;
+      } else if (data.kind === "image") {
+        resetImageSize();
       } else if (data.kind === "audio" && waveUrl(data.dataUrl)) {
         const fallback = body;
         const player = node("audio", "preview-audio");
@@ -1579,6 +1602,7 @@ export function installFilePreview({
       return rendered;
     }
     controller?.abort();
+    resetImageSize();
     const job = new AbortController();
     controller = job;
     ownerCheck = null;
@@ -1664,6 +1688,7 @@ export function installFilePreview({
         stale.hidden = true;
         if (source) resume = readingPlace(pane, false, scrolledBlock);
         source = null;
+        resetImageSize();
         hideFind();
         headings = [];
         headingSelect.replaceChildren();
@@ -1695,6 +1720,7 @@ export function installFilePreview({
   }
   function close() {
     controller?.abort();
+    resetImageSize();
     owner = ownerCheck = null;
     clearOwnerCheck();
     setFind(false);
