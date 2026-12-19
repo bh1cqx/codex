@@ -82,6 +82,7 @@ function childTarget(target, path) {
   delete child.fromPreview;
   delete child.anchor;
   delete child.audioTime;
+  delete child.folderPage;
   delete child.column;
   delete child.endColumn;
   return child;
@@ -290,7 +291,9 @@ function samePreview(a, b) {
       (key) => a[key] === b[key],
     ) &&
     (a.kind !== "directory" ||
-      (a.entries.length === b.entries.length &&
+      (a.page?.offset === b.page?.offset && a.page?.total === b.page?.total &&
+        a.page?.previous === b.page?.previous && a.page?.next === b.page?.next &&
+        a.entries.length === b.entries.length &&
         a.entries.every(
           (entry, i) =>
             entry?.name === b.entries[i]?.name &&
@@ -1297,7 +1300,7 @@ export function installFilePreview({
     }
     return list.childElementCount
       ? list
-      : node("p", "preview-empty", "This folder is empty.");
+      : node("p", "preview-empty", data.page?.total ? "No entries remain on this page." : "This folder is empty.");
   }
   function render(restore, revealMatch = !restore) {
     if (!source || !current) return;
@@ -1310,11 +1313,25 @@ export function installFilePreview({
     linkButton.title = data.kind === "audio" ? "Copy link to the current playback position" : linkTitle;
     syncWorktree();
     showLocation(target);
+    const page = data.kind === "directory" && data.page;
+    const paging = page && (data.truncated || target.folderPage);
+    $("pages").hidden = !paging;
+    if (paging) {
+      for (const direction of ["previous", "next"]) {
+        const link = $(direction + "-page");
+        const cursor = page[direction];
+        link.hidden = !cursor;
+        if (cursor) linkTo(link, { ...target, folderPage: cursor });
+      }
+      // A directory can shrink beyond a bookmarked page.
+      $("first-page").hidden = Boolean(data.entries.length);
+      if (!data.entries.length) linkTo($("first-page"), childTarget(target, target.path));
+    }
     const [name, syntax] = previewLanguage(data.name);
     const markdown = data.kind === "text" && syntax === "markdown";
     if ((data.kind === "text" && data.text) ||
         (data.kind === "directory" && data.entries.length)) {
-      const label = data.kind === "directory" ? "Find in folder" : "Find in file";
+      const label = data.kind === "directory" ? (paging ? "Find on this page" : "Find in folder") : "Find in file";
       if (find.title !== label) {
         find.title = query.placeholder = label;
         for (const control of [find, findForm, query]) control.setAttribute("aria-label", label);
@@ -1324,7 +1341,7 @@ export function installFilePreview({
     goTo.hidden = data.kind !== "text" || !data.text;
     if (goTo.hidden && !lineForm.hidden) setLineForm(false);
     const notes = [];
-    if (data.truncated)
+    if (data.truncated && !page)
       notes.push(
         data.kind === "directory"
           ? `Showing ${data.entries.length} entries. Download the folder for the full listing.`
@@ -1341,7 +1358,12 @@ export function installFilePreview({
       data.kind === "directory"
         ? `${data.entries.length}${data.truncated ? "+" : ""} ${data.entries.length === 1 && !data.truncated ? "entry" : "entries"}`
         : byteSize(data.size);
-    $("meta").textContent = [type, previewEncodingLabel(data.encoding), detail].filter(Boolean).join(" · ");
+    let description = detail;
+    if (paging && data.entries.length === 1) description = `Entry ${page.offset + 1} of ${page.total}`;
+    else if (paging && data.entries.length)
+      description = `Entries ${page.offset + 1}–${page.offset + data.entries.length} of ${page.total}`;
+    else if (paging) description = `${page.total} ${page.total === 1 ? "entry" : "entries"}`;
+    $("meta").textContent = [type, previewEncodingLabel(data.encoding), description].filter(Boolean).join(" · ");
     let body, destination, sourceCode;
     function markSource(code, span, columnRange = false) {
       const label =
@@ -1490,6 +1512,7 @@ export function installFilePreview({
     const sameFile =
       current?.path === target.path &&
       current?.encoding === target.encoding &&
+      current?.folderPage === target.folderPage &&
       current?.threadId === target.threadId &&
       requiresRegularFile(current) === requiresRegularFile(target);
     const changedPosition =
@@ -1537,7 +1560,7 @@ export function installFilePreview({
     $("title").textContent = name;
     showLocation(target);
     $("popout").hidden = detached || !onPopOut;
-    $("modes").hidden = $("download").hidden = true;
+    $("pages").hidden = $("modes").hidden = $("download").hidden = true;
     $("meta").textContent = "";
     pane.replaceChildren();
     pane.setAttribute("aria-busy", "true");
@@ -1606,7 +1629,7 @@ export function installFilePreview({
         notice(current.lineHash === undefined ? "" : selectionNotice);
         setLineForm(false);
         syncWorktree();
-        $("modes").hidden = $("download").hidden = goTo.hidden = true;
+        $("pages").hidden = $("modes").hidden = $("download").hidden = goTo.hidden = true;
         $("meta").textContent = "";
         pane.replaceChildren();
         problem(error?.message || "Could not open this file.", true);
