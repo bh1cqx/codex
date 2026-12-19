@@ -788,7 +788,21 @@ async function reviewHunkNavigation(browser, mobile) {
         return measure();
       };
     });
+    await markers.evaluateAll((nodes) => {
+      for (const node of nodes) {
+        const measure = node.getBoundingClientRect.bind(node);
+        node.getBoundingClientRect = () => {
+          node.measured = true;
+          return measure();
+        };
+      }
+    });
     await move("next", true, 0);
+    const skipped = await markers.evaluateAll((nodes) => {
+      for (const node of nodes) delete node.getBoundingClientRect;
+      return nodes.some((node) => !node.measured);
+    });
+    assert(skipped, "A jump near the end should skip earlier hunk headers");
     const measurements = await heading.evaluate((node) => {
       delete node.getBoundingClientRect;
       return node.measurements;
