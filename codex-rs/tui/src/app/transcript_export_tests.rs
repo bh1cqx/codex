@@ -180,6 +180,16 @@ fn transcript_export_excludes_hidden_review_prompts_and_nested_duplicates() {
 }
 
 #[test]
+fn export_refuses_an_image_reference_for_another_saved_item() {
+    let turn = serde_json::json!({"id":"turn","itemsView":"full","status":"completed","items":[
+        {"type":"userMessage","id":"prompt","content":[{"type":"audio"},
+        {"type":"image","imageRef":{"turnId":"turn","itemId":"other","index":1}}]}
+    ]});
+    let error = super::decode_saved_export_turn(turn).expect_err("wrong image owner");
+    assert_eq!(error.to_string(), "Unexpected saved image reference.");
+}
+
+#[test]
 fn recorded_prompts_export_caption_and_attachment_order_without_payloads() {
     let text = |text: &str| serde_json::json!({"type":"text", "text":text, "text_elements":[]});
     let audio = serde_json::json!({"type":"audio", "url":"data:audio/wav;base64,c2FtcGxl"});
