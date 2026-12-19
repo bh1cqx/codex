@@ -922,12 +922,35 @@ export function installFilePreview({
     headingSelect = $("heading-select"),
     goMode = $("goto-mode");
   const more = $("more");
-  function nextTextLimit(data = source) {
+  function nextTextLimit(data = source, requested) {
     if (data?.kind !== "text" || !data.truncated ||
         !Number.isSafeInteger(data.textPreviewBytes) || !Number.isSafeInteger(data.maxTextPreviewBytes) ||
         data.textPreviewBytes < initialTextBytes) return;
-    const next = Math.min(data.textPreviewBytes * 2, data.maxTextPreviewBytes, maxTextBytes);
+    const next = Math.min(requested ?? data.textPreviewBytes * 2, data.maxTextPreviewBytes, maxTextBytes);
     if (next > data.textPreviewBytes) return next;
+  }
+  function textLimitForLocation(position, span) {
+    if (!position?.line || position.lineHash === "" || connected === false) return;
+    const limit = nextTextLimit(source, maxTextBytes);
+    if (!limit || (position.previewBytes ?? initialTextBytes) >= limit) return;
+    const lastLine = position.endLine ?? position.line;
+    if (lastLine < position.line) return;
+    if (span === undefined) span = previewLineSpan(source.text, position.line, lastLine);
+    if (!span || span.endLine < lastLine) return limit;
+    if (span.end !== source.text.length) return;
+    // A visible column is complete unless its final CR could be part of CRLF.
+    const column = position.endColumn ?? (position.endLine ? undefined : position.column);
+    if (!column) return limit;
+    const point = columnSpan(source.text, source.text.lastIndexOf("\n") + 1, column, true);
+    if (!point || (point.end === source.text.length && source.text.endsWith("\r"))) return limit;
+  }
+  function expandLinkedLocation() {
+    if (mode !== "source" || panel.hasAttribute("data-checking-owner")) return false;
+    const previewBytes = textLimitForLocation(current);
+    if (!previewBytes) return false;
+    more.disabled = true;
+    navigate({ ...current, previewBytes }, true);
+    return true;
   }
   more.onmousedown = (event) => {
     if (event.button === 0 && !document.getSelection()?.isCollapsed) event.preventDefault();
@@ -1148,18 +1171,15 @@ export function installFilePreview({
     else if ((position.column || position.endColumn) &&
         !previewColumnSpan(source.text, span, position, source.truncated))
       error = "Column is outside this preview.";
-    const lastLine = position?.endLine ?? position?.line;
-    const beyondPrefix = !span || span.endLine < lastLine || (span.end === source.text.length &&
-      ((position.column && position.line === span.endLine) || position.endColumn));
-    const loadForLine = position && error && beyondPrefix && nextTextLimit() && connected !== false;
-    if (error && !loadForLine) {
+    const previewBytes = textLimitForLocation(position, span);
+    if (error && !previewBytes) {
       $("line-error").textContent = error;
       lineInput.setAttribute("aria-invalid", "true");
       lineInput.focus();
       return;
     }
     const target = { ...childTarget(current, current.path), ...position };
-    if (loadForLine) target.previewBytes = Math.min(source.maxTextPreviewBytes, maxTextBytes);
+    if (previewBytes) target.previewBytes = previewBytes;
     setLineForm(false, true);
     alternatePosition = null;
     mode = "source";
@@ -1168,9 +1188,10 @@ export function installFilePreview({
       current.previewBytes === target.previewBytes &&
       current.line === target.line && current.column === target.column &&
       current.endLine === target.endLine && current.endColumn === target.endColumn
-    )
-      render();
-    else navigate(target);
+    ) {
+      if (previewBytes) void refresh();
+      else render();
+    } else navigate(target);
   };
   document.addEventListener("keydown", (event) => {
     if (
@@ -1232,7 +1253,7 @@ export function installFilePreview({
       } else {
         owner = next;
         clearOwnerCheck();
-        if (restore) void refresh();
+        if (restore && !expandLinkedLocation()) void refresh();
       }
     });
   }
@@ -1645,9 +1666,11 @@ export function installFilePreview({
       highlightToolText(code, text, syntax, { filePreview: true });
       if (!showFormatted && current.line && current.lineHash === undefined) {
         const span = previewLineSpan(text, current.line, current.endLine);
+        const missingEnd = span && position.endLine > span.endLine;
+        if (missingEnd) notes.push(`Line ${position.endLine} is outside this preview.`);
         if (span && (position.column || position.endColumn)) {
           const exact = previewColumnSpan(text, span, position, data.truncated);
-          if (!exact) notes.push("Column is outside this preview.");
+          if (!exact && !missingEnd) notes.push("Column is outside this preview.");
           destination = markSource(code, exact ?? span, Boolean(exact));
         } else if (span) destination = markSource(code, span);
         else notes.push(`Line ${current.line} is outside this preview.`);
@@ -1760,6 +1783,7 @@ export function installFilePreview({
         else if (target.anchor) mode = "rendered";
         resume = null;
         rendered = render();
+        if (!changedLimit) expandLinkedLocation();
       }
       if (changedLimit || force) return refresh();
       return rendered;
@@ -1837,6 +1861,7 @@ export function installFilePreview({
         )
           throw new Error("The host returned an invalid preview.");
         if (!source || !samePreview(source, data)) {
+          const checkLocation = !source || data.textPreviewBytes !== source.textPreviewBytes;
           const restore = source ? readingPlace(pane, true, scrolledBlock) : resume;
           const expanding = source?.truncated && data.textPreviewBytes > source.textPreviewBytes;
           const mark = expanding && pane.querySelector("[data-line-target]");
@@ -1848,6 +1873,8 @@ export function installFilePreview({
           problem();
           resume = null;
           await render(restore, !restore, revealTarget);
+          if (checkLocation && !signal.aborted && request.previewBytes === current?.previewBytes)
+            expandLinkedLocation();
         } else source.previewRevision = data.previewRevision;
       } catch (error) {
         if (signal.aborted || !panel.open || request.previewBytes !== current?.previewBytes) return;
