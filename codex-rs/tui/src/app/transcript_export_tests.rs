@@ -4,7 +4,7 @@ use std::sync::Arc;
 use pretty_assertions::assert_eq;
 
 use super::render_markdown_transcript;
-use super::visible_export_items;
+use super::visible_export_turns;
 use super::write_transcript;
 use crate::history_cell::AgentMarkdownCell;
 use crate::history_cell::HistoryCell;
@@ -64,6 +64,11 @@ fn markdown_transcript_preserves_messages_and_formats_activity() {
 
 #[test]
 fn transcript_export_excludes_hidden_review_prompts_and_nested_duplicates() {
+    let items = |turns| {
+        visible_export_turns(turns)
+            .flat_map(|(turn, _)| turn.items.into_iter().map(|item| item.payload))
+            .collect::<Vec<_>>()
+    };
     let user = |id: &str, text: &str| ThreadItemPayload::UserMessage {
         id: id.to_string(),
         client_id: None,
@@ -118,7 +123,7 @@ fn transcript_export_excludes_hidden_review_prompts_and_nested_duplicates() {
         TurnStatus::Completed,
     );
     assert_eq!(
-        visible_export_items(vec![review.clone(), nested, continuation]).collect::<Vec<_>>(),
+        items(vec![review.clone(), nested, continuation]),
         vec![
             entered_review.clone(),
             exited_review.clone(),
@@ -131,7 +136,7 @@ fn transcript_export_excludes_hidden_review_prompts_and_nested_duplicates() {
         TurnStatus::Completed,
     );
     assert_eq!(
-        visible_export_items(vec![review, completed]).collect::<Vec<_>>(),
+        items(vec![review, completed]),
         vec![entered_review, exited_review, duplicate_one, duplicate_two],
     );
 }
@@ -185,6 +190,63 @@ fn recorded_prompts_export_caption_and_attachment_order_without_payloads() {
             "\n## User\n\n[Audio #1]\n> Which bird?\n\nLinnet.\n",
         )
     );
+}
+
+#[test]
+fn saved_export_keeps_turn_outcomes_with_their_messages() {
+    let turns = serde_json::from_value(serde_json::json!([
+        {"id":"first","status":"failed","error":{"message":"\u{1b}[31mSample limit\u{1b}[0m\nTry again."},"items":[
+            {"type":"agentMessage","id":"partial","text":"Work so far.","phase":"partial_answer"}]},
+        {"id":"second","status":"interrupted","items":[]},
+        {"id":"third","status":"failed","error":{"message":"\u{1b}[31mTurn failed\u{1b}[0m"},"items":[]},
+        {"id":"fourth","status":"completed","items":[
+            {"type":"agentMessage","id":"result","text":"Next reply."}]},
+        {"id":"fifth","status":"inProgress","items":[]}
+    ])).expect("valid saved turns");
+    let markdown = super::render_saved_transcript(
+        codex_protocol::ThreadId::new(),
+        std::path::Path::new("."),
+        turns,
+        false,
+    )
+    .expect("transcript");
+    assert_eq!(
+        markdown,
+        concat!(
+            "# Codex conversation\n\n## Assistant\n\nWork so far.\n",
+            "\n## Activity\n\n    Turn failed\n    Sample limit\n    Try again.\n",
+            "\n## Activity\n\n    Turn interrupted\n",
+            "\n## Activity\n\n    Turn failed\n",
+            "\n## Assistant\n\nNext reply.\n",
+        )
+    );
+}
+
+#[test]
+fn saved_export_hides_only_the_retry_carriers_stream_error() {
+    let id = "00000000-0000-4000-8000-000000000001";
+    let retry = format!(
+        "[Codex stream retry {id}]\nStop unless the local recovery hook admits this retry."
+    );
+    let eof = "stream disconnected before completion: stream closed before response.completed";
+    let turns = serde_json::from_value(serde_json::json!([
+        {"id":"retry","status":"failed","error":{"message":eof},"items":[
+            {"type":"userMessage","id":"carrier","clientId":id,"content":[{"type":"text","text":retry}]}]},
+        {"id":"review","status":"failed","error":{"message":eof},"items":[
+            {"type":"enteredReviewMode","id":"entered","review":"review"},
+            {"type":"userMessage","id":"hidden-carrier","clientId":id,"content":[{"type":"text","text":retry}]}]},
+        {"id":"regular","status":"failed","error":{"message":eof},"items":[]}
+    ])).expect("valid saved retry");
+    let markdown = super::render_saved_transcript(
+        codex_protocol::ThreadId::new(),
+        std::path::Path::new("."),
+        turns,
+        false,
+    )
+    .expect("transcript");
+    assert!(markdown.ends_with(&format!("\n## Activity\n\n    Turn failed\n    {eof}\n")));
+    assert_eq!(markdown.matches(eof).count(), 1);
+    assert!(!markdown.contains("Codex stream retry"));
 }
 
 #[test]
