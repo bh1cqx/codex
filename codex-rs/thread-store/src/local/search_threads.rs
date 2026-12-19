@@ -117,16 +117,56 @@ pub(super) async fn search_threads_observed(
             })?;
     }
     let rg_command = InstallContext::current().rg_command();
+    let selected =
+        if let (Some(db), Some(cwds)) = (state_db.as_deref(), params.cwd_filters.as_deref()) {
+            tokio::select! {
+                biased;
+                () = cancelled.clone() => return Err(search_cancelled()),
+                paths = small_directory_rollouts(db, cwds, params.archived) => paths,
+            }
+        } else {
+            None
+        };
+    let discover = |progress: Option<mpsc::Sender<codex_rollout::RolloutSearchCandidate>>| {
+        let selected = &selected;
+        let rg = &rg_command;
+        let home = &store.config.codex_home;
+        let archived = params.archived;
+        let cancelled = cancelled.clone();
+        async move {
+            if let Some(files) = selected {
+                let root = home.join(if archived {
+                    codex_rollout::ARCHIVED_SESSIONS_SUBDIR
+                } else {
+                    codex_rollout::SESSIONS_SUBDIR
+                });
+                if let Some(hits) = codex_rollout::search_selected_rollouts(
+                    rg,
+                    &root,
+                    files,
+                    search_term,
+                    progress.clone(),
+                    Box::pin(cancelled.clone()),
+                )
+                .await?
+                {
+                    return Ok(hits);
+                }
+            }
+            search_rollout_matches_with_progress(
+                rg,
+                home,
+                archived,
+                search_term,
+                progress,
+                Box::pin(cancelled),
+            )
+            .await
+        }
+    };
     let matching_rollouts = if let Some(progress) = observer.progress {
         let (paths, candidates) = mpsc::channel(16);
-        let discovery = search_rollout_matches_with_progress(
-            &rg_command,
-            &store.config.codex_home,
-            params.archived,
-            search_term,
-            Some(paths),
-            Box::pin(cancelled.clone()),
-        );
+        let discovery = discover(Some(paths));
         tokio::pin!(discovery);
         {
             let context = progress::SearchProgressContext {
@@ -147,15 +187,7 @@ pub(super) async fn search_threads_observed(
             }
         }
     } else {
-        search_rollout_matches_with_progress(
-            &rg_command,
-            &store.config.codex_home,
-            params.archived,
-            search_term,
-            /*progress*/ None,
-            Box::pin(cancelled.clone()),
-        )
-        .await
+        discover(None).await
     };
     let matching_rollouts = matching_rollouts.map_err(|err| ThreadStoreError::Internal {
         message: format!("failed to search rollout contents: {err}"),
@@ -168,6 +200,23 @@ pub(super) async fn search_threads_observed(
                 sort_key, sort_direction, matcher: &mut matcher }, matching_rollouts,
         ) => result,
     }
+}
+
+/// Keep the explicit ripgrep file list bounded; broad scopes use normal discovery.
+async fn small_directory_rollouts(
+    db: &codex_state::StateRuntime,
+    cwds: &[PathBuf],
+    archived: bool,
+) -> Option<Vec<PathBuf>> {
+    const FILE_LIMIT: usize = 64;
+    let cwds: Vec<_> = cwds
+        .iter()
+        .map(|p| codex_rollout::state_db::normalize_cwd_for_state_db(p))
+        .collect();
+    db.rollout_paths_for_directories(archived, &cwds, FILE_LIMIT)
+        .await
+        .ok()
+        .flatten()
 }
 
 fn search_cancelled() -> ThreadStoreError {
