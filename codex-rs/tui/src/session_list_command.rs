@@ -40,6 +40,22 @@ pub struct SavedSessionRow {
     pub source: SessionSource,
 }
 
+/// Bounds on the reported last update, in Unix seconds.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct SessionUpdateRange {
+    /// Include sessions updated at or after this second.
+    pub since: Option<i64>,
+    /// Exclude sessions updated at or after this second.
+    pub before: Option<i64>,
+}
+
+impl SessionUpdateRange {
+    fn contains(self, seconds: i64) -> bool {
+        self.since.is_none_or(|since| seconds >= since)
+            && self.before.is_none_or(|before| seconds < before)
+    }
+}
+
 impl From<Thread> for SavedSessionRow {
     fn from(thread: Thread) -> Self {
         Self {
@@ -70,7 +86,26 @@ pub async fn run_session_list_command_in_directory(
     limit: Option<usize>,
     options: SessionArchiveCommandOptions,
 ) -> Result<Vec<SavedSessionRow>> {
-    run_session_query(archived, Query::Titles(search), cwd, limit, options).await
+    run_session_list_command_with_range(
+        archived,
+        search,
+        cwd,
+        SessionUpdateRange::default(),
+        limit,
+        options,
+    )
+    .await
+}
+
+pub async fn run_session_list_command_with_range(
+    archived: bool,
+    search: Option<String>,
+    cwd: Option<String>,
+    range: SessionUpdateRange,
+    limit: Option<usize>,
+    options: SessionArchiveCommandOptions,
+) -> Result<Vec<SavedSessionRow>> {
+    run_session_query(archived, Query::Titles(search), cwd, range, limit, options).await
 }
 
 pub async fn run_session_content_search_command(
@@ -89,11 +124,30 @@ pub async fn run_session_content_search_command_in_directory(
     limit: Option<usize>,
     options: SessionArchiveCommandOptions,
 ) -> Result<Vec<SavedSessionRow>> {
+    run_session_content_search_command_with_range(
+        archived,
+        search,
+        cwd,
+        SessionUpdateRange::default(),
+        limit,
+        options,
+    )
+    .await
+}
+
+pub async fn run_session_content_search_command_with_range(
+    archived: bool,
+    search: String,
+    cwd: Option<String>,
+    range: SessionUpdateRange,
+    limit: Option<usize>,
+    options: SessionArchiveCommandOptions,
+) -> Result<Vec<SavedSessionRow>> {
     ensure!(
         !search.trim().is_empty(),
         "Provide text to search in saved conversations."
     );
-    run_session_query(archived, Query::Content(search), cwd, limit, options).await
+    run_session_query(archived, Query::Content(search), cwd, range, limit, options).await
 }
 
 enum Query {
@@ -105,9 +159,19 @@ async fn run_session_query(
     archived: bool,
     query: Query,
     cwd: Option<String>,
+    range: SessionUpdateRange,
     limit: Option<usize>,
     options: SessionArchiveCommandOptions,
 ) -> Result<Vec<SavedSessionRow>> {
+    if let (Some(since), Some(before)) = (range.since, range.before) {
+        ensure!(
+            since <= before,
+            "The start of the update range is after its end."
+        );
+        if since == before {
+            return Ok(Vec::new());
+        }
+    }
     let cwd = match cwd {
         Some(path) if options.explicit_remote_endpoint.is_none() => {
             let absolute = AbsolutePathBuf::relative_to_current_dir(&path)
@@ -126,7 +190,7 @@ async fn run_session_query(
     let mut server =
         start_app_server_for_session_command(options, home.to_path_buf(), SessionCommand::List)
             .await?;
-    list_sessions(&mut server, archived, &query, cwd.as_deref(), limit).await
+    list_sessions(&mut server, archived, &query, cwd.as_deref(), range, limit).await
 }
 
 async fn list_sessions(
@@ -134,19 +198,27 @@ async fn list_sessions(
     archived: bool,
     query: &Query,
     cwd: Option<&str>,
+    range: SessionUpdateRange,
     limit: Option<usize>,
 ) -> Result<Vec<SavedSessionRow>> {
     let maximum = limit.unwrap_or(usize::MAX);
-    let scope = Scope { archived, cwd };
+    let scope = Scope {
+        archived,
+        cwd,
+        range,
+    };
     let result = collect_sessions(
         server,
         &scope,
         query,
-        &mut [SourcePages::new(vec![
-            ThreadSourceKind::Interactive,
-            ThreadSourceKind::Exec,
-            ThreadSourceKind::AppServer,
-        ])],
+        &mut [SourcePages::new(
+            vec![
+                ThreadSourceKind::Interactive,
+                ThreadSourceKind::Exec,
+                ThreadSourceKind::AppServer,
+            ],
+            range,
+        )],
         maximum,
     )
     .await;
@@ -157,7 +229,7 @@ async fn list_sessions(
             Vec::new(),
             vec![ThreadSourceKind::Exec, ThreadSourceKind::AppServer],
         ]
-        .map(SourcePages::new);
+        .map(|kinds| SourcePages::new(kinds, range));
         return collect_sessions(server, &scope, query, &mut sources, maximum).await;
     }
     result
@@ -175,9 +247,11 @@ fn rejects_interactive_source(error: &color_eyre::Report) -> bool {
     matches!(source.code, -32600 | -32602) && reason.contains("unknown variant `interactive`")
 }
 
+#[derive(Clone, Copy)]
 struct Scope<'a> {
     archived: bool,
     cwd: Option<&'a str>,
+    range: SessionUpdateRange,
 }
 
 fn list_params(
@@ -188,8 +262,6 @@ fn list_params(
     limit: u32,
 ) -> ThreadListParams {
     ThreadListParams {
-        updated_since: None,
-        updated_before: None,
         include_attached_threads: false,
         current_account_only: false,
         included_thread_ids: None,
@@ -198,6 +270,8 @@ fn list_params(
         originators: None,
         cursor,
         limit: Some(limit),
+        updated_since: scope.range.since,
+        updated_before: scope.range.before,
         sort_key: Some(ThreadSortKey::UpdatedAt),
         sort_direction: Some(SortDirection::Desc),
         model_providers: Some(Vec::new()),
@@ -227,25 +301,34 @@ fn rejects_field(error: &color_eyre::Report, field: &str) -> bool {
     matches!(source.code, -32600 | -32602) && reason.contains(&format!("unknown field `{field}`"))
 }
 
+fn rejects_range(error: &color_eyre::Report, since: Option<i64>, before: Option<i64>) -> bool {
+    (since.is_some() && rejects_field(error, "updatedSince"))
+        || (before.is_some() && rejects_field(error, "updatedBefore"))
+}
+
 struct SourcePages {
     kinds: Vec<ThreadSourceKind>,
     cursor: Option<String>,
     rows: VecDeque<(Thread, Option<String>)>,
     seen_cursors: HashSet<String>,
     exhausted: bool,
+    request_range: SessionUpdateRange,
+    scan_range_pages: bool,
     unscoped_search: bool,
     missing_cwd_confirmation: bool,
     directory_members: Option<HashSet<String>>,
 }
 
 impl SourcePages {
-    fn new(kinds: Vec<ThreadSourceKind>) -> Self {
+    fn new(kinds: Vec<ThreadSourceKind>, request_range: SessionUpdateRange) -> Self {
         Self {
             kinds,
             cursor: None,
             rows: VecDeque::new(),
             seen_cursors: HashSet::new(),
             exhausted: false,
+            request_range,
+            scan_range_pages: false,
             unscoped_search: false,
             missing_cwd_confirmation: false,
             directory_members: None,
@@ -261,7 +344,9 @@ impl SourcePages {
     ) -> Result<()> {
         while self.rows.is_empty() && !self.exhausted {
             // Scanning an unscoped older server one row at a time would waste a round trip per miss.
-            let limit = if self.missing_cwd_confirmation && self.cursor.is_some() {
+            let limit = if self.scan_range_pages
+                || (self.missing_cwd_confirmation && self.cursor.is_some())
+            {
                 100
             } else {
                 remaining.min(100) as u32
@@ -269,25 +354,41 @@ impl SourcePages {
             let next = match query {
                 Query::Titles(search) => {
                     let params = list_params(
-                        scope,
+                        &Scope {
+                            range: self.request_range,
+                            ..*scope
+                        },
                         &self.kinds,
                         search.clone(),
                         self.cursor.clone(),
                         limit,
                     );
-                    let page = server.thread_list(params).await?;
+                    let page = match server.thread_list(params).await {
+                        Err(error)
+                            if rejects_range(
+                                &error,
+                                self.request_range.since,
+                                self.request_range.before,
+                            ) =>
+                        {
+                            self.scan_range_pages = true;
+                            self.request_range = SessionUpdateRange::default();
+                            continue;
+                        }
+                        result => result?,
+                    };
                     self.rows
                         .extend(page.data.into_iter().map(|thread| (thread, None)));
                     page.next_cursor
                 }
                 Query::Content(term) => {
                     let params = ThreadSearchParams {
-                        updated_since: None,
-                        updated_before: None,
                         include_attached_threads: false,
                         current_account_only: false,
                         cursor: self.cursor.clone(),
                         limit: Some(limit),
+                        updated_since: self.request_range.since,
+                        updated_before: self.request_range.before,
                         sort_key: Some(ThreadSearchSortKey::UpdatedAt),
                         sort_direction: Some(SortDirection::Desc),
                         source_kinds: Some(self.kinds.clone()),
@@ -298,7 +399,18 @@ impl SourcePages {
                             .map(|path| ThreadListCwdFilter::One(path.to_owned())),
                         search_term: term.clone(),
                     };
-                    let mut page = match search_page(server, params).await {
+                    let page = match search_page(server, params).await {
+                        Err(error)
+                            if rejects_range(
+                                &error,
+                                self.request_range.since,
+                                self.request_range.before,
+                            ) =>
+                        {
+                            self.scan_range_pages = true;
+                            self.request_range = SessionUpdateRange::default();
+                            continue;
+                        }
                         Err(error)
                             if scope.cwd.is_some()
                                 && !self.unscoped_search
@@ -311,11 +423,6 @@ impl SourcePages {
                     };
                     self.missing_cwd_confirmation =
                         scope.cwd.is_some() && (!page.cwd_filter_applied || self.unscoped_search);
-                    if self.missing_cwd_confirmation && !page.data.is_empty() {
-                        let ids = page.data.iter().map(|hit| hit.thread.id.clone()).collect();
-                        let members = self.verify_directory_members(server, scope, ids).await?;
-                        page.data.retain(|hit| members.contains(&hit.thread.id));
-                    }
                     self.rows.extend(
                         page.data
                             .into_iter()
@@ -329,6 +436,22 @@ impl SourcePages {
                     !cursor.is_empty() && self.seen_cursors.insert(cursor.clone()),
                     "The server returned a repeated or empty session cursor."
                 );
+            }
+            if scope.range.since.is_some() || scope.range.before.is_some() {
+                // Older catalogs mix second and millisecond storage. A later page can return to the range.
+                let count = self.rows.len();
+                self.rows
+                    .retain(|(thread, _)| scope.range.contains(thread.updated_at));
+                self.scan_range_pages |= self.rows.len() < count;
+            }
+            if self.missing_cwd_confirmation && !self.rows.is_empty() {
+                let ids = self
+                    .rows
+                    .iter()
+                    .map(|(thread, _)| thread.id.clone())
+                    .collect();
+                let members = self.verify_directory_members(server, scope, ids).await?;
+                self.rows.retain(|(thread, _)| members.contains(&thread.id));
             }
             self.exhausted = next.is_none();
             self.cursor = next;
@@ -356,6 +479,13 @@ impl SourcePages {
         loop {
             let page = match server.thread_list(params.clone()).await {
                 Err(error)
+                    if rejects_range(&error, params.updated_since, params.updated_before) =>
+                {
+                    params.updated_since = None;
+                    params.updated_before = None;
+                    continue;
+                }
+                Err(error)
                     if params.included_thread_ids.is_some()
                         && rejects_field(&error, "includedThreadIds") =>
                 {
@@ -368,19 +498,23 @@ impl SourcePages {
                 }
                 result => result?,
             };
-            for thread in page.data {
-                found.insert(thread.id);
+            if let Some(cursor) = &page.next_cursor {
+                ensure!(
+                    !cursor.is_empty() && cursors.insert(cursor.clone()),
+                    "The server returned a repeated or empty directory membership cursor."
+                );
             }
-            // Keep the ID list on subsequent pages even when an older server ignores it.
-            inventory |= found.iter().any(|id| !ids.contains(id));
-            let Some(cursor) = page.next_cursor else {
+            for thread in page.data {
+                // Older daemons can ignore includedThreadIds and return the whole directory.
+                inventory |= !ids.contains(&thread.id);
+                if scope.range.contains(thread.updated_at) {
+                    found.insert(thread.id);
+                }
+            }
+            if page.next_cursor.is_none() {
                 break;
-            };
-            ensure!(
-                !cursor.is_empty() && cursors.insert(cursor.clone()),
-                "The server returned a repeated or empty directory membership cursor."
-            );
-            params.cursor = Some(cursor);
+            }
+            params.cursor = page.next_cursor;
         }
         let matched = ids.into_iter().filter(|id| found.contains(id)).collect();
         if inventory {
