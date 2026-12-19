@@ -20,6 +20,8 @@ const languages = {
   tsx: ["TSX", "typescript"],
   cts: ["TypeScript", "typescript"],
   mts: ["TypeScript", "typescript"],
+  csv: ["CSV", ""],
+  tsv: ["TSV", ""],
   json: ["JSON", "json"],
   jsonl: ["JSON lines", "json"],
   ipynb: ["Notebook JSON", "json"],
@@ -51,6 +53,74 @@ export function previewLanguage(name) {
   const ext = name.toLowerCase().split(".").at(-1);
   return Object.hasOwn(languages, ext) ? languages[ext] : ["Plain text", ""];
 }
+// Bound the number of cells added to the DOM for delimiter-heavy files.
+const tableCellLimit = 10000;
+
+export function previewDelimitedTable(text, delimiter, truncated = false) {
+  const rows = [];
+  let row = [], at = 0, cells = 0;
+  while (at < text.length) {
+    let value;
+    if (text[at] === '"') {
+      at++;
+      value = "";
+      for (;;) {
+        const quote = text.indexOf('"', at);
+        if (quote < 0) return truncated ? { rows, partial: true } : { error: "Unclosed quoted field." };
+        value += text.slice(at, quote);
+        at = quote + 1;
+        if (text[at] !== '"') break;
+        value += '"';
+        at++;
+      }
+      if (at < text.length && ![delimiter, "\r", "\n"].includes(text[at]))
+        return { error: "Unexpected text after a quoted field." };
+    } else {
+      const start = at;
+      while (at < text.length && text[at] !== delimiter && text[at] !== "\n" && text[at] !== "\r") {
+        if (text[at] === '"') return { error: "Unexpected quote in an unquoted field." };
+        at++;
+      }
+      value = text.slice(start, at);
+    }
+    row.push(value);
+    if (cells + row.length > tableCellLimit)
+      return { error: "This preview has too many fields for Table view." };
+    if (at === text.length) {
+      if (truncated) return { rows, partial: true };
+    } else if (text[at++] === delimiter) {
+      if (at < text.length) continue;
+      if (truncated) return { rows, partial: true };
+      if (cells + row.length === tableCellLimit)
+        return { error: "This preview has too many fields for Table view." };
+      row.push("");
+    } else if (text[at - 1] === "\r" && text[at] === "\n") at++;
+    cells += row.length;
+    rows.push(row);
+    row = [];
+  }
+  return { rows, partial: false };
+}
+
+function delimitedTable(rows, name) {
+  const body = node("div", "rich preview-table");
+  const scroll = node("markdown-table-scroll", "table-scroll");
+  const table = node("table");
+  table.setAttribute("aria-label", name);
+  const records = table.createTBody();
+  for (const fields of rows) {
+    const row = records.insertRow();
+    for (const value of fields) {
+      const cell = row.insertCell();
+      cell.dir = "auto";
+      cell.textContent = value;
+    }
+  }
+  scroll.append(table);
+  body.append(scroll);
+  return body;
+}
+
 export function previewEncodingLabel(value) {
   return ["utf-16", "utf-16le", "utf-16be", "utf-16le-bom", "iso-8859-1"].includes(value)
     ? value.toUpperCase() : "";
@@ -1365,6 +1435,10 @@ export function installFilePreview({
     }
     const [name, syntax] = previewLanguage(data.name);
     const markdown = data.kind === "text" && syntax === "markdown";
+    const delimiter = data.kind === "text" && /\.(csv|tsv)$/i.exec(data.name)?.[1].toLowerCase();
+    const table = delimiter && mode === "rendered" &&
+      previewDelimitedTable(data.text, delimiter === "csv" ? "," : "\t", data.truncated);
+    if (table?.error) mode = "source";
     if ((data.kind === "text" && data.text) ||
         (data.kind === "directory" && data.entries.length)) {
       const label = data.kind === "directory" ? (paging || page?.filter ? "Find on this page" : "Find in folder") : "Find in file";
@@ -1389,9 +1463,13 @@ export function installFilePreview({
           ? `Showing ${data.entries.length} entries. Download the folder for the full listing.`
           : "Showing the beginning of this file. Download the file to read it all.",
       );
-    $("modes").hidden = !markdown;
+    $("modes").hidden = !markdown && !delimiter;
+    $("modes").setAttribute("aria-label", markdown ? "Markdown display" : "Table display");
+    $("rendered").textContent = delimiter ? "Table" : "Preview";
     $("source").setAttribute("aria-pressed", String(mode === "source"));
     $("rendered").setAttribute("aria-pressed", String(mode === "rendered"));
+    if (table?.error) notes.push(`${table.error} Showing Source.`);
+    if (table?.partial) notes.push("Table shows complete records only.");
     $("download").hidden = false;
     $("download").title = $("download-label").textContent =
       data.kind === "directory" ? "Download folder" : "Download file";
@@ -1469,6 +1547,9 @@ export function installFilePreview({
         player.src = data.dataUrl;
         body = player;
       }
+    } else if (table && mode === "rendered") {
+      body = table.rows.length ? delimitedTable(table.rows, data.name)
+        : node("p", "preview-empty", table.partial ? "No complete records in this preview." : "This file is empty.");
     } else if (markdown && mode === "rendered") {
       body = renderMarkdown(data.text, target);
       if (!data.text) body = node("p", "preview-empty", "This file is empty.");
@@ -1593,7 +1674,7 @@ export function installFilePreview({
         setFind(false);
         setLineForm(false);
         current = { ...target };
-        if (target.line) mode = "source";
+        if (target.line || target.lineHash !== undefined) mode = "source";
         else if (target.anchor) mode = "rendered";
         resume = null;
         rendered = render();
@@ -1618,7 +1699,7 @@ export function installFilePreview({
     scrolledBlock = null;
     source = resume = null;
     hideFind();
-    mode = target.line ? "source" : "rendered";
+    mode = target.line || target.lineHash !== undefined ? "source" : "rendered";
     syncWorktree();
     const name = target.path.replace(/\/+$/, "").split("/").at(-1) || "/";
     $("title").textContent = name;
