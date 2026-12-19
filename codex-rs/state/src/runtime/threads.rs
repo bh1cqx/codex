@@ -515,11 +515,12 @@ ON CONFLICT(child_thread_id) DO NOTHING
         let mut builder = QueryBuilder::<Sqlite>::new("");
         push_list_threads_query(&mut builder, filters, relation_filter, limit);
 
-        let rows = if filters.update_window.is_unbounded()
-            || matches!(filters.sort_key, SortKey::SectionPosition)
-        {
-            builder.build().fetch_all(self.pool.as_ref()).await?
-        } else {
+        let check_legacy_units = match filters.sort_key {
+            SortKey::UpdatedAt => true,
+            SortKey::CreatedAt | SortKey::RecencyAt => !filters.update_window.is_unbounded(),
+            SortKey::SectionPosition => false,
+        };
+        let rows = if check_legacy_units {
             // Keep the indexed common case and detect historical second-unit keys in the same read snapshot.
             let mut tx = self.pool.begin().await?;
             let mut probe =
@@ -537,6 +538,8 @@ ON CONFLICT(child_thread_id) DO NOTHING
             let rows = builder.build().fetch_all(&mut *tx).await?;
             tx.commit().await?;
             rows
+        } else {
+            builder.build().fetch_all(self.pool.as_ref()).await?
         };
         let mut items = Vec::with_capacity(rows.len());
         let mut parent_thread_ids = std::collections::HashMap::new();
@@ -2980,6 +2983,7 @@ mod tests {
                 .await?;
         }
         for (since, before, mut indices) in [
+            (None, None, vec![1, 4, 3, 0, 2]),
             (Some(t), Some(t + 2), vec![4, 3, 0]),
             (Some(t + 1), Some(t + 2), vec![3, 0]),
             (None, Some(t), vec![1]),
