@@ -308,6 +308,16 @@
   line-height: 1.6;
   font-size: inherit;
 }
+#file-preview-content > .preview-table {
+  max-width: none;
+}
+.preview-table td {
+  white-space: pre;
+  font-variant-numeric: tabular-nums;
+}
+#file-preview[data-wrap] .preview-table td {
+  white-space: pre-wrap;
+}
 #file-preview-content .rich pre {
   font-size: inherit;
 }
