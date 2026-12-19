@@ -363,7 +363,7 @@ function previewHeadings(root) {
   const used = new Set();
   const suffix = new Map();
   for (const heading of root.querySelectorAll(
-    "[data-markdown-level],h1,h2,h3,h4,h5,h6",
+    ":is([data-markdown-level], h1, h2, h3, h4, h5, h6):not([data-incomplete-heading])",
   )) {
     const title = heading.textContent.trim().replace(/\s*\n\s*/g, " ");
     const base = title
@@ -929,10 +929,15 @@ export function installFilePreview({
     const next = Math.min(requested ?? data.textPreviewBytes * 2, data.maxTextPreviewBytes, maxTextBytes);
     if (next > data.textPreviewBytes) return next;
   }
-  function textLimitForLocation(position, span) {
-    if (!position?.line || position.lineHash === "" || connected === false) return;
+  function linkedTextLimit(position) {
+    if (connected === false) return;
     const limit = nextTextLimit(source, maxTextBytes);
-    if (!limit || (position.previewBytes ?? initialTextBytes) >= limit) return;
+    if (limit > (position.previewBytes ?? initialTextBytes)) return limit;
+  }
+  function textLimitForLocation(position, span) {
+    if (!position?.line || position.lineHash === "") return;
+    const limit = linkedTextLimit(position);
+    if (!limit) return;
     const lastLine = position.endLine ?? position.line;
     if (lastLine < position.line) return;
     if (span === undefined) span = previewLineSpan(source.text, position.line, lastLine);
@@ -945,8 +950,13 @@ export function installFilePreview({
     if (!point || (point.end === source.text.length && source.text.endsWith("\r"))) return limit;
   }
   function expandLinkedLocation() {
-    if (mode !== "source" || panel.hasAttribute("data-checking-owner")) return false;
-    const previewBytes = textLimitForLocation(current);
+    if (panel.hasAttribute("data-checking-owner")) return false;
+    let previewBytes;
+    if (mode === "source") previewBytes = textLimitForLocation(current);
+    else if (current?.anchor && source?.kind === "text" &&
+        previewLanguage(source.name)[1] === "markdown" && !headingForAnchor(current.anchor)) {
+      previewBytes = linkedTextLimit(current);
+    }
     if (!previewBytes) return false;
     more.disabled = true;
     navigate({ ...current, previewBytes }, true);
@@ -964,6 +974,11 @@ export function installFilePreview({
     }
   };
   let headings = [];
+  function headingForAnchor(anchor) {
+    if (!anchor) return;
+    const slug = anchor.replace(/^#/, "").toLowerCase() || "#";
+    return headings.find((h) => h.anchor === slug || h.node.id === anchor);
+  }
   const find = $("find"),
     findForm = $("find-form"),
     query = $("query"),
@@ -1127,8 +1142,7 @@ export function installFilePreview({
       lineInput.value = current?.line ? locationText(current) : "";
       headingFilter.value = "";
       goMode.hidden = !headings.length;
-      if (headings.length)
-        fillHeadings(headings.find((h) => h.anchor === current?.anchor));
+      if (headings.length) fillHeadings(headingForAnchor(current?.anchor));
       lineMode(numeric || !headings.length);
     } else if (restoreFocus) goTo.focus({ preventScroll: true });
   }
@@ -1654,7 +1668,7 @@ export function installFilePreview({
       body = table.rows.length ? delimitedTable(table.rows, data.name)
         : node("p", "preview-empty", table.partial ? "No complete records in this preview." : "This file is empty.");
     } else if (markdown && mode === "rendered") {
-      body = renderMarkdown(data.text, target);
+      body = renderMarkdown(data.text, { ...target, truncated: data.truncated });
       if (!data.text) body = node("p", "preview-empty", "This file is empty.");
     } else {
       body = node("pre", "preview-source");
@@ -1689,12 +1703,9 @@ export function installFilePreview({
     else pane.replaceChildren(body);
     headings = markdown && mode === "rendered" ? previewHeadings(pane) : [];
     if (markdown && mode === "rendered" && current.anchor) {
-      const anchor = current.anchor.replace(/^#/, "").toLowerCase() || "#";
-      destination = headings.find(
-        (h) => h.anchor === anchor || h.node.id === current.anchor,
-      )?.node;
+      destination = headingForAnchor(current.anchor)?.node;
       if (!destination)
-        notes.push("The linked heading is outside this preview.");
+        notes.push(data.truncated ? "The linked heading is outside this preview." : "No heading in this file matches the link.");
     }
     const goLabel = headings.length ? "Go to line or heading" : "Go to line";
     goTo.setAttribute("aria-label", goLabel);
@@ -1868,7 +1879,7 @@ export function installFilePreview({
           const missingLocation = current.line && (!mark ||
             ((current.column || current.endColumn) && !mark.classList.contains("preview-column-target")));
           const revealTarget = !restore || (expanding && (missingLocation ||
-              (current.anchor && !headings.some((h) => h.anchor === current.anchor))));
+              (current.anchor && !headingForAnchor(current.anchor))));
           source = data;
           problem();
           resume = null;
