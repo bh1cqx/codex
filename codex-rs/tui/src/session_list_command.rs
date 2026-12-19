@@ -2,6 +2,8 @@
 
 use std::collections::HashSet;
 use std::collections::VecDeque;
+use std::io;
+use std::ops::ControlFlow;
 
 use crate::app_server_session::AppServerSession;
 use crate::session_archive_commands::SessionArchiveCommandOptions;
@@ -179,31 +181,109 @@ pub async fn run_saved_session_query(
     limit: Option<usize>,
     options: SessionArchiveCommandOptions,
 ) -> Result<Vec<SavedSessionRow>> {
+    let mut rows = Vec::new();
+    read_saved_sessions(
+        Scope {
+            archived,
+            cwd: cwd.as_deref(),
+            range,
+            sort_direction,
+        },
+        query,
+        limit,
+        options,
+        &mut rows,
+    )
+    .await?;
+    Ok(rows)
+}
+
+/// Visit each matching session in order. Breaking stops pagination. If a later
+/// request fails, the caller keeps the rows it has already received.
+#[allow(clippy::too_many_arguments)]
+pub async fn visit_saved_sessions(
+    archived: bool,
+    query: SavedSessionQuery,
+    cwd: Option<String>,
+    range: SessionUpdateRange,
+    sort_direction: SortDirection,
+    limit: Option<usize>,
+    options: SessionArchiveCommandOptions,
+    mut visit: impl FnMut(SavedSessionRow) -> io::Result<ControlFlow<()>>,
+) -> Result<()> {
+    read_saved_sessions(
+        Scope {
+            archived,
+            cwd: cwd.as_deref(),
+            range,
+            sort_direction,
+        },
+        query,
+        limit,
+        options,
+        &mut visit,
+    )
+    .await
+}
+
+trait SessionOutput {
+    fn write_row(&mut self, row: SavedSessionRow) -> io::Result<ControlFlow<()>>;
+
+    fn discard_for_retry(&mut self) -> bool {
+        false
+    }
+}
+
+impl SessionOutput for Vec<SavedSessionRow> {
+    fn write_row(&mut self, row: SavedSessionRow) -> io::Result<ControlFlow<()>> {
+        self.push(row);
+        Ok(ControlFlow::Continue(()))
+    }
+
+    fn discard_for_retry(&mut self) -> bool {
+        self.clear();
+        true
+    }
+}
+
+impl<F: FnMut(SavedSessionRow) -> io::Result<ControlFlow<()>>> SessionOutput for F {
+    fn write_row(&mut self, row: SavedSessionRow) -> io::Result<ControlFlow<()>> {
+        self(row)
+    }
+}
+
+async fn read_saved_sessions(
+    scope: Scope<'_>,
+    query: SavedSessionQuery,
+    limit: Option<usize>,
+    options: SessionArchiveCommandOptions,
+    output: &mut impl SessionOutput,
+) -> Result<()> {
     if let SavedSessionQuery::Content(search) = &query {
         ensure!(
             !search.trim().is_empty(),
             "Provide text to search in saved conversations."
         );
     }
-    if let (Some(since), Some(before)) = (range.since, range.before) {
+    if let (Some(since), Some(before)) = (scope.range.since, scope.range.before) {
         ensure!(
             since <= before,
             "The start of the update range is after its end."
         );
         if since == before {
-            return Ok(Vec::new());
+            return Ok(());
         }
     }
-    let cwd = match cwd {
+    let local_dir;
+    let cwd = match scope.cwd {
         Some(path) if options.explicit_remote_endpoint.is_none() => {
-            let absolute = AbsolutePathBuf::relative_to_current_dir(&path)
+            local_dir = AbsolutePathBuf::relative_to_current_dir(path)
                 .wrap_err_with(|| format!("Could not resolve session directory '{path}'."))?;
             Some(
-                absolute
+                local_dir
                     .as_path()
                     .to_str()
-                    .ok_or_else(|| eyre!("Session directory cannot be represented as UTF-8."))?
-                    .to_owned(),
+                    .ok_or_else(|| eyre!("Session directory cannot be represented as UTF-8."))?,
             )
         }
         other => other,
@@ -212,37 +292,21 @@ pub async fn run_saved_session_query(
     let mut server =
         start_app_server_for_session_command(options, home.to_path_buf(), SessionCommand::List)
             .await?;
-    list_sessions(
-        &mut server,
-        archived,
-        &query,
-        cwd.as_deref(),
-        range,
-        sort_direction,
-        limit,
-    )
-    .await
+    read_session_pages(&mut server, &Scope { cwd, ..scope }, &query, limit, output).await
 }
 
-async fn list_sessions(
+async fn read_session_pages(
     server: &mut AppServerSession,
-    archived: bool,
+    scope: &Scope<'_>,
     query: &SavedSessionQuery,
-    cwd: Option<&str>,
-    range: SessionUpdateRange,
-    sort_direction: SortDirection,
     limit: Option<usize>,
-) -> Result<Vec<SavedSessionRow>> {
+    output: &mut impl SessionOutput,
+) -> Result<()> {
     let maximum = limit.unwrap_or(usize::MAX);
-    let scope = Scope {
-        archived,
-        cwd,
-        range,
-        sort_direction,
-    };
-    let result = collect_sessions(
+    let mut seen = HashSet::new();
+    let result = visit_sources(
         server,
-        &scope,
+        scope,
         query,
         &mut [SourcePages::new(
             vec![
@@ -250,20 +314,33 @@ async fn list_sessions(
                 ThreadSourceKind::Exec,
                 ThreadSourceKind::AppServer,
             ],
-            range,
+            scope.range,
         )],
         maximum,
+        &mut seen,
+        output,
     )
     .await;
     if let Err(error) = &result
         && rejects_interactive_source(error)
+        && (seen.is_empty() || output.discard_for_retry())
     {
         let mut sources = [
             Vec::new(),
             vec![ThreadSourceKind::Exec, ThreadSourceKind::AppServer],
         ]
-        .map(|kinds| SourcePages::new(kinds, range));
-        return collect_sessions(server, &scope, query, &mut sources, maximum).await;
+        .map(|kinds| SourcePages::new(kinds, scope.range));
+        seen.clear();
+        return visit_sources(
+            server,
+            scope,
+            query,
+            &mut sources,
+            maximum,
+            &mut seen,
+            output,
+        )
+        .await;
     }
     result
 }
@@ -581,20 +658,20 @@ async fn search_page(
     response.wrap_err("Could not search saved conversation content.")
 }
 
-async fn collect_sessions(
+async fn visit_sources(
     server: &mut AppServerSession,
     scope: &Scope<'_>,
     query: &SavedSessionQuery,
     sources: &mut [SourcePages],
     limit: usize,
-) -> Result<Vec<SavedSessionRow>> {
-    let mut seen = HashSet::new();
-    let mut sessions = Vec::new();
-    while sessions.len() < limit {
+    seen: &mut HashSet<String>,
+    output: &mut impl SessionOutput,
+) -> Result<()> {
+    while seen.len() < limit {
         let mut next = None;
         for (index, source) in sources.iter_mut().enumerate() {
             source
-                .fill(server, scope, query, limit - sessions.len())
+                .fill(server, scope, query, limit - seen.len())
                 .await?;
             if let Some((row, _)) = source.rows.front()
                 && next.is_none_or(|(_, updated)| match scope.sort_direction {
@@ -624,13 +701,16 @@ async fn collect_sessions(
             )
             && seen.insert(thread.id.clone())
         {
-            sessions.push(SavedSessionRow {
+            let row = SavedSessionRow {
                 snippet,
                 ..thread.into()
-            });
+            };
+            if output.write_row(row)?.is_break() {
+                break;
+            }
         }
     }
-    Ok(sessions)
+    Ok(())
 }
 
 #[cfg(test)]
