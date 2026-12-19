@@ -38,7 +38,10 @@ async function verify(browser, mobile) {
       await route.fulfill({ json: {
         kind: "text", path, name: path.split("/").at(-1), size: text.length,
         text: text.slice(0, size), truncated: true,
-        ...(!path.endsWith("/older.txt") && { textPreviewBytes: size, maxTextPreviewBytes: limit }),
+        ...(!path.endsWith("/older.txt") && {
+          textPreviewBytes: size, maxTextPreviewBytes: limit,
+          textPreviewPosition: request.headers()["x-codex-preview-text-position"],
+        }),
       } });
     });
     const page = await context.newPage();
