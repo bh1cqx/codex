@@ -351,6 +351,8 @@ To find a session by something you wrote or the assistant said, use `ccx session
 
 Use `ccx sessions --cwd .` to list sessions saved in your current directory. The filter matches the directory itself and works with title and message searches. For example, `ccx sessions --cwd . --contains "retry limit"` searches saved conversations in that directory. With `--remote`, use a directory on the selected server.
 
+To find sessions updated during a UTC day, run `ccx sessions --since 2025-04-01 --before 2025-04-02`. Dates start at midnight UTC. Both options also accept timestamps with an offset, such as `2025-04-01T09:00:00-04:00`. The range includes its start and excludes its end. You can use either bound alone or combine it with a directory, title, or message search.
+
 The current tool opens as it runs. Commands show highlighted shell input and live output. The running command’s output follows its newest line. Scroll up to read earlier lines and scroll back to the bottom to resume following. When the call ends, its details fold into a row with the outcome. Open or close a row yourself to keep that choice while updates arrive. Reasoning summaries, commands and file changes stay in conversation order. Consecutive activities share a summary with counts by kind, any failures and the latest activity.
 
 In an expanded command, choose **Copy command output** to copy its current output in your preferred format. When a line extends beyond the pane, choose **Wrap lines** beside Copy to read it without horizontal scrolling. Wrapping applies to that command and preserves the original text when you copy it. From the keyboard, Tab into the output and press **⌘A** on macOS or **Ctrl+A** on Windows and Linux, then use your usual copy shortcut.
