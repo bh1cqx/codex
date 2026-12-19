@@ -182,7 +182,11 @@ impl UserHistoryCell {
             || !self.remote_image_urls.is_empty()
     }
 
-    fn image_labels_not_in_message(&self) -> impl Iterator<Item = String> + '_ {
+    pub(crate) fn image_labels_not_in_message(
+        &self,
+        start: usize,
+        end: usize,
+    ) -> impl Iterator<Item = String> + '_ {
         // Composer images already have placeholders; command-line images may not.
         // Both kinds must keep an image-only user turn visible after submission.
         let count = if self.recorded_prompt().is_some() {
@@ -190,12 +194,15 @@ impl UserHistoryCell {
         } else {
             self.remote_image_urls.len() + self.local_image_paths.len()
         };
-        (1..=count).map(local_image_label_text).filter(|label| {
-            !self
-                .text_elements
-                .iter()
-                .any(|element| element.placeholder(&self.message) == Some(label.as_str()))
-        })
+        (1..=count)
+            .map(local_image_label_text)
+            .filter(move |label| {
+                !self.text_elements.iter().any(|element| {
+                    element.byte_range.start >= start
+                        && element.byte_range.end <= end
+                        && element.placeholder(&self.message) == Some(label.as_str())
+                })
+            })
     }
 }
 
@@ -246,7 +253,7 @@ impl HistoryCell for UserHistoryCell {
         let element_style = user_message_element_style(style, accent_color_on(style.bg));
 
         let wrapped_images = plain_hyperlink_lines(adaptive_wrap_lines(
-            self.image_labels_not_in_message()
+            self.image_labels_not_in_message(0, self.message.len())
                 .map(|label| Line::from(label).style(element_style)),
             RtOptions::new(usize::from(wrap_width))
                 .wrap_algorithm(textwrap::WrapAlgorithm::FirstFit),
@@ -323,7 +330,9 @@ impl HistoryCell for UserHistoryCell {
         }
         let message = sanitize_user_text((&self.message).into());
         let mut lines = raw_lines_from_source(message.as_ref().trim_end_matches(['\r', '\n']));
-        let mut image_labels = self.image_labels_not_in_message().peekable();
+        let mut image_labels = self
+            .image_labels_not_in_message(0, self.message.len())
+            .peekable();
         if image_labels.peek().is_some() {
             if !lines.is_empty() {
                 lines.push(Line::from(""));
