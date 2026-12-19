@@ -2498,7 +2498,7 @@ function diffUrl(path, turnId, scope = null, git = null) {
   return url;
 }
 
-const fileRouteKeys = ["file", "line", "column", "endLine", "endColumn", "lineHash", "sourceLines", "anchor", "encoding", "audioTime"];
+const fileRouteKeys = ["file", "line", "column", "endLine", "endColumn", "lineHash", "sourceLines", "anchor", "encoding", "audioTime", "folderPage"];
 function clearFileTarget(url) {
   for (const key of fileRouteKeys) url.searchParams.delete(key);
 }
@@ -2511,6 +2511,8 @@ function fileTarget(url) {
   )
     return null;
   const target = { path, threadId: fileThread(url) };
+  const folderPage = url.searchParams.get("folderPage");
+  if (/^[pn][df][A-Za-z0-9_-]+$/.test(folderPage ?? "")) target.folderPage = folderPage;
   const encoding = url.searchParams.get("encoding");
   if (encoding !== null) target.encoding = encoding;
   const sourceLines = url.searchParams.get("sourceLines");
@@ -2569,7 +2571,7 @@ function fileHref(target) {
     for (const key of ["line", "column", "endLine", "endColumn", "lineHash"])
       if (target[key] != null) url.searchParams.set(key, target[key]);
   }
-  for (const key of ["anchor", "encoding", "audioTime"])
+  for (const key of ["anchor", "encoding", "audioTime", "folderPage"])
     if (target[key] != null) url.searchParams.set(key, target[key]);
   url.hash = "";
   return url.href;
@@ -2670,7 +2672,10 @@ async function fileRequest(operation, target, { signal, previous } = {}) {
     throw new Error("Unsupported file preview encoding.");
   // An empty revision requests the first digest for a watched preview.
   const headers = {};
-  if (operation === "preview") headers["X-Codex-Preview-Audio"] = "wav";
+  if (operation === "preview") {
+    headers["X-Codex-Preview-Audio"] = "wav";
+    headers["X-Codex-Folder-Page"] = target.folderPage ?? "first";
+  }
   if (previous !== undefined) headers[previewRevisionHeader] = previous?.previewRevision ?? "";
   const response = await postHostJson(`/local-file/${operation}`, {
     path: target.path,
