@@ -344,6 +344,34 @@ ON CONFLICT(child_thread_id) DO NOTHING
             .await
     }
 
+    /// Read a complete small directory inventory using the stored cwd and archive indexes.
+    /// A larger selection returns None so the caller can use ordinary discovery.
+    pub async fn rollout_paths_for_directories(
+        &self,
+        archived: bool,
+        cwds: &[PathBuf],
+        limit: usize,
+    ) -> anyhow::Result<Option<Vec<PathBuf>>> {
+        if cwds.is_empty() {
+            return Ok(Some(Vec::new()));
+        }
+        let mut query =
+            QueryBuilder::<Sqlite>::new("SELECT rollout_path FROM threads WHERE archived = ");
+        query.push_bind(archived).push(" AND cwd IN (");
+        let mut roots = query.separated(", ");
+        for cwd in cwds {
+            roots.push_bind(cwd.to_string_lossy().into_owned());
+        }
+        query
+            .push(") LIMIT ")
+            .push_bind(i64::try_from(limit)?.saturating_add(1));
+        let paths: Vec<String> = query
+            .build_query_scalar()
+            .fetch_all(self.pool.as_ref())
+            .await?;
+        Ok((paths.len() <= limit).then(|| paths.into_iter().map(PathBuf::from).collect()))
+    }
+
     /// Find a rollout path by thread id using the underlying database.
     pub async fn find_rollout_path_by_id(
         &self,

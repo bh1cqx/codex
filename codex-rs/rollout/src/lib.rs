@@ -214,6 +214,7 @@ pub use search::RolloutSnippetMatcher;
 pub use search::search_rollout_matches;
 pub use search::search_rollout_matches_with_progress;
 pub use search::search_rollout_paths;
+pub use search::search_selected_rollouts;
 pub use session_index::append_thread_name;
 pub use session_index::find_thread_meta_by_name_str;
 pub use session_index::find_thread_meta_candidates_by_name_str;
