@@ -343,6 +343,8 @@ From a shell, run `ccx sessions` to list the 25 most recently updated saved sess
 
 Run `ccx export "Session name" > conversation.md` to save the same Markdown. You can use a session UUID or an exact name, including for archived sessions. Use the UUID when several sessions share a name. Both `ccx sessions` and `ccx export` accept `--remote` to read from the selected server.
 
+To find a session by something you wrote or the assistant said, use `ccx sessions --contains "retry limit"`. Each matching session appears once with an excerpt in the **MATCH** column. Add `--archived` to search the archive, or `--json` to get the original excerpt in the `snippet` field alongside the usual session metadata.
+
 The current tool opens as it runs. Commands show highlighted shell input and live output. The running command’s output follows its newest line. Scroll up to read earlier lines and scroll back to the bottom to resume following. When the call ends, its details fold into a row with the outcome. Open or close a row yourself to keep that choice while updates arrive. Reasoning summaries, commands and file changes stay in conversation order. Consecutive activities share a summary with counts by kind, any failures and the latest activity.
 
 In an expanded command, choose **Copy command output** to copy its current output in your preferred format. When a line extends beyond the pane, choose **Wrap lines** beside Copy to read it without horizontal scrolling. Wrapping applies to that command and preserves the original text when you copy it. From the keyboard, Tab into the output and press **⌘A** on macOS or **Ctrl+A** on Windows and Linux, then use your usual copy shortcut.
