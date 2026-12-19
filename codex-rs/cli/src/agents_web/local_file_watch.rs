@@ -538,7 +538,7 @@ mod tests {
                     assert!(
                         Target::open(file.clone())
                             .unwrap()
-                            .preview(None, false, None, None)
+                            .preview(None, false, &http::HeaderMap::new())
                             .is_ok()
                     );
                 }
