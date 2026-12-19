@@ -13,6 +13,8 @@ const outside = "/sample/reports/unchanged.md";
 const folder = `${cwd}/notes`;
 const plainMarkdown = `${folder}/prose.md`;
 const truncatedFile = `${folder}/large.txt`;
+const longFile = `${folder}/monthly.txt`;
+const longText = "values\n".repeat(40000) + "final record\n";
 const texts = new Map([
   [
     guide,
@@ -110,6 +112,15 @@ async function serve(context, origin, tickets) {
       return route.fulfill({ json: { url: href, filename } });
     }
     assert.equal(url.pathname, "/local-file/preview");
+    if (target === longFile) {
+      const limit = Number(headers["x-codex-preview-text-bytes"]);
+      assert([131072, 262144, 524288, 1048576].includes(limit));
+      return route.fulfill({ json: {
+        path: target, name, kind: "text", size: longText.length,
+        textPreviewBytes: limit, maxTextPreviewBytes: 1048576,
+        truncated: longText.length > limit, text: longText.slice(0, limit),
+      } });
+    }
     if (target === folder + "/archive") {
       const cursor = headers["x-codex-folder-page"];
       assert(["first", "nfYg", "pfYw"].includes(cursor));
@@ -943,6 +954,38 @@ async function verify(browser, width, capture = async () => {}) {
     assert.equal(valid.searchParams.get("sourceLines"), "1." + createHash("sha256").update("Complete first line").digest("hex"));
     assert(await detached.locator("#file-preview-problem").isHidden());
     assert(await truncatedNotice.isVisible());
+    const longUrl = new URL("/", origin);
+    longUrl.search = new URLSearchParams({ view: "file", file: longFile, line: "30000" });
+    await detached.goto(longUrl.href);
+    await detached.locator("#file-preview-notice").filter({ hasText: "Line 30000 is outside this preview." }).waitFor();
+    const more = detached.getByRole("button", { name: "Show more", exact: true });
+    await detached.evaluate(() => { window.close = () => {}; });
+    await open(detached.locator("#file-preview-close"));
+    await detached.locator("#file-preview-notice").filter({ hasText: "You can close this browser tab." }).waitFor();
+    assert(await more.isVisible());
+    await open(detached.locator("#file-preview-goto"));
+    const goLine = detached.locator("#file-preview-line-input");
+    await goLine.fill("1:99999");
+    await goLine.press("Enter");
+    await detached.locator("#file-preview-line-error").filter({ hasText: "Column is outside this preview." }).waitFor();
+    assert(!new URL(detached.url()).searchParams.has("previewBytes"));
+    await goLine.press("Escape");
+    await open(more);
+    const expandedLine = preview.locator('[data-line-target="30000"]');
+    await expandedLine.waitFor();
+    assert.equal(await expandedLine.textContent(), "values");
+    assert.equal(new URL(detached.url()).searchParams.get("previewBytes"), "262144");
+    await detached.reload();
+    await expandedLine.waitFor();
+    await open(detached.locator("#file-preview-goto"));
+    await goLine.fill("40001:2");
+    await goLine.press("Enter");
+    const lastMark = preview.locator('[data-line-target="40001"]');
+    await lastMark.waitFor();
+    assert.equal(await lastMark.textContent(), "i");
+    assert(await more.isHidden());
+    await detached.goBack();
+    await expandedLine.waitFor();
     const tableUrl = new URL(url);
     tableUrl.search = new URLSearchParams({ view: "file", file: data });
     await detached.goto(tableUrl.href);
