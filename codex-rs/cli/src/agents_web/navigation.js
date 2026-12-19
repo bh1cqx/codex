@@ -2866,6 +2866,8 @@ export function installNavigator({
   isRenderedSession,
   canShowOutline,
   catalogQueryText,
+  selectedDirectory,
+  directoryPathText,
   headerHasOutline,
   openDecisionInbox,
   exportArchivedConversation,
@@ -2987,7 +2989,7 @@ export function installNavigator({
   }
   function hasVisitOrder() {
     return (
-      mode === "sessions" && !scope && !catalogLinkScope && !input.value.trim()
+      mode === "sessions" && !searchDirectory && !scope && !catalogLinkScope && !input.value.trim()
     );
   }
   function previousSession() {
@@ -2996,7 +2998,7 @@ export function installNavigator({
   }
   function updateHeader() {
     const previous =
-      mode === "sessions" && !scope && !catalogLinkScope && previousSession();
+      mode === "sessions" && !searchDirectory && !scope && !catalogLinkScope && previousSession();
     if (previousButton.hidden !== !previous) previousButton.hidden = !previous;
     const title = previous ? threadTitle(previous) : "";
     if (previousButton.title !== title) previousButton.title = title;
@@ -3108,7 +3110,7 @@ export function installNavigator({
   let messageCounts = new Map();
   let excerptSource;
   let messageReturn, messageHistory, messagePageError, ownerVisit;
-  let recallSelection, openedFromSearchAction;
+  let recallSelection, openedFromSearchAction, searchDirectory;
   let historyAvailability;
   let outlineRecent, outlineEarlier, outlineReturn;
   function availableHistory() {
@@ -3261,12 +3263,12 @@ export function installNavigator({
       const valid = () => current(n) && token === lookup;
       const { thread, status } = await client.findSessionById(
         item.id,
-        "",
+        searchDirectory || "",
         valid,
         Boolean(destinationTab),
       );
       if (!valid()) return;
-      if (!thread) {
+      if (!thread || (searchDirectory && thread.cwd !== searchDirectory)) {
         const retry = status === "retry" || status === "unsupported";
         draw(
           destinationTab && retry ? matches : matches.filter((row) => row.id !== item.id),
@@ -3345,6 +3347,10 @@ export function installNavigator({
 
   async function findInResult(row, search) {
     if (!activeSessionSearch(search) || !matches.includes(row)) return;
+    if (searchDirectory) {
+      refreshMetadataMatches(search, true);
+      if (!matches.some((item) => item.id === row.id)) return;
+    }
     const { query } = search;
     // Keep Escape available while the requested conversation attaches.
     const handoff = ++generation;
@@ -3379,7 +3385,7 @@ export function installNavigator({
       !state.sessionUnavailable;
     dialog.close();
     if (attached)
-      show("messages", "", query, undefined, client.sessionVisit(row.id));
+      show("messages", "", query, { visit: client.sessionVisit(row.id) });
   }
 
   async function restoreArchived(row, preview) {
@@ -4741,6 +4747,7 @@ export function installNavigator({
   }
 
   function localSessionMatches(query, match, exactId, confirmed, agentState = agentOutcomes()) {
+    if (searchDirectory) return [];
     const rows = [];
     for (const thread of client.state.threads) {
       if ((thread.id === exactId && !confirmed) || (scope && sessionGroup(thread) !== scope)) continue;
@@ -4765,6 +4772,7 @@ export function installNavigator({
     if (renamed !== undefined) merged.name = renamed;
     // A saved search page can predate catalog metadata changes.
     const membership = catalog.get(thread.id);
+    if (searchDirectory && (membership?.cwd ?? thread.cwd) !== searchDirectory) return;
     const metadata = membership && searchMetadata(membership, agentState);
     if (membership) {
       for (const field of ["name", "preview"])
@@ -4844,8 +4852,10 @@ export function installNavigator({
     const catalog = new Map(
       client.state.threads.map((thread) => [thread.id, thread]),
     );
-    for (const [id, thread] of search.saved)
-      rows.set(id, savedSessionEntry(search, thread, rows.get(id), catalog, agentState));
+    for (const [id, thread] of search.saved) {
+      const row = savedSessionEntry(search, thread, rows.get(id), catalog, agentState);
+      if (row) rows.set(id, row);
+    }
     drawSessionMatches(search, rows, activating);
   }
 
@@ -4892,6 +4902,7 @@ export function installNavigator({
         search.query,
         search.cursor,
         search.sort === "created" ? "created_at" : "recency_at",
+        searchDirectory,
       );
       if (!activeSessionSearch(search)) return;
       const rows = new Map(matches.map((row) => [row.id, row]));
@@ -4902,10 +4913,9 @@ export function installNavigator({
       for (const thread of page.data) {
         if (thread.id === search.exactId) continue;
         search.saved.set(thread.id, thread);
-        rows.set(
-          thread.id,
-          savedSessionEntry(search, thread, rows.get(thread.id), catalog, agentState),
-        );
+        const row = savedSessionEntry(search, thread, rows.get(thread.id), catalog, agentState);
+        if (row) rows.set(thread.id, row);
+        else rows.delete(thread.id);
       }
       const repeated = page.nextCursor && search.seen.has(page.nextCursor);
       search.cursor = repeated ? null : page.nextCursor;
@@ -5000,7 +5010,7 @@ export function installNavigator({
     const term = input.value.trim();
     const query = term.toLowerCase();
     archiveMessages.hidden = mode !== "archived" || !term;
-    const link = mode === "sessions" && pastedSessionLink(term);
+    const link = mode === "sessions" && !searchDirectory && pastedSessionLink(term);
     if (!hasVisitOrder()) {
       recentlyOpenedFirst = false;
       showSearchSort();
@@ -5157,6 +5167,10 @@ export function installNavigator({
     }
     more.hidden = Boolean(query) || !client.state.hasMoreThreads;
     more.textContent = "Load more sessions";
+    if (searchDirectory && !term) {
+      more.hidden = true;
+      return draw([], "Enter text to search saved messages.");
+    }
     if (link) {
       more.hidden = true;
       if (link.error) return draw([], link.error);
@@ -5204,7 +5218,7 @@ export function installNavigator({
       return;
     }
     const match = sessionSearchPattern(term);
-    const exactId = exactSessionId(query);
+    const exactId = searchDirectory ? null : exactSessionId(query);
     if (scope || !query) {
       refreshLocalSessions = () => {
         updateHeader();
@@ -5250,7 +5264,7 @@ export function installNavigator({
       return refreshLocalSessions();
     }
     const confirmed = exactId && client.catalogSessionById(exactId);
-    if (match && !exactId) client.loadProjectNames();
+    if (match && !exactId && !searchDirectory) client.loadProjectNames();
     const search = (sessionSearch = {
       generation: current,
       query: term,
@@ -5510,7 +5524,7 @@ export function installNavigator({
     }
   }
 
-  function show(next, filter = "", query = "", initialLinkScope, searchVisit) {
+  function show(next, filter = "", query = "", { linkScope, visit, directory } = {}) {
     const fromCatalog =
       next === "sessions" || next === "project" || next === "groups";
     if (
@@ -5523,7 +5537,7 @@ export function installNavigator({
     const saved =
       next === "messages" &&
       !query &&
-      !searchVisit &&
+      !visit &&
       messageReturn?.current()
         ? messageReturn
         : null;
@@ -5546,12 +5560,13 @@ export function installNavigator({
     outlineButton.hidden = !canSwitchToOutline();
     author.value = saved?.author ?? "all";
     scope = mode === "groups" ? "" : filter;
-    catalogLinkScope = initialLinkScope;
+    catalogLinkScope = linkScope;
+    searchDirectory = directory;
     sourceThreadId = client.state.selectedId;
     ownerVisit =
       next === "recall"
         ? client.sessionVisit(sourceThreadId, { allowOffline: true })
-        : (saved?.current ?? searchVisit);
+        : (saved?.current ?? visit);
     recallSelection = next === "recall" ? readComposerSelection() : null;
     matches = [];
     input.readOnly = false;
@@ -5563,16 +5578,20 @@ export function installNavigator({
     input.parentElement.hidden = choosingLink;
     if (choosingLink) list.tabIndex = 0;
     else list.removeAttribute("tabindex");
-    archive.hidden = !sessions || Boolean(scope) || choosingLink;
+    archive.hidden = !sessions || Boolean(scope || searchDirectory) || choosingLink;
     createInProject.hidden = mode !== "project";
     archive.setAttribute("aria-pressed", "false");
-    byId("navigator-project").hidden = mode !== "project";
-    if (mode === "project")
+    const caption = byId("navigator-project");
+    caption.hidden = mode !== "project" && !searchDirectory;
+    if (searchDirectory) caption.textContent = caption.title = directoryPathText(searchDirectory);
+    if (!caption.hidden)
       dialog.setAttribute("aria-describedby", "navigator-project");
     else dialog.removeAttribute("aria-describedby");
     byId("navigator-title").textContent = choosingLink
       ? "Choose a linked session"
-      : titles[sessions && scope ? scope : mode];
+      : searchDirectory
+        ? "Search messages"
+        : titles[sessions && scope ? scope : mode];
     input.placeholder =
       mode === "groups"
         ? "Find a group"
@@ -5580,13 +5599,15 @@ export function installNavigator({
           ? "Case-sensitive search"
           : scope
             ? "Filter these sessions"
-            : sessions
-              ? "Search titles, text, or status"
-              : mode === "outline"
-                ? "Filter turns"
-                : mode === "messages"
-                  ? "Search messages"
-                  : "Search this session’s prompts";
+            : searchDirectory
+              ? "Search saved messages"
+              : sessions
+                ? "Search titles, text, or status"
+                : mode === "outline"
+                  ? "Filter turns"
+                  : mode === "messages"
+                    ? "Search messages"
+                    : "Search this session’s prompts";
     if (mode === "project") {
       input.title =
         "Search saved titles and previews using their original capitalization.";
@@ -5671,7 +5692,7 @@ export function installNavigator({
   }
   for (const field of [byId("query"), input]) {
     field.addEventListener("paste", (event) => {
-      if (field === input && mode !== "sessions") return;
+      if (field === input && (mode !== "sessions" || searchDirectory)) return;
       const text = event.clipboardData?.getData("text/plain");
       if (!text || !/[\r\n]/.test(text) || !pastedSessionLink(text)) return;
       event.preventDefault();
@@ -5686,7 +5707,7 @@ export function installNavigator({
   }
   byId("switch-session").onclick = () => show("sessions");
   byId("search-all-sessions").onclick = () =>
-    show("sessions", "", catalogQueryText().trim());
+    show("sessions", "", catalogQueryText().trim(), { directory: selectedDirectory() });
   const findPrompt = byId("find-prompt");
   const readMessageSelection = installFindSelection(byId("messages"), findPrompt);
   byId("history").addEventListener("keydown", event => {
@@ -5719,7 +5740,7 @@ export function installNavigator({
       const body = block?.closest(".message[data-item-type=agentMessage] > .rich, .message[data-item-type=userMessage] > .rich.user-content");
       if (body && block.contains(end) && !start.closest("button, summary") && !end.closest("button, summary") &&
           (!body.classList.contains("user-content") || block.matches("p.plain"))) {
-        show("messages", "", selection.text.trim(), undefined, visit);
+        show("messages", "", selection.text.trim(), { visit });
         return;
       }
     }
@@ -5731,7 +5752,7 @@ export function installNavigator({
     const query = input.value;
     const origin = client.sessionVisit(sourceThreadId, { allowOffline: true });
     dialog.close();
-    if (origin()) show("outline", "", query, undefined, origin);
+    if (origin()) show("outline", "", query, { visit: origin });
   };
   author.onchange = () => update();
   sortButton.onclick = () => {
@@ -6119,7 +6140,7 @@ export function installNavigator({
         group.click();
         const firstId = group.getAttribute("aria-controls").split(" ", 1)[0];
         byId(firstId)?.querySelector(".session-row")?.focus();
-      } else if (!byId("search-all-sessions").disabled)
+      } else if (!selectedDirectory() && !byId("search-all-sessions").disabled)
         byId("search-all-sessions").click();
       else if (!lookup.hidden && !drafts) lookup.click();
       return;
@@ -6184,7 +6205,7 @@ export function installNavigator({
         show("project", id);
     },
     showLinkedSessions: (query, matches) =>
-      show("sessions", "", query, matches),
+      show("sessions", "", query, { linkScope: matches }),
     checkSearchOwner(calendarChanged) {
       if (messageReturn && !messageReturn.current()) messageReturn = null;
       if (outlineReturn && !outlineReturn.current()) outlineReturn = null;
@@ -6254,7 +6275,7 @@ export function installNavigator({
           search.selectedStatus = selectedStatus;
           search.agentRevision = agentRevision;
           search.metadataRevision = client.state.catalogMetadataRevision;
-          if (!search.exactId && (revised || rowsChanged))
+          if (!search.exactId && !searchDirectory && (revised || rowsChanged))
             client.loadProjectNames();
           if (revised || rowsChanged || !search.exactId) refreshMetadataMatches(search);
         }
