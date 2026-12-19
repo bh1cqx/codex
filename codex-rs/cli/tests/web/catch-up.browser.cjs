@@ -400,6 +400,28 @@ async function conversation(
     const start = p.locator('[data-turn-start="turn-17"][data-catchup-target]');
     await start.waitFor({ state: "attached" });
     assert(await start.evaluate((node) => document.activeElement === node));
+    const openOutline = async () => {
+      if (width < 600) {
+        await p.locator("#thread-actions").tap();
+        await p.getByRole("menuitem", { name: "Turn outline" }).tap();
+      } else await p.locator("#open-turn-outline").press("Enter");
+      await outline.waitFor();
+    };
+    await openOutline();
+    await query.fill("pRoMpT 1");
+    const chosen = options.filter({ hasText: "Prompt 14" });
+    if (width < 600) await chosen.tap();
+    else {
+      for (let i = 0; i < 3; i++) await query.press("ArrowDown");
+      await query.press("Enter");
+    }
+    await p.locator('[data-turn-start="turn-14"][data-catchup-target]').waitFor({ state: "attached" });
+    await openOutline();
+    assert.equal(await query.inputValue(), "pRoMpT 1");
+    assert.equal(await chosen.getAttribute("aria-selected"), "true");
+    await query.press("ArrowDown");
+    await query.press("Enter");
+    await p.locator('[data-turn-start="turn-13"][data-catchup-target]').waitFor({ state: "attached" });
     assert.deepEqual(errors, []);
   } finally {
     await ctx.close();
