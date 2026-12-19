@@ -63,6 +63,44 @@ fn markdown_transcript_preserves_messages_and_formats_activity() {
 }
 
 #[test]
+fn saved_image_export_keeps_uploaded_images_and_distinguishes_tagged_labels() {
+    let turns = serde_json::from_value(serde_json::json!([
+        {"id":"images","status":"completed","items":[
+            {"type":"userMessage","id":"upload","content":[{"type":"image","fileId":"uploaded-id"}]},
+            {"type":"userMessage","id":"typed","content":[
+                {"type":"text","text":"Discuss [Image #1]."},
+                {"type":"image","url":"data:image/png;base64,aW1hZ2U="}]},
+            {"type":"userMessage","id":"tagged","content":[
+                {"type":"text","text":"See [Image #1].","text_elements":[{"byteRange":{"start":4,"end":14}}]},
+                {"type":"image","url":"data:image/png;base64,aW1hZ2U="}]},
+            {"type":"userMessage","id":"context","content":[
+                {"type":"text","text":"[Image #1]\n## My request for Codex:\nExplain.","text_elements":[{"byteRange":{"start":0,"end":10}}]},
+                {"type":"image","url":"data:image/png;base64,aW1hZ2U="}]},
+            {"type":"userMessage","id":"both","content":[
+                {"type":"text","text":"First"}, {"type":"image","fileId":"uploaded-id"},
+                {"type":"text","text":"Then"}, {"type":"image","url":"data:image/png;base64,aW1hZ2U="}]}
+        ]}
+    ])).expect("valid saved images");
+    let markdown = super::render_saved_transcript(
+        codex_protocol::ThreadId::new(),
+        std::path::Path::new("."),
+        turns,
+        false,
+    )
+    .expect("saved image transcript");
+    assert_eq!(
+        markdown,
+        concat!(
+            "# Codex conversation\n\n## User\n\n[Image #1]\n",
+            "\n## User\n\nDiscuss [Image #1].\n\n[Image #1]\n",
+            "\n## User\n\nSee [Image #1].\n",
+            "\n## User\n\nExplain.\n\n[Image #1]\n",
+            "\n## User\n\nFirst\n[Image #1]\nThen\n[Image #2]\n",
+        )
+    );
+}
+
+#[test]
 fn transcript_export_excludes_hidden_review_prompts_and_nested_duplicates() {
     let items = |turns| {
         visible_export_turns(turns)
