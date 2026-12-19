@@ -1578,6 +1578,31 @@ export function installDiffPanel({
       details.scrollTop + node.getBoundingClientRect().top - start,
     );
   }
+  function firstVisibleHunk(top) {
+    for (let first = 0; first < hunks.length;) {
+      const { card } = hunks[first];
+      const count = card.info.model.hunks.length;
+      const heading = card.node.closest(".diff-file").firstElementChild;
+      const start = top + heading.getBoundingClientRect().height;
+      const bounds = card.node.getBoundingClientRect();
+      if (bounds.bottom > start) {
+        if (bounds.top >= start) return first;
+        mount(card, true);
+        // Hunk headers remain in vertical order in both patch layouts.
+        let low = 0;
+        let high = count;
+        while (low < high) {
+          const mid = Math.floor((low + high) / 2);
+          if (card.markers[mid].getBoundingClientRect().top < start)
+            low = mid + 1;
+          else high = mid;
+        }
+        if (low < count) return first + low;
+      }
+      first += count;
+    }
+    return hunks.length;
+  }
   function moveHunk(direction) {
     if (!hunks.length) return;
     const top = patchViewportTop();
@@ -1592,20 +1617,7 @@ export function installDiffPanel({
             marker.getBoundingClientRect().top - top - lastMarkerOffset,
           ) < 1));
     if (!stillAtHunk) {
-      let previousCard, bounds, start;
-      const first = hunks.findIndex(({ card, index }) => {
-        if (card !== previousCard) {
-          previousCard = card;
-          const heading = card.node.closest(".diff-file").firstElementChild;
-          start = top + heading.getBoundingClientRect().height;
-          bounds = card.node.getBoundingClientRect();
-        }
-        if (bounds.bottom <= start) return false;
-        if (bounds.top >= start) return true;
-        if (!card.block) mount(card, true);
-        return card.markers[index].getBoundingClientRect().top >= start;
-      });
-      const boundary = first < 0 ? hunks.length : first;
+      const boundary = firstVisibleHunk(top);
       hunkIndex = direction > 0 ? boundary : boundary - 1;
     } else hunkIndex += direction;
     hunkIndex = (hunkIndex + hunks.length) % hunks.length;
