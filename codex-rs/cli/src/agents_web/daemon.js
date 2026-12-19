@@ -1661,7 +1661,7 @@ export function createAgentClient({
   let catalogAgents;
   const projectNames = new Map();
   let projectLookup, projectListing;
-  let recentArchive;
+  let recentArchive, archiveDirectory;
   const restoringArchives = new Set();
   const archiveOrigins = new Map();
   const archiveListings = new Set();
@@ -4228,6 +4228,8 @@ export function createAgentClient({
   }
 
   function closeArchived() {
+    archiveDirectory?.controller.abort();
+    archiveDirectory = null;
     archiveListings.clear();
     archiveOrigins.clear();
   }
@@ -4282,6 +4284,8 @@ export function createAgentClient({
     savedSearchRenames = null;
     directoryMessageSearch?.controller.abort();
     directoryMessageSearch = null;
+    if (archiveDirectory?.searchTerm !== undefined)
+      archiveDirectory.controller.abort();
   }
 
   async function readSavedSearchPage(
@@ -4329,7 +4333,7 @@ export function createAgentClient({
   }
 
   async function savedSearchPage(page, archived, signal) {
-    const { data, nextCursor } = await readSavedSearchPage(page, archived, signal);
+    const { data, nextCursor, cwdFilterApplied } = await readSavedSearchPage(page, archived, signal);
     if (archived && data.length > THREAD_PAGE)
       throw new Error("Codex returned an invalid session search page.");
     return {
@@ -4341,6 +4345,7 @@ export function createAgentClient({
         )
         .map(({ thread, snippet }) => ({ ...thread, searchSnippet: snippet })),
       nextCursor,
+      ...(page.cwd && { cwdFilterApplied }),
     };
   }
 
@@ -4355,6 +4360,24 @@ export function createAgentClient({
     );
   }
 
+  function rejectsSearchDirectory(error) {
+    return (error.code === -32601 && error.message === "Unsupported browser request") ||
+      rejectsSearchArgument(error, "unknown field `cwd`");
+  }
+
+  async function recordedDirectorySpelling(first, nextCursor, cwd, kinds, archived, signal) {
+    // The native predicate resolves symlinks. The catalog groups recorded path spellings.
+    if (first || nextCursor) return first?.cwd;
+    const probe = await catalogPage(
+      kinds, 1, null, { cwd, archived },
+      (method, params) => request(method, params, null, signal),
+    );
+    signal.throwIfAborted();
+    if (!Array.isArray(probe?.data) || probe.data.length > 1)
+      throw new Error("Codex returned an invalid directory session page.");
+    return probe.data[0]?.cwd;
+  }
+
   async function fillDirectoryMessageSource(search, source) {
     const { directory, searchTerm, sortKey } = search;
     const { signal } = search.controller;
@@ -4366,8 +4389,7 @@ export function createAgentClient({
           cwd, searchTerm, sortKey, sourceKinds: source.kinds, cursor: source.cursor,
         }, false, signal);
       } catch (error) {
-        const oldBridge = error.code === -32601 && error.message === "Unsupported browser request";
-        if (!cwd || (!oldBridge && !rejectsSearchArgument(error, "unknown field `cwd`")))
+        if (!cwd || !rejectsSearchDirectory(error))
           throw error;
         search.rejectsCwd = true;
         continue;
@@ -4379,18 +4401,8 @@ export function createAgentClient({
       if (nextCursor && source.seen.has(nextCursor))
         throw new Error("Codex returned a repeated session search cursor.");
       if (cwd && page.cwdFilterApplied === true && !source.checkedSpelling) {
-        // The native predicate resolves symlinks. The catalog groups recorded path spellings.
-        let spelling = data.find(hit => typeof hit?.thread?.cwd === "string")?.thread.cwd;
-        if (!spelling && !nextCursor) {
-          const probe = await catalogPage(
-            source.kinds, 1, null, { cwd, archived: false },
-            (method, params) => request(method, params, null, signal),
-          );
-          signal.throwIfAborted();
-          if (!Array.isArray(probe?.data) || probe.data.length > 1)
-            throw new Error("Codex returned an invalid directory session page.");
-          spelling = probe.data[0]?.cwd;
-        }
+        const first = data.find(hit => typeof hit?.thread?.cwd === "string")?.thread;
+        const spelling = await recordedDirectorySpelling(first, nextCursor, cwd, source.kinds, false, signal);
         if (spelling === directory) source.checkedSpelling = true;
         else if (spelling || !nextCursor) {
           source.unscoped = true;
@@ -4472,32 +4484,102 @@ export function createAgentClient({
       modelProviders: [],
       useStateDbOnly: true,
       ...(id && { includedThreadIds: [id] }),
-    });
+    }, null, signal);
   }
 
-  async function loadArchivePage(origin) {
+  async function loadArchivePage(origin, directory = "") {
     if (singleThreadId || filePreviewOnly) throw new Error(fixedWindow);
+    if (typeof directory !== "string") throw new Error("Choose an archive directory.");
+    if (directory && origin.cursor === null) {
+      closeArchived();
+      archiveDirectory = {
+        directory, ...origin, seen: new Set(), controller: new AbortController(),
+      };
+    } else if (!directory && archiveDirectory) closeArchived();
+    const scoped = archiveDirectory;
+    if (directory && (!scoped || directory !== scoped.directory || origin.cursor !== scoped.cursor ||
+        origin.searchTerm !== scoped.searchTerm || origin.sortKey !== scoped.sortKey))
+      throw new Error("Refresh the archive in this directory.");
+    if (!scoped) return readArchivePage(origin, null);
+    scoped.pending ??= readArchivePage(origin, scoped)
+      .finally(() => { scoped.pending = null; });
+    return scoped.pending;
+  }
+
+  async function readArchivePage(origin, scoped) {
     const peer = socket,
       account = catalogAccount;
+    const directory = scoped?.directory;
+    const signal = scoped?.controller.signal;
     const removed = new Set();
     archiveListings.add(removed);
-    try {
-      const page = await archivePage(origin);
-      if (
-        !archiveListings.has(removed) ||
-        peer !== socket ||
-        account !== catalogAccount
-      )
+    const check = () => {
+      if (!archiveListings.has(removed) || peer !== socket || account !== catalogAccount)
         throw archiveUnavailable();
-      const data = page.data.filter((row) => !removed.has(row.id));
-      for (const row of data) {
-        if (archivedRow(row)) {
-          const visit = archiveOrigins.get(row.id);
-          if (visit) visit.page = origin;
-          else archiveOrigins.set(row.id, { page: origin });
+      signal?.throwIfAborted();
+    };
+    try {
+      let { cursor } = origin;
+      const seen = new Set();
+      while (true) {
+        const cwd = !scoped?.unscoped && directory;
+        const wire = { ...origin, cursor, ...(cwd && { cwd }) };
+        let page;
+        try {
+          page = await archivePage(wire, undefined, signal);
+        } catch (error) {
+          if (!cwd || !rejectsSearchDirectory(error)) throw error;
+          check();
+          scoped.unscoped = true;
+          continue;
         }
+        check();
+        if (scoped) {
+          const { data, nextCursor } = page;
+          if (!Array.isArray(data) || data.length > (wire.limit ?? THREAD_PAGE) ||
+              (nextCursor != null && (typeof nextCursor !== "string" || !nextCursor)))
+            throw new Error("Codex returned an invalid archive page.");
+          if (nextCursor && (seen.has(nextCursor) || scoped.seen.has(nextCursor)))
+            throw new Error("Codex returned a repeated archive cursor.");
+          if (cwd && !scoped.checkedSpelling) {
+            const listing = wire.searchTerm === undefined;
+            if (!listing && page.cwdFilterApplied !== true) scoped.unscoped = true;
+            else {
+              const first = data.find(row => typeof row?.cwd === "string");
+              const spelling = listing ? first?.cwd : await recordedDirectorySpelling(
+                first, nextCursor, directory, NAMED_SOURCES, true, signal,
+              );
+              check();
+              if (spelling === directory) scoped.checkedSpelling = true;
+              else if (spelling || !nextCursor) {
+                scoped.unscoped = true;
+                cursor = null;
+                seen.clear();
+                continue;
+              }
+            }
+          }
+          if (nextCursor) seen.add(nextCursor);
+        }
+        const data = page.data.filter(row => row && !removed.has(row.id) &&
+          (!directory || (row.cwd === directory && archivedRow(row))));
+        if (scoped && !data.length && page.nextCursor) {
+          cursor = page.nextCursor;
+          continue;
+        }
+        // Preview on older daemons replays the exact native page that supplied the row.
+        for (const row of data) {
+          if (!archivedRow(row)) continue;
+          const visit = archiveOrigins.get(row.id) ?? {};
+          visit.page = wire;
+          visit.directory = directory;
+          archiveOrigins.set(row.id, visit);
+        }
+        if (!scoped) return { ...page, data };
+        for (const token of seen) scoped.seen.add(token);
+        scoped.cursor = page.nextCursor ?? null;
+        return { data, nextCursor: scoped.cursor };
       }
-      return { ...page, data };
     } finally {
       archiveListings.delete(removed);
     }
@@ -4529,21 +4611,28 @@ export function createAgentClient({
       checkVisit();
       const indexed = verifyLoadedMembership && acceptsListIds;
       // Older daemons ignore includedThreadIds. Recheck the page that supplied the row.
-      const page = indexed
-        ? await archivePage(
-            { cursor: null, limit: 1, sortKey: "recency_at" },
-            threadId,
-          )
-        : await archivePage(visit.page, undefined, signal);
+      const origin = () => archivePage(visit.page, undefined, signal);
+      let page;
+      if (indexed) {
+        try {
+          page = await archivePage({ cursor: null, limit: 1, sortKey: "recency_at" }, threadId, signal);
+        } catch (error) {
+          if (!visit.directory || !rejectsSearchArgument(error, "unknown field `includedThreadIds`"))
+            throw error;
+        }
+        checkVisit();
+        if (Array.isArray(page?.data) &&
+            (page.nextCursor !== null || page.data.some(row => row?.id !== threadId))) {
+          if (!visit.directory) throw new Error("Codex returned an invalid archive membership page.");
+          page = undefined;
+        }
+      }
+      if (!indexed || page === undefined) page = await origin();
       checkVisit();
-      if (
-        !Array.isArray(page?.data) ||
-        (indexed &&
-          (page.nextCursor !== null ||
-            page.data.some((row) => row?.id !== threadId)))
-      )
+      if (!Array.isArray(page?.data))
         throw new Error("Codex returned an invalid archive membership page.");
-      if (!page.data.some((row) => row?.id === threadId && archivedRow(row))) {
+      const member = page.data.find(row => row?.id === threadId && archivedRow(row));
+      if (!member || (visit.directory && member.cwd !== visit.directory)) {
         forgetArchived(threadId);
         throw archiveUnavailable();
       }
@@ -11277,17 +11366,18 @@ export function createAgentClient({
     closeProjectSessions() {
       projectListing = null;
     },
-    listArchived(cursor = null, limit = THREAD_PAGE, sortKey = "recency_at") {
-      return loadArchivePage({ cursor, limit, sortKey });
+    listArchived(cursor = null, limit = THREAD_PAGE, sortKey = "recency_at", directory = "") {
+      return loadArchivePage({ cursor, limit, sortKey }, directory);
     },
     async searchArchivedMessages(
       searchTerm,
       cursor = null,
       sortKey = "recency_at",
+      directory = "",
     ) {
       if (typeof searchTerm !== "string" || !searchTerm.trim())
         throw new Error("Enter words to search saved messages.");
-      return loadArchivePage({ cursor, sortKey, searchTerm });
+      return loadArchivePage({ cursor, sortKey, searchTerm }, directory);
     },
     closeArchived,
     cancelSavedSearches,
