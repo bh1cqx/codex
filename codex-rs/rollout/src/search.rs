@@ -113,8 +113,8 @@ pub async fn search_rollout_matches_with_progress(
     Ok(matches)
 }
 
-/// Search a bounded set of ordinary rollouts selected by the local catalog. Other layouts
-/// fall back to normal discovery so shared databases, archives and links keep their semantics.
+/// Search a bounded set of local catalog rollouts. Paths outside the normal directory walk
+/// and representation changes fall back to ordinary discovery.
 pub async fn search_selected_rollouts(
     rg_command: &Path,
     root: &Path,
@@ -133,41 +133,89 @@ pub async fn search_selected_rollouts(
             return None;
         }
         let mut directories = HashSet::new();
+        let mut plain = Vec::new();
+        let mut archives = Vec::new();
         let mut bytes = 0usize;
-        for path in &paths {
-            if !ordinary_rollout_in(&root, path, &mut directories) {
+        for stored in paths {
+            let path = compression::plain_rollout_path(&stored);
+            if !ordinary_rollout_parent(&root, &path, &mut directories) {
                 return None;
             }
-            bytes += path.as_os_str().as_encoded_bytes().len() + 1;
-            // Reserve room for quoting and flags within Windows' command-line limit.
-            if bytes > 16 * 1024 {
-                return None;
+            match std::fs::symlink_metadata(&path) {
+                Ok(metadata) if visible_file_type(&metadata).is_some_and(|kind| kind.is_file()) => {
+                    bytes += path.as_os_str().as_encoded_bytes().len() + 1;
+                    // Reserve room for quoting and flags within Windows' command-line limit.
+                    if bytes > 16 * 1024 {
+                        return None;
+                    }
+                    plain.push(path);
+                }
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                    let archive = compression::compressed_rollout_path(&path);
+                    if !walk_file_type(&archive).is_some_and(|kind| kind.is_file()) {
+                        return None;
+                    }
+                    archives.push(archive);
+                }
+                _ => return None,
             }
         }
-        Some((root, paths))
+        Some((root, plain, archives))
     });
     let selected = tokio::select! {
         biased;
         () = &mut cancelled => return Err(search_cancelled()),
         result = selected => result.map_err(io::Error::other)?,
     };
-    let Some((root, paths)) = selected else {
+    let Some((root, plain, archives)) = selected else {
         return Ok(None);
     };
-    let encoded = json_escaped_search_term(term)?;
-    ripgrep_rollout_paths(
-        rg_command,
-        &root,
-        &encoded,
-        Some(&paths),
-        progress,
-        &mut cancelled,
-    )
-    .await
+    let mut matches = HashSet::new();
+    if !plain.is_empty() {
+        let encoded = json_escaped_search_term(term)?;
+        let Some(found) = ripgrep_rollout_paths(
+            rg_command,
+            &root,
+            &encoded,
+            Some(&plain),
+            progress.clone(),
+            &mut cancelled,
+        )
+        .await?
+        else {
+            return Ok(None);
+        };
+        matches = found;
+    }
+    if !archives.is_empty() {
+        let archived = tokio::select! {
+            biased;
+            () = &mut cancelled => return Err(search_cancelled()),
+            found = compressed::scan_compressed_paths(&archives, term, progress) => found,
+        };
+        matches.extend(archived);
+        // A plain file may have been compressed or restored while the other files were scanned.
+        let stable = tokio::task::spawn_blocking(move || {
+            archives.iter().all(|archive| {
+                std::fs::symlink_metadata(compression::plain_rollout_path(archive))
+                    .is_err_and(|error| error.kind() == io::ErrorKind::NotFound)
+            }) && plain
+                .iter()
+                .all(|path| walk_file_type(path).is_some_and(|kind| kind.is_file()))
+        });
+        let stable = tokio::select! {
+            biased;
+            () = &mut cancelled => return Err(search_cancelled()),
+            result = stable => result.map_err(io::Error::other)?,
+        };
+        if !stable {
+            return Ok(None);
+        }
+    }
+    Ok(Some(matches))
 }
 
-/// Explicit ripgrep paths must also be discoverable by the ordinary directory walk.
-fn ordinary_rollout_in(root: &Path, path: &Path, checked: &mut HashSet<PathBuf>) -> bool {
+fn ordinary_rollout_parent(root: &Path, path: &Path, checked: &mut HashSet<PathBuf>) -> bool {
     let Ok(relative) = path.strip_prefix(root) else {
         return false;
     };
@@ -195,12 +243,15 @@ fn ordinary_rollout_in(root: &Path, path: &Path, checked: &mut HashSet<PathBuf>)
             return false;
         }
     }
-    walk_file_type(path).is_some_and(|kind| kind.is_file())
+    true
 }
 
 // Explicit file arguments bypass ripgrep's Windows hidden-attribute and traversal checks.
 fn walk_file_type(path: &Path) -> Option<std::fs::FileType> {
-    let metadata = std::fs::symlink_metadata(path).ok()?;
+    visible_file_type(&std::fs::symlink_metadata(path).ok()?)
+}
+
+fn visible_file_type(metadata: &std::fs::Metadata) -> Option<std::fs::FileType> {
     #[cfg(windows)]
     {
         use std::os::windows::fs::MetadataExt;
