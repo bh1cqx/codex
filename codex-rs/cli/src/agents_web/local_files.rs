@@ -53,7 +53,7 @@ mod platform;
 mod platform;
 
 const MAX_PATH_BYTES: usize = 8192;
-const IMAGE_BYTES: u64 = 4 * 1024 * 1024;
+const MEDIA_PREVIEW_BYTES: u64 = 4 * 1024 * 1024;
 const PREVIEW_BYTES: usize = 128 * 1024;
 const PREVIEW_REVISION_HEADER: &str = "x-codex-preview-revision";
 const DIRECTORY_ENTRIES: usize = 200;
@@ -154,7 +154,7 @@ impl Target {
         name
     }
 
-    fn preview(self, encoding: Option<Encoding>) -> Result<Value, Failure> {
+    fn preview(self, encoding: Option<Encoding>, accepts_wav: bool) -> Result<Value, Failure> {
         let Self {
             path,
             name,
@@ -169,30 +169,42 @@ impl Target {
         }
         let mut bytes = preview_prefix(&mut file)?;
         let size = metadata.len();
-        if size <= IMAGE_BYTES
-            && let Ok(format) = image::guess_format(&bytes)
-            && matches!(
+        let image = image::guess_format(&bytes).ok().filter(|format| {
+            matches!(
                 format,
                 image::ImageFormat::Png
                     | image::ImageFormat::Jpeg
                     | image::ImageFormat::Gif
                     | image::ImageFormat::WebP
             )
-        {
+        });
+        let wave = accepts_wav && bytes.starts_with(b"RIFF") && bytes.get(8..12) == Some(b"WAVE");
+        if size <= MEDIA_PREVIEW_BYTES && (wave || image.is_some()) {
             Read::by_ref(&mut file)
-                .take(IMAGE_BYTES + 1 - bytes.len() as u64)
+                .take(MEDIA_PREVIEW_BYTES + 1 - bytes.len() as u64)
                 .read_to_end(&mut bytes)?;
-            // Bound decoded dimensions as well as encoded data for very large compressed rasters.
-            if bytes.len() as u64 == size
-                && image::ImageReader::with_format(io::Cursor::new(&bytes), format)
-                    .into_dimensions()
-                    .is_ok_and(|(w, h)| {
-                        w > 0 && h > 0 && u64::from(w) * u64::from(h) <= 32 * 1024 * 1024
+            let media = if wave
+                && codex_utils_audio::wav_duration_seconds(&bytes).is_some_and(|secs| secs > 0.0)
+            {
+                Some(("audio", "audio/wav"))
+            } else {
+                // Bound decoded dimensions as well as encoded data for very large compressed rasters.
+                image
+                    .filter(|format| {
+                        image::ImageReader::with_format(io::Cursor::new(&bytes), *format)
+                            .into_dimensions()
+                            .is_ok_and(|(w, h)| {
+                                w > 0 && h > 0 && u64::from(w) * u64::from(h) <= 32 * 1024 * 1024
+                            })
                     })
+                    .map(|format| ("image", format.to_mime_type()))
+            };
+            if bytes.len() as u64 == size
+                && let Some((kind, mime)) = media
             {
                 let data = base64::engine::general_purpose::STANDARD.encode(&bytes);
                 return Ok(
-                    json!({"path":path,"name":name,"kind":"image","size":size,"truncated":false,"dataUrl":format!("data:{};base64,{data}",format.to_mime_type())}),
+                    json!({"path":path,"name":name,"kind":kind,"size":size,"truncated":false,"dataUrl":format!("data:{mime};base64,{data}")}),
                 );
             }
         }
@@ -497,7 +509,10 @@ pub(super) async fn preview(
     let (permit, target, encoding) = selected(&state, &headers, body).await?;
     tokio::task::spawn_blocking(move || {
         let _permit = permit;
-        let preview = target.preview(encoding)?;
+        let accepts_wav = headers
+            .get("x-codex-preview-audio")
+            .is_some_and(|value| value == "wav");
+        let preview = target.preview(encoding, accepts_wav)?;
         let Some(known) = headers.get(PREVIEW_REVISION_HEADER) else {
             return Ok(Json(preview).into_response());
         };
