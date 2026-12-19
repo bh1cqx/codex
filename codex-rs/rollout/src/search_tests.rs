@@ -109,6 +109,27 @@ fn explicitly_selected_rollouts_stay_within_the_discovery_tree() -> io::Result<(
     Ok(())
 }
 
+#[cfg(windows)]
+#[test]
+fn explicit_rollouts_fall_back_for_windows_hidden_attributes() -> io::Result<()> {
+    use std::os::windows::fs::OpenOptionsExt;
+    use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_HIDDEN;
+
+    let dir = TempDir::new()?;
+    let hidden = dir.path().join("rollout-saved.jsonl");
+    std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .attributes(FILE_ATTRIBUTE_HIDDEN)
+        .open(&hidden)?;
+    assert!(!ordinary_rollout_in(
+        dir.path(),
+        &hidden,
+        &mut HashSet::new()
+    ));
+    Ok(())
+}
+
 #[tokio::test]
 async fn fallback_reports_plain_and_compressed_candidates() -> io::Result<()> {
     let home = TempDir::new()?;
