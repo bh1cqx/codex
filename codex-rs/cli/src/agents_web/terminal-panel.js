@@ -98,6 +98,45 @@ function trackTerminalDirectories(session, changed) {
   });
 }
 
+function trackTerminalCommands(session) {
+  const { term } = session;
+  const commands = session.commands = new Set();
+  let active, last;
+  function mark(buffer) {
+    const cursor = buffer.baseY + buffer.cursorY;
+    const { row, offset } = logicalPosition(buffer, cursor, buffer.cursorX);
+    return { marker: term.registerMarker(row - cursor), offset };
+  }
+  term.parser.registerOscHandler(133, value => {
+    const buffer = term.buffer.active;
+    if (buffer.type !== "normal") return false;
+    const code = value.split(";", 1)[0];
+    if (code === "B") {
+      active?.start.marker.dispose();
+      // A shell's prompt end, pre-execution and completion delimit its command and output.
+      active = { start: mark(buffer) };
+      if (last && last.start.marker.line === active.start.marker.line &&
+          last.start.offset >= active.start.offset) last.start.marker.dispose();
+      commands.add(active);
+      const command = last = active;
+      command.start.marker.onDispose(() => {
+        commands.delete(command);
+        command.output?.marker.dispose();
+        command.end?.marker.dispose();
+        if (active === command) active = undefined;
+        if (last === command) last = undefined;
+      });
+    } else if (code === "C" && active && !active.output) {
+      active.output = mark(buffer);
+    } else if ((code === "D" || code === "A") && active) {
+      if (active.output) active.end = mark(buffer);
+      else active.start.marker.dispose();
+      active = undefined;
+    }
+    return false;
+  });
+}
+
 function terminalOutputSnapshot(session, bellRow) {
   const { term } = session;
   // A full-screen terminal program can temporarily cover a marked line in normal scrollback.
@@ -105,10 +144,15 @@ function terminalOutputSnapshot(session, bellRow) {
   const selection = bellRow === undefined ? term.getSelectionPosition() : null;
   const cursorLine = buffer.baseY + buffer.cursorY;
   const parts = [];
-  const folders = [], reportedRows = new Map();
+  const folders = [], commands = [], reportedRows = new Map(), commandOffsets = new Map();
   if (buffer.type === "normal") {
     for (const { marker, locations } of session.directoryReports ?? [])
       if (!marker.isDisposed) reportedRows.set(marker.line, locations);
+    for (const command of session.commands) {
+      for (const point of [command.start, command.output, command.end]) {
+        if (point && !point.marker.isDisposed) commandOffsets.set(point.marker.line, 0);
+      }
+    }
   }
   let length = 0, used = 0, viewport = 0, start, end, logicalStart = 0, lineReports;
   let bellStart, bellEnd;
@@ -129,6 +173,7 @@ function terminalOutputSnapshot(session, bellRow) {
       logicalStart = length;
     }
     const text = line.translateToString(true);
+    if (commandOffsets.has(y)) commandOffsets.set(y, length);
     if (reportedRows.has(y)) lineReports = reportedRows.get(y);
     if (y === buffer.viewportY) viewport = length;
     if (selection?.start.y === y) start = length + textOffset(line, text, selection.start.x);
@@ -141,14 +186,27 @@ function terminalOutputSnapshot(session, bellRow) {
   }
   finishReports();
   const text = parts.join("").slice(0, used);
+  const position = point => commandOffsets.get(point.marker.line) + point.offset;
+  if (buffer.type === "normal") {
+    for (const command of session.commands) {
+      if (!command.output) continue;
+      const start = position(command.start), output = position(command.output);
+      let end = command.end ? position(command.end) : used;
+      if (!(start < output && output <= end && end <= used)) continue;
+      // The prompt at the start of the next line owns the separating newline.
+      if (text[end - 1] === "\n") end--;
+      const label = text.slice(start, output).trim().replace(/\s+/g, " ");
+      if (label) commands.push({ start, end, label });
+    }
+  }
   if (bellRow !== undefined)
-    return { text, start: Math.min(bellStart ?? used, used), end: Math.min(bellEnd ?? used, used), folders };
+    return { text, start: Math.min(bellStart ?? used, used), end: Math.min(bellEnd ?? used, used), folders, commands };
   // A rectangular terminal selection can skip cells between its endpoints.
   if (start !== undefined && end > start && end <= used &&
       text.slice(start, end).replaceAll("\u00a0", " ") === term.getSelection().replaceAll("\r\n", "\n"))
-    return { text, start, end, folders };
+    return { text, start, end, folders, commands };
   const caret = buffer.viewportY === buffer.baseY ? used : Math.min(viewport, used);
-  return { text, start: caret, end: caret, folders };
+  return { text, start: caret, end: caret, folders, commands };
 }
 
 // Enter activates a button on keydown. Moving focus to a text field before
@@ -930,6 +988,7 @@ function installOutputReader(readButton, { currentSession, currentDraft, copyTex
   const outputName = document.getElementById("terminal-output-name");
   const outputField = document.getElementById("terminal-output-text");
   const outputCopy = document.getElementById("terminal-output-copy");
+  const commandSelect = document.getElementById("terminal-output-command");
   const outputRange = document.getElementById("terminal-output-range");
   const outputHint = document.getElementById("terminal-output-hint");
   const numbers = document.getElementById("terminal-output-numbers"), from = document.getElementById("terminal-output-from");
@@ -1021,6 +1080,9 @@ function installOutputReader(readButton, { currentSession, currentDraft, copyTex
   activateOnEnterRelease(selection, () => saveOutput(true), selectedDownload);
   function updateOutputCopy() {
     find.selectionChanged();
+    const command = reading?.commands[commandSelect.selectedIndex - 1];
+    if (command && (outputField.selectionStart !== command.start || outputField.selectionEnd !== command.end))
+      commandSelect.selectedIndex = 0;
     const selected = Boolean(reading?.range) || outputField.selectionStart !== outputField.selectionEnd;
     selection.disabled = !reading || Boolean(reading.range) || !selected;
     if (!menu.hidden && selection.disabled && document.activeElement === selection) allOutput.focus({ preventScroll: true });
@@ -1141,6 +1203,7 @@ function installOutputReader(readButton, { currentSession, currentDraft, copyTex
     if (reading?.range) setLineSelectionMode(false);
     if (reading) files?.close(reading.session);
     reading = undefined;
+    commandSelect.replaceChildren();
     outputField.value = "";
     outputName.textContent = "";
     outputName.removeAttribute("title");
@@ -1168,13 +1231,21 @@ function installOutputReader(readButton, { currentSession, currentDraft, copyTex
   }
   function readOutput(session, { ownerTitle, returnFocus, bellRow, parentDialog, closeParent } = {}) {
     if (!session?.term || outputDialog.open) return;
-    const { text, start, end, folders } = terminalOutputSnapshot(session, bellRow);
+    const { text, start, end, folders, commands } = terminalOutputSnapshot(session, bellRow);
     const lines = [0];
     for (let at = text.indexOf("\n"); at >= 0; at = text.indexOf("\n", at + 1)) lines.push(at + 1);
     const field = document.activeElement;
     const searchFocus = field instanceof HTMLInputElement && field.type === "search"
       ? { field, value: field.value, selection: [field.selectionStart, field.selectionEnd, field.selectionDirection] } : null;
-    reading = { session, returnFocus, ownerTitle, folders, lines, parentDialog, closeParent, searchFocus };
+    reading = { session, returnFocus, ownerTitle, folders, commands, lines, parentDialog, closeParent, searchFocus };
+    commandSelect.hidden = !commands.length;
+    if (commands.length) {
+      const choices = document.createDocumentFragment();
+      choices.append(new Option("Select command…", ""));
+      for (const [index, command] of commands.entries())
+        choices.append(new Option(command.label, String(index)));
+      commandSelect.replaceChildren(choices);
+    }
     setLineSelectionMode(false);
     outputRange.disabled = !text;
     find.toggle.disabled = !text;
@@ -1192,6 +1263,15 @@ function installOutputReader(readButton, { currentSession, currentDraft, copyTex
     return true;
   }
   activateOnEnterRelease(readButton, () => readOutput(currentSession()), currentSession);
+  commandSelect.onchange = () => {
+    const command = reading?.commands[commandSelect.selectedIndex - 1];
+    if (!command) return;
+    find.close();
+    if (reading.range) setLineSelectionMode(false);
+    positionOutput(outputField.value, command.start, command.end, "forward");
+    outputField.focus({ preventScroll: true });
+    updateOutputCopy();
+  };
   activateOnEnterRelease(draftButton, () => {
     const action = draftAction();
     if (!action) return;
@@ -2688,6 +2768,7 @@ export function installWorkspaceTerminal({ enabled, connect, prepareSession, bef
       session.fit = new FitAddon();
       term.loadAddon(session.fit);
       trackTerminalDirectories(session, folderChanged);
+      trackTerminalCommands(session);
       // Find briefly clears and restores its match during a live refresh. Read
       // the completed selection before hiding or moving a focused action.
       term.onSelectionChange(() => queueMicrotask(updateSelectionActions));
