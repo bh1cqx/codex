@@ -119,6 +119,8 @@ const DEFAULT_READ_TIMEOUT: std::time::Duration = std::time::Duration::from_secs
 async fn list_threads(mcp: &mut TestAppServer) -> Result<ThreadListResponse> {
     let list_id = mcp
         .send_thread_list_request(ThreadListParams {
+            updated_since: None,
+            updated_before: None,
             include_attached_threads: false,
             current_account_only: false,
             included_thread_ids: None,

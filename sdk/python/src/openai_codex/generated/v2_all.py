@@ -12053,6 +12053,20 @@ class ThreadListParams(BaseModel):
             description="Optional source filter; when set, only sessions from these source kinds are returned. When omitted or empty, defaults to interactive sources.",
         ),
     ] = None
+    updated_before: Annotated[
+        int | None,
+        Field(
+            alias="updatedBefore",
+            description="Include threads updated before this Unix timestamp in whole seconds.",
+        ),
+    ] = None
+    updated_since: Annotated[
+        int | None,
+        Field(
+            alias="updatedSince",
+            description="Include threads updated at or after this Unix timestamp in whole seconds.",
+        ),
+    ] = None
     use_state_db_only: Annotated[
         bool | None,
         Field(
