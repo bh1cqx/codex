@@ -943,10 +943,21 @@ async function verify(browser, width, capture = async () => {}) {
     assert.equal(valid.searchParams.get("sourceLines"), "1." + createHash("sha256").update("Complete first line").digest("hex"));
     assert(await detached.locator("#file-preview-problem").isHidden());
     assert(await truncatedNotice.isVisible());
+    const tableUrl = new URL(url);
+    tableUrl.search = new URLSearchParams({ view: "file", file: data });
+    await detached.goto(tableUrl.href);
+    const table = preview.getByRole("table", { name: "counts & totals.csv" });
+    await table.getByRole("cell", { name: "Québec", exact: true }).waitFor();
+    assert.deepEqual(await table.locator("tr").last().locator("td").allTextContents(), ["Québec", "4"]);
+    await open(detached.getByRole("button", { name: "Source", exact: true }));
+    await preview.locator(".preview-source").filter({ hasText: "Québec,4" }).waitFor();
+    await open(detached.getByRole("button", { name: "Table", exact: true }));
+    await table.waitFor();
     if (!mobile) {
       url.searchParams.set("file", data);
       url.searchParams.delete("line");
       await detached.goto(url.href);
+      await open(detached.getByRole("button", { name: "Source", exact: true }));
       const code = preview.locator(".preview-source > code");
       const point = await code.evaluate((el) => {
         const text = el.firstChild, start = text.data.indexOf("Québec"), range = new Range();

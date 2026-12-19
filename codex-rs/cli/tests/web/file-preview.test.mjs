@@ -3,6 +3,7 @@ import { createHash } from "node:crypto";
 import test from "node:test";
 import {
   previewColumnSpan,
+  previewDelimitedTable,
   previewLanguage,
   previewLineHash,
   previewLineSpan,
@@ -190,4 +191,29 @@ test("program, config and markup highlighting always preserves the original text
       language,
     );
   }
+});
+
+test("delimited records preserve field contents, empty fields and row widths", () => {
+  assert.deepEqual(previewDelimitedTable('a,b,\r\n"x,y","line 1\r\nline 2","say ""yes"""\nshort\n,,\r\n', ",").rows,
+    [["a", "b", ""], ["x,y", "line 1\r\nline 2", 'say "yes"'], ["short"], ["", "", ""]]);
+  assert.deepEqual(previewDelimitedTable('Mañana\t"東\t京"\t', "\t").rows, [["Mañana", "東\t京", ""]]);
+  assert.deepEqual(previewDelimitedTable("\n\r\r\n", ",").rows, [[""], [""], [""]]);
+  assert.deepEqual(previewDelimitedTable("", ","), { rows: [], partial: false });
+  assert.deepEqual(previewDelimitedTable('  x  ,001,=1+2,</td>', ",").rows, [["  x  ", "001", "=1+2", "</td>"]]);
+});
+
+test("a truncated table exposes only records with a known ending", () => {
+  const rows = [["one", "two"]];
+  for (const tail of ["partial", "field,", '"complete field"', '"incomplete\nquote', '"cut ""'])
+    assert.deepEqual(previewDelimitedTable("one,two\r\n" + tail, ",", true), { rows, partial: true });
+  for (const ending of ["\r", "\n", "\r\n"])
+    assert.deepEqual(previewDelimitedTable("one,two" + ending, ",", true), { rows, partial: false });
+  assert.deepEqual(previewDelimitedTable("one,two", ",", true), { rows: [], partial: true });
+  assert.deepEqual(previewDelimitedTable('"final"', ",").rows, [["final"]]);
+});
+
+test("invalid quoting and delimiter-heavy previews fall back to Source", () => {
+  for (const text of ['"unterminated', 'before"after', '"closed"trailing'])
+    assert.ok(previewDelimitedTable(text, ",").error);
+  assert.ok(previewDelimitedTable(",".repeat(131072), ",", true).error);
 });
