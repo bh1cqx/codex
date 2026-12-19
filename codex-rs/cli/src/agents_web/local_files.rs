@@ -4,7 +4,7 @@ use super::WebState;
 use super::exact_header;
 use super::file_encoding::Encoding;
 use super::file_encoding::preview_text;
-use super::file_encoding::preview_text_end;
+use super::file_encoding::preview_text_window;
 use axum::Json;
 use axum::body::Body;
 use axum::body::Bytes;
@@ -39,6 +39,7 @@ use std::io::Read;
 use std::io::Seek;
 use std::io::SeekFrom;
 use std::io::Write;
+use std::ops::Range;
 use std::path::Path;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -65,6 +66,7 @@ const PREVIEW_BYTES: usize = 128 * 1024;
 const MAX_TEXT_PREVIEW_BYTES: usize = 1024 * 1024;
 const TEXT_PREVIEW_HEADER: &str = "x-codex-preview-text-bytes";
 const TEXT_POSITION_HEADER: &str = "x-codex-preview-text-position";
+const TEXT_PAGE_HEADER: &str = "x-codex-preview-text-page";
 const PREVIEW_REVISION_HEADER: &str = "x-codex-preview-revision";
 const DIRECTORY_ENTRIES: usize = 200;
 const ARCHIVE_DEPTH: usize = 128;
@@ -178,6 +180,7 @@ impl Target {
         } = self;
         let known = headers.get(PREVIEW_REVISION_HEADER);
         let position = text_preview_position(headers)?;
+        let page = text_page(headers, position)?;
         if metadata.is_dir() {
             let directory_page = headers.get("x-codex-folder-page");
             let mut listing =
@@ -193,17 +196,42 @@ impl Target {
         let requested_bytes = text_preview_budget(headers)?;
         let limit = requested_bytes.unwrap_or(PREVIEW_BYTES);
         let at_end = position == Some("end");
-        let size = if at_end {
+        let cursor = matches!(page, Some(TextPage::After(_) | TextPage::Before(_)));
+        let snapshot = at_end || cursor;
+        let size = if snapshot {
             file.metadata()?.len()
         } else {
             metadata.len()
         };
-        let partial_end = at_end && size > limit as u64;
-        let prefix_limit = if partial_end { PREVIEW_BYTES } else { limit };
+        let budget = limit as u64;
+        let range = match page {
+            Some(TextPage::After(offset)) => {
+                Some(offset.min(size)..offset.saturating_add(budget).min(size))
+            }
+            Some(TextPage::Before(offset)) => {
+                let end = offset.min(size);
+                Some(end.saturating_sub(budget)..end)
+            }
+            _ if at_end && size > budget => Some(size - budget..size),
+            _ => None,
+        };
+        let prefix_limit = if range.is_some() {
+            PREVIEW_BYTES
+        } else {
+            limit
+        };
         let mut bytes = preview_prefix(&mut file, prefix_limit)?;
-        if at_end && bytes.len() as u64 != size.min((prefix_limit + 2) as u64) {
+        let size_matches = bytes.len() as u64 == size.min((prefix_limit + 2) as u64);
+        if snapshot && !size_matches {
             return Err(file_changed());
         }
+        // A changing file can still supply a prefix even when its cursors would be stale.
+        let reported_size = if page.is_some() && !size_matches {
+            (bytes.len() < prefix_limit + 2).then_some(bytes.len() as u64)
+        } else {
+            Some(size)
+        };
+        let size = reported_size.unwrap_or(size);
         let image = image::guess_format(&bytes).ok().filter(|format| {
             matches!(
                 format,
@@ -215,7 +243,7 @@ impl Target {
         });
         let wave = accepts_wav && bytes.starts_with(b"RIFF") && bytes.get(8..12) == Some(b"WAVE");
         if size <= MEDIA_PREVIEW_BYTES && (wave || image.is_some()) {
-            let media_limit = if at_end {
+            let media_limit = if snapshot {
                 size
             } else {
                 MEDIA_PREVIEW_BYTES + 1
@@ -223,7 +251,7 @@ impl Target {
             Read::by_ref(&mut file)
                 .take(media_limit - bytes.len() as u64)
                 .read_to_end(&mut bytes)?;
-            if at_end && bytes.len() as u64 != size {
+            if snapshot && bytes.len() as u64 != size {
                 return Err(file_changed());
             }
             let media = if wave
@@ -258,41 +286,97 @@ impl Target {
                 );
             }
         }
-        let ending;
-        let decoded = match preview_text(&bytes, prefix_limit, size, encoding) {
-            Some((_, encoding)) if partial_end => {
-                ending = preview_ending(&mut file, size, limit)?;
-                preview_text_end(&ending, limit, size, encoding)
-                    .map(|(text, mid_line)| (text, encoding, mid_line))
+        let buffer;
+        let decoded = match (
+            preview_text(&bytes, prefix_limit, reported_size, encoding),
+            range,
+        ) {
+            (Some((_, encoding)), Some(range)) => {
+                let (base, data) = read_text_window(&mut file, size, &range)?;
+                buffer = data;
+                preview_text_window(&buffer, base, range, Some(size), encoding)
+                    .map(|text| (text, encoding))
             }
-            decoded => decoded.map(|(text, encoding)| (text, encoding, false)),
+            (prefix, _) => prefix,
         };
         let mut result =
-            json!({"path":path,"name":name,"kind":"binary","size":size,"truncated":false});
-        if let Some((text, encoding, starts_mid_line)) = decoded {
+            json!({"path":path,"name":name,"kind":"binary","size":reported_size,"truncated":false});
+        if let Some((window, encoding)) = decoded {
             result["kind"] = json!("text");
             if let Some(requested) = requested_bytes {
                 result["textPreviewBytes"] = json!(requested);
                 result["maxTextPreviewBytes"] = json!(MAX_TEXT_PREVIEW_BYTES);
             }
-            if let Some(position) = position {
+            if page.is_some() && size_matches {
+                let Range { start, end } = window.range;
+                result["textPage"] = json!({
+                    "start": start.to_string(), "end": end.to_string(),
+                    "previous": (start > 0).then(|| format!("before:{start}")),
+                    "next": (end < size).then(|| format!("after:{end}")),
+                });
+            }
+            if cursor {
+                result["textPreviewPosition"] = json!("window");
+                result["startsMidLine"] = json!(window.starts_mid_line);
+                result["endsMidLine"] = json!(window.ends_mid_line);
+            } else if let Some(position) = position.or(page.map(|_| "start")) {
                 result["textPreviewPosition"] = json!(position);
                 if at_end {
-                    result["startsMidLine"] = json!(starts_mid_line);
+                    result["startsMidLine"] = json!(window.starts_mid_line);
                 }
             }
-            result["truncated"] = json!(partial_end || bytes.len() > limit);
+            result["truncated"] = json!(if snapshot {
+                window.range.start != 0 || window.range.end < size
+            } else {
+                bytes.len() > limit
+            });
             result["text"] = Value::Null;
             if encoding != Encoding::Utf8 {
                 result["encoding"] = json!(encoding);
             } else if bytes.starts_with("\u{feff}".as_bytes()) {
                 result["utf8Bom"] = json!(true);
             }
+            let text = window.text;
             return preview_response(result, known, Some(text.as_bytes()), |preview| {
                 preview["text"] = json!(text);
             });
         }
         preview_response(result, known, None, |_| {})
+    }
+}
+
+#[derive(Clone, Copy)]
+enum TextPage {
+    Current,
+    After(u64),
+    Before(u64),
+}
+
+fn text_page(headers: &HeaderMap, position: Option<&str>) -> Result<Option<TextPage>, Failure> {
+    let mut values = headers.get_all(TEXT_PAGE_HEADER).iter();
+    let Some(value) = values.next() else {
+        return Ok(None);
+    };
+    let invalid = || Failure(StatusCode::BAD_REQUEST, "Invalid text preview page.");
+    if values.next().is_some() {
+        return Err(invalid());
+    }
+    let value = value.to_str().map_err(|_| invalid())?;
+    if value == "current" {
+        return Ok(Some(TextPage::Current));
+    }
+    let (direction, raw) = value.split_once(':').ok_or_else(invalid)?;
+    if position == Some("end")
+        || (raw.len() > 1 && raw.starts_with('0'))
+        || !raw.bytes().all(|b| b.is_ascii_digit())
+    {
+        return Err(invalid());
+    }
+    let offset = raw.parse::<u64>().map_err(|_| invalid())?;
+    match direction {
+        "after" => Ok(Some(TextPage::After(offset))),
+        "before" => Ok(Some(TextPage::Before(offset))),
+        _ => Err(invalid()),
     }
 }
 
@@ -312,15 +396,20 @@ fn text_preview_position(headers: &HeaderMap) -> Result<Option<&'static str>, Fa
 fn file_changed() -> Failure {
     Failure(
         StatusCode::SERVICE_UNAVAILABLE,
-        "The file changed while reading its end. Try again.",
+        "The file changed while reading the preview. Try again.",
     )
 }
 
-fn preview_ending(file: &mut File, size: u64, limit: usize) -> Result<Vec<u8>, Failure> {
-    // Keep the preceding scalar and align the read for UTF-16 code units.
-    let offset = size.saturating_sub(limit as u64 + 4) & !1;
-    file.seek(SeekFrom::Start(offset))?;
-    let mut bytes = vec![0; (size - offset) as usize];
+fn read_text_window(
+    file: &mut File,
+    size: u64,
+    range: &Range<u64>,
+) -> Result<(u64, Vec<u8>), Failure> {
+    // Keep boundary scalars and align the buffer for UTF-16 code units.
+    let base = range.start.saturating_sub(4) & !1;
+    let end = range.end.saturating_add(4).min(size);
+    file.seek(SeekFrom::Start(base))?;
+    let mut bytes = vec![0; (end - base) as usize];
     file.read_exact(&mut bytes).map_err(|error| {
         if error.kind() == io::ErrorKind::UnexpectedEof {
             file_changed()
@@ -328,7 +417,7 @@ fn preview_ending(file: &mut File, size: u64, limit: usize) -> Result<Vec<u8>, F
             Failure::from(error)
         }
     })?;
-    Ok(bytes)
+    Ok((base, bytes))
 }
 
 fn text_preview_budget(headers: &HeaderMap) -> Result<Option<usize>, Failure> {
@@ -362,7 +451,7 @@ pub(super) async fn can_preview_text(path: PathBuf, encoding: Encoding) -> bool 
         let mut target = Target::selected(path, true).ok()?;
         let bytes = preview_prefix(&mut target.file, PREVIEW_BYTES).ok()?;
         let hint = (encoding != Encoding::Utf8).then_some(encoding);
-        preview_text(&bytes, PREVIEW_BYTES, target.metadata.len(), hint).map(|_| ())
+        preview_text(&bytes, PREVIEW_BYTES, Some(target.metadata.len()), hint).map(|_| ())
     })
     .await
     .is_ok_and(|result| result.is_some())
