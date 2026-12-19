@@ -477,7 +477,9 @@ async function verify(browser, width, capture = async () => {}) {
     const address = new URL(await crosslink.getAttribute("href"), origin);
     assert.equal(path.posix.resolve(address.searchParams.get("file")), data);
     assert.equal(address.searchParams.get("line"), "2");
+    assert.equal(address.searchParams.get("column"), "1");
     assert.equal(address.searchParams.get("endLine"), "3");
+    assert.equal(address.searchParams.get("endColumn"), "7");
     assert.equal(
       await body
         .getByRole("link", { name: "public guide" })
@@ -519,7 +521,7 @@ async function verify(browser, width, capture = async () => {}) {
     await open(menuItem(page, "Copy preview link"));
     const copiedLink = new URL(await page.evaluate(() => window.copiedPath));
     assert.deepEqual(Object.fromEntries(copiedLink.searchParams), {
-      view: "file", thread: id, file: data, line: "2", endLine: "3",
+      view: "file", thread: id, file: data, line: "2", column: "1", endLine: "3", endColumn: "7",
     });
     assert.equal(copiedLink.origin, origin);
     assert.equal(copiedLink.hash, "");
@@ -571,6 +573,7 @@ async function verify(browser, width, capture = async () => {}) {
     assert(await target.isVisible());
     assert.equal(await target.textContent(), "north,12\nsouth,8");
     const metadata = await dialog.locator("#file-preview-meta").innerText();
+    assert(metadata.includes("Location 2:1–3:7"));
     assert(metadata.includes("UTF-16BE"));
     assert(metadata.includes(`${originalData.length} bytes`));
     await capture(page, "source");
@@ -833,9 +836,12 @@ async function verify(browser, width, capture = async () => {}) {
       return route.fulfill({ status: 503, json: { error: "File host is offline." } });
     });
     await open(detached.locator("#file-preview-goto"));
-    await detached.locator("#file-preview-line-input").fill("4");
+    await detached.locator("#file-preview-line-input").fill("4:3");
     await detached.locator("#file-preview-line-input").press("Enter");
-    await preview.locator('[data-line-target="4"]').waitFor();
+    const point = preview.locator('[data-line-target="4"]');
+    await point.waitFor();
+    assert.equal(await point.textContent(), "é");
+    assert.equal(new URL(detached.url()).searchParams.get("column"), "3");
     assert.deepEqual(offlineReads, []);
     picked.searchParams.set("lineHash", "invalid");
     await detached.evaluate((href) => {
