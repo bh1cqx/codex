@@ -5243,15 +5243,19 @@ $("older").onclick = (event) =>
   busy(event.currentTarget, () => client.loadOlderTurns());
 const searchOptions = $("catalog-search-options");
 const searchSummary = $("catalog-search-summary");
+let compactMatchCount = false;
 function syncCatalogMatchCount() {
   const count = $("catalog-match-count");
   const number = count.dataset.count;
   if (!number) return;
-  const unit = searchOptions.offsetWidth ? "found" : number === "1" ? "match" : "matches";
+  const unit = compactMatchCount ? "found" : number === "1" ? "match" : "matches";
   const text = `${number} ${unit}`;
   if (count.textContent !== text) count.textContent = text;
 }
-new ResizeObserver(syncCatalogMatchCount).observe(searchOptions);
+new ResizeObserver(([entry]) => {
+  compactMatchCount = entry.contentRect.width > 0;
+  syncCatalogMatchCount();
+}).observe(searchOptions);
 searchOptions.onclick = () => {
   searchOptions.setAttribute(
     "aria-expanded",
