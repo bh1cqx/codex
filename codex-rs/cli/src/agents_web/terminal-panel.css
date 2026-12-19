@@ -288,6 +288,7 @@ body:has(#workspace-terminal[data-maximized]) > :is(#workspace, #workspace-bar, 
   -webkit-line-clamp: 2;
   overflow: hidden;
 }
+#terminal-output-command { min-width: 0; max-width: 100%; }
 #terminal-output-text {
   flex: 1;
   min-height: 44px;
