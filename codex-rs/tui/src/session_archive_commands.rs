@@ -237,6 +237,7 @@ fn confirm_session_delete(target: &ResolvedSessionTarget) -> Result<bool> {
 #[derive(PartialEq, Eq)]
 pub(super) enum SessionCommand {
     Archive,
+    Export,
     Queue,
 }
 
