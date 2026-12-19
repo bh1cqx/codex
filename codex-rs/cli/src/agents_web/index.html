@@ -2034,6 +2034,15 @@
         >
           Last active
         </button>
+        <button id="navigator-date-filter" type="button" class="secondary"
+          aria-label="Filter by update date" aria-expanded="false" aria-controls="navigator-dates" hidden>
+          Dates
+        </button>
+      </div>
+      <div id="navigator-dates" hidden>
+        <label>Updated since (UTC)<input id="navigator-since" class="answer-field" type="date"></label>
+        <label>Updated before (UTC)<input id="navigator-before" class="answer-field" type="date"></label>
+        <button id="navigator-clear-dates" type="button" class="secondary">Clear dates</button>
       </div>
       <label id="navigator-author" hidden
         >Author
