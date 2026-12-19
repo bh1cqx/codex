@@ -77,6 +77,27 @@ fn oversized_recordings_keep_the_surrounding_tool_output() {
 }
 
 #[test]
+fn recording_limit_includes_json_escaping_and_result_fields() {
+    let audio = serde_json::json!({"type": "audio", "data": "\"\\\n🐚".repeat(32)});
+    let result = CallToolResult {
+        content: vec![audio.clone(), audio],
+        structured_content: Some(serde_json::json!({"caption": "read \"A\""})),
+        is_error: Some(false),
+        meta: Some(serde_json::json!({"mcp/www_authenticate": ["test"]})),
+    };
+    let size = serde_json::to_vec(&result).unwrap().len();
+    assert!(matches!(
+        truncate_mcp_tool_result(&result, size),
+        std::borrow::Cow::Borrowed(_)
+    ));
+    let bounded = truncate_mcp_tool_result(&result, size - 1);
+    let label = serde_json::json!({"type":"text","text":"Audio recording omitted from oversized tool output."});
+    assert_eq!(bounded.content, vec![label.clone(), label]);
+    assert_eq!(bounded.structured_content, result.structured_content);
+    assert_eq!(bounded.meta, Some(serde_json::json!({})));
+}
+
+#[test]
 fn truncate_mcp_tool_result_compacts_large_result() {
     let max_bytes = 1024;
     let result = CallToolResult {
