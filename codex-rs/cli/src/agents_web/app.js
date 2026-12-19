@@ -2552,6 +2552,7 @@ function fileThread(url) {
   return url.searchParams.get("side") ?? url.searchParams.get("thread");
 }
 let openedFileRoute;
+let closingFileHistory = false;
 function fileHref(target) {
   const url = new URL(location.href);
   clearFileTarget(url);
@@ -2633,6 +2634,14 @@ function openPrivateTab(url, popup = false) {
       : "noopener,noreferrer",
   );
 }
+function clearCurrentFileRoute() {
+  openedFileRoute = null;
+  const url = new URL(location.href);
+  if (url.searchParams.has("file")) {
+    clearFileTarget(url);
+    history.replaceState(history.state, "", url);
+  }
+}
 function closeFile() {
   if (fileWindow) {
     window.close();
@@ -2643,12 +2652,11 @@ function closeFile() {
     return;
   }
   if (history.state?.fileDepth) {
+    if (closingFileHistory) return;
+    closingFileHistory = true;
     history.go(-history.state.fileDepth);
   } else {
-    const url = new URL(location.href);
-    clearFileTarget(url);
-    history.replaceState(history.state, "", url);
-    openedFileRoute = null;
+    clearCurrentFileRoute();
     filePreview.close();
     syncDiffRoute();
   }
@@ -5096,6 +5104,11 @@ const {
   restorePrompt,
 });
 window.addEventListener("popstate", () => {
+  if (closingFileHistory && !history.state?.fileDepth) {
+    closingFileHistory = false;
+    // A direct file link can still name the preview after unwinding its history.
+    clearCurrentFileRoute();
+  }
   reconnectFilter = null;
   if (catalogPreview && filter === "drafts") closeCatalogPreview(false);
   pendingLinkedTab?.finish();
