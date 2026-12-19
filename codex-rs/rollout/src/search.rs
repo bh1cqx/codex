@@ -129,7 +129,7 @@ pub async fn search_selected_rollouts(
     let root = root.to_path_buf();
     let paths = paths.to_vec();
     let selected = tokio::task::spawn_blocking(move || {
-        if !std::fs::symlink_metadata(&root).is_ok_and(|m| m.is_dir()) {
+        if !walk_file_type(&root).is_some_and(|kind| kind.is_dir()) {
             return None;
         }
         let mut directories = HashSet::new();
@@ -190,12 +190,28 @@ fn ordinary_rollout_in(root: &Path, path: &Path, checked: &mut HashSet<PathBuf>)
         }
         prefix.push(component);
         if checked.insert(prefix.clone())
-            && !std::fs::symlink_metadata(&prefix).is_ok_and(|m| m.is_dir())
+            && !walk_file_type(&prefix).is_some_and(|kind| kind.is_dir())
         {
             return false;
         }
     }
-    std::fs::symlink_metadata(path).is_ok_and(|m| m.is_file())
+    walk_file_type(path).is_some_and(|kind| kind.is_file())
+}
+
+// Explicit file arguments bypass ripgrep's Windows hidden-attribute and traversal checks.
+fn walk_file_type(path: &Path) -> Option<std::fs::FileType> {
+    let metadata = std::fs::symlink_metadata(path).ok()?;
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_HIDDEN;
+        use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT;
+        if metadata.file_attributes() & (FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_REPARSE_POINT) != 0
+        {
+            return None;
+        }
+    }
+    Some(metadata.file_type())
 }
 
 fn search_cancelled() -> io::Error {
