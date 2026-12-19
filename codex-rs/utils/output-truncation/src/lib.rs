@@ -13,6 +13,7 @@ pub use codex_utils_string::approx_bytes_for_tokens;
 pub use codex_utils_string::approx_token_count;
 pub use codex_utils_string::approx_tokens_from_byte_count;
 use codex_utils_string::plan_token_truncation;
+use codex_utils_string::serialized_json_bytes;
 use codex_utils_string::take_bytes_at_char_boundary;
 use codex_utils_string::truncate_middle_chars;
 
@@ -102,42 +103,48 @@ pub fn truncate_mcp_tool_result(
     result: &CallToolResult,
     max_bytes: usize,
 ) -> Cow<'_, CallToolResult> {
-    let Ok(mut serialized) = serde_json::to_string(result) else {
-        return Cow::Borrowed(result);
-    };
-    if serialized.len() <= max_bytes {
-        return Cow::Borrowed(result);
-    }
-    // Once metadata becomes preview text, history writers can no longer
-    // identify the authentication challenge by its key.
-    let mut recorded = result.without_auth_challenge();
-    let inline_audio = |block: &serde_json::Value| {
-        block["type"] == "audio" && block["data"].as_str().is_some_and(|data| !data.is_empty())
-    };
-    let has_audio = recorded.content.iter().any(inline_audio);
-    if has_audio {
-        for block in &mut recorded.to_mut().content {
-            if inline_audio(block)
-                && let Some(fields) = block.as_object_mut()
-            {
-                let label = match fields.remove("mimeType") {
-                    Some(serde_json::Value::String(mime)) if !mime.is_empty() => {
-                        format!("Audio recording ({mime}) omitted from oversized tool output.")
-                    }
-                    _ => "Audio recording omitted from oversized tool output.".into(),
-                };
-                fields.remove("data");
-                fields.insert("type".into(), "text".into());
-                fields.insert("text".into(), label.into());
+    let audio_bytes = result
+        .content
+        .iter()
+        .filter_map(audio_data)
+        .fold(0_usize, |bytes, data| bytes.saturating_add(data.len()));
+    let mut serialized = if audio_bytes == 0 {
+        let Ok(mut serialized) = serde_json::to_string(result) else {
+            return Cow::Borrowed(result);
+        };
+        if serialized.len() <= max_bytes {
+            return Cow::Borrowed(result);
+        }
+        if let Cow::Owned(redacted) = result.without_auth_challenge() {
+            serialized = serde_json::to_string(&redacted).unwrap_or_default();
+        }
+        serialized
+    } else {
+        // Escaping can only increase the bytes occupied by the recordings.
+        if audio_bytes <= max_bytes {
+            let Ok(size) = serialized_json_bytes(result) else {
+                return Cow::Borrowed(result);
+            };
+            if size <= max_bytes {
+                return Cow::Borrowed(result);
             }
         }
-    }
-    if let Cow::Owned(compact) = &recorded {
-        serialized = serde_json::to_string(compact).unwrap_or_default();
-        if has_audio && serialized.len() <= max_bytes {
-            return recorded;
+        let content = result.content.iter().map(recorded_content_block).collect();
+        let mut compact = CallToolResult {
+            content,
+            structured_content: result.structured_content.clone(),
+            is_error: result.is_error,
+            meta: result.meta.clone(),
+        };
+        compact.remove_auth_challenge();
+        let Ok(serialized) = serde_json::to_string(&compact) else {
+            return Cow::Borrowed(result);
+        };
+        if serialized.len() <= max_bytes {
+            return Cow::Owned(compact);
         }
-    }
+        serialized
+    };
 
     let meta = None;
 
@@ -177,10 +184,9 @@ pub fn truncate_mcp_tool_result(
             is_error: result.is_error,
             meta: meta.clone(),
         };
-        let Ok(truncated_serialized) = serde_json::to_string(&truncated) else {
+        let Ok(truncated_len) = serialized_json_bytes(&truncated) else {
             return Cow::Borrowed(result);
         };
-        let truncated_len = truncated_serialized.len();
         if truncated_len <= max_bytes || preview_budget == 0 {
             return Cow::Owned(truncated);
         }
@@ -190,6 +196,39 @@ pub fn truncate_mcp_tool_result(
         preview_budget = (preview_budget.saturating_mul(max_bytes) / truncated_len)
             .min(preview_budget.saturating_sub(1));
     }
+}
+
+fn audio_data(block: &serde_json::Value) -> Option<&str> {
+    if block.get("type")?.as_str()? != "audio" {
+        return None;
+    }
+    block.get("data")?.as_str().filter(|data| !data.is_empty())
+}
+
+fn recorded_content_block(block: &serde_json::Value) -> serde_json::Value {
+    let Some(fields) = block.as_object().filter(|_| audio_data(block).is_some()) else {
+        return block.clone();
+    };
+    // Keep key positions until removal so ordered JSON retains the same preview bytes.
+    let mut compact = serde_json::Map::with_capacity(fields.len());
+    for (key, value) in fields {
+        let value = if key == "data" {
+            serde_json::Value::Null
+        } else {
+            value.clone()
+        };
+        compact.insert(key.clone(), value);
+    }
+    let label = match compact.remove("mimeType") {
+        Some(serde_json::Value::String(mime)) if !mime.is_empty() => {
+            format!("Audio recording ({mime}) omitted from oversized tool output.")
+        }
+        _ => "Audio recording omitted from oversized tool output.".into(),
+    };
+    compact.remove("data");
+    compact.insert("type".into(), "text".into());
+    compact.insert("text".into(), label.into());
+    serde_json::Value::Object(compact)
 }
 
 /// Applies the existing byte/token budget without changing success metadata or media ordering.
