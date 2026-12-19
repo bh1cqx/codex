@@ -2662,9 +2662,9 @@ async function fileRequest(operation, target, { signal, previous } = {}) {
   if (operation === "preview" && target.encoding !== undefined && !previewEncodingLabel(target.encoding))
     throw new Error("Unsupported file preview encoding.");
   // An empty revision requests the first digest for a watched preview.
-  const headers = previous === undefined
-    ? undefined
-    : { [previewRevisionHeader]: previous?.previewRevision ?? "" };
+  const headers = {};
+  if (operation === "preview") headers["X-Codex-Preview-Audio"] = "wav";
+  if (previous !== undefined) headers[previewRevisionHeader] = previous?.previewRevision ?? "";
   const response = await postHostJson(`/local-file/${operation}`, {
     path: target.path,
     ...(operation === "preview" && target.encoding && { encoding: target.encoding }),
