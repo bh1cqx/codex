@@ -210,7 +210,7 @@ enum Subcommand {
     /// Queue a message for an existing session.
     Queue(QueueCommand),
 
-    /// List saved sessions, most recently updated first.
+    /// List saved sessions, most recently updated first by default.
     Sessions(sessions_cmd::SessionsCommand),
 
     /// Write a saved session as Markdown to standard output.
@@ -3261,6 +3261,7 @@ enabled = true
             "codex",
             "sessions",
             "--archived",
+            "--oldest-first",
             "--search",
             "Design review",
             "--cwd",
