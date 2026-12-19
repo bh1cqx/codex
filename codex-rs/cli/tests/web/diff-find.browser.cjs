@@ -187,7 +187,11 @@ async function check(browser, phone) {
     await panel.getByText("No matches", { exact: true }).waitFor();
     const matchCase = panel.getByRole("checkbox", { name: "Match case", exact: true });
     const wholeWords = panel.getByRole("checkbox", { name: "Whole words", exact: true });
-    const changedOnly = panel.getByRole("checkbox", { name: "Changed lines only", exact: true });
+    const lineScope = panel.getByRole("combobox", { name: "Lines to search" });
+    const searchLines = async (label) => {
+      await lineScope.focus();
+      await lineScope.selectOption({ label });
+    };
     const toggle = async (option) => {
       if (phone) await option.tap();
       else await option.press("Space");
@@ -195,7 +199,7 @@ async function check(browser, phone) {
     };
     assert.equal(await matchCase.isChecked(), false);
     assert.equal(await wholeWords.isChecked(), false);
-    assert.equal(await changedOnly.isChecked(), false);
+    assert.equal(await lineScope.inputValue(), "all");
     await query.fill("surcharge");
     await panel.getByText("1 of 6", { exact: true }).waitFor();
     await query.press("Shift+Enter");
@@ -205,16 +209,28 @@ async function check(browser, phone) {
     await hit("rates.txt", "surcharge", "newLine", 12, "4 of 5", matchCase);
     await toggle(wholeWords);
     await hit("rates.txt", "surcharge", "newLine", 12, "2 of 3", wholeWords);
-    await toggle(changedOnly);
-    await hit("rates.txt", "surcharge", "newLine", 12, "2 of 2 · raw patches skipped", changedOnly);
+    await searchLines("Changed lines");
+    await hit("rates.txt", "surcharge", "newLine", 12, "2 of 2 · raw patches skipped", lineScope);
     await matchCase.press("Enter");
     await hit("rates.txt", "surcharge", "oldLine", 9, "1 of 2 · raw patches skipped", matchCase);
     await matchCase.press("Shift+Enter");
     await hit("rates.txt", "surcharge", "newLine", 12, "2 of 2 · raw patches skipped", matchCase);
     await toggle(matchCase);
     await hit("rates.txt", "surcharge", "newLine", 12, "3 of 3 · raw patches skipped", matchCase);
-    await changedOnly.press("Shift+Enter");
-    await hit("rates.txt", "SURCHARGE", "newLine", 11, "2 of 3 · raw patches skipped", changedOnly);
+    await searchLines("Added lines");
+    await hit("rates.txt", "surcharge", "newLine", 12, "2 of 2 · raw patches skipped", lineScope);
+    await query.press("Shift+Enter");
+    await hit("rates.txt", "SURCHARGE", "newLine", 11, "1 of 2 · raw patches skipped");
+    await searchLines("Removed lines");
+    await hit("rates.txt", "surcharge", "oldLine", 9, "1 of 1 · raw patches skipped", lineScope);
+    edit(latest.diff.replace("-surcharge retired", "-surcharge surcharge"));
+    await hit("rates.txt", "surcharge", "oldLine", 9, "1 of 2 · raw patches skipped", lineScope);
+    edit(latest.diff);
+    await hit("rates.txt", "surcharge", "oldLine", 9, "1 of 1 · raw patches skipped", lineScope);
+    await searchLines("Changed lines");
+    await hit("rates.txt", "surcharge", "oldLine", 9, "1 of 3 · raw patches skipped", lineScope);
+    await query.press("Enter");
+    await hit("rates.txt", "SURCHARGE", "newLine", 11, "2 of 3 · raw patches skipped");
     await toggle(matchCase);
     await hit("rates.txt", "surcharge", "oldLine", 9, "1 of 2 · raw patches skipped", matchCase);
     await query.fill("SurCharge");
@@ -229,7 +245,7 @@ async function check(browser, phone) {
     assert.equal(await query.inputValue(), "");
     assert.equal(await matchCase.isChecked(), false);
     assert.equal(await wholeWords.isChecked(), false);
-    assert.equal(await changedOnly.isChecked(), false);
+    assert.equal(await lineScope.inputValue(), "all");
     await query.fill(statement);
     await hit(paths[0], statement, "newLine", 30, "1 of 1");
     const clipped = await page.evaluate(() => {
@@ -268,6 +284,8 @@ async function check(browser, phone) {
     await hit(longFile, "AbCdEf", "oldLine", 12, "1 of 1000+");
     await query.press("Shift+Enter");
     await hit(longFile, "AbCdEf", "oldLine", 12, "1000 of 1000+");
+    await searchLines("Added lines");
+    await hit(longFile, "abcdef", "newLine", 30, "1 of 1000+", lineScope);
     await query.press("Escape");
     const menu = page.locator("#diff-files-toggle");
     if (
