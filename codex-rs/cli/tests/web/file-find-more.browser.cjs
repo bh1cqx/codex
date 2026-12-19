@@ -16,7 +16,13 @@ async function verify(browser, mobile) {
     hasTouch: mobile, isMobile: mobile, reducedMotion: "reduce",
   });
   try {
-    await fixture([id])(context);
+    await fixture([id], ({ method, id, peer }) => {
+      if (method !== "web/preferences/get") return false;
+      peer.send(JSON.stringify({ id, result: {
+        colorScheme: "system", palette: "github", mobileFontSizes: { other: 24 },
+      } }));
+      return true;
+    })(context);
     let fail = false, held;
     const reads = [];
     await context.route("**/local-file/preview", async (route) => {
@@ -71,6 +77,14 @@ async function verify(browser, mobile) {
     await counter.filter({ hasText: /^No matches in preview$/ }).waitFor();
     assert.deepEqual(reads, [initial]);
     if (mobile) {
+      await page.setViewportSize({ width: 568, height: 320 });
+      assert.equal(await form.evaluate(el => getComputedStyle(el).fontSize), "24px");
+      await checkTouchTargets(form);
+      const visibleHeight = await pane.evaluate(el => {
+        const rect = el.getBoundingClientRect();
+        return Math.min(rect.bottom, innerHeight) - Math.max(rect.top, 0);
+      });
+      assert(visibleHeight >= 44, `File contents have ${visibleHeight}px of visible height`);
       await more.tap();
     } else {
       await query.focus();
@@ -85,7 +99,8 @@ async function verify(browser, mobile) {
       if (range?.toString() !== "Waypoint") return false;
       const hit = range.getBoundingClientRect();
       const viewport = document.getElementById("file-preview-content").getBoundingClientRect();
-      return hit.top < viewport.bottom && hit.bottom > viewport.top;
+      return hit.height > 0 && hit.top >= Math.max(viewport.top, 0) &&
+        hit.bottom <= Math.min(viewport.bottom, innerHeight);
     });
     assert.deepEqual(reads, [initial, maximum]);
     assert.equal(new URL(page.url()).searchParams.get("previewBytes"), String(maximum));
@@ -93,6 +108,7 @@ async function verify(browser, mobile) {
     assert(await matchCase.isChecked() && await wholeWords.isChecked());
     assert(await more.isHidden() || await more.isDisabled());
 
+    if (mobile) await page.setViewportSize({ width: 320, height: 800 });
     await open("retry");
     await query.fill("Station");
     await query.press("Enter");
