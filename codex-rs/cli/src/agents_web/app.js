@@ -9341,6 +9341,14 @@ function tableCells(line) {
   if (!cells.at(-1)) cells.pop();
   return cells.map((cell) => cell.trim());
 }
+function couldCompleteTableDivider(header, prefix) {
+  const columns = tableCells(header)?.length;
+  if (!columns) return false;
+  const cells = prefix.trimStart().replace(/^\|/, "").split("|");
+  const last = cells.pop();
+  return cells.length < columns && cells.every((cell) => /^\s*:?-{3,}:?\s*$/.test(cell)) &&
+    /^\s*:?(?:-{0,2}|-{3,}:?\s*)$/.test(last);
+}
 class MarkdownTableScroll extends HTMLElement {
   #size = new ResizeObserver(() => {
     const overflowing = this.clientWidth > 0 && this.scrollWidth > this.clientWidth;
@@ -9387,10 +9395,14 @@ function markdown(text, documentTarget, citations, ranges = false, tail, fileEnv
     inlineText(parent, part, documentTarget, true, citations, ranges, fileEnvironment);
   const body = el("div", "rich");
   const lines = String(text || "").split(/\r?\n/);
-  function heading(level) {
+  function heading(level, index) {
     const node = el(`h${Math.min(6, level + 2)}`);
     node.dir = "auto";
     node.dataset.markdownLevel = String(level);
+    // More text can finish the heading or turn its line into a table header.
+    if (documentTarget?.truncated && (index === lines.length - 1 ||
+        (index === lines.length - 2 && couldCompleteTableDivider(lines[index], lines[index + 1]))))
+      node.setAttribute("data-incomplete-heading", "");
     return node;
   }
   let paragraph, paragraphStart, quote;
@@ -9513,12 +9525,12 @@ function markdown(text, documentTarget, citations, ranges = false, tail, fileEnv
     const atx = /^ {0,3}(#{1,6})[ \t]+(.+?)(?:[ \t]+#+)?[ \t]*$/.exec(line);
     const underline = paragraph && /^ {0,3}(=+|-+)[ \t]*$/.exec(line);
     if (underline && !/^(?: {4}| {0,3}\t)/.test(lines[paragraphStart])) {
-      const node = heading(underline[1][0] === "=" ? 1 : 2);
+      const node = heading(underline[1][0] === "=" ? 1 : 2, i);
       while (paragraph.firstChild) node.append(paragraph.firstChild);
       paragraph.replaceWith(node);
       paragraph = null;
     } else if (atx) {
-      const node = heading(atx[1].length);
+      const node = heading(atx[1].length, i);
       inline(node, atx[2]);
       body.append(node);
       paragraph = null;
