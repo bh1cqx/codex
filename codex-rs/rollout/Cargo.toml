@@ -59,6 +59,9 @@ zstd = { workspace = true }
 [target.'cfg(unix)'.dependencies]
 libc = { workspace = true }
 
+[target.'cfg(windows)'.dependencies]
+windows-sys = { workspace = true, features = ["Win32_Storage_FileSystem"] }
+
 [dev-dependencies]
 codex-utils-absolute-path = { workspace = true }
 codex-utils-cargo-bin = { workspace = true }
