@@ -83,6 +83,7 @@ async fn authoritative_search_rechecks_stale_compressed_discovery() {
         generate_memories: false,
     };
     let params = SearchThreadsParams {
+        update_window: Default::default(),
         cwd_filters: None,
         include_attached_threads: false,
         account: None,
@@ -210,6 +211,7 @@ async fn search_matches_selected_rollout_across_path_spellings_and_compression()
                 ] {
                     let page = store
                         .search_threads(SearchThreadsParams {
+                            update_window: Default::default(),
                             cwd_filters: None,
                             include_attached_threads: false,
                             account: None,
@@ -288,6 +290,7 @@ async fn source_kind_filter_applies_before_search_pagination() {
 
     let store = LocalThreadStore::new(config, Some(state_db));
     let mut params = SearchThreadsParams {
+        update_window: Default::default(),
         cwd_filters: None,
         include_attached_threads: false,
         account: None,
@@ -379,6 +382,7 @@ async fn directory_scope_filters_content_before_paging_and_partial_delivery()
             (None, vec![ids[3], ids[2], ids[1], ids[0]]),
         ] {
             let mut params = SearchThreadsParams {
+                update_window: Default::default(),
                 cwd_filters: filter,
                 include_attached_threads: false,
                 account: None,
@@ -465,6 +469,7 @@ async fn searches_are_independent_across_catalog_refills() -> Result<(), Box<dyn
     let search = async |query: &str| {
         let page = store
             .search_threads(SearchThreadsParams {
+                update_window: Default::default(),
                 cwd_filters: None,
                 include_attached_threads: false,
                 account: None,
@@ -531,6 +536,7 @@ async fn write_named_rollout(home: &Path, id: Uuid, attached_to: Option<Uuid>) -
 
 fn inclusive_title_search() -> ListThreadsParams {
     ListThreadsParams {
+        update_window: Default::default(),
         included_thread_ids: None,
         page_size: 10,
         cursor: None,
@@ -574,6 +580,7 @@ async fn title_and_content_search_return_attached_parent_without_state_db() {
 
     let search = store
         .search_threads(SearchThreadsParams {
+            update_window: Default::default(),
             cwd_filters: None,
             page_size: 10,
             cursor: None,
@@ -691,6 +698,7 @@ async fn streaming_search_never_reports_undiscovered_rows_from_a_shared_database
     db.upsert_thread(&metadata).await.unwrap();
     let store = LocalThreadStore::new(config, Some(db));
     let params = SearchThreadsParams {
+        update_window: Default::default(),
         cwd_filters: None,
         include_attached_threads: false,
         account: None,
