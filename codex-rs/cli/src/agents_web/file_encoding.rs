@@ -55,6 +55,12 @@ pub(super) fn preview_text(
         Some(encoding) => (encoding, 0),
     };
     let end = limit.min(bytes.len());
+    // A byte budget can end between the two bytes of a UTF-16 code unit.
+    let end = if matches!(encoding, Utf16Le | Utf16Be) {
+        end & !1
+    } else {
+        end
+    };
     let prefix = bytes.get(skip..end)?;
     let text: Cow<'_, str> = match encoding {
         Utf8 => {
