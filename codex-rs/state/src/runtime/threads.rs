@@ -432,6 +432,7 @@ ON CONFLICT(child_thread_id) DO NOTHING
         push_thread_filters(
             &mut builder,
             ThreadFilterOptions {
+                update_window: Default::default(),
                 included_thread_ids: None,
                 archived_only,
                 allowed_sources,
@@ -455,7 +456,7 @@ ON CONFLICT(child_thread_id) DO NOTHING
         }
         push_thread_order_and_limit(
             &mut builder,
-            crate::SortKey::UpdatedAt,
+            list_sort_column(crate::SortKey::UpdatedAt, false),
             SortDirection::Desc,
             OrderByIndex::Enabled,
             /*include_thread_id_tiebreaker*/ false,
@@ -514,7 +515,29 @@ ON CONFLICT(child_thread_id) DO NOTHING
         let mut builder = QueryBuilder::<Sqlite>::new("");
         push_list_threads_query(&mut builder, filters, relation_filter, limit);
 
-        let rows = builder.build().fetch_all(self.pool.as_ref()).await?;
+        let rows = if filters.update_window.is_unbounded()
+            || matches!(filters.sort_key, SortKey::SectionPosition)
+        {
+            builder.build().fetch_all(self.pool.as_ref()).await?
+        } else {
+            // Keep the indexed common case and detect historical second-unit keys in the same read snapshot.
+            let mut tx = self.pool.begin().await?;
+            let mut probe =
+                QueryBuilder::<Sqlite>::new("SELECT EXISTS(SELECT 1 FROM threads WHERE ");
+            probe
+                .push(list_sort_column(filters.sort_key, false))
+                .push(" < ")
+                .push_bind(crate::model::MIN_EPOCH_MILLIS)
+                .push(")");
+            let legacy: bool = probe.build_query_scalar().fetch_one(&mut *tx).await?;
+            if legacy {
+                builder.reset();
+                push_list_threads_page(&mut builder, filters, relation_filter, limit, true);
+            }
+            let rows = builder.build().fetch_all(&mut *tx).await?;
+            tx.commit().await?;
+            rows
+        };
         let mut items = Vec::with_capacity(rows.len());
         let mut parent_thread_ids = std::collections::HashMap::new();
         for row in rows {
@@ -560,6 +583,7 @@ ON CONFLICT(child_thread_id) DO NOTHING
         push_thread_filters(
             &mut builder,
             ThreadFilterOptions {
+                update_window: Default::default(),
                 included_thread_ids: None,
                 archived_only,
                 allowed_sources,
@@ -582,7 +606,7 @@ ON CONFLICT(child_thread_id) DO NOTHING
         builder.push(EXCLUDE_ATTACHED_THREADS);
         push_thread_order_and_limit(
             &mut builder,
-            sort_key,
+            list_sort_column(sort_key, false),
             SortDirection::Desc,
             OrderByIndex::Enabled,
             matches!(
@@ -1343,6 +1367,16 @@ fn push_list_threads_query(
     relation_filter: Option<crate::ThreadRelationFilter>,
     limit: usize,
 ) {
+    push_list_threads_page(builder, filters, relation_filter, limit, false);
+}
+
+fn push_list_threads_page(
+    builder: &mut QueryBuilder<Sqlite>,
+    filters: ThreadFilterOptions<'_>,
+    relation_filter: Option<crate::ThreadRelationFilter>,
+    limit: usize,
+    normalize_seconds: bool,
+) {
     if let Some(ids) = filters.included_thread_ids {
         // Materialize only the requested primary keys before SQLite considers a scope or sort index.
         builder.push("WITH threads AS MATERIALIZED (SELECT * FROM main.threads WHERE id IN (");
@@ -1424,6 +1458,7 @@ WITH RECURSIVE subtree(child_thread_id, parent_thread_id) AS (
         },
         /*include_thread_id_tiebreaker*/ true,
         relation_filter,
+        normalize_seconds,
     );
     if use_interactive_source_literals {
         builder.push(" AND threads.source IN (");
@@ -1482,7 +1517,7 @@ WITH RECURSIVE subtree(child_thread_id, parent_thread_id) AS (
     };
     push_thread_order_and_limit(
         builder,
-        filters.sort_key,
+        list_sort_column(filters.sort_key, normalize_seconds),
         filters.sort_direction,
         order_by_index,
         /*include_thread_id_tiebreaker*/ true,
@@ -1570,6 +1605,7 @@ fn thread_spawn_parent_thread_id_from_source_str(source: &str) -> Option<ThreadI
 
 #[derive(Clone, Copy)]
 pub struct ThreadFilterOptions<'a> {
+    pub update_window: crate::ThreadUpdateWindow,
     pub included_thread_ids: Option<&'a [ThreadId]>,
     pub archived_only: bool,
     pub allowed_sources: &'a [String],
@@ -1593,6 +1629,7 @@ pub(super) fn push_thread_filters<'a>(
         options,
         include_thread_id_tiebreaker,
         /*relation_filter*/ None,
+        false,
     );
 }
 
@@ -1601,8 +1638,10 @@ fn push_thread_filters_with_preview<'a>(
     options: ThreadFilterOptions<'a>,
     include_thread_id_tiebreaker: bool,
     relation_filter: Option<crate::ThreadRelationFilter>,
+    normalize_seconds: bool,
 ) {
     let ThreadFilterOptions {
+        update_window,
         included_thread_ids,
         archived_only,
         allowed_sources,
@@ -1687,6 +1726,9 @@ fn push_thread_filters_with_preview<'a>(
         }
         None => {}
     }
+    if !update_window.is_unbounded() {
+        push_updated_filter(builder, update_window);
+    }
     if let Some(search_term) = search_term {
         builder.push(" AND (instr(COALESCE(threads.name, ''), ");
         builder.push_bind(search_term);
@@ -1698,12 +1740,7 @@ fn push_thread_filters_with_preview<'a>(
     }
     if let Some(anchor) = anchor {
         let anchor_ts = datetime_to_epoch_millis(anchor.ts);
-        let column = match sort_key {
-            SortKey::CreatedAt => "threads.created_at_ms",
-            SortKey::UpdatedAt => "threads.updated_at_ms",
-            SortKey::RecencyAt => "threads.recency_at_ms",
-            SortKey::SectionPosition => "threads.section_position",
-        };
+        let column = list_sort_column(sort_key, normalize_seconds);
         let operator = match sort_direction {
             SortDirection::Asc => ">",
             SortDirection::Desc => "<",
@@ -1734,6 +1771,50 @@ fn push_thread_filters_with_preview<'a>(
     }
 }
 
+// Match epoch_millis_to_datetime without applying a function to the indexed column.
+fn push_updated_filter(builder: &mut QueryBuilder<Sqlite>, window: crate::ThreadUpdateWindow) {
+    let split = crate::model::MIN_EPOCH_MILLIS;
+    builder
+        .push(" AND ((threads.updated_at_ms < ")
+        .push_bind(split);
+    if let Some(since) = window.since {
+        builder
+            .push(" AND threads.updated_at_ms >= ")
+            .push_bind(since);
+    }
+    if let Some(before) = window.before {
+        builder
+            .push(" AND threads.updated_at_ms < ")
+            .push_bind(before);
+    }
+    builder
+        .push(") OR (threads.updated_at_ms >= ")
+        .push_bind(split);
+    if let Some(since) = window.since {
+        match since.checked_mul(1000) {
+            Some(ms) => {
+                builder.push(" AND threads.updated_at_ms >= ").push_bind(ms);
+            }
+            None if since > 0 => {
+                builder.push(" AND 0");
+            }
+            None => {}
+        }
+    }
+    if let Some(before) = window.before {
+        match before.checked_mul(1000) {
+            Some(ms) => {
+                builder.push(" AND threads.updated_at_ms < ").push_bind(ms);
+            }
+            None if before < 0 => {
+                builder.push(" AND 0");
+            }
+            None => {}
+        }
+    }
+    builder.push("))");
+}
+
 /// Controls whether SQLite may use the ordered column to satisfy `ORDER BY` from an index.
 ///
 /// Disabling it adds a unary `+` to the ordered column. This preserves the sort semantics while
@@ -1744,20 +1825,38 @@ pub(super) enum OrderByIndex {
     Disabled,
 }
 
-pub(super) fn push_thread_order_and_limit(
+fn list_sort_column(sort_key: SortKey, normalize_seconds: bool) -> &'static str {
+    if normalize_seconds {
+        // Match ThreadRow's legacy epoch conversion for both the keyset anchor and the sort.
+        match sort_key {
+            SortKey::UpdatedAt => {
+                return "CASE WHEN threads.updated_at_ms < 1577836800000 THEN threads.updated_at_ms * 1000 ELSE threads.updated_at_ms END";
+            }
+            SortKey::CreatedAt => {
+                return "CASE WHEN threads.created_at_ms < 1577836800000 THEN threads.created_at_ms * 1000 ELSE threads.created_at_ms END";
+            }
+            SortKey::RecencyAt => {
+                return "CASE WHEN threads.recency_at_ms < 1577836800000 THEN threads.recency_at_ms * 1000 ELSE threads.recency_at_ms END";
+            }
+            SortKey::SectionPosition => {}
+        }
+    }
+    match sort_key {
+        SortKey::CreatedAt => "threads.created_at_ms",
+        SortKey::UpdatedAt => "threads.updated_at_ms",
+        SortKey::RecencyAt => "threads.recency_at_ms",
+        SortKey::SectionPosition => "threads.section_position",
+    }
+}
+
+fn push_thread_order_and_limit(
     builder: &mut QueryBuilder<Sqlite>,
-    sort_key: SortKey,
+    order_column: &str,
     sort_direction: SortDirection,
     order_by_index: OrderByIndex,
     include_thread_id_tiebreaker: bool,
     limit: usize,
 ) {
-    let order_column = match sort_key {
-        SortKey::CreatedAt => "threads.created_at_ms",
-        SortKey::UpdatedAt => "threads.updated_at_ms",
-        SortKey::RecencyAt => "threads.recency_at_ms",
-        SortKey::SectionPosition => "threads.section_position",
-    };
     let order_direction = match sort_direction {
         SortDirection::Asc => "ASC",
         SortDirection::Desc => "DESC",
@@ -1916,6 +2015,7 @@ mod tests {
         runtime.upsert_thread(&parent_metadata).await?;
         assert!(runtime.insert_thread_if_absent(&child_metadata).await?);
         let filters = ThreadFilterOptions {
+            update_window: Default::default(),
             included_thread_ids: None,
             archived_only: false,
             allowed_sources: &[],
@@ -1988,6 +2088,7 @@ mod tests {
         metadata.first_user_message = None;
         runtime.upsert_thread(&metadata).await.unwrap();
         let filters = |archived_only| ThreadFilterOptions {
+            update_window: Default::default(),
             included_thread_ids: None,
             archived_only,
             allowed_sources: &[],
@@ -2075,6 +2176,7 @@ mod tests {
         }
 
         let filters = |anchor, section| ThreadFilterOptions {
+            update_window: Default::default(),
             included_thread_ids: None,
             archived_only: false,
             allowed_sources: &[],
@@ -2209,6 +2311,7 @@ mod tests {
         }
 
         let filters = |anchor| ThreadFilterOptions {
+            update_window: Default::default(),
             included_thread_ids: None,
             archived_only: false,
             allowed_sources: &[],
@@ -2458,6 +2561,7 @@ mod tests {
             .list_threads(
                 /*page_size*/ 1,
                 ThreadFilterOptions {
+                    update_window: Default::default(),
                     included_thread_ids: None,
                     archived_only: false,
                     allowed_sources: &[],
@@ -2489,6 +2593,7 @@ mod tests {
             .list_threads(
                 /*page_size*/ 1,
                 ThreadFilterOptions {
+                    update_window: Default::default(),
                     included_thread_ids: None,
                     archived_only: false,
                     allowed_sources: &[],
@@ -2550,6 +2655,7 @@ mod tests {
             .list_threads(
                 /*page_size*/ 1,
                 ThreadFilterOptions {
+                    update_window: Default::default(),
                     included_thread_ids: None,
                     archived_only: false,
                     allowed_sources: &[],
@@ -2585,6 +2691,7 @@ mod tests {
             .list_threads(
                 /*page_size*/ 1,
                 ThreadFilterOptions {
+                    update_window: Default::default(),
                     included_thread_ids: None,
                     archived_only: false,
                     allowed_sources: &[],
@@ -2613,6 +2720,7 @@ mod tests {
             .list_threads(
                 /*page_size*/ 10,
                 ThreadFilterOptions {
+                    update_window: Default::default(),
                     included_thread_ids: None,
                     archived_only: false,
                     allowed_sources: &[],
@@ -2648,6 +2756,7 @@ mod tests {
             .list_threads(
                 /*page_size*/ 1,
                 ThreadFilterOptions {
+                    update_window: Default::default(),
                     included_thread_ids: None,
                     archived_only: false,
                     allowed_sources: &[],
@@ -2687,6 +2796,7 @@ mod tests {
             push_list_threads_query(
                 &mut builder,
                 ThreadFilterOptions {
+                    update_window: Default::default(),
                     included_thread_ids: Some(&ids),
                     archived_only: false,
                     allowed_sources: &[],
@@ -2780,6 +2890,7 @@ mod tests {
                 push_list_threads_query(
                     &mut builder,
                     ThreadFilterOptions {
+                        update_window: Default::default(),
                         included_thread_ids: None,
                         archived_only: false,
                         allowed_sources: &[],
@@ -2847,6 +2958,76 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn update_window_pages_mixed_epochs_in_reported_time_order() -> Result<()> {
+        let home = unique_temp_dir();
+        let db = StateRuntime::init(
+            crate::SqliteConfig::new_for_testing(home.as_path().abs()),
+            "test-provider".into(),
+        )
+        .await?;
+        let t = 1_709_164_800_i64;
+        let times = [(t + 1) * 1000 + 999, (t - 2) * 1000, t + 2, t + 1, t];
+        let ids: Vec<_> = (1..=times.len())
+            .map(|n| ThreadId::from_u128(n as u128))
+            .collect();
+        for (id, raw) in ids.iter().zip(times) {
+            let meta = test_thread_metadata(&home, *id, home.clone());
+            db.upsert_thread(&meta).await?;
+            sqlx::query("UPDATE threads SET updated_at_ms = ? WHERE id = ?")
+                .bind(raw)
+                .bind(id.to_string())
+                .execute(db.pool.as_ref())
+                .await?;
+        }
+        for (since, before, mut indices) in [
+            (Some(t), Some(t + 2), vec![4, 3, 0]),
+            (Some(t + 1), Some(t + 2), vec![3, 0]),
+            (None, Some(t), vec![1]),
+            (Some(i64::MIN), Some(i64::MAX), vec![1, 4, 3, 0, 2]),
+            (Some(i64::MAX), None, vec![]),
+            (None, Some(i64::MIN), vec![]),
+            (Some(t), Some(t), vec![]),
+        ] {
+            for direction in [SortDirection::Asc, SortDirection::Desc] {
+                if direction == SortDirection::Desc {
+                    indices.reverse();
+                }
+                let mut anchor = None;
+                let mut seen = Vec::new();
+                loop {
+                    let page = db
+                        .list_threads(
+                            1,
+                            ThreadFilterOptions {
+                                update_window: crate::ThreadUpdateWindow { since, before },
+                                included_thread_ids: None,
+                                archived_only: false,
+                                allowed_sources: &[],
+                                model_providers: None,
+                                cwd_filters: None,
+                                section: None,
+                                project_id: None,
+                                anchor: anchor.as_ref(),
+                                sort_key: SortKey::UpdatedAt,
+                                sort_direction: direction,
+                                search_term: None,
+                            },
+                        )
+                        .await?;
+                    seen.extend(page.items.into_iter().map(|item| item.id));
+                    assert!(seen.len() <= indices.len());
+                    anchor = page.next_anchor;
+                    if anchor.is_none() {
+                        break;
+                    }
+                }
+                assert_eq!(seen, indices.iter().map(|n| ids[*n]).collect::<Vec<_>>());
+            }
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn default_sidebar_listing_and_search_use_the_interactive_timestamp_index()
     -> anyhow::Result<()> {
         let codex_home = unique_temp_dir();
@@ -2871,6 +3052,7 @@ mod tests {
             push_list_threads_query(
                 &mut builder,
                 ThreadFilterOptions {
+                    update_window: Default::default(),
                     included_thread_ids: None,
                     archived_only: false,
                     allowed_sources: &allowed_sources,
@@ -2926,6 +3108,7 @@ mod tests {
                     push_list_threads_query(
                         &mut builder,
                         ThreadFilterOptions {
+                            update_window: Default::default(),
                             included_thread_ids: None,
                             archived_only: true,
                             allowed_sources: &[],
@@ -3024,6 +3207,7 @@ mod tests {
         push_list_threads_query(
             &mut builder,
             ThreadFilterOptions {
+                update_window: Default::default(),
                 included_thread_ids: None,
                 archived_only: false,
                 allowed_sources: &[],
@@ -3055,6 +3239,7 @@ mod tests {
         );
 
         let filters = |anchor| ThreadFilterOptions {
+            update_window: Default::default(),
             included_thread_ids: None,
             archived_only: false,
             allowed_sources: &[],
@@ -3860,6 +4045,7 @@ mod tests {
             .list_threads(
                 /*page_size*/ 1,
                 ThreadFilterOptions {
+                    update_window: Default::default(),
                     included_thread_ids: None,
                     archived_only: false,
                     allowed_sources: &[],
@@ -3895,6 +4081,7 @@ mod tests {
             .list_threads(
                 /*page_size*/ 1,
                 ThreadFilterOptions {
+                    update_window: Default::default(),
                     included_thread_ids: None,
                     archived_only: false,
                     allowed_sources: &[],
@@ -3930,6 +4117,7 @@ mod tests {
             .list_threads(
                 /*page_size*/ 1,
                 ThreadFilterOptions {
+                    update_window: Default::default(),
                     included_thread_ids: None,
                     archived_only: false,
                     allowed_sources: &[],

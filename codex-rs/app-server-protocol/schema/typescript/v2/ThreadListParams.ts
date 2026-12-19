@@ -25,6 +25,12 @@ includedThreadIds?: Array<string> | null, /**
  * Send the same exclusions on each page. Omitted, null, or empty means no exclusions.
  */
 excludedThreadIds?: Array<string> | null, /**
+ * Include threads updated at or after this Unix timestamp in whole seconds.
+ */
+updatedSince?: number | null, /**
+ * Include threads updated before this Unix timestamp in whole seconds.
+ */
+updatedBefore?: number | null, /**
  * Optional sort key; defaults to created_at.
  */
 sortKey?: ThreadSortKey | null, /**
