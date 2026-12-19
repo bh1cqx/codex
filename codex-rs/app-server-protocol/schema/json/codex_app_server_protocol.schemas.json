@@ -28258,6 +28258,7 @@
       },
       "ThreadSourceKind": {
         "enum": [
+          "interactive",
           "cli",
           "vscode",
           "exec",
