@@ -28,6 +28,10 @@ pub(crate) struct ListOptions {
     #[arg(long, value_name = "TEXT")]
     search: Option<String>,
 
+    /// Find text in saved prompts and replies and show a matching excerpt.
+    #[arg(long, value_name = "TEXT", conflicts_with = "search", value_parser = message_query)]
+    contains: Option<String>,
+
     /// List archived sessions.
     #[arg(long)]
     archived: bool,
@@ -40,7 +44,7 @@ pub(crate) struct ListOptions {
     #[arg(long)]
     all: bool,
 
-    /// Print session metadata as a JSON array.
+    /// Print the results as a JSON array.
     #[arg(long)]
     json: bool,
 }
@@ -50,12 +54,26 @@ pub(crate) async fn run(
     options: SessionArchiveCommandOptions,
 ) -> anyhow::Result<()> {
     let limit = (!list.all).then(|| list.limit.map_or(25, NonZeroUsize::get));
-    let rows = codex_tui::run_session_list_command(list.archived, list.search, limit, options)
-        .await
-        .map_err(|err| anyhow::anyhow!("{err:#}"))?;
+    let rows = match list.contains {
+        Some(text) => {
+            codex_tui::run_session_content_search_command(list.archived, text, limit, options).await
+        }
+        None => {
+            codex_tui::run_session_list_command(list.archived, list.search, limit, options).await
+        }
+    }
+    .map_err(|err| anyhow::anyhow!("{err:#}"))?;
     match write_rows(std::io::stdout().lock(), &rows, list.json) {
         Err(error) if error.kind() == std::io::ErrorKind::BrokenPipe => Ok(()),
         result => Ok(result?),
+    }
+}
+
+fn message_query(text: &str) -> Result<String, String> {
+    if text.trim().is_empty() {
+        Err("enter text to find in a saved conversation".to_string())
+    } else {
+        Ok(text.to_owned())
     }
 }
 
@@ -70,7 +88,9 @@ fn write_rows(mut out: impl Write, rows: &[SavedSessionRow], json: bool) -> std:
     } else if rows.is_empty() {
         writeln!(out, "No matching sessions.")?;
     } else {
-        writeln!(out, "ID\tUPDATED (UTC)\tTITLE\tDIRECTORY")?;
+        let has_snippets = rows.iter().any(|row| row.snippet.is_some());
+        let match_column = if has_snippets { "\tMATCH" } else { "" };
+        writeln!(out, "ID\tUPDATED (UTC)\tTITLE\tDIRECTORY{match_column}")?;
         for row in rows {
             let updated = DateTime::from_timestamp(row.updated_at, 0)
                 .map(|t| t.format("%Y-%m-%d %H:%M:%S").to_string())
@@ -80,13 +100,21 @@ fn write_rows(mut out: impl Write, rows: &[SavedSessionRow], json: bool) -> std:
                 .as_deref()
                 .filter(|name| !name.trim().is_empty())
                 .unwrap_or(&row.preview);
-            writeln!(
+            write!(
                 out,
                 "{}\t{updated}\t{}\t{}",
                 single_line(&row.id),
                 single_line(title),
                 single_line(&row.cwd)
             )?;
+            if has_snippets {
+                write!(
+                    out,
+                    "\t{}",
+                    single_line(row.snippet.as_deref().unwrap_or_default())
+                )?;
+            }
+            writeln!(out)?;
         }
     }
     out.flush()
@@ -100,13 +128,14 @@ mod tests {
 
     #[test]
     fn human_rows_stay_on_one_line_and_json_preserves_metadata() -> anyhow::Result<()> {
-        let rows = [SavedSessionRow {
+        let mut rows = [SavedSessionRow {
             id: "018f0000-0000-7000-8000-000000000001".into(),
             name: None,
             preview: "one\n\x1b[31mtwo\x1b[0m".into(),
             updated_at: 1,
             cwd: "/my  work\tfolder".into(),
             source: SessionSource::Cli,
+            snippet: None,
         }];
         let mut text = Vec::new();
         write_rows(&mut text, &rows, false)?;
@@ -126,6 +155,19 @@ mod tests {
                 "cwd": rows[0].cwd, "source": "cli",
             }])
         );
+        let snippet = "a\tmatching\n\x1b[31mphrase\x1b[0m";
+        rows[0].snippet = Some(snippet.to_owned());
+        let mut text = Vec::new();
+        write_rows(&mut text, &rows, false)?;
+        let text = String::from_utf8(text)?;
+        assert_eq!(text.lines().count(), 2);
+        assert!(text.lines().next().unwrap().ends_with("\tMATCH"));
+        assert!(text.ends_with("\ta matching phrase\n"));
+        let mut bytes = Vec::new();
+        write_rows(&mut bytes, &rows, true)?;
+        let result: serde_json::Value = serde_json::from_slice(&bytes)?;
+        assert_eq!(result[0]["snippet"], snippet);
+        assert_eq!(result[0]["preview"], rows[0].preview);
         Ok(())
     }
 }
