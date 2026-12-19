@@ -200,10 +200,7 @@ pub(super) fn listing(file: &File, _: &Path, page: &mut DirectoryListing) -> io:
         } else {
             entry.file_type()
         };
-        page.push(Entry {
-            name: OsStr::from_bytes(name.to_bytes()).to_owned(),
-            kind: kind(file_type),
-        });
+        page.push(OsStr::from_bytes(name.to_bytes()), kind(file_type));
     }
     Ok(())
 }
