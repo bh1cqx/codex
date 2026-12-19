@@ -80,6 +80,7 @@ function childTarget(target, path) {
   delete child.lineHash;
   delete child.fromPreview;
   delete child.anchor;
+  delete child.audioTime;
   delete child.column;
   return child;
 }
@@ -1166,6 +1167,12 @@ export function installFilePreview({
       ? { ...current, path: displayPath(path) }
       : current;
   }
+  function playbackTarget(target) {
+    const player = pane.querySelector(":scope > audio");
+    return player?.readyState >= 1
+      ? { ...target, audioTime: Math.round(player.currentTime * 1000) / 1000 || undefined }
+      : { ...target, audioTime: player ? target.audioTime : undefined };
+  }
   function beginCopy() {
     if (copyError) problem();
     return ++linkAttempt;
@@ -1179,6 +1186,7 @@ export function installFilePreview({
     if (current) void copyPath(sourceTarget().path);
   };
   const linkButton = $("copy-link");
+  const linkTitle = linkButton.title;
   linkButton.hidden = !copyLink;
   const sourceSelector = ":scope > pre.preview-source";
   const readLinkSelection = installFindSelection(pane, linkButton, null, { source: sourceSelector });
@@ -1189,7 +1197,7 @@ export function installFilePreview({
     const data = source;
     const picked = readLinkSelection(event.detail > 0);
     if (!picked)
-      return copyLink(target, () => current === target && panel.open);
+      return copyLink(playbackTarget(target), () => current === target && panel.open);
     const pre = pane.querySelector(sourceSelector);
     if (picked.stale || !pre?.contains(picked.range.commonAncestorContainer))
       return showCopyError("The source changed. Select the lines again.");
@@ -1268,6 +1276,7 @@ export function installFilePreview({
       headings.find((h) => h.anchor === headingSelect.value);
     const data = source;
     const target = sourceTarget();
+    linkButton.title = data.kind === "audio" ? "Copy link to the current playback position" : linkTitle;
     syncWorktree();
     showLocation(target);
     const [name, syntax] = previewLanguage(data.name);
@@ -1331,7 +1340,13 @@ export function installFilePreview({
         const fallback = body;
         const player = node("audio", "preview-audio");
         player.controls = true;
-        player.preload = "none";
+        player.preload = position.audioTime ? "metadata" : "none";
+        if (position.audioTime) {
+          player.addEventListener("loadedmetadata", () => {
+            if (Number.isFinite(player.duration))
+              player.currentTime = Math.min(position.audioTime, player.duration);
+          }, { once: true });
+        }
         player.setAttribute("aria-label", data.name);
         player.onerror = () => player.replaceWith(fallback);
         player.src = data.dataUrl;
@@ -1444,7 +1459,8 @@ export function installFilePreview({
       current?.line !== target.line ||
       current?.endLine !== target.endLine ||
       current?.lineHash !== target.lineHash ||
-      current?.anchor !== target.anchor;
+      current?.anchor !== target.anchor ||
+      current?.audioTime !== target.audioTime;
     if (panel.open && sameFile) {
       let rendered;
       if (changedPosition) {
@@ -1722,7 +1738,7 @@ export function installFilePreview({
     if (current) void startDownload(sourceTarget());
   };
   $("popout").onclick = () => {
-    if (current && !detached) onPopOut?.(current);
+    if (current && !detached) onPopOut?.(playbackTarget(current));
   };
   return { show, close, connect, disconnect, openMenu, closeMenu, syncDisplay: display.sync, syncWorktree };
 }
