@@ -1286,7 +1286,7 @@ export function installDiffPanel({
     findQuery = $("diff-find-query"),
     findCase = $("diff-find-case"),
     findWords = $("diff-find-words"),
-    findChangedOnly = $("diff-find-changed-only"),
+    findLines = $("diff-find-lines"),
     findCount = $("diff-find-count"),
     findCountText = findCount.appendChild(document.createTextNode("")),
     findPrev = $("diff-find-prev"),
@@ -1300,6 +1300,12 @@ export function installDiffPanel({
     skippedRaw = false,
     limitedFind = false;
   const maxFindHits = 1000;
+  const findLineTypes = {
+    all: null,
+    changed: ["added", "removed"],
+    added: ["added"],
+    removed: ["removed"],
+  };
 
   function clearFind() {
     findForm.hidden = true;
@@ -1307,7 +1313,7 @@ export function installDiffPanel({
     findQuery.value = "";
     findCase.checked = false;
     findWords.checked = false;
-    findChangedOnly.checked = false;
+    findLines.value = "all";
     findHits = [];
     findIndex = -1;
     findDiff = painted = undefined;
@@ -1351,7 +1357,7 @@ export function installDiffPanel({
     findDiff = diff;
     findHits = [];
     incompleteFind = skippedRaw = limitedFind = false;
-    const changedOnly = findChangedOnly.checked;
+    const lineTypes = findLineTypes[findLines.value];
     if (findQuery.value && diff) {
       const visitMatches = compileLiteralSearch(findQuery.value, {
         caseSensitive: findCase.checked,
@@ -1376,14 +1382,13 @@ export function installDiffPanel({
             continue;
           }
           const raw = !lines;
-          if (changedOnly && raw) {
+          if (lineTypes && raw) {
             skippedRaw = true;
             continue;
           }
           const source = lines ?? [{ text }];
           for (const [lineIndex, line] of source.entries()) {
-            if (changedOnly && line.type !== "added" && line.type !== "removed")
-              continue;
+            if (lineTypes && !lineTypes.includes(line.type)) continue;
             visitMatches(line.text, (start, end) => {
               if (findHits.length === maxFindHits) {
                 limitedFind = true;
@@ -1496,7 +1501,7 @@ export function installDiffPanel({
     collectFind();
     paintFind(true);
   };
-  findWords.onchange = findCase.onchange = findChangedOnly.onchange = () => {
+  findWords.onchange = findCase.onchange = findLines.onchange = () => {
     collectFind();
     paintFind(true);
   };
