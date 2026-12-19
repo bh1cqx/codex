@@ -249,7 +249,7 @@ function previewHeadings(root) {
   for (const heading of root.querySelectorAll(
     "[data-markdown-level],h1,h2,h3,h4,h5,h6",
   )) {
-    const title = heading.textContent.trim();
+    const title = heading.textContent.trim().replace(/\s*\n\s*/g, " ");
     const base = title
       .toLowerCase()
       .replace(/[^\p{L}\p{N}\p{M}_\s-]/gu, "")
@@ -784,6 +784,7 @@ export function installFilePreview({
   const goTo = $("goto"),
     lineForm = $("line-form"),
     lineInput = $("line-input"),
+    headingFilter = $("heading-filter"),
     headingSelect = $("heading-select"),
     goMode = $("goto-mode");
   let headings = [];
@@ -909,7 +910,7 @@ export function installFilePreview({
 
   function lineMode(isLine) {
     $("line-label").hidden = lineInput.hidden = !isLine;
-    $("heading-label").hidden = headingSelect.hidden = isLine;
+    $("heading-label").hidden = headingSelect.hidden = headingFilter.hidden = isLine;
     $("goto-line").setAttribute("aria-pressed", String(isLine));
     $("goto-heading").setAttribute("aria-pressed", String(!isLine));
     $("line-submit").disabled = !isLine && !headingSelect.value;
@@ -918,21 +919,27 @@ export function installFilePreview({
     if (isLine) {
       lineInput.focus();
       lineInput.select();
-    } else headingSelect.focus();
+    } else headingFilter.focus();
   }
-  function fillHeadings(selected) {
+  function fillHeadings(selected, pickFirst = false) {
     const options = document.createDocumentFragment();
-    options.append(new Option("Choose a heading", ""));
+    const prompt = new Option("Choose a heading", "");
+    options.append(prompt);
+    const query = headingFilter.value.trim().toLowerCase();
     for (const item of headings) {
+      if (query && !item.label.toLowerCase().includes(query)) continue;
       const optionText =
         item.count > 1
           ? `${item.title} (${item.occurrence} of ${item.count})${item.context}`
           : item.label;
       options.append(new Option(optionText, item.anchor));
     }
+    if (options.childElementCount === 1) prompt.textContent = "No matching headings";
     headingSelect.replaceChildren(options);
     headingSelect.value = selected?.anchor ?? "";
-    $("line-submit").disabled = !headingSelect.hidden && !selected;
+    if (query && pickFirst && !headingSelect.value && headingSelect.options.length > 1)
+      headingSelect.selectedIndex = 1;
+    $("line-submit").disabled = !headingSelect.hidden && !headingSelect.value;
   }
   function setLineForm(open, restoreFocus = false, numeric = true) {
     lineForm.hidden = !open;
@@ -942,6 +949,7 @@ export function installFilePreview({
     if (open) {
       setFind(false);
       lineInput.value = current?.line ? locationText(current) : "";
+      headingFilter.value = "";
       goMode.hidden = !headings.length;
       if (headings.length)
         fillHeadings(headings.find((h) => h.anchor === current?.anchor));
@@ -951,6 +959,10 @@ export function installFilePreview({
   goTo.onclick = () => setLineForm(lineForm.hidden, false, false);
   $("goto-line").onclick = () => lineMode(true);
   $("goto-heading").onclick = () => lineMode(false);
+  headingFilter.oninput = () => {
+    fillHeadings(undefined, true);
+    $("line-error").textContent = "";
+  };
   headingSelect.onchange = () => {
     $("line-submit").disabled = !headingSelect.value;
     $("line-error").textContent = "";
