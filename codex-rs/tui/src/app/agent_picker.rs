@@ -117,6 +117,8 @@ impl App {
                             .request_typed::<ThreadListResponse>(ClientRequest::ThreadList {
                                 request_id: RequestId::String(Uuid::new_v4().to_string()),
                                 params: ThreadListParams {
+                                    updated_since: None,
+                                    updated_before: None,
                                     include_attached_threads: false,
                                     current_account_only: false,
                                     included_thread_ids: None,

@@ -177,6 +177,7 @@ pub enum ThreadListLayout {
 
 #[derive(Clone, Copy)]
 pub struct ThreadListConfig<'a> {
+    pub update_window: codex_state::ThreadUpdateWindow,
     pub allowed_sources: &'a [SessionSource],
     pub model_providers: Option<&'a [String]>,
     pub cwd_filters: Option<&'a [PathBuf]>,
@@ -365,6 +366,7 @@ pub async fn get_threads(
         cursor,
         sort_key,
         ThreadListConfig {
+            update_window: Default::default(),
             allowed_sources,
             model_providers,
             cwd_filters,
@@ -395,6 +397,7 @@ pub async fn get_threads_in_root(
     let anchor = cursor.cloned();
 
     let filters = Arc::new(SummaryFilters {
+        update_window: config.update_window,
         allowed_sources: config.allowed_sources.to_vec(),
         provider_matcher: config
             .model_providers
@@ -748,6 +751,7 @@ async fn build_thread_item(
     updated_at: Option<String>,
     preview_filter: PreviewFilter,
 ) -> Option<ThreadItem> {
+    let update_window = filters.update_window;
     let summary =
         compression::read_rollout_lines(&path, move |lines| read_head_summary(lines, &filters))
             .await
@@ -780,6 +784,21 @@ async fn build_thread_item(
         } = summary;
         if summary_updated_at.is_none() {
             summary_updated_at = updated_at.or_else(|| created_at.clone());
+        }
+        if !update_window.is_unbounded() {
+            let seconds = summary_updated_at
+                .as_deref()
+                .and_then(|s| time::OffsetDateTime::parse(s, &Rfc3339).ok())
+                .or_else(|| {
+                    created_at
+                        .as_deref()
+                        .and_then(|s| time::OffsetDateTime::parse(s, &Rfc3339).ok())
+                })
+                .unwrap_or_else(time::OffsetDateTime::now_utc)
+                .unix_timestamp();
+            if !update_window.contains(seconds) {
+                return None;
+            }
         }
         return Some(ThreadItem {
             originator,
@@ -821,6 +840,7 @@ pub async fn read_thread_item_from_rollout(path: PathBuf) -> Option<ThreadItem> 
     build_thread_item(
         path,
         Arc::new(SummaryFilters {
+            update_window: Default::default(),
             allowed_sources: Vec::new(),
             provider_matcher: None,
             cwd_filters: None,
@@ -911,6 +931,7 @@ impl ProviderMatcher {
 }
 
 struct SummaryFilters {
+    update_window: codex_state::ThreadUpdateWindow,
     allowed_sources: Vec<SessionSource>,
     provider_matcher: Option<ProviderMatcher>,
     cwd_filters: Option<Vec<PathBuf>>,
