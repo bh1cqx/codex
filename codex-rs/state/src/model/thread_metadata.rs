@@ -13,6 +13,27 @@ use sqlx::sqlite::SqliteRow;
 use std::collections::HashMap;
 use std::path::PathBuf;
 
+/// A half-open window on the reported thread update time in Unix seconds.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ThreadUpdateWindow {
+    pub since: Option<i64>,
+    pub before: Option<i64>,
+}
+
+impl ThreadUpdateWindow {
+    pub fn is_unbounded(&self) -> bool {
+        self.since.is_none() && self.before.is_none()
+    }
+
+    pub fn contains(&self, seconds: i64) -> bool {
+        self.since.is_none_or(|since| seconds >= since)
+            && self.before.is_none_or(|before| seconds < before)
+    }
+}
+
+// Older catalogs can store whole seconds in the millisecond columns.
+pub(crate) const MIN_EPOCH_MILLIS: i64 = 1_577_836_800_000;
+
 /// The sort key to use when listing threads.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SortKey {
@@ -573,7 +594,6 @@ pub(crate) fn datetime_to_epoch_seconds(dt: DateTime<Utc>) -> i64 {
 pub(crate) fn epoch_millis_to_datetime(value: i64) -> Result<DateTime<Utc>> {
     // Values older than 2020 if interpreted as milliseconds are legacy second-precision rows.
     // Convert them in memory so old state DBs keep ordering correctly after new writes use ms.
-    const MIN_EPOCH_MILLIS: i64 = 1_577_836_800_000;
     let millis = if value < MIN_EPOCH_MILLIS {
         value.saturating_mul(1000)
     } else {

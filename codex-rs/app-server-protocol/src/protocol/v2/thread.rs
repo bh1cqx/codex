@@ -1651,6 +1651,14 @@ pub struct ThreadListParams {
     /// Send the same exclusions on each page. Omitted, null, or empty means no exclusions.
     #[ts(optional = nullable)]
     pub excluded_thread_ids: Option<Vec<String>>,
+    /// Include threads updated at or after this Unix timestamp in whole seconds.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable, type = "number | null")]
+    pub updated_since: Option<i64>,
+    /// Include threads updated before this Unix timestamp in whole seconds.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable, type = "number | null")]
+    pub updated_before: Option<i64>,
     /// Optional sort key; defaults to created_at.
     #[ts(optional = nullable)]
     pub sort_key: Option<ThreadSortKey>,
@@ -1739,6 +1747,14 @@ pub struct ThreadSearchParams {
     /// Optional page size; defaults to a reasonable server-side value.
     #[ts(optional = nullable)]
     pub limit: Option<u32>,
+    /// Include threads updated at or after this Unix timestamp in whole seconds.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable, type = "number | null")]
+    pub updated_since: Option<i64>,
+    /// Include threads updated before this Unix timestamp in whole seconds.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable, type = "number | null")]
+    pub updated_before: Option<i64>,
     /// Optional sort key; defaults to created_at.
     #[ts(optional = nullable)]
     pub sort_key: Option<ThreadSearchSortKey>,

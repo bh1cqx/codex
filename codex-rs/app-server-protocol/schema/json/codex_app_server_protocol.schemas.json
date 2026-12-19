@@ -26278,6 +26278,22 @@
               "null"
             ]
           },
+          "updatedBefore": {
+            "description": "Include threads updated before this Unix timestamp in whole seconds.",
+            "format": "int64",
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "updatedSince": {
+            "description": "Include threads updated at or after this Unix timestamp in whole seconds.",
+            "format": "int64",
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
           "useStateDbOnly": {
             "description": "If true, the local store returns indexed metadata without scanning JSONL rollouts for repairs. Requests with `includedThreadIds` always use indexed metadata.",
             "type": "boolean"
