@@ -364,7 +364,7 @@ fn searchable_message(item: &ThreadItemPayload) -> Option<(ThreadSearchRole, Cow
         }
         ThreadItemPayload::AgentMessage { text, .. } => {
             let text = markdown_to_search_text(text);
-            (!text.is_empty()).then_some((ThreadSearchRole::Assistant, Cow::Owned(text)))
+            (!text.is_empty()).then_some((ThreadSearchRole::Assistant, text))
         }
         ThreadItemPayload::HookPrompt { .. }
         | ThreadItemPayload::FunctionCallOutput { .. }
@@ -427,9 +427,41 @@ fn user_link_labels(source: Cow<'_, str>) -> Cow<'_, str> {
     Cow::Owned(text)
 }
 
-fn markdown_to_search_text(markdown: &str) -> String {
+fn markdown_to_search_text(markdown: &str) -> Cow<'_, str> {
+    let markdown = markdown.trim();
+    // A plain ASCII paragraph with single spaces projects to its original bytes.
+    if markdown
+        .as_bytes()
+        .first()
+        .is_some_and(u8::is_ascii_alphabetic)
+        && markdown.is_ascii()
+        && !markdown.contains("  ")
+        && markdown.bytes().all(|c| {
+            c.is_ascii_alphanumeric()
+                || matches!(
+                    c,
+                    b' ' | b'.'
+                        | b','
+                        | b';'
+                        | b':'
+                        | b'!'
+                        | b'?'
+                        | b'\''
+                        | b'"'
+                        | b'('
+                        | b')'
+                        | b'-'
+                )
+        })
+    {
+        return Cow::Borrowed(markdown);
+    }
+    Cow::Owned(render_markdown_for_search(markdown))
+}
+
+fn render_markdown_for_search(markdown: &str) -> String {
     let mut text = String::new();
-    for event in Parser::new(markdown.trim()) {
+    for event in Parser::new(markdown) {
         match event {
             Event::Text(value)
             | Event::Code(value)
@@ -611,6 +643,31 @@ mod tests {
     use pretty_assertions::assert_eq;
 
     use super::LiteralMatcher;
+
+    #[test]
+    fn plain_and_markup_answers_match_the_parser_projection() {
+        for value in [
+            "The rate was 1.5 units, repeated twice.",
+            " It's fine: sample (42) was read! ",
+            "Line one\nLine two",
+            "Has  extra space",
+            "1. Ordered list",
+            "a **bold** word",
+            "[label](url)",
+            "a\u{a0}b",
+            "x &amp; y",
+            "    leading indent",
+            "-----",
+            "a | b",
+            "fancy\t tab",
+            "apostrophe's and \"quotes\"",
+        ] {
+            assert_eq!(
+                super::markdown_to_search_text(value),
+                super::render_markdown_for_search(value.trim())
+            );
+        }
+    }
 
     #[test]
     fn folded_query_matches_non_overlapping_ascii_ranges_up_to_the_limit() {
