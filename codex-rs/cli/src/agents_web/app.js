@@ -2498,7 +2498,7 @@ function diffUrl(path, turnId, scope = null, git = null) {
   return url;
 }
 
-const fileRouteKeys = ["file", "line", "endLine", "lineHash", "sourceLines", "anchor", "encoding", "audioTime"];
+const fileRouteKeys = ["file", "line", "column", "endLine", "endColumn", "lineHash", "sourceLines", "anchor", "encoding", "audioTime"];
 function clearFileTarget(url) {
   for (const key of fileRouteKeys) url.searchParams.delete(key);
 }
@@ -2527,6 +2527,11 @@ function fileTarget(url) {
       ? selection[3] : "";
   } else if (lineHash !== null) {
     target.lineHash = /^[0-9a-f]{64}$/.test(lineHash) ? lineHash : "";
+  } else if (target.line) {
+    for (const key of ["column", "endColumn"]) {
+      const value = Number(url.searchParams.get(key));
+      if (Number.isSafeInteger(value) && value > 0) target[key] = value;
+    }
   }
   const anchor = url.searchParams.get("anchor");
   if (anchor) target.anchor = anchor;
@@ -2561,7 +2566,7 @@ function fileHref(target) {
     const lines = [target.line, target.endLine].filter(Boolean).join("-");
     url.searchParams.set("sourceLines", `${lines}.${target.lineHash}`);
   } else {
-    for (const key of ["line", "endLine", "lineHash"])
+    for (const key of ["line", "column", "endLine", "endColumn", "lineHash"])
       if (target[key] != null) url.searchParams.set(key, target[key]);
   }
   for (const key of ["anchor", "encoding", "audioTime"])
