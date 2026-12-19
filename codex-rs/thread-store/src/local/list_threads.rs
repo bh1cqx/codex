@@ -255,6 +255,7 @@ async fn list_section_threads(
             .collect::<Vec<_>>()
     });
     let filters = ThreadFilterOptions {
+        update_window: params.update_window,
         included_thread_ids: params.included_thread_ids.as_deref(),
         archived_only: params.archived,
         allowed_sources: allowed_sources.as_slice(),
@@ -324,7 +325,7 @@ pub(super) async fn list_rollout_threads(
         || params.section.is_some()
         || params.project_id.is_some()
     {
-        let page = codex_rollout::state_db::list_threads_db(
+        let page = codex_rollout::state_db::list_threads_db_with_window(
             state_db.as_deref(),
             &config.sqlite,
             params.page_size,
@@ -340,6 +341,7 @@ pub(super) async fn list_rollout_threads(
             params.section.as_ref().map(Option::as_deref),
             params.project_id.as_ref().map(Option::as_deref),
             params.search_term.as_deref(),
+            params.update_window,
         )
         .await
         .ok_or_else(|| ThreadStoreError::Internal {
@@ -350,39 +352,23 @@ pub(super) async fn list_rollout_threads(
 
     let include_attached_threads =
         params.relation_filter == Some(ThreadRelationFilter::IncludeAttached);
-    let page = if params.archived {
-        RolloutRecorder::list_archived_threads(
-            state_db,
-            config,
-            params.page_size,
-            cursor,
-            sort_key,
-            sort_direction,
-            params.allowed_sources.as_slice(),
-            params.model_providers.as_deref(),
-            params.cwd_filters.as_deref(),
-            default_model_provider_id,
-            params.search_term.as_deref(),
-            include_attached_threads,
-        )
-        .await
-    } else {
-        RolloutRecorder::list_threads(
-            state_db,
-            config,
-            params.page_size,
-            cursor,
-            sort_key,
-            sort_direction,
-            params.allowed_sources.as_slice(),
-            params.model_providers.as_deref(),
-            params.cwd_filters.as_deref(),
-            default_model_provider_id,
-            params.search_term.as_deref(),
-            include_attached_threads,
-        )
-        .await
-    };
+    let page = RolloutRecorder::list_threads_in_update_window(
+        state_db,
+        config,
+        params.page_size,
+        cursor,
+        sort_key,
+        sort_direction,
+        params.allowed_sources.as_slice(),
+        params.model_providers.as_deref(),
+        params.cwd_filters.as_deref(),
+        default_model_provider_id,
+        params.archived,
+        params.update_window,
+        params.search_term.as_deref(),
+        include_attached_threads,
+    )
+    .await;
     page.map(LocalThreadsPage::Rollouts)
         .map_err(|err| ThreadStoreError::Internal {
             message: format!("failed to list threads: {err}"),
@@ -447,6 +433,7 @@ mod tests {
 
         let page = store
             .list_threads(ListThreadsParams {
+                update_window: Default::default(),
                 included_thread_ids: None,
                 page_size: 10,
                 cursor: None,
@@ -510,6 +497,7 @@ mod tests {
 
         let page = store
             .list_threads(ListThreadsParams {
+                update_window: Default::default(),
                 included_thread_ids: None,
                 page_size: 10,
                 cursor: None,
@@ -586,6 +574,7 @@ mod tests {
 
         let page = store
             .list_threads(ListThreadsParams {
+                update_window: Default::default(),
                 included_thread_ids: None,
                 page_size: 10,
                 cursor: None,
@@ -625,6 +614,7 @@ mod tests {
 
         let active = store
             .list_threads(ListThreadsParams {
+                update_window: Default::default(),
                 included_thread_ids: None,
                 page_size: 10,
                 cursor: None,
@@ -644,6 +634,7 @@ mod tests {
             .expect("active listing");
         let archived = store
             .list_threads(ListThreadsParams {
+                update_window: Default::default(),
                 included_thread_ids: None,
                 page_size: 10,
                 cursor: None,
@@ -704,6 +695,7 @@ mod tests {
             write_session_file(home.path(), "2025-01-03T12-00-00", uuid).expect("session file");
 
         let params = ListThreadsParams {
+            update_window: Default::default(),
             included_thread_ids: None,
             page_size: 10,
             cursor: None,
@@ -798,6 +790,7 @@ mod tests {
             .expect("remove rollout without invalidating SQLite metadata");
 
         let params = ListThreadsParams {
+            update_window: Default::default(),
             included_thread_ids: None,
             page_size: 2,
             cursor: None,
@@ -874,6 +867,7 @@ mod tests {
 
         let err = store
             .list_threads(ListThreadsParams {
+                update_window: Default::default(),
                 included_thread_ids: None,
                 page_size: 10,
                 cursor: Some("not-a-cursor".to_string()),
