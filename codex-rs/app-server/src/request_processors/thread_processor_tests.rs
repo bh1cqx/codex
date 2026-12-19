@@ -87,7 +87,7 @@ fn storage_failure_classification_does_not_change_mutation_error_policy() {
 }
 
 mod thread_list_cwd_filter_tests {
-    use super::super::normalize_thread_list_cwd_filters;
+    use super::super::normalize_thread_cwd_filters;
     use codex_app_server_protocol::ThreadListCwdFilter;
     use codex_utils_absolute_path::AbsolutePathBuf;
     use pretty_assertions::assert_eq;
@@ -102,8 +102,11 @@ mod thread_list_cwd_filter_tests {
         };
 
         assert_eq!(
-            normalize_thread_list_cwd_filters(Some(ThreadListCwdFilter::One(cwd.clone())))
-                .expect("cwd filter should parse"),
+            normalize_thread_cwd_filters(
+                Some(ThreadListCwdFilter::One(cwd.clone())),
+                "thread/list"
+            )
+            .expect("cwd filter should parse"),
             Some(vec![PathBuf::from(cwd)])
         );
     }
@@ -114,9 +117,10 @@ mod thread_list_cwd_filter_tests {
         let expected = AbsolutePathBuf::relative_to_current_dir("repo-b")?.to_path_buf();
 
         assert_eq!(
-            normalize_thread_list_cwd_filters(Some(ThreadListCwdFilter::Many(vec![String::from(
-                "repo-b"
-            ),])))
+            normalize_thread_cwd_filters(
+                Some(ThreadListCwdFilter::Many(vec!["repo-b".to_string()])),
+                "thread/search"
+            )
             .expect("cwd filter should parse"),
             Some(vec![expected])
         );
