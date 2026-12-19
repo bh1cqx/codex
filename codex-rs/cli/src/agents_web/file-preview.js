@@ -931,7 +931,10 @@ export function installFilePreview({
     headingFilter = $("heading-filter"),
     headingSelect = $("heading-select"),
     goMode = $("goto-mode");
-  const more = $("more");
+  const more = $("more"), findMore = $("find-more");
+  function setMoreDisabled(disabled) {
+    more.disabled = findMore.disabled = disabled;
+  }
   function nextTextLimit(data = source, requested) {
     if (data?.kind !== "text" || !data.truncated ||
         !Number.isSafeInteger(data.textPreviewBytes) || !Number.isSafeInteger(data.maxTextPreviewBytes) ||
@@ -968,21 +971,20 @@ export function installFilePreview({
       previewBytes = linkedTextLimit(current);
     }
     if (!previewBytes) return false;
-    more.disabled = true;
+    setMoreDisabled(true);
     navigate({ ...current, previewBytes }, true);
     return true;
   }
   more.onmousedown = (event) => {
     if (event.button === 0 && !document.getSelection()?.isCollapsed) event.preventDefault();
   };
-  more.onclick = () => {
-    const previewBytes = nextTextLimit();
-    if (previewBytes && connected !== false) {
-      more.disabled = true;
-      if (previewBytes === current.previewBytes) void refresh();
-      else navigate({ ...current, previewBytes }, true);
-    }
-  };
+  function readMoreText(previewBytes) {
+    if (!previewBytes || more.disabled || connected === false) return;
+    setMoreDisabled(true);
+    if (previewBytes === current.previewBytes) void refresh();
+    else navigate({ ...current, previewBytes }, true);
+  }
+  more.onclick = () => readMoreText(nextTextLimit());
   let headings = [];
   function headingForAnchor(anchor) {
     if (!anchor) return;
@@ -1024,6 +1026,9 @@ export function installFilePreview({
   }
 
   function searchPreview(reveal, previousText, previousOffset) {
+    const limit = query.value && nextTextLimit(source, maxTextBytes);
+    findMore.hidden = !limit;
+    if (limit) findMore.title = `Search up to ${byteSize(limit)}`;
     if (query.value) searchBody ??= previewSearchText(pane);
     matches = literalSearchRanges(searchBody?.text ?? "", query.value, {
       caseSensitive: matchCase.checked,
@@ -1088,6 +1093,11 @@ export function installFilePreview({
   }
   find.onclick = (event) => setFind(findForm.hidden, false,
     findForm.hidden ? readFindSelection(event.detail > 0) : undefined);
+  findMore.onclick = (event) => {
+    if (!event.detail || !matchMedia("(pointer: coarse)").matches)
+      query.focus({ preventScroll: true });
+    readMoreText(nextTextLimit(source, maxTextBytes));
+  };
   $("find-close").onclick = () => setFind(false, true);
   query.oninput = () => {
     matchIndex = 0;
@@ -1315,7 +1325,7 @@ export function installFilePreview({
   }
   function disconnect() {
     connected = false;
-    more.disabled = true;
+    setMoreDisabled(true);
     if (current && readOwner) {
       const verified = owner && source && !panel.hasAttribute("data-checking-owner");
       suspendOwner(verified);
@@ -1572,7 +1582,6 @@ export function installFilePreview({
     const notes = [];
     const nextLimit = nextTextLimit(data);
     more.hidden = !nextLimit;
-    more.disabled = connected === false;
     if (nextLimit) more.title = `Read up to ${byteSize(nextLimit)}`;
     const unsupportedFilter = data.kind === "directory" && target.folderFilter && page?.filter !== target.folderFilter;
     filterInput.disabled = $("folder-filter-apply").disabled = Boolean(unsupportedFilter);
@@ -1866,7 +1875,7 @@ export function installFilePreview({
       try {
         const data = await read(request, { signal, previous: source });
         if (signal.aborted || !panel.open || request.previewBytes !== current?.previewBytes) return;
-        more.disabled = false;
+        setMoreDisabled(false);
         if (!stale.hidden) {
           stale.hidden = true;
           syncProblem();
@@ -1885,6 +1894,7 @@ export function installFilePreview({
           const checkLocation = !source || data.textPreviewBytes !== source.textPreviewBytes;
           const restore = source ? readingPlace(pane, true, scrolledBlock) : resume;
           const expanding = source?.truncated && data.textPreviewBytes > source.textPreviewBytes;
+          const revealMatch = !restore || (expanding && !matches.starts.length);
           const mark = expanding && pane.querySelector("[data-line-target]");
           const missingLocation = current.line && (!mark ||
             ((current.column || current.endColumn) && !mark.classList.contains("preview-column-target")));
@@ -1893,14 +1903,14 @@ export function installFilePreview({
           source = data;
           problem();
           resume = null;
-          await render(restore, !restore, revealTarget);
+          await render(restore, revealMatch, revealTarget);
           if (checkLocation && !signal.aborted && request.previewBytes === current?.previewBytes)
             expandLinkedLocation();
         } else source.previewRevision = data.previewRevision;
       } catch (error) {
         if (signal.aborted || !panel.open || request.previewBytes !== current?.previewBytes) return;
         if (source && error?.temporary) {
-          more.disabled = false;
+          setMoreDisabled(false);
           stale.textContent = "Could not refresh. Showing the last preview.";
           stale.hidden = false;
           syncProblem();
