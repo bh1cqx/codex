@@ -19,7 +19,6 @@ pub(super) async fn scan_compressed_rollout_matches(
     search_term: &str,
     progress: Option<mpsc::Sender<RolloutSearchCandidate>>,
 ) -> io::Result<RolloutSearchMatches> {
-    let mut matches = HashSet::new();
     let mut paths = Vec::new();
     let mut dirs = vec![root.to_path_buf()];
 
@@ -49,9 +48,15 @@ pub(super) async fn scan_compressed_rollout_matches(
         }
     }
 
-    if paths.is_empty() {
-        return Ok(matches);
-    }
+    Ok(scan_compressed_paths(&paths, search_term, progress).await)
+}
+
+pub(super) async fn scan_compressed_paths(
+    paths: &[PathBuf],
+    search_term: &str,
+    progress: Option<mpsc::Sender<RolloutSearchCandidate>>,
+) -> RolloutSearchMatches {
+    let mut matches = HashSet::new();
     const COMPRESSED_SEARCH_WORKERS: usize = 4;
     let scan = async |paths: &[PathBuf]| {
         let mut matches = HashSet::new();
@@ -81,5 +86,5 @@ pub(super) async fn scan_compressed_rollout_matches(
     for batch in join_all(paths.chunks(chunk_size).map(scan)).await {
         matches.extend(batch);
     }
-    Ok(matches)
+    matches
 }
