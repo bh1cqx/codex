@@ -113,7 +113,7 @@ fn valid_name(name: &str) -> bool {
             .any(|c| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}'))
 }
 
-fn valid_directory(path: &str) -> bool {
+pub(super) fn valid_directory(path: &str) -> bool {
     if path.starts_with('/') {
         return !path.contains('\0');
     }
