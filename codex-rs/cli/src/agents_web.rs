@@ -3490,12 +3490,15 @@ fn allow_client_request(req: &JSONRPCRequest) -> bool {
                         .is_some_and(|s| !s.trim().is_empty())
                     && (p["cursor"].is_null()
                         || p["cursor"].as_str().is_some_and(|s| !s.is_empty()))
+                    && p.get("cwd")
+                        .is_none_or(|cwd| cwd.as_str().is_some_and(catalog_views::valid_directory))
                     && p.get("archived")
                         .is_none_or(|archived| *archived == true && archive_search_sources(p))
             }) =>
         {
             &[
                 "searchTerm",
+                "cwd",
                 "currentAccountOnly",
                 "sourceKinds",
                 "archived",
