@@ -5045,6 +5045,8 @@ const {
 } = installNavigator({
   canShowOutline,
   catalogQueryText,
+  selectedDirectory: () => catalogDirectory,
+  directoryPathText,
   isRenderedSession: (id) => renderedThread === id,
   headerHasOutline: () =>
     state.connection === "connected" &&
@@ -8934,13 +8936,15 @@ function renderCatalog(calendarChanged = false) {
   $("catalog-match-count").hidden = !query || Boolean(link && !found);
   $("catalog").classList.toggle("searching-link", Boolean(link));
   const searchAll = $("search-all-sessions");
-  searchAll.hidden =
-    localIds !== null || Boolean(link || catalogDirectory || catalogColor);
+  searchAll.hidden = localIds !== null || Boolean(link || catalogColor);
   searchAll.disabled = searchAll.hidden || state.connection !== "connected";
-  const searchAllLabel = exactId ? "Search mentions" : "Search all sessions";
+  const searchAllLabel = catalogDirectory
+    ? "Search messages"
+    : exactId ? "Search mentions" : "Search all sessions";
   const searchAllText = searchAll.querySelector("span");
   if (searchAllText.textContent !== searchAllLabel)
     searchAllText.textContent = searchAllLabel;
+  searchAll.setAttribute("aria-label", catalogDirectory ? "Search messages in this directory" : searchAllLabel);
   const showTitleSearch =
     !isTerminalFilter(filter) && (catalogDirectory || (!catalogColor && localIds === null));
   catalogLookup.hidden =
@@ -8983,7 +8987,7 @@ function renderCatalog(calendarChanged = false) {
       ),
     );
   }
-  const compactActions = visible.length > 0 && !link && !exactId &&
+  const compactActions = visible.length > 0 && !catalogDirectory && !link && !exactId &&
     !lookupStatus && !catalogLookup.hidden && !searchAll.hidden;
   searchSummary.toggleAttribute("data-extra-search", compactActions);
   if (!compactActions && searchOptions.getAttribute("aria-expanded") === "true")
