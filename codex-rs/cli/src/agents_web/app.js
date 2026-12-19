@@ -4806,7 +4806,7 @@ const sessionSelection = installSessionSelection($("session-list"), {
     toggle.setAttribute("aria-pressed", String(mode));
     toggle.title = mode ? "Exit selection mode" : "Select sessions";
     toggle.setAttribute("aria-label", toggle.title);
-    if (returnFocus) selectionFallback().focus();
+    if (returnFocus) selectionFallback().focus({ preventScroll: true });
   },
 });
 $("select-sessions").onclick = () =>
@@ -4814,7 +4814,7 @@ $("select-sessions").onclick = () =>
 $("select-all-sessions").onclick = () => sessionSelection.selectAll();
 $("clear-session-selection").onclick = () => {
   sessionSelection.clear();
-  $("select-sessions").focus({ preventScroll: true });
+  selectionFallback().focus({ preventScroll: true });
 };
 const dismissSelectionMenu = installSelectionCopy({
   getFormat: () => state?.preferences?.copyFormat ?? "raw",
