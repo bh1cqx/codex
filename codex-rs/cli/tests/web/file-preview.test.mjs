@@ -9,6 +9,8 @@ import {
   previewLineHash,
   previewLineSpan,
   previewParent,
+  validTextPage,
+  validTextPageCursor,
   verifiedPreviewLineSpan,
 } from "../../src/agents_web/file-preview.js";
 import { highlightToolText } from "../../src/agents_web/tool-syntax.js";
@@ -45,6 +47,39 @@ test("formatting JSON preserves member order, duplicates and token spellings", (
   assert.equal(previewFormattedJson("true", false).text, "true");
   assert.equal(previewFormattedJson("[false,]", false).error, "Invalid JSON.");
   assert.ok(previewFormattedJson("[".repeat(2000) + "]".repeat(2000), false).error);
+});
+
+test("text page cursors keep exact byte offsets and progress within file bounds", () => {
+  const start = "9007199254740993", end = "9007199254741993";
+  const page = { start, end, previous: `before:${start}`, next: `after:${end}` };
+  const data = { kind: "text", size: Number(end) + 2048, truncated: true, textPage: page,
+    textPreviewPosition: "window", startsMidLine: false, endsMidLine: true };
+  assert(validTextPageCursor("after:18446744073709551615"));
+  for (const cursor of [null, "after:01", "after:18446744073709551616", "before:-1", "after:1\n"])
+    assert.equal(validTextPageCursor(cursor), false);
+  assert(validTextPage(data, `after:${start}`));
+  assert(validTextPage(data, `before:${end}`));
+  assert(!validTextPage(data, page.next));
+  assert(!validTextPage(data, page.previous));
+  assert(!validTextPage(data, "after:12"));
+  assert(!validTextPage({ ...data, textPreviewBytes: 20 }, `after:${start}`));
+  assert(!validTextPage({ ...data, endsMidLine: undefined }, `after:${start}`));
+  assert(!validTextPage({ ...data, textPage: { ...page, previous: null } }, `after:${start}`));
+  assert(!validTextPage({ ...data, textPage: undefined }, `after:${start}`));
+  const empty = { ...data, size: 8, endsMidLine: false,
+    textPage: { start: "8", end: "8", previous: "before:8", next: null } };
+  assert(validTextPage(empty, "after:20"));
+  assert(!validTextPage({ ...empty, size: 5 }, "after:20"));
+});
+
+test("middle JSON Lines sections omit only cut records on either edge", () => {
+  const format = (value, first, last) => previewFormattedJson(value, true, true, first, last);
+  assert.deepEqual(format('cut\n{}\r\n[]\ncu', true, true), { text: "{}\n\n[]", partial: true });
+  assert.deepEqual(format('cut\n{}', true, false), { text: "{}", partial: true });
+  assert.deepEqual(format('{}\ncut', false, true), { text: "{}", partial: true });
+  assert.deepEqual(format('{}', false, false), { text: "{}", partial: false });
+  assert.deepEqual(format('cut', true, true), { text: "", partial: true });
+  assert.equal(format('cut\nbroken\ncut', true, true).error, "Invalid JSON record in this section.");
 });
 
 test("formatting JSON Lines keeps complete records and reports physical error lines", () => {
