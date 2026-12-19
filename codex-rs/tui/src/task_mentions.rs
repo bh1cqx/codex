@@ -149,6 +149,8 @@ impl TaskSearch {
             }
             let label_style = ThreadLabelStyle::from_is_cloud(cloud.is_some());
             let params = ThreadListParams {
+                updated_since: None,
+                updated_before: None,
                 include_attached_threads: false,
                 current_account_only: true,
                 included_thread_ids: None,
