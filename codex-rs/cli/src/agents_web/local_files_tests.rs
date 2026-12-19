@@ -142,6 +142,72 @@ async fn rechecks_the_rendered_preview_before_omitting_its_body() -> anyhow::Res
     Ok(())
 }
 
+#[tokio::test]
+async fn a_watched_recording_revision_covers_its_path_and_original_bytes() -> anyhow::Result<()> {
+    let fixture = Fixture::new().await?;
+    let file = fixture.home.path().join("sample.wav");
+    let copy = fixture.home.path().join("copy.wav");
+    let mut frames = base64::engine::general_purpose::STANDARD
+        .decode("UklGRiYAAABXQVZFZm10IBAAAAABAAEAwF0AAIC7AAACABAAZGF0YQIAAAAAAA==")?;
+    fs::write(&file, &frames)?;
+    fs::write(&copy, &frames)?;
+    let read = |path: &Path, revision: &str| {
+        fixture
+            .post("preview", path)
+            .header("X-Codex-Preview-Audio", "wav")
+            .header(PREVIEW_REVISION_HEADER, revision)
+    };
+    let first = read(&file, "").send().await?;
+    let revision = first.headers()[PREVIEW_REVISION_HEADER]
+        .to_str()?
+        .to_owned();
+    let first = first.bytes().await?;
+    assert_eq!(
+        first,
+        fixture
+            .post("preview", &file)
+            .header("X-Codex-Preview-Audio", "wav")
+            .send()
+            .await?
+            .bytes()
+            .await?
+    );
+    assert_eq!(
+        read(&file, &revision).send().await?.status(),
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(
+        read(&copy, &revision).send().await?.status(),
+        StatusCode::OK
+    );
+    let previous = URL_SAFE_NO_PAD.encode(Sha256::digest(&first));
+    assert_eq!(read(&file, &previous).send().await?.bytes().await?, first);
+    let plain = fixture
+        .post("preview", &file)
+        .header(PREVIEW_REVISION_HEADER, &revision)
+        .send()
+        .await?;
+    assert_eq!(plain.status(), StatusCode::OK);
+    assert_eq!(plain.json::<Value>().await?["kind"], "binary");
+
+    *frames.last_mut().unwrap() ^= 1;
+    let timestamp = fs::metadata(&file)?.modified()?;
+    fs::write(&copy, &frames)?;
+    File::options()
+        .write(true)
+        .open(&copy)?
+        .set_modified(timestamp)?;
+    fs::rename(copy, &file)?;
+    let edit = read(&file, &revision).send().await?;
+    assert_eq!(edit.status(), StatusCode::OK);
+    assert_ne!(edit.headers()[PREVIEW_REVISION_HEADER], revision);
+    assert_eq!(
+        edit.json::<Value>().await?["dataUrl"],
+        codex_utils_audio::audio_data_url("audio/wav", &frames)
+    );
+    Ok(())
+}
+
 #[test]
 fn only_the_current_users_home_shorthand_is_expanded() -> anyhow::Result<()> {
     let home = tempfile::tempdir()?;
