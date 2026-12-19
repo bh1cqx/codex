@@ -249,6 +249,8 @@ Paste a link from **Copy session link** into the list and choose **Find linked s
 
 With a directory selected, choose **Search messages** to find text in its saved prompts and replies. The dialog shows the directory and an excerpt from each matching conversation. Choose a result to open it, or **Find matches** to jump to the text in that conversation.
 
+In the session finder, choose **Dates** to filter by when a conversation was last updated. **Updated since (UTC)** includes the selected day. **Updated before (UTC)** stops at the start of that day. You can browse the filtered list, search its messages, or switch to **Archived** with the same dates. **Clear dates** removes both bounds.
+
 Choose **Archived** in that dialog to search the same directory’s archived conversations. Select a message match to preview it, or choose **Session details** to browse by title and other saved fields. Turn **Archived** off to search active conversations again.
 
 Choose **Terminals** in the session list, or under **More** on a phone, to find sessions with a shell or retained terminal output in this tab. Each session appears once. The filter looks up older owners and respects your directory, color and search filters. A **+** beside the count means older sessions may also match. Use a row’s terminal icon to return to its shell. A saved **Terminals** view uses the terminals in the tab where you open it.
