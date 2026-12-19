@@ -5,6 +5,7 @@ use crate::InteractiveRemoteOptions;
 use crate::SessionArchiveConfigOverrides;
 use chrono::DateTime;
 use clap::Args;
+use clap::builder::NonEmptyStringValueParser;
 use codex_tui::SavedSessionRow;
 use codex_tui::SessionArchiveCommandOptions;
 use codex_utils_cli::sanitize_terminal_text;
@@ -32,6 +33,15 @@ pub(crate) struct ListOptions {
     #[arg(long, value_name = "TEXT", conflicts_with = "search", value_parser = message_query)]
     contains: Option<String>,
 
+    /// Only show sessions saved with this exact working directory.
+    #[arg(
+        long = "cwd",
+        value_name = "DIR",
+        value_hint = clap::ValueHint::DirPath,
+        value_parser = NonEmptyStringValueParser::new()
+    )]
+    working_directory: Option<String>,
+
     /// List archived sessions.
     #[arg(long)]
     archived: bool,
@@ -56,10 +66,24 @@ pub(crate) async fn run(
     let limit = (!list.all).then(|| list.limit.map_or(25, NonZeroUsize::get));
     let rows = match list.contains {
         Some(text) => {
-            codex_tui::run_session_content_search_command(list.archived, text, limit, options).await
+            codex_tui::run_session_content_search_command_in_directory(
+                list.archived,
+                text,
+                list.working_directory,
+                limit,
+                options,
+            )
+            .await
         }
         None => {
-            codex_tui::run_session_list_command(list.archived, list.search, limit, options).await
+            codex_tui::run_session_list_command_in_directory(
+                list.archived,
+                list.search,
+                list.working_directory,
+                limit,
+                options,
+            )
+            .await
         }
     }
     .map_err(|err| anyhow::anyhow!("{err:#}"))?;
