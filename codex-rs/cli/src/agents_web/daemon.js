@@ -140,6 +140,7 @@ function mergeHostResources(previous, frame, after) {
 }
 const SOURCES = [[], ["exec", "appServer", "subAgent"]];
 const NAMED_SOURCES = ["cli", "vscode", ...SOURCES[1]];
+const CATALOG_SOURCES = ["interactive", ...SOURCES[1]];
 const PINS_CHANGED =
   "Pinned sessions changed. Refresh their order and try again.";
 function rejectsPinQuery(error) {
@@ -1653,7 +1654,7 @@ export function createAgentClient({
   let serial = 0;
   let nextActivityOrder = 0;
   const pending = new Map();
-  let savedSearchVisit, savedSearchRenames, childAgentVisit;
+  let savedSearchVisit, savedSearchRenames, directoryMessageSearch, childAgentVisit;
   let visible = THREAD_PAGE;
   let catalogCreationOrder = null;
   let listing, catalogPeer, sessionBatch;
@@ -4279,10 +4280,12 @@ export function createAgentClient({
     savedSearchVisit?.abort();
     savedSearchVisit = null;
     savedSearchRenames = null;
+    directoryMessageSearch?.controller.abort();
+    directoryMessageSearch = null;
   }
 
-  async function savedSearchPage(
-    { searchTerm, cursor, sortKey },
+  async function readSavedSearchPage(
+    { searchTerm, cursor, sortKey, sourceKinds = NAMED_SOURCES, cwd },
     archived,
     signal,
   ) {
@@ -4290,22 +4293,25 @@ export function createAgentClient({
     const peer = socket,
       account = catalogAccount;
     savedSearchVisit ??= new AbortController();
-    const { data, nextCursor } = await request(
+    const visit = signal
+      ? AbortSignal.any([savedSearchVisit.signal, signal])
+      : savedSearchVisit.signal;
+    const { data, nextCursor, cwdFilterApplied } = await request(
       "thread/search",
       {
         searchTerm,
         ...(cursor !== null && { cursor }),
         ...(archived && { archived: true }),
+        ...(cwd && { cwd }),
         currentAccountOnly: true,
-        sourceKinds: NAMED_SOURCES,
+        sourceKinds,
         sortKey,
         limit: THREAD_PAGE,
       },
       null,
-      signal
-        ? AbortSignal.any([savedSearchVisit.signal, signal])
-        : savedSearchVisit.signal,
+      visit,
     );
+    visit.throwIfAborted();
     if (
       peer !== socket ||
       account !== catalogAccount ||
@@ -4317,7 +4323,14 @@ export function createAgentClient({
       (typeof nextCursor !== "string" || !nextCursor.length)
     )
       throw new Error("Codex returned an invalid session search cursor.");
-    if (!Array.isArray(data) || (archived && data.length > THREAD_PAGE))
+    if (!Array.isArray(data))
+      throw new Error("Codex returned an invalid session search page.");
+    return { data, nextCursor: nextCursor ?? null, cwdFilterApplied };
+  }
+
+  async function savedSearchPage(page, archived, signal) {
+    const { data, nextCursor } = await readSavedSearchPage(page, archived, signal);
+    if (archived && data.length > THREAD_PAGE)
       throw new Error("Codex returned an invalid session search page.");
     return {
       data: data
@@ -4327,8 +4340,125 @@ export function createAgentClient({
             : hit?.thread && visibleThread(hit.thread),
         )
         .map(({ thread, snippet }) => ({ ...thread, searchSnippet: snippet })),
-      nextCursor: nextCursor ?? null,
+      nextCursor,
     };
+  }
+
+  function directoryMessageSource(kinds) {
+    return { kinds, rows: [], cursor: null, seen: new Set(), done: false };
+  }
+
+  function rejectsSearchArgument(error, argument) {
+    return (
+      [-32600, -32602].includes(error.code) &&
+      error.message.split(", expected", 1)[0].includes(argument)
+    );
+  }
+
+  async function fillDirectoryMessageSource(search, source) {
+    const { directory, searchTerm, sortKey } = search;
+    const { signal } = search.controller;
+    while (!source.rows.length && !source.done) {
+      const cwd = !source.unscoped && !search.rejectsCwd && directory;
+      let page;
+      try {
+        page = await readSavedSearchPage({
+          cwd, searchTerm, sortKey, sourceKinds: source.kinds, cursor: source.cursor,
+        }, false, signal);
+      } catch (error) {
+        const oldBridge = error.code === -32601 && error.message === "Unsupported browser request";
+        if (!cwd || (!oldBridge && !rejectsSearchArgument(error, "unknown field `cwd`")))
+          throw error;
+        search.rejectsCwd = true;
+        continue;
+      }
+      signal.throwIfAborted();
+      const { data, nextCursor } = page;
+      if (data.length > THREAD_PAGE)
+        throw new Error("Codex returned an invalid session search page.");
+      if (nextCursor && source.seen.has(nextCursor))
+        throw new Error("Codex returned a repeated session search cursor.");
+      if (cwd && page.cwdFilterApplied === true && !source.checkedSpelling) {
+        // The native predicate resolves symlinks. The catalog groups recorded path spellings.
+        let spelling = data.find(hit => typeof hit?.thread?.cwd === "string")?.thread.cwd;
+        if (!spelling && !nextCursor) {
+          const probe = await catalogPage(
+            source.kinds, 1, null, { cwd, archived: false },
+            (method, params) => request(method, params, null, signal),
+          );
+          signal.throwIfAborted();
+          if (!Array.isArray(probe?.data) || probe.data.length > 1)
+            throw new Error("Codex returned an invalid directory session page.");
+          spelling = probe.data[0]?.cwd;
+        }
+        if (spelling === directory) source.checkedSpelling = true;
+        else if (spelling || !nextCursor) {
+          source.unscoped = true;
+          source.cursor = null;
+          source.seen.clear();
+          continue;
+        }
+      } else if (page.cwdFilterApplied !== true) source.unscoped = true;
+      const groups = source.kinds === CATALOG_SOURCES ? SOURCES : [source.kinds];
+      source.rows = data
+        .filter(hit => hit?.thread?.cwd === directory && savedDirectoryRow(hit.thread) &&
+          typeof hit.snippet === "string" && groups.some(kinds => listedSource(hit.thread, kinds)))
+        .map(({ thread, snippet }) => ({ ...thread, searchSnippet: snippet }));
+      source.cursor = nextCursor;
+      if (nextCursor) source.seen.add(nextCursor);
+      else source.done = true;
+    }
+  }
+
+  async function directoryMessagePage(search) {
+    const data = [];
+    const timestamp = search.sortKey === "created_at" ? row => sessionTime(row.createdAt) : recency;
+    do {
+      try {
+        for (const source of search.sources)
+          await fillDirectoryMessageSource(search, source);
+      } catch (error) {
+        if (search.sources.length !== 1 || !rejectsSearchArgument(error, "unknown variant `interactive`"))
+          throw error;
+        search.sources = SOURCES.map(directoryMessageSource);
+        continue;
+      }
+      // Preserve each native order. Older daemons expose whole seconds for cross-source ties.
+      while (data.length < THREAD_PAGE && search.sources.every(s => s.done || s.rows.length)) {
+        const [first, second] = search.sources.filter(s => s.rows.length);
+        if (!first) break;
+        const newer = second &&
+          (timestamp(second.rows[0]) ?? -Infinity) > (timestamp(first.rows[0]) ?? -Infinity);
+        const row = (newer ? second : first).rows.shift();
+        if (!search.ids.has(row.id)) {
+          search.ids.add(row.id);
+          data.push(row);
+        }
+      }
+    } while (!data.length && search.sources.some(s => s.rows.length || !s.done));
+    search.controller.signal.throwIfAborted();
+    const more = search.sources.some(s => s.rows.length || !s.done);
+    search.cursor = more ? crypto.randomUUID() : null;
+    return { data, nextCursor: search.cursor };
+  }
+
+  async function searchDirectoryMessages(searchTerm, cursor, sortKey, directory) {
+    if (singleThreadId || filePreviewOnly) throw new Error(fixedWindow);
+    if (typeof directory !== "string" || typeof searchTerm !== "string" || !searchTerm.trim())
+      throw new Error("Choose a directory and enter words to search saved messages.");
+    if (cursor === null) {
+      directoryMessageSearch?.controller.abort();
+      directoryMessageSearch = {
+        directory, searchTerm, sortKey, cursor, controller: new AbortController(),
+        sources: [directoryMessageSource(CATALOG_SOURCES)], ids: new Set(),
+      };
+    }
+    const search = directoryMessageSearch;
+    if (!search || directory !== search.directory || searchTerm !== search.searchTerm ||
+        sortKey !== search.sortKey || cursor !== search.cursor)
+      throw new Error("Refresh the search in this directory.");
+    search.pending ??= directoryMessagePage(search).finally(() => { search.pending = null; });
+    return search.pending;
   }
 
   function archivePage(page, id, signal) {
@@ -11179,8 +11309,9 @@ export function createAgentClient({
     savedSearchName(id) {
       return savedSearchRenames?.get(id);
     },
-    searchSessions(searchTerm, cursor = null, sortKey = "recency_at") {
+    searchSessions(searchTerm, cursor = null, sortKey = "recency_at", directory = "") {
       savedSearchRenames ??= new Map();
+      if (directory) return searchDirectoryMessages(searchTerm, cursor, sortKey, directory);
       return savedSearchPage({ cursor, sortKey, searchTerm }, false);
     },
     async listTmuxSessions() {
