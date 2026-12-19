@@ -52,7 +52,7 @@ import {
   worktreeComparisons,
 } from "./diff.js";
 import { installDiffPanel } from "./diff-panel.js";
-import { revealViewerRange } from "./viewer-display.js";
+import { installImageSize, revealViewerRange } from "./viewer-display.js";
 import {
   caretAt,
   inlineImagePreview,
@@ -9550,6 +9550,7 @@ const imageTitle = $("recorded-image-title");
 const imageArea = $("recorded-image-area");
 const fullImage = imageArea.querySelector("img");
 const imageSizeButton = $("recorded-image-size");
+const recordedSize = installImageSize(imageArea, imageSizeButton);
 const imagePrevious = $("recorded-image-prev");
 const imageNext = $("recorded-image-next");
 const imageState = $("recorded-image-state");
@@ -9630,7 +9631,7 @@ function showRecordedImage(opener) {
   const request = ++galleryRequest;
   const current = () => request === galleryRequest && activeRecordedImage?.opener === opener &&
     activeRecordedImage.current(state, opener);
-  fitRecordedImage();
+  recordedSize.fit();
   if (document.activeElement === imageRetry) $("recorded-image-close").focus({ preventScroll: true });
   imageRetry.hidden = true;
   if (opener.loadSavedImage && !thumbnail.naturalWidth) {
@@ -9679,20 +9680,8 @@ function setRecordedImageTitle(caption, position) {
   imageTitle.firstElementChild.textContent = caption;
   imageTitle.lastElementChild.textContent = position ? position.replace(" of ", "/") : "Image";
 }
-function fitRecordedImage() {
-  imageArea.removeAttribute("data-actual-size");
-  imageArea.tabIndex = -1;
-  imageSizeButton.setAttribute("aria-label", "Actual size");
-  imageSizeButton.firstElementChild.textContent = "Actual size";
-  imageSizeButton.lastElementChild.textContent = "1:1";
-  imageArea.scrollTo(0, 0);
-}
 function syncRecordedImageSize() {
-  if (!imageDialog.open || !fullImage.naturalWidth) return;
-  imageSizeButton.hidden =
-    fullImage.naturalWidth <= imageArea.clientWidth &&
-    fullImage.naturalHeight <= imageArea.clientHeight;
-  if (imageSizeButton.hidden) fitRecordedImage();
+  if (imageDialog.open) recordedSize.sync(fullImage);
 }
 const recordedResize = new ResizeObserver(syncRecordedImageSize);
 const recordedHistory = new MutationObserver(() => {
@@ -9700,17 +9689,6 @@ const recordedHistory = new MutationObserver(() => {
     closeRecordedImage(false);
 });
 fullImage.onload = syncRecordedImageSize;
-imageSizeButton.onclick = () => {
-  if (imageArea.hasAttribute("data-actual-size")) fitRecordedImage();
-  else {
-    imageArea.setAttribute("data-actual-size", "");
-    imageArea.tabIndex = 0;
-    imageSizeButton.setAttribute("aria-label", "Fit to screen");
-    imageSizeButton.firstElementChild.textContent = "Fit to screen";
-    imageSizeButton.lastElementChild.textContent = "Fit";
-    imageArea.focus({ preventScroll: true });
-  }
-};
 function closeRecordedImage(restore = true) {
   const active = activeRecordedImage;
   if (!active) return;
@@ -9726,7 +9704,7 @@ function closeRecordedImage(restore = true) {
   fullImage.alt = "";
   imageSizeButton.hidden = true;
   setRecordedImageTitle("Attached image", "");
-  fitRecordedImage();
+  recordedSize.fit();
   if (restore && active.current(state, active.opener))
     active.opener.focus({ preventScroll: true });
 }
