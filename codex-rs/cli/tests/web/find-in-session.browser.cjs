@@ -682,9 +682,11 @@ async function savedLegacyAttempts(browser) {
   }));
   const followup = turn("chart", 'Salt. :codex-followup[SALT label]{prompt="hidden salt"} After salt.');
   const shore = turn("shore", 'Map. :codex-followup[Read log]{prompt="Trace the earlier passage near the crossing markers."} A **shorebird** landed.');
-  const records = [...attempts, ...submerged, followup, shore];
+  const prompt = "Keep [amberdock](https://example.com/amberdock) then amberdock.";
+  const dock = { ...turn("dock", ""), items: [{ id: "dock-prompt", type: "userMessage", content: [{ type: "text", text: prompt }] }] };
+  const records = [...attempts, ...submerged, followup, shore, dock];
   const filler = Array.from({ length: 40 }, (_, n) => turn(`entry-${n}`, "Observations from the crossing. ".repeat(20)));
-  const history = [...submerged, followup, shore, attempts[0], attempts[1], ...filler, landing, attempts[2]];
+  const history = [...submerged, followup, shore, dock, attempts[0], attempts[1], ...filler, landing, attempts[2]];
   const calls = [];
   function turnsPage(params) {
     const ordered = params.sortDirection === "asc" ? history : history.toReversed();
@@ -709,15 +711,16 @@ async function savedLegacyAttempts(browser) {
         });
       } else if (method === "thread/searchOccurrences") {
         calls.push(params);
-        assert.equal(params.role, "assistant");
         const hits = records.flatMap((t, n) => {
           const item = t.items.at(-1);
-          const text = item.text.replaceAll("**", "");
+          const role = item.type === "userMessage" ? "user" : "assistant";
+          if (params.role !== role) return [];
+          const text = role === "user" ? "Keep amberdock then amberdock." : item.text.replaceAll("**", "");
           return Array.from(text.matchAll(new RegExp(params.searchTerm, "gi")), match => {
-            const clip = Math.max(0, match.index - 48);
+            const clip = Math.max(0, match.index - 49);
             const start = match.index - clip + (clip ? 4 : 0);
             return {
-              turnId: t.id, itemId: item.id, role: "assistant", turnCursor: `at-${n}`,
+              turnId: t.id, itemId: item.id, role, turnCursor: `at-${n}`,
               snippet: (clip ? "... " : "") + text.slice(clip),
               snippetMatchRange: { start, end: start + match[0].length },
             };
@@ -795,6 +798,20 @@ async function savedLegacyAttempts(browser) {
     await page.goBack();
     await south.waitFor();
     assert.equal(await page.locator('#messages article.user[data-item-id="opening"]').filter({ hasText: "North drift" }).count(), 0);
+    await open.click();
+    await author.selectOption("userMessage");
+    await query.fill("amberdock");
+    for (const [index, offset] of [[0, prompt.indexOf("amberdock")], [1, prompt.lastIndexOf("amberdock")]]) {
+      await rows.nth(index).click();
+      await dialog.waitFor({ state: "hidden" });
+      const at = await page.evaluate(() => [...CSS.highlights.get("conversation-find")][0].startOffset);
+      assert.equal(at, offset);
+      await open.click();
+    }
+    await query.fill("amberdock then");
+    await rows.first().click();
+    await dialog.waitFor({ state: "hidden" });
+    assert.deepEqual(await page.evaluate(() => [...CSS.highlights.get("conversation-find")].map(r => r.toString())), ["amberdock", " then"]);
   } finally {
     await page.close();
   }
