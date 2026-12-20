@@ -368,6 +368,7 @@ pub async fn list_threads_db(
         project_id,
         search_term,
         Default::default(),
+        /*git_branch*/ None,
     )
     .await
 }
@@ -390,6 +391,7 @@ pub async fn list_threads_db_with_window(
     project_id: Option<Option<&str>>,
     search_term: Option<&str>,
     update_window: codex_state::ThreadUpdateWindow,
+    git_branch: Option<&str>,
 ) -> Option<codex_state::ThreadsPage> {
     let ctx = context?;
     if ctx.sqlite() != sqlite {
@@ -415,6 +417,7 @@ pub async fn list_threads_db_with_window(
     let mut num_scanned_rows = 0usize;
     while items.len() < page_size {
         let filters = codex_state::ThreadFilterOptions {
+            git_branch,
             update_window,
             included_thread_ids,
             archived_only: archived,
