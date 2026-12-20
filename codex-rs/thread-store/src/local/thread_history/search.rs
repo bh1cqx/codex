@@ -5,8 +5,11 @@ use std::collections::VecDeque;
 use caseless::Caseless;
 use codex_app_server_protocol::ThreadItemPayload;
 use codex_app_server_protocol::ThreadSearchRole;
+use codex_app_server_protocol::Turn;
+use codex_app_server_protocol::TurnStatus;
 use codex_app_server_protocol::UserInput;
 use codex_protocol::ThreadId;
+use codex_protocol::models::MessagePhase;
 use codex_protocol::protocol::strip_user_message_prefix;
 use futures::TryStreamExt;
 use pulldown_cmark::Event;
@@ -69,16 +72,7 @@ pub(in crate::local) async fn search_thread_occurrences(
     store: &LocalThreadStore,
     params: SearchThreadOccurrencesParams,
 ) -> ThreadStoreResult<ThreadOccurrenceSearchPage> {
-    if params.search_term.trim().is_empty() {
-        return Err(ThreadStoreError::InvalidRequest {
-            message: "thread/searchOccurrences requires search_term".to_string(),
-        });
-    }
-    if params.page_size == 0 {
-        return Err(ThreadStoreError::InvalidRequest {
-            message: "thread/searchOccurrences requires page_size greater than zero".to_string(),
-        });
-    }
+    validate_search(&params)?;
     validate_thread_for_paginated_reads(
         store,
         params.thread_id,
@@ -284,6 +278,161 @@ ORDER BY items.rollout_ordinal ASC
     Ok(ThreadOccurrenceSearchPage {
         items,
         next_cursor: None,
+    })
+}
+
+fn validate_search(params: &SearchThreadOccurrencesParams) -> ThreadStoreResult<()> {
+    if params.search_term.trim().is_empty() {
+        return Err(ThreadStoreError::InvalidRequest {
+            message: "thread/searchOccurrences requires search_term".to_string(),
+        });
+    }
+    if params.page_size == 0 {
+        return Err(ThreadStoreError::InvalidRequest {
+            message: "thread/searchOccurrences requires page_size greater than zero".to_string(),
+        });
+    }
+    Ok(())
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct LegacySearchCursor {
+    thread_id: ThreadId,
+    search_term: String,
+    role: Option<ThreadSearchRole>,
+    turn_index: usize,
+    item_index: usize,
+    turn_cursor: String,
+    item_id: String,
+    occurrence: usize,
+}
+
+/// Find visible messages in the same reconstructed turns used by legacy turn pagination.
+pub fn search_legacy_turn_occurrences(
+    turns: &[Turn],
+    params: &SearchThreadOccurrencesParams,
+    turn_cursor: impl Fn(usize) -> ThreadStoreResult<String>,
+) -> ThreadStoreResult<ThreadOccurrenceSearchPage> {
+    validate_search(params)?;
+    let mut resume: Option<LegacySearchCursor> = params
+        .cursor
+        .as_deref()
+        .map(|raw| {
+            serde_json::from_str(raw).map_err(|_| invalid_cursor("invalid legacy occurrence"))
+        })
+        .transpose()?;
+    if resume.as_ref().is_some_and(|c| {
+        c.thread_id != params.thread_id
+            || c.search_term != params.search_term
+            || c.role != params.role
+    }) {
+        return Err(invalid_cursor("different legacy search"));
+    }
+    let start_turn = resume.as_ref().map_or(0, |c| c.turn_index);
+    let start_item = resume.as_ref().map_or(0, |c| c.item_index);
+    if let Some(cursor) = &resume {
+        let turn = turns
+            .get(start_turn)
+            .ok_or_else(|| invalid_cursor("legacy turn changed"))?;
+        if cursor.turn_cursor != turn_cursor(start_turn)?
+            || !turn
+                .items
+                .get(start_item)
+                .is_some_and(|item| item.id() == cursor.item_id)
+        {
+            return Err(invalid_cursor("legacy search anchor changed"));
+        }
+    }
+    let matcher = LiteralMatcher::new(&params.search_term);
+    let mut items = Vec::new();
+    for (index, turn) in turns.iter().enumerate().skip(start_turn) {
+        let mut anchor = None;
+        let final_answer = final_legacy_answer(turn);
+        let first = if index == start_turn { start_item } else { 0 };
+        for (item_index, item) in turn.items.iter().enumerate().skip(first) {
+            let cursor = resume.take();
+            let message = match &item.payload {
+                ThreadItemPayload::UserMessage { .. }
+                | ThreadItemPayload::AgentMessage {
+                    phase: Some(MessagePhase::PartialAnswer),
+                    ..
+                } => searchable_message(&item.payload),
+                _ if Some(item_index) == final_answer => searchable_message(&item.payload),
+                _ => None,
+            };
+            let Some((role, text)) =
+                message.filter(|(role, _)| params.role.is_none_or(|requested| requested == *role))
+            else {
+                if cursor.is_some() {
+                    return Err(invalid_cursor("legacy match changed"));
+                }
+                continue;
+            };
+            let skip = cursor.as_ref().map_or(0, |c| c.occurrence);
+            let ranges = matcher.find_ranges(
+                &text,
+                skip,
+                params.page_size.saturating_add(1) - items.len(),
+            );
+            if ranges.is_empty() {
+                if cursor.is_some() {
+                    return Err(invalid_cursor("legacy match changed"));
+                }
+                continue;
+            }
+            if anchor.is_none() {
+                anchor = Some(turn_cursor(index)?);
+            }
+            let turn_cursor = anchor.as_deref().expect("matched turn has an anchor");
+            for (ordinal, matched) in ranges.into_iter().enumerate() {
+                if items.len() == params.page_size {
+                    let cursor = LegacySearchCursor {
+                        thread_id: params.thread_id,
+                        search_term: params.search_term.clone(),
+                        role: params.role,
+                        turn_index: index,
+                        item_index,
+                        turn_cursor: turn_cursor.to_owned(),
+                        item_id: item.id().to_string(),
+                        occurrence: skip + ordinal,
+                    };
+                    return Ok(ThreadOccurrenceSearchPage {
+                        items,
+                        next_cursor: Some(
+                            serde_json::to_string(&cursor).map_err(thread_history_error)?,
+                        ),
+                    });
+                }
+                items.push(occurrence_in_item(
+                    &turn.id,
+                    item.id(),
+                    role,
+                    &text,
+                    matched,
+                    turn_cursor,
+                ));
+            }
+        }
+    }
+    Ok(ThreadOccurrenceSearchPage {
+        items,
+        next_cursor: None,
+    })
+}
+
+fn final_legacy_answer(turn: &Turn) -> Option<usize> {
+    let last_answer = |phase| {
+        turn.items.iter().rposition(|item| matches!(
+        &item.payload, ThreadItemPayload::AgentMessage { phase: value, .. } if *value == phase
+    ))
+    };
+    last_answer(Some(MessagePhase::FinalAnswer)).or_else(|| {
+        if turn.status == TurnStatus::InProgress {
+            None
+        } else {
+            last_answer(None)
+        }
     })
 }
 
