@@ -1288,6 +1288,7 @@ export function installDiffPanel({
     findWords = $("diff-find-words"),
     findLines = $("diff-find-lines"),
     findCurrent = $("diff-find-current"),
+    findFiles = $("diff-find-files"),
     findCount = $("diff-find-count"),
     findCountText = findCount.appendChild(document.createTextNode("")),
     findPrev = $("diff-find-prev"),
@@ -1315,7 +1316,7 @@ export function installDiffPanel({
     findCase.checked = false;
     findWords.checked = false;
     findLines.value = "all";
-    findCurrent.checked = false;
+    findCurrent.checked = findFiles.checked = false;
     findHits = [];
     findIndex = -1;
     findDiff = painted = undefined;
@@ -1370,6 +1371,7 @@ export function installDiffPanel({
         ...diff.files.map((file) => file.path),
         ...(diff.other.length ? [null] : []),
       ];
+      const perFile = findFiles.checked;
       search: for (const path of paths) {
         for (const model of filesByPath.get(path)?.models ?? []) {
           const { text, lines } = model.patch;
@@ -1405,15 +1407,19 @@ export function installDiffPanel({
                 offset: start,
                 length: end - start,
               });
+              return !perFile;
             });
             if (limitedFind) break search;
+            if (perFile && findHits.at(-1)?.path === path) continue search;
           }
         }
       }
     }
     const previousLine = old?.model.patch.lines?.[old.lineIndex];
     findIndex = Math.max(0, findHits.findIndex((item) => {
-      if (!old || item.offset !== old.offset) return false;
+      if (!old) return false;
+      if (findFiles.checked) return item.path === old.path;
+      if (item.offset !== old.offset) return false;
       if (item.model === old.model) return item.lineIndex === old.lineIndex;
       if (!previousLine || item.path !== old.path || item.model.key !== old.model.key ||
           item.model.itemId !== old.model.itemId) return false;
@@ -1427,14 +1433,22 @@ export function installDiffPanel({
     if (findForm.hidden) return;
     if (findDiff !== diff) collectFind();
     const hit = findHits[findIndex];
-    findPrev.disabled = findNext.disabled = !hit;
+    for (const [button, direction] of [[findPrev, "Previous"], [findNext, "Next"]]) {
+      button.disabled = !hit || (findFiles.checked && findHits.length === 1);
+      const label = direction + (findFiles.checked ? " matching file" : " match");
+      if (button.title !== label) {
+        button.title = label;
+        button.setAttribute("aria-label", label);
+      }
+    }
     const partial =
       !reviewComplete || incompleteFind || gitReview?.warnings.length;
     const where = partial ? " in loaded changes" : "";
     const skipped = skippedRaw ? " · raw patches skipped" : "";
     const total = limitedFind ? `${maxFindHits}+` : findHits.length;
+    const unit = findFiles.checked ? (total === 1 ? " file" : " files") : "";
     const caption = findQuery.value
-      ? (hit ? `${findIndex + 1} of ${total}` : "No matches") + where + skipped
+      ? (hit ? `${findIndex + 1} of ${total}${unit}` : "No matches") + where + skipped
       : "";
     if (findCountText.data !== caption) findCountText.data = caption;
     const sourceLine = hit?.model.patch.lines?.[hit.lineIndex];
@@ -1493,7 +1507,7 @@ export function installDiffPanel({
     }
   }
   function stepFind(delta) {
-    if (!findHits.length) return;
+    if (findNext.disabled) return;
     findIndex = (findIndex + delta + findHits.length) % findHits.length;
     paintFind(true);
   }
@@ -1504,7 +1518,7 @@ export function installDiffPanel({
     collectFind();
     paintFind(true);
   };
-  findWords.onchange = findCase.onchange = findLines.onchange = findCurrent.onchange = () => {
+  findFiles.onchange = findWords.onchange = findCase.onchange = findLines.onchange = findCurrent.onchange = () => {
     collectFind();
     paintFind(true);
   };
