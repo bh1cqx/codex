@@ -776,8 +776,8 @@ fn occurrence_in_item(
     matched: std::ops::Range<usize>,
     turn_cursor: &str,
 ) -> StoredThreadOccurrence {
-    let snippet_start = char_start_before(text, matched.start, SNIPPET_CONTEXT_BEFORE_CHARS);
-    let snippet_end = char_end_after(text, matched.end, SNIPPET_CONTEXT_AFTER_CHARS);
+    let context = snippet_context(text, &matched);
+    let (snippet_start, snippet_end) = (context.start, context.end);
     let leading_ellipsis = snippet_start > 0;
     let trailing_ellipsis = snippet_end < text.len();
     let mut snippet = String::with_capacity(
@@ -806,6 +806,32 @@ fn occurrence_in_item(
             end: snippet_match_start.saturating_add(match_len),
         },
         turn_cursor: turn_cursor.to_string(),
+    }
+}
+
+fn snippet_context(text: &str, matched: &std::ops::Range<usize>) -> std::ops::Range<usize> {
+    char_start_before(text, matched.start, SNIPPET_CONTEXT_BEFORE_CHARS)
+        ..char_end_after(text, matched.end, SNIPPET_CONTEXT_AFTER_CHARS)
+}
+
+/// Check a saved excerpt against the current message using the match's byte range in the excerpt.
+pub fn search_excerpt_matches(text: &str, snippet: &str, matched: std::ops::Range<usize>) -> bool {
+    if matched.is_empty() || snippet.get(matched.clone()).is_none() {
+        return false;
+    }
+    let context = snippet_context(snippet, &matched);
+    let body = &snippet[context.clone()];
+    match (&snippet[..context.start], &snippet[context.end..]) {
+        ("", "") => text == snippet,
+        ("... ", "") => text.len() > body.len() && text.ends_with(body),
+        ("", " ...") => text.len() > body.len() && text.starts_with(body),
+        ("... ", " ...") => {
+            let mut inner = text.chars();
+            inner.next();
+            inner.next_back();
+            inner.as_str().contains(body)
+        }
+        _ => false,
     }
 }
 
