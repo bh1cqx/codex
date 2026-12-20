@@ -309,3 +309,98 @@ fn match_ranges_count_complete_utf16_scalars() {
         assert_eq!(valid_snippet_range(&hit), valid);
     }
 }
+
+#[tokio::test]
+async fn exporting_a_repeated_attempt_preserves_review_visibility() -> Result<()> {
+    use codex_app_server_protocol::SortDirection;
+    use codex_app_server_protocol::TurnItemsView;
+    use codex_protocol::ThreadId;
+
+    let (mut server, mut requests) = server();
+    let id = ThreadId::new();
+    let thread: Thread = serde_json::from_value(json!({
+        "id":id,"sessionId":id,"preview":"","ephemeral":false,"modelProvider":"example",
+        "createdAt":1,"updatedAt":2,"status":{"type":"idle"},"cwd":"/notes","cliVersion":"test",
+        "source":"cli","historyMode":"legacy","turns":[]
+    }))?;
+    let worker = tokio::spawn(async move {
+        let mut full_pages = 0;
+        let mut boundaries = 0;
+        while let Some(request) = requests.recv().await {
+            let CloudOperation::Request(call) = request.operation else {
+                panic!("expected read");
+            };
+            let result = match *call {
+                ClientRequest::ThreadSearchOccurrences { params, .. } => {
+                    assert_eq!(params.limit, Some(2));
+                    assert_eq!(params.role, Some(ThreadSearchRole::Assistant));
+                    let hits = [("First tide", 6, "at-1"), ("Second tide", 7, "at-2")].map(|(snippet, start, cursor)| {
+                        json!({"turnId":"repeated","itemId":"answer","role":"assistant","snippet":snippet,
+                            "snippetMatchRange":{"start":start,"end":start + 4},"turnCursor":cursor})
+                    });
+                    json!({"data":hits,"nextCursor":null})
+                }
+                ClientRequest::ThreadTurnsList { params, .. } => {
+                    assert_eq!(params.limit, Some(1));
+                    let desc = params.sort_direction == Some(SortDirection::Desc);
+                    let cursor = params.cursor.as_deref();
+                    let index: usize = match cursor {
+                        None => {
+                            assert!(desc);
+                            boundaries += 1;
+                            3
+                        }
+                        Some(value) => value.split_once('-').unwrap().1.parse().unwrap(),
+                    };
+                    let name = ["begin", "repeated", "repeated", "end"][index];
+                    let next = if desc {
+                        index.checked_sub(1)
+                    } else {
+                        (index < 3).then_some(index + 1)
+                    };
+                    let mut items = Vec::new();
+                    if params.items_view == Some(TurnItemsView::Full) {
+                        full_pages += 1;
+                        assert!(params.defer_images && params.omit_audio_data);
+                        items = match index {
+                            0 => vec![
+                                json!({"type":"enteredReviewMode","id":"review","review":"notes"}),
+                            ],
+                            1 | 2 => vec![
+                                json!({"type":"userMessage","id":"prompt","content":[{"type":"text","text":"Internal review prompt."}]}),
+                                json!({"type":"agentMessage","id":"answer","text":if index==1{"First tide"}else{"Second tide"}}),
+                            ],
+                            _ => {
+                                vec![json!({"type":"exitedReviewMode","id":"done","review":"done"})]
+                            }
+                        };
+                    } else {
+                        assert_eq!(params.items_view, Some(TurnItemsView::NotLoaded));
+                    }
+                    json!({"data":[{"id":name,"status":"completed","items":items,"itemsView":params.items_view}],
+                    "nextCursor":next.map(|i|format!("next-{i}")),"backwardsCursor":format!("at-{index}")})
+                }
+                ClientRequest::ConfigRead { .. } => json!({"config":{}}),
+                _ => panic!("unexpected export request"),
+            };
+            request.response.send(Ok(Ok(result))).unwrap();
+        }
+        assert_eq!(boundaries, 2);
+        assert_eq!(full_pages, 4);
+    });
+    let markdown = crate::session_export_command::export_occurrence(
+        &mut server,
+        &thread,
+        "tide",
+        Some(ThreadSearchRole::Assistant),
+        NonZeroUsize::new(2).unwrap(),
+    )
+    .await?;
+    assert_eq!(
+        markdown,
+        "# Codex conversation\n\n## Assistant\n\nSecond tide\n"
+    );
+    drop(server);
+    worker.await?;
+    Ok(())
+}
