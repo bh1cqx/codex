@@ -4295,9 +4295,9 @@ export function installNavigator({
   function rememberMessageSearch(item) {
     if (!input.value.trim()) return;
     let rows = matches;
-    const turn = client.state.historyTurn;
+    const turn = !localSearch && client.loadedSearchTurn(item);
     // Revealing an older turn can make full follow-up labels available for its saved excerpts.
-    if (!localSearch && turn?.id === item.turnId) {
+    if (turn) {
       const items = new Map();
       for (const entry of turn.items) {
         if (
@@ -4305,14 +4305,17 @@ export function installNavigator({
           entry.text?.includes(":codex-followup[")
         ) {
           items.set(entry.id, entry);
-          projectedItems.delete(JSON.stringify([turn.id, entry.id]));
+          projectedItems.delete(searchItemKey(item, entry.id));
         }
       }
       if (items.size)
         rows = matches.flatMap((row) => {
-          const entry = row.turnId === turn.id && items.get(row.itemId);
+          const entry = row.turnId === turn.id &&
+            (client.state.thread.historyMode !== "legacy" || row.turnCursor === item.turnCursor) &&
+            items.get(row.itemId);
           if (!entry) return [row];
           const parts = indexedItemPreview(
+            searchItemKey(row),
             entry,
             turn,
             input.value.trim(),
@@ -4345,6 +4348,12 @@ export function installNavigator({
     drawLoadedPage([], selectedId, limit);
   }
 
+  function loadedSearchNotice() {
+    return client.state.hasOlderTurns
+      ? "Searching loaded turns. Load earlier turns to include more messages."
+      : "Searching loaded turns.";
+  }
+
   function drawLoadedPage(rows, selectedId, limit = 25) {
     const start = rows.length;
     while (!localSearch.next.done && rows.length - start < Math.max(25, limit)) {
@@ -4367,23 +4376,18 @@ export function installNavigator({
     );
   }
 
-  // An indexed excerpt can start inside a hidden prompt. Use the complete local item when available.
-  function indexedPreview(hit, query, occurrence) {
-    const turn =
-      client.state.historyTurn?.id === hit.turnId
-        ? client.state.historyTurn
-        : client.state.turns.find((entry) => entry.id === hit.turnId);
-    const item = turn?.items?.find((entry) => entry.id === hit.itemId);
-    return indexedItemPreview(item, turn, query, occurrence);
+  function searchItemKey(hit, itemId = hit.itemId) {
+    const turn = client.state.thread.historyMode === "legacy" ? hit.turnCursor : hit.turnId;
+    return JSON.stringify([turn, itemId]);
   }
 
-  function indexedItemPreview(item, turn, query, occurrence) {
+  // A saved excerpt can start inside a hidden prompt. Use the complete local item when available.
+  function indexedItemPreview(key, item, turn, query, occurrence) {
     if (
       item?.type !== "agentMessage" ||
       !item.text?.includes(":codex-followup[")
     )
       return null;
-    const key = JSON.stringify([turn.id, item.id]);
     let projected = projectedItems.get(key);
     if (projected === null) return null;
     if (!projected) {
@@ -4454,10 +4458,12 @@ export function installNavigator({
       const rows = cursor ? matches : [];
       const appendFrom = rows.length;
       for (const hit of page.data) {
-        const key = JSON.stringify([hit.turnId, hit.itemId]);
+        const key = searchItemKey(hit);
         const occurrence = messageCounts.get(key) || 0;
         messageCounts.set(key, occurrence + 1);
-        const previews = indexedPreview(hit, query, occurrence) ?? [
+        const turn = client.loadedSearchTurn(hit);
+        const item = turn?.items?.find((entry) => entry.id === hit.itemId);
+        const previews = indexedItemPreview(key, item, turn, query, occurrence) ?? [
           {
             occurrence,
             title: hit.snippet,
@@ -4494,7 +4500,9 @@ export function installNavigator({
           page ? null : cursor,
           `Could not load more matches. ${error.message}`,
         );
-      } else loadedResults(query, `Searching loaded turns. ${error.message}`);
+      } else loadedResults(query, client.supportsSavedMessageSearch()
+        ? `Searching loaded turns. ${error.message}`
+        : loadedSearchNotice());
     }
   }
 
@@ -5147,17 +5155,9 @@ export function installNavigator({
       seenSearchCursors = new Set();
       projectedItems = new Map();
       messageCounts = new Map();
-      if (
-        !query ||
-        historyAvailability === "offline" ||
-        !client.supportsIndexedHistory()
-      ) {
-        loadedResults(
-          term,
-          client.supportsIndexedHistory()
-            ? ""
-            : "Searching loaded turns. Load earlier turns to include more messages.",
-        );
+      const saved = client.supportsSavedMessageSearch();
+      if (!query || historyAvailability === "offline" || !saved) {
+        loadedResults(term, saved ? "" : loadedSearchNotice());
         return;
       }
       more.hidden = true;
