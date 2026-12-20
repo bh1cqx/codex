@@ -1891,6 +1891,49 @@ fn start_question_draft(chat: &mut crate::chatwidget::ChatWidget, id: ThreadId) 
 }
 
 #[tokio::test]
+async fn session_tab_chord_yields_to_a_completed_question_draft() -> Result<()> {
+    let mut app = make_test_app().await;
+    let id = ThreadId::new();
+    app.configure_test_session(test_thread_session(id, test_path_buf("/tmp/project")));
+    app.local_settings.transcript_mode = crate::transcript_mode::TranscriptMode::Owned;
+    let backend = app.selected_backend_id();
+    app.agents_overview.pins_by_backend.insert(
+        backend,
+        crate::app::agents_overview_pins::OverviewPins::shared(vec![id]),
+    );
+    let config = toml::from_str("[chat]\nsession_tab_next = 'f12 1'")?;
+    let runtime =
+        crate::keymap::RuntimeKeymap::from_config(&config).expect("valid session tab chord");
+    app.chat_widget.apply_keymap_update(config, &runtime);
+    app.keymap = runtime;
+    let mut tui = crate::tui::test_support::make_test_tui()?;
+    tui.set_owned_screen(true)?;
+    let prefix = KeyCode::F(12).into();
+    assert_eq!(app.route_key_chord_event(&mut tui, prefix), None);
+    assert!(app.key_chord_matcher.is_pending());
+    app.cancel_pending_key_chord();
+
+    start_question_draft(&mut app.chat_widget, id);
+    app.chat_widget.handle_server_notification(
+        turn_completed_notification(id, "current", TurnStatus::Completed),
+        /*replay_kind*/ None,
+    );
+    assert!(render_bottom_popup(&app.chat_widget, /*width*/ 80).contains("North"));
+    for key in [prefix, KeyCode::Char('1').into()] {
+        assert_eq!(app.route_key_chord_event(&mut tui, key), Some(key));
+        app.chat_widget.handle_key_event(key);
+    }
+    app.chat_widget
+        .handle_key_event(KeyEvent::new(KeyCode::Down, KeyModifiers::ALT));
+    assert_eq!(app.chat_widget.composer_text_with_pending(), "main draft");
+    app.chat_widget
+        .handle_key_event(KeyEvent::new(KeyCode::Up, KeyModifiers::ALT));
+    assert!(render_bottom_popup(&app.chat_widget, /*width*/ 80).contains("North1"));
+    tui.set_owned_screen(false)?;
+    Ok(())
+}
+
+#[tokio::test]
 async fn cloud_question_draft_survives_a_partial_preload_until_its_outcome_arrives() {
     let mut app = make_test_app().await;
     let id = ThreadId::new();
