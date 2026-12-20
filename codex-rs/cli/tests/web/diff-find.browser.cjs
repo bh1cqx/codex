@@ -299,6 +299,17 @@ async function check(browser, phone) {
     await hit(longFile, "AbCdEf", "oldLine", 12, "1000 of 1000+");
     await toggle(perFile);
     await hit(longFile, "AbCdEf", "oldLine", 12, "1 of 2 files", perFile);
+    if (phone) {
+      const original = page.viewportSize();
+      await page.setViewportSize({ width: 320, height: 400 });
+      const [prevBox, nextBox, closeBox] = await Promise.all(
+        [prevFile, nextFile, panel.getByRole("button", { name: "Close find" })].map(el => el.boundingBox()),
+      );
+      assert.equal(prevBox.y, nextBox.y);
+      assert.equal(prevBox.y, closeBox.y);
+      assert((await panel.locator("#diff-details").boundingBox()).height >= 2 * nextBox.height);
+      await page.setViewportSize(original);
+    }
     edit(latest.diff.replace("Before AbCdEf", "before-check").replace("After abcdef", "after-check"));
     await hit(longFile, "AbCdEf", "oldLine", 12, "1 of 1 file", perFile);
     edit(latest.diff);
