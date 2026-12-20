@@ -228,7 +228,9 @@ async fn resolve_missing_authors(
             *author = Some(match entry.item.kind.as_str() {
                 "userMessage" => ThreadSearchRole::User,
                 "agentMessage" => ThreadSearchRole::Assistant,
-                _ => bail!("The matching item is no longer a user or assistant message."),
+                _ => {
+                    bail!("The matching item is no longer a user or assistant message.");
+                }
             });
         }
         ensure!(
