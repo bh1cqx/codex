@@ -109,24 +109,33 @@ async fn an_older_peer_can_reject_the_role_or_omit_it_from_results() -> Result<(
                     .unwrap();
             } else if cursor.is_none() {
                 request.response.send(Ok(Ok(json!({"data":[occurrence("u",None),occurrence("u",None),occurrence("a",None)],"nextCursor":"next"})))).unwrap();
-                let read = requests.recv().await.unwrap();
-                let CloudOperation::Request(call) = read.operation else {
-                    panic!("expected item read");
-                };
-                let ClientRequest::ThreadItemsRead { params, .. } = *call else {
-                    panic!("expected item read");
-                };
-                assert_eq!(params.thread_id, "session");
-                assert_eq!(params.turn_id, "opaque turn");
-                let mut ids = params.item_ids;
-                ids.sort();
-                assert_eq!(ids, ["a", "u"]);
-                read.response
-                    .send(Ok(Ok(json!({"data":[
-                        {"turnId":"opaque turn","item":{"id":"u","type":"userMessage"}},
-                        {"turnId":"opaque turn","item":{"id":"a","type":"agentMessage"}}
-                    ]}))))
-                    .unwrap();
+                for projected in [true, false] {
+                    let read = requests.recv().await.unwrap();
+                    let CloudOperation::Request(call) = read.operation else {
+                        panic!("expected item read");
+                    };
+                    let ClientRequest::ThreadItemsRead { params, .. } = *call else {
+                        panic!("expected item read");
+                    };
+                    assert_eq!(params.thread_id, "session");
+                    assert_eq!(params.turn_id, "opaque turn");
+                    assert_eq!(params.defer_images, projected);
+                    let mut ids = params.item_ids;
+                    ids.sort();
+                    assert_eq!(ids, ["a", "u"]);
+                    if projected {
+                        read.response
+                            .send(Ok(Err(error(-32602, "unknown field `deferImages`"))))
+                            .unwrap();
+                    } else {
+                        read.response
+                            .send(Ok(Ok(json!({"data":[
+                                {"turnId":"opaque turn","item":{"id":"u","type":"userMessage"}},
+                                {"turnId":"opaque turn","item":{"id":"a","type":"agentMessage"}}
+                            ]}))))
+                            .unwrap();
+                    }
+                }
             } else {
                 request.response.send(Ok(Ok(json!({"data":[occurrence("u2",Some(ThreadSearchRole::User)),occurrence("a2",Some(ThreadSearchRole::Assistant))],"nextCursor":"unused"})))).unwrap();
             }
