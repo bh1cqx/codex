@@ -363,7 +363,8 @@ async fn exports_complete_saved_turns_and_refuses_changed_or_partial_history() -
                                         "last occurrence"
                                     };
                                 let mut page = json!({"data":[{"id":"last"}],"backwardsCursor":anchor,"itemsRevision":if boundaries == 2 && matches!(scenario,"changed"|"limited-changed"|"turn-changed") {"b"} else {"a"},"nextCursor":null});
-                                if (scenario.starts_with("limited") || single)
+                                if (scenario.starts_with("limited")
+                                    || (single && scenario != "rollout-turn-repeated"))
                                     && !scenario.ends_with("-no-proof")
                                 {
                                     page["hasReviewHistory"] =
@@ -533,7 +534,10 @@ async fn exports_complete_saved_turns_and_refuses_changed_or_partial_history() -
                         scenario,
                         "turn-repeated" | "rollout-turn-repeated" | "rollout-turn-replay"
                     ) {
-                        assert_eq!(body["error"], "The saved turn ID is ambiguous.");
+                        assert_eq!(
+                            body["error"], "The saved turn ID is ambiguous.",
+                            "{scenario}"
+                        );
                     } else if scenario == "turn-missing" {
                         assert_eq!(body["error"], "No saved turn matches that ID.");
                     }
