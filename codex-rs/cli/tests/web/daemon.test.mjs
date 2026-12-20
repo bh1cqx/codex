@@ -12770,7 +12770,7 @@ test("only distinct search cursors mark a legacy turn ID ambiguous in its own se
     snippet: "Same words", snippetMatchRange: { start: 0, end: 4 },
   });
   let hits = [hit("latest"), hit("latest")];
-  const { client } = await fixture(t, (peer, request) => {
+  const { client, peers } = await fixture(t, (peer, request) => {
     if (request.method === "thread/resume") {
       peer.respond(request, {
         thread: row(request.params.threadId, 1, { historyMode: "legacy" }),
@@ -12799,6 +12799,13 @@ test("only distinct search cursors mark a legacy turn ID ambiguous in its own se
   assert.equal(client.state.historyTurn, null);
   assert.equal(repeatedTurn(client.state.turns[0]), true);
   await assert.rejects(client.requireUniqueTurn("one", "shared"), /multiple attempts/);
+  client.close();
+  client.start();
+  await until(() => peers[1]?.messages.some(q => q.method === "thread/resume") &&
+    client.state.thread?.id === "one" && !client.state.loadingThread);
+  hits = [hit("latest")];
+  await client.searchMessages("one", "same", null);
+  assert.equal(client.isRepeatedTurn("shared"), false);
   await client.openThread(null);
   assert.equal(client.searchTurnCursor(detached), "previous");
   await client.openThread("two");
