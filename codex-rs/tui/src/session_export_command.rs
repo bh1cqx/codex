@@ -34,6 +34,9 @@ use color_eyre::eyre::eyre;
 use serde::Deserialize;
 use serde_json::Value;
 
+mod occurrence;
+pub(super) use occurrence::export_occurrence;
+
 pub async fn run_session_export_command(
     target: String,
     options: SessionArchiveCommandOptions,
@@ -81,6 +84,19 @@ pub(super) async fn export_session(
 ) -> Result<String> {
     let metadata = read_saved_session(app_server, codex_home, target).await?;
     let id = ThreadId::from_string(&metadata.id).wrap_err("invalid saved session ID")?;
+    let show_raw = show_raw_reasoning(app_server, &metadata).await?;
+    let turns = saved_turns(app_server, id, &metadata, selection).await?;
+    ensure!(
+        turns
+            .iter()
+            .all(|turn| turn.items_view == TurnItemsView::Full),
+        "The server returned incomplete saved turn contents."
+    );
+    crate::render_saved_transcript_selection(id, metadata.cwd.as_path(), turns, show_raw, selection)
+        .map_err(|message| eyre!(message))
+}
+
+async fn show_raw_reasoning(app_server: &mut AppServerSession, metadata: &Thread) -> Result<bool> {
     let config: DisplayConfig = app_server
         .request_handle()
         .request_typed(ClientRequest::ConfigRead {
@@ -93,25 +109,23 @@ pub(super) async fn export_session(
         })
         .await
         .wrap_err("Could not read transcript display settings.")?;
-    let show_raw = config
+    Ok(config
         .config
         .get("show_raw_agent_reasoning")
         .and_then(Value::as_bool)
-        .unwrap_or_default();
-    let turns = saved_turns(app_server, id, &metadata, selection).await?;
-    ensure!(
-        turns
-            .iter()
-            .all(|turn| turn.items_view == TurnItemsView::Full),
-        "The server returned incomplete saved turn contents."
-    );
-    crate::render_saved_transcript_selection(id, metadata.cwd.as_path(), turns, show_raw, selection)
-        .map_err(|message| eyre!(message))
+        .unwrap_or_default())
 }
 
 #[derive(Deserialize)]
 struct DisplayConfig {
     config: serde_json::Map<String, Value>,
+}
+
+fn same_history_build(app_server: &AppServerSession) -> bool {
+    app_server.uses_embedded_app_server()
+        || app_server.server_build_commit().is_some_and(|remote| {
+            codex_build_info::BuildInfo::get().git_commit().as_deref() == Some(remote)
+        })
 }
 
 async fn saved_turns(
@@ -121,10 +135,7 @@ async fn saved_turns(
     selection: SavedTranscriptSelection<'_>,
 ) -> Result<Vec<Turn>> {
     let legacy = metadata.history_mode == ThreadHistoryMode::Legacy;
-    let same_build = app_server.uses_embedded_app_server()
-        || app_server.server_build_commit().is_some_and(|remote| {
-            codex_build_info::BuildInfo::get().git_commit().as_deref() == Some(remote)
-        });
+    let same_build = same_history_build(app_server);
     // Older servers can collapse repeated attempts with the running turn's ID.
     if !legacy || same_build || !matches!(metadata.status, ThreadStatus::Active { .. }) {
         let result = paged_turns(app_server, id, same_build, legacy, selection).await;
@@ -203,44 +214,24 @@ async fn paged_turns(
     let mut ids = HashSet::new();
     let mut compact = true;
     loop {
-        // Older servers may ignore the projection and return inline bytes for an entire page.
-        let limit = if same_build && compact { 8 } else { 1 };
         let remaining = maximum - turns.len();
-        let limit = limit.min(remaining);
-        let page = app_server
-            .request_handle()
-            .request_typed::<ThreadTurnsListPage<Vec<Value>>>(ClientRequest::ThreadTurnsList {
-                request_id: app_server.next_request_id(),
-                params: ThreadTurnsListParams {
-                    thread_id: id.to_string(),
-                    cursor: cursor.clone(),
-                    limit: Some(limit as u32),
-                    sort_direction: Some(SortDirection::Desc),
-                    items_view: Some(TurnItemsView::Full),
-                    defer_images: compact,
-                    omit_audio_data: compact,
-                },
-            })
-            .await;
-        let page = match page {
-            Err(error) if compact && rejects_media_projection(&error) => {
-                compact = false;
-                continue;
-            }
-            result => result.wrap_err("Could not read a full page of saved turns.")?,
-        };
+        let page = full_turn_page(
+            app_server,
+            id,
+            cursor.as_deref(),
+            SortDirection::Desc,
+            remaining,
+            same_build,
+            &mut compact,
+        )
+        .await?;
         if target.is_some() {
             ensure!(
                 page.data.len() == 1,
                 "Saved turns changed during export. Try again."
             );
         }
-        for row in page.data.into_iter().take(remaining) {
-            let turn = crate::decode_saved_export_turn(row).map_err(|error| eyre!("{error:#}"))?;
-            ensure!(
-                !turn.id.is_empty(),
-                "The server returned an empty saved turn ID."
-            );
+        for turn in page.data {
             if !ids.insert(turn.id.clone()) {
                 if legacy {
                     return Err(AmbiguousLegacyPages.into());
@@ -282,6 +273,68 @@ async fn paged_turns(
     );
     turns.reverse();
     Ok(turns)
+}
+
+async fn full_turn_page(
+    server: &mut AppServerSession,
+    id: ThreadId,
+    cursor: Option<&str>,
+    direction: SortDirection,
+    remaining: usize,
+    same_build: bool,
+    compact: &mut bool,
+) -> Result<ThreadTurnsListPage<Vec<Turn>>> {
+    loop {
+        // Older servers may include inline media for the entire page.
+        let limit = remaining.min(if same_build && *compact { 8 } else { 1 }) as u32;
+        let page = server
+            .request_handle()
+            .request_typed::<ThreadTurnsListPage<Vec<Value>>>(ClientRequest::ThreadTurnsList {
+                request_id: server.next_request_id(),
+                params: ThreadTurnsListParams {
+                    thread_id: id.to_string(),
+                    cursor: cursor.map(str::to_owned),
+                    limit: Some(limit),
+                    sort_direction: Some(direction),
+                    items_view: Some(TurnItemsView::Full),
+                    defer_images: *compact,
+                    omit_audio_data: *compact,
+                },
+            })
+            .await;
+        let page = match page {
+            Err(error) if *compact && rejects_media_projection(&error) => {
+                *compact = false;
+                continue;
+            }
+            result => result.wrap_err("Could not read a full page of saved turns.")?,
+        };
+        ensure!(
+            page.data.len() <= limit as usize
+                && (!page.data.is_empty() || page.next_cursor.is_none()),
+            "Invalid saved turn page size."
+        );
+        let data = page
+            .data
+            .into_iter()
+            .map(|row| {
+                let turn =
+                    crate::decode_saved_export_turn(row).map_err(|error| eyre!("{error:#}"))?;
+                ensure!(
+                    !turn.id.is_empty() && turn.items_view == TurnItemsView::Full,
+                    "The server returned incomplete saved turn contents."
+                );
+                Ok(turn)
+            })
+            .collect::<Result<_>>()?;
+        return Ok(ThreadTurnsListPage {
+            data,
+            has_review_history: page.has_review_history,
+            items_revision: page.items_revision,
+            next_cursor: page.next_cursor,
+            backwards_cursor: page.backwards_cursor,
+        });
+    }
 }
 
 fn rejects_media_projection(error: &TypedRequestError) -> bool {
