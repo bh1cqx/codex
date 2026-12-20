@@ -247,6 +247,7 @@ async fn list_section_threads(
             .collect::<Vec<_>>()
     });
     let filters = ThreadFilterOptions {
+        git_branch: params.git_branch.as_deref(),
         update_window: params.update_window,
         included_thread_ids: params.included_thread_ids.as_deref(),
         archived_only: params.archived,
@@ -334,6 +335,7 @@ pub(super) async fn list_rollout_threads(
             params.project_id.as_ref().map(Option::as_deref),
             params.search_term.as_deref(),
             params.update_window,
+            params.git_branch.as_deref(),
         )
         .await
         .ok_or_else(|| ThreadStoreError::Internal {
@@ -357,6 +359,7 @@ pub(super) async fn list_rollout_threads(
         default_model_provider_id,
         params.archived,
         params.update_window,
+        params.git_branch.as_deref(),
         params.search_term.as_deref(),
         include_attached_threads,
     )
@@ -425,6 +428,7 @@ mod tests {
 
         let page = store
             .list_threads(ListThreadsParams {
+                git_branch: None,
                 update_window: Default::default(),
                 included_thread_ids: None,
                 page_size: 10,
@@ -489,6 +493,7 @@ mod tests {
 
         let page = store
             .list_threads(ListThreadsParams {
+                git_branch: None,
                 update_window: Default::default(),
                 included_thread_ids: None,
                 page_size: 10,
@@ -566,6 +571,7 @@ mod tests {
 
         let page = store
             .list_threads(ListThreadsParams {
+                git_branch: None,
                 update_window: Default::default(),
                 included_thread_ids: None,
                 page_size: 10,
@@ -606,6 +612,7 @@ mod tests {
 
         let active = store
             .list_threads(ListThreadsParams {
+                git_branch: None,
                 update_window: Default::default(),
                 included_thread_ids: None,
                 page_size: 10,
@@ -626,6 +633,7 @@ mod tests {
             .expect("active listing");
         let archived = store
             .list_threads(ListThreadsParams {
+                git_branch: None,
                 update_window: Default::default(),
                 included_thread_ids: None,
                 page_size: 10,
@@ -687,6 +695,7 @@ mod tests {
             write_session_file(home.path(), "2025-01-03T12-00-00", uuid).expect("session file");
 
         let params = ListThreadsParams {
+            git_branch: None,
             update_window: Default::default(),
             included_thread_ids: None,
             page_size: 10,
@@ -782,6 +791,7 @@ mod tests {
             .expect("remove rollout without invalidating SQLite metadata");
 
         let params = ListThreadsParams {
+            git_branch: None,
             update_window: Default::default(),
             included_thread_ids: None,
             page_size: 2,
@@ -859,6 +869,7 @@ mod tests {
 
         let err = store
             .list_threads(ListThreadsParams {
+                git_branch: None,
                 update_window: Default::default(),
                 included_thread_ids: None,
                 page_size: 10,
