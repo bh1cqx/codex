@@ -3278,6 +3278,8 @@ enabled = true
             "Design review",
             "--cwd",
             "/field notes",
+            "--git-branch",
+            "feature/notes",
             "--since",
             "2025-04-01",
             "--before",
@@ -3292,6 +3294,7 @@ enabled = true
         assert!(MultitoolCli::try_parse_from(["codex", "sessions", "--all", "--jsonl"]).is_ok());
         assert!(MultitoolCli::try_parse_from(["codex", "sessions", "--json", "--jsonl"]).is_err());
         assert!(MultitoolCli::try_parse_from(["codex", "sessions", "--cwd", ""]).is_err());
+        assert!(MultitoolCli::try_parse_from(["codex", "sessions", "--git-branch", ""]).is_err());
         assert!(MultitoolCli::try_parse_from(["codex", "sessions", "--limit", "0"]).is_err());
         assert!(MultitoolCli::try_parse_from(["codex", "sessions", "--contains", " \t "]).is_err());
         assert!(
