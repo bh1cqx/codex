@@ -483,6 +483,7 @@ impl RolloutRecorder {
             search_term,
             include_attached_threads,
             Default::default(),
+            /*git_branch*/ None,
         )
         .await
     }
@@ -517,6 +518,7 @@ impl RolloutRecorder {
             search_term,
             /*include_attached_threads*/ false,
             Default::default(),
+            /*git_branch*/ None,
         )
         .await
     }
@@ -553,6 +555,7 @@ impl RolloutRecorder {
             search_term,
             include_attached_threads,
             Default::default(),
+            /*git_branch*/ None,
         )
         .await
     }
@@ -571,6 +574,7 @@ impl RolloutRecorder {
         default_provider: &str,
         archived: bool,
         update_window: codex_state::ThreadUpdateWindow,
+        git_branch: Option<&str>,
         search_term: Option<&str>,
         include_attached_threads: bool,
     ) -> std::io::Result<ThreadsPage> {
@@ -594,6 +598,7 @@ impl RolloutRecorder {
             search_term,
             include_attached_threads,
             update_window,
+            git_branch,
         )
         .await
     }
@@ -615,6 +620,7 @@ impl RolloutRecorder {
         search_term: Option<&str>,
         include_attached_threads: bool,
         update_window: codex_state::ThreadUpdateWindow,
+        git_branch: Option<&str>,
     ) -> std::io::Result<ThreadsPage> {
         let codex_home = config.codex_home();
         let sqlite = config.sqlite_config();
@@ -642,6 +648,7 @@ impl RolloutRecorder {
                 /*project_id*/ None,
                 search_term,
                 update_window,
+                git_branch,
             )
             .await
             .map(Into::into)
@@ -655,11 +662,14 @@ impl RolloutRecorder {
             || model_providers.is_some()
             || cwd_filters.is_some()
             || search_term.is_some()
+            || git_branch.is_some()
             || !update_window.is_unbounded();
         // Filesystem-first listing intentionally overfetches so we can repair stale/missing
         // SQLite rows before returning the scan page for filtered listings or the DB page for
         // unfiltered listings.
         let file_config = ThreadListConfig {
+            git_branch,
+            branch_state: state_db_ctx.as_ref(),
             update_window,
             allowed_sources,
             model_providers,
@@ -768,6 +778,7 @@ impl RolloutRecorder {
             /*project_id*/ None,
             search_term,
             update_window,
+            git_branch,
         )
         .await;
         if let Some(db_page) = db_page {
@@ -801,6 +812,7 @@ impl RolloutRecorder {
                     /*project_id*/ None,
                     search_term,
                     update_window,
+                    git_branch,
                 )
                 .await
                 {
@@ -845,6 +857,7 @@ impl RolloutRecorder {
                         /*project_id*/ None,
                         search_term,
                         update_window,
+                        git_branch,
                     )
                     .await
                     {
@@ -1699,7 +1712,7 @@ fn fill_missing_thread_item_metadata(item: &mut ThreadItem, state_item: ThreadIt
     if item.cwd.is_none() {
         item.cwd = cwd;
     }
-    if git_branch.is_some() {
+    if git_branch.is_some() || matches!(item.history_mode, ThreadHistoryMode::Paginated) {
         item.git_branch = git_branch;
     }
     if git_sha.is_some() {
