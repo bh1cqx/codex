@@ -5296,6 +5296,13 @@
             "null"
           ]
         },
+        "gitBranch": {
+          "description": "Return only sessions whose recorded Git branch exactly matches this name.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "includedThreadIds": {
           "description": "Restrict results to up to 100 thread IDs before pagination. Omit or send null for unrestricted results. An empty list matches nothing. Exclusions still apply. Repeat the same IDs on each page. The local store uses indexed metadata for this filter.",
           "items": {
