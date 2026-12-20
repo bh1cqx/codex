@@ -10018,12 +10018,13 @@ export function createAgentClient({
     turnCursor,
     isCurrent = () => true,
     itemId,
+    role,
   ) {
     const savedLegacy = turnCursor && state.thread?.historyMode === "legacy";
     if (savedLegacy && state.connection !== "connected") {
       const turn = loadedSearchTurn({turnId, turnCursor});
       return hasLoadedHistory(threadId) && isCurrent() && Boolean(turn) &&
-        (!itemId || turn.items.some(item => item.id === itemId)) && turnViewId(turn);
+        hasSearchMessage(turn, itemId, role) && turnViewId(turn);
     }
     const earlier = turnId === state.historyTurn?.id || turnId === turnViewId(state.historyTurn);
     if (state.connection !== "connected")
@@ -10042,7 +10043,7 @@ export function createAgentClient({
     if (!turnId || !current()) return false;
     if (savedLegacy) {
       if (!supportsSavedMessageSearch()) return false;
-      return locateLegacySearchTurn(threadId, turnId, turnCursor, itemId, current);
+      return locateLegacySearchTurn(threadId, turnId, turnCursor, itemId, role, current);
     }
     if (state.turns.some((turn) => turnViewId(turn) === turnId)) {
       state.historyTurn = null;
@@ -10095,7 +10096,16 @@ export function createAgentClient({
     return true;
   }
 
-  async function locateLegacySearchTurn(threadId, turnId, turnCursor, itemId, current) {
+  function hasSearchMessage(turn, itemId, role) {
+    if (!itemId) return true;
+    const items = turn.items.filter(item => item.id === itemId);
+    if (items.length !== 1) return false;
+    const type = items[0].type;
+    return (type === "userMessage" && (role == null || role === "user")) ||
+      (type === "agentMessage" && (role == null || role === "assistant"));
+  }
+
+  async function locateLegacySearchTurn(threadId, turnId, turnCursor, itemId, role, current) {
     const page = await request("thread/turns/list", {
       threadId, cursor: turnCursor, limit: 1, sortDirection: "desc",
       ...conversationPage({ itemsView: "full" }, activeSideStorage),
@@ -10103,11 +10113,8 @@ export function createAgentClient({
     if (!current()) return false;
     const target = page.data?.[0];
     if (page.backwardsCursor !== turnCursor || page.data?.length !== 1 || target?.id !== turnId ||
-        !Array.isArray(target.items) || (target.itemsView && target.itemsView !== "full")) return false;
-    if (itemId) {
-      const items = target.items.filter(item => item.id === itemId);
-      if (items.length !== 1 || !["userMessage", "agentMessage"].includes(items[0].type)) return false;
-    }
+        !Array.isArray(target.items) || (target.itemsView && target.itemsView !== "full") ||
+        !hasSearchMessage(target, itemId, role)) return false;
     const loaded = await findSavedAttempt(threadId, state.turns, target, turnCursor, current);
     if (!current()) return false;
     if (loaded && state.turns.includes(loaded)) {
