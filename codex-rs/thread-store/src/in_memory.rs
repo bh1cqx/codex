@@ -214,6 +214,7 @@ mod tests {
         let page = ThreadStore::list_threads(
             &store,
             ListThreadsParams {
+                git_branch: None,
                 update_window: Default::default(),
                 included_thread_ids: None,
                 page_size: 10,
@@ -245,6 +246,7 @@ mod tests {
         let page = ThreadStore::list_threads(
             &store,
             ListThreadsParams {
+                git_branch: None,
                 update_window: Default::default(),
                 included_thread_ids: None,
                 page_size: 10,
@@ -276,6 +278,7 @@ mod tests {
         let page = ThreadStore::list_threads(
             &store,
             ListThreadsParams {
+                git_branch: None,
                 update_window: Default::default(),
                 included_thread_ids: None,
                 page_size: 10,
@@ -307,6 +310,7 @@ mod tests {
         let page = ThreadStore::list_threads(
             &store,
             ListThreadsParams {
+                git_branch: None,
                 update_window: Default::default(),
                 included_thread_ids: None,
                 page_size: 10,
@@ -1088,6 +1092,15 @@ impl ThreadStore for InMemoryThreadStore {
                 None => page
                     .items
                     .retain(|thread| thread.attached_to_thread_id.is_none()),
+            }
+            if let Some(branch) = params.git_branch.as_deref() {
+                page.items.retain(|thread| {
+                    thread
+                        .git_info
+                        .as_ref()
+                        .and_then(|info| info.branch.as_deref())
+                        == Some(branch)
+                });
             }
             if let Some(section) = params.section.as_ref() {
                 page.items.retain(|thread| {
