@@ -137,7 +137,10 @@ async function verify(b) {
     assert.deepEqual(await actions.getByRole("menuitem").allInnerTexts(), [
       "Rename",
       "Copy session link",
+      "Export conversation",
       "Turn outline",
+      "Previous answer",
+      "Next answer",
       "Terminal",
       "Background commands",
       "Preferences…",
