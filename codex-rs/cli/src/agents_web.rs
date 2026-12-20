@@ -3092,6 +3092,10 @@ fn client_message(
                 .params
                 .as_ref()
                 .is_some_and(|params| params["webItemTypes"] == true);
+            tab.requested_archive_preview = req
+                .params
+                .as_ref()
+                .is_some_and(|params| params["webArchivePreview"] == true);
             tab.requested_archive_occurrences = req
                 .params
                 .as_ref()
@@ -3647,6 +3651,7 @@ struct BrowserTab {
     requested_item_types: bool,
     requested_user_search_edits: bool,
     requested_archive_occurrences: bool,
+    requested_archive_preview: bool,
     requested_model_launch: bool,
     default_ticket: Option<model_defaults::Ticket>,
     goal_reads: HashMap<RequestId, (String, u64)>,
@@ -4526,6 +4531,11 @@ fn browser_daemon_message<'a>(
             .get_mut("result")
             .and_then(serde_json::Value::as_object_mut)
     {
+        if tab.requested_archive_preview {
+            result.insert("webArchivePreview".to_owned(), true.into());
+        } else {
+            result.remove("webArchivePreview");
+        }
         if tab.requested_archive_occurrences
             && tab.account_lookup == catalog_membership::AccountLookup::Indexed
         {
