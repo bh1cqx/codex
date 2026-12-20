@@ -1252,16 +1252,78 @@ const finderRange = { updatedSince: 5, updatedBefore: 10 };
 const finderModes = ["browse", "search", "archive", "archive search"];
 const archiveMode = mode => mode.startsWith("archive");
 const searchMode = mode => mode.endsWith("search");
-function readFinderRange(client, mode, cursor = null, directory = "", range = finderRange, sort = "created_at") {
-  if (mode === "browse") return client.listSavedSessions(cursor, sort, directory, range);
-  if (mode === "search") return client.searchSessions("word", cursor, sort, directory, range);
-  if (mode === "archive") return client.listArchived(cursor, 25, sort, directory, range);
-  return client.searchArchivedMessages("word", cursor, sort, directory, range);
+function readFinderRange(client, mode, cursor = null, directory = "", range = finderRange, sort = "created_at", branch) {
+  if (mode === "browse") return client.listSavedSessions(cursor, sort, directory, range, branch);
+  if (mode === "search") return client.searchSessions("word", cursor, sort, directory, range, branch);
+  if (mode === "archive") return client.listArchived(cursor, 25, sort, directory, range, branch);
+  return client.searchArchivedMessages("word", cursor, sort, directory, range, branch);
 }
 function finderPage(mode, rows, cursor, cwd) {
   const data = searchMode(mode) ? rows.map(thread => ({ thread, snippet: `saved word 🧭 ${thread.name}` })) : rows;
   return { ...page(data, cursor), ...(cwd && searchMode(mode) && { cwdFilterApplied: true }) };
 }
+
+test("branch finders keep exact recorded names across pages on newer and older hosts", async t => {
+  const branch = "feature/日本%_One";
+  for (const mode of finderModes) for (const host of ["ignore", "reject", "old bridge"]) {
+    await t.test(`${mode}, ${host}`, async t => {
+      const make = (n, name) => projectRow(n, 6, { gitInfo: { branch: name } });
+      const first = make(1, branch), last = make(2, branch);
+      const calls = [];
+      let running = false;
+      const { client } = await fixture(t, (p, q) => {
+        if (!running || q.method !== (searchMode(mode) ? "thread/search" : "thread/list")) return false;
+        calls.push(q.params);
+        if (q.params.gitBranch && host !== "ignore") {
+          p.receive({ id: q.id, error: host === "reject"
+            ? { code: -32602, message: "unknown field `gitBranch`, expected `cwd`" }
+            : { code: -32601, message: "Unsupported browser request" } });
+        } else {
+          const cursor = q.params.cursor;
+          const rows = !cursor ? [make(3, branch.toLowerCase()), make(4, null)]
+            : cursor === "first" ? [first, make(5, branch + "-other")] : [last];
+          p.respond(q, finderPage(mode, rows, !cursor ? "first" : cursor === "first" ? "last" : null));
+        }
+        return true;
+      });
+      await until(() => client.state.catalogStatus === "ready");
+      running = true;
+      const read = (cursor, name) => readFinderRange(client, mode, cursor, "", finderRange, "created_at", name);
+      const a = await read(null, branch);
+      assert.deepEqual(a.data.map(r => r.id), [first.id]);
+      assert(a.nextCursor);
+      await assert.rejects(read(a.nextCursor, branch.toLowerCase()), /Refresh/);
+      const b = await read(a.nextCursor, branch);
+      assert.deepEqual(b.data.map(r => r.id), [last.id]);
+      assert.equal(b.nextCursor, null);
+      assert.deepEqual(calls.map(p => [p.gitBranch, p.cursor ?? null]), host === "ignore"
+        ? [[branch, null], [branch, "first"], [branch, "last"]]
+        : [[branch, null], [undefined, null], [undefined, "first"], [undefined, "last"]]);
+      assert(calls.every(p => p.updatedSince === 5 && p.updatedBefore === 10 && p.currentAccountOnly));
+      if (searchMode(mode)) assert.equal(b.data[0].searchSnippet, "saved word 🧭 Note 2");
+      if (archiveMode(mode)) assert(!client.hasArchivedSession(make(3).id));
+    });
+  }
+});
+
+test("archived branch membership is checked again after reading a preview", async t => {
+  const branch = "notes";
+  let target = projectRow(40, 5, { archived: true, gitInfo: { branch } });
+  const { client } = await fixture(t, (peer, req) => {
+    if (req.method === "initialize") peer.respond(req, { userAgent: "codex/0.180.0" });
+    else if (req.method === "thread/list" && req.params.archived)
+      peer.respond(req, page([target]));
+    else if (req.method === "thread/turns/list") {
+      target = { ...target, gitInfo: null };
+      peer.respond(req, page([turn("t", [assistant("a", "previous branch")])]));
+    } else return false;
+    return true;
+  });
+  const rows = await client.listArchived(null, 25, "recency_at", "", undefined, branch);
+  assert.deepEqual(rows.data.map(r => r.id), [target.id]);
+  await assert.rejects(client.readArchivedPage(target.id), { code: "ARCHIVE_UNAVAILABLE" });
+  assert(!client.hasArchivedSession(target.id));
+});
 
 test("ranged saved finders skip empty and too-old pages while preserving native rows and snippets", async t => {
   for (const mode of finderModes) for (const directory of ["", messageDirectory]) {
