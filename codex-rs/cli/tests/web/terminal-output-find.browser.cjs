@@ -87,8 +87,17 @@ async function verify(browser, touch) {
     assert.equal(await selection(), "k.[");
     await expect(count).toHaveText("3 of 3 · Line 141");
     assert.deepEqual(await field.evaluate(el => [el.valueWrites, el.scrollTop]), [0, originalTop]);
-    await field.evaluate(el => { delete el.value; });
+    await query.press("Shift+Enter"); await expect(count).toHaveText("2 of 3 · Line 80");
+    await query.press("Enter"); await expect(count).toHaveText("3 of 3 · Line 141");
+    assert.deepEqual(await field.evaluate(el => [el.valueWrites, el.scrollTop]), [0, originalTop]);
     await hit(next); await expect(count).toHaveText("1 of 3 · Line 10");
+    assert(await field.evaluate(el => {
+      const range = el.createValueRange?.(el.selectionStart, el.selectionStart);
+      if (!range) return true;
+      const caret = range.getBoundingClientRect(), box = el.getBoundingClientRect();
+      return !el.valueWrites && caret.top >= box.top && caret.bottom <= box.bottom;
+    }));
+    await field.evaluate(el => { delete el.value; });
     await hit(prev); await expect(count).toHaveText("3 of 3 · Line 141");
     await query.focus(); await query.press("Shift+Enter"); await expect(count).toHaveText("2 of 3 · Line 80");
     await query.dispatchEvent("keydown", { key: "Enter", isComposing: true, bubbles: true });
