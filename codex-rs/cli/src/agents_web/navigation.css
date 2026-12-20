@@ -594,6 +594,9 @@
 .archive-turn + .archive-turn {
   border-block-start: 1px solid var(--line);
 }
+.archive-turn > button {
+  justify-self: start;
+}
 .archive-turn time,
 #archive-preview-status,
 #archive-preview-restore-error {
