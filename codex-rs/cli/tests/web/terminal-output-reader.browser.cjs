@@ -1,4 +1,5 @@
 const assert = require("node:assert/strict");
+const { readFile } = require("node:fs/promises");
 const { chromium, webkit, expect } = require("playwright/test");
 const { fixture, origin } = require("./row-actions.browser.cjs");
 
@@ -149,23 +150,44 @@ async function check(browser, touch) {
     const report = value => mark("A") + "build> " + mark("B") + value + "\r\n" + mark("C");
     const longCommand = "printf " + "x".repeat(shells[1].cols + 3) + "界";
     const firstOutput = "first row\n\n$ prompt-like output";
+    const unknown = ["D", "D;", "D;not-a-code", "D;-1", "D;0x5", "D;1.5", "D;9007199254740992", "A;9"];
+    const noStatus = unknown.map((code, index) => report("job " + index) + "done\r\n" + mark(code)).join("");
     shells[1].output("\r\n" + report(longCommand) + firstOutput.replaceAll("\n", "\r\n") + "\r\n" + mark("D;0") +
-      report("repeat") + "one\r\n" + mark("D;0") + report("repeat") + "in progress");
+      report("repeat") + "one\r\n" + mark("D;7") + noStatus +
+      report("repeat") + "two\r\n" + mark("D;255;aid=1") + report("repeat") + "in progress");
     await expect(panel.locator(".terminal-screen:visible .xterm-rows")).toContainText("in progress");
     await hit(read);
-    await expect(command.locator("option")).toHaveCount(4);
-    await command.selectOption("0");
+    const options = command.locator("option"), failures = command.locator('optgroup[label="Failed commands"] option');
+    await expect(failures).toHaveText(["Exit 7 · repeat", "Exit 255 · repeat"]);
+    await expect(options).toHaveText([
+      "Select command…", "Exit 7 · repeat", "Exit 255 · repeat", "Exit 0 · " + longCommand,
+      ...unknown.map((_, index) => "No exit status · job " + index), "No exit status · repeat",
+    ]);
+    await command.selectOption({ label: "Exit 0 · " + longCommand });
     await hit(copy);
     await expect.poll(() => page.evaluate(() => window.copies.at(-1))).toBe(longCommand + "\n" + firstOutput);
     await hit(dialog.getByRole("button", { name: "Find in terminal output" }));
     await dialog.getByRole("searchbox").fill("prompt-like");
-    await command.selectOption("1");
+    await command.selectOption({ label: "Exit 7 · repeat" });
     await expect(dialog.getByRole("searchbox")).toBeHidden();
     await expect(command).toHaveValue("1");
     assert.equal(await field.evaluate(el => el.value.slice(el.selectionStart, el.selectionEnd)), "repeat\none");
-    shells[1].output(" and finished\r\n" + mark("D;0") + report("next") + "more");
-    await command.selectOption("2");
+    await command.selectOption({ label: "Exit 255 · repeat" });
+    await hit(copy);
+    await expect.poll(() => page.evaluate(() => window.copies.at(-1))).toBe("repeat\ntwo");
+    await hit(dialog.getByRole("button", { name: "Download terminal output" }));
+    const [saved] = await Promise.all([
+      page.waitForEvent("download"), hit(dialog.getByRole("menuitem", { name: "Selection" })),
+    ]);
+    assert.equal(await readFile(await saved.path(), "utf8"), "repeat\ntwo");
+    shells[1].output(" and finished\r\n" + mark("D;3") + report("next") + "more");
+    await command.selectOption({ label: "No exit status · repeat" });
     assert.equal(await field.evaluate(el => el.value.slice(el.selectionStart, el.selectionEnd)), "repeat\nin progress");
+    await hit(close);
+    await hit(read);
+    await expect(failures).toHaveText(["Exit 7 · repeat", "Exit 255 · repeat", "Exit 3 · repeat"]);
+    await command.selectOption({ label: "Exit 3 · repeat" });
+    assert.equal(await field.evaluate(el => el.value.slice(el.selectionStart, el.selectionEnd)), "repeat\nin progress and finished");
     await hit(close);
     shells[1].output("\x1b[?1049h\x1b[HAlternate");
     await expect(panel.locator(".terminal-screen:visible .xterm-rows")).toContainText("Alternate");
