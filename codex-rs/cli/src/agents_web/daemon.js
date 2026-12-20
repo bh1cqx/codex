@@ -2661,6 +2661,8 @@ export function createAgentClient({
   let catalogMessageExcerptsSupported = false;
   let itemTypesSupported = false;
   let userSearchEditsSupported = false;
+  let archiveOccurrencesSupported = false;
+  const archiveMatchOrigins = new WeakMap();
   let acceptsSearchRole = true;
   let legacySearchUnavailable = false;
   let previewQueue = [];
@@ -4688,17 +4690,13 @@ export function createAgentClient({
     }
   }
 
-  async function readArchivedPage(
-    threadId,
-    cursor = null,
-    valid = () => true,
-    signal,
-  ) {
+  async function withArchivedMember(threadId, valid, signal, read) {
     if (singleThreadId || filePreviewOnly) throw new Error(fixedWindow);
     const visit = archiveOrigins.get(threadId);
     const peer = socket,
       account = catalogAccount;
     function checkVisit() {
+      signal?.throwIfAborted();
       if (
         !visit ||
         archiveOrigins.get(threadId) !== visit ||
@@ -4743,17 +4741,18 @@ export function createAgentClient({
     }
     await checkMembership();
     checkVisit();
-    const page = await request("thread/turns/list", {
-      threadId,
-      ...HISTORY,
-      limit: 3,
-      ...(cursor !== null && { cursor }),
-    });
-    await checkMembership();
-    checkVisit();
+    try {
+      return await read(visit);
+    } finally {
+      await checkMembership();
+      checkVisit();
+    }
+  }
+
+  function archivedTurns(page, limit, matchItem) {
     if (
       !Array.isArray(page?.data) ||
-      page.data.length > 3 ||
+      page.data.length > limit ||
       page.data.some(
         (turn) =>
           typeof turn?.id !== "string" ||
@@ -4767,13 +4766,15 @@ export function createAgentClient({
       )
     )
       throw new Error("Codex returned an invalid archive history page.");
-    const turns = page.data.map(({ id, startedAt, status, items }) => ({
+    return page.data.map(({ id, startedAt, status, items }) => ({
       id,
       startedAt,
       status,
       items: items.flatMap((item) => {
+        const matched = matchItem && item?.id === matchItem && typeof item.searchText === "string"
+          ? { searchText: item.searchText } : {};
         if (item?.type === "agentMessage" && typeof item.text === "string")
-          return [{ type: item.type, id: item.id, text: item.text }];
+          return [{ type: item.type, id: item.id, text: item.text, ...matched }];
         if (item?.type === "userMessage" && Array.isArray(item.content)) {
           const content = item.content.filter(Boolean);
           if (!isStreamRetry({ ...item, content }))
@@ -4782,13 +4783,65 @@ export function createAgentClient({
                 type: item.type,
                 id: item.id,
                 content: content.flatMap(archivedInput),
+                ...matched,
               },
             ];
         }
         return [];
       }),
     }));
-    return { turns, nextCursor: page.nextCursor ?? null };
+  }
+
+  async function readArchivedPage(threadId, cursor = null, valid = () => true, signal) {
+    const page = await withArchivedMember(threadId, valid, signal, () => request("thread/turns/list", {
+      threadId, ...HISTORY, limit: 3, ...(cursor !== null && { cursor }),
+    }, null, signal));
+    return { turns: archivedTurns(page, 3), nextCursor: page.nextCursor ?? null };
+  }
+
+  async function searchArchivedOccurrences(threadId, searchTerm, cursor = null, valid = () => true, signal) {
+    if (!archiveOccurrencesSupported) return null;
+    return withArchivedMember(threadId, valid, signal, async visit => {
+      if (typeof searchTerm !== "string" || !searchTerm.trim() || visit.page.searchTerm !== searchTerm)
+        throw new Error("Choose a result from this archive search.");
+      let page;
+      try {
+        page = await request("web/archive/searchOccurrences", {
+          threadId, searchTerm, cursor, limit: THREAD_PAGE,
+        }, null, signal);
+      } catch (error) {
+        if (error.code === -32601) return null;
+        throw error;
+      }
+      if (page === null) return null;
+      if (!Array.isArray(page?.data) || page.data.length > THREAD_PAGE ||
+          (page.nextCursor != null && (typeof page.nextCursor !== "string" || !page.nextCursor)) ||
+          page.data.some(hit => {
+            const range = hit?.snippetMatchRange;
+            return !hit || [hit.turnId, hit.itemId, hit.turnCursor].some(id => typeof id !== "string" || !id) ||
+              (hit.role != null && hit.role !== "user" && hit.role !== "assistant") ||
+              typeof hit.snippet !== "string" || !Number.isSafeInteger(range?.start) ||
+              !Number.isSafeInteger(range.end) || range.start < 0 || range.start >= range.end ||
+              range.end > hit.snippet.length;
+          })) throw new Error("Codex returned an invalid archive match page.");
+      for (const hit of page.data) archiveMatchOrigins.set(hit, { visit, searchTerm });
+      return { data: page.data, nextCursor: page.nextCursor ?? null };
+    });
+  }
+
+  async function readArchivedMatch(threadId, hit, valid = () => true, signal) {
+    const origin = archiveMatchOrigins.get(hit);
+    return withArchivedMember(threadId, valid, signal, async visit => {
+      if (!origin || origin.visit !== visit || origin.searchTerm !== visit.page.searchTerm)
+        throw new Error("Choose a match from this archive search.");
+      const page = await request("thread/turns/list", {
+        threadId, ...HISTORY, limit: 1, cursor: hit.turnCursor, webArchiveMatchItem: hit.itemId,
+      }, null, signal);
+      const [turn] = archivedTurns(page, 1, hit.itemId);
+      if (page.backwardsCursor !== hit.turnCursor || turn?.id !== hit.turnId ||
+          !hasSearchMessage(turn, hit.itemId, hit.role)) return null;
+      return turn.items.some(item => item.id === hit.itemId && typeof item.searchText === "string") ? turn : null;
+    });
   }
 
   function catalogCreationPosition(row, page, source, rank, direction) {
@@ -11119,6 +11172,7 @@ export function createAgentClient({
     catalogMessageExcerptsSupported = false;
     itemTypesSupported = false;
     userSearchEditsSupported = false;
+    archiveOccurrencesSupported = false;
     acceptsSearchRole = true;
     legacySearchAnchors.clear();
     legacySearchUnavailable = false;
@@ -11213,6 +11267,7 @@ export function createAgentClient({
         catalogMessageExcerptsSupported = initialized?.webCatalogMessageExcerpts === true;
         itemTypesSupported = initialized?.webItemTypes === true;
         userSearchEditsSupported = initialized?.webUserSearchEdits === true;
+        archiveOccurrencesSupported = initialized?.webArchiveOccurrences === true;
         const agent = initialized?.userAgent ?? "";
         daemonVersion = /^[^\s/]+\/(\d+)\.(\d+)\.(\d+)(-[^\s(]+)?(?=\s|$)/.exec(agent);
         const daemonCommit = structuredCommit(initialized?.buildCommit);
@@ -11828,6 +11883,8 @@ export function createAgentClient({
     cancelSavedSearches,
     hasArchivedSession: (id) => archiveOrigins.has(id),
     readArchivedPage,
+    searchArchivedOccurrences,
+    readArchivedMatch,
     restoreSession,
     undoArchive,
     get recentArchive() {
