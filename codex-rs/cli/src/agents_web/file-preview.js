@@ -258,6 +258,17 @@ function delimitedTable(rows, name) {
   return body;
 }
 
+function tableCellAddress(field) {
+  let column = field.cellIndex + 1;
+  let letters = "";
+  while (column > 0) {
+    column--;
+    letters = String.fromCharCode(65 + column % 26) + letters;
+    column = Math.floor(column / 26);
+  }
+  return letters + (field.parentElement.rowIndex + 1);
+}
+
 export function previewEncodingLabel(value) {
   return ["utf-16", "utf-16le", "utf-16be", "utf-16le-bom", "iso-8859-1"].includes(value)
     ? value.toUpperCase() : "";
@@ -1148,19 +1159,11 @@ export function installFilePreview({
   const readFindSelection = installFindSelection(pane, find);
   let searchBody,
     matches = { starts: [], ends: [] },
-    matchIndex = 0;
+    matchIndex = 0,
+    matchedCell;
 
-  function paintFind(reveal) {
-    const total = matches.starts.length;
-    const where = source?.truncated ? " in preview" : "";
-    findCount.data = query.value
-      ? (total ? `${matchIndex + 1} of ${total}` : "No matches") + where
-      : "";
-    $("prev").disabled = $("next").disabled = !total;
-    if (!total) {
-      CSS.highlights?.delete("file-preview-find");
-      return;
-    }
+  function findMatchRange() {
+    if (!matches.starts.length) return;
     const start = matches.starts[matchIndex],
       end = matches.ends[matchIndex];
     const first = searchTextPart(searchBody.parts, start);
@@ -1168,6 +1171,28 @@ export function installFilePreview({
     const range = new Range();
     range.setStart(first.node, start - first.start);
     range.setEnd(last.node, end - last.start);
+    return range;
+  }
+
+  function paintFind(reveal) {
+    const range = findMatchRange();
+    const field = range?.startContainer.parentElement;
+    const cell = field?.matches(".preview-table td") && field.contains(range.endContainer)
+      ? tableCellAddress(field) : undefined;
+    if (cell !== matchedCell) {
+      matchedCell = cell;
+      updateLinkLabel();
+    }
+    const total = matches.starts.length;
+    const count = total ? `${matchIndex + 1} of ${total}` : "No matches";
+    const where = source?.truncated ? " in preview" : "";
+    const address = cell ? ` · ${cell}` : "";
+    findCount.data = query.value ? count + where + address : "";
+    $("prev").disabled = $("next").disabled = !total;
+    if (!range) {
+      CSS.highlights?.delete("file-preview-find");
+      return;
+    }
     if (CSS.highlights)
       CSS.highlights.set("file-preview-find", new Highlight(range));
     if (reveal) revealViewerRange(range, pane);
@@ -1620,7 +1645,9 @@ export function installFilePreview({
       ? { ...current, path: displayPath(path) }
       : current;
   }
-  function playbackTarget(target) {
+  function previewLinkTarget(target) {
+    if (matchedCell && !$("goto-cell").hidden)
+      return { ...childTarget(target, target.path), cell: matchedCell };
     if (target.cell && $("goto-cell").hidden) target = { ...target, cell: undefined };
     const player = pane.querySelector(":scope > audio");
     return player?.readyState >= 1
@@ -1642,6 +1669,16 @@ export function installFilePreview({
   const linkButton = $("copy-link");
   const linkTitle = linkButton.title;
   const linkDescription = linkButton.getAttribute("aria-description") ?? linkTitle;
+  function updateLinkLabel() {
+    const cell = !$("goto-cell").hidden && (matchedCell ?? current?.cell);
+    let locationTitle;
+    if (cell) locationTitle = `Copy link to cell ${cell}`;
+    else if (current?.textPage) locationTitle = "Copy link to this file section";
+    else if (excerptPosition(current) && source?.truncated) locationTitle = "Copy link to the live end of this file";
+    const defaultTitle = source?.kind === "audio" ? "Copy link to the current playback position" : linkTitle;
+    linkButton.title = locationTitle ?? defaultTitle;
+    linkButton.setAttribute("aria-description", locationTitle ?? linkDescription);
+  }
   linkButton.hidden = !copyLink;
   const sourceSelector = ":scope > pre.preview-source:not([data-formatted])";
   const readLinkSelection = installFindSelection(pane, linkButton, null, { source: sourceSelector });
@@ -1652,7 +1689,7 @@ export function installFilePreview({
     const data = source;
     const picked = readLinkSelection(event.detail > 0);
     if (!picked || target.textPage || (target.previewPosition === "end" && data?.truncated))
-      return copyLink(playbackTarget(target), () => current === target && panel.open);
+      return copyLink(previewLinkTarget(target), () => current === target && panel.open);
     const pre = pane.querySelector(sourceSelector);
     if (picked.stale || !pre?.contains(picked.range.commonAncestorContainer))
       return showCopyError("The source changed. Select the lines again.");
@@ -1736,10 +1773,6 @@ export function installFilePreview({
     const ending = data.textPreviewPosition === "end";
     const section = data.textPreviewPosition === "window";
     const partial = (ending && data.truncated) || (section && data.textPage.previous !== null);
-    linkButton.title = data.kind === "audio" ? "Copy link to the current playback position" : linkTitle;
-    if (position.textPage) linkButton.title = "Copy link to this file section";
-    else if (requested && data.truncated) linkButton.title = "Copy link to the live end of this file";
-    linkButton.setAttribute("aria-description", position.textPage || (requested && data.truncated) ? linkButton.title : linkDescription);
     syncWorktree();
     showLocation(target);
     const page = data.kind === "directory" && data.page;
@@ -1771,10 +1804,7 @@ export function installFilePreview({
     const showTable = table && !table.error;
     const coordinate = parseTableCell(position.cell);
     $("goto-cell").hidden = !showTable;
-    if (coordinate && showTable) {
-      linkButton.title = `Copy link to cell ${coordinate.cell}`;
-      linkButton.setAttribute("aria-description", linkButton.title);
-    }
+    updateLinkLabel();
     const jsonLines = name === "JSON lines";
     const json = data.kind === "text" && syntax === "json" && (!partial || jsonLines);
     const formatted = json && mode === "rendered" &&
@@ -2388,7 +2418,7 @@ export function installFilePreview({
     if (current) void startDownload(sourceTarget());
   };
   $("popout").onclick = () => {
-    if (current && !detached) onPopOut?.(playbackTarget(current));
+    if (current && !detached) onPopOut?.(previewLinkTarget(current));
   };
   return { show, close, connect, disconnect, openMenu, closeMenu, syncDisplay: display.sync, syncWorktree };
 }

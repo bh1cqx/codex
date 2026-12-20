@@ -20,6 +20,7 @@ async function verify(browser, touch) {
     rows[1][2] = rows[1][27] = "";
     rows[2] = ["short"];
     rows[3] = [""];
+    rows[5][26] = "coast coast";
     rows[82][29] = "Southernmost pier 🌊";
     let text = rows.map(row => row.join(sep)).join("\r\n");
     const limits = [];
@@ -76,6 +77,26 @@ async function verify(browser, touch) {
       assert.equal(await target.getAttribute("aria-description"), `Cell ${cell}`);
       assert.equal(new URL(page.url()).searchParams.get("cell"), cell);
     }
+    async function expectLink(cell) {
+      const copy = page.locator("#file-preview-copy-link");
+      if (cell) assert.equal(await copy.getAttribute("aria-description"), `Copy link to cell ${cell}`);
+      await page.evaluate(() => { delete window.copiedCell; });
+      await hit(copy);
+      await page.waitForFunction(() => window.copiedCell);
+      const link = new URL(await page.evaluate(() => window.copiedCell));
+      assert.equal(link.searchParams.get("cell"), cell);
+      assert.equal(link.searchParams.get("view"), "file");
+      assert.equal(link.searchParams.get("previewBytes"), new URL(page.url()).searchParams.get("previewBytes"));
+      assert.equal(link.hash, "");
+    }
+    async function expectPopout(cell) {
+      const popped = context.waitForEvent("page");
+      await hit(page.locator("#file-preview-popout"));
+      const other = await popped;
+      await other.locator(`td[data-cell-target="${cell}"]`).waitFor();
+      assert.equal(new URL(other.url()).searchParams.get("cell"), cell);
+      await other.close();
+    }
     await page.goto(url.href);
     await pane.getByRole("table", { name }).waitFor();
     const original = await pane.getByRole("table").elementHandle();
@@ -108,30 +129,45 @@ async function verify(browser, touch) {
     }
     assert.equal(await input.getAttribute("aria-invalid"), "true");
     await input.press("Escape");
-    await hit(page.locator("#file-preview-copy-link"));
-    await page.waitForFunction(() => window.copiedCell);
-    const copied = new URL(await page.evaluate(() => window.copiedCell));
-    assert.equal(copied.searchParams.get("cell"), "AD83");
-    assert.equal(copied.searchParams.get("view"), "file");
-    assert.equal(copied.hash, "");
-    const popped = context.waitForEvent("page");
-    await hit(page.locator("#file-preview-popout"));
-    const other = await popped;
-    await other.locator('td[data-cell-target="AD83"]').waitFor();
-    assert.equal(new URL(other.url()).searchParams.get("cell"), "AD83");
-    await other.close();
+    await expectLink("AD83");
+    await expectPopout("AD83");
     await page.goBack();
     await expectCell("A4", "");
     await page.goForward();
     await expectCell("AD83", rows[82][29]);
+    const find = page.locator("#file-preview-find"), query = page.locator("#file-preview-query");
+    const count = page.locator("#file-preview-find-count");
+    const reads = limits.length;
+    await hit(find);
+    await query.fill("coast");
+    assert.equal(await count.textContent(), "1 of 3 · B2");
+    await expectLink("B2");
+    await query.press("Enter");
+    assert.equal(await count.textContent(), "2 of 3 · AA6");
+    await query.press("Enter");
+    assert.equal(await count.textContent(), "3 of 3 · AA6");
+    await expectLink("AA6");
+    assert.equal(page.url(), urlAtCell);
+    assert.equal(await marked.getAttribute("data-cell-target"), "AD83");
+    assert.equal(limits.length, reads);
+    await expectPopout("AA6");
+    await query.fill("no such field");
+    assert.equal(await count.textContent(), "No matches");
+    await expectLink("AD83");
+    await query.fill("coast");
+    await query.press("Escape");
+    await expectLink("AD83");
     await hit(panel.getByRole("button", { name: "Source", exact: true }));
     await pane.locator("pre.preview-source").waitFor();
     assert(!new URL(page.url()).searchParams.has("cell"));
     await hit(page.locator("#file-preview-goto"));
     assert(await page.locator("#file-preview-goto-cell").isHidden());
     await page.locator("#file-preview-line-input").press("Escape");
-    await hit(page.locator("#file-preview-copy-link"));
-    await page.waitForFunction(() => !new URL(window.copiedCell).searchParams.has("cell"));
+    await hit(find);
+    await query.fill("coast");
+    assert.equal(await count.textContent(), "1 of 3");
+    await expectLink(null);
+    await query.press("Escape");
 
     text = `first\r\n"${"x".repeat(initial)}\r\ny"${sep}expanded\r\nlast`;
     await page.reload();
@@ -164,10 +200,21 @@ async function verify(browser, touch) {
     text = `header\r\nleft${sep}repaired`;
     watch.peer.send(JSON.stringify({ method: "web/filePreview/changed", params: { watchId: watch.id } }));
     await marked.filter({ hasText: "repaired" }).waitFor();
+    await hit(find);
+    await query.fill("repaired");
+    assert.equal(await count.textContent(), "1 of 1 · B2");
+    text = `header${sep}repaired\r\nleft${sep}moved`;
+    watch.peer.send(JSON.stringify({ method: "web/filePreview/changed", params: { watchId: watch.id } }));
+    await marked.filter({ hasText: "moved" }).waitFor();
+    assert.equal(await count.textContent(), "1 of 1 · B1");
+    await expectLink("B1");
 
     text = [["ID", "pH", "C", "OK?"], ["1", "7.1", "18", "Y"]].map(row => row.join(sep)).join("\r\n");
     watch.peer.send(JSON.stringify({ method: "web/filePreview/changed", params: { watchId: watch.id } }));
     await marked.filter({ hasText: "7.1" }).waitFor();
+    assert.equal(await count.textContent(), "No matches");
+    await expectLink("B2");
+    await query.press("Escape");
     if (await wrap.getAttribute("aria-pressed") !== "true") await hit(wrap);
     const scroller = pane.locator(".table-scroll");
     assert(await scroller.evaluate(el => el.firstElementChild.getBoundingClientRect().width < el.clientWidth &&
