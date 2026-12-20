@@ -121,28 +121,55 @@ fn code_parts(
         keep(start..start + value.len(), value);
         return;
     }
-    // The parser can also remove container prefixes from multiline code.
-    let normalized = literal.replace(['\r', '\n'], " ");
-    let pad = usize::from(
-        normalized
-            .strip_prefix(' ')
-            .and_then(|s| s.strip_suffix(' '))
-            == Some(value),
-    );
-    if normalized.get(pad..normalized.len() - pad) != Some(value) {
+    // Block quotes and list indentation can disappear between words in multiline code.
+    let separators = [' ', '\t', '\r', '\n', '>'];
+    let words = literal.split(separators).filter(|word| !word.is_empty());
+    if !words
+        .clone()
+        .eq(value.split(separators).filter(|word| !word.is_empty()))
+    {
         keep(inner, value);
         return;
     }
-    let start = inner.start + pad;
-    let end = inner.end - pad;
-    let mut pos = start;
-    for (offset, _) in source[start..end].match_indices(['\r', '\n']) {
-        let newline = start + offset;
-        keep(pos..newline, &source[pos..newline]);
-        pos = newline + 1;
-        keep(newline..pos, " ");
+    let mut raw = inner.start;
+    let mut shown = 0;
+    for word in words {
+        let start = inner.end - source[raw..inner.end].trim_start_matches(separators).len();
+        let at = value.len() - value[shown..].trim_start_matches(separators).len();
+        keep_code_separator(source, raw..start, &value[shown..at], keep);
+        raw = start + word.len();
+        keep(start..raw, word);
+        shown = at + word.len();
     }
-    keep(pos..end, &source[pos..end]);
+    keep_code_separator(source, raw..inner.end, &value[shown..], keep);
+}
+
+fn keep_code_separator(
+    source: &str,
+    span: Range<usize>,
+    projected: &str,
+    keep: &mut impl FnMut(Range<usize>, &str),
+) {
+    let raw = &source[span.clone()];
+    if raw.ends_with(projected) {
+        keep(span.end - projected.len()..span.end, projected);
+    } else if raw.starts_with(projected) {
+        keep(span.start..span.start + projected.len(), projected);
+    } else if raw.len() == projected.len()
+        && raw
+            .bytes()
+            .zip(projected.bytes())
+            .all(|(a, b)| a == b || (matches!(a, b'\r' | b'\n') && b == b' '))
+    {
+        for index in 0..projected.len() {
+            keep(
+                span.start + index..span.start + index + 1,
+                &projected[index..index + 1],
+            );
+        }
+    } else {
+        keep(span, projected);
+    }
 }
 
 #[cfg(test)]
@@ -186,6 +213,17 @@ mod tests {
             }
             assert_eq!(String::from_utf16(&units).unwrap(), expected, "{source:?}");
             assert_eq!(user_link_labels(Cow::Borrowed(source)), expected);
+        }
+        let quoted = "> [`tide\n> blue\n> reef`](p)";
+        let edits = user_search_edits(quoted);
+        assert_eq!(user_link_labels(Cow::Borrowed(quoted)), "> tide blue reef");
+        for word in ["tide", "blue", "reef"] {
+            let start = quoted.find(word).unwrap();
+            assert!(
+                edits
+                    .iter()
+                    .all(|edit| edit.end <= start || start + word.len() <= edit.start)
+            );
         }
         let edits = user_search_edits("🎣 [&amp;](p)");
         assert_eq!(
