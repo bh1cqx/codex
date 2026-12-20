@@ -193,11 +193,20 @@ fn message_query(text: &str) -> Result<String, String> {
     }
 }
 
-fn single_line(text: &str) -> String {
+pub(super) fn single_line(text: &str) -> String {
     sanitize_terminal_text(text.into()).replace(['\n', '\t', '\u{2028}', '\u{2029}'], " ")
 }
 
-fn write_json_line(mut out: impl Write, row: &SavedSessionRow) -> std::io::Result<()> {
+pub(super) fn utc_timestamp(seconds: i64) -> String {
+    DateTime::from_timestamp(seconds, 0)
+        .map(|t| t.format("%Y-%m-%d %H:%M:%S").to_string())
+        .unwrap_or_else(|| seconds.to_string())
+}
+
+pub(super) fn write_json_line(
+    mut out: impl Write,
+    row: &impl serde::Serialize,
+) -> std::io::Result<()> {
     serde_json::to_writer(&mut out, row)?;
     writeln!(out)?;
     out.flush()
@@ -227,9 +236,7 @@ fn write_rows(
                 SavedSessionSort::Updated => row.updated_at,
                 SavedSessionSort::Created => row.created_at,
             };
-            let time = DateTime::from_timestamp(timestamp, 0)
-                .map(|t| t.format("%Y-%m-%d %H:%M:%S").to_string())
-                .unwrap_or_else(|| timestamp.to_string());
+            let time = utc_timestamp(timestamp);
             let title = row
                 .name
                 .as_deref()
