@@ -293,6 +293,7 @@ function childTarget(target, path) {
   delete child.lineHash;
   delete child.fromPreview;
   delete child.anchor;
+  delete child.cell;
   delete child.audioTime;
   delete child.folderPage;
   delete child.folderFilter;
@@ -1028,10 +1029,12 @@ export function installFilePreview({
   const goTo = $("goto"),
     lineForm = $("line-form"),
     lineInput = $("line-input"),
+    cellInput = $("cell-input"),
     byteInput = $("byte-input"),
     headingFilter = $("heading-filter"),
     headingSelect = $("heading-select"),
     goMode = $("goto-mode");
+  const goInputs = { heading: headingFilter, cell: cellInput, line: lineInput, position: byteInput };
   const more = $("more"), findMore = $("find-more"), positionButton = $("position");
   const previousSection = $("text-previous"), nextSection = $("text-next"), sectionEnd = $("text-end");
   function setMoreDisabled(disabled) {
@@ -1052,6 +1055,20 @@ export function installFilePreview({
     const limit = nextTextLimit(source, maxTextBytes);
     if (limit > (position.previewBytes ?? initialTextBytes)) return limit;
   }
+  const renderedTables = new WeakMap();
+  function lookupTableCell(coordinate, root = pane) {
+    const { cell, row, column } = coordinate;
+    const record = root.querySelector(".table-scroll > table")?.rows[row - 1];
+    const field = record?.cells[column - 1];
+    if (field) return { field };
+    if (record) {
+      const count = record.cells.length;
+      return { error: `Cell ${cell} does not exist. Record ${row} has ${count} ${count === 1 ? "field" : "fields"}.` };
+    }
+    if (source.truncated)
+      return { error: `Cell ${cell} is outside the complete records in this preview.`, previewBytes: linkedTextLimit(current) };
+    return { error: `Cell ${cell} is outside this table.` };
+  }
   function textLimitForLocation(position, span) {
     if (!position?.line || position.lineHash === "") return;
     const limit = linkedTextLimit(position);
@@ -1071,6 +1088,8 @@ export function installFilePreview({
     if (excerptPosition(current) || panel.hasAttribute("data-checking-owner")) return false;
     let previewBytes;
     if (mode === "source") previewBytes = textLimitForLocation(current);
+    else if (current?.cell && !$("goto-cell").hidden)
+      previewBytes = lookupTableCell(parseTableCell(current.cell)).previewBytes;
     else if (current?.anchor && source?.kind === "text" &&
         previewLanguage(source.name)[1] === "markdown" && !headingForAnchor(current.anchor)) {
       previewBytes = linkedTextLimit(current);
@@ -1092,13 +1111,13 @@ export function installFilePreview({
   more.onclick = () => readMoreText(nextTextLimit());
   positionButton.onclick = () => {
     if (current && connected !== false)
-      navigate({ ...current, textPage: undefined, previewPosition: excerptPosition(current) ? undefined : "end" });
+      navigate({ ...current, cell: undefined, textPage: undefined, previewPosition: excerptPosition(current) ? undefined : "end" });
   };
-  sectionEnd.onclick = () => navigate({ ...current, textPage: undefined, previewPosition: "end" });
+  sectionEnd.onclick = () => navigate({ ...current, cell: undefined, textPage: undefined, previewPosition: "end" });
   for (const [button, direction] of [[previousSection, "previous"], [nextSection, "next"]]) {
     button.onclick = () => {
       const cursor = source?.textPage?.[direction];
-      if (cursor && connected !== false) navigate({ ...current, previewPosition: undefined, textPage: cursor });
+      if (cursor && connected !== false) navigate({ ...current, cell: undefined, previewPosition: undefined, textPage: cursor });
     };
   }
   function atBottom() {
@@ -1249,16 +1268,18 @@ export function installFilePreview({
   };
 
   function setGoMode(selected) {
-    for (const name of ["heading", "line", "position"])
+    for (const name of Object.keys(goInputs))
       $("goto-" + name).setAttribute("aria-pressed", String(name === selected));
     $("line-label").hidden = lineInput.hidden = selected !== "line";
+    $("cell-label").hidden = cellInput.hidden = selected !== "cell";
     $("byte-label").hidden = byteInput.hidden = selected !== "position";
     $("heading-label").hidden = headingSelect.hidden = headingFilter.hidden = selected !== "heading";
     $("line-submit").disabled = selected === "heading" && !headingSelect.value;
     $("line-error").textContent = "";
     lineInput.removeAttribute("aria-invalid");
+    cellInput.removeAttribute("aria-invalid");
     byteInput.removeAttribute("aria-invalid");
-    const input = selected === "line" ? lineInput : selected === "position" ? byteInput : headingFilter;
+    const input = goInputs[selected];
     input.focus();
     if (input !== headingFilter) input.select();
   }
@@ -1290,14 +1311,15 @@ export function installFilePreview({
     if (open) {
       setFind(false);
       lineInput.value = current?.line && !excerptPosition(current) ? locationText(current) : "";
+      cellInput.value = current?.cell ?? "";
       byteInput.value = "";
       headingFilter.value = "";
       if (headings.length) fillHeadings(headingForAnchor(current?.anchor));
-      setGoMode(numeric || !headings.length ? "line" : "heading");
+      setGoMode(!$("goto-cell").hidden ? "cell" : numeric || !headings.length ? "line" : "heading");
     } else if (restoreFocus) goTo.focus({ preventScroll: true });
   }
   goTo.onclick = () => setLineForm(lineForm.hidden, false, false);
-  for (const name of ["heading", "line", "position"])
+  for (const name of Object.keys(goInputs))
     $("goto-" + name).onclick = () => setGoMode(name);
   headingFilter.oninput = () => {
     fillHeadings(undefined, true);
@@ -1311,6 +1333,26 @@ export function installFilePreview({
   lineForm.onsubmit = (event) => {
     event.preventDefault();
     if (source?.kind !== "text") return;
+    if (!cellInput.hidden) {
+      const coordinate = parseTableCell(cellInput.value);
+      const location = coordinate ? lookupTableCell(coordinate) : { error: "Enter a cell such as B12 or AA2." };
+      if (location.error && !location.previewBytes) {
+        $("line-error").textContent = location.error;
+        cellInput.setAttribute("aria-invalid", "true");
+        cellInput.focus();
+        return;
+      }
+      setLineForm(false, true);
+      if (current.cell === coordinate.cell && location.field) {
+        location.field.focus({ preventScroll: true });
+        location.field.scrollIntoView({ block: "center", inline: "nearest" });
+      } else {
+        const target = { ...childTarget(current, current.path), cell: coordinate.cell };
+        if (location.previewBytes) target.previewBytes = location.previewBytes;
+        navigate(target);
+      }
+      return;
+    }
     if (!byteInput.hidden) {
       if (!source.textPage) return;
       const position = parseFilePosition(byteInput.value, source);
@@ -1323,7 +1365,7 @@ export function installFilePreview({
       setLineForm(false, true);
       if (excerptPosition(current) === excerptPosition(position))
         pane.scroll(0, position.previewPosition === "end" ? pane.scrollHeight : 0);
-      else navigate({ ...current, textPage: position.textPage, previewPosition: position.previewPosition });
+      else navigate({ ...current, cell: undefined, textPage: position.textPage, previewPosition: position.previewPosition });
       return;
     }
     if (!headingSelect.hidden) {
@@ -1579,6 +1621,7 @@ export function installFilePreview({
       : current;
   }
   function playbackTarget(target) {
+    if (target.cell && $("goto-cell").hidden) target = { ...target, cell: undefined };
     const player = pane.querySelector(":scope > audio");
     return player?.readyState >= 1
       ? { ...target, audioTime: Math.round(player.currentTime * 1000) / 1000 || undefined }
@@ -1720,15 +1763,25 @@ export function installFilePreview({
     const [name, syntax] = previewLanguage(data.name);
     const markdown = data.kind === "text" && !partial && syntax === "markdown";
     const delimiter = data.kind === "text" && !partial && /\.(csv|tsv)$/i.exec(data.name)?.[1].toLowerCase();
+    const previous = pane.firstElementChild;
+    const cachedTable = renderedTables.get(previous);
+    const reuseTable = cachedTable?.data === data;
     const table = delimiter && mode === "rendered" &&
-      previewDelimitedTable(data.text, delimiter === "csv" ? "," : "\t", data.truncated);
+      (reuseTable ? cachedTable : previewDelimitedTable(data.text, delimiter === "csv" ? "," : "\t", data.truncated));
+    const showTable = table && !table.error;
+    const coordinate = parseTableCell(position.cell);
+    $("goto-cell").hidden = !showTable;
+    if (coordinate && showTable) {
+      linkButton.title = `Copy link to cell ${coordinate.cell}`;
+      linkButton.setAttribute("aria-description", linkButton.title);
+    }
     const jsonLines = name === "JSON lines";
     const json = data.kind === "text" && syntax === "json" && (!partial || jsonLines);
     const formatted = json && mode === "rendered" &&
       previewFormattedJson(data.text, jsonLines, data.truncated, partial ? data.startsMidLine : undefined,
         section ? data.endsMidLine : undefined);
     const showFormatted = formatted && !formatted.error;
-    if (table?.error) mode = "source";
+    if (table?.error && !coordinate) mode = "source";
     if ((data.kind === "text" && (data.text || section)) ||
         (data.kind === "directory" && data.entries.length)) {
       const label = data.kind === "directory" ? (paging || page?.filter ? "Find on this page" : "Find in folder") : "Find in file";
@@ -1779,13 +1832,14 @@ export function installFilePreview({
     $("modes").hidden = !markdown && !delimiter && !json;
     $("modes").setAttribute("aria-label", json ? "JSON display" : markdown ? "Markdown display" : "Table display");
     $("rendered").textContent = json ? "Formatted" : delimiter ? "Table" : "Preview";
-    const rendered = mode === "rendered" && !formatted?.error;
+    const rendered = mode === "rendered" && !formatted?.error && !table?.error;
     $("source").setAttribute("aria-pressed", String(!rendered));
     $("rendered").setAttribute("aria-pressed", String(rendered));
     if (formatted?.error) notes.push(`${formatted.error} Showing Source.`);
     if (formatted?.partial) notes.push("Formatted view shows complete records only.");
     if (table?.error) notes.push(`${table.error} Showing Source.`);
     if (table?.partial) notes.push("Table shows complete records only.");
+    if (coordinate && !showTable) notes.push(`Cell ${coordinate.cell} is unavailable in this preview.`);
     $("download").hidden = false;
     $("download").title = $("download-label").textContent =
       data.kind === "directory" ? "Download folder" : "Download file";
@@ -1863,9 +1917,28 @@ export function installFilePreview({
         player.src = data.dataUrl;
         body = player;
       }
-    } else if (table && mode === "rendered") {
-      body = table.rows.length ? delimitedTable(table.rows, data.name)
-        : node("p", "preview-empty", table.partial ? "No complete records in this preview." : "This file is empty.");
+    } else if (showTable) {
+      if (reuseTable) {
+        body = previous;
+        const old = body.querySelector("td[data-cell-target]");
+        if (old && old.dataset.cellTarget !== coordinate?.cell) {
+          old.removeAttribute("tabindex");
+          old.removeAttribute("aria-description");
+          delete old.dataset.cellTarget;
+        }
+      } else {
+        body = table.rows.length ? delimitedTable(table.rows, data.name)
+          : node("p", "preview-empty", table.partial ? "No complete records in this preview." : "This file is empty.");
+      }
+      if (coordinate) {
+        const { field, error } = lookupTableCell(coordinate, body);
+        if (field) {
+          field.tabIndex = -1;
+          field.dataset.cellTarget = coordinate.cell;
+          field.setAttribute("aria-description", `Cell ${coordinate.cell}`);
+          notes.push(`Cell ${coordinate.cell}.`);
+        } else notes.push(error);
+      }
     } else if (markdown && mode === "rendered") {
       body = renderMarkdown(data.text, { ...target, truncated: data.truncated });
       if (!data.text) body = node("p", "preview-empty", "This file is empty.");
@@ -1892,15 +1965,13 @@ export function installFilePreview({
         body = node("p", "preview-empty", showFormatted && data.text ? "No JSON records in this preview."
           : section && data.size ? "No text in this section." : "This file is empty.");
     }
-    const previous = pane.firstElementChild;
-    if (
-      restore &&
-      updateMarkdownChildren &&
-      previous?.matches(".rich") &&
-      body.matches(".rich")
-    )
-      updateMarkdownChildren(previous, body);
-    else pane.replaceChildren(body);
+    if (body !== previous) {
+      if (restore && updateMarkdownChildren && previous?.matches(".rich") && body.matches(".rich"))
+        updateMarkdownChildren(previous, body);
+      else pane.replaceChildren(body);
+    }
+    if (showTable) renderedTables.set(pane.firstElementChild, { data, partial: table.partial });
+    if (coordinate && showTable) destination = pane.querySelector("td[data-cell-target]");
     headings = markdown && mode === "rendered" ? previewHeadings(pane) : [];
     if (!requested && markdown && mode === "rendered" && current.anchor) {
       destination = headingForAnchor(current.anchor)?.node;
@@ -1909,8 +1980,8 @@ export function installFilePreview({
     }
     $("goto-heading").hidden = !headings.length;
     $("goto-position").hidden = !textPage;
-    goMode.hidden = !headings.length && !textPage;
-    const goLabel = textPage
+    goMode.hidden = !headings.length && !textPage && !showTable;
+    const goLabel = showTable ? (textPage ? "Go to cell, line or file position" : "Go to cell or line") : textPage
       ? (headings.length ? "Go to line, heading or file position" : "Go to line or file position")
       : (headings.length ? "Go to line or heading" : "Go to line");
     goTo.setAttribute("aria-label", goLabel);
@@ -1931,7 +2002,7 @@ export function installFilePreview({
           $("line-error").textContent =
             "Headings changed. Choose a heading again.";
       }
-      if ((!headings.length && !headingSelect.hidden) || (!textPage && !byteInput.hidden))
+      if ((!headings.length && !headingSelect.hidden) || (!textPage && !byteInput.hidden) || (!showTable && !cellInput.hidden))
         setGoMode("line");
     }
     notice(notes.join(" "));
@@ -1941,6 +2012,7 @@ export function installFilePreview({
       });
     } else pane.scroll(0, ending ? pane.scrollHeight : 0);
     keepPreviewFocus();
+    if (revealTarget && coordinate && lineForm.hidden && findForm.hidden) destination?.focus({ preventScroll: true });
     if (revealTarget) destination?.scrollIntoView({ block: "center", inline: "nearest" });
     const refreshFind = () => {
       const previousText = searchBody?.text;
@@ -1987,6 +2059,7 @@ export function installFilePreview({
       current?.endColumn !== target.endColumn ||
       current?.lineHash !== target.lineHash ||
       current?.anchor !== target.anchor ||
+      current?.cell !== target.cell ||
       current?.audioTime !== target.audioTime;
     if (panel.open && sameFile && !changingExcerpt) {
       const changedLimit = current.previewBytes !== target.previewBytes;
@@ -1998,7 +2071,7 @@ export function installFilePreview({
         setLineForm(false);
         if (!excerptPosition(target)) {
           if (target.line || target.lineHash !== undefined) mode = "source";
-          else if (target.anchor) mode = "rendered";
+          else if (target.anchor || target.cell) mode = "rendered";
         }
         resume = null;
         rendered = render();
@@ -2017,6 +2090,7 @@ export function installFilePreview({
     setLineForm(false);
     headings = [];
     headingSelect.replaceChildren();
+    $("goto-cell").hidden = true;
     goTo.hidden = true;
     more.hidden = true;
     positionButton.hidden = !changingExcerpt && !excerptPosition(target);
@@ -2037,7 +2111,7 @@ export function installFilePreview({
       paintFind(false);
     } else hideFind();
     if (!excerptPosition(target) && (target.line || target.lineHash !== undefined)) mode = "source";
-    else if (!changingExcerpt || (!excerptPosition(target) && target.anchor)) mode = "rendered";
+    else if (!changingExcerpt || (!excerptPosition(target) && (target.anchor || target.cell))) mode = "rendered";
     syncWorktree();
     const name = target.path.replace(/\/+$/, "").split("/").at(-1) || "/";
     $("title").textContent = name;
@@ -2097,7 +2171,7 @@ export function installFilePreview({
         )
           throw new Error("The host returned an invalid preview.");
         if (!source || !samePreview(source, data)) {
-          const checkLocation = !source || data.textPreviewBytes !== source.textPreviewBytes;
+          const checkLocation = !source || current.cell || data.textPreviewBytes !== source.textPreviewBytes;
           const restore = source ? readingPlace(pane, true, scrolledBlock) : resume;
           const expanding = source?.truncated === true && data.textPreviewBytes > source.textPreviewBytes;
           const revealMatch = (!restore && !request.textPage) || (expanding && !matches.starts.length);
@@ -2108,6 +2182,7 @@ export function installFilePreview({
           const missingLocation = current.line && (!mark ||
             ((current.column || current.endColumn) && !mark.classList.contains("preview-column-target")));
           const revealTarget = !restore || (expanding && (missingLocation ||
+              (current.cell && !pane.querySelector("td[data-cell-target]")) ||
               (current.anchor && !headingForAnchor(current.anchor))));
           source = data;
           problem();
@@ -2136,6 +2211,7 @@ export function installFilePreview({
         hideFind();
         headings = [];
         headingSelect.replaceChildren();
+        $("goto-cell").hidden = true;
         notice(current.lineHash === undefined || excerptPosition(current) ? "" : selectionNotice);
         setLineForm(false);
         syncWorktree();
@@ -2303,7 +2379,8 @@ export function installFilePreview({
     const restore = alternatePosition;
     alternatePosition = readingPlace(pane, false, scrolledBlock);
     mode = nextMode;
-    render(restore, true);
+    if (current.cell && mode === "source") navigate({ ...current, cell: undefined }, true);
+    else render(restore, true);
   }
   $("source").onclick = () => switchMode("source");
   $("rendered").onclick = () => switchMode("rendered");
