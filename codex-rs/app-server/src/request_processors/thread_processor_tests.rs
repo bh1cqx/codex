@@ -649,6 +649,31 @@ mod thread_processor_behavior_tests {
     }
 
     #[test]
+    fn legacy_page_keeps_review_context_outside_the_requested_turn() {
+        let turns: Vec<Turn> = serde_json::from_value(json!([
+            {"id":"early","status":"completed","items":[{"type":"enteredReviewMode","id":"review","review":"check"}]},
+            {"id":"latest","status":"completed","items":[{"type":"agentMessage","id":"reply","text":"done"}]}
+        ])).unwrap();
+        let page = build_thread_turns_page_response(
+            turns,
+            ThreadTurnsPageOptions {
+                cursor: None,
+                limit: Some(1),
+                sort_direction: SortDirection::Desc,
+                items_view: TurnItemsView::NotLoaded,
+            },
+        )
+        .unwrap();
+        assert_eq!(page.has_review_history, Some(true));
+        let [row] = page.data.as_slice() else {
+            panic!("expected one turn")
+        };
+        assert_eq!(row.turn.id, "latest");
+        assert_eq!(row.turn.items_view, TurnItemsView::NotLoaded);
+        assert!(row.turn.items.is_empty());
+    }
+
+    #[test]
     fn legacy_turn_cursors_distinguish_repeated_ids_in_both_directions() {
         let turns: Vec<Turn> = ["first", "reused", "reused", "last"]
             .into_iter()
