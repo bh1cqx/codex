@@ -201,6 +201,7 @@
   border-radius: 5px;
 }
 #file-preview-line-input,
+#file-preview-cell-input,
 #file-preview-byte-input {
   min-width: 0;
   padding: 4px 6px;
@@ -240,6 +241,7 @@
     font-family: var(--mono);
   }
   #file-preview-line-input,
+  #file-preview-cell-input,
   #file-preview-byte-input,
   #file-preview-heading-filter,
   #file-preview-query,
@@ -332,6 +334,10 @@
 .preview-table td {
   white-space: pre;
   font-variant-numeric: tabular-nums;
+}
+.preview-table td[data-cell-target] {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
 }
 #file-preview[data-wrap] .preview-table td {
   white-space: pre-wrap;
@@ -627,6 +633,7 @@ saved-image-loader:not([hidden]) {
 }
 @media (pointer: coarse), (max-width: 760px) {
   #file-preview button:not(.copy-code),
+  #file-preview-cell-input,
   #file-preview-byte-input,
   #file-preview-heading-select,
   #file-preview-up,
