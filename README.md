@@ -349,7 +349,7 @@ Choose **Copy** on a code or diff block to copy its contents. If the browser can
 
 To save a conversation, choose **Session actions → Export conversation** or enter `/export`. Leave **Latest turns** blank for the full conversation or enter a count for the most recent turns. Choose **Prepare Markdown**, then **Copy Markdown** or **Download Markdown**. The export keeps the selected turns in chronological order and labels image attachments. Full downloads use `codex-session-<thread ID>.md`, and limited downloads add `-last-<count>` before the extension.
 
-From a shell, run `ccx sessions` to list the 25 most recently updated saved sessions. Use `--search TEXT` to filter by title, `--archived` to browse archived sessions, and `--limit N` or `--all` to change how many rows you get. `--json` writes an array of session IDs, names, previews, update times, working directories and sources. The `updatedAt` field is in Unix seconds. On older servers, sessions from different sources updated within the same second can appear in a different order.
+From a shell, run `ccx sessions` to list the 25 most recently updated saved sessions. Use `--search TEXT` to filter by title, `--archived` to browse archived sessions, and `--limit N` or `--all` to change how many rows you get. `--json` writes an array of session IDs, names, previews, creation and update times, working directories and sources. The `createdAt` and `updatedAt` fields are in Unix seconds.
 
 Use `ccx sessions --source exec --source app-server` to find sessions from either source. Choose `cli` or `vscode` for one client, or `interactive` for CLI, VS Code, Atlas and ChatGPT sessions. Source filters also work with archived sessions, title searches and message searches.
 
@@ -357,7 +357,7 @@ Use `ccx sessions --git-branch feature/notes` to find sessions recorded on that 
 
 For scripts, `ccx sessions --all --jsonl` writes one JSON object per match as pages arrive. An empty result writes nothing. If a later page fails, the command exits with an error and the lines already written stay on stdout.
 
-Run `ccx sessions --archived --oldest-first --limit 5` to list the five least recently updated archived sessions. Title and message searches also accept `--oldest-first`. Older servers whose catalogs mix second and millisecond timestamps can misorder or skip sessions when paging in either direction.
+Run `ccx sessions --archived --oldest-first --limit 5` to list the five least recently updated archived sessions. Use `--sort created` to order by creation time. For example, `ccx sessions --sort created --oldest-first --limit 5` lists the five earliest sessions. Both sort orders work with title and message searches. The `--since` and `--before` options always filter the last update. Older servers that expose only whole seconds can order same-second results from different sources differently. Older catalogs with mixed second and millisecond storage can misorder or skip results when paging.
 
 Run `ccx export "Session name" > conversation.md` to save the same Markdown. Add `--last-turns 3` to export the three most recent saved turns in chronological order. You can use a session UUID or an exact name, including for archived sessions. Use the UUID when several sessions share a name. Both `ccx sessions` and `ccx export` accept `--remote` to read from the selected server.
 
