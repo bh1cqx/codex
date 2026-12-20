@@ -146,23 +146,9 @@ async fn matched_turn(
 }
 
 fn contains_excerpt(text: &str, hit: &ThreadSearchOccurrence) -> bool {
-    let snippet = hit.snippet.as_str();
-    if text == snippet {
-        return true;
-    }
-    // The search endpoint adds these markers outside the UTF-16 match range when it clips context.
-    let tail = snippet
-        .strip_prefix("... ")
-        .filter(|_| hit.snippet_match_range.start >= 4);
-    let head = snippet.strip_suffix(" ...").filter(|_| {
-        hit.snippet_match_range.end as usize <= snippet.encode_utf16().count().saturating_sub(4)
-    });
-    tail.is_some_and(|tail| text.ends_with(tail))
-        || head.is_some_and(|head| text.starts_with(head))
-        || (tail.is_some()
-            && head
-                .and_then(|head| head.strip_prefix("... "))
-                .is_some_and(|middle| text.contains(middle)))
+    crate::session_find_command::snippet_match_bytes(hit).is_some_and(|matched| {
+        codex_thread_store::search_excerpt_matches(text, &hit.snippet, matched)
+    })
 }
 
 #[cfg(test)]
@@ -172,21 +158,38 @@ mod tests {
 
     #[test]
     fn clipped_search_context_must_still_belong_to_the_selected_message() {
-        let mut hit = ThreadSearchOccurrence {
-            turn_id: "t".into(),
-            item_id: "i".into(),
-            role: None,
-            snippet: "... 🌊tide ...".into(),
-            snippet_match_range: ThreadSearchTextRange { start: 6, end: 10 },
-            turn_cursor: "anchor".into(),
+        let hit = |snippet: &str| {
+            let before = snippet.find("tide").unwrap();
+            let start = snippet[..before].encode_utf16().count() as u32;
+            ThreadSearchOccurrence {
+                turn_id: "t".into(),
+                item_id: "i".into(),
+                role: None,
+                snippet: snippet.into(),
+                snippet_match_range: ThreadSearchTextRange {
+                    start,
+                    end: start + 4,
+                },
+                turn_cursor: "anchor".into(),
+            }
         };
-        assert!(contains_excerpt("before 🌊tide after", &hit));
-        assert!(!contains_excerpt("before 🌊gone after", &hit));
-        hit.snippet_match_range = ThreadSearchTextRange { start: 0, end: 3 };
-        assert!(contains_excerpt("... 🌊tide after", &hit));
-        assert!(!contains_excerpt("before 🌊tide after", &hit));
-        hit.snippet = "🌊tide".into();
-        assert!(contains_excerpt("🌊tide", &hit));
-        assert!(!contains_excerpt("another tide", &hit));
+        for (snippet, edited) in [
+            ("... tide", "new tide"),
+            ("tide ...", "tide changed"),
+            ("... 🌊tide ...", "before 🌊tide after"),
+        ] {
+            assert!(contains_excerpt(snippet, &hit(snippet)));
+            assert!(!contains_excerpt(edited, &hit(snippet)));
+        }
+        let left = "🌊".repeat(49);
+        let right = "🐚".repeat(96);
+        for (prefix, suffix) in [("... ", ""), ("", " ..."), ("... ", " ...")] {
+            let body = format!("{left}tide{right}");
+            let hit = hit(&format!("{prefix}{body}{suffix}"));
+            let before = if prefix.is_empty() { "" } else { "before" };
+            let after = if suffix.is_empty() { "" } else { "after" };
+            assert!(contains_excerpt(&format!("{before}{body}{after}"), &hit));
+            assert!(!contains_excerpt(&body, &hit));
+        }
     }
 }
