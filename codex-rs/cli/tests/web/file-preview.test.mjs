@@ -335,3 +335,29 @@ test("invalid quoting and delimiter-heavy previews fall back to Source", () => {
     assert.ok(previewDelimitedTable(text, ",").error);
   assert.ok(previewDelimitedTable(",".repeat(131072), ",", true).error);
 });
+
+test("the table field limit keeps complete records, including trailing empty fields", () => {
+  for (const delimiter of [",", "\t"]) {
+    const record = delimiter.repeat(9999);
+    for (const ending of ["", "\r\n"]) {
+      const table = previewDelimitedTable(record + ending, delimiter);
+      assert.equal(table.rows.length, 1);
+      assert.equal(table.rows[0].length, 10000);
+      assert.ok(!table.limited);
+    }
+    for (const [ending, truncated] of [["\r\nnext", false], ["\r\n", true]]) {
+      const table = previewDelimitedTable(record + ending, delimiter, truncated);
+      assert.equal(table.limited, true);
+      assert.equal(table.rows.length, 1);
+      assert.equal(table.rows[0].length, 10000);
+    }
+    assert.ok(previewDelimitedTable(record + delimiter, delimiter).error);
+
+    const prefix = `"first\r\nrecord"${delimiter}01\r\n`;
+    for (const truncated of [false, true]) {
+      assert.deepEqual(previewDelimitedTable(prefix + delimiter.repeat(9998), delimiter, truncated), {
+        rows: [["first\r\nrecord", "01"]], limited: true,
+      });
+    }
+  }
+});
