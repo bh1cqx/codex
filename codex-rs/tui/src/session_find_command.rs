@@ -3,6 +3,7 @@
 use std::collections::HashMap;
 use std::collections::HashSet;
 use std::io;
+use std::num::NonZeroUsize;
 use std::ops::ControlFlow;
 
 use crate::app_server_session::AppServerSession;
@@ -13,6 +14,7 @@ use crate::session_archive_commands::SessionCommand;
 use crate::session_archive_commands::start_app_server_for_session_command;
 use codex_app_server_client::TypedRequestError;
 use codex_app_server_protocol::ClientRequest;
+use codex_app_server_protocol::Thread;
 use codex_app_server_protocol::ThreadHistoryMode;
 use codex_app_server_protocol::ThreadItemEntry;
 use codex_app_server_protocol::ThreadItemsReadParams;
@@ -37,15 +39,7 @@ pub async fn visit_saved_occurrences(
     options: SessionArchiveCommandOptions,
     visit: impl FnMut(ThreadSearchOccurrence) -> io::Result<ControlFlow<()>>,
 ) -> Result<()> {
-    ensure!(
-        !search_term.trim().is_empty(),
-        "Provide text to search in the saved conversation."
-    );
-    let home = find_codex_home().wrap_err("failed to find Codex home")?;
-    let mut server =
-        start_app_server_for_session_command(options, home.to_path_buf(), SessionCommand::List)
-            .await?;
-    let thread = read_saved_session(&mut server, home.as_path(), target).await?;
+    let (mut server, thread) = open_search(target, search_term, options).await?;
     read_pages(
         &mut server,
         &thread.id,
@@ -56,6 +50,72 @@ pub async fn visit_saved_occurrences(
         visit,
     )
     .await
+}
+
+/// Export the turn containing the one-based occurrence in the same order as the search listing.
+pub async fn export_saved_occurrence(
+    target: &str,
+    search_term: &str,
+    role: Option<ThreadSearchRole>,
+    ordinal: NonZeroUsize,
+    options: SessionArchiveCommandOptions,
+) -> Result<String> {
+    let (mut server, thread) = open_search(target, search_term, options).await?;
+    crate::session_export_command::export_occurrence(
+        &mut server,
+        &thread,
+        search_term,
+        role,
+        ordinal,
+    )
+    .await
+}
+
+async fn open_search(
+    target: &str,
+    search_term: &str,
+    options: SessionArchiveCommandOptions,
+) -> Result<(AppServerSession, Thread)> {
+    ensure!(
+        !search_term.trim().is_empty(),
+        "Provide text to search in the saved conversation."
+    );
+    let home = find_codex_home().wrap_err("failed to find Codex home")?;
+    let mut server =
+        start_app_server_for_session_command(options, home.to_path_buf(), SessionCommand::List)
+            .await?;
+    let thread = read_saved_session(&mut server, home.as_path(), target).await?;
+    Ok((server, thread))
+}
+
+pub(super) async fn nth_occurrence(
+    server: &mut AppServerSession,
+    thread: &Thread,
+    search_term: &str,
+    role: Option<ThreadSearchRole>,
+    ordinal: NonZeroUsize,
+) -> Result<ThreadSearchOccurrence> {
+    let mut count = 0;
+    let mut selected = None;
+    read_pages(
+        server,
+        &thread.id,
+        search_term,
+        role,
+        ordinal.get(),
+        thread.history_mode,
+        |hit| {
+            count += 1;
+            if count == ordinal.get() {
+                selected = Some(hit);
+            }
+            Ok(ControlFlow::Continue(()))
+        },
+    )
+    .await?;
+    selected.ok_or_else(|| {
+        color_eyre::eyre::eyre!("Search match {ordinal} is out of range (found {count}).")
+    })
 }
 
 async fn read_pages(
