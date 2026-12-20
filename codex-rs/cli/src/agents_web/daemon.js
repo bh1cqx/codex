@@ -1166,7 +1166,7 @@ export function repeatedTurn(turn) {
 }
 
 export function turnViewId(turn) {
-  return turn?.[legacyAttempt] > 0 || turn?.id?.startsWith("\u001f")
+  return turn?.[legacyAttempt] || turn?.id?.startsWith("\u001f")
     ? "\u001f" + JSON.stringify([turn.id, turn[legacyAttempt] ?? 0])
     : turn?.id;
 }
@@ -2643,6 +2643,7 @@ export function createAgentClient({
   let catalogMessageExcerptsSupported = false;
   let itemTypesSupported = false;
   let acceptsSearchRole = true;
+  let legacySearchUnavailable = false;
   let previewQueue = [];
   let preferredPreviewIds,
     focusedPreviewId,
@@ -7828,6 +7829,7 @@ export function createAgentClient({
   }
 
   function clearThread() {
+    legacySearchUnavailable = false;
     newThreadSelection = undefined;
     modelRestoreSelection = undefined;
     receivedTrialTurn = false;
@@ -9079,8 +9081,13 @@ export function createAgentClient({
           const loaded = new Set(state.turns.map((turn) => turn.id));
           state.turns = [...older.filter((turn) => !loaded.has(turn.id)), ...state.turns];
         }
-        if (state.turns.some((turn) => turn.id === state.historyTurn?.id))
-          state.historyTurn = null;
+        const detached = state.historyTurn;
+        if (detached && state.turns.some((turn) => turn.id === detached.id)) {
+          const anchor = searchTurnCursor(detached);
+          if (!anchor || state.turns.some(turn => turn.id === detached.id && searchTurnCursor(turn) === anchor))
+            state.historyTurn = null;
+          else state.historyTurn = { ...detached, [legacyAttempt]: anchor };
+        }
         visitedHistoryCursors.add(cursor);
         olderCursor = page.nextCursor;
         state.hasOlderTurns = Boolean(olderCursor);
@@ -9191,7 +9198,10 @@ export function createAgentClient({
 
   function rememberSavedPage(page, cursor, sortDirection = "desc") {
     for (const [index, turn] of page.data.entries()) {
-      const location = { cursor, sortDirection, anchor: page.backwardsCursor, index };
+      const location = {
+        cursor, sortDirection, anchor: page.backwardsCursor, index,
+        inclusive: index === 0 ? page.backwardsCursor : null,
+      };
       if (Array.isArray(turn.items)) savedItemPages.set(turn.items, location);
       for (const item of turn.items ?? [])
         if (
@@ -9204,6 +9214,17 @@ export function createAgentClient({
     }
   }
 
+  function searchTurnCursor(turn) {
+    if (state.thread?.historyMode === "legacy")
+      return savedItemPages.get(turn?.items)?.inclusive;
+  }
+
+  function loadedSearchTurn({ turnId, turnCursor }) {
+    const matches = turn => turn?.id === turnId && (state.thread?.historyMode !== "legacy" ||
+      (turnCursor && searchTurnCursor(turn) === turnCursor));
+    return matches(state.historyTurn) ? state.historyTurn : state.turns.find(matches);
+  }
+
   function conversationPage(page, storage, deferOutput = true) {
     return storage !== "temporary" && daemonVersionAtLeast(daemonVersion, 178)
       ? {
@@ -9214,36 +9235,42 @@ export function createAgentClient({
       : page;
   }
 
+  async function savedAttemptCursor(threadId, turnId, location, current) {
+    let cursor = location.anchor;
+    if (location.index) {
+      const prefix = await request("thread/turns/list", {
+        threadId, cursor, sortDirection: location.sortDirection, limit: location.index, itemsView: "notLoaded",
+      });
+      current();
+      if (prefix.data?.length !== location.index || !prefix.nextCursor) return null;
+      cursor = prefix.nextCursor;
+    }
+    const row = await request("thread/turns/list", {
+      threadId, cursor, sortDirection: location.sortDirection, limit: 1, itemsView: "notLoaded",
+    });
+    current();
+    return row.data?.length === 1 && row.data[0].id === turnId ? row.backwardsCursor : null;
+  }
+
   async function readSavedTurn(threadId, turnId, projection, start, current) {
-    if (isRepeatedTurn(turnId)) {
-      const unavailable = "The daemon cannot distinguish this saved item’s turn. Reopen the session to refresh its history.";
+    const unavailable = "The daemon cannot distinguish this saved item’s turn. Reopen the session to refresh its history.";
+    let selected = start?.inclusive && start.cursor === start.inclusive ? start.inclusive : null;
+    if (!selected && isRepeatedTurn(turnId)) {
       const cursors = new Set();
-      let selected;
       for (const turn of state.turns.filter((turn) => turn.id === turnId)) {
         const location = savedItemPages.get(turn.items)
           ?? turn.items.map((item) => savedItemPages.get(item)).find(Boolean)
           ?? (turn === state.turns.at(-1) ? { index: 0, sortDirection: "desc" } : null);
         if (!location || (!location.anchor && turn !== state.turns.at(-1))) throw new Error(unavailable);
-        let cursor = location.anchor;
-        if (location.index) {
-          const prefix = await request("thread/turns/list", {
-            threadId, cursor, sortDirection: location.sortDirection,
-            limit: location.index, itemsView: "notLoaded",
-          });
-          current();
-          if (prefix.data?.length !== location.index || !prefix.nextCursor) throw new Error(unavailable);
-          cursor = prefix.nextCursor;
-        }
-        const row = await request("thread/turns/list", {
-          threadId, cursor, sortDirection: location.sortDirection, limit: 1, itemsView: "notLoaded",
-        });
-        current();
-        if (row.data?.[0]?.id !== turnId || !row.backwardsCursor || cursors.has(row.backwardsCursor))
+        const anchor = await savedAttemptCursor(threadId, turnId, location, current);
+        if (!anchor || cursors.has(anchor))
           throw new Error(unavailable);
-        cursors.add(row.backwardsCursor);
-        if (location === start) selected = row.backwardsCursor;
+        cursors.add(anchor);
+        if (location === start) selected = anchor;
       }
       if (!selected) throw new Error(unavailable);
+    }
+    if (selected) {
       const page = await request("thread/turns/list", {
         threadId, cursor: selected, sortDirection: "asc", limit: 1, itemsView: "full", ...projection,
       });
@@ -9804,11 +9831,16 @@ export function createAgentClient({
     );
   }
 
+  function supportsSavedMessageSearch() {
+    return supportsIndexedHistory() || (state.thread?.historyMode === "legacy" &&
+      !state.thread.ephemeral && activeSideStorage !== "temporary" && !legacySearchUnavailable);
+  }
+
   async function searchMessages(threadId, searchTerm, cursor, role = "all") {
     if (!["all", "agentMessage", "userMessage"].includes(role))
       throw new Error("Unknown message author filter.");
     const current = historyAccess(threadId);
-    if (!supportsIndexedHistory())
+    if (!supportsSavedMessageSearch())
       throw new Error("This session supports search in loaded turns.");
     savedSearchVisit ??= new AbortController();
     const { signal } = savedSearchVisit;
@@ -9816,21 +9848,36 @@ export function createAgentClient({
     const params = { threadId, searchTerm, cursor, limit: 25 };
     const requestedRole = { userMessage: "user", agentMessage: "assistant" }[role];
     if (requestedRole && acceptsSearchRole) params.role = requestedRole;
+    const legacy = state.thread.historyMode === "legacy";
     let page;
-    try {
-      page = await read("thread/searchOccurrences", params);
-    } catch (error) {
-      if (!params.role || error.code !== -32601 || error.message !== "Unsupported browser request") throw error;
-      current();
-      acceptsSearchRole = false;
-      delete params.role;
-      page = await read("thread/searchOccurrences", params);
+    for (;;) {
+      try {
+        page = await read("thread/searchOccurrences", params);
+        break;
+      } catch (error) {
+        current();
+        if (params.role && error.code === -32601 && error.message === "Unsupported browser request") {
+          acceptsSearchRole = false;
+          delete params.role;
+          continue;
+        }
+        if (legacy && !cursor && (error.code === -32601 || (error.code === -32600 &&
+            /unknown (variant|method)/i.test(error.message) && error.message.includes("thread/searchOccurrences")))) {
+          legacySearchUnavailable = true;
+          throw new Error("This daemon supports search in loaded turns for this session.");
+        }
+        throw error;
+      }
     }
     current();
+    if (legacy && (!Array.isArray(page?.data) || page.data.some(hit => !hit ||
+        [hit.turnId, hit.itemId, hit.turnCursor].some(id => typeof id !== "string" || !id.length))))
+      throw new Error("The daemon returned a saved match without its turn or message location.");
     if (role === "all" || !page.data.length) return page;
     const types = new Map();
     for (const hit of page.data) {
       if (hit.role != null) continue;
+      if (legacy) throw new Error("The daemon did not identify the author of this saved message.");
       if (!types.has(hit.turnId)) types.set(hit.turnId, new Map());
       const group = types.get(hit.turnId);
       if (group.has(hit.itemId)) continue;
@@ -9902,7 +9949,14 @@ export function createAgentClient({
     turnId,
     turnCursor,
     isCurrent = () => true,
+    itemId,
   ) {
+    const savedLegacy = turnCursor && state.thread?.historyMode === "legacy";
+    if (savedLegacy && state.connection !== "connected") {
+      const turn = loadedSearchTurn({turnId, turnCursor});
+      return hasLoadedHistory(threadId) && isCurrent() && Boolean(turn) &&
+        (!itemId || turn.items.some(item => item.id === itemId)) && turnViewId(turn);
+    }
     const earlier = turnId === state.historyTurn?.id || turnId === turnViewId(state.historyTurn);
     if (state.connection !== "connected")
       return Boolean(
@@ -9918,6 +9972,10 @@ export function createAgentClient({
       return isCurrent();
     };
     if (!turnId || !current()) return false;
+    if (savedLegacy) {
+      if (!supportsSavedMessageSearch()) return false;
+      return locateLegacySearchTurn(threadId, turnId, turnCursor, itemId, current);
+    }
     if (state.turns.some((turn) => turnViewId(turn) === turnId)) {
       state.historyTurn = null;
       changed();
@@ -9969,9 +10027,48 @@ export function createAgentClient({
     return true;
   }
 
+  async function locateLegacySearchTurn(threadId, turnId, turnCursor, itemId, current) {
+    const page = await request("thread/turns/list", {
+      threadId, cursor: turnCursor, limit: 1, sortDirection: "desc",
+      ...conversationPage({ itemsView: "full" }, activeSideStorage),
+    });
+    if (!current()) return false;
+    const target = page.data?.[0];
+    if (page.backwardsCursor !== turnCursor || page.data?.length !== 1 || target?.id !== turnId ||
+        !Array.isArray(target.items) || (target.itemsView && target.itemsView !== "full")) return false;
+    const message = itemId && target.items.find(item => item.id === itemId);
+    if (itemId && !["userMessage", "agentMessage"].includes(message?.type)) return false;
+    for (const turn of state.turns) {
+      if (turn.id !== turnId) continue;
+      const location = savedItemPages.get(turn.items);
+      if (location?.anchor && !location.inclusive) {
+        location.inclusive = await savedAttemptCursor(threadId, turnId, location, current);
+        if (!current()) return false;
+      }
+      if (location?.inclusive === turnCursor && state.turns.includes(turn)) {
+        if (message) {
+          const loaded = turn.items.find(item => item.id === itemId);
+          if (loaded?.type !== message.type || (message.type === "agentMessage"
+            ? message.text !== loaded.text || message.phase !== loaded.phase
+            : message.clientId !== loaded.clientId || fullCatalogMessageText(message) !== fullCatalogMessageText(loaded)))
+            return false;
+        }
+        state.historyTurn = null;
+        changed();
+        return turnViewId(turn);
+      }
+    }
+    rememberSavedPage(page, turnCursor);
+    const saved = safeTurnWithQuestions(target, null);
+    state.historyTurn = state.turns.some(turn => turn.id === turnId)
+      ? { ...saved, [legacyAttempt]: turnCursor } : saved;
+    changed();
+    return turnViewId(state.historyTurn);
+  }
+
   function safeQuestionItem(item, turnId) {
     if (!isQuestionOutput(item)) return item;
-    const observed = state.observedQuestions.find(
+    const observed = turnId && state.observedQuestions.find(
       (q) => q.turnId === turnId && q.callId === item.id,
     );
     if (observed) {
@@ -9985,8 +10082,12 @@ export function createAgentClient({
   }
 
   function safeTurn(turn) {
+    return safeTurnWithQuestions(turn, turn.id);
+  }
+
+  function safeTurnWithQuestions(turn, observedTurnId) {
     if (!turn.items?.some(isQuestionOutput)) return turn;
-    const items = turn.items.map((item) => safeQuestionItem(item, turn.id));
+    const items = turn.items.map((item) => safeQuestionItem(item, observedTurnId));
     const location = savedItemPages.get(turn.items);
     if (location) savedItemPages.set(items, location);
     return { ...turn, items };
@@ -10668,6 +10769,8 @@ export function createAgentClient({
       } else {
         state.turns = replaceById(state.turns, mergeTurn(prior, turn));
       }
+      if (state.historyTurn?.id === turn.id && searchTurnCursor(state.historyTurn))
+        state.historyTurn = { ...state.historyTurn, [legacyAttempt]: searchTurnCursor(state.historyTurn) };
       if (method === "turn/started" && state.activeTurnId !== turn.id) {
         state.activeTurnId = turn.id;
         state.mcpProgress = null;
@@ -10875,6 +10978,7 @@ export function createAgentClient({
     catalogMessageExcerptsSupported = false;
     itemTypesSupported = false;
     acceptsSearchRole = true;
+    legacySearchUnavailable = false;
     projectListing = null;
     confirmedCatalogIds = null;
     clearCatalogSearch(false);
@@ -11079,7 +11183,8 @@ export function createAgentClient({
   }
 
   function isRepeatedTurn(id) {
-    return state.turns.some((turn) => repeatedTurn(turn) && (turn.id === id || turnViewId(turn) === id));
+    const matches = turn => repeatedTurn(turn) && (turn.id === id || turnViewId(turn) === id);
+    return matches(state.historyTurn) || state.turns.some(matches);
   }
 
   async function requireUniqueTurn(threadId, turnId) {
@@ -11822,6 +11927,9 @@ export function createAgentClient({
     locateStart,
     historyAvailability,
     supportsIndexedHistory,
+    supportsSavedMessageSearch,
+    loadedSearchTurn,
+    searchTurnCursor,
     searchMessages,
     locateTurn,
     clearHistoryTurn() {
