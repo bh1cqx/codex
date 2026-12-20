@@ -675,12 +675,15 @@ async fn export_one_turn_scans_headers_and_reads_only_the_selected_body() -> col
     let cwd = temp.path().to_path_buf();
     let mock = tokio::spawn(async move {
         let mut items = 0;
+        let mut full_reads = 0;
+        let mut exports = 0;
         while let Some(request) = requests.recv().await {
             let CloudOperation::Request(rpc) = request.operation else {
                 panic!("expected read");
             };
             let response = match *rpc {
                 ClientRequest::ThreadRead { params, .. } => {
+                    exports += 1;
                     assert!(!params.include_turns);
                     json!({"thread":{"id":id,"sessionId":id,"preview":"","ephemeral":false,
                         "modelProvider":"fixture","createdAt":1,"updatedAt":2,"status":{"type":"idle"},
@@ -699,6 +702,14 @@ async fn export_one_turn_scans_headers_and_reads_only_the_selected_body() -> col
                         .parse::<usize>()
                         .unwrap();
                     let count = usize::try_from(params.limit.unwrap()).unwrap();
+                    if params.items_view == Some(TurnItemsView::Full) {
+                        assert_eq!((exports, start, count), (2, 2, 1));
+                        full_reads += 1;
+                        let reply = json!({"data":[{"id":"chosen","status":"completed","items":[
+                            {"type":"agentMessage","id":"reply","text":"Compatibility answer."}]}]});
+                        request.response.send(Ok(Ok(reply))).unwrap();
+                        continue;
+                    }
                     let end = names.len().min(start + count);
                     assert_eq!(params.items_view, Some(TurnItemsView::NotLoaded));
                     let data: Vec<_> = names[start..end].iter().map(|turn|
@@ -712,6 +723,21 @@ async fn export_one_turn_scans_headers_and_reads_only_the_selected_body() -> col
                     assert_eq!(params.turn_id.as_deref(), Some("chosen"));
                     assert_eq!(params.limit, Some(1));
                     assert!(params.defer_images && params.omit_audio_data);
+                    let missing_method = exports == 2 || (exports == 4 && params.cursor.is_some());
+                    if missing_method || exports == 3 {
+                        let rpc_error = codex_app_server_protocol::JSONRPCErrorError {
+                            code: if missing_method { -32601 } else { -32000 },
+                            message: if missing_method {
+                                "Method not found"
+                            } else {
+                                "Access denied"
+                            }
+                            .into(),
+                            data: None,
+                        };
+                        request.response.send(Ok(Err(rpc_error))).unwrap();
+                        continue;
+                    }
                     let (item, next) = if params.cursor.is_none() {
                         (
                             json!({"type":"agentMessage","id":"reply","text":"Selected answer."}),
@@ -736,9 +762,15 @@ async fn export_one_turn_scans_headers_and_reads_only_the_selected_body() -> col
             };
             request.response.send(Ok(Ok(response))).unwrap();
         }
-        assert_eq!(items, 2);
+        assert_eq!(items, 3);
+        assert_eq!(full_reads, 1);
     });
-    for turn in ["chosen", "missing", "repeated"] {
+    for (attempt, turn) in [
+        "chosen", "chosen", "chosen", "chosen", "missing", "repeated",
+    ]
+    .into_iter()
+    .enumerate()
+    {
         let result = export_session(
             &mut server,
             temp.path(),
@@ -746,12 +778,15 @@ async fn export_one_turn_scans_headers_and_reads_only_the_selected_body() -> col
             SavedTranscriptSelection::Turn(turn),
         )
         .await;
-        match turn {
-            "chosen" => assert_eq!(
+        match attempt {
+            0 => assert_eq!(
                 result?,
                 "# Codex conversation\n\n## Assistant\n\nSelected answer.\n\n## Assistant\n\nLast page.\n"
             ),
-            "missing" => assert!(result.unwrap_err().to_string().contains("No saved turn")),
+            1 => assert!(result?.ends_with("Compatibility answer.\n")),
+            2 => assert!(format!("{:#}", result.unwrap_err()).contains("Access denied")),
+            3 => assert!(format!("{:#}", result.unwrap_err()).contains("Method not found")),
+            4 => assert!(result.unwrap_err().to_string().contains("No saved turn")),
             _ => assert!(result.unwrap_err().to_string().contains("ambiguous")),
         }
     }
