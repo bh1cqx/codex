@@ -228,6 +228,7 @@ FROM threads
         push_thread_filters(
             &mut builder,
             ThreadFilterOptions {
+                git_branch: None,
                 update_window: Default::default(),
                 included_thread_ids: None,
                 archived_only: false,
