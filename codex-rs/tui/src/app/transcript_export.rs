@@ -154,10 +154,10 @@ pub(super) async fn load_export_transcript(
     saved_markdown(
         thread_id,
         thread.cwd.as_path(),
+        0..thread.turns.len(),
         thread.turns,
         visibility,
         config,
-        SavedTranscriptSelection::All,
     )
 }
 
@@ -298,23 +298,33 @@ pub fn render_saved_transcript_selection(
     show_raw_reasoning: bool,
     selection: SavedTranscriptSelection<'_>,
 ) -> Result<String, String> {
+    let range = selection.range(&turns)?;
+    render_saved_transcript_range(thread_id, cwd, turns, show_raw_reasoning, range)
+}
+
+pub(crate) fn render_saved_transcript_range(
+    thread_id: ThreadId,
+    cwd: &Path,
+    turns: Vec<Turn>,
+    show_raw_reasoning: bool,
+    range: Range<usize>,
+) -> Result<String, String> {
     let visibility = if show_raw_reasoning {
         RawReasoningVisibility::Visible
     } else {
         RawReasoningVisibility::Hidden
     };
-    saved_markdown(thread_id, cwd, turns, visibility, None, selection)
+    saved_markdown(thread_id, cwd, range, turns, visibility, None)
 }
 
 fn saved_markdown(
     thread_id: ThreadId,
     cwd: &Path,
+    range: Range<usize>,
     turns: Vec<Turn>,
     visibility: RawReasoningVisibility,
     config: Option<&Config>,
-    selection: SavedTranscriptSelection<'_>,
 ) -> Result<String, String> {
-    let range = selection.range(&turns)?;
     let cells = visible_export_turns(turns)
         .skip(range.start)
         .take(range.len())
