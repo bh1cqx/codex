@@ -1,3 +1,9 @@
+mod user_links;
+
+pub use user_links::UserSearchEdit;
+use user_links::user_link_labels;
+pub use user_links::user_search_edits;
+
 use std::borrow::Cow;
 use std::collections::HashMap;
 use std::collections::VecDeque;
@@ -13,9 +19,7 @@ use codex_protocol::models::MessagePhase;
 use codex_protocol::protocol::strip_user_message_prefix;
 use futures::TryStreamExt;
 use pulldown_cmark::Event;
-use pulldown_cmark::LinkType;
 use pulldown_cmark::Parser;
-use pulldown_cmark::Tag;
 use pulldown_cmark::TagEnd;
 use serde::Deserialize;
 use serde::Serialize;
@@ -550,47 +554,6 @@ pub fn message_search_text(item: &ThreadItemPayload) -> Option<(ThreadSearchRole
         | ThreadItemPayload::ExitedReviewMode { .. }
         | ThreadItemPayload::ContextCompaction { .. } => None,
     }
-}
-
-// Leave literal prompt text (including code and whitespace) alone outside inline links.
-fn user_link_labels(source: Cow<'_, str>) -> Cow<'_, str> {
-    if !source.contains("](") {
-        return source;
-    }
-    let mut text = String::new();
-    let mut copied = 0;
-    let mut events = Parser::new(&source).into_offset_iter();
-    while let Some((event, span)) = events.next() {
-        if !matches!(
-            event,
-            Event::Start(Tag::Link {
-                link_type: LinkType::Inline,
-                ..
-            })
-        ) {
-            continue;
-        }
-        text.push_str(&source[copied..span.start]);
-        for (event, _) in events.by_ref() {
-            match event {
-                Event::End(TagEnd::Link) => break,
-                Event::Text(value) | Event::Code(value) | Event::InlineHtml(value) => {
-                    text.push_str(&value)
-                }
-                Event::SoftBreak | Event::HardBreak => text.push('\n'),
-                _ => {}
-            }
-        }
-        copied = span.end;
-    }
-    if copied == 0 {
-        return source;
-    }
-    text.push_str(&source[copied..]);
-    if text.trim().is_empty() {
-        return source;
-    }
-    Cow::Owned(text)
 }
 
 fn markdown_to_search_text(markdown: &str) -> Cow<'_, str> {
