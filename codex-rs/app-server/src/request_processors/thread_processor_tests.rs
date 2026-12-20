@@ -557,6 +557,98 @@ mod thread_processor_behavior_tests {
     }
 
     #[test]
+    fn legacy_occurrences_page_visible_messages_and_open_the_exact_attempt() -> Result<()> {
+        use codex_app_server_protocol::ThreadSearchRole;
+
+        let user = json!({"type":"userMessage","id":"prompt","content":[{"type":"text","text":"😀 [Straße](hidden-STRASSE) STRASSE","text_elements":[]}]});
+        let answer = |id: &str, phase: Option<&str>| json!({"type":"agentMessage","id":id,"text":"Straße","phase":phase});
+        let turn = |started_at, items| -> Result<Turn> {
+            Ok(serde_json::from_value(
+                json!({"id":"repeated","items":items,"status":"completed","startedAt":started_at}),
+            )?)
+        };
+        let mut turns = vec![
+            turn(
+                10,
+                vec![
+                    user,
+                    answer("update", Some("commentary")),
+                    answer("p", Some("partial_answer")),
+                    answer("superseded", Some("final_answer")),
+                    answer("latest", Some("final_answer")),
+                ],
+            )?,
+            turn(20, vec![answer("first", None), answer("last", None)])?,
+        ];
+        let mut params = StoreSearchThreadOccurrencesParams {
+            thread_id: ThreadId::new(),
+            search_term: "strasse".into(),
+            role: None,
+            cursor: None,
+            page_size: 1,
+        };
+        let search = |turns: &[Turn], params: &StoreSearchThreadOccurrencesParams| {
+            codex_thread_store::search_legacy_turn_occurrences(turns, params, |i| {
+                Ok(serialize_thread_turns_cursor(turns, i, true).unwrap())
+            })
+        };
+        let mut hits = Vec::new();
+        loop {
+            let page = search(&turns, &params)?;
+            let [hit] = <[_; 1]>::try_from(page.items).unwrap();
+            for dir in [SortDirection::Asc, SortDirection::Desc] {
+                let resolved =
+                    paginate_thread_turns(turns.clone(), Some(&hit.turn_cursor), Some(1), dir)
+                        .unwrap();
+                assert_eq!(
+                    resolved.turns[0].started_at,
+                    Some(if hit.item_id == "last" { 20 } else { 10 })
+                );
+            }
+            hits.push((
+                hit.item_id,
+                hit.snippet,
+                hit.snippet_match_range.start,
+                hit.snippet_match_range.end,
+            ));
+            params.cursor = page.next_cursor;
+            if params.cursor.is_none() {
+                break;
+            }
+        }
+        assert_eq!(
+            hits.iter().map(|h| h.0.as_str()).collect::<Vec<_>>(),
+            ["prompt", "prompt", "p", "latest", "last"]
+        );
+        assert_eq!(hits[0], ("prompt".into(), "😀 Straße STRASSE".into(), 3, 9));
+        assert_eq!((hits[1].2, hits[1].3), (10, 17));
+
+        params.role = Some(ThreadSearchRole::Assistant);
+        params.page_size = 2;
+        let page = search(&turns, &params)?;
+        assert_eq!(page.items.len(), 2);
+        params.cursor = Some(page.next_cursor.expect("cursor to the repeated attempt"));
+        assert_eq!(search(&turns, &params)?.items[0].item_id, "last");
+        params.role = Some(ThreadSearchRole::User);
+        assert!(matches!(
+            search(&turns, &params),
+            Err(ThreadStoreError::InvalidRequest { .. })
+        ));
+        params.role = Some(ThreadSearchRole::Assistant);
+        turns[1].items.pop();
+        assert!(matches!(
+            search(&turns, &params),
+            Err(ThreadStoreError::InvalidRequest { .. })
+        ));
+        turns.pop();
+        assert!(matches!(
+            search(&turns, &params),
+            Err(ThreadStoreError::InvalidRequest { .. })
+        ));
+        Ok(())
+    }
+
+    #[test]
     fn legacy_turn_cursors_distinguish_repeated_ids_in_both_directions() {
         let turns: Vec<Turn> = ["first", "reused", "reused", "last"]
             .into_iter()
