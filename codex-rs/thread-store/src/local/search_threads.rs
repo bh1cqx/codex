@@ -117,16 +117,17 @@ pub(super) async fn search_threads_observed(
             })?;
     }
     let rg_command = InstallContext::current().rg_command();
-    let selected =
-        if let (Some(db), Some(cwds)) = (state_db.as_deref(), params.cwd_filters.as_deref()) {
-            tokio::select! {
-                biased;
-                () = cancelled.clone() => return Err(search_cancelled()),
-                paths = small_directory_rollouts(db, cwds, params.archived) => paths,
-            }
-        } else {
-            None
-        };
+    let selected = if let Some(db) = state_db.as_deref()
+        && (params.cwd_filters.is_some() || params.git_branch.is_some())
+    {
+        tokio::select! {
+            biased;
+            () = cancelled.clone() => return Err(search_cancelled()),
+            paths = small_scoped_rollouts(db, &params) => paths,
+        }
+    } else {
+        None
+    };
     let discover = |progress: Option<mpsc::Sender<codex_rollout::RolloutSearchCandidate>>| {
         let selected = &selected;
         let rg = &rg_command;
@@ -202,21 +203,27 @@ pub(super) async fn search_threads_observed(
     }
 }
 
-/// Keep the explicit ripgrep file list bounded; broad scopes use normal discovery.
-async fn small_directory_rollouts(
+/// Limit the file arguments passed to ripgrep for a narrow catalog search.
+async fn small_scoped_rollouts(
     db: &codex_state::StateRuntime,
-    cwds: &[PathBuf],
-    archived: bool,
+    params: &SearchThreadsParams,
 ) -> Option<Vec<PathBuf>> {
     const FILE_LIMIT: usize = 64;
-    let cwds: Vec<_> = cwds
-        .iter()
-        .map(|p| codex_rollout::state_db::normalize_cwd_for_state_db(p))
-        .collect();
-    db.rollout_paths_for_directories(archived, &cwds, FILE_LIMIT)
-        .await
-        .ok()
-        .flatten()
+    let cwds = params.cwd_filters.as_ref().map(|paths| {
+        paths
+            .iter()
+            .map(|p| codex_rollout::state_db::normalize_cwd_for_state_db(p))
+            .collect::<Vec<_>>()
+    });
+    db.rollout_paths_for_search(
+        params.archived,
+        cwds.as_deref(),
+        params.git_branch.as_deref(),
+        FILE_LIMIT,
+    )
+    .await
+    .ok()
+    .flatten()
 }
 
 fn search_cancelled() -> ThreadStoreError {
