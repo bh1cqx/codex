@@ -180,6 +180,33 @@ fn transcript_export_excludes_hidden_review_prompts_and_nested_duplicates() {
         assert!(markdown.contains("Visible after review"));
         assert!(!markdown.contains("review prompt"));
     }
+    let selected = |turns, id| {
+        super::render_saved_transcript_selection(
+            codex_protocol::ThreadId::new(),
+            std::path::Path::new("."),
+            turns,
+            false,
+            super::SavedTranscriptSelection::Turn(id),
+        )
+    };
+    let markdown = selected(history.clone(), "continuation").expect("selected continuation");
+    assert!(markdown.contains("Visible after review"));
+    assert!(!markdown.contains("review prompt"));
+    let nested_only = selected(history.clone(), "nested-turn").expect("nested turn");
+    assert!(!nested_only.contains("Visible after review"));
+    assert!(!nested_only.contains("duplicate review prompt"));
+    assert!(
+        selected(history.clone(), "missing")
+            .unwrap_err()
+            .contains("No saved turn")
+    );
+    let mut repeated = history;
+    repeated.push(continuation.clone());
+    assert!(
+        selected(repeated, "continuation")
+            .unwrap_err()
+            .contains("ambiguous")
+    );
     assert_eq!(
         items(vec![review.clone(), nested, continuation]),
         vec![
