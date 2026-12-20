@@ -1,0 +1,174 @@
+const assert = require("node:assert/strict");
+const { chromium, webkit } = require("playwright");
+const { fixture, origin } = require("./row-actions.browser.cjs");
+
+const thread = "00000000-0000-4000-8000-000000000093";
+const initial = 128 * 1024;
+const maximum = 1024 * 1024;
+
+async function verify(browser, touch) {
+  const context = await browser.newContext({
+    viewport: { width: touch ? 320 : 1040, height: 780 },
+    isMobile: touch, hasTouch: touch, reducedMotion: "reduce",
+  });
+  try {
+    const name = touch ? "counts.tsv" : "counts.csv", sep = touch ? "\t" : ",";
+    const rows = Array.from({ length: 65 }, (_, row) =>
+      Array.from({ length: 28 }, (_, col) => `field ${col + 1} of record ${row + 1}`));
+    rows[1][0] = "";
+    rows[1][1] = `"north${sep}west\r\n""coast"""`;
+    rows[1][2] = rows[1][27] = "";
+    rows[2] = ["short"];
+    rows[3] = [""];
+    let text = rows.map(row => row.join(sep)).join("\r\n");
+    const limits = [];
+    let watch;
+    await fixture([thread], ({ id, method, params, peer }) => {
+      if (method !== "web/filePreview/watch") return;
+      watch = { peer, id: params.watchId };
+      peer.send(JSON.stringify({ id, result: {} }));
+      return true;
+    })(context);
+    await context.addInitScript(() => {
+      Object.defineProperty(navigator, "clipboard", {
+        value: { writeText: async value => { window.copiedCell = value; } },
+      });
+    });
+    await context.route("**/local-file/preview", async route => {
+      const limit = Number(route.request().headers()["x-codex-preview-text-bytes"]);
+      limits.push(limit);
+      await route.fulfill({ json: {
+        kind: "text", name, path: `/project/${name}`, size: text.length,
+        text: text.slice(0, limit), truncated: text.length > limit,
+        textPreviewBytes: limit, maxTextPreviewBytes: maximum, textPreviewPosition: "start",
+      } });
+    });
+    const page = await context.newPage();
+    const panel = page.locator("#file-preview");
+    const pane = page.locator("#file-preview-content");
+    const form = page.locator("#file-preview-line-form");
+    const input = form.getByRole("textbox", { name: "Cell", exact: true });
+    const error = page.locator("#file-preview-line-error");
+    const notice = page.locator("#file-preview-notice-text");
+    const marked = pane.locator("td[data-cell-target]");
+    const hit = locator => touch ? locator.tap() : locator.click();
+    const url = new URL(origin);
+    url.search = new URLSearchParams({ thread, file: `/project/${name}` });
+    url.hash = "token=fixture";
+    async function openGoTo() {
+      if (touch) await hit(page.locator("#file-preview-goto"));
+      else await page.keyboard.press("Control+g");
+      await input.waitFor();
+      assert(await input.evaluate(el => el === document.activeElement));
+    }
+    async function submit(cell) {
+      await input.fill(cell);
+      await input.press("Enter");
+    }
+    async function expectCell(cell, value) {
+      const target = pane.locator(`td[data-cell-target="${cell}"]`);
+      await target.waitFor();
+      assert.equal(await marked.count(), 1);
+      assert.equal(await target.textContent(), value);
+      assert(await target.evaluate(el => el === document.activeElement));
+      assert.equal(await target.getAttribute("aria-description"), `Cell ${cell}`);
+      assert.equal(new URL(page.url()).searchParams.get("cell"), cell);
+    }
+    await page.goto(url.href);
+    await pane.getByRole("table", { name }).waitFor();
+    const original = await pane.getByRole("table").elementHandle();
+    for (const [cell, value] of [["a1", rows[0][0]], ["B2", `north${sep}west\r\n"coast"`],
+        ["C2", ""], ["AB2", ""], ["A4", ""], ["  aa60  ", rows[59][26]]]) {
+      await openGoTo();
+      await submit(cell);
+      await expectCell(cell.trim().toUpperCase(), value);
+    }
+    assert(await original.evaluate(table => table.isConnected));
+    assert(await marked.evaluate(el => {
+      const cell = el.getBoundingClientRect();
+      const pane = el.closest("#file-preview-content").getBoundingClientRect();
+      const scroll = el.closest(".table-scroll").getBoundingClientRect();
+      return getComputedStyle(el).outlineStyle === "solid" &&
+        cell.top >= pane.top - 1 && cell.bottom <= pane.bottom + 1 &&
+        cell.left >= scroll.left - 1 && cell.right <= scroll.right + 1;
+    }));
+    const urlAtCell = page.url();
+    await openGoTo();
+    for (const [input, message] of [["A0", "Enter a cell"], ["B3", "Record 3 has 1 field."],
+        ["A66", "outside this table"]]) {
+      await submit(input);
+      await error.filter({ hasText: message }).waitFor();
+      assert.equal(page.url(), urlAtCell);
+      assert.equal(await marked.getAttribute("data-cell-target"), "AA60");
+    }
+    assert.equal(await input.getAttribute("aria-invalid"), "true");
+    await input.press("Escape");
+    await hit(page.locator("#file-preview-copy-link"));
+    await page.waitForFunction(() => window.copiedCell);
+    const copied = new URL(await page.evaluate(() => window.copiedCell));
+    assert.equal(copied.searchParams.get("cell"), "AA60");
+    assert.equal(copied.searchParams.get("view"), "file");
+    assert.equal(copied.hash, "");
+    const popped = context.waitForEvent("page");
+    await hit(page.locator("#file-preview-popout"));
+    const other = await popped;
+    await other.locator('td[data-cell-target="AA60"]').waitFor();
+    assert.equal(new URL(other.url()).searchParams.get("cell"), "AA60");
+    await other.close();
+    await page.goBack();
+    await expectCell("A4", "");
+    await page.goForward();
+    await expectCell("AA60", rows[59][26]);
+    await hit(panel.getByRole("button", { name: "Source", exact: true }));
+    await pane.locator("pre.preview-source").waitFor();
+    assert(!new URL(page.url()).searchParams.has("cell"));
+    await hit(page.locator("#file-preview-goto"));
+    assert(await page.locator("#file-preview-goto-cell").isHidden());
+    await page.locator("#file-preview-line-input").press("Escape");
+    await hit(page.locator("#file-preview-copy-link"));
+    await page.waitForFunction(() => !new URL(window.copiedCell).searchParams.has("cell"));
+
+    text = `first\r\n"${"x".repeat(initial)}\r\ny"${sep}expanded\r\nlast`;
+    await page.reload();
+    await pane.getByRole("table").waitFor();
+    const before = limits.length;
+    await openGoTo();
+    await submit("B2");
+    await expectCell("B2", "expanded");
+    assert(limits.slice(before).includes(maximum));
+    assert.equal(new URL(page.url()).searchParams.get("previewBytes"), String(maximum));
+    text = `first\r\n"${"x".repeat(maximum)}\r\ny"${sep}outside\r\n`;
+    url.searchParams.set("cell", "B2");
+    await page.goto(url.href);
+    await page.waitForURL(next => next.searchParams.get("previewBytes") === String(maximum));
+    await notice.filter({ hasText: "outside the complete records" }).waitFor();
+    assert.equal(await marked.count(), 0);
+    text = `header\r\nleft${sep}now visible`;
+    watch.peer.send(JSON.stringify({ method: "web/filePreview/changed", params: { watchId: watch.id } }));
+    await marked.filter({ hasText: "now visible" }).waitFor();
+    text = "header\r\nshort";
+    watch.peer.send(JSON.stringify({ method: "web/filePreview/changed", params: { watchId: watch.id } }));
+    await notice.filter({ hasText: "Record 2 has 1 field." }).waitFor();
+    assert.equal(await marked.count(), 0);
+    assert.equal(new URL(page.url()).searchParams.get("cell"), "B2");
+    text = 'name\r\n"unclosed';
+    await page.goto(url.href);
+    await notice.filter({ hasText: "Unclosed quoted field." }).waitFor();
+    assert.match(await notice.textContent(), /Cell B2 is unavailable/);
+    assert.equal(await marked.count(), 0);
+    text = `header\r\nleft${sep}repaired`;
+    watch.peer.send(JSON.stringify({ method: "web/filePreview/changed", params: { watchId: watch.id } }));
+    await marked.filter({ hasText: "repaired" }).waitFor();
+  } finally {
+    await context.close();
+  }
+}
+
+(async () => {
+  const browser = await (process.argv.includes("--webkit") ? webkit : chromium).launch();
+  try {
+    for (const touch of [false, true]) await verify(browser, touch);
+  } finally {
+    await browser.close();
+  }
+})().catch(error => { console.error(error); process.exitCode = 1; });
