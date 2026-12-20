@@ -15,6 +15,7 @@ import {
   DEFAULT_VIEWER,
   reasoningPreview,
   repeatedTurn,
+  savedUserTextPart,
   turnViewId,
   withinUpdateRange,
 } from "../../src/agents_web/daemon.js";
@@ -12765,6 +12766,73 @@ test("an unavailable legacy search falls back for its current session", async (t
   reply=page([{turnId:"turn",itemId:"item",turnCursor:"anchor"}]);
   await assert.rejects(client.searchMessages("two","term",null,"agentMessage"),/author/);
   assert(!peer.messages.some(q=>q.method==="thread/items/read"));
+});
+
+test("saved prompts keep native link edits only for their verified message and source", async (t) => {
+  const lead = "Hidden## My request for Codex:\u0085 ", source = "🌊 [AB](tag) here";
+  assert.deepEqual(savedUserTextPart(lead + "🌊 \t"), { offset: lead.length, text: "🌊" });
+  assert.deepEqual(savedUserTextPart(" \uFEFF "), { offset: 1, text: "\uFEFF" });
+  const prompt = { type:"userMessage", id:"u", content:[
+    {type:"text", text:lead + "🌊 [A "}, {type:"text", text:" B](tag) here "},
+  ] };
+  const edits = [{ start:source.indexOf("["), end:source.indexOf(")") + 1, text:"AB" }];
+  for (const mode of ["legacy", "paginated", "old-legacy", "old-paginated"]) {
+    const supported = !mode.startsWith("old-"), legacy = mode.endsWith("legacy");
+    let reported = edits, altered = false, expectedItem = "u";
+    const answer = assistant("a", "Answer");
+    const { client, peer } = await fixture(t, (p, q) => {
+      if (q.method === "initialize") {
+        assert.equal(q.params.webUserSearchEdits, true);
+        p.respond(q, {userAgent:"client/0.179.0", ...(supported && {webUserSearchEdits:true})});
+      } else if (q.method === "thread/resume") {
+        p.respond(q, {thread:row("one", 1, {historyMode:legacy ? "legacy" : "paginated"}),
+          initialTurnsPage:{...page([turn("recent", [prompt, answer])]), backwardsCursor:"here"}});
+      } else if (q.method === "thread/items/read" || q.method === "thread/turns/list") {
+        const arg = q.params;
+        const item = altered ? user("u", "changed source") : {...prompt};
+        if (supported && arg.webUserSearchItem) item.webUserSearchEdits = reported;
+        if (q.method === "thread/items/read") {
+          assert.deepEqual(arg, {threadId:"one",turnId:"recent",itemIds:["u"],webUserSearchItem:"u",deferImages:true});
+          p.respond(q, page([{turnId:"recent", item}]));
+        } else {
+          assert.equal(arg.limit, 1);
+          assert.equal(arg.webUserSearchItem, supported ? expectedItem : undefined);
+          p.respond(q, {...page([turn(arg.cursor === "here" ? "recent" : "older", [item, answer])]),
+            backwardsCursor:arg.cursor});
+        }
+      } else return false;
+      return true;
+    });
+    await client.openThread("one");
+    const loaded = client.state.turns[0].items[0];
+    assert.equal(client.userSearchEdits(loaded), undefined);
+    const locate = (id, cursor, role) => client.locateTurn("one", id, cursor, undefined, "u", role);
+    if (supported) {
+      altered = true;
+      assert.equal(await locate("recent", "here", "user"), false);
+      altered = false;
+      for (const invalid of [
+        [{start:1,end:3,text:"A"}], [{start:0,end:99,text:"A"}], [edits[0], edits[0]],
+      ]) {
+        reported = invalid;
+        await assert.rejects(locate("recent", "here", "user"), /invalid saved prompt/);
+        assert.equal(client.userSearchEdits(loaded), undefined);
+      }
+      reported = undefined;
+      await assert.rejects(locate("recent", "here", "user"), /omitted the saved prompt/);
+    }
+    reported = edits;
+    assert(await locate("recent", "here", "user"));
+    assert.deepEqual(client.userSearchEdits(loaded), supported ? edits : undefined);
+    const before = peer.messages.length;
+    assert(await locate("recent", "here", "user"));
+    if (!legacy) assert.equal(peer.messages.length, before);
+    reported = [];
+    assert(await locate("older", "there", undefined));
+    assert.deepEqual(client.userSearchEdits(client.state.historyTurn.items[0]), supported ? [] : undefined);
+    expectedItem = undefined;
+    assert(await client.locateTurn("one", "recent", "here", undefined, "a", "assistant"));
+  }
 });
 
 test("only distinct search cursors mark a legacy turn ID ambiguous in its own session", async (t) => {
