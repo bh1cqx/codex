@@ -432,6 +432,7 @@ ON CONFLICT(child_thread_id) DO NOTHING
         push_thread_filters(
             &mut builder,
             ThreadFilterOptions {
+                git_branch: None,
                 update_window: Default::default(),
                 included_thread_ids: None,
                 archived_only,
@@ -577,6 +578,7 @@ ON CONFLICT(child_thread_id) DO NOTHING
         push_thread_filters(
             &mut builder,
             ThreadFilterOptions {
+                git_branch: None,
                 update_window: Default::default(),
                 included_thread_ids: None,
                 archived_only,
@@ -1599,6 +1601,7 @@ fn thread_spawn_parent_thread_id_from_source_str(source: &str) -> Option<ThreadI
 
 #[derive(Clone, Copy)]
 pub struct ThreadFilterOptions<'a> {
+    pub git_branch: Option<&'a str>,
     pub update_window: crate::ThreadUpdateWindow,
     pub included_thread_ids: Option<&'a [ThreadId]>,
     pub archived_only: bool,
@@ -1635,6 +1638,7 @@ fn push_thread_filters_with_preview<'a>(
     normalize_seconds: bool,
 ) {
     let ThreadFilterOptions {
+        git_branch,
         update_window,
         included_thread_ids,
         archived_only,
@@ -1719,6 +1723,9 @@ fn push_thread_filters_with_preview<'a>(
             separated.push_unseparated(")");
         }
         None => {}
+    }
+    if let Some(branch) = git_branch {
+        builder.push(" AND threads.git_branch = ").push_bind(branch);
     }
     if !update_window.is_unbounded() {
         push_updated_filter(builder, update_window);
@@ -2009,6 +2016,7 @@ mod tests {
         runtime.upsert_thread(&parent_metadata).await?;
         assert!(runtime.insert_thread_if_absent(&child_metadata).await?);
         let filters = ThreadFilterOptions {
+            git_branch: None,
             update_window: Default::default(),
             included_thread_ids: None,
             archived_only: false,
@@ -2082,6 +2090,7 @@ mod tests {
         metadata.first_user_message = None;
         runtime.upsert_thread(&metadata).await.unwrap();
         let filters = |archived_only| ThreadFilterOptions {
+            git_branch: None,
             update_window: Default::default(),
             included_thread_ids: None,
             archived_only,
@@ -2170,6 +2179,7 @@ mod tests {
         }
 
         let filters = |anchor, section| ThreadFilterOptions {
+            git_branch: None,
             update_window: Default::default(),
             included_thread_ids: None,
             archived_only: false,
@@ -2305,6 +2315,7 @@ mod tests {
         }
 
         let filters = |anchor| ThreadFilterOptions {
+            git_branch: None,
             update_window: Default::default(),
             included_thread_ids: None,
             archived_only: false,
@@ -2555,6 +2566,7 @@ mod tests {
             .list_threads(
                 /*page_size*/ 1,
                 ThreadFilterOptions {
+                    git_branch: None,
                     update_window: Default::default(),
                     included_thread_ids: None,
                     archived_only: false,
@@ -2587,6 +2599,7 @@ mod tests {
             .list_threads(
                 /*page_size*/ 1,
                 ThreadFilterOptions {
+                    git_branch: None,
                     update_window: Default::default(),
                     included_thread_ids: None,
                     archived_only: false,
@@ -2649,6 +2662,7 @@ mod tests {
             .list_threads(
                 /*page_size*/ 1,
                 ThreadFilterOptions {
+                    git_branch: None,
                     update_window: Default::default(),
                     included_thread_ids: None,
                     archived_only: false,
@@ -2685,6 +2699,7 @@ mod tests {
             .list_threads(
                 /*page_size*/ 1,
                 ThreadFilterOptions {
+                    git_branch: None,
                     update_window: Default::default(),
                     included_thread_ids: None,
                     archived_only: false,
@@ -2714,6 +2729,7 @@ mod tests {
             .list_threads(
                 /*page_size*/ 10,
                 ThreadFilterOptions {
+                    git_branch: None,
                     update_window: Default::default(),
                     included_thread_ids: None,
                     archived_only: false,
@@ -2750,6 +2766,7 @@ mod tests {
             .list_threads(
                 /*page_size*/ 1,
                 ThreadFilterOptions {
+                    git_branch: None,
                     update_window: Default::default(),
                     included_thread_ids: None,
                     archived_only: false,
@@ -2790,6 +2807,7 @@ mod tests {
             push_list_threads_query(
                 &mut builder,
                 ThreadFilterOptions {
+                    git_branch: None,
                     update_window: Default::default(),
                     included_thread_ids: Some(&ids),
                     archived_only: false,
@@ -2884,6 +2902,7 @@ mod tests {
                 push_list_threads_query(
                     &mut builder,
                     ThreadFilterOptions {
+                        git_branch: None,
                         update_window: Default::default(),
                         included_thread_ids: None,
                         archived_only: false,
@@ -3001,6 +3020,7 @@ mod tests {
                         .list_threads(
                             1,
                             ThreadFilterOptions {
+                                git_branch: None,
                                 update_window: crate::ThreadUpdateWindow { since, before },
                                 included_thread_ids: None,
                                 archived_only: false,
@@ -3054,6 +3074,7 @@ mod tests {
             push_list_threads_query(
                 &mut builder,
                 ThreadFilterOptions {
+                    git_branch: None,
                     update_window: Default::default(),
                     included_thread_ids: None,
                     archived_only: false,
@@ -3110,6 +3131,7 @@ mod tests {
                     push_list_threads_query(
                         &mut builder,
                         ThreadFilterOptions {
+                            git_branch: None,
                             update_window: Default::default(),
                             included_thread_ids: None,
                             archived_only: true,
@@ -3209,6 +3231,7 @@ mod tests {
         push_list_threads_query(
             &mut builder,
             ThreadFilterOptions {
+                git_branch: None,
                 update_window: Default::default(),
                 included_thread_ids: None,
                 archived_only: false,
@@ -3241,6 +3264,7 @@ mod tests {
         );
 
         let filters = |anchor| ThreadFilterOptions {
+            git_branch: None,
             update_window: Default::default(),
             included_thread_ids: None,
             archived_only: false,
@@ -4047,6 +4071,7 @@ mod tests {
             .list_threads(
                 /*page_size*/ 1,
                 ThreadFilterOptions {
+                    git_branch: None,
                     update_window: Default::default(),
                     included_thread_ids: None,
                     archived_only: false,
@@ -4083,6 +4108,7 @@ mod tests {
             .list_threads(
                 /*page_size*/ 1,
                 ThreadFilterOptions {
+                    git_branch: None,
                     update_window: Default::default(),
                     included_thread_ids: None,
                     archived_only: false,
@@ -4119,6 +4145,7 @@ mod tests {
             .list_threads(
                 /*page_size*/ 1,
                 ThreadFilterOptions {
+                    git_branch: None,
                     update_window: Default::default(),
                     included_thread_ids: None,
                     archived_only: false,
