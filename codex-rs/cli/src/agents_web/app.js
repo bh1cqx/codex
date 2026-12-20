@@ -118,6 +118,7 @@ import {
   literalSearchRanges,
   indexedMessageMatches,
   savedMarkdownMatches,
+  nthSearchMatch,
   savedUserLinks,
   savedExcerptMatches,
   localDateLabel,
@@ -11937,11 +11938,6 @@ function messageSearchText(article, nodes, outline = false, savedUser = false) {
   }
   collect(article, article.closest(blockSelector));
   return text;
-}
-
-function nthSearchMatch(matches, occurrence) {
-  for (let i = 0; i < occurrence; i++) if (matches.next().done) return;
-  return matches.next().value;
 }
 
 function savedFollowupMatch(text, point) {
