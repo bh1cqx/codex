@@ -57,7 +57,7 @@ pub(crate) enum HistoryHydrationScope<'a> {
         scan_beyond_viewport: bool,
     },
     Complete,
-    /// Load all items and reject known gaps before exporting the conversation.
+    /// Load all turns and items and reject known gaps before exporting the conversation.
     Export,
     /// Include older turns that have no items.
     FullTranscript,
@@ -903,8 +903,9 @@ impl AppServerSession {
             next_item_cursor: item_cursor,
             ..ThreadHistoryPagination::default()
         };
+        let export = scope == HistoryHydrationScope::Export;
         let page_error = |error: color_eyre::eyre::Report, started| {
-            if scope == HistoryHydrationScope::Export && started {
+            if export && started {
                 error.wrap_err(IncompleteExport)
             } else {
                 error
@@ -929,7 +930,7 @@ impl AppServerSession {
                 }
             };
             // Export checks every page for broken cursors, including empty pages.
-            if page.data.is_empty() && scope != HistoryHydrationScope::Export {
+            if page.data.is_empty() && !export {
                 state.next_item_cursor = recovery_cursor(
                     state.next_item_cursor.as_deref(),
                     page.next_cursor,
@@ -956,7 +957,7 @@ impl AppServerSession {
                 .await
                 .map_err(|error| page_error(error, /*started*/ true))?;
             // Preserve unsupported metadata errors for a full legacy read before rejecting gaps.
-            if scope == HistoryHydrationScope::Export && state.incomplete {
+            if export && state.incomplete {
                 return Err(IncompleteExport.into());
             }
             let paged_through = |id: &str| {
@@ -1041,9 +1042,9 @@ impl AppServerSession {
             }
             viewport_rows = rendered_rows;
         }
-        // A failed Cloud turn may have only an error and no items.
-        if self.thread_params_mode() == super::ThreadParamsMode::Cloud {
-            while (scope == HistoryHydrationScope::FullTranscript
+        // An older failed or interrupted turn can have an outcome without any items.
+        if export || self.thread_params_mode() == super::ThreadParamsMode::Cloud {
+            while (export || scope == HistoryHydrationScope::FullTranscript
                 || matches!(
                     scope,
                     HistoryHydrationScope::CloudRecovery {
@@ -1058,8 +1059,12 @@ impl AppServerSession {
                 && let Some(cursor) = state.next_turn_cursor.take()
             {
                 self.prepend_metadata(thread_id, cursor, &mut state, &mut thread.turns)
-                    .await?;
+                    .await
+                    .map_err(|error| page_error(error, /*started*/ true))?;
             }
+        }
+        if export && state.incomplete {
+            return Err(IncompleteExport.into());
         }
         if matches!(scope, HistoryHydrationScope::CloudRecovery { .. }) && state.incomplete {
             // Keep incomplete history ineligible even where an older item cursor would suffice.
