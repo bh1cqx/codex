@@ -239,15 +239,7 @@ async fn list_section_threads(
             })
         })
         .transpose()?;
-    let allowed_sources = params
-        .allowed_sources
-        .iter()
-        .map(|source| match serde_json::to_value(source) {
-            Ok(serde_json::Value::String(source)) => source,
-            Ok(source) => source.to_string(),
-            Err(_) => String::new(),
-        })
-        .collect::<Vec<_>>();
+    let allowed_sources = codex_rollout::state_db::stored_session_sources(&params.allowed_sources);
     let normalized_cwd_filters = params.cwd_filters.as_ref().map(|filters| {
         filters
             .iter()
