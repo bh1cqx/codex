@@ -5098,8 +5098,8 @@ const {
   linkedWindowUrl,
   newProjectSession: (id, label) => editDialog("create", null, { id, label }),
   openDecisionInbox: (query) => openDecisionInbox(true, query),
-  exportArchivedConversation: (id, name, visit) =>
-    openTranscriptExport({ threadId: id, archived: true }, name, visit),
+  exportArchivedConversation: (id, name, visit, turnId) =>
+    openTranscriptExport({ threadId: id, archived: true, turnId }, name, visit),
   threadTitle,
   reconcile,
   catalogGroupChoices: () => catalogGroupChoices,
@@ -13361,12 +13361,12 @@ function showSearchSources(turn, opener, owner, account) {
 }
 
 const recapCache = new WeakMap();
-function turnRecapEntry(turn, diff, canFork, canLink) {
+function turnRecapEntry(turn, diff, canFork, linkAccess) {
   const cached = recapCache.get(turn);
   if (
     cached?.diff === diff &&
     cached.canFork === canFork &&
-    cached.canLink === canLink
+    cached.linkAccess === linkAccess
   )
     return cached.entry;
   let commands = 0,
@@ -13397,10 +13397,10 @@ function turnRecapEntry(turn, diff, canFork, canLink) {
     failures.length ||
     elapsed ||
     canFork ||
-    canLink
+    linkAccess
       ? {
           key: `recap/${turn.id}`,
-          version: [turn, canFork, canLink],
+          version: [turn, canFork, linkAccess],
           build: () =>
             renderRecap(turn, {
               commands,
@@ -13410,17 +13410,17 @@ function turnRecapEntry(turn, diff, canFork, canLink) {
               files,
               hasChanges,
               canFork,
-              canLink,
+              linkAccess,
             }),
         }
       : null;
-  recapCache.set(turn, { diff, canFork, canLink, entry });
+  recapCache.set(turn, { diff, canFork, linkAccess, entry });
   return entry;
 }
 
 function renderRecap(
   turn,
-  { commands, calls, failures, elapsed, files, hasChanges, canFork, canLink },
+  { commands, calls, failures, elapsed, files, hasChanges, canFork, linkAccess },
 ) {
   const row = el("div", "turn-recap");
   row.dataset.turnId = turn.id;
@@ -13498,7 +13498,16 @@ function renderRecap(
     fork.prepend(icon("fork-icon"));
     row.append(fork);
   }
-  if (canLink) row.append(turnLinkButton(turn.id));
+  if (linkAccess) row.append(turnLinkButton(turn.id));
+  if (linkAccess === "connected") {
+    const main = state.mainId, owner = state.selectedId, account = state.catalogAccount;
+    const action = button("Export this turn", "", () => {
+      if (action.isConnected && state.mainId === main && state.selectedId === owner && state.catalogAccount === account)
+        showTranscriptExport(turn.id);
+    });
+    action.setAttribute("aria-haspopup", "dialog");
+    row.append(action);
+  }
   return row;
 }
 
@@ -13987,7 +13996,7 @@ function renderHistory(changedThread) {
   const availability = questionAvailability(state.selectedId);
   const checkpoints = client.canRevert();
   const forkAccess = client.canForkThroughTurn();
-  const turnLinkAccess = canLinkTurn();
+  const turnLinkAccess = canLinkTurn() && state.connection;
   if (changedThread) CSS.highlights?.delete("conversation-find");
   if (
     state.connection !== "connected" ||
@@ -14344,7 +14353,7 @@ function renderHistory(changedThread) {
         turn,
         diffForTurn(turn, state.thread?.cwd),
         forkAccess && !repeatedTurn(turn) && turn.status === "completed" && Boolean(turn.id),
-        canLink,
+        canLink && turnLinkAccess,
       );
       if (recap) {
         const slot = finalIndex ?? entries.length;
@@ -18027,20 +18036,20 @@ function showMcpTools() {
 function canExportConversation() {
   return state.connection === "connected" && canLinkTurn();
 }
-function showTranscriptExport() {
+function showTranscriptExport(turnId) {
   if (!canExportConversation()) {
     showError(new Error("Open a saved conversation to export it."));
     return false;
   }
   const id = state.selectedId;
   openTranscriptExport(
-    { threadId: id, ...(sideSelected() && { parentThreadId: state.mainId }) },
+    { threadId: id, turnId, ...(sideSelected() && { parentThreadId: state.mainId }) },
     state.thread.name,
     client.sessionVisit(id),
   );
 }
 function openTranscriptExport(target, name, visit) {
-  const id = target.threadId;
+  const { threadId: id, turnId } = target;
   const modal = $("dialog"), body = el("div");
   const label = el("label", "", "Latest turns");
   const limit = el("input", "answer-field");
@@ -18051,7 +18060,7 @@ function openTranscriptExport(target, name, visit) {
   label.append(limit);
   const status = el("p");
   status.setAttribute("role", "status");
-  body.append(el("bdi", "", name || id), label, status);
+  body.append(el("bdi", "", name || id), ...(turnId ? [] : [label]), status);
   const current = () => modal.open && body.isConnected && visit();
   let controller, markdown;
   const close = button("Close", "secondary", () => modal.close());
@@ -18065,7 +18074,8 @@ function openTranscriptExport(target, name, visit) {
   });
   const download = button("Download Markdown", "primary", () => {
     if (!current() || markdown === undefined) return;
-    const suffix = limit.value ? `-last-${limit.valueAsNumber}` : "";
+    const suffix = turnId ? `-turn-${turnId.replace(/[^a-zA-Z0-9_-]/g, "_").slice(0, 96)}`
+      : limit.value ? `-last-${limit.valueAsNumber}` : "";
     downloadTextFile(markdown, `codex-session-${id}${suffix}.md`);
     modal.close();
   });
@@ -18080,7 +18090,7 @@ function openTranscriptExport(target, name, visit) {
   }
   async function load() {
     if (!current() || prepare.disabled || prepare.hidden) return;
-    const lastTurns = limit.value ? limit.valueAsNumber : undefined;
+    const lastTurns = !turnId && limit.value ? limit.valueAsNumber : undefined;
     controller?.abort();
     controller = new AbortController();
     const { signal } = controller;
@@ -18095,6 +18105,8 @@ function openTranscriptExport(target, name, visit) {
       }
       if (response.headers.get("Content-Type")?.split(";")[0].trim().toLowerCase() !== "text/markdown")
         throw new Error("The host returned an unreadable transcript.");
+      if (turnId && response.headers.get("X-Codex-Export-Scope") !== "turn")
+        throw new Error("This host could not confirm a single-turn export.");
       const file = await response.blob();
       if (!current() || signal.aborted) return;
       if (!file.size) throw new Error("There is no saved conversation content to export.");
@@ -18113,13 +18125,14 @@ function openTranscriptExport(target, name, visit) {
   }
   limit.oninput = reset;
   reset();
-  dialog("Export conversation", body, [prepare, download, copy, close], state.catalogAccount, prepare);
+  dialog(turnId ? "Export turn" : "Export conversation", body, [prepare, download, copy, close], state.catalogAccount, turnId ? close : prepare);
   $("dialog-form").onsubmit = (event) => { event.preventDefault(); void load(); };
   refreshDialog = () => { if (!visit()) modal.close(); };
   cancelDialogRead = () => {
     controller?.abort();
     markdown = undefined;
   };
+  if (turnId) void load();
 }
 $("dialog").addEventListener("close", (event) => {
   if (!event.currentTarget.open) {
