@@ -171,6 +171,50 @@ pub enum SavedSessionQuery {
     Content(String),
 }
 
+/// Root session sources accepted by the saved-session command.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, clap::ValueEnum)]
+pub enum SavedSessionSource {
+    Interactive,
+    Cli,
+    #[value(name = "vscode")]
+    VsCode,
+    Exec,
+    AppServer,
+}
+
+impl SavedSessionSource {
+    fn kind(self) -> ThreadSourceKind {
+        match self {
+            Self::Interactive => ThreadSourceKind::Interactive,
+            Self::Cli => ThreadSourceKind::Cli,
+            Self::VsCode => ThreadSourceKind::VsCode,
+            Self::Exec => ThreadSourceKind::Exec,
+            Self::AppServer => ThreadSourceKind::AppServer,
+        }
+    }
+
+    fn matches(self, source: &SessionSource) -> bool {
+        match self {
+            Self::Interactive => {
+                codex_rollout::INTERACTIVE_SESSION_SOURCES.contains(&source.clone().into())
+            }
+            Self::Cli => matches!(source, SessionSource::Cli),
+            Self::VsCode => matches!(source, SessionSource::VsCode),
+            Self::Exec => matches!(source, SessionSource::Exec),
+            Self::AppServer => matches!(source, SessionSource::AppServer),
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+pub struct SavedSessionScope<'a> {
+    pub archived: bool,
+    pub cwd: Option<&'a str>,
+    pub range: SessionUpdateRange,
+    pub sort_direction: SortDirection,
+    pub sources: &'a [SavedSessionSource],
+}
+
 /// List matching sessions in last-update order up to the requested limit.
 pub async fn run_saved_session_query(
     archived: bool,
@@ -181,21 +225,15 @@ pub async fn run_saved_session_query(
     limit: Option<usize>,
     options: SessionArchiveCommandOptions,
 ) -> Result<Vec<SavedSessionRow>> {
-    let mut rows = Vec::new();
-    read_saved_sessions(
-        Scope {
-            archived,
-            cwd: cwd.as_deref(),
-            range,
-            sort_direction,
-        },
-        query,
-        limit,
-        options,
-        &mut rows,
-    )
-    .await?;
-    Ok(rows)
+    SavedSessionScope {
+        archived,
+        cwd: cwd.as_deref(),
+        range,
+        sort_direction,
+        sources: &[],
+    }
+    .collect(query, limit, options)
+    .await
 }
 
 /// Visit each matching session in order. Breaking stops pagination. If a later
@@ -209,21 +247,40 @@ pub async fn visit_saved_sessions(
     sort_direction: SortDirection,
     limit: Option<usize>,
     options: SessionArchiveCommandOptions,
-    mut visit: impl FnMut(SavedSessionRow) -> io::Result<ControlFlow<()>>,
+    visit: impl FnMut(SavedSessionRow) -> io::Result<ControlFlow<()>>,
 ) -> Result<()> {
-    read_saved_sessions(
-        Scope {
-            archived,
-            cwd: cwd.as_deref(),
-            range,
-            sort_direction,
-        },
-        query,
-        limit,
-        options,
-        &mut visit,
-    )
+    SavedSessionScope {
+        archived,
+        cwd: cwd.as_deref(),
+        range,
+        sort_direction,
+        sources: &[],
+    }
+    .visit(query, limit, options, visit)
     .await
+}
+
+impl SavedSessionScope<'_> {
+    pub async fn collect(
+        self,
+        query: SavedSessionQuery,
+        limit: Option<usize>,
+        options: SessionArchiveCommandOptions,
+    ) -> Result<Vec<SavedSessionRow>> {
+        let mut rows = Vec::new();
+        read_saved_sessions(self, query, limit, options, &mut rows).await?;
+        Ok(rows)
+    }
+
+    pub async fn visit(
+        self,
+        query: SavedSessionQuery,
+        limit: Option<usize>,
+        options: SessionArchiveCommandOptions,
+        mut visit: impl FnMut(SavedSessionRow) -> io::Result<ControlFlow<()>>,
+    ) -> Result<()> {
+        read_saved_sessions(self, query, limit, options, &mut visit).await
+    }
 }
 
 trait SessionOutput {
@@ -253,7 +310,7 @@ impl<F: FnMut(SavedSessionRow) -> io::Result<ControlFlow<()>>> SessionOutput for
 }
 
 async fn read_saved_sessions(
-    scope: Scope<'_>,
+    scope: SavedSessionScope<'_>,
     query: SavedSessionQuery,
     limit: Option<usize>,
     options: SessionArchiveCommandOptions,
@@ -292,44 +349,59 @@ async fn read_saved_sessions(
     let mut server =
         start_app_server_for_session_command(options, home.to_path_buf(), SessionCommand::List)
             .await?;
-    read_session_pages(&mut server, &Scope { cwd, ..scope }, &query, limit, output).await
+    read_session_pages(
+        &mut server,
+        &SavedSessionScope { cwd, ..scope },
+        &query,
+        limit,
+        output,
+    )
+    .await
 }
 
 async fn read_session_pages(
     server: &mut AppServerSession,
-    scope: &Scope<'_>,
+    scope: &SavedSessionScope<'_>,
     query: &SavedSessionQuery,
     limit: Option<usize>,
     output: &mut impl SessionOutput,
 ) -> Result<()> {
     let maximum = limit.unwrap_or(usize::MAX);
     let mut seen = HashSet::new();
+    let kinds = if scope.sources.is_empty() {
+        vec![
+            ThreadSourceKind::Interactive,
+            ThreadSourceKind::Exec,
+            ThreadSourceKind::AppServer,
+        ]
+    } else {
+        scope.sources.iter().map(|source| source.kind()).collect()
+    };
+    let interactive = kinds.contains(&ThreadSourceKind::Interactive);
+    let mut source = SourcePages::new(kinds, scope.range);
     let result = visit_sources(
         server,
         scope,
         query,
-        &mut [SourcePages::new(
-            vec![
-                ThreadSourceKind::Interactive,
-                ThreadSourceKind::Exec,
-                ThreadSourceKind::AppServer,
-            ],
-            scope.range,
-        )],
+        std::slice::from_mut(&mut source),
         maximum,
         &mut seen,
         output,
     )
     .await;
     if let Err(error) = &result
+        && interactive
         && rejects_interactive_source(error)
         && (seen.is_empty() || output.discard_for_retry())
     {
-        let mut sources = [
-            Vec::new(),
-            vec![ThreadSourceKind::Exec, ThreadSourceKind::AppServer],
-        ]
-        .map(|kinds| SourcePages::new(kinds, scope.range));
+        // An empty source list requests the legacy server's interactive group.
+        let mut sources = vec![SourcePages::new(Vec::new(), scope.range)];
+        source
+            .kinds
+            .retain(|kind| matches!(kind, ThreadSourceKind::Exec | ThreadSourceKind::AppServer));
+        if !source.kinds.is_empty() {
+            sources.push(SourcePages::new(source.kinds, scope.range));
+        }
         seen.clear();
         return visit_sources(
             server,
@@ -357,16 +429,8 @@ fn rejects_interactive_source(error: &color_eyre::Report) -> bool {
     matches!(source.code, -32600 | -32602) && reason.contains("unknown variant `interactive`")
 }
 
-#[derive(Clone, Copy)]
-struct Scope<'a> {
-    archived: bool,
-    cwd: Option<&'a str>,
-    range: SessionUpdateRange,
-    sort_direction: SortDirection,
-}
-
 fn list_params(
-    scope: &Scope<'_>,
+    scope: &SavedSessionScope<'_>,
     kinds: &[ThreadSourceKind],
     search_term: Option<String>,
     cursor: Option<String>,
@@ -424,7 +488,7 @@ struct SourcePages {
     seen_cursors: HashSet<String>,
     exhausted: bool,
     request_range: SessionUpdateRange,
-    scan_range_pages: bool,
+    scan_full_pages: bool,
     unscoped_search: bool,
     missing_cwd_confirmation: bool,
     directory_members: Option<HashSet<String>>,
@@ -439,7 +503,7 @@ impl SourcePages {
             seen_cursors: HashSet::new(),
             exhausted: false,
             request_range,
-            scan_range_pages: false,
+            scan_full_pages: false,
             unscoped_search: false,
             missing_cwd_confirmation: false,
             directory_members: None,
@@ -449,13 +513,13 @@ impl SourcePages {
     async fn fill(
         &mut self,
         server: &mut AppServerSession,
-        scope: &Scope<'_>,
+        scope: &SavedSessionScope<'_>,
         query: &SavedSessionQuery,
         remaining: usize,
     ) -> Result<()> {
         while self.rows.is_empty() && !self.exhausted {
             // Scanning an unscoped older server one row at a time would waste a round trip per miss.
-            let limit = if self.scan_range_pages
+            let limit = if self.scan_full_pages
                 || (self.missing_cwd_confirmation && self.cursor.is_some())
             {
                 100
@@ -465,7 +529,7 @@ impl SourcePages {
             let next = match query {
                 SavedSessionQuery::Titles(search) => {
                     let params = list_params(
-                        &Scope {
+                        &SavedSessionScope {
                             range: self.request_range,
                             ..*scope
                         },
@@ -482,7 +546,7 @@ impl SourcePages {
                                 self.request_range.before,
                             ) =>
                         {
-                            self.scan_range_pages = true;
+                            self.scan_full_pages = true;
                             self.request_range = SessionUpdateRange::default();
                             continue;
                         }
@@ -518,7 +582,7 @@ impl SourcePages {
                                 self.request_range.before,
                             ) =>
                         {
-                            self.scan_range_pages = true;
+                            self.scan_full_pages = true;
                             self.request_range = SessionUpdateRange::default();
                             continue;
                         }
@@ -553,7 +617,17 @@ impl SourcePages {
                 let count = self.rows.len();
                 self.rows
                     .retain(|(thread, _)| scope.range.contains(thread.updated_at));
-                self.scan_range_pages |= self.rows.len() < count;
+                self.scan_full_pages |= self.rows.len() < count;
+            }
+            if !scope.sources.is_empty() {
+                let count = self.rows.len();
+                self.rows.retain(|(thread, _)| {
+                    scope
+                        .sources
+                        .iter()
+                        .any(|source| source.matches(&thread.source))
+                });
+                self.scan_full_pages |= self.rows.len() < count;
             }
             if self.missing_cwd_confirmation && !self.rows.is_empty() {
                 let ids = self
@@ -574,7 +648,7 @@ impl SourcePages {
     async fn verify_directory_members(
         &mut self,
         server: &mut AppServerSession,
-        scope: &Scope<'_>,
+        scope: &SavedSessionScope<'_>,
         ids: HashSet<String>,
     ) -> Result<HashSet<String>> {
         if let Some(members) = &self.directory_members {
@@ -660,7 +734,7 @@ async fn search_page(
 
 async fn visit_sources(
     server: &mut AppServerSession,
-    scope: &Scope<'_>,
+    scope: &SavedSessionScope<'_>,
     query: &SavedSessionQuery,
     sources: &mut [SourcePages],
     limit: usize,
