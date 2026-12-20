@@ -77,17 +77,21 @@ async function verify(browser, touch) {
       assert.equal(await target.getAttribute("aria-description"), `Cell ${cell}`);
       assert.equal(new URL(page.url()).searchParams.get("cell"), cell);
     }
-    async function expectLink(cell) {
+    async function expectLink(cell, keyboard = false) {
       const copy = page.locator("#file-preview-copy-link");
-      if (cell) assert.equal(await copy.getAttribute("aria-description"), `Copy link to cell ${cell}`);
+      if (cell) await page.locator(`#file-preview-copy-link[aria-description="Copy link to cell ${cell}"]`).waitFor();
       await page.evaluate(() => { delete window.copiedCell; });
-      await hit(copy);
+      if (keyboard) {
+        await page.locator("#file-preview-find").focus();
+        await copy.press("Enter");
+      } else await hit(copy);
       await page.waitForFunction(() => window.copiedCell);
       const link = new URL(await page.evaluate(() => window.copiedCell));
       assert.equal(link.searchParams.get("cell"), cell);
       assert.equal(link.searchParams.get("view"), "file");
       assert.equal(link.searchParams.get("previewBytes"), new URL(page.url()).searchParams.get("previewBytes"));
       assert.equal(link.hash, "");
+      return link;
     }
     async function expectPopout(cell) {
       const popped = context.waitForEvent("page");
@@ -151,6 +155,33 @@ async function verify(browser, touch) {
     assert.equal(await marked.getAttribute("data-cell-target"), "AD83");
     assert.equal(limits.length, reads);
     await expectPopout("AA6");
+    const secondRow = pane.getByRole("row").nth(1);
+    const selectedField = secondRow.getByRole("cell").nth(1);
+    await selectedField.evaluate((field, touch) => {
+      field.closest("#file-preview-content").focus({ preventScroll: true });
+      if (touch) getSelection().selectAllChildren(field);
+      else getSelection().setBaseAndExtent(field.firstChild, field.firstChild.length, field.firstChild, 1);
+    }, touch);
+    const link = await expectLink("B2", !touch);
+    assert.equal(page.url(), urlAtCell);
+    assert.equal(await count.textContent(), "3 of 3 · AA6");
+    const shared = await context.newPage();
+    await shared.goto(url.href);
+    await shared.getByRole("table", { name }).waitFor();
+    await shared.goto(link.href);
+    const linked = shared.locator('td[data-cell-target="B2"]');
+    await linked.waitFor();
+    assert.equal(await linked.textContent(), await selectedField.textContent());
+    await shared.close();
+
+    await secondRow.evaluate(row => {
+      getSelection().setBaseAndExtent(row.cells[1].firstChild, 1, row.cells[3].firstChild, 1);
+    });
+    await hit(page.locator("#file-preview-copy-link"));
+    await panel.getByRole("alert").filter({ hasText: "Select text in one cell" }).waitFor();
+    assert.equal(await page.evaluate(() => window.copiedCell), link.href);
+    await page.evaluate(() => getSelection().removeAllRanges());
+    await expectLink("AA6");
     await query.fill("no such field");
     assert.equal(await count.textContent(), "No matches");
     await expectLink("AD83");
@@ -203,9 +234,19 @@ async function verify(browser, touch) {
     await hit(find);
     await query.fill("repaired");
     assert.equal(await count.textContent(), "1 of 1 · B2");
+    await marked.evaluate(cell => {
+      getSelection().selectAllChildren(cell);
+      delete window.copiedCell;
+    });
+    await page.getByRole("button", { name: "Copy preview link" }).hover();
+    await page.mouse.down();
     text = `header${sep}repaired\r\nleft${sep}moved`;
     watch.peer.send(JSON.stringify({ method: "web/filePreview/changed", params: { watchId: watch.id } }));
     await marked.filter({ hasText: "moved" }).waitFor();
+    await page.mouse.up();
+    await panel.getByRole("alert").filter({ hasText: "Select the cell text again." }).waitFor();
+    assert.equal(await page.evaluate(() => window.copiedCell), undefined);
+    await page.evaluate(() => getSelection().removeAllRanges());
     assert.equal(await count.textContent(), "1 of 1 · B1");
     await expectLink("B1");
 
