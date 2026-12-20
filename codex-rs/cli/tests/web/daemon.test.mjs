@@ -9547,7 +9547,7 @@ test("catalog refresh keeps an observed operation until its item or turn finishe
 
 async function outcomeHistory(t, flavor = "paginated") {
   const turns = Array.from({ length: 88 }, (_, i) =>
-    turn("step-" + i, [user("prompt-" + i, "Survey plot " + i)], [45, 42, 41, 1].includes(i) ? "failed" : "completed")).reverse();
+    turn("step-" + i, [user("prompt-" + i, "Survey plot " + i)], [47, 45, 42, 41, 1].includes(i) ? "failed" : "completed")).reverse();
   const id = "00000000-0000-4000-8000-000000001982";
   const reads = [], hooks = {};
   const { client, peer } = await fixture(t, (peer, request) => {
@@ -9578,10 +9578,10 @@ test("outline pages read only matching earlier bodies and preserve the ordinary 
   const view = source(), loaded = client.state.turns;
   assert.deepEqual(await view.next(), { data: [], more: true });
   const found = await view.next();
-  assert.deepEqual(found.data.map(row => row.id), ["step-45", "step-42", "step-41"]);
+  assert.deepEqual(found.data.map(row => row.id), ["step-47", "step-45", "step-42", "step-41"]);
   assert(found.more && found.data.every(row => row.itemsView === "notLoaded" && row.items.length === 0));
   assert(!reads.some(row => row.itemsView === "full"));
-  assert.equal(await view.open(found.data[1]), true);
+  assert.equal(await view.open(found.data[2]), true);
   assert.deepEqual(reads.filter(row => row.itemsView === "full").map(row => row.ids), [["step-42"]]);
   assert.equal(client.state.historyTurn.items[0].id, "prompt-42");
   assert.equal(client.state.turns, loaded);
@@ -9598,16 +9598,21 @@ test("outline pages read only matching earlier bodies and preserve the ordinary 
   delete hooks.reply;
   reads.length = 0;
   const full = await text.next({ withItems: true });
-  assert.deepEqual(full.data.map(row => row.items[0].id), ["prompt-45", "prompt-42", "prompt-41"]);
+  assert.deepEqual(full.data.map(row => row.items[0].id), ["prompt-47", "prompt-45", "prompt-42", "prompt-41"]);
   assert.deepEqual(reads.filter(row => row.itemsView === "full").map(row => row.ids),
-    [["step-45"], ["step-42", "step-41"]]);
+    [["step-47"], ["step-45"], ["step-42", "step-41"]]);
+  reads.length = 0;
+  assert.equal(await text.open(full.data[0]), true);
+  assert.equal(client.state.historyTurn.id, "step-47");
+  assert.equal(reads.some(row => row.itemsView === "full"), false);
   const last = await text.next();
   assert.equal(last.more, false);
   assert.deepEqual(last.data.map(row => row.id), ["step-1"]);
   await assert.rejects(text.open(found.data[0]), /Choose a turn from this outline/);
   hooks.revision = "r2";
   await assert.rejects(text.open(last.data[0]), error => error.historyChanged === true);
-  assert.equal(client.state.historyTurn.id, "step-42");
+  await assert.rejects(text.open(full.data[0]), error => error.historyChanged === true);
+  assert.equal(client.state.historyTurn.id, "step-47");
 });
 
 test("the outcome scan rejects overlapping pages and ignores superseded selections", async t => {
