@@ -13,13 +13,14 @@ async function verify(browser, touch) {
   });
   try {
     const name = touch ? "counts.tsv" : "counts.csv", sep = touch ? "\t" : ",";
-    const rows = Array.from({ length: 65 }, (_, row) =>
-      Array.from({ length: 28 }, (_, col) => `field ${col + 1} of record ${row + 1}`));
+    const rows = Array.from({ length: 83 }, (_, row) =>
+      Array.from({ length: 30 }, (_, col) => `field ${col + 1} of record ${row + 1}`));
     rows[1][0] = "";
     rows[1][1] = `"north${sep}west\r\n""coast"""`;
     rows[1][2] = rows[1][27] = "";
     rows[2] = ["short"];
     rows[3] = [""];
+    rows[82][29] = "Southernmost pier 🌊";
     let text = rows.map(row => row.join(sep)).join("\r\n");
     const limits = [];
     let watch;
@@ -51,6 +52,7 @@ async function verify(browser, touch) {
     const error = page.locator("#file-preview-line-error");
     const notice = page.locator("#file-preview-notice-text");
     const marked = pane.locator("td[data-cell-target]");
+    const wrap = page.locator("#file-preview-wrap");
     const hit = locator => touch ? locator.tap() : locator.click();
     const url = new URL(origin);
     url.search = new URLSearchParams({ thread, file: `/project/${name}` });
@@ -77,8 +79,9 @@ async function verify(browser, touch) {
     await page.goto(url.href);
     await pane.getByRole("table", { name }).waitFor();
     const original = await pane.getByRole("table").elementHandle();
+    if (await wrap.getAttribute("aria-pressed") !== "true") await hit(wrap);
     for (const [cell, value] of [["a1", rows[0][0]], ["B2", `north${sep}west\r\n"coast"`],
-        ["C2", ""], ["AB2", ""], ["A4", ""], ["  aa60  ", rows[59][26]]]) {
+        ["C2", ""], ["AB2", ""], ["A4", ""], ["  ad83  ", rows[82][29]]]) {
       await openGoTo();
       await submit(cell);
       await expectCell(cell.trim().toUpperCase(), value);
@@ -88,37 +91,39 @@ async function verify(browser, touch) {
       const cell = el.getBoundingClientRect();
       const pane = el.closest("#file-preview-content").getBoundingClientRect();
       const scroll = el.closest(".table-scroll").getBoundingClientRect();
-      return getComputedStyle(el).outlineStyle === "solid" &&
+      const style = getComputedStyle(el), lineHeight = parseFloat(style.lineHeight);
+      return style.outlineStyle === "solid" && cell.height < lineHeight * 2 &&
+        el.closest(".table-scroll").scrollLeft > 0 &&
         cell.top >= pane.top - 1 && cell.bottom <= pane.bottom + 1 &&
         cell.left >= scroll.left - 1 && cell.right <= scroll.right + 1;
     }));
     const urlAtCell = page.url();
     await openGoTo();
     for (const [input, message] of [["A0", "Enter a cell"], ["B3", "Record 3 has 1 field."],
-        ["A66", "outside this table"]]) {
+        ["A84", "outside this table"]]) {
       await submit(input);
       await error.filter({ hasText: message }).waitFor();
       assert.equal(page.url(), urlAtCell);
-      assert.equal(await marked.getAttribute("data-cell-target"), "AA60");
+      assert.equal(await marked.getAttribute("data-cell-target"), "AD83");
     }
     assert.equal(await input.getAttribute("aria-invalid"), "true");
     await input.press("Escape");
     await hit(page.locator("#file-preview-copy-link"));
     await page.waitForFunction(() => window.copiedCell);
     const copied = new URL(await page.evaluate(() => window.copiedCell));
-    assert.equal(copied.searchParams.get("cell"), "AA60");
+    assert.equal(copied.searchParams.get("cell"), "AD83");
     assert.equal(copied.searchParams.get("view"), "file");
     assert.equal(copied.hash, "");
     const popped = context.waitForEvent("page");
     await hit(page.locator("#file-preview-popout"));
     const other = await popped;
-    await other.locator('td[data-cell-target="AA60"]').waitFor();
-    assert.equal(new URL(other.url()).searchParams.get("cell"), "AA60");
+    await other.locator('td[data-cell-target="AD83"]').waitFor();
+    assert.equal(new URL(other.url()).searchParams.get("cell"), "AD83");
     await other.close();
     await page.goBack();
     await expectCell("A4", "");
     await page.goForward();
-    await expectCell("AA60", rows[59][26]);
+    await expectCell("AD83", rows[82][29]);
     await hit(panel.getByRole("button", { name: "Source", exact: true }));
     await pane.locator("pre.preview-source").waitFor();
     assert(!new URL(page.url()).searchParams.has("cell"));
@@ -159,6 +164,36 @@ async function verify(browser, touch) {
     text = `header\r\nleft${sep}repaired`;
     watch.peer.send(JSON.stringify({ method: "web/filePreview/changed", params: { watchId: watch.id } }));
     await marked.filter({ hasText: "repaired" }).waitFor();
+
+    text = [["ID", "pH", "C", "OK?"], ["1", "7.1", "18", "Y"]].map(row => row.join(sep)).join("\r\n");
+    watch.peer.send(JSON.stringify({ method: "web/filePreview/changed", params: { watchId: watch.id } }));
+    await marked.filter({ hasText: "7.1" }).waitFor();
+    if (await wrap.getAttribute("aria-pressed") !== "true") await hit(wrap);
+    const scroller = pane.locator(".table-scroll");
+    assert(await scroller.evaluate(el => el.firstElementChild.getBoundingClientRect().width < el.clientWidth &&
+      el.scrollWidth === el.clientWidth));
+
+    const note = `Start ${"Reading from the pier. ".repeat(8)}${"x".repeat(420)}\r\nEnd of reading.`;
+    text = `station${sep}note${sep}unit\r\nW4${sep}"${note}"${sep}cm`;
+    watch.peer.send(JSON.stringify({ method: "web/filePreview/changed", params: { watchId: watch.id } }));
+    await marked.filter({ hasText: "End of reading." }).waitFor();
+    assert.equal(await marked.textContent(), note);
+    const wrappedWidth = await marked.evaluate(el => el.getBoundingClientRect().width);
+    assert(await marked.evaluate(el => {
+      const width = el.closest(".table-scroll").clientWidth;
+      const rect = el.getBoundingClientRect(), lineHeight = parseFloat(getComputedStyle(el).lineHeight);
+      const range = new Range();
+      range.selectNodeContents(el);
+      return rect.width <= width && rect.height > lineHeight * 3 &&
+        el.scrollWidth <= el.clientWidth + 1 && el.scrollHeight <= el.clientHeight + 1 &&
+        range.getBoundingClientRect().bottom <= rect.bottom + 1;
+    }));
+    await hit(wrap);
+    assert.equal(await wrap.getAttribute("aria-pressed"), "false");
+    assert(await marked.evaluate((el, wrapped) => el.getBoundingClientRect().width > wrapped &&
+      el.closest(".table-scroll").scrollWidth > el.closest(".table-scroll").clientWidth, wrappedWidth));
+    await hit(wrap);
+    assert.equal(await marked.evaluate(el => el.getBoundingClientRect().width), wrappedWidth);
   } finally {
     await context.close();
   }
