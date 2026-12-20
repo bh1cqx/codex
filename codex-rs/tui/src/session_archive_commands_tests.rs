@@ -674,7 +674,7 @@ async fn export_one_turn_scans_headers_and_reads_only_the_selected_body() -> col
     let temp = TempDir::new()?;
     let cwd = temp.path().to_path_buf();
     let mock = tokio::spawn(async move {
-        let mut bodies = 0;
+        let mut items = 0;
         while let Some(request) = requests.recv().await {
             let CloudOperation::Request(rpc) = request.operation else {
                 panic!("expected read");
@@ -700,26 +700,43 @@ async fn export_one_turn_scans_headers_and_reads_only_the_selected_body() -> col
                         .unwrap();
                     let count = usize::try_from(params.limit.unwrap()).unwrap();
                     let end = names.len().min(start + count);
-                    let data = if params.items_view == Some(TurnItemsView::Full) {
-                        bodies += 1;
-                        assert_eq!((start, count), (2, 1));
-                        vec![json!({"id":"chosen","status":"completed","items":[
-                            {"type":"agentMessage","id":"reply","text":"Selected answer."}]})]
-                    } else {
-                        assert_eq!(params.items_view, Some(TurnItemsView::NotLoaded));
-                        names[start..end]
-                            .iter()
-                            .map(|turn| json!({"id": turn}))
-                            .collect()
-                    };
+                    assert_eq!(params.items_view, Some(TurnItemsView::NotLoaded));
+                    let data: Vec<_> = names[start..end].iter().map(|turn|
+                        json!({"id":turn,"status":"completed","items":[],"itemsView":"notLoaded"})
+                    ).collect();
                     json!({"data":data,"itemsRevision":"stable","hasReviewHistory":false,
                         "nextCursor":(end < names.len()).then(||end.to_string())})
+                }
+                ClientRequest::ThreadItemsList { params, .. } => {
+                    assert_eq!(params.sort_direction, Some(SortDirection::Asc));
+                    assert_eq!(params.turn_id.as_deref(), Some("chosen"));
+                    assert_eq!(params.limit, Some(1));
+                    assert!(params.defer_images && params.omit_audio_data);
+                    let (item, next) = if params.cursor.is_none() {
+                        (
+                            json!({"type":"agentMessage","id":"reply","text":"Selected answer."}),
+                            Some("continue"),
+                        )
+                    } else {
+                        assert_eq!(
+                            params.cursor,
+                            Some(codex_app_server_protocol::ThreadItemsListCursor::Opaque(
+                                "continue".into()
+                            ))
+                        );
+                        (
+                            json!({"type":"agentMessage","id":"another","text":"Last page."}),
+                            None,
+                        )
+                    };
+                    items += 1;
+                    json!({"data":[{"turnId":"chosen","item":item}],"nextCursor":next})
                 }
                 _ => panic!("unexpected export request"),
             };
             request.response.send(Ok(Ok(response))).unwrap();
         }
-        assert_eq!(bodies, 1);
+        assert_eq!(items, 2);
     });
     for turn in ["chosen", "missing", "repeated"] {
         let result = export_session(
@@ -732,7 +749,7 @@ async fn export_one_turn_scans_headers_and_reads_only_the_selected_body() -> col
         match turn {
             "chosen" => assert_eq!(
                 result?,
-                "# Codex conversation\n\n## Assistant\n\nSelected answer.\n"
+                "# Codex conversation\n\n## Assistant\n\nSelected answer.\n\n## Assistant\n\nLast page.\n"
             ),
             "missing" => assert!(result.unwrap_err().to_string().contains("No saved turn")),
             _ => assert!(result.unwrap_err().to_string().contains("ambiguous")),
