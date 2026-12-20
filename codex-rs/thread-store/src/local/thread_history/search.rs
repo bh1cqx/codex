@@ -592,7 +592,11 @@ fn occurrence_in_item(
     let snippet_end = char_end_after(text, matched.end, SNIPPET_CONTEXT_AFTER_CHARS);
     let leading_ellipsis = snippet_start > 0;
     let trailing_ellipsis = snippet_end < text.len();
-    let mut snippet = String::new();
+    let mut snippet = String::with_capacity(
+        snippet_end - snippet_start
+            + usize::from(leading_ellipsis) * "... ".len()
+            + usize::from(trailing_ellipsis) * " ...".len(),
+    );
     if leading_ellipsis {
         snippet.push_str("... ");
     }
@@ -622,6 +626,10 @@ fn utf16_len(text: &str) -> u32 {
 }
 
 fn char_start_before(text: &str, byte_index: usize, chars_before: usize) -> usize {
+    let start = byte_index.saturating_sub(chars_before.saturating_add(1));
+    if text.as_bytes()[start..byte_index].is_ascii() {
+        return start;
+    }
     text[..byte_index]
         .char_indices()
         .rev()
@@ -631,6 +639,10 @@ fn char_start_before(text: &str, byte_index: usize, chars_before: usize) -> usiz
 }
 
 fn char_end_after(text: &str, byte_index: usize, chars_after: usize) -> usize {
+    let end = byte_index.saturating_add(chars_after).min(text.len());
+    if text.as_bytes()[byte_index..end].is_ascii() {
+        return end;
+    }
     text[byte_index..]
         .char_indices()
         .nth(chars_after)
@@ -643,6 +655,30 @@ mod tests {
     use pretty_assertions::assert_eq;
 
     use super::LiteralMatcher;
+
+    #[test]
+    fn snippet_edges_keep_whole_characters_and_utf16_match_offsets() {
+        for value in ["a", "é", "🌊"] {
+            let before = value.repeat(49);
+            let after = value.repeat(96);
+            let text = format!("x{before}Tide{after}y");
+            let start = 1 + before.len();
+            let hit = super::occurrence_in_item(
+                "turn",
+                "item",
+                super::ThreadSearchRole::User,
+                &text,
+                start..start + 4,
+                "cursor",
+            );
+            assert_eq!(hit.snippet, format!("... {before}Tide{after} ..."));
+            let offset = 4 + before.encode_utf16().count() as u32;
+            assert_eq!(
+                (hit.snippet_match_range.start, hit.snippet_match_range.end),
+                (offset, offset + 4)
+            );
+        }
+    }
 
     #[test]
     fn plain_and_markup_answers_match_the_parser_projection() {
