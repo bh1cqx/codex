@@ -22,6 +22,16 @@ async fn exports_complete_saved_turns_and_refuses_changed_or_partial_history() -
         request().json(&params).send().await?.status(),
         StatusCode::UNAUTHORIZED
     );
+    for invalid in [json!(0), json!(-1), json!(1.5), json!("3")] {
+        let mut invalid_params = params.clone();
+        invalid_params["lastTurns"] = invalid;
+        let response = request()
+            .json(&invalid_params)
+            .bearer_auth(TEST_TOKEN)
+            .send()
+            .await?;
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    }
 
     for scenario in [
         "paged",
@@ -45,11 +55,17 @@ async fn exports_complete_saved_turns_and_refuses_changed_or_partial_history() -
         "archive-paged",
         "archive-restored",
         "archive-hidden-source",
+        "limited",
+        "limited-changed",
+        "limited-partial",
+        "limited-large-turn",
+        "limited-no-proof",
+        "limited-review",
     ] {
         let legacy = scenario.starts_with("rollout");
         let matched_peer = matches!(
             scenario,
-            "rollout-active-match" | "rollout-repeated" | "paged"
+            "rollout-active-match" | "rollout-repeated" | "paged" | "limited-large-turn"
         );
         let same_build = matched_peer && BuildInfo::get().git_commit().is_some();
         let first_id = if scenario.contains("repeated")
@@ -60,13 +76,23 @@ async fn exports_complete_saved_turns_and_refuses_changed_or_partial_history() -
             "first"
         };
         let archived = scenario.starts_with("archive");
-        let params = if archived {
+        let mut params = if archived {
             json!({"threadId":session,"archived":true})
         } else {
             params.clone()
         };
-        let suffix = if scenario == "small-frames" || scenario == "rollout-active-large" {
-            ".".repeat(1500)
+        if scenario.starts_with("limited") {
+            params["lastTurns"] = json!(1);
+        }
+        let suffix = if matches!(
+            scenario,
+            "small-frames" | "rollout-active-large" | "limited-large-turn"
+        ) {
+            ".".repeat(if scenario == "limited-large-turn" {
+                2100
+            } else {
+                1500
+            })
         } else {
             String::new()
         };
@@ -77,7 +103,11 @@ async fn exports_complete_saved_turns_and_refuses_changed_or_partial_history() -
         let late = answer("late", "later answer");
         let turn = |id: &str, items: Vec<&Value>| json!({"id":id,"status":"completed","itemsView":"full","items":items});
         let first = turn(first_id, vec![&image, &early, &extra]);
-        let last = turn("last", vec![&late]);
+        let last = if scenario == "limited-large-turn" {
+            turn("last", vec![&image, &extra, &late])
+        } else {
+            turn("last", vec![&late])
+        };
         image["content"][1] =
             json!({"type":"image","imageRef":{"turnId":"first","itemId":"image","index":1}});
         if same_build {
@@ -200,7 +230,40 @@ async fn exports_complete_saved_turns_and_refuses_changed_or_partial_history() -
                                 p.get("omitAudioData").and_then(Value::as_bool),
                                 (same_build && p["itemsView"] == "full").then_some(true),
                             );
-                            if scenario.starts_with("rollout-active") && !same_build {
+                            if p["sortDirection"] == "desc"
+                                && p["itemsView"] == "full"
+                                && scenario.starts_with("limited")
+                            {
+                                assert!(!matches!(scenario, "limited-review" | "limited-no-proof"));
+                                assert_eq!(p["limit"], 1);
+                                assert!(p["cursor"].is_null());
+                                assert_eq!(p["deferImages"], true);
+                                finished = true;
+                                let mut row = last.clone();
+                                if scenario == "limited-partial" {
+                                    row["itemsView"] = json!("summary");
+                                }
+                                let result = json!({"data":[row], "nextCursor":"unread-prefix"});
+                                if scenario == "limited-large-turn" {
+                                    assert_eq!(connections, 1);
+                                    let response =
+                                        json!({"id":req["id"],"result":result}).to_string();
+                                    assert!(response.len() > 4096);
+                                    ws.send(DaemonMessage::text(response)).await?;
+                                    continue 'connections;
+                                }
+                                result
+                            } else if scenario == "limited-large-turn"
+                                && connections == 2
+                                && boundaries == 1
+                            {
+                                assert_eq!(p["sortDirection"], "desc");
+                                assert_eq!(p["itemsView"], "notLoaded");
+                                assert_eq!(p["limit"], 1);
+                                // The next newest-first header read splits the oversized turn into item pages.
+                                boundaries += 1;
+                                json!({"data":[turn("last", vec![])],"nextCursor":"unread-prefix"})
+                            } else if scenario.starts_with("rollout-active") && !same_build {
                                 assert_eq!(scenario, "rollout-active-header");
                                 assert_eq!(p["itemsView"], "notLoaded");
                                 json!({"data":[{"id":"last","status":"inProgress","itemsView":"notLoaded","items":[]}],"nextCursor":null})
@@ -220,7 +283,12 @@ async fn exports_complete_saved_turns_and_refuses_changed_or_partial_history() -
                                     } else {
                                         "last occurrence"
                                     };
-                                json!({"data":[{"id":"last"}],"backwardsCursor":anchor,"itemsRevision":if boundaries == 2 && scenario == "changed" {"b"} else {"a"},"nextCursor":null})
+                                let mut page = json!({"data":[{"id":"last"}],"backwardsCursor":anchor,"itemsRevision":if boundaries == 2 && matches!(scenario,"changed"|"limited-changed") {"b"} else {"a"},"nextCursor":null});
+                                if scenario.starts_with("limited") && scenario != "limited-no-proof"
+                                {
+                                    page["hasReviewHistory"] = json!(scenario == "limited-review");
+                                }
+                                page
                             } else if p["itemsView"] == "full" {
                                 assert!(matches!(
                                     scenario,
@@ -250,30 +318,44 @@ async fn exports_complete_saved_turns_and_refuses_changed_or_partial_history() -
                             );
                             assert_eq!(p["deferImages"], true);
                             assert_eq!(p["sortDirection"], "asc");
-                            match p["cursor"].as_str() {
-                                None if scenario == "partial" => {
-                                    json!({"data":[{"turnId":"first","item":&early,"outputDeferred":true}],"nextCursor":null})
-                                }
-                                None if scenario == "invalid-page" => json!(false),
-                                None => json!({"data":[entry("first",&image)],"nextCursor":"rest"}),
-                                Some("rest")
-                                    if scenario == "small-frames"
-                                        && p["limit"].as_u64().unwrap() > 2 =>
-                                {
-                                    // Each reply fits the modeled connection budget. Three together exceed it.
-                                    let large = json!({"id":req["id"],"result":{"data":[entry("first",&early),entry("first",&extra),entry("last",&late)],"nextCursor":null}});
-                                    assert!(large.to_string().len() > 4096);
-                                    ws.send(DaemonMessage::text(large.to_string())).await?;
-                                    continue 'connections;
-                                }
-                                Some("rest") => {
-                                    json!({"data":[entry("first",&early),entry("first",&extra)],"nextCursor":"tail"})
-                                }
-                                Some("tail") => {
-                                    finished = true;
+                            if scenario == "limited-large-turn" {
+                                assert_eq!(p["turnId"], "last");
+                                if p["cursor"].is_null() {
+                                    let mut image = image.clone();
+                                    image["content"][1]["imageRef"]["turnId"] = json!("last");
+                                    json!({"data":[entry("last",&image),entry("last",&extra)],"nextCursor":"tail"})
+                                } else {
+                                    assert_eq!(p["cursor"], "tail");
                                     json!({"data":[entry("last",&late)],"nextCursor":null})
                                 }
-                                cursor => anyhow::bail!("unexpected item cursor {cursor:?}"),
+                            } else {
+                                match p["cursor"].as_str() {
+                                    None if scenario == "partial" => {
+                                        json!({"data":[{"turnId":"first","item":&early,"outputDeferred":true}],"nextCursor":null})
+                                    }
+                                    None if scenario == "invalid-page" => json!(false),
+                                    None => {
+                                        json!({"data":[entry("first",&image)],"nextCursor":"rest"})
+                                    }
+                                    Some("rest")
+                                        if scenario == "small-frames"
+                                            && p["limit"].as_u64().unwrap() > 2 =>
+                                    {
+                                        // Each reply fits the modeled connection budget. Three together exceed it.
+                                        let large = json!({"id":req["id"],"result":{"data":[entry("first",&early),entry("first",&extra),entry("last",&late)],"nextCursor":null}});
+                                        assert!(large.to_string().len() > 4096);
+                                        ws.send(DaemonMessage::text(large.to_string())).await?;
+                                        continue 'connections;
+                                    }
+                                    Some("rest") => {
+                                        json!({"data":[entry("first",&early),entry("first",&extra)],"nextCursor":"tail"})
+                                    }
+                                    Some("tail") => {
+                                        finished = true;
+                                        json!({"data":[entry("last",&late)],"nextCursor":null})
+                                    }
+                                    cursor => anyhow::bail!("unexpected item cursor {cursor:?}"),
+                                }
                             }
                         }
                         other => anyhow::bail!("unexpected method {other}"),
@@ -285,7 +367,10 @@ async fn exports_complete_saved_turns_and_refuses_changed_or_partial_history() -
                 }
                 break;
             }
-            assert_eq!(connections > 1, scenario == "small-frames");
+            assert_eq!(
+                connections > 1,
+                matches!(scenario, "small-frames" | "limited-large-turn")
+            );
             anyhow::Ok(())
         };
         let receive = async {
@@ -303,7 +388,7 @@ async fn exports_complete_saved_turns_and_refuses_changed_or_partial_history() -
                 );
                 return anyhow::Ok(());
             }
-            let text = if scenario == "small-frames" {
+            let text = if matches!(scenario, "small-frames" | "limited-large-turn") {
                 let state = WebState::new(&path, 1, TEST_TOKEN, Path::new("/project"), dir.path())?;
                 transcript::markdown(&state, &serde_json::from_value(params.clone())?, 4096).await?
             } else {
@@ -324,6 +409,9 @@ async fn exports_complete_saved_turns_and_refuses_changed_or_partial_history() -
                         | "rollout-repeated-overlap"
                         | "archive-indexed"
                         | "archive-paged"
+                        | "limited"
+                        | "limited-review"
+                        | "limited-no-proof"
                 ) {
                     assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
                     let body = response.json::<Value>().await?;
@@ -349,6 +437,19 @@ async fn exports_complete_saved_turns_and_refuses_changed_or_partial_history() -
                 response.text().await?
             };
             assert!(text.starts_with("# Codex conversation\n"));
+            if scenario.starts_with("limited") {
+                assert!(!text.contains("earlier answer") && text.contains("later answer"));
+                if scenario == "limited-large-turn" {
+                    assert!(text.contains(&codex_protocol::models::local_image_label_text(1)));
+                    assert!(
+                        text.find("continued first turn").unwrap()
+                            < text.find("later answer").unwrap()
+                    );
+                } else {
+                    assert!(!text.contains("continued first turn"));
+                }
+                return anyhow::Ok(());
+            }
             assert!(text.contains(&codex_protocol::models::local_image_label_text(1)));
             let a = text.find("**earlier answer**").unwrap();
             let b = text.find("continued first turn").unwrap();
