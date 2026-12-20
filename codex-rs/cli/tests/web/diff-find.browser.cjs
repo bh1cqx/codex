@@ -159,6 +159,7 @@ async function check(browser, phone) {
       if (focused) assert(await focused.evaluate((n) => n === document.activeElement));
     }
     await hit(paths[1], needle, "oldLine", 12, "1 of 2");
+    const renderedRow = await group(paths[1]).locator('[data-old-line="12"]').elementHandle();
     assert.equal(await group(paths[1]).getByRole("checkbox").isChecked(), true);
     const counter = await panel.locator("#diff-find-count").evaluateHandle((status) => status.firstChild);
     await query.press("Enter");
@@ -171,6 +172,14 @@ async function check(browser, phone) {
     }));
     const shippingPatch = patch(paths[2], "old()", `check${needle.toUpperCase()}()`);
     const earlierHunk = `@@ -2 +3 @@\n-oldRule()\n+before${needle}()\n`;
+    const ledgerPatch = patch(paths[1], `check${needle}()`, "validate()");
+    const paired = `diff --git a/${paths[1]} b/${paths[1]}\n@@ -11,3 +29,3 @@\n-before\n-check${needle}()\n-last\n+before\n+validate()\n+last\n`;
+    edit(latest.diff.replace(ledgerPatch, paired));
+    await page.waitForFunction(row => !row.isConnected, renderedRow);
+    await renderedRow.dispose();
+    await query.press("Shift+Enter");
+    await hit(paths[1], needle, "oldLine", 12, "1 of 2");
+    await query.press("Enter");
     const extended = latest.diff.replace(shippingPatch, shippingPatch.replace("@@ -12", earlierHunk + "@@ -12"));
     edit(extended);
     await hit(paths[2], needle.toUpperCase(), "newLine", 30, "3 of 3");
