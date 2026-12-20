@@ -13,6 +13,7 @@ use crate::session_archive_commands::start_app_server_for_session_command;
 use codex_app_server_protocol::ClientRequest;
 use codex_app_server_protocol::SortDirection;
 use codex_app_server_protocol::ThreadHistoryMode;
+use codex_app_server_protocol::ThreadReadParams;
 use codex_app_server_protocol::ThreadStatus;
 use codex_app_server_protocol::ThreadTurnsListPage;
 use codex_app_server_protocol::ThreadTurnsListParams;
@@ -72,33 +73,57 @@ pub async fn visit_saved_turns(
             return Ok(());
         }
     }
-    let mut full = server.thread_read(id, /*include_turns*/ true).await?;
-    ensure!(
-        !full.ephemeral && full.history_mode == ThreadHistoryMode::Legacy,
-        "Saved session changed while reading its turns. Try again."
-    );
+    let mut turns = read_legacy_headers(&mut server, id).await?;
     if direction == SortDirection::Desc {
-        full.turns.reverse();
+        turns.reverse();
     }
-    ensure!(
-        full.turns.iter().all(|turn| !turn.id.is_empty()),
-        "The server returned an empty saved turn ID."
-    );
-    for turn in full.turns {
-        if output
-            .write(SavedTurnRow {
-                id: turn.id,
-                status: turn.status,
-                started_at: turn.started_at,
-                completed_at: turn.completed_at,
-                duration_ms: turn.duration_ms,
-            })?
-            .is_break()
-        {
+    for row in turns {
+        if output.write(row)?.is_break() {
             break;
         }
     }
     Ok(())
+}
+
+async fn read_legacy_headers(
+    server: &mut AppServerSession,
+    id: ThreadId,
+) -> Result<Vec<SavedTurnRow>> {
+    #[derive(Deserialize)]
+    struct LegacyRead {
+        thread: LegacyThread,
+    }
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct LegacyThread {
+        id: ThreadId,
+        ephemeral: bool,
+        #[serde(default)]
+        history_mode: ThreadHistoryMode,
+        turns: Vec<SavedTurnRow>,
+    }
+    // Some legacy servers only expose complete history. Decode the headers and ignore the item bodies.
+    let reply: LegacyRead = server
+        .request_handle()
+        .request_typed(ClientRequest::ThreadRead {
+            request_id: server.next_request_id(),
+            params: ThreadReadParams {
+                thread_id: id.to_string(),
+                include_turns: true,
+            },
+        })
+        .await
+        .wrap_err("Could not read complete legacy turn history.")?;
+    let thread = reply.thread;
+    ensure!(
+        thread.id == id && !thread.ephemeral && thread.history_mode == ThreadHistoryMode::Legacy,
+        "Saved session changed while reading its turns. Try again."
+    );
+    ensure!(
+        thread.turns.iter().all(|turn| !turn.id.is_empty()),
+        "The server returned an empty saved turn ID."
+    );
+    Ok(thread.turns)
 }
 
 struct TurnOutput<'a, F> {

@@ -226,3 +226,46 @@ async fn stopping_the_consumer_avoids_later_requests() -> Result<()> {
     );
     Ok(())
 }
+
+#[tokio::test]
+async fn legacy_fallback_reads_only_headers_from_the_requested_saved_thread() -> Result<()> {
+    let id = ThreadId::new();
+    for (reply_id, ephemeral, mode, valid) in [
+        (id, false, "legacy", true),
+        (ThreadId::new(), false, "legacy", false),
+        (id, true, "legacy", false),
+        (id, false, "paginated", false),
+    ] {
+        let (client, mut requests, _events) = CloudClient::channel(1);
+        let mut server = AppServerSession::new(
+            crate::backend_id::BackendId::new(),
+            AppServerClient::Cloud(client),
+            ThreadParamsMode::Remote,
+        );
+        let replies = tokio::spawn(async move {
+            let request = requests.recv().await.unwrap();
+            let CloudOperation::Request(rpc) = request.operation else {
+                panic!("unexpected operation")
+            };
+            let ClientRequest::ThreadRead { params, .. } = *rpc else {
+                panic!("expected complete legacy metadata")
+            };
+            assert_eq!(params.thread_id, id.to_string());
+            assert!(params.include_turns);
+            request.response.send(Ok(Ok(json!({"thread":{"id":reply_id,"ephemeral":ephemeral,"historyMode":mode,
+                "turns":[{"id":"same","status":"interrupted","items":[{"type":"futureItem","value":"unneeded"}]},{"id":"same","status":"completed","durationMs":0}]}})))).unwrap();
+        });
+        let result = read_legacy_headers(&mut server, id).await;
+        if valid {
+            let rows = result?;
+            assert_eq!(rows.len(), 2);
+            assert_eq!(rows[0].id, rows[1].id);
+            assert_eq!(rows[0].status, TurnStatus::Interrupted);
+            assert_eq!(rows[1].duration_ms, Some(0));
+        } else {
+            assert!(result.is_err());
+        }
+        replies.await?;
+    }
+    Ok(())
+}
