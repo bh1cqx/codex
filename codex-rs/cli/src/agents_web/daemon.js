@@ -4548,6 +4548,8 @@ export function createAgentClient({
     checkFinderBranch(gitBranch);
     const range = checkedUpdateRange(bounds);
     const filtered = Boolean(directory || range || gitBranch);
+    if (origin.cursor != null && !gitBranch && archiveFilter?.gitBranch)
+      throw new Error("Refresh the archive for these filters.");
     if (filtered && origin.cursor === null) {
       closeArchived();
       archiveFilter = {
@@ -11473,6 +11475,11 @@ export function createAgentClient({
       savedSearchRenames ??= new Map();
       const range = checkedUpdateRange(bounds);
       if (directory || range || gitBranch != null) return readSavedFinder(searchTerm, cursor, sortKey, directory, range, gitBranch);
+      if (cursor !== null && savedFinder?.gitBranch) throw new Error("Refresh the saved session search.");
+      if (cursor === null && savedFinder?.gitBranch) {
+        savedFinder.controller.abort();
+        savedFinder = null;
+      }
       return savedSearchPage({ cursor, sortKey, searchTerm }, false);
     },
     async listSavedSessions(cursor = null, sortKey = "recency_at", directory = "", bounds, gitBranch) {
