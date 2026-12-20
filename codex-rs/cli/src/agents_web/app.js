@@ -1304,6 +1304,7 @@ function openThread(id, push = true, side = null, turn = null) {
       top: scroller.scrollTop,
       latest: followingLatest,
       earlier: state.historyTurn?.id,
+      earlierCursor: client.searchTurnCursor(state.historyTurn),
       anchor: followingLatest ? undefined : captureReadingPosition(),
     };
     history.replaceState({ ...history.state, turnReturn }, "");
@@ -11934,7 +11935,6 @@ function highlightSearchHit(
 ) {
   CSS.highlights?.delete("conversation-find");
   if (
-    !CSS.highlights ||
     (!loadedQuery && !indexedQuery) ||
     !range ||
     !article.classList.contains("message")
@@ -11962,7 +11962,7 @@ function highlightSearchHit(
   const found = new Range();
   found.setStart(first.node, Math.max(0, start - first.start));
   found.setEnd(last.node, Math.min(last.node.length, end - last.start));
-  CSS.highlights.set("conversation-find", new Highlight(found));
+  if (CSS.highlights) CSS.highlights.set("conversation-find", new Highlight(found));
   return found;
 }
 async function jumpToTurn(id, point, valid = () => true, close = () => {}) {
@@ -11977,10 +11977,12 @@ async function jumpToTurn(id, point, valid = () => true, close = () => {}) {
     point.turnId,
     point.turnCursor,
     active,
+    point.itemId,
   );
   if (!found || !active()) return false;
+  const viewId = typeof found === "string" ? found : point.turnId;
   if (answersOnly) {
-    const turn = state.turns.find(t => turnViewId(t) === point.turnId) ?? state.historyTurn;
+    const turn = state.turns.find(t => turnViewId(t) === viewId) ?? state.historyTurn;
     const hidden = turn && (point.itemId
       ? turn.items.some(item => item.id === point.itemId && !conversationItem(item))
       : !turn.items.some(conversationItem));
@@ -11991,13 +11993,14 @@ async function jumpToTurn(id, point, valid = () => true, close = () => {}) {
   renderHistory(false);
   const dest = point.itemId
     ? $("messages").querySelector(
-        `[data-turn-id="${CSS.escape(point.turnId)}"][data-item-id="${CSS.escape(point.itemId)}"]`,
+        `[data-turn-id="${CSS.escape(viewId)}"][data-item-id="${CSS.escape(point.itemId)}"]`,
       )
     : $("messages").querySelector(
-        `[data-turn-start="${CSS.escape(point.turnId)}"]`,
+        `[data-turn-start="${CSS.escape(viewId)}"]`,
       );
   if (!dest) return false;
   const target = highlightSearchHit(dest, point);
+  if (point.turnCursor && state.thread.historyMode === "legacy" && !target) return false;
   close();
   $("messages")
     .querySelector("[data-catchup-target]")
@@ -12203,7 +12206,7 @@ async function restoreTurnReturn(position) {
   try {
     const restored =
       position.earlier &&
-      (await client.locateTurn(owner, position.earlier, null, current));
+      (await client.locateTurn(owner, position.earlier, position.earlierCursor, current));
     if (!current()) return;
     if (!restored) client.clearHistoryTurn();
     const mark = $("messages").querySelector("[data-catchup-target]");
@@ -12212,9 +12215,10 @@ async function restoreTurnReturn(position) {
     mark?.removeAttribute("data-catchup-target");
     followingLatest = position.latest;
     renderHistory(false);
+    const anchor = typeof restored === "string" && position.anchor?.turnCursor === position.earlierCursor
+      ? { ...position.anchor, turn: restored } : position.anchor;
     if (followingLatest) alignHistoryBottom();
-    else if (!placeReadingPosition(position.anchor))
-      scroller.scrollTop = position.top;
+    else if (!placeReadingPosition(anchor)) scroller.scrollTop = position.top;
     $("jump").hidden = followingLatest;
   } catch (error) {
     if (current()) showError(error);
@@ -13593,8 +13597,11 @@ function captureReadingPosition() {
     turn = marker?.dataset.turnStart;
   }
   if (!turn) return;
+  const earlier = previousHistoryTurn;
+  const cursor = earlier && turn === turnViewId(earlier) && client.searchTurnCursor(earlier);
   return {
     turn,
+    ...(cursor && { nativeTurnId: earlier.id, turnCursor: cursor }),
     item: anchor.row.dataset.itemId,
     disclosure: anchor.row.dataset.disclosureKey,
     expanded: anchor.row.open,
@@ -13759,7 +13766,8 @@ async function restoreReadingPosition() {
   }
   if (!canLinkTurn()) return;
   pending.started = true;
-  const { saved, owner } = pending;
+  const { owner } = pending;
+  let saved = pending.saved;
   const messages = $("messages");
   const visit = client.sessionVisit(owner.id, { allowOffline: true });
   const current = () => pendingReading === pending && visit();
@@ -13767,10 +13775,15 @@ async function restoreReadingPosition() {
     const start = `[data-turn-start="${CSS.escape(saved.turn)}"]`;
     if (!messages.querySelector(start)) await client.initialHistory;
     if (!current()) return;
-    // Read contiguous history so the turns immediately after the saved one remain reachable.
+    if (saved.turnCursor) {
+      const view = await client.locateTurn(owner.id, saved.nativeTurnId, saved.turnCursor, current).catch(() => false);
+      if (typeof view !== "string" || !current()) return;
+      saved = { ...saved, turn: view };
+    }
+    // Read contiguous history when the bookmark has no exact saved attempt.
     for (
       let page = 0;
-      !state.turns.some((turn) => turnViewId(turn) === saved.turn);
+      !saved.turnCursor && !state.turns.some((turn) => turnViewId(turn) === saved.turn);
       page++
     ) {
       if (
