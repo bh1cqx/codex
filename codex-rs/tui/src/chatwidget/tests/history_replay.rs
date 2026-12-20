@@ -206,6 +206,7 @@ async fn stream_retry_keeps_genuine_inputs_output_and_errors_in_live_and_replaye
         memory_citation: None,
         moderation: None,
         questions: None,
+        intelligent_ui: None,
     });
     for live in [true, false] {
         let (mut chat, mut events, _ops) = make_chatwidget_manual(None).await;
