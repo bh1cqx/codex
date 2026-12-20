@@ -1085,6 +1085,7 @@ mod tests {
         assert_eq!(pinned_metadata.source, "cli");
         let pinned_page = store
             .list_threads(ListThreadsParams {
+                git_branch: None,
                 update_window: Default::default(),
                 included_thread_ids: None,
                 page_size: 10,
@@ -2306,6 +2307,7 @@ mod tests {
         assert_eq!(metadata.cwd, normalized_cwd);
         let page = store
             .list_threads(ListThreadsParams {
+                git_branch: None,
                 update_window: Default::default(),
                 included_thread_ids: None,
                 page_size: 10,

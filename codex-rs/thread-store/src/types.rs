@@ -387,6 +387,9 @@ impl ThreadRelationFilter {
 /// Parameters for listing threads.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ListThreadsParams {
+    /// Match this recorded Git branch exactly.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub git_branch: Option<String>,
     /// Restrict the reported last-update time to this whole-second window.
     #[serde(
         default,
@@ -475,6 +478,9 @@ impl ThreadSearchSourceKind {
 /// Parameters for searching thread content.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SearchThreadsParams {
+    /// Match this recorded Git branch exactly.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub git_branch: Option<String>,
     /// Restrict the reported last-update time to this whole-second window.
     #[serde(
         default,
