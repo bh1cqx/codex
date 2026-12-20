@@ -209,7 +209,7 @@ async fn paged_turns(
         && !legacy
     {
         let header: ThreadTurnsListPage<Vec<Turn>> = app_server
-            .read_turns_page(id, cursor, 1, TurnItemsView::NotLoaded)
+            .read_turns_page(id, cursor.clone(), 1, TurnItemsView::NotLoaded)
             .await?;
         let [mut turn] = <[Turn; 1]>::try_from(header.data)
             .map_err(|_| eyre!("Saved turns changed during export. Try again."))?;
@@ -217,12 +217,13 @@ async fn paged_turns(
             turn.id == target && header.items_revision == initial.page.items_revision,
             "Saved turns changed during export. Try again."
         );
-        load_selected_items(app_server, id, &mut turn).await?;
-        ensure!(
-            history_boundary(app_server, id).await? == initial,
-            "Saved turns changed during export. Try again."
-        );
-        return Ok(vec![turn]);
+        if load_selected_items(app_server, id, &mut turn).await? {
+            ensure!(
+                history_boundary(app_server, id).await? == initial,
+                "Saved turns changed during export. Try again."
+            );
+            return Ok(vec![turn]);
+        }
     }
     let mut cursors = HashSet::new();
     let mut ids = HashSet::new();
@@ -319,7 +320,7 @@ async fn load_selected_items(
     server: &mut AppServerSession,
     id: ThreadId,
     turn: &mut Turn,
-) -> Result<()> {
+) -> Result<bool> {
     // A remote response must fit a single frame even when two neighboring items cannot.
     let limit = if server.uses_embedded_app_server() {
         32
@@ -351,6 +352,12 @@ async fn load_selected_items(
             )
             .await;
         let page = match page {
+            Err(error)
+                if cursor.is_none() && crate::app_server_session::is_method_not_found(&error) =>
+            {
+                // The turn cursor can still fetch the selected body on older servers.
+                return Ok(false);
+            }
             Err(error) if compact && rejects_media_projection(&error) => {
                 compact = false;
                 continue;
@@ -380,7 +387,7 @@ async fn load_selected_items(
         cursor = Some(next);
     }
     turn.items_view = TurnItemsView::Full;
-    Ok(())
+    Ok(true)
 }
 
 /// Locate the page cursor immediately before a turn using only turn headers.
