@@ -19374,6 +19374,11 @@ function sharedDirectoryPrefix(name, other = "") {
   if (!end || end === name.length) return end;
   if (typeof Intl.Segmenter !== "function")
     return name.slice(0, end).search(/[^ ._-]*$/u);
+  // CRLF is the only pair of ASCII characters in one grapheme.
+  if (
+    name.charCodeAt(end - 1) < 128 && name.charCodeAt(end) < 128 &&
+    !(name[end - 1] === "\r" && name[end] === "\n")
+  ) return end;
   directoryGraphemes ??= new Intl.Segmenter();
   return directoryGraphemes.segment(name).containing(end).index;
 }
