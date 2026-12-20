@@ -374,6 +374,7 @@ async fn incomplete_history_blocks_transcript_copy_save_and_replacement() -> Res
     let prior = test_agent_message("prior", "Earlier answer");
     let newest = json!({"data": [{"turnId": "recent", "item": answer}], "nextCursor": "older"});
     let empty = json!({"data": [], "nextCursor": "older"});
+    let end = json!({"data": [], "nextCursor": null});
     let orphan = json!({"data": [{"turnId": "missing", "item": prior}], "nextCursor": "more"});
     let gap = json!({"data": [{"turnId": "missing", "item": prior}], "nextCursor": "older"});
     full.turns = vec![test_turn("all", TurnStatus::Completed, vec![prior, answer])];
@@ -415,6 +416,8 @@ async fn incomplete_history_blocks_transcript_copy_save_and_replacement() -> Res
         (Export::Clipboard, vec![&newest, &empty], None, &thread),
         (replace.clone(), vec![&newest], None, &thread),
         (Export::Clipboard, vec![&empty], None, &partial),
+        (Export::Clipboard, vec![&end], older, &partial),
+        (Export::Clipboard, vec![&end], older, &full),
         (create.clone(), mixed.clone(), older, &thread),
         (create, mixed.clone(), older, &partial),
         (replace.clone(), mixed.clone(), older, &thread),
@@ -521,7 +524,9 @@ async fn cloud_complete_transcript_includes_error_from_an_older_zero_item_turn()
                 panic!("expected a history read")
             };
             let response = match *request {
-                ClientRequest::ThreadTurnsList { .. } if item_pages.len() >= 4 => {
+                ClientRequest::ThreadTurnsList { params, .. }
+                    if item_pages.len() >= 4 && params.cursor.is_none() =>
+                {
                     json!({"data": [test_turn("middle", TurnStatus::InProgress, vec![])], "nextCursor": null})
                 }
                 ClientRequest::ThreadItemsList { params, .. } if item_pages.len() >= 4 => {
@@ -545,7 +550,10 @@ async fn cloud_complete_transcript_includes_error_from_an_older_zero_item_turn()
                         None => json!({"data": [recent], "nextCursor": "overlap"}),
                         Some("overlap") => json!({"data": [recent], "nextCursor": "middle"}),
                         Some("middle") => json!({"data": [middle], "nextCursor": "older"}),
-                        Some("older") => json!({"data": [failed], "nextCursor": "older"}),
+                        Some("older") => {
+                            json!({"data": [failed, test_turn("stopped",TurnStatus::Interrupted,vec![])],
+                            "nextCursor": (item_pages.len() == 2).then_some("older")})
+                        }
                         other => panic!("unexpected metadata cursor {other:?}"),
                     };
                     turn_pages.push((params.cursor, params.limit));
@@ -592,7 +600,12 @@ async fn cloud_complete_transcript_includes_error_from_an_older_zero_item_turn()
         .expect("export history");
     assert_eq!(
         exported,
-        "# Codex conversation\n\n## Assistant\n\nfirst answer\n\n## Assistant\n\nolder answer\n\n## Assistant\n\nexported answer\n"
+        concat!(
+            "# Codex conversation\n\n## Activity\n\n    Turn interrupted\n",
+            "\n## Activity\n\n    Turn failed\n    offline failure with no items\n",
+            "\n## Assistant\n\nfirst answer\n\n## Assistant\n\nolder answer\n\n## Assistant\n\nexported answer\n",
+            "\n## Activity\n\n    Turn failed\n    recent failure\n"
+        )
     );
     let (mut app, mut events, _ops) = make_test_app_with_channels().await;
     app.app_server_target = AppServerTarget::Cloud;
@@ -690,7 +703,79 @@ async fn cloud_complete_transcript_includes_error_from_an_older_zero_item_turn()
             (None, Some(5)),
             (Some("overlap".into()), Some(1)),
             (Some("middle".into()), Some(1)),
+            (Some("older".into()), Some(100)),
         ]
     );
+    Ok(())
+}
+
+#[tokio::test]
+async fn export_exhausts_metadata_after_an_empty_item_stream() -> Result<()> {
+    use crate::app::agents_overview::tests::overview_thread;
+    use crate::app::transcript_export::load_export_transcript;
+    use crate::thread_transcript::RawReasoningVisibility::Hidden;
+    use codex_app_server_client::{AppServerClient, CloudClient, CloudOperation};
+    use codex_app_server_protocol::ThreadStatus::Idle;
+    use serde_json::json;
+
+    for continuation in [None, Some(false), Some(true)] {
+        let id = ThreadId::new();
+        let mut thread = overview_thread(id, None, "Notes", Idle);
+        thread.history_mode = codex_app_server_protocol::ThreadHistoryMode::Paginated;
+        let (client, mut requests, _events) = CloudClient::channel(1);
+        let mut server = AppServerSession::new(
+            crate::backend_id::BackendId::new(),
+            AppServerClient::Cloud(client),
+            crate::ThreadParamsMode::Remote,
+        );
+        let service = tokio::spawn(async move {
+            let mut tail_reads = 0;
+            while let Some(request) = requests.recv().await {
+                let CloudOperation::Request(call) = request.operation else {
+                    panic!("expected history read");
+                };
+                let result = match *call {
+                    ClientRequest::ThreadRead { params, .. } => {
+                        assert!(!params.include_turns);
+                        json!({"thread":thread})
+                    }
+                    ClientRequest::ThreadTurnsList { params, .. } if params.cursor.is_none() => {
+                        assert_eq!(params.limit, Some(5));
+                        json!({"data": [],"nextCursor":continuation.map(|_|"older")})
+                    }
+                    ClientRequest::ThreadTurnsList { params, .. } => {
+                        assert_eq!(params.cursor.as_deref(), Some("older"));
+                        assert_eq!(params.limit, Some(100));
+                        tail_reads += 1;
+                        assert_eq!(tail_reads, 1);
+                        json!({"data":[test_turn("stopped",TurnStatus::Interrupted,vec![])],"nextCursor":continuation.unwrap().then_some("older")})
+                    }
+                    ClientRequest::ThreadItemsList { params, .. } => {
+                        assert_eq!(params.limit, Some(100));
+                        assert!(params.cursor.is_none());
+                        json!({"data":[],"nextCursor":null})
+                    }
+                    _ => panic!("unexpected export request"),
+                };
+                request.response.send(Ok(Ok(result))).unwrap();
+            }
+            assert_eq!(tail_reads, usize::from(continuation.is_some()));
+        });
+        let markdown = load_export_transcript(&mut server, id, Hidden, None, &[]).await;
+        match continuation {
+            None => assert_eq!(markdown.unwrap_err(), "No conversation content to export."),
+            Some(false) => assert_eq!(
+                markdown.unwrap(),
+                "# Codex conversation\n\n## Activity\n\n    Turn interrupted\n"
+            ),
+            Some(true) => assert!(
+                markdown
+                    .unwrap_err()
+                    .contains("some messages may be missing")
+            ),
+        }
+        drop(server);
+        service.await?;
+    }
     Ok(())
 }
