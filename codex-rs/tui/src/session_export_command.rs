@@ -19,6 +19,9 @@ use codex_app_server_protocol::ConfigReadParams;
 use codex_app_server_protocol::SortDirection;
 use codex_app_server_protocol::Thread;
 use codex_app_server_protocol::ThreadHistoryMode;
+use codex_app_server_protocol::ThreadItem;
+use codex_app_server_protocol::ThreadItemEntry;
+use codex_app_server_protocol::ThreadItemsListPage;
 use codex_app_server_protocol::ThreadStatus;
 use codex_app_server_protocol::ThreadTurnsListPage;
 use codex_app_server_protocol::ThreadTurnsListParams;
@@ -202,6 +205,25 @@ async fn paged_turns(
     } else {
         None
     };
+    if let Some(target) = target
+        && !legacy
+    {
+        let header: ThreadTurnsListPage<Vec<Turn>> = app_server
+            .read_turns_page(id, cursor, 1, TurnItemsView::NotLoaded)
+            .await?;
+        let [mut turn] = <[Turn; 1]>::try_from(header.data)
+            .map_err(|_| eyre!("Saved turns changed during export. Try again."))?;
+        ensure!(
+            turn.id == target && header.items_revision == initial.page.items_revision,
+            "Saved turns changed during export. Try again."
+        );
+        load_selected_items(app_server, id, &mut turn).await?;
+        ensure!(
+            history_boundary(app_server, id).await? == initial,
+            "Saved turns changed during export. Try again."
+        );
+        return Ok(vec![turn]);
+    }
     let mut cursors = HashSet::new();
     let mut ids = HashSet::new();
     let mut compact = true;
@@ -226,13 +248,7 @@ async fn paged_turns(
             })
             .await;
         let page = match page {
-            Err(TypedRequestError::Server { ref source, .. })
-                if compact
-                    && matches!(source.code, -32600 | -32602)
-                    && ["omitAudioData", "deferImages"]
-                        .iter()
-                        .any(|field| source.message.contains(field)) =>
-            {
+            Err(error) if compact && rejects_media_projection(&error) => {
                 compact = false;
                 continue;
             }
@@ -291,6 +307,80 @@ async fn paged_turns(
     );
     turns.reverse();
     Ok(turns)
+}
+
+fn rejects_media_projection(error: &TypedRequestError) -> bool {
+    matches!(error, TypedRequestError::Server { source, .. }
+        if matches!(source.code, -32600 | -32602)
+            && ["omitAudioData", "deferImages"].iter().any(|field| source.message.contains(field)))
+}
+
+async fn load_selected_items(
+    server: &mut AppServerSession,
+    id: ThreadId,
+    turn: &mut Turn,
+) -> Result<()> {
+    // A remote response must fit a single frame even when two neighboring items cannot.
+    let limit = if server.uses_embedded_app_server() {
+        32
+    } else {
+        1
+    };
+    let mut cursor = None;
+    let mut compact = true;
+    let mut ids = HashSet::new();
+    let mut cursors = HashSet::new();
+    turn.items.clear();
+    loop {
+        let mut params = crate::app_server_session::thread_items_page_params(
+            id,
+            Some(&turn.id),
+            cursor.clone(),
+            limit,
+        );
+        params.sort_direction = Some(SortDirection::Asc);
+        params.defer_images = compact;
+        params.omit_audio_data = compact;
+        let page = server
+            .request_handle()
+            .request_typed::<ThreadItemsListPage<Vec<ThreadItemEntry<Value>>>>(
+                ClientRequest::ThreadItemsList {
+                    request_id: server.next_request_id(),
+                    params,
+                },
+            )
+            .await;
+        let page = match page {
+            Err(error) if compact && rejects_media_projection(&error) => {
+                compact = false;
+                continue;
+            }
+            result => result.wrap_err("Could not read saved items for the selected turn.")?,
+        };
+        for entry in page.data {
+            ensure!(
+                entry.turn_id == turn.id && !entry.output_deferred,
+                "The server returned unrelated or incomplete turn contents."
+            );
+            let mut value = entry.item;
+            crate::project_saved_export_media(&turn.id, &mut value)
+                .map_err(|error| eyre!("{error:#}"))?;
+            let item: ThreadItem = serde_json::from_value(value)?;
+            ensure!(
+                !item.id().is_empty() && ids.insert(item.id().to_owned()),
+                "Invalid or repeated saved item."
+            );
+            turn.items.push(item);
+        }
+        let Some(next) = page.next_cursor else { break };
+        ensure!(
+            !next.is_empty() && cursors.insert(next.clone()),
+            "Invalid saved item cursor."
+        );
+        cursor = Some(next);
+    }
+    turn.items_view = TurnItemsView::Full;
+    Ok(())
 }
 
 /// Locate the page cursor immediately before a turn using only turn headers.
