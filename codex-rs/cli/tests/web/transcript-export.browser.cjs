@@ -18,25 +18,32 @@ async function verify(browser, phone) {
   const dialog = page.getByRole("dialog", { name: "Export conversation", exact: true });
   const download = dialog.getByRole("button", { name: "Download Markdown", exact: true });
   const copy = dialog.getByRole("button", { name: "Copy Markdown", exact: true });
+  const prepare = dialog.getByRole("button", { name: "Prepare Markdown", exact: true });
+  const limit = dialog.getByRole("spinbutton", { name: "Latest turns" });
   const field = page.locator("#message");
   const requests = [];
   let socket, submitted = 0, catalogReads = 0;
 
-  async function menu() {
+  async function menu(recent = "") {
+    const before = requests.length;
     await hit(page.getByRole("button", { name: "Session actions", exact: true }));
     await hit(page.getByRole("menuitem", { name: "Export conversation", exact: true }));
     await expect(dialog).toBeVisible();
+    await expect(limit).toHaveValue("");
+    if (recent) await limit.fill(recent);
+    assert.equal(requests.length, before);
+    await hit(prepare);
   }
-  async function pending(index, threadId, parentThreadId) {
+  async function pending(index, threadId, parentThreadId, lastTurns) {
     await expect.poll(() => requests.length).toBe(index + 1);
     const route = requests[index], request = route.request();
     assert.equal(request.method(), "POST");
     assert.equal(request.url(), origin + "/transcript/export");
     assert.equal(await request.headerValue("authorization"), "Bearer test");
     assert.match(await request.headerValue("content-type"), /^application\/json\b/);
-    assert.deepEqual(request.postDataJSON(), { threadId, ...(parentThreadId && { parentThreadId }) });
-    await expect(download).toBeDisabled();
-    await expect(copy).toBeDisabled();
+    assert.deepEqual(request.postDataJSON(), { threadId, ...(parentThreadId && { parentThreadId }), ...(lastTurns && { lastTurns }) });
+    await expect(download).toBeHidden();
+    await expect(copy).toBeHidden();
     return route;
   }
   const send = (route, text) => route.fulfill({ contentType: "text/markdown; charset=utf-8", body: text });
@@ -89,7 +96,15 @@ async function verify(browser, phone) {
 
     await field.fill("/export");
     await field.press("Enter");
-    await send(await pending(2, first), markdown);
+    await limit.fill("0");
+    await expect(prepare).toBeDisabled();
+    await expect(dialog.getByRole("status")).toHaveText("Enter a positive whole number.");
+    await limit.fill("1.5");
+    await expect(prepare).toBeDisabled();
+    await limit.fill("2");
+    await expect(prepare).toBeEnabled();
+    await limit.press("Enter");
+    await send(await pending(2, first, undefined, 2), markdown);
     await hit(copy);
     if (nativeClipboard) {
       await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe(markdown);
@@ -100,8 +115,8 @@ async function verify(browser, phone) {
       await hit(fallback.getByRole("button", { name: "Close", exact: true }));
     }
 
-    await menu();
-    const old = await pending(3, first);
+    await menu("3");
+    const old = await pending(3, first, undefined, 3);
     await page.evaluate(({ first, side }) => {
       history.pushState(null, "", `?thread=${first}&side=${side}`);
       dispatchEvent(new PopStateEvent("popstate"));
@@ -109,12 +124,16 @@ async function verify(browser, phone) {
     await expect(dialog).toBeHidden();
     await expect(page.getByText("Saved side response", { exact: true })).toBeVisible();
     await expect(field).toBeDisabled();
-    await menu();
-    const current = await pending(4, side, first);
+    await menu("1");
+    const superseded = await pending(4, side, first, 1);
+    await limit.fill("2");
+    await hit(prepare);
+    const current = await pending(5, side, first, 2);
     await send(old, "Superseded conversation");
+    await send(superseded, "Superseded turn range");
     await send(current, "Saved report\n");
     const [report] = await Promise.all([page.waitForEvent("download"), hit(download)]);
-    assert.equal(report.suggestedFilename(), `codex-session-${side}.md`);
+    assert.equal(report.suggestedFilename(), `codex-session-${side}-last-2.md`);
     assert.equal(await readFile(await report.path(), "utf8"), "Saved report\n");
     await expect(dialog).toBeHidden();
 
@@ -127,7 +146,7 @@ async function verify(browser, phone) {
       Blob.prototype.text = () => new Promise(resolve => { window.finishOldCopy = resolve; });
     });
     await menu();
-    await send(await pending(5, side, first), "Background tab");
+    await send(await pending(6, side, first), "Background tab");
     await hit(copy);
     await page.waitForFunction(() => Boolean(window.finishOldCopy));
     await page.evaluate(async () => {
@@ -139,7 +158,7 @@ async function verify(browser, phone) {
     });
     assert.equal(await page.evaluate(() => window.copyWrites), 0);
     await menu();
-    await send(await pending(6, side, first), "Previous account");
+    await send(await pending(7, side, first), "Previous account");
     await hit(copy);
     await page.waitForFunction(() => Boolean(window.finishOldCopy));
     const reads = catalogReads;
@@ -150,11 +169,11 @@ async function verify(browser, phone) {
     await page.goto(origin + "/?thread=" + first + "#token=test");
     await expect(page.getByText("Parent reference only", { exact: true })).toBeVisible();
     await menu();
-    const priorAccount = await pending(7, first);
+    const priorAccount = await pending(8, first);
     socket.send(JSON.stringify({ method: "account/updated", params: {} }));
     await expect(dialog).toBeHidden();
     await send(priorAccount, "Previous account");
-    assert.equal(requests.length, 8);
+    assert.equal(requests.length, 9);
     assert.equal(submitted, 0);
   } finally {
     await page.close();
