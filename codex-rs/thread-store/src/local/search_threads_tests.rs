@@ -83,6 +83,7 @@ async fn authoritative_search_rechecks_stale_compressed_discovery() {
         generate_memories: false,
     };
     let params = SearchThreadsParams {
+        git_branch: None,
         update_window: Default::default(),
         cwd_filters: None,
         include_attached_threads: false,
@@ -211,6 +212,7 @@ async fn search_matches_selected_rollout_across_path_spellings_and_compression()
                 ] {
                     let page = store
                         .search_threads(SearchThreadsParams {
+                            git_branch: None,
                             update_window: Default::default(),
                             cwd_filters: None,
                             include_attached_threads: false,
@@ -241,6 +243,152 @@ async fn search_matches_selected_rollout_across_path_spellings_and_compression()
             }
         }
     }
+}
+
+#[tokio::test]
+async fn git_branch_uses_own_latest_rollout_metadata_before_paging()
+-> Result<(), Box<dyn std::error::Error>> {
+    let home = TempDir::new()?;
+    let store = LocalThreadStore::new(test_config(home.path()), None);
+    let mut ids = Vec::new();
+    for (number, branch) in [
+        Some("topic"),
+        None,
+        Some("Topic"),
+        Some("topic"),
+        Some("topic/x"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let uuid = Uuid::from_u128(number as u128 + 1);
+        let path = write_named_rollout(home.path(), uuid, None).await;
+        let text = std::fs::read_to_string(&path)?;
+        let mut header: serde_json::Value = serde_json::from_str(text.lines().next().unwrap())?;
+        header["payload"]["git"] = serde_json::json!({"branch": branch});
+        let mut copied = header.clone();
+        copied["payload"]["id"] = serde_json::json!(Uuid::from_u128(999));
+        copied["payload"]["git"]["branch"] = serde_json::json!("topic");
+        let text = format!("{text}{header}\n{copied}\n");
+        if number == 3 {
+            std::fs::write(
+                path.with_extension("jsonl.zst"),
+                zstd::stream::encode_all(text.as_bytes(), 1)?,
+            )?;
+            std::fs::remove_file(path)?;
+        } else {
+            std::fs::write(path, text)?;
+        }
+        if branch == Some("topic") {
+            ids.push(ThreadId::from_u128(uuid.as_u128()));
+        }
+    }
+    for direction in [SortDirection::Asc, SortDirection::Desc] {
+        let expected: Vec<_> = match direction {
+            SortDirection::Asc => ids.clone(),
+            SortDirection::Desc => ids.iter().copied().rev().collect(),
+        };
+        let mut list = inclusive_title_search();
+        list.page_size = 1;
+        list.git_branch = Some("topic".to_owned());
+        list.sort_direction = direction;
+        let mut search = SearchThreadsParams {
+            git_branch: list.git_branch.clone(),
+            update_window: Default::default(),
+            include_attached_threads: false,
+            account: None,
+            page_size: 1,
+            cursor: None,
+            sort_key: list.sort_key,
+            sort_direction: direction,
+            allowed_sources: list.allowed_sources.clone(),
+            source_kinds: None,
+            cwd_filters: None,
+            archived: false,
+            search_term: "searchable message".to_owned(),
+        };
+        for (index, expected_id) in expected.iter().enumerate() {
+            let page = store.list_threads(list.clone()).await?;
+            assert_eq!(page.items.len(), 1);
+            assert_eq!(page.items[0].thread_id, *expected_id);
+            assert_eq!(
+                page.items[0]
+                    .git_info
+                    .as_ref()
+                    .and_then(|git| git.branch.as_deref()),
+                Some("topic")
+            );
+            assert_eq!(page.next_cursor.is_some(), index == 0);
+            list.cursor = page.next_cursor;
+            let content = store.search_threads(search.clone()).await?;
+            assert_eq!(content.items.len(), 1);
+            assert_eq!(content.items[0].thread.thread_id, *expected_id);
+            assert_eq!(content.next_cursor.is_some(), index == 0);
+            search.cursor = content.next_cursor;
+        }
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn git_branch_uses_current_paginated_metadata_in_sqlite_and_filesystem_lists()
+-> Result<(), Box<dyn std::error::Error>> {
+    let home = TempDir::new()?;
+    let config = test_config(home.path());
+    let db = codex_state::StateRuntime::init(
+        config.sqlite.clone(),
+        config.default_model_provider_id.clone(),
+    )
+    .await?;
+    let uuid = Uuid::from_u128(42);
+    let id = ThreadId::from_u128(uuid.as_u128());
+    let path = write_named_rollout(home.path(), uuid, None).await;
+    let text = std::fs::read_to_string(&path)?;
+    let (header, rest) = text.split_once('\n').unwrap();
+    let mut header: serde_json::Value = serde_json::from_str(header)?;
+    header["payload"]["history_mode"] = serde_json::json!("paginated");
+    header["ordinal"] = serde_json::json!(0);
+    std::fs::write(&path, format!("{header}\n{rest}"))?;
+    codex_rollout::state_db::reconcile_rollout(
+        Some(&db),
+        &path,
+        &config.default_model_provider_id,
+        None,
+        &[],
+        Some(false),
+        None,
+    )
+    .await;
+    let store = LocalThreadStore::new(config, Some(db.clone()));
+    for current in [Some("topic"), None] {
+        assert!(
+            db.update_thread_git_info(id, None, Some(current), None)
+                .await?
+        );
+        for from_db in [false, true] {
+            let mut params = inclusive_title_search();
+            params.use_state_db_only = from_db;
+            params.relation_filter = None;
+            params.search_term = None;
+            for (branch, count) in [
+                ("main", 0),
+                ("Topic", 0),
+                ("topic", usize::from(current.is_some())),
+            ] {
+                params.git_branch = Some(branch.to_string());
+                let page = store.list_threads(params.clone()).await?;
+                assert_eq!(page.items.len(), count);
+                for item in page.items {
+                    assert_eq!(item.thread_id, id);
+                    assert_eq!(
+                        item.git_info.and_then(|git| git.branch).as_deref(),
+                        Some(branch)
+                    );
+                }
+            }
+        }
+    }
+    Ok(())
 }
 
 #[tokio::test]
@@ -290,6 +438,7 @@ async fn source_kind_filter_applies_before_search_pagination() {
 
     let store = LocalThreadStore::new(config, Some(state_db));
     let mut params = SearchThreadsParams {
+        git_branch: None,
         update_window: Default::default(),
         cwd_filters: None,
         include_attached_threads: false,
@@ -382,6 +531,7 @@ async fn directory_scope_filters_content_before_paging_and_partial_delivery()
             (None, vec![ids[3], ids[2], ids[1], ids[0]]),
         ] {
             let mut params = SearchThreadsParams {
+                git_branch: None,
                 update_window: Default::default(),
                 cwd_filters: filter,
                 include_attached_threads: false,
@@ -469,6 +619,7 @@ async fn searches_are_independent_across_catalog_refills() -> Result<(), Box<dyn
     let search = async |query: &str| {
         let page = store
             .search_threads(SearchThreadsParams {
+                git_branch: None,
                 update_window: Default::default(),
                 cwd_filters: None,
                 include_attached_threads: false,
@@ -536,6 +687,7 @@ async fn write_named_rollout(home: &Path, id: Uuid, attached_to: Option<Uuid>) -
 
 fn inclusive_title_search() -> ListThreadsParams {
     ListThreadsParams {
+        git_branch: None,
         update_window: Default::default(),
         included_thread_ids: None,
         page_size: 10,
@@ -580,6 +732,7 @@ async fn title_and_content_search_return_attached_parent_without_state_db() {
 
     let search = store
         .search_threads(SearchThreadsParams {
+            git_branch: None,
             update_window: Default::default(),
             cwd_filters: None,
             page_size: 10,
@@ -698,6 +851,7 @@ async fn streaming_search_never_reports_undiscovered_rows_from_a_shared_database
     db.upsert_thread(&metadata).await.unwrap();
     let store = LocalThreadStore::new(config, Some(db));
     let params = SearchThreadsParams {
+        git_branch: None,
         update_window: Default::default(),
         cwd_filters: None,
         include_attached_threads: false,
