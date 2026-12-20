@@ -429,6 +429,10 @@ struct SessionExportCommand {
     /// Export only the most recent N saved turns, oldest first.
     #[arg(long, value_name = "N")]
     last_turns: Option<NonZeroUsize>,
+
+    /// Export one saved turn by its exact ID.
+    #[arg(long = "turn", value_name = "TURN_ID", conflicts_with = "last_turns")]
+    turn_id: Option<String>,
 }
 
 #[derive(Debug, Args, Clone, Default)]
@@ -1802,9 +1806,12 @@ async fn dispatch_cli(
                 cmd.session.config_overrides,
                 interactive,
             )?;
-            let markdown = codex_tui::run_session_export_command_with_limit(
+            let selection =
+                codex_tui::SavedTranscriptSelection::new(cmd.last_turns, cmd.turn_id.as_deref())
+                    .map_err(anyhow::Error::msg)?;
+            let markdown = codex_tui::run_session_export_command_with_selection(
                 cmd.session.target,
-                cmd.last_turns,
+                selection,
                 options,
             )
             .await
@@ -3358,6 +3365,26 @@ enabled = true
         );
         assert!(cmd.session.config_overrides.strict_config);
         assert_eq!(cmd.last_turns.map(NonZeroUsize::get), Some(3));
+        let selected =
+            MultitoolCli::try_parse_from(["codex", "export", "session", "--turn", "turn-1"])
+                .expect("one saved turn");
+        let Some(Subcommand::Export(selected)) = selected.subcommand else {
+            panic!("expected export");
+        };
+        assert_eq!(selected.turn_id.as_deref(), Some("turn-1"));
+        assert!(
+            MultitoolCli::try_parse_from([
+                "codex",
+                "export",
+                "session",
+                "--turn",
+                "turn-1",
+                "--last-turns",
+                "2"
+            ])
+            .is_err()
+        );
+
         for invalid in ["0", "-1", "none"] {
             assert!(
                 MultitoolCli::try_parse_from(["codex", "export", "id", "--last-turns", invalid])
