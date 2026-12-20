@@ -1664,6 +1664,10 @@ pub struct ThreadListParams {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[ts(optional = nullable, type = "number | null")]
     pub updated_before: Option<i64>,
+    /// Return only sessions whose recorded Git branch exactly matches this name.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub git_branch: Option<String>,
     /// Optional sort key; defaults to created_at.
     #[ts(optional = nullable)]
     pub sort_key: Option<ThreadSortKey>,
@@ -1760,6 +1764,10 @@ pub struct ThreadSearchParams {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[ts(optional = nullable, type = "number | null")]
     pub updated_before: Option<i64>,
+    /// Return only sessions whose recorded Git branch exactly matches this name.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub git_branch: Option<String>,
     /// Optional sort key; defaults to created_at.
     #[ts(optional = nullable)]
     pub sort_key: Option<ThreadSearchSortKey>,
