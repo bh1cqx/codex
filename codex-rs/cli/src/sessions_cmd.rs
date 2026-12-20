@@ -185,7 +185,7 @@ fn update_range(
     })
 }
 
-fn message_query(text: &str) -> Result<String, String> {
+pub(super) fn message_query(text: &str) -> Result<String, String> {
     if text.trim().is_empty() {
         Err("enter text to find in a saved conversation".to_string())
     } else {
