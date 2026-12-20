@@ -121,6 +121,7 @@ async fn list_threads(mcp: &mut TestAppServer) -> Result<ThreadListResponse> {
         .send_thread_list_request(ThreadListParams {
             updated_since: None,
             updated_before: None,
+            git_branch: None,
             include_attached_threads: false,
             current_account_only: false,
             included_thread_ids: None,
