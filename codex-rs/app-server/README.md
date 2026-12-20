@@ -287,6 +287,13 @@ URL becomes `{"type":"audio"}` in its original position. Read the page without
 this option to play the recording. Uploaded file IDs, remote URLs and local
 paths remain available with either option.
 
+With `experimentalApi`, `thread/turns/messages` returns saved prompts and
+assistant replies in item order. It accepts `threadId`, `cursor`, `limit`
+and `sortDirection` with the same paging rules as `thread/turns/list`.
+Each turn includes its ID, status, start time and message items. Prompt
+parts retain text spans, attachment types and skill or mention names.
+Turns containing only tools have an empty `items` array.
+
 For example, a user image at content index 1 can appear as
 
 ```json
