@@ -182,13 +182,11 @@ impl Target {
         let position = text_preview_position(headers)?;
         let page = text_page(headers, position)?;
         if metadata.is_dir() {
-            let directory_page = headers.get("x-codex-folder-page");
-            let mut listing =
-                DirectoryListing::new(directory_page, headers.get("x-codex-folder-filter"))?;
+            let mut listing = DirectoryListing::new(headers)?;
             platform::listing(&file, &path, &mut listing)?;
             let mut data = json!({"path":path,"name":name,"kind":"directory","size":null,
                 "truncated":listing.total > listing.entries.len(),"entries":listing.entries});
-            if directory_page.is_some() {
+            if listing.paged {
                 data["page"] = listing.page();
             }
             return preview_response(data, known, None, |_| {});
@@ -492,6 +490,7 @@ struct DirectoryListing {
     paged: bool,
     backwards: bool,
     boundary: Option<(bool, Vec<u8>)>,
+    kind: Option<&'static str>,
     filter: Option<String>,
     folded_filter: String,
 }
@@ -515,11 +514,30 @@ fn matches_name(name: &OsStr, folded_filter: &str) -> bool {
 }
 
 impl DirectoryListing {
-    fn new(page: Option<&HeaderValue>, filter: Option<&HeaderValue>) -> Result<Self, Failure> {
-        let mut listing = Self::default();
-        let Some(page) = page else { return Ok(listing) };
-        listing.paged = true;
-        if let Some(encoded) = filter {
+    fn new(headers: &HeaderMap) -> Result<Self, Failure> {
+        let page = headers.get("x-codex-folder-page");
+        let mut kinds = headers.get_all("x-codex-folder-kind").iter();
+        let kind = match (kinds.next().map(HeaderValue::as_bytes), kinds.next()) {
+            (None, None) => None,
+            (Some(b"file"), None) => Some("file"),
+            (Some(b"directory"), None) => Some("directory"),
+            (Some(b"symlink"), None) => Some("symlink"),
+            _ => {
+                return Err(Failure(
+                    StatusCode::BAD_REQUEST,
+                    "Invalid folder entry type.",
+                ));
+            }
+        };
+        let mut listing = Self {
+            paged: page.is_some() || kind.is_some(),
+            kind,
+            ..Self::default()
+        };
+        if !listing.paged {
+            return Ok(listing);
+        }
+        if let Some(encoded) = headers.get("x-codex-folder-filter") {
             let invalid = || Failure(StatusCode::BAD_REQUEST, "Invalid folder name filter.");
             if encoded.len() > MAX_PATH_BYTES {
                 return Err(invalid());
@@ -531,11 +549,11 @@ impl DirectoryListing {
             listing.folded_filter = fold_name(&query);
             listing.filter = Some(query);
         }
-        if page == "first" {
+        let page = page.map_or(b"first".as_slice(), HeaderValue::as_bytes);
+        if page == b"first" {
             return Ok(listing);
         }
         let invalid = || Failure(StatusCode::BAD_REQUEST, "Invalid folder page.");
-        let page = page.as_bytes();
         let [direction @ (b'p' | b'n'), group @ (b'd' | b'f'), name @ ..] = page else {
             return Err(invalid());
         };
@@ -557,7 +575,9 @@ impl DirectoryListing {
     }
 
     fn push(&mut self, name: &OsStr, kind: &'static str) {
-        if !matches_name(name, &self.folded_filter) {
+        if self.kind.is_some_and(|selected| selected != kind)
+            || !matches_name(name, &self.folded_filter)
+        {
             return;
         }
         self.total += 1;
@@ -613,8 +633,13 @@ impl DirectoryListing {
             .last()
             .filter(|_| self.start + self.entries.len() < self.total)
             .map(|row| row.cursor('n'));
-        let mut page =
-            json!({"offset":self.start,"total":self.total,"previous":previous,"next":next});
+        let mut page = json!({
+            "offset": self.start,
+            "total": self.total,
+            "previous": previous,
+            "next": next,
+            "kind": self.kind.unwrap_or_default(),
+        });
         if let Some(filter) = &self.filter {
             page["filter"] = json!(filter);
         }
