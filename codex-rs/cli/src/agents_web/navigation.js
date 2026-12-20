@@ -3560,6 +3560,7 @@ export function installNavigator({
     }
     restoring = true;
     if (preview) {
+      preview.controller.abort();
       previewRestoreError.textContent = "";
       previewExport.disabled = true;
       previewRestore.setAttribute("aria-disabled", "true");
@@ -3579,6 +3580,7 @@ export function installNavigator({
       if (current(visit) && preview && archivePreview === preview) {
         if (!client.hasArchivedSession(row.id)) return unavailableArchivePreview();
         previewRestoreError.textContent = `Could not restore this session. ${error.message}`;
+        preview.controller = new AbortController();
       } else if (!preview && current(visit)) {
         empty.textContent = error.message;
         empty.hidden = false;
@@ -3589,6 +3591,11 @@ export function installNavigator({
         previewExport.disabled = false;
         previewRestore.removeAttribute("aria-disabled");
         previewRestore.textContent = "Restore and open";
+        if (preview.loading && !preview.controller.signal.aborted) {
+          preview.loading = false;
+          if (preview.matchMode) void loadArchiveMatch(preview, preview.requestedMatch);
+          else void loadArchivePreview();
+        }
       }
     }
   }
@@ -3734,10 +3741,11 @@ export function installNavigator({
   }
 
   async function loadArchiveMatch(visit, index) {
-    const valid = () => currentArchivePreview(visit);
     const { search, controller } = visit;
+    const valid = () => !controller.signal.aborted && currentArchivePreview(visit);
     if (!valid() || !visit.matchMode || restoring || visit.loading || index < 0) return;
     visit.loading = true;
+    visit.requestedMatch = index;
     visit.retryMatch = null;
     previewMore.setAttribute("aria-disabled", "true");
     previewStatus.textContent = "Finding saved match…";
@@ -3798,7 +3806,7 @@ export function installNavigator({
       previewMore.textContent = "Retry match";
       previewMore.hidden = false;
     } finally {
-      if (currentArchivePreview(visit)) {
+      if (valid()) {
         visit.loading = false;
         updateArchiveMatchControls(visit);
         if (visit.retryMatch == null && document.activeElement === previewMore) {
@@ -3827,8 +3835,9 @@ export function installNavigator({
 
   async function loadArchivePreview() {
     const visit = archivePreview;
-    if (!visit || visit.loading) return;
-    const valid = () => currentArchivePreview(visit);
+    if (!visit || visit.loading || restoring) return;
+    const { controller } = visit;
+    const valid = () => !controller.signal.aborted && currentArchivePreview(visit);
     if (!valid()) return;
     const cursor = visit.cursor;
     visit.loading = true;
@@ -3841,7 +3850,7 @@ export function installNavigator({
         visit.id,
         cursor,
         valid,
-        visit.controller.signal,
+        controller.signal,
       );
       if (!valid()) return;
       const repeated =
@@ -3896,9 +3905,10 @@ export function installNavigator({
       previewMore.textContent = "Retry";
       previewMore.hidden = false;
     } finally {
-      visit.loading = false;
-      if (archivePreview === visit)
+      if (valid()) {
+        visit.loading = false;
         previewMore.removeAttribute("aria-disabled");
+      }
     }
   }
 
