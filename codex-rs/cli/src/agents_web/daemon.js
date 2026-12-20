@@ -4311,12 +4311,12 @@ export function createAgentClient({
     savedSearchRenames = null;
     savedFinder?.controller.abort();
     savedFinder = null;
-    if (archiveFilter?.range || archiveFilter?.searchTerm !== undefined)
+    if (archiveFilter?.range || archiveFilter?.gitBranch || archiveFilter?.searchTerm !== undefined)
       archiveFilter.controller.abort();
   }
 
   async function readSavedSearchPage(
-    { searchTerm, cursor, sortKey, sourceKinds = NAMED_SOURCES, cwd, updatedSince, updatedBefore },
+    { searchTerm, cursor, sortKey, sourceKinds = NAMED_SOURCES, cwd, gitBranch, updatedSince, updatedBefore },
     archived,
     signal,
   ) {
@@ -4334,6 +4334,7 @@ export function createAgentClient({
         ...(cursor !== null && { cursor }),
         ...(archived && { archived: true }),
         ...(cwd && { cwd }),
+        ...(gitBranch && { gitBranch }),
         ...(updatedSince != null && { updatedSince }),
         ...(updatedBefore != null && { updatedBefore }),
         currentAccountOnly: true,
@@ -4389,9 +4390,14 @@ export function createAgentClient({
     );
   }
 
-  function rejectsSearchDirectory(error) {
+  function rejectsFinderField(error, field) {
     return (error.code === -32601 && error.message === "Unsupported browser request") ||
-      rejectsSearchArgument(error, "unknown field `cwd`");
+      rejectsSearchArgument(error, `unknown field \`${field}\``);
+  }
+
+  function checkFinderBranch(gitBranch) {
+    if (gitBranch != null && (typeof gitBranch !== "string" || !gitBranch.trim()))
+      throw new Error("Choose a recorded Git branch.");
   }
 
   async function recordedDirectorySpelling(first, nextCursor, cwd, kinds, archived, signal) {
@@ -4408,10 +4414,7 @@ export function createAgentClient({
   }
 
   function rejectsUpdateRange(error, range) {
-    if (!range) return false;
-    const oldBridge = error.code === -32601 && error.message === "Unsupported browser request";
-    return oldBridge ||
-      Object.keys(range).some(field => rejectsSearchArgument(error, `unknown field \`${field}\``));
+    return range && Object.keys(range).some(field => rejectsFinderField(error, field));
   }
 
   async function fillSavedFinderSource(search, source) {
@@ -4422,7 +4425,8 @@ export function createAgentClient({
     while (!source.rows.length && !source.done) {
       const cwd = !source.unscoped && !search.rejectsCwd && directory;
       const range = search.rejectsRange ? null : search.range;
-      const wire = { ...(cwd && { cwd }), ...range, sortKey };
+      const gitBranch = !search.rejectsBranch && search.gitBranch;
+      const wire = { ...(cwd && { cwd }), ...(gitBranch && { gitBranch }), ...range, sortKey };
       let page;
       try {
         page = listing ? await catalogPage(
@@ -4432,8 +4436,9 @@ export function createAgentClient({
           ...wire, searchTerm, sourceKinds: source.kinds, cursor: source.cursor,
         }, false, signal, true);
       } catch (error) {
-        if (rejectsUpdateRange(error, range)) search.rejectsRange = true;
-        else if (cwd && rejectsSearchDirectory(error)) search.rejectsCwd = true;
+        if (gitBranch && rejectsFinderField(error, "gitBranch")) search.rejectsBranch = true;
+        else if (rejectsUpdateRange(error, range)) search.rejectsRange = true;
+        else if (cwd && rejectsFinderField(error, "cwd")) search.rejectsCwd = true;
         else throw error;
         signal.throwIfAborted();
         continue;
@@ -4459,6 +4464,7 @@ export function createAgentClient({
         } else source.unscoped = true;
       }
       source.rows = data.filter(row => (!directory || row?.cwd === directory) &&
+        (!search.gitBranch || row?.gitInfo?.branch === search.gitBranch) &&
         savedDirectoryRow(row) && (listing || typeof row.searchSnippet === "string") &&
         withinUpdateRange(row, search.range) && groups.some(kinds => listedSource(row, kinds)));
       source.cursor = nextCursor;
@@ -4499,21 +4505,22 @@ export function createAgentClient({
     return { data, nextCursor: search.cursor };
   }
 
-  async function readSavedFinder(searchTerm, cursor, sortKey, directory, range) {
+  async function readSavedFinder(searchTerm, cursor, sortKey, directory, range, gitBranch) {
     if (singleThreadId || filePreviewOnly) throw new Error(fixedWindow);
     if (typeof directory !== "string") throw new Error("Choose a session directory.");
+    checkFinderBranch(gitBranch);
     if (searchTerm !== undefined && (typeof searchTerm !== "string" || !searchTerm.trim()))
       throw new Error("Enter words to search saved messages.");
     if (cursor === null) {
       savedFinder?.controller.abort();
-      const kinds = directory || searchTerm === undefined ? CATALOG_SOURCES : NAMED_SOURCES;
+      const kinds = directory || gitBranch || searchTerm === undefined ? CATALOG_SOURCES : NAMED_SOURCES;
       savedFinder = {
-        directory, searchTerm, sortKey, range, cursor, controller: new AbortController(),
+        directory, gitBranch, searchTerm, sortKey, range, cursor, controller: new AbortController(),
         sources: [savedFinderSource(kinds)], ids: new Set(),
       };
     }
     const search = savedFinder;
-    if (!search || directory !== search.directory || searchTerm !== search.searchTerm ||
+    if (!search || directory !== search.directory || gitBranch !== search.gitBranch || searchTerm !== search.searchTerm ||
         sortKey !== search.sortKey || !sameUpdateRange(range, search.range) || cursor !== search.cursor)
       throw new Error("Refresh the saved session search.");
     if (range && range.updatedSince === range.updatedBefore) return { data: [], nextCursor: null };
@@ -4535,19 +4542,20 @@ export function createAgentClient({
     }, null, signal);
   }
 
-  async function loadArchivePage(origin, directory = "", bounds) {
+  async function loadArchivePage(origin, directory = "", bounds, gitBranch) {
     if (singleThreadId || filePreviewOnly) throw new Error(fixedWindow);
     if (typeof directory !== "string") throw new Error("Choose an archive directory.");
+    checkFinderBranch(gitBranch);
     const range = checkedUpdateRange(bounds);
-    const filtered = Boolean(directory || range);
+    const filtered = Boolean(directory || range || gitBranch);
     if (filtered && origin.cursor === null) {
       closeArchived();
       archiveFilter = {
-        directory, range, ...origin, seen: new Set(), controller: new AbortController(),
+        directory, range, gitBranch, ...origin, seen: new Set(), controller: new AbortController(),
       };
     } else if (!filtered && archiveFilter) closeArchived();
     const scoped = archiveFilter;
-    if (filtered && (!scoped || directory !== scoped.directory || origin.cursor !== scoped.cursor ||
+    if (filtered && (!scoped || directory !== scoped.directory || gitBranch !== scoped.gitBranch || origin.cursor !== scoped.cursor ||
         origin.searchTerm !== scoped.searchTerm || origin.sortKey !== scoped.sortKey || !sameUpdateRange(range, scoped.range)))
       throw new Error("Refresh the archive for these filters.");
     if (range && range.updatedSince === range.updatedBefore) return { data: [], nextCursor: null };
@@ -4575,13 +4583,15 @@ export function createAgentClient({
       while (true) {
         const cwd = !scoped?.unscoped && directory;
         const range = scoped?.rejectsRange ? null : scoped?.range;
-        const wire = { ...origin, cursor, ...(cwd && { cwd }), ...range };
+        const gitBranch = !scoped?.rejectsBranch && scoped?.gitBranch;
+        const wire = { ...origin, cursor, ...(cwd && { cwd }), ...(gitBranch && { gitBranch }), ...range };
         let page;
         try {
           page = await archivePage(wire, undefined, signal);
         } catch (error) {
-          if (rejectsUpdateRange(error, range)) scoped.rejectsRange = true;
-          else if (cwd && rejectsSearchDirectory(error)) scoped.unscoped = true;
+          if (gitBranch && rejectsFinderField(error, "gitBranch")) scoped.rejectsBranch = true;
+          else if (rejectsUpdateRange(error, range)) scoped.rejectsRange = true;
+          else if (cwd && rejectsFinderField(error, "cwd")) scoped.unscoped = true;
           else throw error;
           check();
           continue;
@@ -4616,6 +4626,7 @@ export function createAgentClient({
         }
         const data = page.data.filter(row => row && !removed.has(row.id) &&
           (!scoped || (archivedRow(row) && (!directory || row.cwd === directory) &&
+            (!scoped.gitBranch || row.gitInfo?.branch === scoped.gitBranch) &&
             withinUpdateRange(row, scoped.range))));
         if (scoped && !data.length && page.nextCursor) {
           cursor = page.nextCursor;
@@ -4627,6 +4638,7 @@ export function createAgentClient({
           const visit = archiveOrigins.get(row.id) ?? {};
           visit.page = wire;
           visit.directory = directory;
+          visit.gitBranch = scoped?.gitBranch;
           visit.range = scoped?.range;
           archiveOrigins.set(row.id, visit);
         }
@@ -4672,13 +4684,13 @@ export function createAgentClient({
         try {
           page = await archivePage({ cursor: null, limit: 1, sortKey: "recency_at" }, threadId, signal);
         } catch (error) {
-          if (!(visit.directory || visit.range) || !rejectsSearchArgument(error, "unknown field `includedThreadIds`"))
+          if (!(visit.directory || visit.range || visit.gitBranch) || !rejectsSearchArgument(error, "unknown field `includedThreadIds`"))
             throw error;
         }
         checkVisit();
         if (Array.isArray(page?.data) &&
             (page.nextCursor !== null || page.data.some(row => row?.id !== threadId))) {
-          if (!visit.directory && !visit.range) throw new Error("Codex returned an invalid archive membership page.");
+          if (!visit.directory && !visit.range && !visit.gitBranch) throw new Error("Codex returned an invalid archive membership page.");
           page = undefined;
         }
       }
@@ -4687,7 +4699,8 @@ export function createAgentClient({
       if (!Array.isArray(page?.data))
         throw new Error("Codex returned an invalid archive membership page.");
       const member = page.data.find(row => row?.id === threadId && archivedRow(row));
-      if (!member || (visit.directory && member.cwd !== visit.directory) || !withinUpdateRange(member, visit.range)) {
+      if (!member || (visit.directory && member.cwd !== visit.directory) ||
+          (visit.gitBranch && member.gitInfo?.branch !== visit.gitBranch) || !withinUpdateRange(member, visit.range)) {
         forgetArchived(threadId);
         throw archiveUnavailable();
       }
@@ -11421,8 +11434,8 @@ export function createAgentClient({
     closeProjectSessions() {
       projectListing = null;
     },
-    listArchived(cursor = null, limit = THREAD_PAGE, sortKey = "recency_at", directory = "", range) {
-      return loadArchivePage({ cursor, limit, sortKey }, directory, range);
+    listArchived(cursor = null, limit = THREAD_PAGE, sortKey = "recency_at", directory = "", range, gitBranch) {
+      return loadArchivePage({ cursor, limit, sortKey }, directory, range, gitBranch);
     },
     async searchArchivedMessages(
       searchTerm,
@@ -11430,10 +11443,11 @@ export function createAgentClient({
       sortKey = "recency_at",
       directory = "",
       range,
+      gitBranch,
     ) {
       if (typeof searchTerm !== "string" || !searchTerm.trim())
         throw new Error("Enter words to search saved messages.");
-      return loadArchivePage({ cursor, sortKey, searchTerm }, directory, range);
+      return loadArchivePage({ cursor, sortKey, searchTerm }, directory, range, gitBranch);
     },
     closeArchived,
     cancelSavedSearches,
@@ -11455,15 +11469,15 @@ export function createAgentClient({
     savedSearchName(id) {
       return savedSearchRenames?.get(id);
     },
-    async searchSessions(searchTerm, cursor = null, sortKey = "recency_at", directory = "", bounds) {
+    async searchSessions(searchTerm, cursor = null, sortKey = "recency_at", directory = "", bounds, gitBranch) {
       savedSearchRenames ??= new Map();
       const range = checkedUpdateRange(bounds);
-      if (directory || range) return readSavedFinder(searchTerm, cursor, sortKey, directory, range);
+      if (directory || range || gitBranch != null) return readSavedFinder(searchTerm, cursor, sortKey, directory, range, gitBranch);
       return savedSearchPage({ cursor, sortKey, searchTerm }, false);
     },
-    async listSavedSessions(cursor = null, sortKey = "recency_at", directory = "", bounds) {
+    async listSavedSessions(cursor = null, sortKey = "recency_at", directory = "", bounds, gitBranch) {
       savedSearchRenames ??= new Map();
-      return readSavedFinder(undefined, cursor, sortKey, directory, checkedUpdateRange(bounds));
+      return readSavedFinder(undefined, cursor, sortKey, directory, checkedUpdateRange(bounds), gitBranch);
     },
     async listTmuxSessions() {
       const { sessions } = await request("web/tmux/list", {});
