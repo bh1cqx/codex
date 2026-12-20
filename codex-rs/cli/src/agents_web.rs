@@ -1625,6 +1625,8 @@ async fn relay(
                 let reply = match result {
                     _ if lookup.account != account_generation => rpc_error(Some(&id), -32000, "The active account changed. Reopen the archive."),
                     Ok(page) => json!({"id":id,"result":page}).to_string(),
+                    Err(error) if error.is::<catalog_membership::ArchiveUnavailable>() =>
+                        json!({"id":id,"error":{"code":-32602,"message":error.to_string(),"data":{"reason":"archiveUnavailable"}}}).to_string(),
                     Err(error) => rpc_error(Some(&id), -32000, &format!("{error:#}")),
                 };
                 browser.send(BrowserMessage::text(reply)).await?;
@@ -3090,6 +3092,10 @@ fn client_message(
                 .params
                 .as_ref()
                 .is_some_and(|params| params["webItemTypes"] == true);
+            tab.requested_archive_occurrences = req
+                .params
+                .as_ref()
+                .is_some_and(|params| params["webArchiveOccurrences"] == true);
             tab.requested_user_search_edits = req
                 .params
                 .as_ref()
@@ -3640,6 +3646,7 @@ struct BrowserTab {
     requested_catalog_excerpts: bool,
     requested_item_types: bool,
     requested_user_search_edits: bool,
+    requested_archive_occurrences: bool,
     requested_model_launch: bool,
     default_ticket: Option<model_defaults::Ticket>,
     goal_reads: HashMap<RequestId, (String, u64)>,
@@ -4519,10 +4526,13 @@ fn browser_daemon_message<'a>(
             .get_mut("result")
             .and_then(serde_json::Value::as_object_mut)
     {
-        result.insert(
-            "webArchiveOccurrences".to_owned(),
-            (tab.account_lookup == catalog_membership::AccountLookup::Indexed).into(),
-        );
+        if tab.requested_archive_occurrences
+            && tab.account_lookup == catalog_membership::AccountLookup::Indexed
+        {
+            result.insert("webArchiveOccurrences".to_owned(), true.into());
+        } else {
+            result.remove("webArchiveOccurrences");
+        }
         if tab.requested_catalog_excerpts {
             result.insert("webCatalogMessageExcerpts".to_owned(), true.into());
         }
