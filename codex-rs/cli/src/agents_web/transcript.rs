@@ -30,6 +30,7 @@ use serde_json::Value;
 use serde_json::json;
 use std::collections::HashMap;
 use std::collections::HashSet;
+use std::num::NonZeroUsize;
 use std::path::Path;
 use std::sync::Arc;
 
@@ -40,6 +41,7 @@ pub(super) struct Selection {
     parent_thread_id: Option<ThreadId>,
     #[serde(default)]
     archived: bool,
+    last_turns: Option<NonZeroUsize>,
 }
 
 impl Selection {
@@ -84,6 +86,7 @@ struct HistoryBoundary {
     last_turn: Option<String>,
     backwards_cursor: Option<String>,
     revision: Option<String>,
+    has_review_history: Option<bool>,
 }
 
 #[derive(Debug)]
@@ -116,6 +119,7 @@ async fn history_boundary(peer: &mut DaemonRpc, id: ThreadId) -> anyhow::Result<
         last_turn: last.map(str::to_owned),
         backwards_cursor: serde_json::from_value(page["backwardsCursor"].clone())?,
         revision: serde_json::from_value(page["itemsRevision"].clone())?,
+        has_review_history: serde_json::from_value(page["hasReviewHistory"].clone())?,
     })
 }
 
@@ -153,13 +157,7 @@ impl<'a> HistoryReader<'a> {
 
     async fn full_legacy_turns(&mut self, active: bool) -> anyhow::Result<Vec<Turn>> {
         let mut thread = match self.selected.read(&mut self.peer, true).await {
-            Err(error)
-                if active
-                    && matches!(
-                        error.downcast_ref::<tokio_tungstenite::tungstenite::Error>(),
-                        Some(tokio_tungstenite::tungstenite::Error::Capacity(_))
-                    ) =>
-            {
+            Err(error) if active && frame_too_large(&error) => {
                 anyhow::bail!(
                     "The complete legacy history is too large for one response. Retry after the active turn finishes or update the daemon."
                 )
@@ -173,36 +171,38 @@ impl<'a> HistoryReader<'a> {
         serde_json::from_value(turns).context("Could not read the saved turn contents.")
     }
 
+    async fn reopen(&mut self) -> anyhow::Result<()> {
+        let reopened = Self::open(self.socket, self.selected, self.max_message).await?;
+        ensure!(
+            self.same_build == reopened.same_build,
+            "The daemon changed during export. Try again."
+        );
+        self.peer = reopened.peer;
+        Ok(())
+    }
+
     async fn pages(
         &mut self,
         method: &str,
         mut params: Value,
+        maximum: Option<NonZeroUsize>,
         mut consume: impl FnMut(Value) -> anyhow::Result<()>,
     ) -> anyhow::Result<()> {
-        let mut limit = 32_u32;
+        let mut limit = 32;
+        let mut remaining = maximum.map_or(usize::MAX, NonZeroUsize::get);
         let mut seen = HashSet::new();
         if self.same_build && (method == "thread/items/list" || params["itemsView"] == "full") {
             params["omitAudioData"] = true.into();
         }
         params["cursor"] = Value::Null;
         loop {
-            params["limit"] = json!(limit);
+            let requested = remaining.min(limit);
+            params["limit"] = json!(requested);
             let mut page = match self.peer.call(method, params.clone()).await {
-                Err(error)
-                    if limit > 1
-                        && matches!(
-                            error.downcast_ref::<tokio_tungstenite::tungstenite::Error>(),
-                            Some(tokio_tungstenite::tungstenite::Error::Capacity(_))
-                        ) =>
-                {
+                Err(error) if requested > 1 && frame_too_large(&error) => {
                     // The rejected frame ends this socket. Retry the same cursor on a verified connection.
-                    let reopened = Self::open(self.socket, self.selected, self.max_message).await?;
-                    ensure!(
-                        self.same_build == reopened.same_build,
-                        "The daemon changed during export. Try again."
-                    );
-                    self.peer = reopened.peer;
-                    limit /= 2;
+                    self.reopen().await?;
+                    limit = requested / 2;
                     continue;
                 }
                 result => result?,
@@ -211,6 +211,8 @@ impl<'a> HistoryReader<'a> {
                 .get_mut("data")
                 .and_then(Value::as_array_mut)
                 .context("Missing saved history page.")?;
+            ensure!(rows.len() <= requested, "Invalid saved history page size.");
+            remaining -= rows.len();
             for row in rows.drain(..) {
                 consume(row)?;
             }
@@ -230,26 +232,40 @@ impl<'a> HistoryReader<'a> {
                 }
                 anyhow::bail!("Repeated saved history cursor.");
             }
+            if remaining == 0 {
+                return Ok(());
+            }
             params["cursor"] = json!(next);
         }
     }
 
-    async fn turn_pages(&mut self, view: &str) -> anyhow::Result<Vec<Turn>> {
+    async fn turn_pages(
+        &mut self,
+        view: &str,
+        last_turns: Option<NonZeroUsize>,
+    ) -> anyhow::Result<Vec<Turn>> {
         let mut turns = Vec::new();
-        self.pages(
-            "thread/turns/list",
-            json!({"threadId":self.selected.thread_id,"itemsView":view,"sortDirection":"asc"}),
-            |row| {
-                let turn = codex_tui::decode_saved_export_turn(row)?;
-                ensure!(
-                    !turn.id.is_empty(),
-                    "Saved turns changed during export. Try again."
-                );
-                turns.push(turn);
-                Ok(())
-            },
-        )
+        let mut params = json!({"threadId":self.selected.thread_id,"itemsView":view,"sortDirection":if last_turns.is_some() {"desc"} else {"asc"}});
+        if last_turns.is_some() && view == "full" {
+            params["deferImages"] = true.into();
+        }
+        self.pages("thread/turns/list", params, last_turns, |row| {
+            let turn = codex_tui::decode_saved_export_turn(row)?;
+            ensure!(
+                !turn.id.is_empty(),
+                "Saved turns changed during export. Try again."
+            );
+            turns.push(turn);
+            Ok(())
+        })
         .await?;
+        if last_turns.is_some() {
+            turns.reverse();
+            let mut seen = HashSet::new();
+            if turns.iter().any(|turn| !seen.insert(&turn.id)) {
+                return Err(InconsistentTurnPages.into());
+            }
+        }
         Ok(turns)
     }
 
@@ -257,35 +273,37 @@ impl<'a> HistoryReader<'a> {
         &mut self,
         turns: &mut [Turn],
         positions: &HashMap<String, usize>,
+        turn_id: Option<&str>,
     ) -> anyhow::Result<()> {
         let mut item_ids = HashSet::new();
-        self.pages(
-            "thread/items/list",
-            json!({"threadId":self.selected.thread_id, "sortDirection":"asc", "deferImages":true}),
-            |mut row| {
-                let turn_id = row["turnId"]
-                    .as_str()
-                    .context("Missing saved item turn ID.")?
-                    .to_owned();
-                let index = *positions
-                    .get(&turn_id)
-                    .context("Saved turns changed during export. Try again.")?;
-                ensure!(
-                    row["outputDeferred"] != true,
-                    "The daemon omitted saved activity output."
-                );
-                let mut value = row.get_mut("item").context("Missing saved item.")?.take();
-                codex_tui::project_saved_export_media(&turn_id, &mut value)?;
-                let item: ThreadItem = serde_json::from_value(value)
-                    .context("Could not read a saved conversation item.")?;
-                ensure!(
-                    !item.id().is_empty() && item_ids.insert((index, item.id().to_owned())),
-                    "Repeated saved conversation item."
-                );
-                turns[index].items.push(item);
-                Ok(())
-            },
-        )
+        let mut params =
+            json!({"threadId":self.selected.thread_id, "sortDirection":"asc", "deferImages":true});
+        if let Some(id) = turn_id {
+            params["turnId"] = id.into();
+        }
+        self.pages("thread/items/list", params, None, |mut row| {
+            let turn_id = row["turnId"]
+                .as_str()
+                .context("Missing saved item turn ID.")?
+                .to_owned();
+            let index = *positions
+                .get(&turn_id)
+                .context("Saved turns changed during export. Try again.")?;
+            ensure!(
+                row["outputDeferred"] != true,
+                "The daemon omitted saved activity output."
+            );
+            let mut value = row.get_mut("item").context("Missing saved item.")?.take();
+            codex_tui::project_saved_export_media(&turn_id, &mut value)?;
+            let item: ThreadItem = serde_json::from_value(value)
+                .context("Could not read a saved conversation item.")?;
+            ensure!(
+                !item.id().is_empty() && item_ids.insert((index, item.id().to_owned())),
+                "Repeated saved conversation item."
+            );
+            turns[index].items.push(item);
+            Ok(())
+        })
         .await?;
         for turn in turns {
             turn.items_view = TurnItemsView::Full;
@@ -296,7 +314,30 @@ impl<'a> HistoryReader<'a> {
     async fn paginated(&mut self, mode: ThreadHistoryMode) -> anyhow::Result<Vec<Turn>> {
         let id = self.selected.thread_id;
         let boundary = history_boundary(&mut self.peer, id).await?;
-        let mut turns = self.turn_pages("notLoaded").await?;
+        // Without this proof, earlier turns can affect which prompts the Markdown renderer shows.
+        if let Some(last_turns) = self.selected.last_turns
+            && boundary.has_review_history == Some(false)
+        {
+            let turns = match self.turn_pages("full", Some(last_turns)).await {
+                // One turn can exceed the response budget even after excluding media bytes.
+                Err(error) if frame_too_large(&error) => {
+                    self.reopen().await?;
+                    let mut turns = self.turn_pages("notLoaded", Some(last_turns)).await?;
+                    for turn in &mut turns {
+                        turn.items.clear();
+                        let id = turn.id.clone();
+                        let position = HashMap::from([(id.clone(), 0)]);
+                        self.load_items(std::slice::from_mut(turn), &position, Some(&id))
+                            .await?;
+                    }
+                    turns
+                }
+                result => result?,
+            };
+            self.verify_boundary(id, &turns, boundary).await?;
+            return Ok(turns);
+        }
+        let mut turns = self.turn_pages("notLoaded", None).await?;
         // Older daemons collapse every saved attempt with the live turn’s ID in both page directions.
         if mode == ThreadHistoryMode::Legacy
             && !self.same_build
@@ -315,7 +356,7 @@ impl<'a> HistoryReader<'a> {
             })
             .collect();
         let need_full_turns = if positions.len() == turns.len() {
-            match self.load_items(&mut turns, &positions).await {
+            match self.load_items(&mut turns, &positions, None).await {
                 Ok(()) => false,
                 Err(error) if method_unavailable(&error, "thread/items/list") => true,
                 Err(error) => return Err(error),
@@ -331,6 +372,7 @@ impl<'a> HistoryReader<'a> {
             self.pages(
                 "thread/turns/list",
                 json!({"threadId":id,"itemsView":"notLoaded","sortDirection":"desc"}),
+                None,
                 |row| {
                     let id = row["id"].as_str().context("Missing saved turn ID.")?;
                     if reverse.next().is_none_or(|turn| turn.id != id) {
@@ -346,7 +388,7 @@ impl<'a> HistoryReader<'a> {
             true
         };
         if need_full_turns {
-            let full = self.turn_pages("full").await?;
+            let full = self.turn_pages("full", None).await?;
             ensure!(
                 turns
                     .iter()
@@ -356,12 +398,22 @@ impl<'a> HistoryReader<'a> {
             );
             turns = full;
         }
+        self.verify_boundary(id, &turns, boundary).await?;
+        Ok(turns)
+    }
+
+    async fn verify_boundary(
+        &mut self,
+        id: ThreadId,
+        turns: &[Turn],
+        boundary: HistoryBoundary,
+    ) -> anyhow::Result<()> {
         ensure!(
             turns.last().map(|turn| turn.id.as_str()) == boundary.last_turn.as_deref()
                 && history_boundary(&mut self.peer, id).await? == boundary,
             "Saved turns changed during export. Try again."
         );
-        Ok(turns)
+        Ok(())
     }
 
     async fn saved_turns(
@@ -383,6 +435,13 @@ impl<'a> HistoryReader<'a> {
             result => result,
         }
     }
+}
+
+fn frame_too_large(error: &anyhow::Error) -> bool {
+    matches!(
+        error.downcast_ref::<tokio_tungstenite::tungstenite::Error>(),
+        Some(tokio_tungstenite::tungstenite::Error::Capacity(_))
+    )
 }
 
 fn method_unavailable(error: &anyhow::Error, method: &str) -> bool {
@@ -435,9 +494,16 @@ pub(super) async fn markdown(
         "The daemon returned incomplete saved turn contents."
     );
     let thread_id = selected.thread_id;
+    let last_turns = selected.last_turns;
     let markdown = tokio::task::spawn_blocking(move || {
         let _permit = permit;
-        codex_tui::render_saved_transcript(thread_id, &cwd, turns, raw_reasoning)
+        codex_tui::render_saved_transcript_with_limit(
+            thread_id,
+            &cwd,
+            turns,
+            raw_reasoning,
+            last_turns,
+        )
     })
     .await?
     .map_err(anyhow::Error::msg)?;
