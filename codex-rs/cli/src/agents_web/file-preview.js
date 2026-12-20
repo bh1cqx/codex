@@ -57,6 +57,20 @@ export function previewLanguage(name) {
 export const initialTextBytes = 128 * 1024;
 export const maxTextBytes = 1024 * 1024;
 
+export function parseTableCell(input) {
+  if (typeof input !== "string") return;
+  const match = /^([A-Za-z]+)([1-9]\d*)$/.exec(input.trim());
+  if (!match) return;
+  const letters = match[1].toUpperCase(), row = Number(match[2]);
+  if (!Number.isSafeInteger(row)) return;
+  let column = 0;
+  for (const letter of letters) {
+    column = column * 26 + (letter.charCodeAt(0) - 64);
+    if (!Number.isSafeInteger(column)) return;
+  }
+  return { cell: letters + match[2], row, column };
+}
+
 function validByteOffset(value) {
   return typeof value === "string" && /^(?:0|[1-9][0-9]{0,19})$/.test(value) &&
     (value.length < 20 || value <= "18446744073709551615");
