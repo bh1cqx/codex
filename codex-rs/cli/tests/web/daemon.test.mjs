@@ -3829,6 +3829,84 @@ test("archived preview validates the current account before and after a bounded 
   assert.equal(calls.filter((q) => q.method === "thread/turns/list").length, 1);
 });
 
+test("archive match pages keep repeated attempts separate and recheck the search visit", async (t) => {
+  const target = projectRow(41);
+  const first = { turnId: "repeat", itemId: "message", role: "assistant", turnCursor: "first attempt",
+    snippet: "same", snippetMatchRange: { start: 0, end: 4 } };
+  const later = { ...first, turnCursor: "later attempt" };
+  let member = true, returnedCursor, hidden = false;
+  const calls = [];
+  const { client, peer } = await fixture(t, (p, q) => {
+    if (q.method === "initialize") p.respond(q, { userAgent: "codex/0.180.0", webArchiveOccurrences: true });
+    else if (q.method === "thread/search") p.respond(q, page([{ thread: target, snippet: "same" }]));
+    else if (q.method === "thread/list" && q.params.archived) {
+      calls.push(q.method);
+      p.respond(q, page(member ? [target] : []));
+    } else if (q.method === "web/archive/searchOccurrences") {
+      calls.push(q.method);
+      assert.deepEqual(q.params, { threadId: target.id, searchTerm: "same", cursor: q.params.cursor, limit: 25 });
+      p.respond(q, q.params.cursor === null ? page([first], "next") : page([later]));
+    } else if (q.method === "thread/turns/list") {
+      calls.push(q.method);
+      assert.deepEqual(q.params, { threadId: target.id, cursor: q.params.cursor, limit: 1, sortDirection: "desc",
+        itemsView: "full", webArchiveMatchItem: "message" });
+      const searchText = q.params.cursor + " same";
+      const item = { ...assistant("message", "**" + searchText + "**"), searchText };
+      if (hidden) member = false;
+      p.respond(q, { ...page([turn("repeat", [item, { type: "reasoning", id: "private" }])]),
+        backwardsCursor: returnedCursor ?? q.params.cursor });
+    } else return false;
+    return true;
+  });
+  const selected = client.state.selectedId;
+  await client.searchArchivedMessages("same");
+  const batch = await client.searchArchivedOccurrences(target.id, "same");
+  assert.deepEqual(calls, ["thread/list", "web/archive/searchOccurrences", "thread/list"]);
+  const next = await client.searchArchivedOccurrences(target.id, "same", batch.nextCursor);
+  assert.deepEqual(next.data, [later]);
+  calls.length = 0;
+  const item = (await client.readArchivedMatch(target.id, batch.data[0])).items[0];
+  assert.deepEqual(item, { ...assistant("message", "**first attempt same**"), searchText: "first attempt same" });
+  assert.deepEqual(calls, ["thread/list", "thread/turns/list", "thread/list"]);
+  returnedCursor = first.turnCursor;
+  assert.equal(await client.readArchivedMatch(target.id, next.data[0]), null);
+  returnedCursor = later.turnCursor;
+  assert.equal((await client.readArchivedMatch(target.id, next.data[0])).items[0].searchText, "later attempt same");
+  await assert.rejects(client.readArchivedMatch(target.id, first), /Choose a match/);
+  await assert.rejects(client.searchArchivedOccurrences(target.id, "other"), /Choose a result/);
+  hidden = true;
+  await assert.rejects(client.readArchivedMatch(target.id, next.data[0]), { code: "ARCHIVE_UNAVAILABLE" });
+  assert.equal(client.hasArchivedSession(target.id), false);
+  assert.equal(client.state.selectedId, selected);
+  assert(!peer.messages.some(q => ["thread/resume", "thread/unarchive", "thread/readState/update"].includes(q.method)));
+});
+
+test("archive occurrence lookup falls back only for unavailable support and can retry a failed page", async (t) => {
+  const target = projectRow(54);
+  for (const marker of [false, true]) await t.test(marker ? "gateway" : "older web server", async (t) => {
+    let attempt = 0;
+    const { client } = await fixture(t, (p, q) => {
+      if (q.method === "initialize") p.respond(q, { userAgent: "codex/0.180.0", webArchiveOccurrences: marker });
+      else if (q.method === "thread/search") p.respond(q, page([{ thread: target, snippet: "x" }]));
+      else if (q.method === "thread/list" && q.params.archived) p.respond(q, page([target]));
+      else if (q.method === "web/archive/searchOccurrences") {
+        if (++attempt === 1) p.receive({ id: q.id, error: { code: -32000, message: "temporary failure" } });
+        else if (attempt === 2) p.respond(q, page([{ turnId: "wrong" }]));
+        else p.respond(q, null);
+      } else return false;
+      return true;
+    });
+    await client.searchArchivedMessages("x");
+    const search = () => client.searchArchivedOccurrences(target.id, "x");
+    if (marker) {
+      await assert.rejects(search(), /temporary failure/);
+      await assert.rejects(search(), /invalid archive match page/);
+    }
+    assert.equal(await search(), null);
+    assert.equal(attempt, marker ? 3 : 0);
+  });
+});
+
 test("older daemons replay the archive page that supplied the selected ID without scanning", async (t) => {
   const first = projectRow(42),
     target = projectRow(43),
