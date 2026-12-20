@@ -310,6 +310,7 @@ function childTarget(target, path) {
   delete child.audioTime;
   delete child.folderPage;
   delete child.folderFilter;
+  delete child.folderKind;
   delete child.column;
   delete child.endColumn;
   return child;
@@ -523,7 +524,7 @@ function samePreview(a, b) {
     (a.kind !== "directory" ||
       (a.page?.offset === b.page?.offset && a.page?.total === b.page?.total &&
         a.page?.previous === b.page?.previous && a.page?.next === b.page?.next &&
-        a.page?.filter === b.page?.filter &&
+        a.page?.filter === b.page?.filter && a.page?.kind === b.page?.kind &&
         a.entries.length === b.entries.length &&
         a.entries.every(
           (entry, i) =>
@@ -1022,11 +1023,14 @@ export function installFilePreview({
   });
   const filterForm = $("folder-filter-form");
   const filterInput = $("folder-filter");
+  const filterKind = $("folder-kind");
+  filterKind.onchange = () => filterForm.requestSubmit();
   filterForm.onsubmit = (event) => {
     event.preventDefault();
     if (!current || filterForm.hidden) return;
     const target = childTarget(current, current.path);
-    if (filterInput.value) target.folderFilter = filterInput.value;
+    if (filterInput.value && !filterInput.disabled) target.folderFilter = filterInput.value;
+    if (filterKind.value && !filterKind.disabled) target.folderKind = filterKind.value;
     navigate(target);
   };
   const display = installViewerDisplay(panel, wrap, getPreferences, () => {
@@ -1729,7 +1733,7 @@ export function installFilePreview({
     if (source?.kind === "directory" && canReviewWorktree?.(target.path))
       onReviewWorktree?.(target.path);
   };
-  function directory(data, target) {
+  function directory(data, target, empty) {
     const list = node("ul", "preview-entries");
     for (const entry of data.entries) {
       if (
@@ -1765,7 +1769,6 @@ export function installFilePreview({
       list.append(row);
     }
     if (list.childElementCount) return list;
-    const empty = data.page?.filter ? "No entries match this filter." : "This folder is empty.";
     return node("p", "preview-empty", data.page?.total ? "No entries remain on this page." : empty);
   }
   function render(restore, revealMatch = !restore, revealTarget = !restore) {
@@ -1783,10 +1786,17 @@ export function installFilePreview({
     syncWorktree();
     showLocation(target);
     const page = data.kind === "directory" && data.page;
-    filterForm.hidden = typeof page?.filter !== "string";
+    const hasFilter = data.kind === "directory" && (target.folderFilter || target.folderKind);
+    const unsupportedFilter = data.kind === "directory" && target.folderFilter && page?.filter !== target.folderFilter;
+    const unsupportedKind = data.kind === "directory" && target.folderKind && page?.kind !== target.folderKind;
+    const filtersApplied = hasFilter && !unsupportedFilter && !unsupportedKind;
+    filterKind.hidden = typeof page?.kind !== "string" && !unsupportedKind;
+    filterKind.disabled = Boolean(unsupportedKind);
+    filterForm.hidden = typeof page?.filter !== "string" && !hasFilter;
+    filterInput.disabled = $("folder-filter-apply").disabled = typeof page?.filter !== "string" || Boolean(unsupportedFilter);
     const clear = $("folder-filter-clear");
-    clear.hidden = !target.folderFilter;
-    if (target.folderFilter) linkTo(clear, childTarget(target, target.path));
+    clear.hidden = !hasFilter;
+    if (hasFilter) linkTo(clear, childTarget(target, target.path));
     const paging = page && (data.truncated || target.folderPage);
     $("pages").hidden = !paging;
     if (paging) {
@@ -1820,7 +1830,7 @@ export function installFilePreview({
     if (table?.error && !coordinate) mode = "source";
     if ((data.kind === "text" && (data.text || section)) ||
         (data.kind === "directory" && data.entries.length)) {
-      const label = data.kind === "directory" ? (paging || page?.filter ? "Find on this page" : "Find in folder") : "Find in file";
+      const label = data.kind === "directory" ? (paging || page?.filter || page?.kind ? "Find on this page" : "Find in folder") : "Find in file";
       if (find.title !== label) {
         find.title = query.placeholder = label;
         for (const control of [find, findForm, query]) control.setAttribute("aria-label", label);
@@ -1842,12 +1852,9 @@ export function installFilePreview({
     const nextLimit = !table?.limited && nextTextLimit(data);
     more.hidden = !nextLimit;
     if (nextLimit) more.title = `Read up to ${byteSize(nextLimit)}`;
-    const unsupportedFilter = data.kind === "directory" && target.folderFilter && page?.filter !== target.folderFilter;
-    filterInput.disabled = $("folder-filter-apply").disabled = Boolean(unsupportedFilter);
-    if (unsupportedFilter) {
-      notes.push("This host cannot filter folder names. Showing unfiltered entries.");
-      filterForm.hidden = false;
-    }
+    if (unsupportedFilter) notes.push(page?.kind ? "This host did not apply the name filter."
+      : "This host cannot filter folder names. Showing unfiltered entries.");
+    if (unsupportedKind) notes.push("This host did not apply the entry type filter.");
     if (table?.limited) {
       const count = cachedTable?.recordCount ?? table.rows.length;
       const records = count === 1 ? "1 record" : `${count.toLocaleString()} records`;
@@ -1893,7 +1900,7 @@ export function installFilePreview({
     else if (paging && data.entries.length)
       description = `Entries ${page.offset + 1}–${page.offset + data.entries.length} of ${page.total}`;
     else if (paging) description = `${page.total} ${page.total === 1 ? "entry" : "entries"}`;
-    if (page?.filter) {
+    if (filtersApplied) {
       if (!paging || !data.entries.length)
         description = `${page.total} ${page.total === 1 ? "match" : "matches"}`;
       else description += " matches";
@@ -1911,8 +1918,10 @@ export function installFilePreview({
       if (columnRange) mark.classList.add("preview-column-target");
       return mark;
     }
-    if (data.kind === "directory") body = directory(data, target);
-    else if (data.kind !== "text") {
+    if (data.kind === "directory") {
+      const empty = filtersApplied ? "No entries match this filter." : hasFilter ? "No entries to show." : "This folder is empty.";
+      body = directory(data, target, empty);
+    } else if (data.kind !== "text") {
       body = node(
         "p",
         "preview-empty",
@@ -2092,6 +2101,7 @@ export function installFilePreview({
       current?.encoding === target.encoding &&
       current?.folderPage === target.folderPage &&
       current?.folderFilter === target.folderFilter &&
+      current?.folderKind === target.folderKind &&
       current?.threadId === target.threadId &&
       requiresRegularFile(current) === requiresRegularFile(target);
     const changingExcerpt = panel.open && sameFile && excerptPosition(current) !== excerptPosition(target);
@@ -2143,6 +2153,7 @@ export function installFilePreview({
     sectionEnd.hidden = true;
     positionButton.disabled = connected === false;
     closeMenu();
+    const keepFilters = !filterForm.hidden && current?.path === target.path && current?.threadId === target.threadId;
     current = { ...target };
     alternatePosition = null;
     scrolledBlock = null;
@@ -2162,7 +2173,9 @@ export function installFilePreview({
     showLocation(target);
     $("popout").hidden = detached || !onPopOut;
     filterInput.value = target.folderFilter ?? "";
-    filterForm.hidden = $("pages").hidden = $("modes").hidden = $("download").hidden = true;
+    filterKind.value = target.folderKind ?? "";
+    filterForm.hidden = !keepFilters;
+    $("pages").hidden = $("modes").hidden = $("download").hidden = true;
     $("meta").textContent = "";
     pane.replaceChildren();
     pane.setAttribute("aria-busy", "true");
