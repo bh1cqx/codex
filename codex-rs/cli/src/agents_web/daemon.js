@@ -9209,7 +9209,7 @@ export function createAgentClient({
     for (const [index, turn] of page.data.entries()) {
       const location = {
         cursor, sortDirection, anchor: page.backwardsCursor, index,
-        inclusive: index === 0 ? page.backwardsCursor : null,
+        inclusive: state.thread?.historyMode === "legacy" && index === 0 ? page.backwardsCursor : null,
       };
       if (Array.isArray(turn.items)) savedItemPages.set(turn.items, location);
       for (const item of turn.items ?? [])
@@ -9224,8 +9224,7 @@ export function createAgentClient({
   }
 
   function searchTurnCursor(turn) {
-    if (state.thread?.historyMode === "legacy")
-      return savedItemPages.get(turn?.items)?.inclusive;
+    return savedItemPages.get(turn?.items)?.inclusive ?? undefined;
   }
 
   function loadedSearchTurn({ turnId, turnCursor }) {
