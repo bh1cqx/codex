@@ -386,6 +386,7 @@ fn project_turn_rows(
         .collect();
     ThreadTurnsListPage {
         data: ThreadListRows::Projected(turns),
+        has_review_history: page.has_review_history,
         items_revision: page.items_revision,
         next_cursor: page.next_cursor,
         backwards_cursor: page.backwards_cursor,
