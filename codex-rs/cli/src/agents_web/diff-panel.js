@@ -1482,11 +1482,7 @@ export function installDiffPanel({
     CSS.highlights?.delete("diff-find");
     painted = { hit, block };
     if (!block) return;
-    const line = hit.raw
-      ? block
-      : block.querySelector(
-          `[data-patch-line="${hit.lineIndex}"] .diff-line-text`,
-        );
+    const line = hit.raw ? block : blocks.get(block).lineBodies[hit.lineIndex];
     if (!line) return;
     const walker = document.createTreeWalker(line, NodeFilter.SHOW_TEXT);
     const range = new Range();
@@ -2055,8 +2051,9 @@ export function installDiffPanel({
     )
       return;
     const focused = card.placeholder?.contains(document.activeElement);
-    const block = renderPatch(card.patch, card.display);
-    blocks.set(block, card.info);
+    const lineBodies = [];
+    const block = renderPatch(card.patch, card.display, lineBodies);
+    blocks.set(block, { ...card.info, lineBodies });
     block.setAttribute("aria-describedby", "diff-line-keys");
     block.setAttribute("aria-label", card.label);
     if (card.placeholder) card.placeholder.replaceWith(block);
