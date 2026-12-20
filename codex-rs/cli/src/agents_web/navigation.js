@@ -3657,12 +3657,13 @@ export function installNavigator({
       if ((!user && item.type !== "agentMessage") || isStreamRetry(item))
         continue;
       const parts = item.content ?? [];
-      const text = item === selectedItem ? item.searchText : user
+      const selected = item === selectedItem;
+      const prompt = user
         ? parts
             .map((part) => {
-              if (part.type === "text") return part.text;
+              if (part.type === "text") return selected ? "" : part.text;
               if (["skill", "mention"].includes(part.type))
-                return parts.some(
+                return (selected && item.searchText.includes(part.name)) || parts.some(
                   (p) => p.type === "text" && p.text.includes(part.name),
                 )
                   ? ""
@@ -3675,7 +3676,8 @@ export function installNavigator({
             })
             .filter(Boolean)
             .join("\n")
-        : previewText(item, turn);
+        : "";
+      const text = selected ? item.searchText : user ? prompt : previewText(item, turn);
       if (!text.trim()) continue;
       const message = document.createElement("article");
       message.className = user ? "archive-prompt" : "archive-reply";
@@ -3683,11 +3685,17 @@ export function installNavigator({
       speaker.textContent = user ? "You" : "Codex";
       const body = document.createElement("p");
       body.dir = "auto";
-      const partsToMark = item === selectedItem ? matchAt(text, range.start, range.end).parts
+      const partsToMark = selected ? matchAt(text, range.start, range.end).parts
         : !selectedItem && catalogMatchParts(text, visit.match, false);
       if (partsToMark) appendSearchMatch(body, partsToMark);
       else body.textContent = text;
       message.append(speaker, body);
+      if (selected && prompt) {
+        const labels = document.createElement("p");
+        labels.dir = "auto";
+        labels.textContent = prompt;
+        message.append(labels);
+      }
       group.append(message);
     }
     if (!group.childElementCount) return null;
