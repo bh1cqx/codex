@@ -205,6 +205,8 @@ Open a session row’s **⋯** menu and choose **Copy working directory** to cop
 
 When Codex records a Git branch, the session list and **Find a session** show it so you can distinguish sessions with the same title and working directory. You can also search for the branch name. Open a session row’s **⋯** menu and choose **Copy Git branch** to copy its full recorded name. You can also find it in **Session status → Details → Recorded Git branch**.
 
+Choose **Find sessions on this branch** in the row’s menu to browse sessions with that exact recorded branch across directories. Type a phrase to search saved messages, or choose **Archived** to browse the archive on the same branch.
+
 Choose **Group sessions → By Git branch** to see sessions with the same recorded branch name across directories. Pinned sessions stay at the top. Sessions without a recorded branch appear together at the end.
 
 When the list has multiple groups, choose **Jump to group…** in **Group sessions**, or use **Groups** beside **Filters** while scrolled down. With focus in the list, **Alt+G** opens the same picker. Type part of a name or directory and choose a group to focus its heading. Jumping keeps your filters, selection, and expanded groups in place. Choose **Group sessions → Collapse all groups** or **Expand all groups** to change every displayed group, including Pinned.
