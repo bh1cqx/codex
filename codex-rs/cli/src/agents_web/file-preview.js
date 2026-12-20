@@ -221,19 +221,21 @@ export function previewDelimitedTable(text, delimiter, truncated = false) {
       value = text.slice(start, at);
     }
     row.push(value);
-    if (cells + row.length > tableCellLimit)
-      return { error: "This preview has too many fields for Table view." };
     if (at === text.length) {
       if (truncated) return { rows, partial: true };
     } else if (text[at++] === delimiter) {
+      // A delimiter starts another field even at the end of the excerpt.
+      if (cells + row.length === tableCellLimit) {
+        if (!rows.length) return { error: "This preview has too many fields for Table view." };
+        return { rows, limited: true };
+      }
       if (at < text.length) continue;
       if (truncated) return { rows, partial: true };
-      if (cells + row.length === tableCellLimit)
-        return { error: "This preview has too many fields for Table view." };
       row.push("");
     } else if (text[at - 1] === "\r" && text[at] === "\n") at++;
     cells += row.length;
     rows.push(row);
+    if (cells === tableCellLimit && (at < text.length || truncated)) return { rows, limited: true };
     row = [];
   }
   return { rows, partial: false };
@@ -1067,7 +1069,11 @@ export function installFilePreview({
     if (limit > (position.previewBytes ?? initialTextBytes)) return limit;
   }
   const renderedTables = new WeakMap();
-  function lookupTableCell(coordinate, root = pane) {
+  function currentTable() {
+    const cached = renderedTables.get(pane.firstElementChild);
+    return cached?.data === source ? cached : undefined;
+  }
+  function lookupTableCell(coordinate, root = pane, table = currentTable()) {
     const { cell, row, column } = coordinate;
     const record = root.querySelector(".table-scroll > table")?.rows[row - 1];
     const field = record?.cells[column - 1];
@@ -1076,6 +1082,7 @@ export function installFilePreview({
       const count = record.cells.length;
       return { error: `Cell ${cell} does not exist. Record ${row} has ${count} ${count === 1 ? "field" : "fields"}.` };
     }
+    if (table?.limited) return { error: `Cell ${cell} is beyond the records shown in Table view.` };
     if (source.truncated)
       return { error: `Cell ${cell} is outside the complete records in this preview.`, previewBytes: linkedTextLimit(current) };
     return { error: `Cell ${cell} is outside this table.` };
@@ -1185,7 +1192,7 @@ export function installFilePreview({
     }
     const total = matches.starts.length;
     const count = total ? `${matchIndex + 1} of ${total}` : "No matches";
-    const where = source?.truncated ? " in preview" : "";
+    const where = source?.truncated || currentTable()?.limited ? " in preview" : "";
     const address = cell ? ` · ${cell}` : "";
     findCount.data = query.value ? count + where + address : "";
     $("prev").disabled = $("next").disabled = !total;
@@ -1199,7 +1206,7 @@ export function installFilePreview({
   }
 
   function searchPreview(reveal, previousText, previousOffset) {
-    const limit = query.value && nextTextLimit(source, maxTextBytes);
+    const limit = query.value && !currentTable()?.limited && nextTextLimit(source, maxTextBytes);
     findMore.hidden = !limit;
     if (limit) findMore.title = `Search up to ${byteSize(limit)}`;
     if (query.value) searchBody ??= previewSearchText(pane);
@@ -1797,10 +1804,9 @@ export function installFilePreview({
     const markdown = data.kind === "text" && !partial && syntax === "markdown";
     const delimiter = data.kind === "text" && !partial && /\.(csv|tsv)$/i.exec(data.name)?.[1].toLowerCase();
     const previous = pane.firstElementChild;
-    const cachedTable = renderedTables.get(previous);
-    const reuseTable = cachedTable?.data === data;
+    const cachedTable = currentTable();
     const table = delimiter && mode === "rendered" &&
-      (reuseTable ? cachedTable : previewDelimitedTable(data.text, delimiter === "csv" ? "," : "\t", data.truncated));
+      (cachedTable ?? previewDelimitedTable(data.text, delimiter === "csv" ? "," : "\t", data.truncated));
     const showTable = table && !table.error;
     const coordinate = parseTableCell(position.cell);
     $("goto-cell").hidden = !showTable;
@@ -1833,15 +1839,7 @@ export function installFilePreview({
     if (requested && !ending && !section) notes.push(data.kind === "text"
       ? "This host returned the beginning of the file."
       : position.textPage ? "Section navigation is available for text files." : "End view is available for text files.");
-    if (section) {
-      const { start, end } = data.textPage;
-      if (start !== end)
-        notes.push(`Showing bytes ${(BigInt(start) + 1n).toLocaleString()}–${BigInt(end).toLocaleString()}.`);
-      else if (data.size)
-        notes.push(start === "0" ? "This section is at the beginning of the file." : "This section is at the end of the file.");
-    }
-    if (ending && !data.truncated) notes.push("Showing the whole file.");
-    const nextLimit = nextTextLimit(data);
+    const nextLimit = !table?.limited && nextTextLimit(data);
     more.hidden = !nextLimit;
     if (nextLimit) more.title = `Read up to ${byteSize(nextLimit)}`;
     const unsupportedFilter = data.kind === "directory" && target.folderFilter && page?.filter !== target.folderFilter;
@@ -1850,7 +1848,19 @@ export function installFilePreview({
       notes.push("This host cannot filter folder names. Showing unfiltered entries.");
       filterForm.hidden = false;
     }
-    if (data.truncated && !page && !section) {
+    if (table?.limited) {
+      const count = cachedTable?.recordCount ?? table.rows.length;
+      const records = count === 1 ? "1 record" : `${count.toLocaleString()} records`;
+      notes.push(`Showing ${records} in Table view (${tableCellLimit.toLocaleString()}-field limit). Switch to Source to read further.`);
+    } else if (section) {
+      const { start, end } = data.textPage;
+      if (start !== end)
+        notes.push(`Showing bytes ${(BigInt(start) + 1n).toLocaleString()}–${BigInt(end).toLocaleString()}.`);
+      else if (data.size)
+        notes.push(start === "0" ? "This section is at the beginning of the file." : "This section is at the end of the file.");
+    } else if (ending && !data.truncated) {
+      notes.push("Showing the whole file.");
+    } else if (data.truncated && !page) {
       if (data.kind === "directory") {
         notes.push(`Showing ${data.entries.length} entries. Download the folder for the full listing.`);
       } else if (data.textPreviewBytes) {
@@ -1948,7 +1958,7 @@ export function installFilePreview({
         body = player;
       }
     } else if (showTable) {
-      if (reuseTable) {
+      if (cachedTable) {
         body = previous;
         const old = body.querySelector("td[data-cell-target]");
         if (old && old.dataset.cellTarget !== coordinate?.cell) {
@@ -1961,7 +1971,7 @@ export function installFilePreview({
           : node("p", "preview-empty", table.partial ? "No complete records in this preview." : "This file is empty.");
       }
       if (coordinate) {
-        const { field, error } = lookupTableCell(coordinate, body);
+        const { field, error } = lookupTableCell(coordinate, body, table);
         if (field) {
           field.tabIndex = -1;
           field.dataset.cellTarget = coordinate.cell;
@@ -2000,7 +2010,11 @@ export function installFilePreview({
         updateMarkdownChildren(previous, body);
       else pane.replaceChildren(body);
     }
-    if (showTable) renderedTables.set(pane.firstElementChild, { data, partial: table.partial });
+    if (showTable && !cachedTable) {
+      renderedTables.set(pane.firstElementChild, {
+        data, recordCount: table.rows.length, partial: table.partial, limited: table.limited,
+      });
+    }
     if (coordinate && showTable) destination = pane.querySelector("td[data-cell-target]");
     headings = markdown && mode === "rendered" ? previewHeadings(pane) : [];
     if (!requested && markdown && mode === "rendered" && current.anchor) {
