@@ -423,6 +423,7 @@ async fn paginated_stored_thread_routes_projected_turns() -> Result<()> {
         .send_thread_list_request(ThreadListParams {
             updated_since: None,
             updated_before: None,
+            git_branch: None,
             include_attached_threads: false,
             current_account_only: false,
             included_thread_ids: None,
@@ -1290,6 +1291,7 @@ async fn thread_list_includes_store_thread_without_rollout_path() -> Result<()> 
             params: ThreadListParams {
                 updated_since: None,
                 updated_before: None,
+                git_branch: None,
                 include_attached_threads: false,
                 current_account_only: false,
                 included_thread_ids: None,
@@ -1781,6 +1783,7 @@ async fn paginated_thread_name_set_is_reflected_in_read_list_and_metadata_resume
         .send_thread_list_request(ThreadListParams {
             updated_since: None,
             updated_before: None,
+            git_branch: None,
             include_attached_threads: false,
             current_account_only: false,
             included_thread_ids: None,
