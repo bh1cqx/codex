@@ -13,7 +13,7 @@ const needle = "Straße.[2]";
 const firstText = "🦦 " + needle + " in the old ledger.";
 const laterText = "🦉 " + needle + " then " + needle + " on the next attempt.";
 const lastText = "The final " + needle + " entry.";
-const rows = [
+const savedRows = [
   ["attempt-a", "reused", { type: "userMessage", id: "entry",
     content: [
       { type: "image" }, { type: "text", text: "[🦦 Straße](./map).[2] in the old ledger." },
@@ -39,11 +39,14 @@ function hit([turnCursor, turnId, item], last = false) {
 }
 
 async function verify(browser, phone) {
+  const rows = structuredClone(savedRows);
+  let firstPage = rows.slice(0, 2);
   const page = await browser.newPage({
     viewport: { width: phone ? 320 : 1280, height: 800 }, isMobile: phone, hasTouch: phone,
   });
   const searches = [], reads = [], history = [], writes = [];
-  let retry = true, delay, release, changed = false, empty = false, restored = false, refuseRestore = true, finishRestore;
+  let retry = true, delay, release, empty = false, restored = false, refuseRestore = true, finishRestore;
+  let failFirstPage = false;
   const use = el => phone ? el.tap() : el.press("Enter");
   try {
     await fixture([current], ({ peer, id, method, params }) => {
@@ -58,7 +61,10 @@ async function verify(browser, phone) {
         assert.equal(params.limit, 25);
         searches.push(params.cursor ?? null);
         if (empty) send({ data: [], nextCursor: null });
-        else if (!params.cursor) send({ data: [hit(rows[0]), hit(rows[1])], nextCursor: "more+/=" });
+        else if (!params.cursor && failFirstPage) {
+          failFirstPage = false;
+          peer.send(JSON.stringify({ id, error: { code: -32000, message: "Search unavailable" } }));
+        } else if (!params.cursor) send({ data: firstPage.map(row => hit(row)), nextCursor: "more+/=" });
         else if (retry) {
           retry = false;
           peer.send(JSON.stringify({ id, error: { code: -32000, message: "Temporarily unavailable" } }));
@@ -78,7 +84,6 @@ async function verify(browser, phone) {
           saved.items[1] = { type, id, searchText, ...(content && {
             content: phone ? content.filter(part => part.type !== "text") : content,
           }) };
-          if (changed && row === rows[2]) saved.items[1] = { ...saved.items[1], searchText: "Edited " + lastText };
           const answer = () => send({ data: [saved], nextCursor: null, backwardsCursor: row[0] });
           if (delay) { release = answer; delay(); delay = null; } else answer();
         } else {
@@ -142,7 +147,8 @@ async function verify(browser, phone) {
     ]);
     await expect(button("Previous match")).toBeDisabled();
     await expect(button("Export this turn")).toHaveCount(0);
-    const next = button("Next match"), prev = button("Previous match");
+    const next = button("Next match"), prev = button("Previous match"), refresh = button("Search again");
+    await expect(refresh).toBeHidden();
     if (phone) {
       for (const control of [prev, next, button("Browse turns")]) {
         const { width, height } = await control.boundingBox();
@@ -159,6 +165,7 @@ async function verify(browser, phone) {
     await expect(mark.locator("xpath=ancestor::article")).toHaveClass("archive-reply");
     await use(next);
     await expect(preview.getByText(/Temporarily unavailable/)).toBeVisible();
+    await expect(refresh).toBeVisible();
     await use(button("Retry match"));
     await checkMatch(laterText, laterText.lastIndexOf(needle), "Match 3 of 4");
     if (!phone) await expect(next).toBeFocused();
@@ -171,7 +178,8 @@ async function verify(browser, phone) {
     await expect(button("Export this turn")).toBeVisible();
     await use(prev);
     await checkMatch(laterText, laterText.lastIndexOf(needle), "Match 3 of 4");
-    changed = true;
+    const editedText = "Edited " + lastText;
+    Object.assign(rows[2][2], { text: editedText, searchText: editedText });
     await use(next);
     await expect(preview.getByText(/This saved match changed/)).toBeVisible();
     await expect(mark).toHaveCount(0);
@@ -186,6 +194,27 @@ async function verify(browser, phone) {
     await use(button("Back to matches"));
     await checkMatch(laterText, laterText.lastIndexOf(needle), "Match 3 of 4");
     assert.deepEqual(history, [null, "older"]);
+    await use(next);
+    await expect(refresh).toBeVisible();
+    const beforeRefresh = searches.length;
+    firstPage = [rows[1]];
+    failFirstPage = true;
+    await use(refresh);
+    await expect(preview.getByText(/Search unavailable/)).toBeVisible();
+    await expect(refresh).toBeHidden();
+    const retryMatch = button("Retry match");
+    if (!phone) await expect(retryMatch).toBeFocused();
+    await use(retryMatch);
+    await checkMatch(laterText, laterText.indexOf(needle), "Match 1");
+    await expect(prev).toBeDisabled();
+    await expect(button("Export this turn")).toHaveCount(0);
+    await expect(refresh).toBeHidden();
+    if (!phone) await expect(next).toBeFocused();
+    await use(next);
+    await checkMatch(laterText, laterText.lastIndexOf(needle), "Match 2 of 3");
+    await use(next);
+    await checkMatch(editedText, editedText.indexOf(needle), "Match 3 of 3");
+    assert.deepEqual(searches.slice(beforeRefresh), [null, null, "more+/="]);
     const pending = new Promise(resolve => { delay = resolve; });
     await use(prev);
     await pending;
@@ -193,10 +222,18 @@ async function verify(browser, phone) {
     await expect(preview).toBeHidden();
     release();
     await expect(phone ? result : field).toBeFocused();
-    empty = true;
+    retry = true;
     await use(result);
+    await checkMatch(laterText, laterText.indexOf(needle), "Match 1");
+    await use(next);
+    await expect(preview.getByText(/Temporarily unavailable/)).toBeVisible();
+    await expect(mark).toHaveText(needle);
+    empty = true;
+    await use(refresh);
     await expect(preview.getByText("No matching saved messages.", { exact: true })).toBeVisible();
+    await expect(pos).toBeEmpty();
     await expect(mark).toHaveCount(0);
+    await expect(refresh).toBeVisible();
     await use(button("Browse turns"));
     await expect(preview.getByText("Notes for last", { exact: true })).toBeVisible();
     await use(button("Load older turns"));
@@ -215,7 +252,7 @@ async function verify(browser, phone) {
     await use(button("Restore and open"));
     await expect(preview.getByText(/Could not restore this session/)).toBeVisible();
     release();
-    await checkMatch(firstText, firstText.indexOf(needle), "Match 1");
+    await checkMatch(laterText, laterText.indexOf(needle), "Match 1");
     const moving = new Promise(resolve => { delay = resolve; });
     await use(next);
     await moving;
