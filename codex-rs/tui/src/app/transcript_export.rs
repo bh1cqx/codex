@@ -3,6 +3,7 @@
 use std::io;
 use std::io::Write;
 use std::num::NonZeroUsize;
+use std::ops::Range;
 use std::path::Path;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -156,7 +157,7 @@ pub(super) async fn load_export_transcript(
         thread.turns,
         visibility,
         config,
-        /*last_turns*/ None,
+        SavedTranscriptSelection::All,
     )
 }
 
@@ -232,12 +233,77 @@ pub fn render_saved_transcript_with_limit(
     show_raw_reasoning: bool,
     last_turns: Option<NonZeroUsize>,
 ) -> Result<String, String> {
+    render_saved_transcript_selection(
+        thread_id,
+        cwd,
+        turns,
+        show_raw_reasoning,
+        last_turns.map_or(
+            SavedTranscriptSelection::All,
+            SavedTranscriptSelection::Last,
+        ),
+    )
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SavedTranscriptSelection<'a> {
+    All,
+    Last(NonZeroUsize),
+    Turn(&'a str),
+}
+
+impl<'a> SavedTranscriptSelection<'a> {
+    pub fn new(
+        last_turns: Option<NonZeroUsize>,
+        turn_id: Option<&'a str>,
+    ) -> Result<Self, &'static str> {
+        match (last_turns, turn_id) {
+            (Some(_), Some(_)) => Err("Choose either one turn or a latest-turn count."),
+            (None, Some(id))
+                if id.trim().is_empty()
+                    || id.chars().count() > 512
+                    || id.chars().any(char::is_control) =>
+            {
+                Err("Invalid saved turn ID.")
+            }
+            (None, Some(id)) => Ok(Self::Turn(id)),
+            (Some(count), None) => Ok(Self::Last(count)),
+            (None, None) => Ok(Self::All),
+        }
+    }
+
+    /// Resolve the selection against saved turn IDs in their supplied order.
+    pub fn range(self, turns: &[Turn]) -> Result<Range<usize>, String> {
+        match self {
+            Self::All => Ok(0..turns.len()),
+            Self::Last(count) => Ok(turns.len().saturating_sub(count.get())..turns.len()),
+            Self::Turn(id) => {
+                let index = turns
+                    .iter()
+                    .position(|turn| turn.id == id)
+                    .ok_or("No saved turn matches that ID.")?;
+                if turns[index + 1..].iter().any(|turn| turn.id == id) {
+                    return Err("The saved turn ID is ambiguous.".to_string());
+                }
+                Ok(index..index + 1)
+            }
+        }
+    }
+}
+
+pub fn render_saved_transcript_selection(
+    thread_id: ThreadId,
+    cwd: &Path,
+    turns: Vec<Turn>,
+    show_raw_reasoning: bool,
+    selection: SavedTranscriptSelection<'_>,
+) -> Result<String, String> {
     let visibility = if show_raw_reasoning {
         RawReasoningVisibility::Visible
     } else {
         RawReasoningVisibility::Hidden
     };
-    saved_markdown(thread_id, cwd, turns, visibility, None, last_turns)
+    saved_markdown(thread_id, cwd, turns, visibility, None, selection)
 }
 
 fn saved_markdown(
@@ -246,13 +312,12 @@ fn saved_markdown(
     turns: Vec<Turn>,
     visibility: RawReasoningVisibility,
     config: Option<&Config>,
-    last_turns: Option<NonZeroUsize>,
+    selection: SavedTranscriptSelection<'_>,
 ) -> Result<String, String> {
-    let skip = turns
-        .len()
-        .saturating_sub(last_turns.map_or(usize::MAX, NonZeroUsize::get));
+    let range = selection.range(&turns)?;
     let cells = visible_export_turns(turns)
-        .skip(skip)
+        .skip(range.start)
+        .take(range.len())
         .flat_map(|(turn, outcome)| {
             turn.items
                 .into_iter()
