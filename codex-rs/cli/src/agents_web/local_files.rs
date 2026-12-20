@@ -573,22 +573,21 @@ impl DirectoryListing {
             }
         }
         // Keep the nearest page of entries on the requested side of the cursor.
-        let mut index = self.entries.partition_point(|row| row.key() < key);
         if self.entries.len() == DIRECTORY_ENTRIES {
             if self.backwards {
                 self.start += 1;
-                if index == 0 {
+                if key <= self.entries[0].key() {
                     return;
                 }
                 self.entries.remove(0);
-                index -= 1;
             } else {
-                if index == DIRECTORY_ENTRIES {
+                if key > self.entries[DIRECTORY_ENTRIES - 1].key() {
                     return;
                 }
                 self.entries.pop();
             }
         }
+        let index = self.entries.partition_point(|row| row.key() < key);
         self.entries.insert(
             index,
             Entry {
