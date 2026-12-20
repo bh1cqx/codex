@@ -353,8 +353,8 @@ async function conversation(
     else assert(!calls.some((q) => q.method === "thread/searchOccurrences"));
     await p.locator("#open-turn-outline").click();
     const outline = p.locator("#navigator");
-    const query = outline.getByRole("combobox");
-    const options = outline.getByRole("option");
+    const query = outline.getByRole("combobox", { name: "Turn outline", exact: true });
+    const options = outline.getByRole("listbox").getByRole("option");
     const matches = async (typed, expected) => {
       await query.fill(typed);
       await options

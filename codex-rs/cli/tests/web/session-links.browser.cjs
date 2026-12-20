@@ -101,13 +101,14 @@ async function check(browser, touch) {
     );
     await hit(headerMenu.getByRole("menuitem", { name: "Turn outline" }));
     const outline = page.getByRole("dialog", { name: "Turn outline" });
+    const options = outline.getByRole("listbox").getByRole("option");
     assert.deepEqual(
-      await outline.getByRole("option").locator("strong").allTextContents(),
+      await options.locator("strong").allTextContents(),
       ["Saved side prompt"],
     );
-    const filter = outline.getByRole("combobox");
+    const filter = outline.getByRole("combobox", { name: "Turn outline", exact: true });
     await filter.fill("side prompt");
-    await hit(outline.getByRole("option"));
+    await hit(options);
     await outline.waitFor({ state: "hidden" });
     assert.equal(page.url().split("#")[0], sideUrl);
     await hit(header);
