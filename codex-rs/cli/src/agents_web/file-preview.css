@@ -341,6 +341,7 @@
 }
 #file-preview[data-wrap] .preview-table td {
   white-space: pre-wrap;
+  max-inline-size: min(48ch, 70vw);
 }
 #file-preview-content .rich pre {
   font-size: inherit;
@@ -353,6 +354,10 @@
 }
 #file-preview-content > .rich :is(img, table) {
   max-inline-size: 100%;
+}
+#file-preview[data-wrap] .preview-table .table-scroll > table {
+  inline-size: max-content;
+  max-inline-size: none;
 }
 #file-preview-content > .rich table:not(.table-scroll > table) {
   display: block;
