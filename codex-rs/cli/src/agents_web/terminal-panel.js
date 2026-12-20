@@ -860,7 +860,7 @@ function lowerBound(offsets, target) {
   return low;
 }
 
-function installOutputFind(dialog, field, { current, prepare, reveal, changed }) {
+function installOutputFind(dialog, field, { current, prepare, reveal, changed, matchesChanged }) {
   const byId = id => document.getElementById(id);
   const toggle = byId("terminal-output-find-toggle"), form = byId("terminal-output-find");
   const query = byId("terminal-output-query"), count = byId("terminal-output-find-count");
@@ -911,6 +911,7 @@ function installOutputFind(dialog, field, { current, prepare, reveal, changed })
     search.ends = ends;
     search.offsets = offsets;
     search.match = null;
+    matchesChanged(offsets);
     previous.disabled = next.disabled = !offsets.length;
     result.hidden = !query.value;
     if (offsets.length) {
@@ -959,6 +960,7 @@ function installOutputFind(dialog, field, { current, prepare, reveal, changed })
     query.value = count.textContent = "";
     clearExcerpt();
     toggle.setAttribute("aria-expanded", "false");
+    matchesChanged(null);
     if (focus && dialog.open) field.focus({ preventScroll: true });
     return true;
   }
@@ -989,7 +991,7 @@ function installOutputFind(dialog, field, { current, prepare, reveal, changed })
   query.addEventListener("compositionend", () => { if (search) { search.composing = false; searchText(); } });
   form.onsubmit = event => { event.preventDefault(); step(1); };
   dialog.addEventListener("keydown", event => {
-    if (isCompositionKey(event) || search?.composing || event.altKey) return;
+    if (event.defaultPrevented || isCompositionKey(event) || search?.composing || event.altKey) return;
     if (event.ctrlKey !== event.metaKey && !event.shiftKey && event.key.toLowerCase() === "f") {
       event.preventDefault();
       event.stopPropagation();
@@ -1028,10 +1030,16 @@ function installOutputReader(readButton, { currentSession, currentDraft, copyTex
   const menu = document.getElementById("terminal-output-download-menu");
   const allOutput = document.getElementById("terminal-download-all");
   const selection = document.getElementById("terminal-download-selection");
-  let reading;
+  const matchingLines = document.getElementById("terminal-download-matches");
+  let reading, matchOffsets;
   const find = installOutputFind(outputDialog, outputField, {
     current: () => reading, reveal: positionOutput, changed: updateOutputCopy,
     prepare: () => { if (reading.range) setLineSelectionMode(false, true); },
+    matchesChanged(offsets) {
+      matchOffsets = offsets?.length ? offsets : null;
+      if (!matchOffsets && document.activeElement === matchingLines) allOutput.focus({ preventScroll: true });
+      matchingLines.hidden = !matchOffsets;
+    },
   });
   function selectedFile() {
     const start = outputField.selectionStart, end = outputField.selectionEnd;
@@ -1093,17 +1101,34 @@ function installOutputReader(readButton, { currentSession, currentDraft, copyTex
     const action = downloadOwner() && copyAction();
     return action && action.start !== action.end ? action : null;
   }
-  function saveOutput(selected) {
-    if (!downloadOwner()) return;
-    const action = selected && selectedDownload();
-    if (selected && !action) return;
-    const text = action ? outputField.value.slice(action.start, action.end) : outputField.value;
-    const name = "terminal-" + reading.session.number + (selected ? "-selection.txt" : ".txt");
+  function matchingDownload() {
+    return downloadOwner() && matchOffsets;
+  }
+  function saveOutput(text, suffix = "") {
+    const name = "terminal-" + reading.session.number + suffix + ".txt";
     downloadTextFile(text, name, "text/plain;charset=utf-8");
     closeDownloads(true);
   }
-  activateOnEnterRelease(allOutput, () => saveOutput(false), downloadOwner);
-  activateOnEnterRelease(selection, () => saveOutput(true), selectedDownload);
+  activateOnEnterRelease(allOutput, () => {
+    if (downloadOwner()) saveOutput(outputField.value);
+  }, downloadOwner);
+  activateOnEnterRelease(selection, () => {
+    const action = selectedDownload();
+    if (action) saveOutput(outputField.value.slice(action.start, action.end), "-selection");
+  }, selectedDownload);
+  activateOnEnterRelease(matchingLines, () => {
+    const offsets = matchingDownload();
+    if (!offsets) return;
+    const text = outputField.value, lines = reading.lines, parts = [];
+    let nextLineStart = 0;
+    for (const offset of offsets) {
+      if (offset < nextLineStart) continue;
+      const nextLine = lowerBound(lines, offset + 1);
+      nextLineStart = lines[nextLine] ?? text.length;
+      parts.push(text.slice(lines[nextLine - 1], nextLineStart));
+    }
+    saveOutput(parts.join(""), "-matching-lines");
+  }, matchingDownload);
   function updateOutputCopy() {
     find.selectionChanged();
     const command = reading?.commands[commandSelect.selectedIndex - 1];
