@@ -684,9 +684,22 @@ async function savedLegacyAttempts(browser) {
   const shore = turn("shore", 'Map. :codex-followup[Read log]{prompt="Trace the earlier passage near the crossing markers."} A **shorebird** landed.');
   const prompt = "Keep [amberdock](https://example.com/amberdock) then amberdock.";
   const dock = { ...turn("dock", ""), items: [{ id: "dock-prompt", type: "userMessage", content: [{ type: "text", text: prompt }] }] };
-  const records = [...attempts, ...submerged, followup, shore, dock];
+  const entry = 'Values [**A &amp; B**](https://example.org/forecast_(one) "notes").';
+  const titled = { ...turn("values", ""), items: [{ id: "titled-prompt", type: "userMessage", content: [{ type: "text", text: entry }] }] };
+  const entries = new Map([
+    [dock.id, { text: "Keep amberdock then amberdock.", edits: [
+      { start: prompt.indexOf("["), end: prompt.indexOf("amberdock"), text: "" },
+      { start: prompt.indexOf("]"), end: prompt.indexOf(")") + 1, text: "" },
+    ] }],
+    [titled.id, { text: "Values A & B.", edits: [
+      { start: entry.indexOf("["), end: entry.indexOf("A &"), text: "" },
+      { start: entry.indexOf("&amp;"), end: entry.indexOf("&amp;") + 5, text: "&" },
+      { start: entry.indexOf("**]"), end: entry.lastIndexOf(")") + 1, text: "" },
+    ] }],
+  ]);
+  const records = [...attempts, ...submerged, followup, shore, dock, titled];
   const filler = Array.from({ length: 40 }, (_, n) => turn(`entry-${n}`, "Observations from the crossing. ".repeat(20)));
-  const history = [...submerged, followup, shore, dock, attempts[0], attempts[1], ...filler, landing, attempts[2]];
+  const history = [...submerged, followup, shore, dock, titled, attempts[0], attempts[1], ...filler, landing, attempts[2]];
   const calls = [];
   function turnsPage(params) {
     const ordered = params.sortDirection === "asc" ? history : history.toReversed();
@@ -704,7 +717,8 @@ async function savedLegacyAttempts(browser) {
   try {
     await fixture([owner.id], ({ id, method, params, peer }) => {
       const send = result => peer.send(JSON.stringify({ id, result }));
-      if (method === "thread/resume" || method === "thread/read") {
+      if (method === "initialize") send({ webUserSearchEdits: true });
+      else if (method === "thread/resume" || method === "thread/read") {
         send({
           thread: params.includeTurns ? { ...owner, turns: history } : owner,
           ...(params.initialTurnsPage && { initialTurnsPage: turnsPage(params.initialTurnsPage) }),
@@ -715,7 +729,7 @@ async function savedLegacyAttempts(browser) {
           const item = t.items.at(-1);
           const role = item.type === "userMessage" ? "user" : "assistant";
           if (params.role !== role) return [];
-          const text = role === "user" ? "Keep amberdock then amberdock." : item.text.replaceAll("**", "");
+          const text = role === "user" ? entries.get(t.id).text : item.text.replaceAll("**", "");
           return Array.from(text.matchAll(new RegExp(params.searchTerm, "gi")), match => {
             const clip = Math.max(0, match.index - 49);
             const start = match.index - clip + (clip ? 4 : 0);
@@ -728,7 +742,14 @@ async function savedLegacyAttempts(browser) {
         });
         send(params.searchTerm === "cobalt" && !params.cursor
           ? { data: hits.slice(0, 3), nextCursor: "second" } : { data: params.cursor ? hits.slice(3) : hits, nextCursor: null });
-      } else if (method === "thread/turns/list") send(turnsPage(params));
+      } else if (method === "thread/turns/list") {
+        const result = turnsPage(params);
+        if (params.webUserSearchItem) result.data = result.data.map(t => ({
+          ...t, items: t.items.map(item => item.id === params.webUserSearchItem
+            ? { ...item, webUserSearchEdits: entries.get(t.id).edits } : item),
+        }));
+        send(result);
+      }
       else return false;
       return true;
     })(page);
@@ -816,6 +837,11 @@ async function savedLegacyAttempts(browser) {
     await rows.first().click();
     await dialog.waitFor({ state: "hidden" });
     assert.deepEqual(await page.evaluate(() => [...CSS.highlights.get("conversation-find")].map(r => r.toString())), ["amberdock", " then"]);
+    await open.click();
+    await query.fill("A & B");
+    await rows.first().click();
+    await dialog.waitFor({ state: "hidden" });
+    assert.deepEqual(await page.evaluate(() => [...CSS.highlights.get("conversation-find")].map(r => r.toString())), ["A &amp; B"]);
   } finally {
     await page.close();
   }
@@ -923,8 +949,8 @@ async function selectionFromHeader(browser, phone) {
   const owner = sessions[0], second = sessions[1];
   const prompt = "File the silver birch sample.";
   const term = "Cedar sample stays";
-  const answer = "Cedar **sample** stays cool. Cedar **sample** stays dry.";
-  const visibleAnswer = "Cedar sample stays cool. Cedar sample stays dry.";
+  const answer = "Cedar **sample** stays cool. Cedar **sample** stays dry. A chalk  \nlantern by the umber\u00a0inlet.";
+  const visibleAnswer = "Cedar sample stays cool. Cedar sample stays dry. A chalk lantern by the umber inlet.";
   const completed = {
     id: "selected-turn",
     status: "completed",
@@ -969,8 +995,9 @@ async function selectionFromHeader(browser, phone) {
           return true;
         }
         assert.equal(params.threadId, owner.id);
-        const text = params.searchTerm === term ? visibleAnswer : prompt;
-        const itemId = params.searchTerm === term ? "selected-reply" : "selected-prompt";
+        const inPrompt = prompt.includes(params.searchTerm);
+        const text = inPrompt ? prompt : visibleAnswer;
+        const itemId = inPrompt ? "selected-prompt" : "selected-reply";
         const positions = [];
         for (let i = text.indexOf(params.searchTerm); i >= 0; i = text.indexOf(params.searchTerm, i + params.searchTerm.length)) {
           positions.push({ turnId: completed.id, itemId, snippet: text, turnCursor: "current", snippetMatchRange: { start: i, end: i + params.searchTerm.length } });
@@ -1028,6 +1055,14 @@ async function selectionFromHeader(browser, phone) {
     await field.waitFor();
     assert.equal(await field.inputValue(), "");
     await field.press("Escape");
+
+    for (const [query, expected] of [["umber inlet", "umber\u00a0inlet"], ["chalk lantern", "chalk  \nlantern"]]) {
+      await activate(open);
+      await field.fill(query);
+      await activate(dialog.locator(".navigator-option").filter({ hasText: query }));
+      await dialog.waitFor({ state: "hidden" });
+      assert.deepEqual(await page.evaluate(() => [...CSS.highlights.get("conversation-find")].map(r => r.toString())), [expected]);
+    }
 
     if (!phone) {
       // A pointer pressed on the first conversation must not open search in the second.
