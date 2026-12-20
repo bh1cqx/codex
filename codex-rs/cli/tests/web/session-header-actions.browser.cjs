@@ -450,7 +450,7 @@ async function verify(browser, mobile) {
       name: "Turn outline",
       exact: true,
     });
-    await outlineDialog.getByRole("option").waitFor();
+    await outlineDialog.getByRole("listbox").getByRole("option").waitFor();
     await p.keyboard.press("Escape");
     await outlineDialog.waitFor({ state: "hidden" });
     assert(await button.evaluate((el) => document.activeElement === el));
