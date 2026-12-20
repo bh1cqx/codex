@@ -1,0 +1,220 @@
+//! Read saved turn headers without opening a session or fetching its messages.
+
+use std::collections::HashSet;
+use std::io;
+use std::ops::ControlFlow;
+
+use crate::app_server_session::AppServerSession;
+use crate::app_server_session::is_method_not_found;
+use crate::named_session_lookup::read_saved_session;
+use crate::session_archive_commands::SessionArchiveCommandOptions;
+use crate::session_archive_commands::SessionCommand;
+use crate::session_archive_commands::start_app_server_for_session_command;
+use codex_app_server_protocol::ClientRequest;
+use codex_app_server_protocol::SortDirection;
+use codex_app_server_protocol::ThreadHistoryMode;
+use codex_app_server_protocol::ThreadStatus;
+use codex_app_server_protocol::ThreadTurnsListPage;
+use codex_app_server_protocol::ThreadTurnsListParams;
+use codex_app_server_protocol::TurnItemsView;
+use codex_app_server_protocol::TurnStatus;
+use codex_protocol::ThreadId;
+use codex_utils_home_dir::find_codex_home;
+use color_eyre::eyre::Result;
+use color_eyre::eyre::WrapErr;
+use color_eyre::eyre::ensure;
+use serde::Deserialize;
+use serde::Serialize;
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SavedTurnRow {
+    pub id: String,
+    pub status: TurnStatus,
+    pub started_at: Option<i64>,
+    pub completed_at: Option<i64>,
+    pub duration_ms: Option<i64>,
+}
+
+/// Visit saved turn headers in history order. The limit counts matching turns.
+pub async fn visit_saved_turns(
+    target: &str,
+    direction: SortDirection,
+    statuses: &[TurnStatus],
+    limit: Option<usize>,
+    options: SessionArchiveCommandOptions,
+    visit: impl FnMut(SavedTurnRow) -> io::Result<ControlFlow<()>>,
+) -> Result<()> {
+    let home = find_codex_home().wrap_err("failed to find Codex home")?;
+    let mut server =
+        start_app_server_for_session_command(options, home.to_path_buf(), SessionCommand::List)
+            .await?;
+    let thread = read_saved_session(&mut server, home.as_path(), target).await?;
+    let id = ThreadId::from_string(&thread.id).wrap_err("invalid saved session ID")?;
+    let legacy = thread.history_mode == ThreadHistoryMode::Legacy;
+    let same_build = server.uses_embedded_app_server()
+        || server.server_build_commit().is_some_and(|commit| {
+            codex_build_info::BuildInfo::get().git_commit().as_deref() == Some(commit)
+        });
+    let mut output = TurnOutput {
+        statuses,
+        remaining: limit.unwrap_or(usize::MAX),
+        visit,
+    };
+    if output.remaining == 0 {
+        return Ok(());
+    }
+    // Old legacy cursors can skip repeated attempts across pages. Read one complete snapshot instead.
+    if !legacy || same_build || !matches!(thread.status, ThreadStatus::Active { .. }) {
+        let complete =
+            read_pages(&mut server, id, direction, legacy, same_build, &mut output).await?;
+        if complete {
+            return Ok(());
+        }
+    }
+    let mut full = server.thread_read(id, /*include_turns*/ true).await?;
+    ensure!(
+        !full.ephemeral && full.history_mode == ThreadHistoryMode::Legacy,
+        "Saved session changed while reading its turns. Try again."
+    );
+    if direction == SortDirection::Desc {
+        full.turns.reverse();
+    }
+    ensure!(
+        full.turns.iter().all(|turn| !turn.id.is_empty()),
+        "The server returned an empty saved turn ID."
+    );
+    for turn in full.turns {
+        if output
+            .write(SavedTurnRow {
+                id: turn.id,
+                status: turn.status,
+                started_at: turn.started_at,
+                completed_at: turn.completed_at,
+                duration_ms: turn.duration_ms,
+            })?
+            .is_break()
+        {
+            break;
+        }
+    }
+    Ok(())
+}
+
+struct TurnOutput<'a, F> {
+    statuses: &'a [TurnStatus],
+    remaining: usize,
+    visit: F,
+}
+
+impl<F: FnMut(SavedTurnRow) -> io::Result<ControlFlow<()>>> TurnOutput<'_, F> {
+    fn write(&mut self, row: SavedTurnRow) -> Result<ControlFlow<()>> {
+        if !self.statuses.is_empty() && !self.statuses.contains(&row.status) {
+            return Ok(ControlFlow::Continue(()));
+        }
+        self.remaining -= 1;
+        let flow = (self.visit)(row)?;
+        Ok(if self.remaining == 0 {
+            ControlFlow::Break(())
+        } else {
+            flow
+        })
+    }
+}
+
+// A false result requests the full legacy read before the first row is delivered.
+async fn read_pages(
+    server: &mut AppServerSession,
+    id: ThreadId,
+    direction: SortDirection,
+    legacy: bool,
+    same_build: bool,
+    output: &mut TurnOutput<'_, impl FnMut(SavedTurnRow) -> io::Result<ControlFlow<()>>>,
+) -> Result<bool> {
+    let mut cursor = None;
+    let mut revision = None;
+    let mut seen_cursors = HashSet::new();
+    let mut seen_ids = HashSet::new();
+    loop {
+        let limit = if output.statuses.is_empty() {
+            output.remaining.min(100) as u32
+        } else {
+            100
+        };
+        let response = server
+            .request_handle()
+            .request_typed::<ThreadTurnsListPage<Vec<SavedTurnRow>>>(
+                ClientRequest::ThreadTurnsList {
+                    request_id: server.next_request_id(),
+                    params: ThreadTurnsListParams {
+                        thread_id: id.to_string(),
+                        cursor: cursor.clone(),
+                        limit: Some(limit),
+                        sort_direction: Some(direction),
+                        items_view: Some(TurnItemsView::NotLoaded),
+                        defer_images: false,
+                        omit_audio_data: false,
+                    },
+                },
+            )
+            .await;
+        let page = match response {
+            Err(error) if legacy && cursor.is_none() && is_method_not_found(&error) => {
+                return Ok(false);
+            }
+            result => result.wrap_err("Could not list saved turns.")?,
+        };
+        ensure!(
+            page.data.len() <= limit as usize,
+            "The server returned too many saved turns."
+        );
+        if cursor.is_some() {
+            ensure!(
+                page.items_revision == revision,
+                "Saved turns changed during pagination. Try again."
+            );
+        } else {
+            revision = page.items_revision;
+            if legacy
+                && !same_build
+                && ((page.next_cursor.is_some()
+                    && (!output.statuses.is_empty() || page.data.len() < output.remaining))
+                    || page
+                        .data
+                        .iter()
+                        .any(|row| row.status == TurnStatus::InProgress))
+            {
+                return Ok(false);
+            }
+        }
+        if let Some(next) = page.next_cursor.as_ref() {
+            ensure!(
+                !page.data.is_empty() && !next.is_empty() && seen_cursors.insert(next.clone()),
+                "The server returned an invalid or repeated turn cursor."
+            );
+        }
+        ensure!(
+            page.data.iter().all(|row| !row.id.is_empty()),
+            "The server returned an empty saved turn ID."
+        );
+        if !legacy {
+            ensure!(
+                page.data.iter().all(|row| seen_ids.insert(row.id.clone())),
+                "The server returned a repeated saved turn ID."
+            );
+        }
+        for row in page.data {
+            if output.write(row)?.is_break() {
+                return Ok(true);
+            }
+        }
+        cursor = page.next_cursor;
+        if cursor.is_none() {
+            return Ok(true);
+        }
+    }
+}
+
+#[cfg(test)]
+#[path = "session_turn_command_tests.rs"]
+mod tests;
