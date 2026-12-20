@@ -218,6 +218,10 @@ async function conversation(
             .map((item) => ({ turnId: params.turnId, item })),
         });
       else if (method === "thread/searchOccurrences") {
+        if (legacy) {
+          peer.send(JSON.stringify({ id, error: { code: -32601, message: "Method not found" } }));
+          return true;
+        }
         const hit = (i, idx) => {
           const t = turns[i],
             item = t.items[idx],
@@ -350,7 +354,7 @@ async function conversation(
             q.params.limit === 1,
         ),
       );
-    else assert(!calls.some((q) => q.method === "thread/searchOccurrences"));
+    else assert.equal(calls.filter((q) => q.method === "thread/searchOccurrences").length, 1);
     await p.locator("#open-turn-outline").click();
     const outline = p.locator("#navigator");
     const query = outline.getByRole("combobox", { name: "Turn outline", exact: true });
