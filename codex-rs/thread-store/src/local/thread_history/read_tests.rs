@@ -42,6 +42,147 @@ use crate::ThreadStore;
 use crate::local::test_support::test_config;
 use crate::local::thread_history_materialization::materialize_to_sqlite;
 
+#[tokio::test]
+async fn message_turns_keep_visible_fork_items_and_skip_tool_bodies() {
+    use codex_app_server_protocol::TurnStatus;
+    use serde_json::json;
+
+    let (home, store, child) = store_with_mode(ThreadHistoryMode::Paginated).await;
+    let parent = ThreadId::default();
+    let path = rollout_path(home.path(), parent);
+    write_rollout_with_end(&path, parent, None, 7);
+    write_rollout_with_end(
+        &rollout_path(home.path(), child),
+        child,
+        Some(history_position(&path, parent, 6)),
+        15,
+    );
+    let db = history_db(&store).await;
+    for (owner, id, ordinal) in [
+        (parent, "a", 1),
+        (child, "a", 7),
+        (child, "b", 9),
+        (child, "empty", 11),
+    ] {
+        insert_turn(db, owner, id, ordinal, "completed", None, None, None).await;
+    }
+    let text = json!({
+        "type":"text", "text":"skim",
+        "text_elements":[{"byteRange":{"start":0,"end":4},"placeholder":"label"}]
+    });
+    let prompt = json!({
+        "type":"userMessage", "id":"ask", "clientId":"retry",
+        "content":[
+            text, {"type":"image","url":"https://example.com/item.png"},
+            {"type":"localImage","path":"item.png"}, {"type":"audio","url":"data:audio/wav;base64,AAAA"},
+            {"type":"localAudio","path":"item.wav"}, {"type":"skill","name":"fold","path":"skill.txt"},
+            {"type":"mention","name":"unit","path":"unit.txt"}
+        ]
+    });
+    let reply = |id: &str, text: &str| json!({"type":"agentMessage","id":id,"text":text});
+    for (owner, turn, ordinal, id, kind, value) in [
+        (parent, "a", 2, "ask", "", prompt),
+        (
+            parent,
+            "a",
+            3,
+            "reply",
+            "agentMessage",
+            reply("reply", "inherited"),
+        ),
+        (
+            parent,
+            "a",
+            4,
+            "tool",
+            "functionCallOutput",
+            json!({"type":"functionCallOutput", "id":"tool","name":"read","output":"payload"}),
+        ),
+        (
+            parent,
+            "a",
+            6,
+            "outside",
+            "agentMessage",
+            reply("outside", "excluded"),
+        ),
+        (child, "a", 8, "reply", "", reply("reply", "continued")),
+        (
+            child,
+            "b",
+            10,
+            "last",
+            "agentMessage",
+            reply("last", "newest reply"),
+        ),
+        (child, "unselected", 13, "bad", "agentMessage", json!({})),
+    ] {
+        insert_item(db, owner, turn, id, ordinal).await;
+        sqlx::query("UPDATE thread_items SET item_type = ?, item_json = ? WHERE thread_id = ? AND item_id = ?")
+            .bind(kind).bind(value.to_string()).bind(owner.to_string()).bind(id).execute(db).await.unwrap();
+    }
+
+    let headers = store
+        .list_turns(turn_params(
+            child,
+            None,
+            100,
+            SortDirection::Desc,
+            StoredTurnItemsView::NotLoaded,
+        ))
+        .await
+        .unwrap();
+    assert_eq!(turn_ids(&headers), ["empty", "b", "a"]);
+    let shell = |id: String| ThreadMessageTurn {
+        id,
+        status: TurnStatus::Completed,
+        started_at: None,
+        items: Vec::new(),
+    };
+    let mut turns: Vec<_> = headers
+        .turns
+        .into_iter()
+        .map(|turn| shell(turn.turn_id))
+        .collect();
+    store.read_turn_messages(child, &mut turns).await.unwrap();
+    assert!(turns[0].items.is_empty());
+    assert_eq!(
+        serde_json::to_value(&turns[1].items).unwrap(),
+        json!([reply("last", "newest reply")])
+    );
+    let split_messages = json!([
+        {"type":"userMessage","id":"ask","clientId":"retry","content":[
+            text,{"type":"image"},{"type":"localImage"},{"type":"audio"},{"type":"localAudio"},
+            {"type":"skill","name":"fold"},{"type":"mention","name":"unit"}
+        ]},
+        reply("reply","inherited"), reply("reply","continued")
+    ]);
+    assert_eq!(
+        serde_json::to_value(&turns[2].items).unwrap(),
+        split_messages
+    );
+
+    let full = store
+        .list_items(item_params(child, Some("a"), None, 100, SortDirection::Asc))
+        .await
+        .unwrap();
+    assert_eq!(item_ids(&full), ["ask", "reply", "tool", "reply"]);
+    let one = store
+        .list_turns(turn_params(
+            child,
+            None,
+            1,
+            SortDirection::Asc,
+            StoredTurnItemsView::NotLoaded,
+        ))
+        .await
+        .unwrap();
+    assert_eq!(turn_ids(&one), ["a"]);
+    let mut single = [shell(one.turns.into_iter().next().unwrap().turn_id)];
+    store.read_turn_messages(child, &mut single).await.unwrap();
+    assert_eq!(single[0].items, turns[2].items);
+}
+
 async fn assert_history_head_matches_pages(
     store: &LocalThreadStore,
     thread_id: ThreadId,
