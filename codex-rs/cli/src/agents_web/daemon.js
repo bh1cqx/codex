@@ -4269,6 +4269,7 @@ export function createAgentClient({
   function forgetArchived(id) {
     invalidateArchiveRestores(id);
     for (const removed of archiveListings) removed.add(id);
+    if (archiveFilter?.buffer) archiveFilter.buffer = archiveFilter.buffer.filter(entry => entry.row.id !== id);
     const undoRemoved = recentArchive?.ids.delete(id);
     if (archiveOrigins.delete(id) || undoRemoved) changed();
   }
@@ -4467,6 +4468,7 @@ export function createAgentClient({
         (!search.gitBranch || row?.gitInfo?.branch === search.gitBranch) &&
         savedDirectoryRow(row) && (listing || typeof row.searchSnippet === "string") &&
         withinUpdateRange(row, search.range) && groups.some(kinds => listedSource(row, kinds)));
+      if (gitBranch && data.some(row => row?.gitInfo?.branch !== gitBranch)) search.ignoresBranch = true;
       source.cursor = nextCursor;
       if (nextCursor) source.seen.add(nextCursor);
       else source.done = true;
@@ -4474,7 +4476,9 @@ export function createAgentClient({
   }
 
   async function savedFinderPage(search) {
-    const data = [];
+    // A retry can resume after matching rows have been consumed from an earlier native page.
+    const data = search.buffer ??= [];
+    const target = () => search.rejectsBranch || search.ignoresBranch ? THREAD_PAGE + 1 : THREAD_PAGE;
     const timestamp = search.sortKey === "created_at" ? row => sessionTime(row.createdAt) : recency;
     do {
       try {
@@ -4487,7 +4491,7 @@ export function createAgentClient({
         continue;
       }
       // Preserve each native order. Older daemons expose whole seconds for cross-source ties.
-      while (data.length < THREAD_PAGE && search.sources.every(s => s.done || s.rows.length)) {
+      while (data.length < target() && search.sources.every(s => s.done || s.rows.length)) {
         const [first, second] = search.sources.filter(s => s.rows.length);
         if (!first) break;
         const newer = second &&
@@ -4498,11 +4502,12 @@ export function createAgentClient({
           data.push(row);
         }
       }
-    } while (!data.length && search.sources.some(s => s.rows.length || !s.done));
+    } while (data.length < (search.gitBranch ? target() : 1) && search.sources.some(s => s.rows.length || !s.done));
     search.controller.signal.throwIfAborted();
-    const more = search.sources.some(s => s.rows.length || !s.done);
+    const page = data.splice(0, THREAD_PAGE);
+    const more = data.length || search.sources.some(s => s.rows.length || !s.done);
     search.cursor = more ? crypto.randomUUID() : null;
-    return { data, nextCursor: search.cursor };
+    return { data: page, nextCursor: search.cursor };
   }
 
   async function readSavedFinder(searchTerm, cursor, sortKey, directory, range, gitBranch) {
@@ -4580,14 +4585,17 @@ export function createAgentClient({
       signal?.throwIfAborted();
     };
     try {
-      let { cursor } = origin;
-      const seen = new Set();
+      const limit = origin.limit ?? THREAD_PAGE;
+      let page;
+      let cursor = scoped?.gitBranch ? scoped.nativeCursor ?? null : origin.cursor;
+      const pending = [...(scoped?.buffer ?? [])], seen = new Set();
+      const target = () => scoped.rejectsBranch || scoped.ignoresBranch ? limit + 1 : limit;
       while (true) {
+        if (scoped?.gitBranch && ((scoped.cursor && !cursor) || pending.length >= target())) break;
         const cwd = !scoped?.unscoped && directory;
         const range = scoped?.rejectsRange ? null : scoped?.range;
         const gitBranch = !scoped?.rejectsBranch && scoped?.gitBranch;
         const wire = { ...origin, cursor, ...(cwd && { cwd }), ...(gitBranch && { gitBranch }), ...range };
-        let page;
         try {
           page = await archivePage(wire, undefined, signal);
         } catch (error) {
@@ -4630,25 +4638,31 @@ export function createAgentClient({
           (!scoped || (archivedRow(row) && (!directory || row.cwd === directory) &&
             (!scoped.gitBranch || row.gitInfo?.branch === scoped.gitBranch) &&
             withinUpdateRange(row, scoped.range))));
-        if (scoped && !data.length && page.nextCursor) {
-          cursor = page.nextCursor;
-          continue;
-        }
-        // Preview on older daemons replays the exact native page that supplied the row.
-        for (const row of data) {
-          if (!archivedRow(row)) continue;
-          const visit = archiveOrigins.get(row.id) ?? {};
-          visit.page = wire;
-          visit.directory = directory;
-          visit.gitBranch = scoped?.gitBranch;
-          visit.range = scoped?.range;
-          archiveOrigins.set(row.id, visit);
-        }
-        if (!scoped) return { ...page, data };
-        for (const token of seen) scoped.seen.add(token);
-        scoped.cursor = page.nextCursor ?? null;
-        return { data, nextCursor: scoped.cursor };
+        if (gitBranch && page.data.some(row => row?.gitInfo?.branch !== gitBranch)) scoped.ignoresBranch = true;
+        // A branch page can span native pages. Preview replays the page that supplied each row.
+        for (const row of data) pending.push({ row, wire });
+        cursor = page.nextCursor ?? null;
+        if (!cursor || !scoped || (!scoped.gitBranch && data.length)) break;
       }
+      const available = pending.filter(entry => !removed.has(entry.row.id));
+      const entries = scoped?.gitBranch ? available.splice(0, limit) : available;
+      if (scoped) {
+        for (const token of seen) scoped.seen.add(token);
+        if (scoped.gitBranch) {
+          scoped.buffer = available;
+          scoped.nativeCursor = cursor;
+          cursor = available.length || cursor ? crypto.randomUUID() : null;
+        }
+        scoped.cursor = cursor;
+      }
+      for (const { row, wire } of entries) {
+        if (!archivedRow(row)) continue;
+        const visit = archiveOrigins.get(row.id) ?? {};
+        Object.assign(visit, { page: wire, directory, gitBranch: scoped?.gitBranch, range: scoped?.range });
+        archiveOrigins.set(row.id, visit);
+      }
+      const data = entries.map(entry => entry.row);
+      return scoped ? { data, nextCursor: cursor } : { ...page, data };
     } finally {
       archiveListings.delete(removed);
     }
