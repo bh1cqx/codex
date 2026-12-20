@@ -2670,16 +2670,16 @@ export function* savedMarkdownMatches(text, query) {
 }
 
 // User messages keep literal Markdown outside inline links. Retain each label's source offsets.
-export function savedUserLinks(source) {
-  if (!source.includes("](")) return;
+export function savedUserLinks(source, edits) {
+  if (edits === undefined ? !source.includes("](") : edits.length === 0) return;
   const spans = [];
   let text = "", links = 0;
-  function keep(start, end) {
-    if (start >= end) return;
+  function keep(start, end, replacement) {
+    if (replacement === "" || (start === end && replacement === undefined)) return;
     const last = spans.at(-1);
-    if (last?.end === start) last.end = end;
-    else spans.push({ start, end, at: text.length });
-    text += source.slice(start, end);
+    if (replacement === undefined && last?.end === start && last.replacement === undefined) last.end = end;
+    else spans.push({ start, end, at: text.length, replacement });
+    text += replacement ?? source.slice(start, end);
   }
   function read(part, base, label) {
     let pos = 0;
@@ -2704,14 +2704,33 @@ export function savedUserLinks(source) {
     }
     keep(base + pos, base + part.length);
   }
-  read(source, 0, false);
-  if (!links || !text.trim()) return;
+  if (edits === undefined) {
+    read(source, 0, false);
+    if (!links || !/[^\p{White_Space}]/u.test(text)) return;
+  } else {
+    let copied = 0;
+    for (const { start, end, text } of edits) {
+      if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end) || start < copied ||
+          end < start || end > source.length || typeof text !== "string")
+        throw new Error("The saved prompt changed. Search again.");
+      keep(copied, start);
+      keep(start, end, text);
+      copied = end;
+    }
+    keep(copied, source.length);
+  }
   return { text, sourceRanges(start, end) {
-    return spans.flatMap(span => {
+    const ranges = [];
+    for (const span of spans) {
+      const replaced = span.replacement !== undefined;
       const left = Math.max(0, start - span.at);
-      const right = Math.min(span.end - span.start, end - span.at);
-      return left < right ? [{ start: span.start + left, end: span.start + right }] : [];
-    });
+      const right = Math.min(replaced ? span.replacement.length : span.end - span.start, end - span.at);
+      if (left >= right || span.start === span.end) continue;
+      const head = replaced ? span.start : span.start + left, tail = replaced ? span.end : span.start + right;
+      if (ranges.at(-1)?.end === head) ranges.at(-1).end = tail;
+      else ranges.push({ start: head, end: tail });
+    }
+    return ranges;
   } };
 }
 
@@ -3008,6 +3027,7 @@ export function installNavigator({
   const groupNeedsYou = byId("group-needs-you");
   const more = byId("navigator-more");
   const retry = byId("navigator-retry");
+  const retrySessionsLabel = retry.textContent;
   const empty = byId("navigator-empty");
   const archive = byId("navigator-archive");
   const archiveMessages = byId("navigator-archive-messages");
@@ -3350,6 +3370,7 @@ export function installNavigator({
         if (!ok && current(n) && lookup === token) {
           if (point?.turnCursor && client.state.thread.historyMode === "legacy") {
             const rows = revealedMessageRows(point);
+            retry.hidden = rows !== matches;
             draw(rows, rows === matches ? "This search result changed. Search again." :
               "The saved reply is open. Choose a visible match.", item.id);
           } else {
@@ -5750,6 +5771,8 @@ export function installNavigator({
     if (mode === "archived") client.closeArchived();
     dialog.removeAttribute("aria-busy");
     mode = next;
+    retry.hidden = true;
+    retry.textContent = mode === "messages" ? "Search again" : retrySessionsLabel;
     groupNeedsYou.hidden = true;
     groupNeedsYou.setAttribute("aria-pressed", "false");
     compositionStartValue = undefined;
@@ -6140,6 +6163,11 @@ export function installNavigator({
     }
   });
   retry.onclick = () => {
+    if (mode === "messages" && current(generation)) {
+      keyboardTarget.focus({ preventScroll: true });
+      update();
+      return;
+    }
     if (!refreshLocalSessions || !current(generation)) return;
     keyboardTarget.focus({ preventScroll: true });
     if (
