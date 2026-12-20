@@ -1843,9 +1843,7 @@ async fn dispatch_cli(
             )
             .await
             .map_err(|err| anyhow::anyhow!("{err:#}"))?;
-            let mut stdout = std::io::stdout().lock();
-            stdout.write_all(markdown.as_bytes())?;
-            stdout.flush()?;
+            history_output::write_markdown(std::io::stdout().lock(), &markdown)?;
         }
         Some(Subcommand::Archive(cmd)) => {
             let options = session_options(cmd.remote, cmd.config_overrides, interactive)?;
