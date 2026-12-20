@@ -117,6 +117,7 @@ import {
   literalSearchRanges,
   indexedMessageMatches,
   savedMarkdownMatches,
+  savedUserLinks,
   savedExcerptMatches,
   localDateLabel,
   localTimeLabel,
@@ -11906,7 +11907,7 @@ function loadedMessageText(turnId, itemId) {
     return messageSearchText(article);
 }
 
-function messageSearchText(article, nodes, outline = false) {
+function messageSearchText(article, nodes, outline = false, savedUser = false) {
   const excluded = ".byline, button:not(.followup-suggestion), input, textarea, [aria-hidden=true], [hidden], .code-header, .worktree-diff-link";
   const blockSelector = "p, li, blockquote, pre, td, th, dt, dd, h1, h2, h3, h4, h5, h6";
   if (article.closest(excluded)) return "";
@@ -11918,9 +11919,18 @@ function messageSearchText(article, nodes, outline = false) {
         if (!node.length || (user && !parent.closest(".user-content .plain"))) continue;
         if (outline && parent.closest(".transcript-question") &&
             !parent.closest(".question-prompt, .question-answer")) continue;
-        if (text && block !== previousBlock) text += " ";
-        nodes?.push({ node, start: text.length });
-        text += node.data;
+        let value = node.data, offset = 0;
+        if (savedUser) {
+          const marker = "## My request for Codex:";
+          const prefix = value.indexOf(marker);
+          if (prefix !== -1) offset = prefix + marker.length;
+          offset += value.slice(offset).match(/^\p{White_Space}*/u)[0].length;
+          value = value.slice(offset).replace(/\p{White_Space}+$/u, "");
+          if (!value) continue;
+        }
+        if (!savedUser && text && block !== previousBlock) text += " ";
+        nodes?.push({ node, start: text.length, offset, length: value.length });
+        text += value;
         previousBlock = block;
       } else if (node.nodeType === Node.ELEMENT_NODE && !node.matches(excluded)) {
         if (!user && node.tagName === "BR") text += "\n";
@@ -11938,6 +11948,7 @@ function nthSearchMatch(matches, occurrence) {
 }
 
 function savedFollowupMatch(text, point) {
+  if (point.localExcerpt) return;
   const item = client.loadedSearchTurn(point)?.items.find(row => row.id === point.itemId);
   if (item?.type !== "agentMessage" || !item.text?.includes(":codex-followup[")) return;
   // The daemon searches the ordinary Markdown, including the directive's stored prompt.
@@ -11960,28 +11971,37 @@ function highlightSearchHit(article, point, verifyExcerpt) {
   )
     return;
   const nodes = [];
-  const text = messageSearchText(article, nodes, Boolean(loadedQuery));
+  const user = point.turnCursor && article.dataset.itemType === "userMessage";
+  const literal = messageSearchText(article, nodes, Boolean(loadedQuery), user);
+  const item = user && client.loadedSearchTurn(point)?.items?.find(row => row.id === point.itemId);
+  const links = item && !item.content.some(part => part.text_elements?.length || part.textElements?.length)
+    && savedUserLinks(literal);
+  const text = links?.text ?? literal;
   let start, end;
   if (loadedQuery) {
     const match = loadedMessageMatch(text, loadedQuery);
     if (!match) return;
     ({ start, end } = match);
   } else {
-    const markdown = verifyExcerpt && article.dataset.itemType === "agentMessage";
+    const markdown = point.turnCursor && article.dataset.itemType === "agentMessage";
     let match = nthSearchMatch(markdown ? savedMarkdownMatches(text, indexedQuery) : indexedMessageMatches(text, indexedQuery), occurrence);
-    if (verifyExcerpt && (!match || !savedExcerptMatches(text, match.start, match.end, title, range, markdown)))
+    if (verifyExcerpt && (!match || !savedExcerptMatches(text, match.start, match.end, title, range, markdown, point.localExcerpt)))
       match = savedFollowupMatch(text, point);
     if (!match) return;
     ({ start, end } = match);
   }
-  const first = nodes.find((x) => x.start + x.node.length > start),
-    last = nodes.findLast((x) => x.start < end);
-  if (!first || !last) return;
-  const found = new Range();
-  found.setStart(first.node, Math.max(0, start - first.start));
-  found.setEnd(last.node, Math.min(last.node.length, end - last.start));
-  if (CSS.highlights) CSS.highlights.set("conversation-find", new Highlight(found));
-  return found;
+  const highlights = [];
+  for (const span of links ? links.sourceRanges(start, end) : [{ start, end }]) {
+    const first = nodes.find(x => x.start + x.length > span.start);
+    const last = nodes.findLast(x => x.start < span.end);
+    if (!first || !last) return;
+    const found = new Range();
+    found.setStart(first.node, first.offset + Math.max(0, span.start - first.start));
+    found.setEnd(last.node, last.offset + Math.min(last.length, span.end - last.start));
+    highlights.push(found);
+  }
+  if (CSS.highlights) CSS.highlights.set("conversation-find", new Highlight(...highlights));
+  return highlights[0];
 }
 async function jumpToTurn(id, point, valid = () => true, close = () => {}) {
   cancelReadingPosition();
