@@ -77,22 +77,24 @@ async function verify(browser, touch) {
       assert.equal(await target.getAttribute("aria-description"), `Cell ${cell}`);
       assert.equal(new URL(page.url()).searchParams.get("cell"), cell);
     }
-    async function shiftTabTo(control) {
-      const stops = new Set();
+    async function tabTo(control, key = "Shift+Tab") {
+      const stops = [];
+      const controls = await page.locator("button, a, input, select, textarea, [tabindex]").count();
       while (!await control.evaluate(el => el === document.activeElement)) {
         const id = await page.evaluate(() => document.activeElement.id);
-        assert(!stops.has(id), `Focus cycled at ${id}`);
-        stops.add(id);
-        await page.keyboard.press("Shift+Tab");
+        assert(stops.length <= controls, `Focus cycled through ${stops}`);
+        stops.push(id);
+        await page.keyboard.press(key);
       }
       return stops;
     }
-    async function expectLink(cell, keyboard = false) {
+    async function expectLink(cell, key) {
       const copy = page.locator("#file-preview-copy-link");
       if (cell) await page.locator(`#file-preview-copy-link[aria-description="Copy link to cell ${cell}"]`).waitFor();
       await page.evaluate(() => { delete window.copiedCell; });
-      if (keyboard) {
-        assert((await shiftTabTo(copy)).has("file-preview-query"));
+      if (key) {
+        const stops = await tabTo(copy, key);
+        assert(stops.includes(key === "Tab" ? "file-preview-close" : "file-preview-query"));
         await page.keyboard.press("Enter");
       } else await hit(copy);
       await page.waitForFunction(() => window.copiedCell);
@@ -173,7 +175,11 @@ async function verify(browser, touch) {
       else getSelection().setBaseAndExtent(field.firstChild, field.firstChild.length, field.firstChild, 1);
     }, touch);
     await selectField();
-    const link = await expectLink("B2", !touch);
+    const link = await expectLink("B2", touch ? undefined : "Shift+Tab");
+    if (!touch) {
+      await selectField();
+      assert.equal((await expectLink("B2", "Tab")).href, link.href);
+    }
     assert.equal(page.url(), urlAtCell);
     assert.equal(await count.textContent(), "3 of 3 · AA6");
     const shared = await context.newPage();
@@ -191,15 +197,20 @@ async function verify(browser, touch) {
     await hit(page.locator("#file-preview-copy-link"));
     await panel.getByRole("alert").filter({ hasText: "Select text in one cell" }).waitFor();
     assert.equal(await page.evaluate(() => window.copiedCell), link.href);
+    if (!touch) {
+      await selectField();
+      await page.keyboard.press("Tab");
+      await selectedField.click();
+    }
     await page.evaluate(() => getSelection().removeAllRanges());
     await expectLink("AA6");
     if (!touch) {
       await selectField();
-      await shiftTabTo(query);
+      await tabTo(query);
     }
     await query.fill("no such field");
     assert.equal(await count.textContent(), "No matches");
-    await expectLink("AD83", !touch);
+    await expectLink("AD83", touch ? undefined : "Shift+Tab");
     await query.fill("coast");
     await query.press("Escape");
     await expectLink("AD83");
