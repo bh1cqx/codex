@@ -33,34 +33,33 @@ impl HistoryOutputOptions {
 
 pub(super) struct HistoryOutput<T> {
     options: HistoryOutputOptions,
-    table_row: fn(&mut dyn Write, &T, bool) -> io::Result<()>,
     rows: Vec<T>,
-    first: bool,
+    count: usize,
 }
 
 impl<T: Serialize> HistoryOutput<T> {
-    pub(super) fn new(
-        options: HistoryOutputOptions,
-        table_row: fn(&mut dyn Write, &T, bool) -> io::Result<()>,
-    ) -> Self {
+    pub(super) fn new(options: HistoryOutputOptions) -> Self {
         Self {
             options,
-            table_row,
             rows: Vec::new(),
-            first: true,
+            count: 0,
         }
     }
 
-    pub(super) fn write(&mut self, row: T) -> io::Result<ControlFlow<()>> {
+    pub(super) fn write(
+        &mut self,
+        row: T,
+        table_row: impl FnOnce(&mut dyn Write, &T, usize) -> io::Result<()>,
+    ) -> io::Result<ControlFlow<()>> {
+        self.count += 1;
         let result = if self.options.json {
             self.rows.push(row);
             Ok(())
         } else if self.options.jsonl {
             write_json_line(io::stdout().lock(), &row)
         } else {
-            (self.table_row)(&mut io::stdout().lock(), &row, self.first)
+            table_row(&mut io::stdout().lock(), &row, self.count)
         };
-        self.first = false;
         match result {
             Ok(()) => Ok(ControlFlow::Continue(())),
             Err(error) if error.kind() == io::ErrorKind::BrokenPipe => Ok(ControlFlow::Break(())),
@@ -71,7 +70,7 @@ impl<T: Serialize> HistoryOutput<T> {
     pub(super) fn finish(self, empty_message: &str) -> io::Result<()> {
         let result = if self.options.json {
             write_json_line(io::stdout().lock(), &self.rows)
-        } else if self.first && !self.options.jsonl {
+        } else if self.count == 0 && !self.options.jsonl {
             writeln!(io::stdout().lock(), "{empty_message}")
         } else {
             Ok(())
@@ -81,4 +80,26 @@ impl<T: Serialize> HistoryOutput<T> {
             result => result,
         }
     }
+}
+
+pub(super) fn write_markdown(mut out: impl Write, markdown: &str) -> io::Result<()> {
+    match out
+        .write_all(markdown.as_bytes())
+        .and_then(|()| out.flush())
+    {
+        Err(error) if error.kind() == io::ErrorKind::BrokenPipe => Ok(()),
+        result => result,
+    }
+}
+
+#[cfg(all(test, unix))]
+#[test]
+fn markdown_accepts_a_closed_pipe_on_write_or_flush() -> io::Result<()> {
+    let (mut output, reader) = std::os::unix::net::UnixStream::pair()?;
+    drop(reader);
+    write_markdown(&mut output, "# Turn\n")?;
+    write_markdown(io::BufWriter::new(output), "# Turn\n")?;
+    let error = write_markdown(&mut [][..], "# Turn\n").unwrap_err();
+    assert_eq!(error.kind(), io::ErrorKind::WriteZero);
+    Ok(())
 }
