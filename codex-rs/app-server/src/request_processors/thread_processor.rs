@@ -3888,34 +3888,9 @@ impl ThreadRequestProcessor {
             Err(err) => return Err(internal_error(format!("failed to read thread: {err}"))),
         }
 
-        let items = self
-            .load_thread_turns_list_history(thread_uuid)
-            .await
-            .map_err(thread_read_view_error)?;
-        // This API optimizes network transfer by letting clients page through a
-        // thread's turns incrementally, but it still replays the entire rollout on
-        // every request. Rollback and compaction events can change earlier turns, so
-        // the server has to rebuild the full turn list until turn metadata is indexed
-        // separately.
-        let loaded_thread = self.thread_manager.get_thread(thread_uuid).await.ok();
-        let turns = build_legacy_api_turns_from_rollout_items(&items);
-        let running = self
-            .running_turn_for_read(thread_uuid, loaded_thread.as_deref(), turns.last())
-            .await;
-        let active_turn = if loaded_thread.is_some() {
-            // Persisted history may not yet include the currently running turn. The
-            // app-server listener has already projected live turn events into ThreadState,
-            // so merge that in-memory snapshot before paginating.
-            let thread_state = self.thread_state_manager.thread_state(thread_uuid).await;
-            let state = thread_state.lock().await;
-            state.active_turn_snapshot()
-        } else {
-            None
-        };
+        let turns = self.legacy_turns_for_page(thread_uuid).await?;
         let page = build_thread_turns_page_response(
             turns,
-            running.as_deref(),
-            active_turn,
             ThreadTurnsPageOptions {
                 cursor: cursor.as_deref(),
                 limit,
@@ -3932,6 +3907,38 @@ impl ThreadRequestProcessor {
         )
         .await
         .map_err(|_| internal_error("history projection worker failed"))
+    }
+
+    async fn legacy_turns_for_page(
+        &self,
+        thread_uuid: ThreadId,
+    ) -> Result<Vec<Turn>, JSONRPCErrorError> {
+        let items = self
+            .load_thread_turns_list_history(thread_uuid)
+            .await
+            .map_err(thread_read_view_error)?;
+        // This API optimizes network transfer by letting clients page through a
+        // thread's turns incrementally, but it still replays the entire rollout on
+        // every request. Rollback and compaction events can change earlier turns, so
+        // the server has to rebuild the full turn list until turn metadata is indexed
+        // separately.
+        let loaded_thread = self.thread_manager.get_thread(thread_uuid).await.ok();
+        let mut turns = build_legacy_api_turns_from_rollout_items(&items);
+        let running = self
+            .running_turn_for_read(thread_uuid, loaded_thread.as_deref(), turns.last())
+            .await;
+        let active_turn = if loaded_thread.is_some() {
+            // Persisted history may not yet include the currently running turn. The
+            // app-server listener has already projected live turn events into ThreadState,
+            // so merge that in-memory snapshot before paginating.
+            let thread_state = self.thread_state_manager.thread_state(thread_uuid).await;
+            let state = thread_state.lock().await;
+            state.active_turn_snapshot()
+        } else {
+            None
+        };
+        apply_live_turn_to_history(&mut turns, running.as_deref(), active_turn);
+        Ok(turns)
     }
 
     async fn thread_search_occurrences_response_inner(
@@ -3956,26 +3963,49 @@ impl ThreadRequestProcessor {
             .map(|value| value as usize)
             .unwrap_or(THREAD_SEARCH_OCCURRENCES_DEFAULT_LIMIT)
             .clamp(1, THREAD_SEARCH_OCCURRENCES_MAX_LIMIT);
-        let page = self
+        let search = StoreSearchThreadOccurrencesParams {
+            thread_id,
+            search_term,
+            role,
+            cursor,
+            page_size,
+        };
+        let page = match self
             .thread_store
-            .search_thread_occurrences(StoreSearchThreadOccurrencesParams {
-                thread_id,
-                search_term,
-                role,
-                cursor,
-                page_size,
-            })
+            .search_thread_occurrences(search.clone())
             .await
-            .map_err(|err| match err {
-                ThreadStoreError::InvalidRequest { message } => invalid_request(message),
-                ThreadStoreError::Unsupported { operation } => {
-                    unsupported_thread_store_operation(operation)
+        {
+            Ok(page) => page,
+            Err(ThreadStoreError::Unsupported { operation }) => {
+                let thread = self
+                    .thread_store
+                    .read_thread(StoreReadThreadParams {
+                        thread_id,
+                        include_archived: true,
+                        include_history: false,
+                    })
+                    .await
+                    .map_err(|error| match error {
+                        ThreadStoreError::Unsupported { .. } => {
+                            unsupported_thread_store_operation(operation)
+                        }
+                        error => occurrence_store_error(error),
+                    })?;
+                if thread.history_mode != ThreadHistoryMode::Legacy {
+                    return Err(unsupported_thread_store_operation(operation));
                 }
-                ThreadStoreError::ThreadNotFound { thread_id } => {
-                    invalid_request(format!("no rollout found for thread id {thread_id}"))
-                }
-                err => internal_error(format!("failed to search thread occurrences: {err}")),
-            })?;
+                let turns = self.legacy_turns_for_page(thread_id).await?;
+                codex_thread_store::search_legacy_turn_occurrences(&turns, &search, |index| {
+                    serialize_thread_turns_cursor(&turns, index, /*include_anchor*/ true).map_err(
+                        |err| ThreadStoreError::Internal {
+                            message: err.message,
+                        },
+                    )
+                })
+                .map_err(occurrence_store_error)?
+            }
+            Err(error) => return Err(occurrence_store_error(error)),
+        };
         Ok(ThreadSearchOccurrencesResponse {
             data: page
                 .items
@@ -6962,6 +6992,19 @@ fn paginate_thread_turns(
     })
 }
 
+fn occurrence_store_error(error: ThreadStoreError) -> JSONRPCErrorError {
+    match error {
+        ThreadStoreError::InvalidRequest { message } => invalid_request(message),
+        ThreadStoreError::ThreadNotFound { thread_id } => {
+            invalid_request(format!("no rollout found for thread id {thread_id}"))
+        }
+        ThreadStoreError::Unsupported { operation } => {
+            unsupported_thread_store_operation(operation)
+        }
+        error => internal_error(format!("failed to search thread occurrences: {error}")),
+    }
+}
+
 fn serialize_thread_turns_cursor(
     turns: &[Turn],
     index: usize,
@@ -6993,11 +7036,8 @@ struct ThreadTurnsPageOptions<'a> {
 
 fn build_thread_turns_page_response(
     mut turns: Vec<Turn>,
-    running_turn_id: Option<&str>,
-    active_turn: Option<Turn>,
     options: ThreadTurnsPageOptions<'_>,
 ) -> Result<ThreadTurnsListResponse, JSONRPCErrorError> {
-    apply_live_turn_to_history(&mut turns, running_turn_id, active_turn);
     let has_review_history = if options.cursor.is_none()
         && options.limit == Some(1)
         && options.sort_direction == SortDirection::Desc
@@ -7037,10 +7077,10 @@ pub(super) fn build_thread_resume_initial_turns_page(
     active_turn: Option<Turn>,
     params: &ThreadResumeInitialTurnsPageParams,
 ) -> Result<codex_app_server_protocol::TurnsPage, JSONRPCErrorError> {
+    let mut turns = build_legacy_api_turns_from_rollout_items(items);
+    apply_live_turn_to_history(&mut turns, running_turn_id, active_turn);
     build_thread_turns_page_response(
-        build_legacy_api_turns_from_rollout_items(items),
-        running_turn_id,
-        active_turn,
+        turns,
         ThreadTurnsPageOptions {
             cursor: None,
             limit: params.limit,
