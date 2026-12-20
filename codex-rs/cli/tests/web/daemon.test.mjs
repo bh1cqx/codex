@@ -12722,6 +12722,10 @@ test("legacy search uses the exact attempt for a saved message and its deferred 
   assert.equal(await client.locateTurn("one",id,"east",undefined,itemId),false);
   echo = true;
   assert.equal(await client.locateTurn("one",id,"east",undefined,"missing"),false);
+  const oldAnswer = turns.get("north").items[1];
+  turns.get("north").items[1] = user(itemId, oldAnswer.text);
+  assert.equal(await client.locateTurn("one", id, "north", undefined, itemId, "assistant"), false);
+  turns.get("north").items[1] = oldAnswer;
   turns.get("west").items[1].text = "A changed reply";
   assert.equal(await client.locateTurn("one",id,"west",undefined,itemId),false);
   turns.get("east").items[0].content[0].text = "Changed surrounding exchange";
