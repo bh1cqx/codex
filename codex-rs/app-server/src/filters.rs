@@ -14,60 +14,26 @@ pub(crate) fn compute_source_filters(
         return (INTERACTIVE_SESSION_SOURCES.to_vec(), None);
     }
 
-    if source_kinds.contains(&ThreadSourceKind::Interactive) {
-        // Concrete source values let the store filter before ordering and paging.
-        let mut sources = INTERACTIVE_SESSION_SOURCES.to_vec();
-        for kind in &source_kinds {
-            let source = match kind {
-                ThreadSourceKind::Interactive
-                | ThreadSourceKind::Cli
-                | ThreadSourceKind::VsCode => continue,
-                ThreadSourceKind::Exec => CoreSessionSource::Exec,
-                ThreadSourceKind::AppServer => CoreSessionSource::Mcp,
-                _ => return (Vec::new(), Some(source_kinds)),
-            };
-            if !sources.contains(&source) {
-                sources.push(source);
-            }
-        }
-        return (sources, None);
-    }
-
-    let requires_post_filter = source_kinds.iter().any(|kind| {
-        matches!(
-            kind,
-            ThreadSourceKind::Exec
-                | ThreadSourceKind::AppServer
-                | ThreadSourceKind::SubAgent
-                | ThreadSourceKind::SubAgentReview
-                | ThreadSourceKind::SubAgentCompact
-                | ThreadSourceKind::SubAgentThreadSpawn
-                | ThreadSourceKind::SubAgentOther
-                | ThreadSourceKind::Unknown
-        )
-    });
-
-    if requires_post_filter {
-        (Vec::new(), Some(source_kinds))
+    let interactive = source_kinds.contains(&ThreadSourceKind::Interactive);
+    let mut sources = if interactive {
+        INTERACTIVE_SESSION_SOURCES.to_vec()
     } else {
-        let interactive_sources = source_kinds
-            .iter()
-            .filter_map(|kind| match kind {
-                ThreadSourceKind::Interactive => unreachable!("handled above"),
-                ThreadSourceKind::Cli => Some(CoreSessionSource::Cli),
-                ThreadSourceKind::VsCode => Some(CoreSessionSource::VSCode),
-                ThreadSourceKind::Exec
-                | ThreadSourceKind::AppServer
-                | ThreadSourceKind::SubAgent
-                | ThreadSourceKind::SubAgentReview
-                | ThreadSourceKind::SubAgentCompact
-                | ThreadSourceKind::SubAgentThreadSpawn
-                | ThreadSourceKind::SubAgentOther
-                | ThreadSourceKind::Unknown => None,
-            })
-            .collect::<Vec<_>>();
-        (interactive_sources, Some(source_kinds))
+        Vec::new()
+    };
+    for kind in &source_kinds {
+        let source = match kind {
+            ThreadSourceKind::Interactive => continue,
+            ThreadSourceKind::Cli => CoreSessionSource::Cli,
+            ThreadSourceKind::VsCode => CoreSessionSource::VSCode,
+            ThreadSourceKind::Exec => CoreSessionSource::Exec,
+            ThreadSourceKind::AppServer => CoreSessionSource::Mcp,
+            _ => return (Vec::new(), Some(source_kinds)),
+        };
+        if !sources.contains(&source) {
+            sources.push(source);
+        }
     }
+    (sources, (!interactive).then_some(source_kinds))
 }
 
 pub(crate) fn source_kind_matches(source: &CoreSessionSource, filter: &[ThreadSourceKind]) -> bool {
@@ -135,6 +101,27 @@ mod tests {
             vec![CoreSessionSource::Cli, CoreSessionSource::VSCode]
         );
         assert_eq!(filter, Some(source_kinds));
+    }
+
+    #[test]
+    fn explicit_exec_and_app_server_filter_the_store_before_paging() {
+        let kinds = vec![
+            ThreadSourceKind::AppServer,
+            ThreadSourceKind::Cli,
+            ThreadSourceKind::Exec,
+            ThreadSourceKind::AppServer,
+        ];
+        assert_eq!(
+            compute_source_filters(Some(kinds.clone())),
+            (
+                vec![
+                    CoreSessionSource::Mcp,
+                    CoreSessionSource::Cli,
+                    CoreSessionSource::Exec
+                ],
+                Some(kinds)
+            )
+        );
     }
 
     #[test]
