@@ -712,6 +712,7 @@ async fn remote_session_commands_with_workload_identity_use_server_auth() -> Res
                     params: ThreadListParams {
                         updated_since: None,
                         updated_before: None,
+                        git_branch: None,
                         include_attached_threads: false,
                         current_account_only: false,
                         included_thread_ids: None,
