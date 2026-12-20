@@ -1,6 +1,7 @@
 use crate::SessionArchiveCommand;
 use crate::history_output::HistoryOutput;
 use crate::history_output::HistoryOutputOptions;
+use crate::history_output::write_markdown;
 use crate::sessions_cmd::message_query;
 use crate::sessions_cmd::single_line;
 use clap::Args;
@@ -8,7 +9,9 @@ use codex_app_server_protocol::ThreadSearchOccurrence;
 use codex_app_server_protocol::ThreadSearchRole;
 use codex_tui::SessionArchiveCommandOptions;
 use std::io;
+use std::io::IsTerminal;
 use std::io::Write;
+use std::num::NonZeroUsize;
 
 #[derive(Debug, Args)]
 #[command(mut_arg("worktree", |arg| arg.hide(true)))]
@@ -29,6 +32,10 @@ pub(super) struct SearchOptions {
     #[arg(long, value_parser = role_parser())]
     role: Option<ThreadSearchRole>,
 
+    /// Write the turn containing the Nth match as Markdown, counting from 1.
+    #[arg(long, value_name = "N", conflicts_with_all = ["limit", "all", "json", "jsonl"])]
+    export: Option<NonZeroUsize>,
+
     #[command(flatten)]
     output: HistoryOutputOptions,
 }
@@ -48,10 +55,20 @@ pub(super) async fn run(
     search: SearchOptions,
     options: SessionArchiveCommandOptions,
 ) -> anyhow::Result<()> {
+    if let Some(number) = search.export {
+        let markdown =
+            codex_tui::export_saved_occurrence(target, &search.text, search.role, number, options)
+                .await
+                .map_err(|err| anyhow::anyhow!("{err:#}"))?;
+        return Ok(write_markdown(io::stdout().lock(), &markdown)?);
+    }
+    let numbered = io::stdout().is_terminal();
     let limit = search.output.limit();
-    let mut output = HistoryOutput::new(search.output, write_table_row);
+    let mut output = HistoryOutput::new(search.output);
     codex_tui::visit_saved_occurrences(target, &search.text, search.role, limit, options, |row| {
-        output.write(row)
+        output.write(row, |out, row, number| {
+            write_table_row(out, row, number, numbered)
+        })
     })
     .await
     .map_err(|err| anyhow::anyhow!("{err:#}"))?;
@@ -61,10 +78,17 @@ pub(super) async fn run(
 fn write_table_row(
     out: &mut dyn Write,
     row: &ThreadSearchOccurrence,
-    first: bool,
+    number: usize,
+    numbered: bool,
 ) -> io::Result<()> {
-    if first {
+    if number == 1 {
+        if numbered {
+            write!(out, "#\t")?;
+        }
         writeln!(out, "TURN ID\tITEM ID\tROLE\tMATCH")?;
+    }
+    if numbered {
+        write!(out, "{number}\t")?;
     }
     let role = match row.role {
         Some(ThreadSearchRole::User) => "user",
@@ -138,10 +162,17 @@ mod tests {
             turn_cursor: "opaque".into(),
         };
         let mut out = Vec::new();
-        write_table_row(&mut out, &row, true)?;
+        write_table_row(&mut out, &row, 1, false)?;
         assert_eq!(
             String::from_utf8(out).unwrap(),
             "TURN ID\tITEM ID\tROLE\tMATCH\nturn/α\titem 1\t-\t🌊 Tide\n"
+        );
+        let mut terminal = Vec::new();
+        write_table_row(&mut terminal, &row, 1, true)?;
+        write_table_row(&mut terminal, &row, 2, true)?;
+        assert_eq!(
+            String::from_utf8(terminal).unwrap(),
+            "#\tTURN ID\tITEM ID\tROLE\tMATCH\n1\tturn/α\titem 1\t-\t🌊 Tide\n2\tturn/α\titem 1\t-\t🌊 Tide\n"
         );
         let json = serde_json::to_value(row)?;
         assert_eq!(json["snippet"], "🌊\nTide\x1b[0m");
@@ -151,5 +182,30 @@ mod tests {
         );
         assert!(json.get("role").is_none());
         Ok(())
+    }
+
+    #[test]
+    fn export_takes_a_positive_match_number_after_filtering_by_role() {
+        let args = [
+            "codex", "find", "notes", "retry", "--role", "user", "--export",
+        ];
+        let parse = |extra: &[&str]| {
+            MultitoolCli::try_parse_from(args.into_iter().chain(extra.iter().copied()))
+        };
+        let Some(Subcommand::Find(cmd)) = parse(&["26"]).unwrap().subcommand else {
+            panic!("expected find");
+        };
+        assert_eq!(cmd.search.export.map(NonZeroUsize::get), Some(26));
+        assert_eq!(cmd.search.role, Some(ThreadSearchRole::User));
+        for invalid in [
+            &["0"][..],
+            &["-1"],
+            &["2", "--limit", "3"],
+            &["2", "--all"],
+            &["2", "--json"],
+            &["2", "--jsonl"],
+        ] {
+            assert!(parse(invalid).is_err(), "{invalid:?}");
+        }
     }
 }
