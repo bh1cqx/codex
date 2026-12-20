@@ -15,7 +15,12 @@ const laterText = "🦉 " + needle + " then " + needle + " on the next attempt."
 const lastText = "The final " + needle + " entry.";
 const rows = [
   ["attempt-a", "reused", { type: "userMessage", id: "entry",
-    content: [{ type: "text", text: "[🦦 Straße](./map).[2] in the old ledger." }], searchText: firstText }],
+    content: [
+      { type: "image" }, { type: "text", text: "[🦦 Straße](./map).[2] in the old ledger." },
+      { type: "localImage" }, { type: "audio" }, { type: "localAudio" },
+      { type: "skill", name: "Chart review" }, { type: "mention", name: "@guide" },
+      { type: "mention", name: "Straße" },
+    ], searchText: firstText }],
   ["attempt-b", "reused", { type: "agentMessage", id: "entry",
     text: laterText.replaceAll(needle, "**Straße**.\\[2\\]"), searchText: laterText }],
   ["last", "unique", { type: "agentMessage", id: "last-entry", text: lastText, searchText: lastText }],
@@ -43,7 +48,7 @@ async function verify(browser, phone) {
   try {
     await fixture([current], ({ peer, id, method, params }) => {
       const send = result => peer.send(JSON.stringify({ id, result }));
-      if (method === "initialize") send({ userAgent: "codex/0.180.0", webArchiveOccurrences: true });
+      if (method === "initialize") send({ userAgent: "codex/0.180.0", webArchiveOccurrences: true, webArchivePreview: true });
       else if (method === "thread/list" && params.archived) send({ data: restored ? [] : [archive], nextCursor: null });
       else if (method === "thread/search" && params.archived) {
         send({ data: [{ thread: archive, snippet: "A strasse.[2] entry" }], nextCursor: null });
@@ -69,10 +74,15 @@ async function verify(browser, phone) {
           assert.equal(params.webArchiveMatchItem, row[2].id);
           reads.push(row[0]);
           const saved = turn(row, true);
+          const { type, id, searchText, content } = row[2];
+          saved.items[1] = { type, id, searchText, ...(content && {
+            content: phone ? content.filter(part => part.type !== "text") : content,
+          }) };
           if (changed && row === rows[2]) saved.items[1] = { ...saved.items[1], searchText: "Edited " + lastText };
           const answer = () => send({ data: [saved], nextCursor: null, backwardsCursor: row[0] });
           if (delay) { release = answer; delay(); delay = null; } else answer();
         } else {
+          assert.equal(params.webArchivePreview, true);
           history.push(params.cursor ?? null);
           send({ data: (params.cursor ? [rows[0]] : [rows[2], rows[1]]).map(row => turn(row, false)),
             nextCursor: params.cursor ? null : "older" });
@@ -124,7 +134,12 @@ async function verify(browser, phone) {
       }));
     }
     await checkMatch(firstText, firstText.indexOf(needle), "Match 1");
-    await expect(mark.locator("xpath=ancestor::article")).toHaveClass("archive-prompt");
+    const prompt = mark.locator("xpath=ancestor::article");
+    await expect(prompt).toHaveClass("archive-prompt");
+    assert.deepEqual((await prompt.innerText()).split("\n").filter(Boolean), [
+      "You", firstText, "Image attachment", "Image attachment", "Audio attachment", "Audio attachment",
+      "Chart review", "@guide",
+    ]);
     await expect(button("Previous match")).toBeDisabled();
     await expect(button("Export this turn")).toHaveCount(0);
     const next = button("Next match"), prev = button("Previous match");
