@@ -2793,6 +2793,9 @@
       </form>
       <form id="file-preview-line-form" hidden>
         <div id="file-preview-goto-mode" role="group" aria-label="Go to" hidden>
+          <button type="button" id="file-preview-goto-cell" aria-pressed="false" hidden>
+            Cell
+          </button>
           <button
             type="button"
             id="file-preview-goto-heading"
@@ -2831,6 +2834,17 @@
           dir="auto"
           hidden
         ></select>
+        <label id="file-preview-cell-label" for="file-preview-cell-input" hidden>Cell</label>
+        <input
+          id="file-preview-cell-input"
+          type="text"
+          size="8"
+          autocomplete="off"
+          spellcheck="false"
+          placeholder="B12 or AA2"
+          aria-describedby="file-preview-line-error"
+          hidden
+        />
         <label id="file-preview-line-label" for="file-preview-line-input"
           >Line or range</label
         >
