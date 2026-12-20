@@ -15029,6 +15029,13 @@ class ThreadTurnsListResponse(BaseModel):
         ),
     ] = None
     data: list[ThreadTurnsListTurn]
+    has_review_history: Annotated[
+        bool | None,
+        Field(
+            alias="hasReviewHistory",
+            description="Whether saved review-mode items occur in this history. A newest-first, one-turn `notLoaded` page may omit this when older context is unknown.",
+        ),
+    ] = None
     items_revision: Annotated[
         str | None,
         Field(
