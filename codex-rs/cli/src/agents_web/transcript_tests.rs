@@ -32,6 +32,18 @@ async fn exports_complete_saved_turns_and_refuses_changed_or_partial_history() -
             .await?;
         assert_eq!(response.status(), StatusCode::BAD_REQUEST);
     }
+    for options in [
+        json!({"turnId":"","threadId":session}),
+        json!({"turnId":"first","lastTurns":1,"threadId":session}),
+    ] {
+        let response = request()
+            .json(&options)
+            .bearer_auth(TEST_TOKEN)
+            .send()
+            .await?;
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        assert!(!response.headers().contains_key("x-codex-export-scope"));
+    }
 
     for scenario in [
         "paged",
@@ -61,6 +73,19 @@ async fn exports_complete_saved_turns_and_refuses_changed_or_partial_history() -
         "limited-large-turn",
         "limited-no-proof",
         "limited-review",
+        "turn-selected",
+        "turn-review",
+        "turn-no-proof",
+        "turn-missing",
+        "turn-repeated",
+        "turn-changed",
+        "turn-lost-owner",
+        "turn-unscoped-items",
+        "turn-paged-fallback",
+        "rollout-turn-repeated",
+        "rollout-turn",
+        "rollout-turn-changed",
+        "rollout-turn-wrong-page",
     ] {
         let legacy = scenario.starts_with("rollout");
         let matched_peer = matches!(
@@ -84,6 +109,16 @@ async fn exports_complete_saved_turns_and_refuses_changed_or_partial_history() -
         if scenario.starts_with("limited") {
             params["lastTurns"] = json!(1);
         }
+        let single = scenario.starts_with("turn-") || scenario.starts_with("rollout-turn");
+        if single {
+            params["turnId"] = json!(match scenario {
+                "turn-missing" => "other",
+                "turn-review" | "turn-no-proof" | "turn-repeated" | "rollout-turn-repeated" =>
+                    "last",
+                _ => "first",
+            });
+        }
+        let review = matches!(scenario, "turn-review" | "turn-no-proof");
         let suffix = if matches!(
             scenario,
             "small-frames" | "rollout-active-large" | "limited-large-turn"
@@ -101,6 +136,8 @@ async fn exports_complete_saved_turns_and_refuses_changed_or_partial_history() -
         let early = answer("early", "**earlier answer**");
         let extra = answer("extra", "continued first turn");
         let late = answer("late", "later answer");
+        let enter = json!({"type":"enteredReviewMode","id":"marker","review":"review"});
+        let hidden = json!({"type":"userMessage","id":"review-input","content":[{"type":"text","text":"hidden review question","textElements":[]}]});
         let turn = |id: &str, items: Vec<&Value>| json!({"id":id,"status":"completed","itemsView":"full","items":items});
         let first = turn(first_id, vec![&image, &early, &extra]);
         let last = if scenario == "limited-large-turn" {
@@ -136,7 +173,9 @@ async fn exports_complete_saved_turns_and_refuses_changed_or_partial_history() -
                             -32600,
                             "Invalid request: unknown variant `thread/turns/list`",
                         ))
-                    } else if method == "thread/items/list" && scenario == "rollout-paged" {
+                    } else if method == "thread/items/list"
+                        && matches!(scenario, "rollout-paged" | "turn-paged-fallback")
+                    {
                         Some((-32601, "Method not found"))
                     } else {
                         None
@@ -196,7 +235,9 @@ async fn exports_complete_saved_turns_and_refuses_changed_or_partial_history() -
                             assert!(*id == json!(parent) || *id == json!(session));
                             let attached = (id == &json!(session)).then_some(parent);
                             assert_eq!(p["attachedToThreadId"], json!(attached));
-                            let rows = if scenario == "lost-owner" && finished {
+                            let rows = if matches!(scenario, "lost-owner" | "turn-lost-owner")
+                                && finished
+                            {
                                 vec![]
                             } else {
                                 vec![json!({"id":id,"attachedToThreadId":attached})]
@@ -230,7 +271,34 @@ async fn exports_complete_saved_turns_and_refuses_changed_or_partial_history() -
                                 p.get("omitAudioData").and_then(Value::as_bool),
                                 (same_build && p["itemsView"] == "full").then_some(true),
                             );
-                            if p["sortDirection"] == "desc"
+                            if matches!(
+                                scenario,
+                                "rollout-turn" | "rollout-turn-changed" | "rollout-turn-wrong-page"
+                            ) {
+                                assert_eq!(p["sortDirection"], "desc");
+                                if p["itemsView"] == "full" {
+                                    assert_eq!(p["limit"], 1);
+                                    assert_eq!(p["cursor"], "target-anchor");
+                                    assert_eq!(p["deferImages"], true);
+                                    let row = if scenario == "rollout-turn-wrong-page" {
+                                        &last
+                                    } else {
+                                        &first
+                                    };
+                                    json!({"data":[row],"nextCursor":null})
+                                } else if p["cursor"].is_null() {
+                                    boundaries += 1;
+                                    assert_eq!(p["limit"], 1);
+                                    json!({"data":[{"id":"last"}],"hasReviewHistory":false,"nextCursor":"earlier","backwardsCursor":if scenario=="rollout-turn-changed" && boundaries==2 {"changed"} else {"last-occurrence"}})
+                                } else {
+                                    assert_eq!(p["cursor"], "earlier");
+                                    if p["limit"] == 1 {
+                                        json!({"data":[{"id":"middle"}],"nextCursor":"target-anchor"})
+                                    } else {
+                                        json!({"data":[{"id":"middle"},{"id":"first"}],"nextCursor":null})
+                                    }
+                                }
+                            } else if p["sortDirection"] == "desc"
                                 && p["itemsView"] == "full"
                                 && scenario.starts_with("limited")
                             {
@@ -268,7 +336,10 @@ async fn exports_complete_saved_turns_and_refuses_changed_or_partial_history() -
                                 assert_eq!(p["itemsView"], "notLoaded");
                                 json!({"data":[{"id":"last","status":"inProgress","itemsView":"notLoaded","items":[]}],"nextCursor":null})
                             } else if p["sortDirection"] == "desc" && p["limit"] != 1 {
-                                assert!(scenario.starts_with("rollout-repeated"));
+                                assert!(
+                                    scenario.starts_with("rollout")
+                                        && scenario.contains("repeated")
+                                );
                                 let data = if scenario == "rollout-repeated-overlap" {
                                     json!([{"id":"last"}])
                                 } else {
@@ -283,10 +354,12 @@ async fn exports_complete_saved_turns_and_refuses_changed_or_partial_history() -
                                     } else {
                                         "last occurrence"
                                     };
-                                let mut page = json!({"data":[{"id":"last"}],"backwardsCursor":anchor,"itemsRevision":if boundaries == 2 && matches!(scenario,"changed"|"limited-changed") {"b"} else {"a"},"nextCursor":null});
-                                if scenario.starts_with("limited") && scenario != "limited-no-proof"
+                                let mut page = json!({"data":[{"id":"last"}],"backwardsCursor":anchor,"itemsRevision":if boundaries == 2 && matches!(scenario,"changed"|"limited-changed"|"turn-changed") {"b"} else {"a"},"nextCursor":null});
+                                if (scenario.starts_with("limited") || single)
+                                    && !scenario.ends_with("-no-proof")
                                 {
-                                    page["hasReviewHistory"] = json!(scenario == "limited-review");
+                                    page["hasReviewHistory"] =
+                                        json!(review || scenario == "limited-review");
                                 }
                                 page
                             } else if p["itemsView"] == "full" {
@@ -295,6 +368,8 @@ async fn exports_complete_saved_turns_and_refuses_changed_or_partial_history() -
                                     "rollout-paged"
                                         | "rollout-repeated"
                                         | "rollout-repeated-changed"
+                                        | "rollout-turn-repeated"
+                                        | "turn-paged-fallback"
                                 ));
                                 if p["cursor"].is_null() {
                                     let mut row = first.clone();
@@ -307,7 +382,16 @@ async fn exports_complete_saved_turns_and_refuses_changed_or_partial_history() -
                                 }
                             } else {
                                 let headers = [first_id,"last"].map(|id|json!({"id":id,"status":if same_build && id == "last" {"inProgress"} else {"completed"},"itemsView":"notLoaded","items":[]}));
-                                json!({"data":headers, "nextCursor":null})
+                                if single && !legacy {
+                                    if p["cursor"].is_null() {
+                                        json!({"data":[&headers[0]],"nextCursor":"target-tail"})
+                                    } else {
+                                        assert_eq!(p["cursor"], "target-tail");
+                                        json!({"data":[&headers[1]],"nextCursor":null})
+                                    }
+                                } else {
+                                    json!({"data":headers, "nextCursor":null})
+                                }
                             }
                         }
                         "thread/items/list" => {
@@ -318,7 +402,23 @@ async fn exports_complete_saved_turns_and_refuses_changed_or_partial_history() -
                             );
                             assert_eq!(p["deferImages"], true);
                             assert_eq!(p["sortDirection"], "asc");
-                            if scenario == "limited-large-turn" {
+                            if single {
+                                if review {
+                                    assert!(p.get("turnId").is_none());
+                                    json!({"data":[entry("first",&enter),entry("first",&early),entry("last",&hidden),entry("last",&late)],"nextCursor":null})
+                                } else {
+                                    assert!(matches!(
+                                        scenario,
+                                        "turn-selected"
+                                            | "turn-changed"
+                                            | "turn-lost-owner"
+                                            | "turn-unscoped-items"
+                                    ));
+                                    assert_eq!(p["turnId"], "first");
+                                    finished = true;
+                                    json!({"data":[entry("first",&image),entry(if scenario=="turn-unscoped-items" {"last"} else {"first"},&early),entry("first",&extra)],"nextCursor":null})
+                                }
+                            } else if scenario == "limited-large-turn" {
                                 assert_eq!(p["turnId"], "last");
                                 if p["cursor"].is_null() {
                                     let mut image = image.clone();
@@ -412,9 +512,20 @@ async fn exports_complete_saved_turns_and_refuses_changed_or_partial_history() -
                         | "limited"
                         | "limited-review"
                         | "limited-no-proof"
+                        | "turn-selected"
+                        | "turn-review"
+                        | "turn-no-proof"
+                        | "turn-paged-fallback"
+                        | "rollout-turn"
                 ) {
                     assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
+                    assert!(!response.headers().contains_key("x-codex-export-scope"));
                     let body = response.json::<Value>().await?;
+                    if matches!(scenario, "turn-repeated" | "rollout-turn-repeated") {
+                        assert_eq!(body["error"], "The saved turn ID is ambiguous.");
+                    } else if scenario == "turn-missing" {
+                        assert_eq!(body["error"], "No saved turn matches that ID.");
+                    }
                     if scenario == "daemon-error" {
                         assert_eq!(body["error"], "Saved history storage is offline.");
                     }
@@ -431,12 +542,32 @@ async fn exports_complete_saved_turns_and_refuses_changed_or_partial_history() -
                 }
                 assert_eq!(response.status(), StatusCode::OK);
                 assert_eq!(
+                    response
+                        .headers()
+                        .get("x-codex-export-scope")
+                        .and_then(|h| h.to_str().ok()),
+                    single.then_some("turn")
+                );
+                assert_eq!(
                     response.headers()[header::CONTENT_TYPE],
                     "text/markdown; charset=utf-8"
                 );
                 response.text().await?
             };
             assert!(text.starts_with("# Codex conversation\n"));
+            if single {
+                if review {
+                    assert!(text.contains("later answer") && !text.contains("earlier answer"));
+                    assert!(!text.contains("hidden review question"));
+                } else {
+                    assert!(text.contains(&codex_protocol::models::local_image_label_text(1)));
+                    assert!(
+                        text.contains("earlier answer") && text.contains("continued first turn")
+                    );
+                    assert!(!text.contains("later answer"));
+                }
+                return anyhow::Ok(());
+            }
             if scenario.starts_with("limited") {
                 assert!(!text.contains("earlier answer") && text.contains("later answer"));
                 if scenario == "limited-large-turn" {
