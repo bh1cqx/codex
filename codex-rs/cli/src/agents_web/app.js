@@ -18029,14 +18029,21 @@ function showTranscriptExport() {
 function openTranscriptExport(target, name, visit) {
   const id = target.threadId;
   const modal = $("dialog"), body = el("div");
+  const label = el("label", "", "Latest turns");
+  const limit = el("input", "answer-field");
+  limit.type = "number";
+  limit.min = limit.step = "1";
+  limit.inputMode = "numeric";
+  limit.placeholder = "All turns";
+  label.append(limit);
   const status = el("p");
   status.setAttribute("role", "status");
-  body.append(el("bdi", "", name || id), status);
-  const controller = new AbortController();
-  const current = () => modal.open && body.isConnected && visit() && !controller.signal.aborted;
-  let markdown;
+  body.append(el("bdi", "", name || id), label, status);
+  const current = () => modal.open && body.isConnected && visit();
+  let controller, markdown;
   const close = button("Close", "secondary", () => modal.close());
-  const retry = button("Retry", "secondary", load);
+  const prepare = button("Prepare Markdown", "primary");
+  prepare.type = "submit";
   const copy = button("Copy Markdown", "secondary", () => {
     if (!current() || markdown === undefined) return;
     const file = markdown;
@@ -18045,16 +18052,30 @@ function openTranscriptExport(target, name, visit) {
   });
   const download = button("Download Markdown", "primary", () => {
     if (!current() || markdown === undefined) return;
-    downloadTextFile(markdown, `codex-session-${id}.md`);
+    const suffix = limit.value ? `-last-${limit.valueAsNumber}` : "";
+    downloadTextFile(markdown, `codex-session-${id}${suffix}.md`);
     modal.close();
   });
+  function reset() {
+    controller?.abort();
+    markdown = undefined;
+    download.hidden = copy.hidden = true;
+    prepare.hidden = false;
+    prepare.textContent = "Prepare Markdown";
+    prepare.disabled = !limit.validity.valid || (limit.value !== "" && !Number.isSafeInteger(limit.valueAsNumber));
+    status.textContent = prepare.disabled ? "Enter a positive whole number." : "";
+  }
   async function load() {
-    if (document.activeElement === retry) close.focus({ preventScroll: true });
-    retry.hidden = true;
-    copy.disabled = download.disabled = true;
+    if (!current() || prepare.disabled || prepare.hidden) return;
+    const lastTurns = limit.value ? limit.valueAsNumber : undefined;
+    controller?.abort();
+    controller = new AbortController();
+    const { signal } = controller;
+    if (document.activeElement === prepare) close.focus({ preventScroll: true });
+    prepare.disabled = true;
     status.textContent = "Preparing Markdown…";
     try {
-      const response = await postHostJson("/transcript/export", target, controller.signal);
+      const response = await postHostJson("/transcript/export", { ...target, lastTurns }, signal);
       if (!response.ok) {
         const result = await response.json().catch(() => null);
         throw new Error(result?.error || `Could not export this conversation (HTTP ${response.status}).`);
@@ -18062,25 +18083,30 @@ function openTranscriptExport(target, name, visit) {
       if (response.headers.get("Content-Type")?.split(";")[0].trim().toLowerCase() !== "text/markdown")
         throw new Error("The host returned an unreadable transcript.");
       const file = await response.blob();
-      if (!current()) return;
+      if (!current() || signal.aborted) return;
       if (!file.size) throw new Error("There is no saved conversation content to export.");
       markdown = file;
-      copy.disabled = download.disabled = false;
+      copy.hidden = download.hidden = false;
+      prepare.hidden = true;
       status.textContent = "Markdown is ready.";
+      if (document.activeElement === close)
+        download.focus({ preventScroll: true });
     } catch (error) {
-      if (!current()) return;
+      if (!current() || signal.aborted) return;
       status.textContent = error.message || "Could not export this conversation.";
-      retry.hidden = false;
+      prepare.textContent = "Retry";
+      prepare.disabled = false;
     }
   }
-  dialog("Export conversation", body, [download, copy, retry, close], state.catalogAccount, close);
-  $("dialog-form").onsubmit = (event) => event.preventDefault();
+  limit.oninput = reset;
+  reset();
+  dialog("Export conversation", body, [prepare, download, copy, close], state.catalogAccount, prepare);
+  $("dialog-form").onsubmit = (event) => { event.preventDefault(); void load(); };
   refreshDialog = () => { if (!visit()) modal.close(); };
   cancelDialogRead = () => {
-    controller.abort();
+    controller?.abort();
     markdown = undefined;
   };
-  void load();
 }
 $("dialog").addEventListener("close", (event) => {
   if (!event.currentTarget.open) {
