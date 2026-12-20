@@ -11,6 +11,7 @@ import {
   fullCatalogMessageText,
   editPluginBindings,
   recalledPluginPrompt,
+  savedUserTextPart,
   catalogOperationLabel,
   checkpointPrompt,
   conversationBlock,
@@ -11921,11 +11922,7 @@ function messageSearchText(article, nodes, outline = false, savedUser = false) {
             !parent.closest(".question-prompt, .question-answer")) continue;
         let value = node.data, offset = 0;
         if (savedUser) {
-          const marker = "## My request for Codex:";
-          const prefix = value.indexOf(marker);
-          if (prefix !== -1) offset = prefix + marker.length;
-          offset += value.slice(offset).match(/^\p{White_Space}*/u)[0].length;
-          value = value.slice(offset).replace(/\p{White_Space}+$/u, "");
+          ({ text: value, offset } = savedUserTextPart(value));
           if (!value) continue;
         }
         if (!savedUser && text && block !== previousBlock) text += " ";
@@ -11974,8 +11971,8 @@ function highlightSearchHit(article, point, verifyExcerpt) {
   const user = point.turnCursor && article.dataset.itemType === "userMessage";
   const literal = messageSearchText(article, nodes, Boolean(loadedQuery), user);
   const item = user && client.loadedSearchTurn(point)?.items?.find(row => row.id === point.itemId);
-  const links = item && !item.content.some(part => part.text_elements?.length || part.textElements?.length)
-    && savedUserLinks(literal);
+  const links = Array.isArray(item?.content) && !item.content.some(part => part.text_elements?.length || part.textElements?.length)
+    && savedUserLinks(literal, client.userSearchEdits?.(item));
   const text = links?.text ?? literal;
   let start, end;
   if (loadedQuery) {
