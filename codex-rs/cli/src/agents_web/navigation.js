@@ -3043,6 +3043,7 @@ export function installNavigator({
   const previousMatch = byId("archive-match-previous");
   const nextMatch = byId("archive-match-next");
   const browseTurns = byId("archive-browse-turns");
+  const searchAgain = byId("archive-search-again");
   const previewMore = byId("archive-preview-more");
   const previewExport = byId("archive-preview-export");
   const previewRestore = byId("archive-preview-restore");
@@ -3735,6 +3736,9 @@ export function installNavigator({
     visit.ambiguous.add(id);
     previewHistory.querySelector(`[data-export-turn="${CSS.escape(id)}"]`)?.remove();
   }
+  function archiveMatchSearch(query) {
+    return { query, index: -1, hits: [], counts: new Map(), cursors: new Set() };
+  }
   function updateArchiveMatchControls(visit) {
     const { search, matchMode, loading } = visit;
     previewMatches.hidden = !search;
@@ -3746,6 +3750,7 @@ export function installNavigator({
       ? `Match ${index + 1} of ${hits.length}` : `Match ${index + 1}`;
     previousMatch.setAttribute("aria-disabled", loading || index <= 0);
     nextMatch.setAttribute("aria-disabled", loading || index < 0 || (index + 1 >= hits.length && next === null));
+    searchAgain.setAttribute("aria-disabled", loading);
   }
 
   async function loadArchiveMatch(visit, index) {
@@ -3758,6 +3763,7 @@ export function installNavigator({
     previewMore.setAttribute("aria-disabled", "true");
     previewStatus.textContent = "Finding saved match…";
     updateArchiveMatchControls(visit);
+    let offerRefresh = true;
     try {
       while (index >= search.hits.length && search.next !== null) {
         const page = await client.searchArchivedOccurrences(
@@ -3775,9 +3781,9 @@ export function installNavigator({
           return;
         }
         for (const hit of page.data) {
-          const anchor = search.anchors.get(hit.turnId);
+          const anchor = visit.matchAnchors.get(hit.turnId);
           if (anchor && anchor !== hit.turnCursor) markAmbiguousArchiveTurn(visit, hit.turnId);
-          else search.anchors.set(hit.turnId, hit.turnCursor);
+          else visit.matchAnchors.set(hit.turnId, hit.turnCursor);
           const key = JSON.stringify([hit.turnCursor, hit.itemId]);
           const occurrence = search.counts.get(key) ?? 0;
           search.hits.push({ hit, occurrence });
@@ -3800,29 +3806,34 @@ export function installNavigator({
       search.index = index;
       previewHistory.replaceChildren();
       if (!match || !savedExcerptMatches(text, match.start, match.end, hit.snippet, hit.snippetMatchRange)) {
-        previewStatus.textContent = "This saved match changed. Close the preview and search again.";
+        previewStatus.textContent = "This saved match changed.";
         return;
       }
       previewHistory.append(archiveTurn(turn, visit, item, match));
       previewStatus.textContent = "";
       previewHistory.querySelector("mark").scrollIntoView({ block: "center", inline: "nearest" });
+      offerRefresh = false;
     } catch (error) {
       if (!valid()) return;
       if (error.code === "ARCHIVE_UNAVAILABLE") return unavailableArchivePreview();
       previewStatus.textContent = `Could not open the saved match. ${error.message}`;
       visit.retryMatch = index;
       previewMore.textContent = "Retry match";
-      previewMore.hidden = false;
+      offerRefresh = search.hits.length > 0 || search.next != null;
     } finally {
       if (valid()) {
         visit.loading = false;
         updateArchiveMatchControls(visit);
-        if (visit.retryMatch == null && document.activeElement === previewMore) {
-          const control = [nextMatch, previousMatch].find(button => button.getAttribute("aria-disabled") !== "true");
-          (control ?? browseTurns).focus({ preventScroll: true });
-        }
+        const focused = document.activeElement;
         previewMore.removeAttribute("aria-disabled");
         previewMore.hidden = visit.retryMatch == null;
+        searchAgain.hidden = !offerRefresh;
+        if ((focused === previewMore || focused === searchAgain) && focused.hidden) {
+          const control = [previewMore, searchAgain, nextMatch, previousMatch, browseTurns].find(
+            button => !button.hidden && button.getAttribute("aria-disabled") !== "true",
+          );
+          control.focus({ preventScroll: true });
+        }
       }
     }
   }
@@ -3834,6 +3845,7 @@ export function installNavigator({
       controller: new AbortController(), cursor: null, cursors: new Set(), turns: new Set(),
     };
     previewHistory.replaceChildren();
+    searchAgain.hidden = true;
     previewMore.hidden = true;
     previewMore.removeAttribute("aria-disabled");
     updateArchiveMatchControls(visit);
@@ -3936,8 +3948,9 @@ export function installNavigator({
       id: row.id,
       opener,
       ambiguous: new Set(),
+      matchAnchors: new Map(),
       match: sessionSearchPattern(query),
-      search: query && { query, index: -1, hits: [], counts: new Map(), cursors: new Set(), anchors: new Map() },
+      search: query && archiveMatchSearch(query),
       generation,
       scrollTop: list.scrollTop,
     };
@@ -3952,6 +3965,12 @@ export function installNavigator({
   }
   previewMore.onclick = () => archivePreview?.matchMode
     ? loadArchiveMatch(archivePreview, archivePreview.retryMatch) : loadArchivePreview();
+  bindPreviewAction(searchAgain, visit => {
+    if (!visit.matchMode || visit.loading || restoring) return;
+    visit.search = archiveMatchSearch(visit.search.query);
+    previewHistory.replaceChildren();
+    void loadArchiveMatch(visit, 0);
+  });
   bindPreviewAction(previousMatch, visit => {
     if (previousMatch.getAttribute("aria-disabled") !== "true") void loadArchiveMatch(visit, visit.search.index - 1);
   });
