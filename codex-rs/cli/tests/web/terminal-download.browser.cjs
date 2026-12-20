@@ -10,9 +10,11 @@ async function check(browser, width, height, touch) {
   const field = reader.locator("#terminal-output-text"), download = reader.getByRole("button", { name: "Download terminal output" });
   const menu = reader.getByRole("menu"), all = menu.getByRole("menuitem", { name: "All output" });
   const selected = menu.getByRole("menuitem", { name: "Selection" });
+  const matching = menu.getByRole("menuitem", { name: "Matching lines" });
   const writes = [], downloads = [], errors = [];
-  const excerpt = ["  café 資料", "", " e\u0301 🙂 " + "wrap ".repeat(24) + "end"].join("\n");
-  const original = "start\n" + excerpt + "\nreport.txt:2\nend";
+  const wrapped = " e\u0301 🙂 " + "wrap ".repeat(24) + "End end";
+  const excerpt = ["  café 資料", "", wrapped].join("\n");
+  const original = "End at start\n" + excerpt + "\nEND\nreport.txt:2\npending\nEND\nend";
   let shell;
   function output(text) {
     shell.send(JSON.stringify({ method: "web/terminal/output", params: { data: Buffer.from(text).toString("base64") } }));
@@ -59,14 +61,16 @@ async function check(browser, width, height, touch) {
     await expect(field).toHaveValue("");
     await hit(download);
     await expect(selected).toBeDisabled();
+    await expect(matching).toBeHidden();
     await save(() => hit(all), "terminal-1.txt", "");
     await hit(reader.getByRole("button", { name: "Close", exact: true }));
 
     output("\x1b]2;report /project/example\x07\x1b[34m" + original.replaceAll("\n", "\r\n") + "\x1b[0m");
-    await expect(panel.locator(".xterm-rows")).toContainText("report.txt");
+    await expect(panel.locator(".xterm-rows")).toContainText("pending");
     await hit(read);
     await expect(field).toHaveValue(original);
-    output("\r\nprinted after opening");
+    const later = "end printed after opening";
+    output("\r\n" + later);
     const expectedRange = await select(excerpt);
     if (touch) await hit(download); else await download.press("Enter");
     await expect(all).toBeFocused();
@@ -106,14 +110,51 @@ async function check(browser, width, height, touch) {
     await hit(download);
     await hit(field);
     await expect(menu).toBeHidden();
+
+    await hit(reader.getByRole("button", { name: "Find in terminal output" }));
+    const query = reader.getByRole("searchbox");
+    await query.fill("end");
+    await hit(download);
+    await expect(matching).toBeVisible();
+    if (!touch) {
+      await all.press("End");
+      await expect(matching).toBeFocused();
+    }
+    await save(() => touch ? hit(matching) : matching.press("Enter"),
+      "terminal-1-matching-lines.txt", "End at start\n" + wrapped + "\nEND\npending\nEND\nend");
+    await hit(reader.getByRole("button", { name: "Whole words" }));
+    await hit(reader.getByRole("button", { name: "Match case" }));
+    await hit(download);
+    await save(() => hit(matching), "terminal-1-matching-lines.txt", wrapped + "\nend");
+    await hit(download);
+    await matching.focus();
+    await page.keyboard.down("Enter");
+    await query.evaluate(el => {
+      el.value = "café";
+      el.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await page.keyboard.up("Enter");
+    await expect(menu).toBeVisible();
+    await save(() => hit(matching), "terminal-1-matching-lines.txt", "  café 資料\n");
+    await query.fill("absent");
+    await hit(download);
+    await expect(matching).toBeHidden();
+    await all.press("Escape");
+    await expect(query).toBeVisible();
+    await expect(query).toHaveValue("absent");
+    await query.fill("end");
+    await query.press("Escape");
+    await hit(download);
+    await expect(matching).toBeHidden();
+    await all.press("Escape");
     await hit(reader.getByRole("button", { name: "Close", exact: true }));
     await hit(read);
-    await expect(field).toHaveValue(original + "\nprinted after opening");
+    await expect(field).toHaveValue(original + "\n" + later);
     await hit(download);
     await all.press("Tab");
     await expect(menu).toBeHidden();
     await expect(reader).toBeVisible();
-    assert.deepEqual(downloads, ["terminal-1.txt", "terminal-1.txt", "terminal-1-selection.txt"]);
+    assert.equal(downloads.length, 6);
     assert.equal(await page.evaluate(() => window.clipboardWrites), 0);
     assert.deepEqual(writes, []);
     assert.deepEqual(errors, []);
