@@ -2285,6 +2285,20 @@ export function installRowMenu(
 
 const sessionLinkStart = /(?:https?:[\\/]|[\\/]{2})/i;
 
+// Transcript turns are oldest first. Saved outline pages arrive newest first.
+export function mergeOutlineTurns(recent, selected, earlier) {
+  const seen = new Set(recent.map(turn => turn.id));
+  const prefix = [];
+  for (const turn of earlier) {
+    if (seen.has(turn.id)) continue;
+    seen.add(turn.id);
+    prefix.push(turn.id === selected?.id ? selected : turn);
+  }
+  prefix.reverse();
+  if (selected && !seen.has(selected.id)) prefix.push(selected);
+  return prefix.concat(recent);
+}
+
 export function validTurnLinkId(id) {
   return (
     typeof id === "string" &&
