@@ -1,0 +1,191 @@
+const assert = require("node:assert/strict");
+const { chromium, webkit, expect } = require("playwright/test");
+const { fixture, origin } = require("./row-actions.browser.cjs");
+
+const current = "00000000-0000-4000-8000-000000000001";
+const archive = {
+  id: "00000000-0000-4000-8000-000000000002", name: "Winter ledger", cwd: "/field",
+  source: "cli", archived: true, historyMode: "legacy", updatedAt: 1700000000,
+  status: { type: "notLoaded" },
+};
+const query = "strasse.[2]";
+const needle = "Straße.[2]";
+const firstText = "🦦 " + needle + " in the old ledger.";
+const laterText = "🦉 " + needle + " then " + needle + " on the next attempt.";
+const lastText = "The final " + needle + " entry.";
+const rows = [
+  ["attempt-a", "reused", { type: "userMessage", id: "entry",
+    content: [{ type: "text", text: "[🦦 Straße](./map).[2] in the old ledger." }], searchText: firstText }],
+  ["attempt-b", "reused", { type: "agentMessage", id: "entry",
+    text: laterText.replaceAll(needle, "**Straße**.\\[2\\]"), searchText: laterText }],
+  ["last", "unique", { type: "agentMessage", id: "last-entry", text: lastText, searchText: lastText }],
+];
+const turn = ([cursor, id, item], exact) => ({
+  id, status: "completed", itemsView: "full",
+  items: [
+    { type: "userMessage", id: "context", content: [{ type: "text", text: "Notes for " + cursor }] },
+    exact ? item : { ...item, searchText: undefined },
+  ],
+});
+function hit([turnCursor, turnId, item], last = false) {
+  const start = last ? item.searchText.lastIndexOf(needle) : item.searchText.indexOf(needle);
+  return { turnCursor, turnId, itemId: item.id, role: item.type === "userMessage" ? "user" : "assistant",
+    snippet: item.searchText, snippetMatchRange: { start, end: start + needle.length } };
+}
+
+async function verify(browser, phone) {
+  const page = await browser.newPage({
+    viewport: { width: phone ? 320 : 1280, height: 800 }, isMobile: phone, hasTouch: phone,
+  });
+  const searches = [], reads = [], history = [], writes = [];
+  let retry = true, delay, release, changed = false, empty = false;
+  const use = el => phone ? el.tap() : el.press("Enter");
+  try {
+    await fixture([current], ({ peer, id, method, params }) => {
+      const send = result => peer.send(JSON.stringify({ id, result }));
+      if (method === "initialize") send({ userAgent: "codex/0.180.0", webArchiveOccurrences: true });
+      else if (method === "thread/list" && params.archived) send({ data: [archive], nextCursor: null });
+      else if (method === "thread/search" && params.archived) {
+        send({ data: [{ thread: archive, snippet: "A strasse.[2] entry" }], nextCursor: null });
+      } else if (method === "web/archive/searchOccurrences") {
+        assert.equal(params.threadId, archive.id);
+        assert.equal(params.searchTerm, query);
+        assert.equal(params.limit, 25);
+        searches.push(params.cursor ?? null);
+        if (empty) send({ data: [], nextCursor: null });
+        else if (!params.cursor) send({ data: [hit(rows[0]), hit(rows[1])], nextCursor: "more+/=" });
+        else if (retry) {
+          retry = false;
+          peer.send(JSON.stringify({ id, error: { code: -32000, message: "Temporarily unavailable" } }));
+        } else {
+          assert.equal(params.cursor, "more+/=");
+          send({ data: [hit(rows[1], true), hit(rows[2])], nextCursor: null });
+        }
+      } else if (method === "thread/turns/list" && params.threadId === archive.id) {
+        if (params.webArchiveMatchItem) {
+          const row = rows.find(([cursor]) => cursor === params.cursor);
+          assert(row);
+          assert.equal(params.limit, 1);
+          assert.equal(params.webArchiveMatchItem, row[2].id);
+          reads.push(row[0]);
+          const saved = turn(row, true);
+          if (changed && row === rows[2]) saved.items[1] = { ...saved.items[1], searchText: "Edited " + lastText };
+          const answer = () => send({ data: [saved], nextCursor: null, backwardsCursor: row[0] });
+          if (delay) { release = answer; delay(); delay = null; } else answer();
+        } else {
+          history.push(params.cursor ?? null);
+          send({ data: (params.cursor ? [rows[0]] : [rows[2], rows[1]]).map(row => turn(row, false)),
+            nextCursor: params.cursor ? null : "older" });
+        }
+      } else {
+        if (params?.threadId === archive.id && ["thread/unarchive", "thread/resume", "thread/readState/update",
+          "web/catalog/readState/update"].includes(method)) writes.push(method);
+        return false;
+      }
+      return true;
+    })(page);
+    await page.goto(origin + "/?thread=" + current + "#token=test");
+    const draft = "Keep this draft.";
+    await page.locator("#message:enabled").fill(draft);
+    if (phone) await use(page.locator("#back"));
+    const url = page.url();
+    await use(page.locator("#switch-session"));
+    const picker = page.locator("#navigator[open]"), field = picker.getByRole("combobox");
+    await use(picker.locator("#navigator-archive"));
+    await field.fill(query);
+    await use(picker.getByRole("button", { name: "Search saved messages" }));
+    const result = picker.getByRole("gridcell", { name: /^Preview Winter ledger/ });
+    await expect(result).toBeVisible();
+    if (phone) await result.tap();
+    else { await field.focus(); await field.press("Enter"); }
+    const preview = page.getByRole("dialog", { name: "Archived session preview" });
+    const button = name => preview.getByRole("button", { name, exact: true });
+    const mark = preview.locator("mark"), pos = preview.locator("#archive-match-position");
+    async function checkMatch(text, start, label) {
+      await expect(pos).toHaveText(label);
+      await expect(mark).toHaveText(needle);
+      assert.deepEqual(await mark.evaluate(node => [node.parentNode.textContent, node.previousSibling.textContent.length]),
+        [text, start]);
+      assert(await mark.evaluate(node => {
+        const rect = node.getBoundingClientRect(), pane = node.closest('[role="region"]').getBoundingClientRect();
+        return rect.top >= pane.top - 1 && rect.bottom <= pane.bottom + 1;
+      }));
+    }
+    await checkMatch(firstText, firstText.indexOf(needle), "Match 1");
+    await expect(mark.locator("xpath=ancestor::article")).toHaveClass("archive-prompt");
+    await expect(button("Previous match")).toBeDisabled();
+    await expect(button("Export this turn")).toHaveCount(0);
+    const next = button("Next match"), prev = button("Previous match");
+    if (phone) {
+      for (const control of [prev, next, button("Browse turns")]) {
+        const { width, height } = await control.boundingBox();
+        assert(width >= 44 && height >= 44);
+      }
+      await next.tap();
+    } else {
+      await page.keyboard.press("Tab");
+      await page.keyboard.press("Tab");
+      await expect(next).toBeFocused();
+      await page.keyboard.press("Space");
+    }
+    await checkMatch(laterText, laterText.indexOf(needle), "Match 2");
+    await expect(mark.locator("xpath=ancestor::article")).toHaveClass("archive-reply");
+    await use(next);
+    await expect(preview.getByText(/Temporarily unavailable/)).toBeVisible();
+    await use(button("Retry match"));
+    await checkMatch(laterText, laterText.lastIndexOf(needle), "Match 3 of 4");
+    if (!phone) await expect(next).toBeFocused();
+    assert.deepEqual(searches, [null, "more+/=", "more+/="]);
+    assert.deepEqual(reads, ["attempt-a", "attempt-b", "attempt-b"]);
+    assert.deepEqual(history, []);
+    await use(next);
+    await checkMatch(lastText, lastText.indexOf(needle), "Match 4 of 4");
+    await expect(next).toBeDisabled();
+    await expect(button("Export this turn")).toBeVisible();
+    await use(prev);
+    await checkMatch(laterText, laterText.lastIndexOf(needle), "Match 3 of 4");
+    changed = true;
+    await use(next);
+    await expect(preview.getByText(/This saved match changed/)).toBeVisible();
+    await expect(mark).toHaveCount(0);
+    await use(prev);
+    await checkMatch(laterText, laterText.lastIndexOf(needle), "Match 3 of 4");
+    await use(button("Browse turns"));
+    await expect(button("Load older turns")).toBeVisible();
+    await use(button("Load older turns"));
+    await expect(preview.getByText("Notes for attempt-a", { exact: true })).toBeVisible();
+    await expect(preview.getByText("Notes for attempt-b", { exact: true })).toBeVisible();
+    await expect(button("Export this turn")).toHaveCount(1);
+    await use(button("Back to matches"));
+    await checkMatch(laterText, laterText.lastIndexOf(needle), "Match 3 of 4");
+    assert.deepEqual(history, [null, "older"]);
+    const pending = new Promise(resolve => { delay = resolve; });
+    await use(prev);
+    await pending;
+    if (phone) await use(button("Close")); else await page.keyboard.press("Escape");
+    await expect(preview).toBeHidden();
+    release();
+    await expect(phone ? result : field).toBeFocused();
+    empty = true;
+    await use(result);
+    await expect(preview.getByText("No matching saved messages.", { exact: true })).toBeVisible();
+    await expect(mark).toHaveCount(0);
+    await use(button("Browse turns"));
+    await expect(preview.getByText("Notes for last", { exact: true })).toBeVisible();
+    await use(button("Load older turns"));
+    await expect(preview.getByText("Notes for attempt-a", { exact: true })).toBeVisible();
+    await expect(preview.getByText("Notes for attempt-b", { exact: true })).toBeVisible();
+    await expect(button("Export this turn")).toHaveCount(1);
+    await use(button("Close"));
+    assert.equal(page.url(), url);
+    assert.equal(await field.inputValue(), query);
+    assert.equal(await page.evaluate(id => sessionStorage.getItem("codex-draft:" + id), current), draft);
+    assert.deepEqual(writes, []);
+  } finally { await page.close(); }
+}
+
+(async () => {
+  const browser = await (process.argv.includes("--webkit") ? webkit : chromium).launch();
+  try { for (const phone of [false, true]) await verify(browser, phone); }
+  finally { await browser.close(); }
+})().catch(error => { console.error(error); process.exitCode = 1; });
