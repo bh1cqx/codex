@@ -14,6 +14,7 @@ import {
   DEFAULT_HEADER,
   DEFAULT_VIEWER,
   reasoningPreview,
+  repeatedTurn,
   turnViewId,
   withinUpdateRange,
 } from "../../src/agents_web/daemon.js";
@@ -12662,7 +12663,11 @@ test("legacy search uses the exact attempt for a saved message and its deferred 
       }});
     else if (q.method === "thread/searchOccurrences") p.respond(q,page(hits));
     else if (q.method === "thread/turns/list") {
-      if (args.webToolOutput?.itemIds) {
+      if (args.cursor === "older") {
+        p.respond(q, {...page([attempt("south")], "earlier"), backwardsCursor: "south"});
+      } else if (args.cursor === "earlier") {
+        p.respond(q, {...page([turn("island"), turns.get("north")], "remaining"), backwardsCursor: "island"});
+      } else if (args.webToolOutput?.itemIds) {
         assert.equal(args.cursor,"north");
         assert.equal(args.limit,1);
         p.respond(q,{matchedTurn:true,data:[{turnId:id,item:{
@@ -12672,6 +12677,11 @@ test("legacy search uses the exact attempt for a saved message and its deferred 
         if (args.cursor === "west") {
           assert.equal(args.limit,2);
           p.respond(q,{...page([turn(id),turn("middle")],"after-middle"),backwardsCursor:"west"});
+        } else if (args.cursor === "island") {
+          assert.equal(args.limit, 1);
+          p.respond(q, {...page([turn("island")], "after-island"), backwardsCursor:"island"});
+        } else if (args.cursor === "after-island") {
+          p.respond(q, {...page([turn(id)]), backwardsCursor:"north"});
         } else {
           assert.equal(args.cursor,"after-middle");
           p.respond(q,{...page([turn(id)]),backwardsCursor:"east"});
@@ -12714,9 +12724,17 @@ test("legacy search uses the exact attempt for a saved message and its deferred 
   assert.equal(await client.locateTurn("one",id,"east",undefined,"missing"),false);
   turns.get("west").items[1].text = "A changed reply";
   assert.equal(await client.locateTurn("one",id,"west",undefined,itemId),false);
+  turns.get("east").items[0].content[0].text = "Changed surrounding exchange";
+  assert.equal(await client.locateTurn("one",id,"east",undefined,itemId),false);
   assert.equal(turnViewId(client.state.historyTurn),northView);
+  await client.loadOlderTurns();
+  assert.equal(turnViewId(client.state.historyTurn), northView);
+  await client.loadOlderTurns();
+  assert.equal(client.state.historyTurn, null);
+  const loadedNorth = client.loadedSearchTurn(hits[0]);
+  assert.equal(loadedNorth.items[0].content[0].text, "north");
   peer.close();
-  assert.equal(await client.locateTurn("one",id,"north",undefined,itemId),northView);
+  assert.equal(await client.locateTurn("one",id,"north",undefined,itemId),turnViewId(loadedNorth));
   assert.equal(await client.locateTurn("one",id,"unknown",undefined,itemId),false);
 });
 
@@ -12743,6 +12761,48 @@ test("an unavailable legacy search falls back for its current session", async (t
   reply=page([{turnId:"turn",itemId:"item",turnCursor:"anchor"}]);
   await assert.rejects(client.searchMessages("two","term",null,"agentMessage"),/author/);
   assert(!peer.messages.some(q=>q.method==="thread/items/read"));
+});
+
+test("only distinct search cursors mark a legacy turn ID ambiguous in its own session", async (t) => {
+  const current = turn("shared", [assistant("reply", "Same words")]);
+  const hit = anchor => ({
+    turnId: current.id, itemId: "reply", turnCursor: anchor, role: "assistant",
+    snippet: "Same words", snippetMatchRange: { start: 0, end: 4 },
+  });
+  let hits = [hit("latest"), hit("latest")];
+  const { client } = await fixture(t, (peer, request) => {
+    if (request.method === "thread/resume") {
+      peer.respond(request, {
+        thread: row(request.params.threadId, 1, { historyMode: "legacy" }),
+        initialTurnsPage: { ...page([current]), backwardsCursor: "latest" },
+      });
+    } else if (request.method === "thread/searchOccurrences") peer.respond(request, page(hits));
+    else if (request.method === "thread/turns/list") {
+      peer.respond(request, { ...page([current]), backwardsCursor: request.params.cursor });
+    } else return false;
+    return true;
+  });
+  await client.openThread("one");
+  const original = client.state.turns;
+  await client.searchMessages("one", "same", null);
+  assert.equal(client.state.turns, original);
+  assert.equal(repeatedTurn(original[0]), false);
+  hits = [hit("previous")];
+  await client.searchMessages("one", "same", "next-page");
+  assert.equal(client.searchHistoryKey(client.state.turns), client.searchHistoryKey(original));
+  assert.equal(repeatedTurn(client.state.turns[0]), true);
+  assert.equal(turnViewId(client.state.turns[0]), "shared");
+  await client.locateTurn("one", "shared", "previous", undefined, "reply");
+  assert.equal(repeatedTurn(client.state.historyTurn), true);
+  await client.locateTurn("one", "shared", "latest", undefined, "reply");
+  assert.equal(client.state.historyTurn, null);
+  assert.equal(repeatedTurn(client.state.turns[0]), true);
+  await assert.rejects(client.requireUniqueTurn("one", "shared"), /multiple attempts/);
+  await client.openThread("two");
+  hits = [hit("latest")];
+  await client.searchMessages("two", "same", null);
+  assert.equal(client.isRepeatedTurn("shared"), false);
+  assert.equal(repeatedTurn(client.state.turns[0]), false);
 });
 
 test("historical search jumps validate the inclusive cursor, preserve the live suffix, and discard stale owners", async (t) => {
