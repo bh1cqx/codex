@@ -1716,7 +1716,9 @@ export function installFilePreview({
   panel.addEventListener("pointerdown", () => { tabRange = null; }, true);
   panel.addEventListener("input", () => { tabRange = null; });
   panel.addEventListener("focusin", ({ target, relatedTarget }) => {
-    if (!panel.contains(relatedTarget)) tabRange = null;
+    // Focus returns from browser chrome with no previous control in the page.
+    if (relatedTarget && relatedTarget !== document.body && !panel.contains(relatedTarget))
+      tabRange = null;
     // Focusing a text field can replace the page selection with the field's own text.
     if (target.matches("input:not([type=checkbox]), textarea")) return;
     const withinActions = fileActions.contains(target) &&
@@ -2185,6 +2187,7 @@ export function installFilePreview({
       if (changedLimit || force) return refresh();
       return rendered;
     }
+    tabRange = null;
     controller?.abort();
     resetImageSize();
     const job = new AbortController();
@@ -2347,6 +2350,7 @@ export function installFilePreview({
     return firstRead;
   }
   function close() {
+    tabRange = null;
     controller?.abort();
     resetImageSize();
     owner = ownerCheck = null;
