@@ -2236,6 +2236,11 @@ pub type ThreadTurnsListResponse = ThreadTurnsListPage<Vec<ThreadTurnsListTurn>>
 #[ts(rename = "ThreadTurnsListResponse", export_to = "v2/", concrete(Rows = Rows))]
 pub struct ThreadTurnsListPage<Rows> {
     pub data: Rows,
+    /// Whether saved review-mode items occur in this history. A newest-first,
+    /// one-turn `notLoaded` page may omit this when older context is unknown.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub has_review_history: Option<bool>,
     /// Opaque revision of the thread's persisted items. Available on
     /// `notLoaded` pages and eligible local experimental `summary` pages.
     ///
