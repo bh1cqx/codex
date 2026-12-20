@@ -483,7 +483,12 @@ fn invalid_cursor(cursor: &str) -> ThreadStoreError {
 
 fn searchable_message(item: &ThreadItemPayload) -> Option<(ThreadSearchRole, Cow<'_, str>)> {
     match item {
-        ThreadItemPayload::UserMessage { content, .. } => {
+        ThreadItemPayload::UserMessage {
+            client_id, content, ..
+        } => {
+            if codex_app_server_protocol::is_stream_retry_input(client_id.as_deref(), content) {
+                return None;
+            }
             let mut text_parts = content
                 .iter()
                 .filter_map(|input| match input {
@@ -824,6 +829,20 @@ mod tests {
                 (offset, offset + 4)
             );
         }
+    }
+
+    #[test]
+    fn only_the_recognized_retry_carrier_is_hidden_from_search() {
+        let client_id = "6240cce9-31cd-4f1c-8e04-aef801c07914";
+        let text = format!(
+            "[Codex stream retry {client_id}]\nStop unless the local recovery hook admits this retry."
+        );
+        let mut message = serde_json::json!({"type":"userMessage","id":"user","clientId":client_id,"content":[{"type":"text","text":text,"text_elements":[]}]});
+        let carrier = serde_json::from_value(message.clone()).unwrap();
+        assert!(super::searchable_message(&carrier).is_none());
+        message["clientId"] = serde_json::Value::Null;
+        let ordinary = serde_json::from_value(message).unwrap();
+        assert_eq!(super::searchable_message(&ordinary).unwrap().1, text);
     }
 
     #[test]
