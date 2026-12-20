@@ -188,6 +188,9 @@ async function check(browser, phone) {
     await panel.getByText("No matches", { exact: true }).waitFor();
     const matchCase = panel.getByRole("checkbox", { name: "Match case", exact: true });
     const wholeWords = panel.getByRole("checkbox", { name: "Whole words", exact: true });
+    const perFile = panel.getByRole("checkbox", { name: "One match per file" });
+    const nextFile = panel.getByRole("button", { name: "Next matching file", exact: true });
+    const prevFile = panel.getByRole("button", { name: "Previous matching file", exact: true });
     const lineScope = panel.getByRole("combobox", { name: "Lines to search" });
     const searchLines = async (label) => {
       await lineScope.focus();
@@ -285,18 +288,38 @@ async function check(browser, phone) {
     await hit(longFile, "AbCdEf", "oldLine", 12, "1 of 1000+");
     await query.press("Shift+Enter");
     await hit(longFile, "AbCdEf", "oldLine", 12, "1000 of 1000+");
+    await toggle(perFile);
+    await hit(longFile, "AbCdEf", "oldLine", 12, "1 of 2 files", perFile);
+    edit(latest.diff.replace("Before AbCdEf", "before-check").replace("After abcdef", "after-check"));
+    await hit(longFile, "AbCdEf", "oldLine", 12, "1 of 1 file", perFile);
+    edit(latest.diff);
+    await hit(longFile, "AbCdEf", "oldLine", 12, "1 of 2 files", perFile);
+    await act(nextFile);
+    await hit("second.txt", "AbCdEf", "oldLine", 12, "2 of 2 files", null);
+    await query.press("Enter");
+    await hit(longFile, "AbCdEf", "oldLine", 12, "1 of 2 files");
+    await act(prevFile);
+    await hit("second.txt", "AbCdEf", "oldLine", 12, "2 of 2 files", null);
+    await query.press("Shift+Enter");
+    await hit(longFile, "AbCdEf", "oldLine", 12, "1 of 2 files");
     await searchLines("Added lines");
-    await hit(longFile, "abcdef", "newLine", 30, "1 of 1000+", lineScope);
+    await hit(longFile, "abcdef", "newLine", 30, "1 of 2 files · raw patches skipped", lineScope);
+    await toggle(perFile);
+    await hit(longFile, "abcdef", "newLine", 30, "1 of 1000+", perFile);
     const currentFile = panel.getByRole("checkbox", { name: "Current file only" });
     await choose("second.txt");
     await toggle(currentFile);
     await hit("second.txt", "abcdef", "newLine", 30, "1 of 1", currentFile);
     await searchLines("Removed lines");
     await hit("second.txt", "AbCdEf", "oldLine", 12, "1 of 1", lineScope);
+    await toggle(perFile);
+    await hit("second.txt", "AbCdEf", "oldLine", 12, "1 of 1 file", perFile);
+    assert(await nextFile.isDisabled() && await prevFile.isDisabled());
     await choose(paths[1]);
     await panel.getByText("No matches", { exact: true }).waitFor();
     await choose("second.txt");
-    await hit("second.txt", "AbCdEf", "oldLine", 12, "1 of 1", null);
+    await hit("second.txt", "AbCdEf", "oldLine", 12, "1 of 1 file", null);
+    await toggle(perFile);
     const fileMenu = page.locator("#diff-files-toggle");
     if (await fileMenu.isVisible() && await fileMenu.getAttribute("aria-expanded") !== "true")
       await act(fileMenu);
@@ -313,14 +336,16 @@ async function check(browser, phone) {
       await act(menu);
     await act(page.locator("#diff-all"));
     await show();
+    assert(!(await perFile.isChecked()));
+    assert(await panel.getByRole("button", {name: "Next match", exact: true}).isVisible());
     await query.fill(needle.toUpperCase());
-    await panel
-      .getByText("1 of 2 in loaded changes", { exact: true })
-      .waitFor();
+    await panel.getByText("1 of 2 in loaded changes", { exact: true }).waitFor();
+    await toggle(perFile);
+    await panel.getByText("1 of 2 files in loaded changes", { exact: true }).waitFor();
     assert.equal(reads.length, 1);
     deliverEarlier();
     await page.waitForFunction(() =>
-      / of 3$/.test(document.querySelector("#diff-find-count").textContent),
+      / of 3 files$/.test(document.querySelector("#diff-find-count").textContent),
     );
     assert.equal(reads.length, 1);
     assert.equal(new URL(page.url()).searchParams.has("query"), false);
