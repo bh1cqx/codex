@@ -116,6 +116,8 @@ import {
   installNavigator,
   literalSearchRanges,
   indexedMessageMatches,
+  savedMarkdownMatches,
+  savedExcerptMatches,
   localDateLabel,
   localTimeLabel,
   loadedMessageMatch,
@@ -11921,7 +11923,8 @@ function messageSearchText(article, nodes, outline = false) {
         text += node.data;
         previousBlock = block;
       } else if (node.nodeType === Node.ELEMENT_NODE && !node.matches(excluded)) {
-        collect(node, node.matches(blockSelector) ? node : block);
+        if (!user && node.tagName === "BR") text += "\n";
+        else collect(node, node.matches(blockSelector) ? node : block);
       }
     }
   }
@@ -11929,10 +11932,26 @@ function messageSearchText(article, nodes, outline = false) {
   return text;
 }
 
-function highlightSearchHit(
-  article,
-  { range, occurrence = 0, loadedQuery, indexedQuery },
-) {
+function nthSearchMatch(matches, occurrence) {
+  for (let i = 0; i < occurrence; i++) if (matches.next().done) return;
+  return matches.next().value;
+}
+
+function savedFollowupMatch(text, point) {
+  const item = client.loadedSearchTurn(point)?.items.find(row => row.id === point.itemId);
+  if (item?.type !== "agentMessage" || !item.text?.includes(":codex-followup[")) return;
+  // The daemon searches the ordinary Markdown, including the directive's stored prompt.
+  const plain = messageSearchText(markdown(item.text));
+  const match = nthSearchMatch(savedMarkdownMatches(plain, point.indexedQuery), point.occurrence);
+  if (!match || !savedExcerptMatches(plain, match.start, match.end, point.title, point.range, true)) return;
+  const before = followupLabels(plain.slice(0, match.start));
+  const value = plain.slice(match.start, match.end);
+  const after = followupLabels(plain.slice(match.end));
+  if (before + value + after === text) return { start: before.length, end: before.length + value.length };
+}
+
+function highlightSearchHit(article, point, verifyExcerpt) {
+  const { title, range, occurrence = 0, loadedQuery, indexedQuery } = point;
   CSS.highlights?.delete("conversation-find");
   if (
     (!loadedQuery && !indexedQuery) ||
@@ -11948,12 +11967,11 @@ function highlightSearchHit(
     if (!match) return;
     ({ start, end } = match);
   } else {
-    const matches = indexedMessageMatches(text, indexedQuery);
-    let match;
-    for (let i = 0; i <= occurrence; i++) {
-      match = matches.next().value;
-      if (!match) return;
-    }
+    const markdown = verifyExcerpt && article.dataset.itemType === "agentMessage";
+    let match = nthSearchMatch(markdown ? savedMarkdownMatches(text, indexedQuery) : indexedMessageMatches(text, indexedQuery), occurrence);
+    if (verifyExcerpt && (!match || !savedExcerptMatches(text, match.start, match.end, title, range, markdown)))
+      match = savedFollowupMatch(text, point);
+    if (!match) return;
     ({ start, end } = match);
   }
   const first = nodes.find((x) => x.start + x.node.length > start),
@@ -11978,6 +11996,7 @@ async function jumpToTurn(id, point, valid = () => true, close = () => {}) {
     point.turnCursor,
     active,
     point.itemId,
+    point.searchRole,
   );
   if (!found || !active()) return false;
   const viewId = typeof found === "string" ? found : point.turnId;
@@ -11999,8 +12018,9 @@ async function jumpToTurn(id, point, valid = () => true, close = () => {}) {
         `[data-turn-start="${CSS.escape(viewId)}"]`,
       );
   if (!dest) return false;
-  const target = highlightSearchHit(dest, point);
-  if (point.turnCursor && state.thread.historyMode === "legacy" && !target) return false;
+  const savedLegacy = point.turnCursor && state.thread.historyMode === "legacy";
+  const target = highlightSearchHit(dest, point, savedLegacy);
+  if (savedLegacy && !target) return false;
   close();
   $("messages")
     .querySelector("[data-catchup-target]")
