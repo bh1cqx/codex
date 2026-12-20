@@ -1110,30 +1110,8 @@ impl ThreadRequestProcessor {
         let thread_id = ThreadId::from_string(&params.thread_id)
             .map_err(|err| invalid_request(format!("invalid thread id: {err}")))?;
         let page = if self.turns_history_mode(thread_id).await? == ThreadHistoryMode::Paginated {
-            let store = self
-                .local_store()
-                .ok_or_else(|| unsupported_thread_store_operation("thread/turns/messages"))?;
-            let shells = self
-                .paginated_thread_turns_page(
-                    thread_id,
-                    params.cursor,
-                    params.limit,
-                    params.sort_direction,
-                    TurnItemsView::NotLoaded,
-                    None,
-                )
-                .await?;
-            let mut data: Vec<ThreadMessageTurn> =
-                shells.data.into_iter().map(|row| row.turn.into()).collect();
-            store
-                .read_turn_messages(thread_id, &mut data)
-                .await
-                .map_err(paginated_history_list_error)?;
-            ThreadTurnsMessagesResponse {
-                data,
-                next_cursor: shells.next_cursor,
-                backwards_cursor: shells.backwards_cursor,
-            }
+            self.paginated_turn_messages(thread_id, params, self.local_store())
+                .await?
         } else {
             let turns = self.legacy_turns_for_page(thread_id).await?;
             let page = paginate_thread_turns(
@@ -1153,6 +1131,42 @@ impl ThreadRequestProcessor {
             }
         };
         Ok(Some(page.into()))
+    }
+
+    async fn paginated_turn_messages(
+        &self,
+        thread_id: ThreadId,
+        params: ThreadTurnsMessagesParams,
+        local: Option<&LocalThreadStore>,
+    ) -> Result<ThreadTurnsMessagesResponse, JSONRPCErrorError> {
+        let view = if local.is_some() {
+            TurnItemsView::NotLoaded
+        } else {
+            TurnItemsView::Full
+        };
+        let page = self
+            .paginated_thread_turns_page(
+                thread_id,
+                params.cursor,
+                params.limit,
+                params.sort_direction,
+                view,
+                None,
+            )
+            .await?;
+        let mut data: Vec<ThreadMessageTurn> =
+            page.data.into_iter().map(|row| row.turn.into()).collect();
+        if let Some(store) = local {
+            store
+                .read_turn_messages(thread_id, &mut data)
+                .await
+                .map_err(paginated_history_list_error)?;
+        }
+        Ok(ThreadTurnsMessagesResponse {
+            data,
+            next_cursor: page.next_cursor,
+            backwards_cursor: page.backwards_cursor,
+        })
     }
 
     pub(super) fn local_store(&self) -> Option<&LocalThreadStore> {
