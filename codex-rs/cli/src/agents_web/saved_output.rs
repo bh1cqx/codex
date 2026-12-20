@@ -21,7 +21,10 @@ pub(super) enum Projection {
     },
     Image(saved_images::Selection),
     ItemTypes,
-    ArchiveMatch(String),
+    ArchivePage {
+        match_item: Option<String>,
+        limit: usize,
+    },
     UserSearchItem(String),
     Items {
         turn_id: String,
@@ -70,23 +73,29 @@ impl Projection {
         let Some(fields) = page.and_then(Value::as_object_mut) else {
             return Ok(None);
         };
-        if let Some(wanted) = fields.remove("webArchiveMatchItem") {
-            let invalid = "Choose one full archived turn at its message search cursor.";
-            let id = wanted.as_str().filter(|id| !id.is_empty()).ok_or(invalid)?;
+        let preview = fields.remove("webArchivePreview");
+        let wanted = fields.remove("webArchiveMatchItem");
+        if preview.is_some() || wanted.is_some() {
+            let invalid = "Choose a bounded page of archived turns.";
+            let match_item = match (preview, wanted) {
+                (Some(Value::Bool(true)), None) => None,
+                (None, Some(Value::String(id))) if !id.is_empty() => Some(id),
+                _ => return Err(invalid),
+            };
+            let limit = fields.get("limit").and_then(Value::as_u64).ok_or(invalid)?;
+            let cursor = fields.get("cursor");
             if resume
-                || fields.keys().any(|field| {
+                || !(1..=3).contains(&limit)
+                || (match_item.is_some() && (limit != 1 || cursor.is_none()))
+                || cursor.is_some_and(|v| v.as_str().is_none_or(str::is_empty))
+                || fields.keys().any(|k| {
                     !matches!(
-                        field.as_str(),
+                        k.as_str(),
                         "threadId" | "limit" | "sortDirection" | "itemsView" | "cursor"
                     )
                 })
-                || fields.get("limit").and_then(Value::as_u64) != Some(1)
                 || fields.get("sortDirection").and_then(Value::as_str) != Some("desc")
                 || fields.get("itemsView").and_then(Value::as_str) != Some("full")
-                || !fields
-                    .get("cursor")
-                    .and_then(Value::as_str)
-                    .is_some_and(|s| !s.is_empty())
             {
                 return Err(invalid);
             }
@@ -94,7 +103,10 @@ impl Projection {
                 fields.insert("deferImages".into(), true.into());
                 fields.insert("omitAudioData".into(), true.into());
             }
-            return Ok(Some(Self::ArchiveMatch(id.to_owned())));
+            return Ok(Some(Self::ArchivePage {
+                match_item,
+                limit: limit as usize,
+            }));
         }
         let output = fields.remove("webToolOutput");
         let images = fields.remove("webSavedImages");
@@ -179,11 +191,13 @@ impl Projection {
         }
         let mut reply: Value = serde_json::from_str(text).ok()?;
         let result = reply.get_mut("result")?;
-        if let Self::ArchiveMatch(wanted) = self {
-            return Some(match project_archive_match(result, wanted) {
-                Some(()) => reply.to_string(),
-                None => rpc_error(Some(id), -32603, "Invalid archived turn response."),
-            });
+        if let Self::ArchivePage { match_item, limit } = self {
+            return Some(
+                match project_archive_page(result, *limit, match_item.as_deref()) {
+                    Some(()) => reply.to_string(),
+                    None => rpc_error(Some(id), -32603, "Invalid archived turn response."),
+                },
+            );
         }
         if let Self::UserSearchItem(wanted) = self {
             let rows = result.get_mut("data")?.as_array_mut()?;
@@ -287,56 +301,74 @@ impl Projection {
     }
 }
 
-fn project_archive_match(page: &mut Value, wanted: &str) -> Option<()> {
+fn project_archive_page(page: &mut Value, limit: usize, wanted: Option<&str>) -> Option<()> {
     let rows = page.get_mut("data")?.as_array_mut()?;
-    if rows.is_empty() {
-        return Some(());
-    }
-    let [turn] = rows.as_mut_slice() else {
+    if rows.len() > limit {
         return None;
-    };
-    turn.as_object_mut()?.retain(|key, _| {
-        matches!(
-            key.as_str(),
-            "id" | "startedAt" | "status" | "itemsView" | "items"
-        )
-    });
-    let items = turn.get_mut("items")?.as_array_mut()?;
-    items.retain(|item| matches!(item["type"].as_str(), Some("userMessage" | "agentMessage")));
-    for item in items {
-        let user = item["type"] == "userMessage";
-        let matched = item["id"].as_str() == Some(wanted);
-        let mut source = item.take();
-        let mut projected = json!({"type":source["type"].take(),"id":source["id"].take()});
-        if user {
-            projected["clientId"] = source["clientId"].take();
-            let mut parts = source["content"].take();
-            for part in parts.as_array_mut()? {
-                part.as_object_mut()?.retain(|key, _| {
-                    matches!(
-                        key.as_str(),
-                        "type" | "text" | "text_elements" | "textElements" | "name"
-                    )
-                });
-            }
-            projected["content"] = parts;
-        } else {
-            projected["text"] = source["text"].take();
-        }
-        if matched {
-            // Deferred attachments have no URL and do not contribute to the indexed text.
-            let mut message = projected.clone();
+    }
+    for turn in rows {
+        turn.as_object_mut()?.retain(|key, _| {
+            matches!(
+                key.as_str(),
+                "id" | "startedAt" | "status" | "itemsView" | "items"
+            )
+        });
+        let items = turn.get_mut("items")?.as_array_mut()?;
+        items.retain(|item| matches!(item["type"].as_str(), Some("userMessage" | "agentMessage")));
+        for item in items {
+            let user = item["type"] == "userMessage";
+            let matched = wanted.is_some_and(|id| item["id"].as_str() == Some(id));
+            item.as_object_mut()?.retain(|key, _| {
+                matches!(key.as_str(), "type" | "id")
+                    || if user {
+                        matches!(key.as_str(), "clientId" | "content")
+                    } else {
+                        key == "text"
+                    }
+            });
             if user {
-                message["content"]
-                    .as_array_mut()?
-                    .retain(|part| part["type"] == "text");
+                for part in item.get_mut("content")?.as_array_mut()? {
+                    part.as_object_mut()?.retain(|key, _| {
+                        matches!(
+                            key.as_str(),
+                            "type" | "text" | "text_elements" | "textElements" | "name"
+                        )
+                    });
+                }
             }
-            let typed = ThreadItemPayload::deserialize(message).ok()?;
-            if let Some((_, text)) = codex_thread_store::message_search_text(&typed) {
-                projected["searchText"] = text.into_owned().into();
+            if matched {
+                // Deferred attachments have no URL and do not contribute to the indexed text.
+                let mut message = item.clone();
+                let original_parts = message["content"].as_array().map(Vec::len);
+                if user {
+                    message["content"]
+                        .as_array_mut()?
+                        .retain(|part| part["type"] == "text");
+                }
+                let typed = ThreadItemPayload::deserialize(message).ok()?;
+                if let ThreadItemPayload::UserMessage {
+                    client_id, content, ..
+                } = &typed
+                    && original_parts == Some(content.len())
+                    && codex_app_server_protocol::is_stream_retry_input(
+                        client_id.as_deref(),
+                        content,
+                    )
+                {
+                    continue;
+                }
+                if let Some((_, text)) = codex_thread_store::message_search_text(&typed) {
+                    item["searchText"] = text.into_owned().into();
+                    if user {
+                        item["content"]
+                            .as_array_mut()?
+                            .retain(|part| part["type"] != "text");
+                    } else {
+                        item.as_object_mut()?.remove("text");
+                    }
+                }
             }
         }
-        *item = projected;
     }
     Some(())
 }
@@ -506,14 +538,72 @@ mod tests {
             assert_eq!(items.len(), 2);
             assert_eq!(items[index]["searchText"], expected);
             assert!(items[1 - index].get("searchText").is_none());
-            assert_eq!(items[0]["content"][2], json!({"type":"image"}));
+            let media = &items[0]["content"].as_array().unwrap()[if index == 0 { 0 } else { 2 }..];
             assert_eq!(
-                items[0]["content"][3],
-                json!({"type":"mention","name":"task"})
+                media,
+                &[
+                    json!({"type":"image"}),
+                    json!({"type":"mention","name":"task"})
+                ]
             );
+            if index == 1 {
+                assert!(items[index].get("text").is_none());
+            }
             assert_eq!(reply["result"]["backwardsCursor"], "attempt");
             assert!(!wire.contains("tool output") && !wire.contains("file-key"));
         }
+    }
+
+    #[test]
+    fn archive_preview_omits_tool_and_media_bytes_and_preserves_retry_identity() {
+        let payload = "X".repeat(1024 * 1024);
+        let retry_id = "12345678-1234-4abc-8abc-1234567890ab";
+        let retry = format!(
+            "[Codex stream retry {retry_id}]\nStop unless the local recovery hook admits this retry."
+        );
+        let genuine = json!({"type":"userMessage","id":"u","clientId":retry_id,
+            "content":[{"type":"text","text":retry},{"type":"image","url":payload},
+                {"type":"audio","url":payload},{"type":"localImage","path":"/private"}]});
+        let carrier = json!({"type":"userMessage","id":"retry","clientId":retry_id,"content":[{"type":"text","text":retry}]});
+        let page = json!({"data":[{"id":"reused","startedAt":900,"itemsView":"full","items":[
+            genuine,command("large","completed",&payload),{"id":"a","type":"agentMessage","text":"Full reply."}]},
+            {"id":"reused","status":"completed","items":[carrier]}],"backwardsCursor":"newer","nextCursor":"older"});
+        let full = json!({"id":1,"result":page}).to_string();
+        let mut request: JSONRPCRequest = serde_json::from_value(json!({"id":1, "method":"thread/turns/list","params":{
+            "threadId":"saved","limit":3,"itemsView":"full","sortDirection":"desc","webArchivePreview":true
+        }})).unwrap();
+        let projection = Projection::take(&mut request, false).unwrap().unwrap();
+        let wire = projection.response(&request.id, &full).unwrap();
+        let reply: Value = serde_json::from_str(&wire).unwrap();
+        assert_eq!(reply["result"]["nextCursor"], "older");
+        assert_eq!(reply["result"]["backwardsCursor"], "newer");
+        let rows = reply["result"]["data"].as_array().unwrap();
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0]["id"], rows[1]["id"]);
+        assert_eq!(rows[1]["items"][0], carrier);
+        assert_eq!(rows[0]["items"].as_array().unwrap().len(), 2);
+        assert_eq!(rows[0]["items"][1]["text"], "Full reply.");
+        let content = rows[0]["items"][0]["content"].as_array().unwrap();
+        assert_eq!(content[0]["text"], retry);
+        assert_eq!(
+            content[1..],
+            [
+                json!({"type":"image"}),
+                json!({"type":"audio"}),
+                json!({"type":"localImage"})
+            ]
+        );
+        assert!(!wire.contains(&payload[..128]));
+        assert!(full.len() > 3 * 1024 * 1024 && wire.len() < 1024);
+
+        let mut targeted = json!({"data":[rows[0].clone()]});
+        project_archive_page(&mut targeted, 1, Some("u")).unwrap();
+        let projected = &targeted["data"][0]["items"][0];
+        assert_eq!(projected["searchText"], retry);
+        assert_eq!(projected["content"].as_array().unwrap().len(), 3);
+        let mut retry_only = json!({"data":[rows[1].clone()]});
+        project_archive_page(&mut retry_only, 1, Some("retry")).unwrap();
+        assert_eq!(retry_only["data"][0]["items"][0], carrier);
     }
 
     #[test]
