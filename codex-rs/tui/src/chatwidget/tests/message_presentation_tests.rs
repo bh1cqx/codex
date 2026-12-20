@@ -11,6 +11,7 @@ fn item(id: &str, text: &str, phase: Option<MessagePhase>) -> AppServerThreadIte
         memory_citation: None,
         delivery: None,
         questions: None,
+        intelligent_ui: None,
     }
 }
 
