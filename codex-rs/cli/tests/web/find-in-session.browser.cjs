@@ -767,6 +767,10 @@ async function savedLegacyAttempts(browser) {
     await rows.first().click();
     await dialog.getByText("This search result changed. Search again.").waitFor();
     assert.deepEqual(await page.evaluate(() => [...(CSS.highlights.get("conversation-find") ?? [])].map(r => r.toString())), []);
+    await dialog.getByRole("button", { name: "Search again" }).click();
+    await rows.first().filter({ hasText: "was inserted" }).waitFor();
+    assert.equal(await query.inputValue(), "cobalt");
+    assert.equal(await author.inputValue(), "agentMessage");
     await query.fill("shorebird");
     await rows.filter({ hasText: "shorebird" }).click();
     await dialog.waitFor({ state: "hidden" });
