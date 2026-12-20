@@ -1196,6 +1196,7 @@ async fn directory_filters_match_names_before_paging_and_preserve_native_spellin
         .json::<Value>()
         .await?;
     assert_eq!(all["page"]["filter"], "");
+    assert_eq!(all["page"]["kind"], "");
     assert!(
         !all["entries"]
             .as_array()
@@ -1262,6 +1263,96 @@ async fn directory_filters_match_names_before_paging_and_preserve_native_spellin
     Ok(())
 }
 
+#[tokio::test]
+async fn directory_type_and_name_filters_apply_before_paging() -> anyhow::Result<()> {
+    let fixture = Fixture::new().await?;
+    let dir = fixture.home.path().join("entries");
+    fs::create_dir(&dir)?;
+    let folder = "field folder";
+    fs::create_dir(dir.join(folder))?;
+    fs::write(dir.join("other"), [])?;
+    for n in 0..=DIRECTORY_ENTRIES {
+        fs::write(dir.join(format!("field-{n:03}")), [])?;
+    }
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(folder, dir.join("field link"))?;
+        std::os::unix::fs::symlink("missing", dir.join("field broken"))?;
+    }
+    let request = |kind: &str| {
+        fixture
+            .post("preview", &dir)
+            .header("X-Codex-Folder-Kind", kind)
+            .header("X-Codex-Folder-Filter", URL_SAFE_NO_PAD.encode("FIELD"))
+    };
+    let read = |kind, cursor: String| {
+        let request = request(kind).header("X-Codex-Folder-Page", cursor);
+        async move {
+            request
+                .send()
+                .await?
+                .error_for_status()?
+                .json::<Value>()
+                .await
+        }
+    };
+    let first = read("file", "first".into()).await?;
+    assert_eq!(first["page"]["kind"], "file");
+    assert_eq!(first["page"]["total"], DIRECTORY_ENTRIES + 1);
+    assert_eq!(
+        first["entries"].as_array().unwrap().len(),
+        DIRECTORY_ENTRIES
+    );
+    assert!(
+        first["entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|row| row["kind"] == "file")
+    );
+    let last = read("file", first["page"]["next"].as_str().unwrap().into()).await?;
+    assert_eq!(last["page"]["offset"], DIRECTORY_ENTRIES);
+    assert_eq!(
+        last["entries"],
+        json!([{"name": format!("field-{DIRECTORY_ENTRIES:03}"), "kind": "file"}])
+    );
+    assert_eq!(
+        read("file", last["page"]["previous"].as_str().unwrap().into()).await?,
+        first
+    );
+
+    let folders = request("directory")
+        .send()
+        .await?
+        .error_for_status()?
+        .json::<Value>()
+        .await?;
+    assert_eq!(folders["page"]["kind"], "directory");
+    assert_eq!(folders["page"]["total"], 1);
+    assert_eq!(
+        folders["entries"],
+        json!([{"name":folder, "kind":"directory"}])
+    );
+    #[cfg(unix)]
+    {
+        let links = read("symlink", "first".into()).await?;
+        assert_eq!(links["page"]["total"], 2);
+        assert_eq!(
+            links["entries"],
+            json!([
+                {"name":"field broken", "kind":"symlink"}, {"name":"field link", "kind":"symlink"}
+            ])
+        );
+    }
+    for invalid in [
+        request("unknown"),
+        request("file").header("X-Codex-Folder-Kind", "directory"),
+    ] {
+        assert_eq!(invalid.send().await?.status(), StatusCode::BAD_REQUEST);
+    }
+    Ok(())
+}
+
 #[cfg(unix)]
 #[tokio::test]
 async fn folder_pages_distinguish_native_names_with_the_same_display_text() -> anyhow::Result<()> {
@@ -1291,6 +1382,14 @@ async fn folder_pages_distinguish_native_names_with_the_same_display_text() -> a
         first["entries"][0],
         json!({"name":"z�","kind":"unavailable"})
     );
+    let directories = read("first")
+        .header("X-Codex-Folder-Kind", "directory")
+        .send()
+        .await?
+        .error_for_status()?
+        .json::<Value>()
+        .await?;
+    assert_eq!(directories["entries"], json!([first["entries"][0]]));
     assert_eq!(
         first["entries"][DIRECTORY_ENTRIES - 1],
         json!({"name":"bad�","kind":"file"})
