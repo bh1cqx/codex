@@ -661,6 +661,7 @@ async function repeatedAttempts(browser) {
 
 async function savedLegacyAttempts(browser) {
   const page = await browser.newPage();
+  page.setDefaultTimeout(6000);
   const owner = { ...first, historyMode: "legacy" };
   const reply = "Cobalt tide. COBALT reef.";
   const attempts = ["First buoy", "Middle buoy", "Recent buoy"].map((label) => ({
@@ -671,28 +672,66 @@ async function savedLegacyAttempts(browser) {
       { id: "answer", type: "agentMessage", phase: "final_answer", text: reply },
     ],
   }));
+  const landing = turn("landing", "Weather log");
+  const submerged = ["North drift", "South drift"].map(label => ({
+    ...turn("submerged", "Quartz glint."),
+    items: [
+      { id: "opening", type: "userMessage", content: [{ type: "text", text: label }] },
+      { id: "answer", type: "agentMessage", phase: "final_answer", text: "Quartz glint." },
+    ],
+  }));
+  const followup = turn("chart", 'Salt. :codex-followup[SALT label]{prompt="hidden salt"} After salt.');
+  const shore = turn("shore", 'Map. :codex-followup[Read log]{prompt="Trace the earlier passage near the crossing markers."} A **shorebird** landed.');
+  const records = [...attempts, ...submerged, followup, shore];
+  const filler = Array.from({ length: 40 }, (_, n) => turn(`entry-${n}`, "Observations from the crossing. ".repeat(20)));
+  const history = [...submerged, followup, shore, attempts[0], attempts[1], ...filler, landing, attempts[2]];
   const calls = [];
+  function turnsPage(params) {
+    const ordered = params.sortDirection === "asc" ? history : history.toReversed();
+    const anchor = t => records.includes(t) ? `at-${records.indexOf(t)}` : t.id;
+    const start = params.cursor ? ordered.findIndex(t => anchor(t) === params.cursor.replace(/^after:/, "")) +
+      Number(params.cursor.startsWith("after:")) : 0;
+    assert(start >= 0);
+    const page = ordered.slice(start, start + params.limit);
+    return {
+      data: params.itemsView === "notLoaded" ? page.map(t => ({ ...t, items: [], itemsView: "notLoaded" })) : page,
+      backwardsCursor: page.length ? anchor(page[0]) : null,
+      nextCursor: start + page.length < ordered.length ? `after:${anchor(page.at(-1))}` : null,
+    };
+  }
   try {
     await fixture([owner.id], ({ id, method, params, peer }) => {
       const send = result => peer.send(JSON.stringify({ id, result }));
       if (method === "thread/resume" || method === "thread/read") {
-        send({ thread: owner, initialTurnsPage: { data: attempts.slice(-1), backwardsCursor: "at-2", nextCursor: "previous" } });
+        send({
+          thread: params.includeTurns ? { ...owner, turns: history } : owner,
+          ...(params.initialTurnsPage && { initialTurnsPage: turnsPage(params.initialTurnsPage) }),
+        });
       } else if (method === "thread/searchOccurrences") {
         calls.push(params);
         assert.equal(params.role, "assistant");
-        const hits = attempts.flatMap((t, n) => Array.from(reply.matchAll(/cobalt/gi), match => ({
-          turnId: t.id, itemId: "answer", role: "assistant", turnCursor: `at-${n}`,
-          snippet: reply, snippetMatchRange: { start: match.index, end: match.index + 6 },
-        })));
-        send(params.cursor ? { data: hits.slice(3), nextCursor: null } : { data: hits.slice(0, 3), nextCursor: "second" });
-      } else if (method === "thread/turns/list" && /^at-\d$/.test(params.cursor)) {
-        assert.equal(params.limit, 1);
-        send({ data: [attempts[Number(params.cursor.slice(3))]], backwardsCursor: params.cursor, nextCursor: null });
-      } else return false;
+        const hits = records.flatMap((t, n) => {
+          const item = t.items.at(-1);
+          const text = item.text.replaceAll("**", "");
+          return Array.from(text.matchAll(new RegExp(params.searchTerm, "gi")), match => {
+            const clip = Math.max(0, match.index - 48);
+            const start = match.index - clip + (clip ? 4 : 0);
+            return {
+              turnId: t.id, itemId: item.id, role: "assistant", turnCursor: `at-${n}`,
+              snippet: (clip ? "... " : "") + text.slice(clip),
+              snippetMatchRange: { start, end: start + match[0].length },
+            };
+          });
+        });
+        send(params.searchTerm === "cobalt" && !params.cursor
+          ? { data: hits.slice(0, 3), nextCursor: "second" } : { data: params.cursor ? hits.slice(3) : hits, nextCursor: null });
+      } else if (method === "thread/turns/list") send(turnsPage(params));
+      else return false;
       return true;
     })(page);
     await page.goto(origin + "/?thread=" + owner.id + "#token=test");
     await page.locator("#messages").getByText("Recent buoy", { exact: true }).waitFor();
+    assert.equal(await page.locator("#messages").getByText("South drift", { exact: true }).count(), 0);
     const open = page.locator("#find-prompt"), dialog = page.locator("#navigator[open]");
     const query = dialog.locator("#navigator-search"), author = dialog.locator("#navigator-author select");
     const rows = dialog.locator("#navigator-list").getByRole("option");
@@ -721,6 +760,41 @@ async function savedLegacyAttempts(browser) {
       assert.equal(await rows.nth(index).getAttribute("aria-selected"), "true");
       assert.deepEqual(calls.map(call => call.cursor), [null, "second"]);
     }
+    attempts[0].items[1].text = "Cobalt was inserted. " + reply;
+    await rows.first().click();
+    await dialog.getByText("This search result changed. Search again.").waitFor();
+    assert.deepEqual(await page.evaluate(() => [...(CSS.highlights.get("conversation-find") ?? [])].map(r => r.toString())), []);
+    await query.fill("shorebird");
+    await rows.filter({ hasText: "shorebird" }).click();
+    await dialog.waitFor({ state: "hidden" });
+    assert.deepEqual(await page.evaluate(() => [...CSS.highlights.get("conversation-find")].map(r => r.toString())), ["shorebird"]);
+    await open.click();
+    await query.fill("salt");
+    await rows.nth(3).waitFor();
+    await rows.nth(2).click();
+    await dialog.getByText("The saved reply is open. Choose a visible match.").waitFor();
+    assert.deepEqual(await rows.locator("mark").allTextContents(), ["Salt", "SALT", "salt"]);
+    assert(!(await rows.allTextContents()).some(row => row.includes("hidden")));
+    await rows.nth(2).click();
+    await dialog.waitFor({ state: "hidden" });
+    await open.click();
+    await query.fill("quartz");
+    await rows.nth(1).waitFor();
+    await rows.nth(1).click();
+    await dialog.waitFor({ state: "hidden" });
+    const south = page.locator('#messages article.user[data-item-id="opening"]').filter({ hasText: "South drift" });
+    await south.waitFor();
+    const url = new URL(page.url());
+    url.hash = "";
+    url.searchParams.set("focusTurn", landing.id);
+    await page.locator("#query").fill(url.href);
+    await page.locator("#catalog-lookup").press("Enter");
+    await page.locator(".linked-session-result").press("Enter");
+    await page.locator('[data-turn-start="landing"][data-catchup-target]').waitFor();
+    await south.waitFor({ state: "detached" });
+    await page.goBack();
+    await south.waitFor();
+    assert.equal(await page.locator('#messages article.user[data-item-id="opening"]').filter({ hasText: "North drift" }).count(), 0);
   } finally {
     await page.close();
   }
