@@ -2951,6 +2951,7 @@ export function installNavigator({
     attention: "Sessions needing you",
   };
   const outlineButton = byId("navigator-turn-outline");
+  const outcomeLabel = byId("navigator-outcome"), outcome = outcomeLabel.querySelector("select");
   function canSwitchToOutline() {
     return mode === "messages" && !headerHasOutline() && canShowOutline();
   }
@@ -3131,7 +3132,7 @@ export function installNavigator({
   let messageReturn, messageHistory, messagePageError, ownerVisit;
   let recallSelection, openedFromSearchAction, searchDirectory, searchBranch;
   let historyAvailability;
-  let outlineRecent, outlineEarlier, outlineReturn;
+  let outlineRecent, outlineEarlier, outlineReturn, outlineScan;
   function availableHistory() {
     if (mode === "messages" || mode === "outline" || mode === "recall")
       return client.historyAvailability(sourceThreadId);
@@ -3231,11 +3232,14 @@ export function installNavigator({
       const n = generation,
         token = ++lookup;
       try {
+        const active = () => current(n) && token === lookup;
+        const saved = mode === "outline" && outlineScan?.turns.find(turn => turnViewId(turn) === item.turnId);
+        if (saved && !(await outlineScan.source.open(saved, active))) return;
         const point = currentMessagePoint(item);
         const ok = point && await jumpToTurn(
           sourceThreadId,
           point,
-          () => current(n) && token === lookup,
+          active,
           () => {
             if (mode === "messages") rememberMessageSearch(point);
             else {
@@ -3244,6 +3248,7 @@ export function installNavigator({
               outlineReturn = {
                 current: client.sessionVisit(sourceThreadId, { allowOffline: true }),
                 query: input.value,
+                outcome: outcome.value,
                 selected: turn
                   ? { ...point, nativeTurnId: turn.id, openingItem: turn.items[0] }
                   : point,
@@ -3258,6 +3263,10 @@ export function installNavigator({
         }
       } catch (error) {
         if (current(n) && lookup === token) {
+          if (mode === "outline" && error.historyChanged) {
+            resetOutlineScan();
+            drawOutline();
+          }
           empty.textContent = error.message;
           empty.hidden = false;
         }
@@ -5012,19 +5021,62 @@ export function installNavigator({
       : "No sessions yet.";
   }
 
+  function resetOutlineScan() {
+    outlineScan?.controller.abort();
+    outlineScan = null;
+  }
   function drawOutline(selectedId) {
     outlineRecent = client.state.turns;
     outlineEarlier = client.state.historyTurn;
-    const turns = turnOutline(input.value.trim().toLocaleLowerCase());
+    const turns = turnOutline(input.value.trim().toLocaleLowerCase(), outcome.value, outlineScan?.turns);
     const offline = historyAvailability === "offline";
-    more.hidden = offline || !client.state.hasOlderTurns;
-    more.textContent = "Load earlier turns";
+    more.hidden = offline || !client.state.hasOlderTurns || outlineScan?.more === false;
+    more.textContent = outcome.value ? "Find earlier turns" : "Load earlier turns";
     const message = turns.length ? "" : "No matching turns.";
     draw(
       turns,
       offline ? `Offline · ${message || "Showing loaded turns."}` : message,
       selectedId,
     );
+  }
+
+  async function findEarlierOutcomes(n) {
+    if (!outlineScan) {
+      const controller = new AbortController();
+      outlineScan = {
+        controller, turns: [], more: true,
+        source: client.outlineOutcomeSource(sourceThreadId, outcome.value, controller.signal),
+      };
+    }
+    const scan = outlineScan, query = input.value.trim().toLocaleLowerCase();
+    const shown = new Set(matches.map(row => row.id));
+    empty.textContent = "Checking earlier turns…";
+    empty.hidden = false;
+    while (current(n) && scan === outlineScan && scan.source) {
+      const page = await scan.source.next({ withItems: Boolean(query) });
+      if (!current(n) || scan !== outlineScan) return;
+      if (!page) {
+        scan.controller.abort();
+        scan.turns = [];
+        scan.source = null;
+        break;
+      }
+      scan.turns.push(...page.data);
+      scan.more = page.more;
+      if (!page.more || (page.data.length && (!query || turnOutline(query, outcome.value, page.data).some(row => !shown.has(row.id))))) {
+        drawOutline();
+        return;
+      }
+    }
+    if (!current(n) || scan !== outlineScan) return;
+    // Legacy and older servers load their ordinary pages so repeated attempts stay distinct.
+    while (client.state.hasOlderTurns && current(n) && scan === outlineScan) {
+      const previous = client.state.turns;
+      await client.loadOlderTurns(undefined, () => current(n) && scan === outlineScan);
+      if (!current(n) || scan !== outlineScan) return;
+      if (previous === client.state.turns || turnOutline(query, outcome.value).some(row => !shown.has(row.id))) break;
+    }
+    drawOutline();
   }
 
   let compositionStartValue;
@@ -5034,6 +5086,7 @@ export function installNavigator({
     if (archivePreview) closeArchivePreview(false);
     const current = ++generation;
     clearTimeout(timer);
+    resetOutlineScan();
     client.cancelSavedSearches();
     excerptSource = null;
     releaseSessionResult();
@@ -5604,6 +5657,8 @@ export function installNavigator({
     sourceAccount = client.state.catalogAccount;
     searchSort = "relevance";
     byId("navigator-author").hidden = mode !== "messages";
+    outcomeLabel.hidden = mode !== "outline";
+    outcome.value = outline?.outcome ?? "";
     outlineButton.hidden = !canSwitchToOutline();
     author.value = saved?.author ?? "all";
     scope = mode === "groups" ? "" : filter;
@@ -5810,6 +5865,7 @@ export function installNavigator({
     if (origin()) show("outline", "", query, { visit: origin });
   };
   author.onchange = () => update();
+  outcome.onchange = () => update();
   dateFilter.onclick = () => {
     dates.hidden = !dates.hidden;
     dateFilter.setAttribute("aria-expanded", String(!dates.hidden));
@@ -6005,11 +6061,15 @@ export function installNavigator({
     }
     const n = generation;
     const focusedPage =
-      (["archived", "project", "messages"].includes(mode) ||
+      (["archived", "project", "messages", "outline"].includes(mode) ||
         refreshLocalSessions) &&
       document.activeElement === more;
     more.disabled = true;
     try {
+      if (mode === "outline" && outcome.value) {
+        await findEarlierOutcomes(n);
+        return;
+      }
       if (mode === "project") {
         projectPage.pending = loadProject(n, input.value.trim());
         await projectPage.pending;
@@ -6041,6 +6101,10 @@ export function installNavigator({
       if (current(n)) {
         if (refreshLocalSessions) refreshLocalSessions();
         else {
+          if (mode === "outline" && error.historyChanged) {
+            resetOutlineScan();
+            drawOutline();
+          }
           empty.textContent = error.message;
           empty.hidden = false;
         }
@@ -6061,6 +6125,7 @@ export function installNavigator({
     compositionStartValue = undefined;
     resultTab?.finish();
     if (dialog.open) return;
+    resetOutlineScan();
     excerptSource = null;
     releaseSessionResult();
     if (document.activeElement === document.body || dialog.contains(document.activeElement)) {
