@@ -1,8 +1,14 @@
+use codex_app_server_protocol::ThreadMessageItem;
+use codex_app_server_protocol::ThreadMessageTurn;
 use codex_protocol::ThreadId;
 use codex_protocol::protocol::ThreadHistoryMode;
+use futures::TryStreamExt;
 use serde::Deserialize;
 use serde::Serialize;
+use sqlx::QueryBuilder;
 use sqlx::Row;
+use sqlx::Sqlite;
+use std::collections::HashMap;
 
 use super::super::LocalThreadStore;
 use super::super::rollout_lineage::LineageWalk;
@@ -224,6 +230,66 @@ pub(in crate::local) async fn list_turns(
         next_cursor: page.next_cursor,
         backwards_cursor: page.backwards_cursor,
     })
+}
+
+impl LocalThreadStore {
+    /// Load the saved messages for a page of turn headers without hydrating attachment bodies.
+    pub async fn read_turn_messages(
+        &self,
+        thread_id: ThreadId,
+        turns: &mut [ThreadMessageTurn],
+    ) -> ThreadStoreResult<()> {
+        if turns.is_empty() {
+            return Ok(());
+        }
+        let pool = self.thread_history_db().await?;
+        let lineage = self
+            .resolve_rollout_lineage_for_history_page(thread_id)
+            .await?;
+        let mut items: HashMap<_, _> = turns
+            .iter_mut()
+            .map(|turn| (turn.id.as_str(), &mut turn.items))
+            .collect();
+        let mut db = pool.begin().await?;
+        for segment in lineage.segments() {
+            let mut query = QueryBuilder::<Sqlite>::new(
+                "SELECT turn_id, item_json FROM thread_items INDEXED BY idx_thread_items_by_turn_page WHERE thread_id = ",
+            );
+            query
+                .push_bind(segment.rollout_id().to_string())
+                .push(" AND rollout_ordinal >= ")
+                .push_bind(sqlite_integer(segment.start_ordinal(), "rollout ordinal")?);
+            if let Some(end) = segment.end_ordinal() {
+                query
+                    .push(" AND rollout_ordinal < ")
+                    .push_bind(sqlite_integer(end, "rollout ordinal")?);
+            }
+            query.push(" AND turn_id IN (");
+            let mut ids = query.separated(", ");
+            for id in items.keys() {
+                ids.push_bind(*id);
+            }
+            ids.push_unseparated(")");
+            // Older index rows store the kind only inside the payload.
+            query.push(
+                " AND (item_type IN ('userMessage', 'agentMessage')
+                       OR (item_type = '' AND json_extract(item_json, '$.type') IN ('userMessage', 'agentMessage')))
+                  ORDER BY turn_id, rollout_ordinal",
+            );
+            let mut rows = query.build().fetch(&mut *db);
+            while let Some(row) = rows.try_next().await? {
+                let id: &str = row.try_get("turn_id")?;
+                let message: ThreadMessageItem = serde_json::from_str(row.try_get("item_json")?)
+                    .map_err(super::thread_history_error)?;
+                items
+                    .get_mut(id)
+                    .expect("SQL selected a requested turn")
+                    .push(message);
+            }
+        }
+        db.commit().await?;
+        Ok(())
+    }
 }
 
 pub(in crate::local) async fn list_items(

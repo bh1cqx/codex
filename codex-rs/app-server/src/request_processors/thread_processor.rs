@@ -1103,6 +1103,58 @@ impl ThreadRequestProcessor {
             .map(Some)
     }
 
+    pub(crate) async fn thread_turns_messages(
+        &self,
+        params: ThreadTurnsMessagesParams,
+    ) -> Result<Option<ClientResponsePayload>, JSONRPCErrorError> {
+        let thread_id = ThreadId::from_string(&params.thread_id)
+            .map_err(|err| invalid_request(format!("invalid thread id: {err}")))?;
+        let page = if self.turns_history_mode(thread_id).await? == ThreadHistoryMode::Paginated {
+            let store = self
+                .local_store()
+                .ok_or_else(|| unsupported_thread_store_operation("thread/turns/messages"))?;
+            let shells = self
+                .paginated_thread_turns_page(
+                    thread_id,
+                    params.cursor,
+                    params.limit,
+                    params.sort_direction,
+                    TurnItemsView::NotLoaded,
+                    None,
+                )
+                .await?;
+            let mut data: Vec<ThreadMessageTurn> =
+                shells.data.into_iter().map(|row| row.turn.into()).collect();
+            store
+                .read_turn_messages(thread_id, &mut data)
+                .await
+                .map_err(paginated_history_list_error)?;
+            ThreadTurnsMessagesResponse {
+                data,
+                next_cursor: shells.next_cursor,
+                backwards_cursor: shells.backwards_cursor,
+            }
+        } else {
+            let turns = self.legacy_turns_for_page(thread_id).await?;
+            let page = paginate_thread_turns(
+                turns,
+                params.cursor.as_deref(),
+                params.limit,
+                params.sort_direction.unwrap_or(SortDirection::Desc),
+            )?;
+            ThreadTurnsMessagesResponse {
+                data: page
+                    .turns
+                    .into_iter()
+                    .map(ThreadMessageTurn::from)
+                    .collect(),
+                next_cursor: page.next_cursor,
+                backwards_cursor: page.backwards_cursor,
+            }
+        };
+        Ok(Some(page.into()))
+    }
+
     pub(super) fn local_store(&self) -> Option<&LocalThreadStore> {
         self.thread_store.as_any().downcast_ref()
     }
@@ -3815,6 +3867,38 @@ impl ThreadRequestProcessor {
         Ok(thread)
     }
 
+    async fn turns_history_mode(
+        &self,
+        thread_id: ThreadId,
+    ) -> Result<ThreadHistoryMode, JSONRPCErrorError> {
+        match self
+            .thread_store
+            .read_thread(StoreReadThreadParams {
+                thread_id,
+                include_archived: true,
+                include_history: false,
+            })
+            .await
+        {
+            Ok(thread) => Ok(thread.history_mode),
+            Err(ThreadStoreError::InvalidRequest { message })
+                if message == format!("no rollout found for thread id {thread_id}") =>
+            {
+                Ok(ThreadHistoryMode::Legacy)
+            }
+            Err(ThreadStoreError::ThreadNotFound { thread_id: missing })
+                if missing == thread_id =>
+            {
+                Ok(ThreadHistoryMode::Legacy)
+            }
+            Err(ThreadStoreError::InvalidRequest { message }) => Err(invalid_request(message)),
+            Err(ThreadStoreError::Unsupported { operation }) => {
+                Err(unsupported_thread_store_operation(operation))
+            }
+            Err(err) => Err(internal_error(format!("failed to read thread: {err}"))),
+        }
+    }
+
     async fn thread_turns_list_response_inner(
         &self,
         params: ThreadTurnsListParams,
@@ -3832,16 +3916,8 @@ impl ThreadRequestProcessor {
         let items_view = items_view.unwrap_or(TurnItemsView::Summary);
         let thread_uuid = ThreadId::from_string(&thread_id)
             .map_err(|err| invalid_request(format!("invalid thread id: {err}")))?;
-        match self
-            .thread_store
-            .read_thread(StoreReadThreadParams {
-                thread_id: thread_uuid,
-                include_archived: true,
-                include_history: false,
-            })
-            .await
-        {
-            Ok(thread) if thread.history_mode == ThreadHistoryMode::Paginated => {
+        match self.turns_history_mode(thread_uuid).await? {
+            ThreadHistoryMode::Paginated => {
                 let images = match items_view {
                     TurnItemsView::Summary if experimental_api_enabled => Some(
                         ImageHydration::for_display(defer_images && self.can_defer_images().await),
@@ -3875,17 +3951,7 @@ impl ThreadRequestProcessor {
                 .await
                 .map_err(|_| internal_error("history projection worker failed"));
             }
-            Ok(_) => {}
-            Err(ThreadStoreError::InvalidRequest { message })
-                if message == format!("no rollout found for thread id {thread_uuid}") => {}
-            Err(ThreadStoreError::ThreadNotFound { thread_id }) if thread_id == thread_uuid => {}
-            Err(ThreadStoreError::InvalidRequest { message }) => {
-                return Err(invalid_request(message));
-            }
-            Err(ThreadStoreError::Unsupported { operation }) => {
-                return Err(unsupported_thread_store_operation(operation));
-            }
-            Err(err) => return Err(internal_error(format!("failed to read thread: {err}"))),
+            ThreadHistoryMode::Legacy => {}
         }
 
         let turns = self.legacy_turns_for_page(thread_uuid).await?;
