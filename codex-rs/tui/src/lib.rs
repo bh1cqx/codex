@@ -91,6 +91,8 @@ pub use session_archive_commands::run_session_archive_command;
 pub use session_export_command::run_session_export_command;
 pub use session_list_command::SavedSessionQuery;
 pub use session_list_command::SavedSessionRow;
+pub use session_list_command::SavedSessionScope;
+pub use session_list_command::SavedSessionSource;
 pub use session_list_command::SessionUpdateRange;
 pub use session_list_command::run_saved_session_query;
 pub use session_list_command::run_session_content_search_command;
