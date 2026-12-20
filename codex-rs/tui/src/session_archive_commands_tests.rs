@@ -15,6 +15,7 @@ use tempfile::TempDir;
 use super::DeleteConfirmation;
 use super::SessionArchiveAction;
 use super::run_session_archive_action_with_app_server;
+use crate::SavedTranscriptSelection;
 use crate::app_server_session::AppServerSession;
 use crate::app_server_session::ThreadParamsMode;
 use crate::legacy_core::config::Config;
@@ -394,8 +395,13 @@ async fn export_reads_active_and_archived_sessions_by_uuid_and_label() -> color_
             .map_err(std::io::Error::other)?;
         let original = std::fs::read(&path)?;
         for target in [id.to_string(), label.to_string()] {
-            let text =
-                export_session(&mut server, config.codex_home.as_path(), &target, None).await?;
+            let text = export_session(
+                &mut server,
+                config.codex_home.as_path(),
+                &target,
+                SavedTranscriptSelection::All,
+            )
+            .await?;
             assert_eq!(
                 text,
                 format!("# Codex conversation\n\n## User\n\n{label}\n")
@@ -413,7 +419,7 @@ async fn export_reads_active_and_archived_sessions_by_uuid_and_label() -> color_
         &mut server,
         config.codex_home.as_path(),
         "unlisted ledger",
-        None,
+        SavedTranscriptSelection::All,
     )
     .await
     .unwrap_err();
@@ -503,15 +509,26 @@ async fn export_rejects_changed_history_and_uses_server_display_settings() -> co
     });
     let temp = TempDir::new()?;
     for show_raw in [false, true] {
-        let markdown = export_session(&mut server, temp.path(), &id.to_string(), None).await?;
+        let markdown = export_session(
+            &mut server,
+            temp.path(),
+            &id.to_string(),
+            SavedTranscriptSelection::All,
+        )
+        .await?;
         assert!(markdown.contains("Recorded failure"));
         assert!(markdown.contains("[Audio #1]\nReview the media.\n[Image #1]"));
         assert!(markdown.ends_with("## Assistant\n\n**Finished**\n"));
         assert_eq!(markdown.contains("detailed reasoning"), show_raw);
     }
-    let error = export_session(&mut server, temp.path(), &id.to_string(), None)
-        .await
-        .unwrap_err();
+    let error = export_session(
+        &mut server,
+        temp.path(),
+        &id.to_string(),
+        SavedTranscriptSelection::All,
+    )
+    .await
+    .unwrap_err();
     assert!(error.to_string().contains("changed during export"));
     replies.await?;
     Ok(())
@@ -618,7 +635,7 @@ async fn recent_export_limits_turn_reads_only_with_review_context_proof() -> col
             &mut server,
             temp.path(),
             &id.to_string(),
-            NonZeroUsize::new(limit),
+            SavedTranscriptSelection::Last(NonZeroUsize::new(limit).expect("positive limit")),
         )
         .await;
         if change_revision {
@@ -636,6 +653,92 @@ async fn recent_export_limits_turn_reads_only_with_review_context_proof() -> col
             assert!(!markdown.contains("Earlier review"));
         }
     }
+    mock.await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn export_one_turn_scans_headers_and_reads_only_the_selected_body() -> color_eyre::Result<()>
+{
+    use codex_app_server_client::{AppServerClient, CloudClient, CloudOperation};
+    use codex_app_server_protocol::{ClientRequest, SortDirection, TurnItemsView};
+    use serde_json::json;
+
+    let (client, mut requests, _events) = CloudClient::channel(1);
+    let mut server = AppServerSession::new(
+        crate::backend_id::BackendId::new(),
+        AppServerClient::Cloud(client),
+        ThreadParamsMode::Remote,
+    );
+    let id = ThreadId::new();
+    let temp = TempDir::new()?;
+    let cwd = temp.path().to_path_buf();
+    let mock = tokio::spawn(async move {
+        let mut bodies = 0;
+        while let Some(request) = requests.recv().await {
+            let CloudOperation::Request(rpc) = request.operation else {
+                panic!("expected read");
+            };
+            let response = match *rpc {
+                ClientRequest::ThreadRead { params, .. } => {
+                    assert!(!params.include_turns);
+                    json!({"thread":{"id":id,"sessionId":id,"preview":"","ephemeral":false,
+                        "modelProvider":"fixture","createdAt":1,"updatedAt":2,"status":{"type":"idle"},
+                        "cwd":cwd,"cliVersion":"test","source":"cli","historyMode":"paginated","turns":[]}})
+                }
+                ClientRequest::ConfigRead { .. } => json!({"config":{}}),
+                ClientRequest::ThreadTurnsList { params, .. } => {
+                    assert_eq!(params.sort_direction, Some(SortDirection::Desc));
+                    let names = [
+                        "newest", "second", "chosen", "oldest", "repeated", "repeated",
+                    ];
+                    let start = params
+                        .cursor
+                        .as_deref()
+                        .unwrap_or("0")
+                        .parse::<usize>()
+                        .unwrap();
+                    let count = usize::try_from(params.limit.unwrap()).unwrap();
+                    let end = names.len().min(start + count);
+                    let data = if params.items_view == Some(TurnItemsView::Full) {
+                        bodies += 1;
+                        assert_eq!((start, count), (2, 1));
+                        vec![json!({"id":"chosen","status":"completed","items":[
+                            {"type":"agentMessage","id":"reply","text":"Selected answer."}]})]
+                    } else {
+                        assert_eq!(params.items_view, Some(TurnItemsView::NotLoaded));
+                        names[start..end]
+                            .iter()
+                            .map(|turn| json!({"id": turn}))
+                            .collect()
+                    };
+                    json!({"data":data,"itemsRevision":"stable","hasReviewHistory":false,
+                        "nextCursor":(end < names.len()).then(||end.to_string())})
+                }
+                _ => panic!("unexpected export request"),
+            };
+            request.response.send(Ok(Ok(response))).unwrap();
+        }
+        assert_eq!(bodies, 1);
+    });
+    for turn in ["chosen", "missing", "repeated"] {
+        let result = export_session(
+            &mut server,
+            temp.path(),
+            &id.to_string(),
+            SavedTranscriptSelection::Turn(turn),
+        )
+        .await;
+        match turn {
+            "chosen" => assert_eq!(
+                result?,
+                "# Codex conversation\n\n## Assistant\n\nSelected answer.\n"
+            ),
+            "missing" => assert!(result.unwrap_err().to_string().contains("No saved turn")),
+            _ => assert!(result.unwrap_err().to_string().contains("ambiguous")),
+        }
+    }
+    drop(server);
     mock.await?;
     Ok(())
 }
@@ -676,7 +779,7 @@ async fn delete_refuses_same_label_in_active_and_archived_sessions() -> color_ey
         &mut app_server,
         config.codex_home.as_path(),
         "preview text",
-        None,
+        SavedTranscriptSelection::All,
     )
     .await
     .expect_err("a label shared by active and archived sessions is ambiguous");
