@@ -4,13 +4,16 @@ use anyhow::Context;
 use anyhow::ensure;
 use codex_app_server_protocol::RequestId;
 use codex_app_server_protocol::ThreadLoadedListResponse;
+use codex_app_server_protocol::ThreadSearchOccurrencesResponse;
 use codex_app_server_protocol::rpc::JSONRPCRequest;
 use codex_protocol::ThreadId;
+use futures::future::BoxFuture;
 use serde::Deserialize;
 use serde_json::Value;
 use serde_json::json;
 use std::collections::HashSet;
 use std::path::Path;
+use std::path::PathBuf;
 
 const LIMIT: usize = 100;
 const NAMED_SOURCES: &[&str] = &["cli", "vscode", "exec", "appServer", "subAgent"];
@@ -269,6 +272,69 @@ pub(super) async fn check_archived_membership(
     Ok(())
 }
 
+pub(super) struct ArchiveLookup {
+    pub(super) id: RequestId,
+    pub(super) account: u64,
+    pub(super) result: BoxFuture<'static, anyhow::Result<Option<ThreadSearchOccurrencesResponse>>>,
+}
+
+impl ArchiveLookup {
+    pub(super) fn new(id: RequestId, account: u64, socket: PathBuf, search: ArchiveSearch) -> Self {
+        Self {
+            id,
+            account,
+            result: Box::pin(async move { search.page(&socket).await }),
+        }
+    }
+}
+
+#[derive(Deserialize, serde::Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(super) struct ArchiveSearch {
+    thread_id: ThreadId,
+    search_term: String,
+    cursor: Option<String>,
+    limit: u32,
+}
+
+impl ArchiveSearch {
+    pub(super) fn parse(params: Option<&Value>) -> Option<Self> {
+        let params = params?;
+        let search = Self::deserialize(params).ok()?;
+        (params["threadId"] == search.thread_id.to_string()
+            && !search.search_term.trim().is_empty()
+            && !search.cursor.as_deref().is_some_and(str::is_empty)
+            && (1..=25).contains(&search.limit))
+        .then_some(search)
+    }
+
+    async fn page(&self, socket: &Path) -> anyhow::Result<Option<ThreadSearchOccurrencesResponse>> {
+        let mut peer = DaemonRpc::new_with_human_approval(
+            socket,
+            "codex_agents_web_archive",
+            /*required_human_approval*/ false,
+        )
+        .await?;
+        if peer.account_lookup != AccountLookup::Indexed {
+            return Ok(None);
+        }
+        check_archived_membership(&mut peer, self.thread_id).await?;
+        let method = "thread/searchOccurrences";
+        let page = match peer.call(method, json!(self)).await {
+            Err(error) if super::method_unavailable(&error, method) => return Ok(None),
+            result => result?,
+        };
+        check_archived_membership(&mut peer, self.thread_id).await?;
+        let page: ThreadSearchOccurrencesResponse =
+            serde_json::from_value(page).context("Invalid archive message search page.")?;
+        ensure!(
+            page.data.len() <= self.limit as usize,
+            "Invalid archive message search page."
+        );
+        Ok(Some(page))
+    }
+}
+
 pub(super) async fn has_main(peer: &mut DaemonRpc, id: ThreadId) -> anyhow::Result<bool> {
     anyhow::ensure!(
         peer.account_lookup == AccountLookup::Indexed,
@@ -403,6 +469,107 @@ mod tests {
                 expected
             );
         }
+        daemon.await??;
+        Ok(())
+    }
+
+    #[test]
+    fn archive_match_search_requires_a_bounded_request_and_indexed_membership() {
+        let thread = ThreadId::new();
+        let params = json!({"threadId":thread,"searchTerm":"map","cursor":null,"limit":25});
+        let request = json!({"id":3,"method":"web/archive/searchOccurrences","params":params});
+        let mut tab = BrowserTab::default();
+        assert!(client_message(&request.to_string(), &mut tab, "/sample").is_err());
+        tab.account_lookup = AccountLookup::Indexed;
+        assert!(matches!(
+            client_message(&request.to_string(), &mut tab, "/sample"),
+            Ok(Some(BrowserRequest::ArchiveSearch(_, _)))
+        ));
+        for (key, value) in [
+            ("limit", json!(26)),
+            ("limit", json!(0)),
+            ("cursor", json!("")),
+            ("searchTerm", json!("   ")),
+            ("threadId", json!("other")),
+            ("archived", json!(false)),
+        ] {
+            let mut bad = params.clone();
+            bad[key] = value;
+            assert!(ArchiveSearch::parse(Some(&bad)).is_none());
+        }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn archive_match_search_withholds_a_page_if_the_session_leaves_the_archive()
+    -> anyhow::Result<()> {
+        use futures::SinkExt;
+        use futures::StreamExt;
+        use tokio_tungstenite::tungstenite::Message;
+
+        let thread = ThreadId::new();
+        let params = json!({"threadId":thread,"searchTerm":"map","cursor":"next","limit":25});
+        let search = ArchiveSearch::parse(Some(&params)).unwrap();
+        let dir = tempfile::tempdir()?;
+        let socket = dir.path().join("archive.sock");
+        let listener = tokio::net::UnixListener::bind(&socket)?;
+        let daemon = tokio::spawn(async move {
+            for scenario in ["removed", "unavailable", "found", "absent"] {
+                let (stream, _) = listener.accept().await?;
+                let mut peer = tokio_tungstenite::accept_async(stream).await?;
+                for (index, method) in [
+                    "initialize",
+                    "initialized",
+                    "thread/list",
+                    "thread/searchOccurrences",
+                    "thread/list",
+                ]
+                .into_iter()
+                .enumerate()
+                {
+                    let frame = peer.next().await.context("Expected an archive read")??;
+                    let request: Value = serde_json::from_str(frame.to_text()?)?;
+                    assert_eq!(request["method"], method);
+                    let mut reply = match method {
+                        "initialize" => json!({"result":{"userAgent":"codex/0.180.0"}}),
+                        "initialized" => continue,
+                        "thread/list" => {
+                            assert_eq!(request["params"]["includedThreadIds"], json!([thread]));
+                            assert_eq!(request["params"]["archived"], true);
+                            assert_eq!(request["params"]["currentAccountOnly"], true);
+                            assert_eq!(request["params"]["limit"], 1);
+                            let rows =
+                                if scenario == "absent" || (scenario == "removed" && index == 4) {
+                                    json!([])
+                                } else {
+                                    json!([{"id":thread,"source":"cli"}])
+                                };
+                            json!({"result":{"data":rows,"nextCursor":null}})
+                        }
+                        _ => {
+                            assert_eq!(request["params"], params);
+                            if scenario == "unavailable" {
+                                json!({"error":{"code":-32601,"message":"search is not supported yet"}})
+                            } else {
+                                json!({"result":{"data":[{"turnId":"t","itemId":"i","turnCursor":"attempt","snippet":"map","snippetMatchRange":{"start":0,"end":3}}],"nextCursor":null}})
+                            }
+                        }
+                    };
+                    reply["id"] = request["id"].clone();
+                    peer.send(Message::text(reply.to_string())).await?;
+                    if (scenario == "unavailable" && index == 3)
+                        || (scenario == "absent" && index == 2)
+                    {
+                        break;
+                    }
+                }
+            }
+            anyhow::Ok(())
+        });
+        assert!(search.page(&socket).await.is_err());
+        assert!(search.page(&socket).await?.is_none());
+        assert_eq!(search.page(&socket).await?.unwrap().data[0].snippet, "map");
+        assert!(search.page(&socket).await.is_err());
         daemon.await??;
         Ok(())
     }
