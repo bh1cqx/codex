@@ -2662,6 +2662,7 @@ export function createAgentClient({
   let itemTypesSupported = false;
   let userSearchEditsSupported = false;
   let archiveOccurrencesSupported = false;
+  let archivePreviewSupported = false;
   const archiveMatchOrigins = new WeakMap();
   let acceptsSearchRole = true;
   let legacySearchUnavailable = false;
@@ -4773,8 +4774,9 @@ export function createAgentClient({
       items: items.flatMap((item) => {
         const matched = matchItem && item?.id === matchItem && typeof item.searchText === "string"
           ? { searchText: item.searchText } : {};
-        if (item?.type === "agentMessage" && typeof item.text === "string")
-          return [{ type: item.type, id: item.id, text: item.text, ...matched }];
+        if (item?.type === "agentMessage" && (typeof item.text === "string" || matched.searchText !== undefined))
+          return [{ type: item.type, id: item.id,
+            ...(typeof item.text === "string" && { text: item.text }), ...matched }];
         if (item?.type === "userMessage" && Array.isArray(item.content)) {
           const content = item.content.filter(Boolean);
           if (!isStreamRetry({ ...item, content }))
@@ -4795,6 +4797,7 @@ export function createAgentClient({
   async function readArchivedPage(threadId, cursor = null, valid = () => true, signal) {
     const page = await withArchivedMember(threadId, valid, signal, () => request("thread/turns/list", {
       threadId, ...HISTORY, limit: 3, ...(cursor !== null && { cursor }),
+      ...(archivePreviewSupported && { webArchivePreview: true }),
     }, null, signal));
     return { turns: archivedTurns(page, 3), nextCursor: page.nextCursor ?? null };
   }
@@ -11177,6 +11180,7 @@ export function createAgentClient({
     itemTypesSupported = false;
     userSearchEditsSupported = false;
     archiveOccurrencesSupported = false;
+    archivePreviewSupported = false;
     acceptsSearchRole = true;
     legacySearchAnchors.clear();
     legacySearchUnavailable = false;
@@ -11264,6 +11268,7 @@ export function createAgentClient({
           webItemTypes: true,
           webUserSearchEdits: true,
           webArchiveOccurrences: true,
+          webArchivePreview: true,
           webModelLaunchDefaults: true,
           webIdleRestart: true,
         });
@@ -11273,6 +11278,7 @@ export function createAgentClient({
         itemTypesSupported = initialized?.webItemTypes === true;
         userSearchEditsSupported = initialized?.webUserSearchEdits === true;
         archiveOccurrencesSupported = initialized?.webArchiveOccurrences === true;
+        archivePreviewSupported = initialized?.webArchivePreview === true;
         const agent = initialized?.userAgent ?? "";
         daemonVersion = /^[^\s/]+\/(\d+)\.(\d+)\.(\d+)(-[^\s(]+)?(?=\s|$)/.exec(agent);
         const daemonCommit = structuredCommit(initialized?.buildCommit);
