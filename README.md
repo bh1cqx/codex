@@ -115,6 +115,8 @@ The folder control shows the shell’s **Starting folder** until it receives a l
 
 Choose **Find** in the output reader, or press **Ctrl+F** or **Command+F**, to search the retained snapshot. A selected single-line phrase fills the search box. Search is literal and case-insensitive by default. Choose **Match case** (**Aa**) in either the output reader or the live terminal Find bar to match the exact capitalization. In the output reader, **Whole words** finds `port` in `port.rs` and skips `report` and `port_name`. Each Find bar keeps its own settings until you close it. Use the previous and next buttons, **Enter** and **Shift+Enter**, or **F3** and **Shift+F3** to cycle through matches. The counter shows the logical line, and the excerpt highlights the matching text while you type. Clear the search to return to your original selection. **Escape** closes Find and keeps the selected result ready to copy, add to a draft, or open as a file. The live terminal pane keeps its own Find query.
 
+Choose **Download → Matching lines** to save the full lines found by the current search. The file keeps their original order and includes each line once even when it has several matches.
+
 From a saved session’s row menu, choose **Read terminal output** to read its most recently used running shell in this tab. If all its shells have exited, the reader opens the last one with retained output. You can read and copy the text while another terminal or split stays in place.
 
 When a conversation draft is open, select text in the output reader and choose **Add to draft**. The button shows the destination conversation. The selection is appended as a code block and the composer receives focus. Use **Undo added output** to restore the draft and its previous selection.
