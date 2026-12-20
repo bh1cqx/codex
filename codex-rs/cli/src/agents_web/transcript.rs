@@ -22,7 +22,9 @@ use codex_app_server_protocol::TurnItemsView;
 use codex_app_server_protocol::TurnStatus;
 use codex_build_info::BuildInfo;
 use codex_protocol::ThreadId;
+use codex_tui::SavedTranscriptSelection;
 use http::HeaderMap;
+use http::HeaderValue;
 use http::StatusCode;
 use http::header;
 use serde::Deserialize;
@@ -42,6 +44,7 @@ pub(super) struct Selection {
     #[serde(default)]
     archived: bool,
     last_turns: Option<NonZeroUsize>,
+    turn_id: Option<String>,
 }
 
 impl Selection {
@@ -85,6 +88,7 @@ impl Selection {
 struct HistoryBoundary {
     last_turn: Option<String>,
     backwards_cursor: Option<String>,
+    next_cursor: Option<String>,
     revision: Option<String>,
     has_review_history: Option<bool>,
 }
@@ -118,6 +122,7 @@ async fn history_boundary(peer: &mut DaemonRpc, id: ThreadId) -> anyhow::Result<
     Ok(HistoryBoundary {
         last_turn: last.map(str::to_owned),
         backwards_cursor: serde_json::from_value(page["backwardsCursor"].clone())?,
+        next_cursor: serde_json::from_value(page["nextCursor"].clone())?,
         revision: serde_json::from_value(page["itemsRevision"].clone())?,
         has_review_history: serde_json::from_value(page["hasReviewHistory"].clone())?,
     })
@@ -311,9 +316,95 @@ impl<'a> HistoryReader<'a> {
         Ok(())
     }
 
+    async fn load_turn(&mut self, turn: &mut Turn) -> anyhow::Result<()> {
+        let id = turn.id.clone();
+        turn.items.clear();
+        self.load_items(
+            std::slice::from_mut(turn),
+            &HashMap::from([(id.clone(), 0)]),
+            Some(&id),
+        )
+        .await
+    }
+
+    async fn legacy_turn(
+        &mut self,
+        target: &str,
+        boundary: HistoryBoundary,
+    ) -> anyhow::Result<Vec<Turn>> {
+        let id = self.selected.thread_id;
+        let mut cursor = None;
+        if boundary.last_turn.as_deref() != Some(target) {
+            let mut next = boundary.next_cursor.clone();
+            let mut seen = HashSet::new();
+            loop {
+                let start = next.context("No saved turn matches that ID.")?;
+                ensure!(
+                    !start.is_empty() && seen.insert(start.clone()),
+                    "Invalid saved history cursor."
+                );
+                let mut params = json!({"threadId":id,"sortDirection":"desc","itemsView":"notLoaded","cursor":start,"limit":32});
+                let page = self.peer.call("thread/turns/list", params.clone()).await?;
+                let rows = page["data"]
+                    .as_array()
+                    .context("Invalid saved turn list.")?;
+                ensure!(rows.len() <= 32, "Invalid saved turn list.");
+                if let Some(index) = rows.iter().position(|turn| turn["id"] == target) {
+                    // A shorter header page ends immediately before the selected turn.
+                    cursor = Some(if index == 0 {
+                        start
+                    } else {
+                        params["limit"] = index.into();
+                        let prefix = self.peer.call("thread/turns/list", params).await?;
+                        ensure!(
+                            prefix["data"].as_array().is_some_and(|r| r.len() == index),
+                            "Saved turns changed during export. Try again."
+                        );
+                        prefix["nextCursor"]
+                            .as_str()
+                            .filter(|s| !s.is_empty())
+                            .context("Invalid saved history cursor.")?
+                            .to_owned()
+                    });
+                    break;
+                }
+                next = serde_json::from_value(
+                    page.get("nextCursor")
+                        .context("Missing saved history cursor.")?
+                        .clone(),
+                )?;
+            }
+        }
+        let mut params = json!({"threadId":id,"sortDirection":"desc","itemsView":"full","deferImages":true,"cursor":cursor,"limit":1});
+        if self.same_build {
+            params["omitAudioData"] = true.into();
+        }
+        let mut page = self.peer.call("thread/turns/list", params).await?;
+        let rows = page["data"]
+            .as_array_mut()
+            .context("Invalid saved turn list.")?;
+        ensure!(
+            rows.len() == 1 && rows[0]["id"] == target,
+            "Saved turns changed during export. Try again."
+        );
+        let turn = codex_tui::decode_saved_export_turn(rows[0].take())?;
+        ensure!(
+            history_boundary(&mut self.peer, id).await? == boundary,
+            "Saved turns changed during export. Try again."
+        );
+        Ok(vec![turn])
+    }
+
     async fn paginated(&mut self, mode: ThreadHistoryMode) -> anyhow::Result<Vec<Turn>> {
         let id = self.selected.thread_id;
         let boundary = history_boundary(&mut self.peer, id).await?;
+        // The legacy boundary reports false only for unique IDs with no review markers.
+        if mode == ThreadHistoryMode::Legacy
+            && boundary.has_review_history == Some(false)
+            && let Some(target) = self.selected.turn_id.as_deref()
+        {
+            return self.legacy_turn(target, boundary).await;
+        }
         // Without this proof, earlier turns can affect which prompts the Markdown renderer shows.
         if let Some(last_turns) = self.selected.last_turns
             && boundary.has_review_history == Some(false)
@@ -324,11 +415,7 @@ impl<'a> HistoryReader<'a> {
                     self.reopen().await?;
                     let mut turns = self.turn_pages("notLoaded", Some(last_turns)).await?;
                     for turn in &mut turns {
-                        turn.items.clear();
-                        let id = turn.id.clone();
-                        let position = HashMap::from([(id.clone(), 0)]);
-                        self.load_items(std::slice::from_mut(turn), &position, Some(&id))
-                            .await?;
+                        self.load_turn(turn).await?;
                     }
                     turns
                 }
@@ -355,9 +442,31 @@ impl<'a> HistoryReader<'a> {
                 (turn.id.clone(), index)
             })
             .collect();
+        let single = if mode == ThreadHistoryMode::Paginated
+            && let Some(turn_id) = self.selected.turn_id.as_deref()
+        {
+            let target = SavedTranscriptSelection::Turn(turn_id)
+                .range(&turns)
+                .map_err(anyhow::Error::msg)?
+                .start;
+            (boundary.has_review_history == Some(false)).then_some(target)
+        } else {
+            None
+        };
         let need_full_turns = if positions.len() == turns.len() {
-            match self.load_items(&mut turns, &positions, None).await {
-                Ok(()) => false,
+            let items = if let Some(index) = single {
+                self.load_turn(&mut turns[index]).await
+            } else {
+                self.load_items(&mut turns, &positions, None).await
+            };
+            match items {
+                Ok(()) => {
+                    if let Some(index) = single {
+                        self.verify_boundary(id, &turns, boundary).await?;
+                        return Ok(vec![turns.swap_remove(index)]);
+                    }
+                    false
+                }
                 Err(error) if method_unavailable(&error, "thread/items/list") => true,
                 Err(error) => return Err(error),
             }
@@ -495,15 +604,11 @@ pub(super) async fn markdown(
     );
     let thread_id = selected.thread_id;
     let last_turns = selected.last_turns;
+    let turn_id = selected.turn_id.clone();
     let markdown = tokio::task::spawn_blocking(move || {
         let _permit = permit;
-        codex_tui::render_saved_transcript_with_limit(
-            thread_id,
-            &cwd,
-            turns,
-            raw_reasoning,
-            last_turns,
-        )
+        let scope = SavedTranscriptSelection::new(last_turns, turn_id.as_deref())?;
+        codex_tui::render_saved_transcript_selection(thread_id, &cwd, turns, raw_reasoning, scope)
     })
     .await?
     .map_err(anyhow::Error::msg)?;
@@ -526,12 +631,23 @@ pub(super) async fn export(
         )
             .into_response();
     };
+    if let Err(error) =
+        SavedTranscriptSelection::new(selected.last_turns, selected.turn_id.as_deref())
+    {
+        return (StatusCode::BAD_REQUEST, Json(json!({"error":error}))).into_response();
+    }
+    let single = selected.turn_id.is_some();
     match markdown(&state, &selected, MAX_DAEMON_MESSAGE).await {
-        Ok(text) => (
-            [(header::CONTENT_TYPE, "text/markdown; charset=utf-8")],
-            text,
-        )
-            .into_response(),
+        Ok(text) => {
+            let mut response = (
+                [(header::CONTENT_TYPE, "text/markdown; charset=utf-8")],
+                text,
+            ).into_response();
+            if single {
+                response.headers_mut().insert("x-codex-export-scope", HeaderValue::from_static("turn"));
+            }
+            response
+        }
         Err(error) => (
             StatusCode::UNPROCESSABLE_ENTITY,
             Json(json!({"error":error.downcast_ref::<DaemonError>().map_or_else(|| error.to_string(), ToString::to_string)})),
