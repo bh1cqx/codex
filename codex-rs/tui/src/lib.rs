@@ -94,6 +94,7 @@ pub use session_export_command::run_session_export_command_with_limit;
 pub use session_list_command::SavedSessionQuery;
 pub use session_list_command::SavedSessionRow;
 pub use session_list_command::SavedSessionScope;
+pub use session_list_command::SavedSessionSort;
 pub use session_list_command::SavedSessionSource;
 pub use session_list_command::SessionUpdateRange;
 pub use session_list_command::run_saved_session_query;
