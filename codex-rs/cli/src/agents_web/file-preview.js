@@ -260,7 +260,11 @@ function delimitedTable(rows, name) {
   return body;
 }
 
-function tableCellAddress(field) {
+function tableCellAddress(range) {
+  const container = range?.commonAncestorContainer;
+  const element = container?.nodeType === Node.TEXT_NODE ? container.parentElement : container;
+  const field = element?.closest?.(".preview-table td");
+  if (!field) return;
   let column = field.cellIndex + 1;
   let letters = "";
   while (column > 0) {
@@ -1187,9 +1191,7 @@ export function installFilePreview({
 
   function paintFind(reveal) {
     const range = findMatchRange();
-    const field = range?.startContainer.parentElement;
-    const cell = field?.matches(".preview-table td") && field.contains(range.endContainer)
-      ? tableCellAddress(field) : undefined;
+    const cell = tableCellAddress(range);
     if (cell !== matchedCell) {
       matchedCell = cell;
       updateLinkLabel();
@@ -1656,9 +1658,9 @@ export function installFilePreview({
       ? { ...current, path: displayPath(path) }
       : current;
   }
-  function previewLinkTarget(target) {
-    if (matchedCell && !$("goto-cell").hidden)
-      return { ...childTarget(target, target.path), cell: matchedCell };
+  function previewLinkTarget(target, cell = matchedCell) {
+    if (cell && !$("goto-cell").hidden)
+      return { ...childTarget(target, target.path), cell };
     if (target.cell && $("goto-cell").hidden) target = { ...target, cell: undefined };
     const player = pane.querySelector(":scope > audio");
     return player?.readyState >= 1
@@ -1680,25 +1682,61 @@ export function installFilePreview({
   const linkButton = $("copy-link");
   const linkTitle = linkButton.title;
   const linkDescription = linkButton.getAttribute("aria-description") ?? linkTitle;
+  const tableSelectionHint = "Select text in one cell to copy its link.";
+  let tableRange;
   function updateLinkLabel() {
-    const cell = !$("goto-cell").hidden && (matchedCell ?? current?.cell);
+    const table = !$("goto-cell").hidden;
+    const selection = table ? document.getSelection() : null;
+    tableRange = null;
+    if (selection?.rangeCount === 1 && !selection.isCollapsed) {
+      const range = selection.getRangeAt(0);
+      if (pane.querySelector(":scope > .preview-table")?.contains(range.commonAncestorContainer))
+        tableRange = range.cloneRange();
+    }
+    const cell = tableRange ? tableCellAddress(tableRange) : table && (matchedCell ?? current?.cell);
     let locationTitle;
     if (cell) locationTitle = `Copy link to cell ${cell}`;
+    else if (tableRange) locationTitle = tableSelectionHint;
     else if (current?.textPage) locationTitle = "Copy link to this file section";
     else if (excerptPosition(current) && source?.truncated) locationTitle = "Copy link to the live end of this file";
+    else if (table) locationTitle = tableSelectionHint;
     const defaultTitle = source?.kind === "audio" ? "Copy link to the current playback position" : linkTitle;
     linkButton.title = locationTitle ?? defaultTitle;
     linkButton.setAttribute("aria-description", locationTitle ?? linkDescription);
   }
+  document.addEventListener("selectionchange", () => {
+    if (panel.open && !$("goto-cell").hidden) updateLinkLabel();
+  });
+  const fileActions = linkButton.closest(".file-preview-tools");
+  fileActions.addEventListener("focusin", ({ relatedTarget }) => {
+    // WebKit can clear a table selection as keyboard focus moves through the file actions.
+    if (!tableRange || tableRange.collapsed) return;
+    if (!pane.contains(relatedTarget) && !fileActions.contains(relatedTarget)) return;
+    const selection = document.getSelection();
+    const table = pane.querySelector(":scope > .preview-table");
+    if (selection?.isCollapsed && table?.contains(tableRange.commonAncestorContainer)) {
+      selection.removeAllRanges();
+      selection.addRange(tableRange.cloneRange());
+    }
+  });
   linkButton.hidden = !copyLink;
   const sourceSelector = ":scope > pre.preview-source:not([data-formatted])";
-  const readLinkSelection = installFindSelection(pane, linkButton, null, { source: sourceSelector });
+  const readLinkSelection = installFindSelection(pane, linkButton, null, {
+    source: `${sourceSelector}, :scope > .preview-table`,
+  });
   linkButton.onclick = async (event) => {
     const attempt = beginCopy();
     const target = current;
     if (!target || !copyLink) return;
     const data = source;
     const picked = readLinkSelection(event.detail > 0);
+    if (picked && !$("goto-cell").hidden) {
+      if (picked.stale) return showCopyError("The table changed. Select the cell text again.");
+      const cell = tableCellAddress(picked.range);
+      if (!cell) return showCopyError(tableSelectionHint);
+      return copyLink(previewLinkTarget(target, cell), () =>
+        attempt === linkAttempt && panel.open && current === target && source === data && pane.contains(picked.anchor));
+    }
     if (!picked || target.textPage || (target.previewPosition === "end" && data?.truncated))
       return copyLink(previewLinkTarget(target), () => current === target && panel.open);
     const pre = pane.querySelector(sourceSelector);
