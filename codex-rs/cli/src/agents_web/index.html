@@ -2386,6 +2386,10 @@
           <input id="diff-find-words" type="checkbox" />
           Whole words
         </label>
+        <label>
+          <input id="diff-find-files" type="checkbox" />
+          One match per file
+        </label>
         <select id="diff-find-lines" class="answer-field" aria-label="Lines to search">
           <option value="all">All lines</option>
           <option value="changed">Changed lines</option>
@@ -2395,10 +2399,6 @@
         <label>
           <input id="diff-find-current" type="checkbox" disabled />
           Current file only
-        </label>
-        <label>
-          <input id="diff-find-files" type="checkbox" />
-          One match per file
         </label>
         <span id="diff-find-count" dir="auto" role="status"></span>
         <button
