@@ -9545,6 +9545,128 @@ test("catalog refresh keeps an observed operation until its item or turn finishe
   assert(!peer.messages.some(request => ["thread/resume", "turn/start", "turn/steer"].includes(request.method)));
 });
 
+async function outcomeHistory(t, flavor = "paginated") {
+  const turns = Array.from({ length: 88 }, (_, i) =>
+    turn("step-" + i, [user("prompt-" + i, "Survey plot " + i)], [45, 42, 41, 1].includes(i) ? "failed" : "completed")).reverse();
+  const id = "00000000-0000-4000-8000-000000001982";
+  const reads = [], hooks = {};
+  const { client, peer } = await fixture(t, (peer, request) => {
+    const v = request.params;
+    if (request.method === "thread/resume") {
+      peer.respond(request, { thread: row(v.threadId, 1, { historyMode: flavor }), initialTurnsPage: page(turns.slice(0, 8), "8") });
+      return true;
+    }
+    if (request.method !== "thread/turns/list") return false;
+    const start = Number(v.cursor ?? 0), selected = turns.slice(start, start + v.limit);
+    reads.push({ ...v, ids: selected.map(row => row.id) });
+    const result = page(selected.map(row => ({ ...row, itemsView: v.itemsView,
+      items: v.itemsView === "notLoaded" ? [] : row.items,
+    })), start + selected.length < turns.length ? String(start + selected.length) : null);
+    if (v.itemsView === "notLoaded") result.itemsRevision = hooks.revision ?? "r1";
+    if (!hooks.reply?.(peer, request, result)) peer.respond(request, result);
+    return true;
+  });
+  await client.openThread(id);
+  await client.initialHistory;
+  reads.length = 0;
+  const source = (signal = new AbortController().signal) => client.outlineOutcomeSource(id, "failed", signal);
+  return { client, peer, hooks, reads, source };
+}
+
+test("outline pages read only matching earlier bodies and preserve the ordinary history cursor", async t => {
+  const { client, reads, hooks, source } = await outcomeHistory(t);
+  const view = source(), loaded = client.state.turns;
+  assert.deepEqual(await view.next(), { data: [], more: true });
+  const found = await view.next();
+  assert.deepEqual(found.data.map(row => row.id), ["step-45", "step-42", "step-41"]);
+  assert(found.more && found.data.every(row => row.itemsView === "notLoaded" && row.items.length === 0));
+  assert(!reads.some(row => row.itemsView === "full"));
+  assert.equal(await view.open(found.data[1]), true);
+  assert.deepEqual(reads.filter(row => row.itemsView === "full").map(row => row.ids), [["step-42"]]);
+  assert.equal(client.state.historyTurn.items[0].id, "prompt-42");
+  assert.equal(client.state.turns, loaded);
+  assert.equal(client.state.hasOlderTurns, true);
+
+  const text = source();
+  assert.deepEqual(await text.next({ withItems: true }), { data: [], more: true });
+  hooks.reply = (peer, request) => {
+    if (request.params.itemsView !== "full") return false;
+    peer.receive({ id: request.id, error: { code: -32603, message: "Could not read history." } });
+    return true;
+  };
+  await assert.rejects(text.next({ withItems: true }), /Could not read history/);
+  delete hooks.reply;
+  reads.length = 0;
+  const full = await text.next({ withItems: true });
+  assert.deepEqual(full.data.map(row => row.items[0].id), ["prompt-45", "prompt-42", "prompt-41"]);
+  assert.deepEqual(reads.filter(row => row.itemsView === "full").map(row => row.ids),
+    [["step-45"], ["step-42", "step-41"]]);
+  const last = await text.next();
+  assert.equal(last.more, false);
+  assert.deepEqual(last.data.map(row => row.id), ["step-1"]);
+  await assert.rejects(text.open(found.data[0]), /Choose a turn from this outline/);
+  hooks.revision = "r2";
+  await assert.rejects(text.open(last.data[0]), error => error.historyChanged === true);
+  assert.equal(client.state.historyTurn.id, "step-42");
+});
+
+test("the outcome scan rejects overlapping pages and ignores superseded selections", async t => {
+  const { client, hooks, source } = await outcomeHistory(t);
+  const view = source();
+  await view.next();
+  const { data } = await view.next();
+  let release, current = true;
+  hooks.reply = (peer, request, result) => {
+    if (request.params.itemsView !== "full") return false;
+    release = () => peer.respond(request, result);
+    return true;
+  };
+  const opening = view.open(data[0], () => current);
+  await until(() => release);
+  current = false;
+  release();
+  assert.equal(await opening, false);
+  assert.equal(client.state.historyTurn, null);
+  hooks.reply = (peer, request, result) => {
+    result.data[0].id = data[0].id;
+    return false;
+  };
+  await assert.rejects(view.next(), error => error.historyChanged === true);
+  delete hooks.reply;
+  await client.openThread("00000000-0000-4000-8000-000000001983");
+  await assert.rejects(view.open(data[0]), error => error.historyChanged === true);
+  assert.equal(client.state.historyTurn, null);
+});
+
+test("outcome lookup can fall back to ordinary loading and cancels on dismissal", async t => {
+  const { client, peer, hooks, source } = await outcomeHistory(t);
+  hooks.reply = (peer, request, result) => {
+    result.data[0].itemsView = "full";
+    return false;
+  };
+  assert.equal(await source().next(), null);
+  hooks.reply = (peer, request) => {
+    peer.receive({ id: request.id, error: { code: -32601, message: "Unsupported browser request" } });
+    return true;
+  };
+  assert.equal(await source().next(), null);
+  let release;
+  hooks.reply = (peer, request, result) => {
+    release = () => peer.respond(request, result);
+    return true;
+  };
+  const controller = new AbortController(), pending = source(controller.signal).next();
+  await until(() => release);
+  controller.abort();
+  await assert.rejects(pending);
+  release();
+  assert.equal(client.state.historyTurn, null);
+  peer.close();
+  assert.equal(source(), null);
+  const legacy = await outcomeHistory(t, "legacy");
+  assert.equal(legacy.source(), null);
+});
+
 test("blocked recovery reads headers through the first consecutive failure and only opens that full turn", async (t) => {
   const id = "00000000-0000-4000-8000-000000001970";
   const blocked = { message: JSON.stringify({ error: { code: "conversation_blocked", message: "this conversation cannot be continued" } }) };
