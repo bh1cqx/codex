@@ -87,6 +87,7 @@ async fn delivered_prompt_is_listed_before_user_followup() {
         ] {
             let listed = reader
                 .list_threads(ListThreadsParams {
+                    git_branch: None,
                     update_window: Default::default(),
                     included_thread_ids: None,
                     page_size: 10,
