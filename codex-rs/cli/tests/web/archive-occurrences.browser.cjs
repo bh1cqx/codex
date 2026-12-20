@@ -38,13 +38,13 @@ async function verify(browser, phone) {
     viewport: { width: phone ? 320 : 1280, height: 800 }, isMobile: phone, hasTouch: phone,
   });
   const searches = [], reads = [], history = [], writes = [];
-  let retry = true, delay, release, changed = false, empty = false;
+  let retry = true, delay, release, changed = false, empty = false, restored = false, refuseRestore = true, finishRestore;
   const use = el => phone ? el.tap() : el.press("Enter");
   try {
     await fixture([current], ({ peer, id, method, params }) => {
       const send = result => peer.send(JSON.stringify({ id, result }));
       if (method === "initialize") send({ userAgent: "codex/0.180.0", webArchiveOccurrences: true });
-      else if (method === "thread/list" && params.archived) send({ data: [archive], nextCursor: null });
+      else if (method === "thread/list" && params.archived) send({ data: restored ? [] : [archive], nextCursor: null });
       else if (method === "thread/search" && params.archived) {
         send({ data: [{ thread: archive, snippet: "A strasse.[2] entry" }], nextCursor: null });
       } else if (method === "web/archive/searchOccurrences") {
@@ -77,6 +77,18 @@ async function verify(browser, phone) {
           send({ data: (params.cursor ? [rows[0]] : [rows[2], rows[1]]).map(row => turn(row, false)),
             nextCursor: params.cursor ? null : "older" });
         }
+      } else if (method === "thread/unarchive" && params.threadId === archive.id) {
+        writes.push(method);
+        if (refuseRestore) {
+          refuseRestore = false;
+          peer.send(JSON.stringify({ id, error: { code: -32000, message: "Please retry" } }));
+        } else {
+          restored = true;
+          finishRestore = () => send({ thread: { ...archive, archived: false } });
+        }
+      } else if (method === "thread/resume" && params.threadId === archive.id) {
+        writes.push(method);
+        send({ thread: { ...archive, archived: false }, initialTurnsPage: { data: [], nextCursor: null } });
       } else {
         if (params?.threadId === archive.id && ["thread/unarchive", "thread/resume", "thread/readState/update",
           "web/catalog/readState/update"].includes(method)) writes.push(method);
@@ -181,6 +193,24 @@ async function verify(browser, phone) {
     assert.equal(await field.inputValue(), query);
     assert.equal(await page.evaluate(id => sessionStorage.getItem("codex-draft:" + id), current), draft);
     assert.deepEqual(writes, []);
+    empty = false;
+    const reading = new Promise(resolve => { delay = resolve; });
+    await use(result);
+    await reading;
+    await use(button("Restore and open"));
+    await expect(preview.getByText(/Could not restore this session/)).toBeVisible();
+    release();
+    await checkMatch(firstText, firstText.indexOf(needle), "Match 1");
+    const moving = new Promise(resolve => { delay = resolve; });
+    await use(next);
+    await moving;
+    await use(button("Restore and open"));
+    await expect.poll(() => restored).toBe(true);
+    release();
+    await page.waitForTimeout(50);
+    finishRestore();
+    await page.waitForFunction(id => new URL(location.href).searchParams.get("thread") === id, archive.id, { timeout: 5000 });
+    assert.deepEqual(writes, ["thread/unarchive", "thread/unarchive", "thread/resume"]);
   } finally { await page.close(); }
 }
 
