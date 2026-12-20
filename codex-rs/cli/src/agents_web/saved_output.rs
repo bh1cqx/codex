@@ -21,6 +21,7 @@ pub(super) enum Projection {
     },
     Image(saved_images::Selection),
     ItemTypes,
+    ArchiveMatch(String),
     UserSearchItem(String),
     Items {
         turn_id: String,
@@ -69,6 +70,32 @@ impl Projection {
         let Some(fields) = page.and_then(Value::as_object_mut) else {
             return Ok(None);
         };
+        if let Some(wanted) = fields.remove("webArchiveMatchItem") {
+            let invalid = "Choose one full archived turn at its message search cursor.";
+            let id = wanted.as_str().filter(|id| !id.is_empty()).ok_or(invalid)?;
+            if resume
+                || fields.keys().any(|field| {
+                    !matches!(
+                        field.as_str(),
+                        "threadId" | "limit" | "sortDirection" | "itemsView" | "cursor"
+                    )
+                })
+                || fields.get("limit").and_then(Value::as_u64) != Some(1)
+                || fields.get("sortDirection").and_then(Value::as_str) != Some("desc")
+                || fields.get("itemsView").and_then(Value::as_str) != Some("full")
+                || !fields
+                    .get("cursor")
+                    .and_then(Value::as_str)
+                    .is_some_and(|s| !s.is_empty())
+            {
+                return Err(invalid);
+            }
+            if matching_daemon_build {
+                fields.insert("deferImages".into(), true.into());
+                fields.insert("omitAudioData".into(), true.into());
+            }
+            return Ok(Some(Self::ArchiveMatch(id.to_owned())));
+        }
         let output = fields.remove("webToolOutput");
         let images = fields.remove("webSavedImages");
         let search_item = take_user_search_item(fields)?;
@@ -152,6 +179,12 @@ impl Projection {
         }
         let mut reply: Value = serde_json::from_str(text).ok()?;
         let result = reply.get_mut("result")?;
+        if let Self::ArchiveMatch(wanted) = self {
+            return Some(match project_archive_match(result, wanted) {
+                Some(()) => reply.to_string(),
+                None => rpc_error(Some(id), -32603, "Invalid archived turn response."),
+            });
+        }
         if let Self::UserSearchItem(wanted) = self {
             let rows = result.get_mut("data")?.as_array_mut()?;
             let [row] = rows.as_mut_slice() else {
@@ -252,6 +285,60 @@ impl Projection {
         }
         changed.then(|| reply.to_string())
     }
+}
+
+fn project_archive_match(page: &mut Value, wanted: &str) -> Option<()> {
+    let rows = page.get_mut("data")?.as_array_mut()?;
+    if rows.is_empty() {
+        return Some(());
+    }
+    let [turn] = rows.as_mut_slice() else {
+        return None;
+    };
+    turn.as_object_mut()?.retain(|key, _| {
+        matches!(
+            key.as_str(),
+            "id" | "startedAt" | "status" | "itemsView" | "items"
+        )
+    });
+    let items = turn.get_mut("items")?.as_array_mut()?;
+    items.retain(|item| matches!(item["type"].as_str(), Some("userMessage" | "agentMessage")));
+    for item in items {
+        let user = item["type"] == "userMessage";
+        let matched = item["id"].as_str() == Some(wanted);
+        let mut source = item.take();
+        let mut projected = json!({"type":source["type"].take(),"id":source["id"].take()});
+        if user {
+            projected["clientId"] = source["clientId"].take();
+            let mut parts = source["content"].take();
+            for part in parts.as_array_mut()? {
+                part.as_object_mut()?.retain(|key, _| {
+                    matches!(
+                        key.as_str(),
+                        "type" | "text" | "text_elements" | "textElements" | "name"
+                    )
+                });
+            }
+            projected["content"] = parts;
+        } else {
+            projected["text"] = source["text"].take();
+        }
+        if matched {
+            // Deferred attachments have no URL and do not contribute to the indexed text.
+            let mut message = projected.clone();
+            if user {
+                message["content"]
+                    .as_array_mut()?
+                    .retain(|part| part["type"] == "text");
+            }
+            let typed = ThreadItemPayload::deserialize(message).ok()?;
+            if let Some((_, text)) = codex_thread_store::message_search_text(&typed) {
+                projected["searchText"] = text.into_owned().into();
+            }
+        }
+        *item = projected;
+    }
+    Some(())
 }
 
 fn take_user_search_item(
@@ -392,6 +479,41 @@ mod tests {
         json!({"type":"commandExecution","id":id,"command":"echo report","cwd":"/project",
             "commandActions":[],"status":status,"exitCode":if status=="completed" {0}else{1},
             "aggregatedOutput":output,"completedAtMs":45,"additionalMetadata":"kept"})
+    }
+
+    #[test]
+    fn archive_match_turn_projects_only_the_selected_messages_index_text() {
+        let user = json!({"type":"userMessage","id":"u","content":[
+            {"type":"text","text":"Hello ["},{"type":"text","text":"shore](https://example.org/)"},
+            {"type":"image","imageRef":{"sourceKey":"file-key"}},{"type":"mention","name":"task","path":"/private"}
+        ]});
+        let assistant = json!({"type":"agentMessage","id":"a","text":"**Harbor** [view](path)"});
+        let page = json!({"data":[{"id":"t","items":[user, command("tool","completed","tool output"), assistant]}],
+            "backwardsCursor":"attempt","nextCursor":"older"});
+        for (wanted, index, expected) in [("a", 1, "Harbor view"), ("u", 0, "Hello shore")] {
+            let mut request: JSONRPCRequest = serde_json::from_value(json!({"id":7,"method":"thread/turns/list","params":{
+                "threadId":"t","limit":1,"sortDirection":"desc","itemsView":"full","cursor":"attempt","webArchiveMatchItem":wanted
+            }})).unwrap();
+            let projection = Projection::take(&mut request, true).unwrap().unwrap();
+            let params = request.params.as_ref().unwrap();
+            assert!(params.get("webArchiveMatchItem").is_none());
+            assert_eq!(params["omitAudioData"], true);
+            let wire = projection
+                .response(&request.id, &json!({"id":7,"result":page}).to_string())
+                .unwrap();
+            let reply: Value = serde_json::from_str(&wire).unwrap();
+            let items = reply["result"]["data"][0]["items"].as_array().unwrap();
+            assert_eq!(items.len(), 2);
+            assert_eq!(items[index]["searchText"], expected);
+            assert!(items[1 - index].get("searchText").is_none());
+            assert_eq!(items[0]["content"][2], json!({"type":"image"}));
+            assert_eq!(
+                items[0]["content"][3],
+                json!({"type":"mention","name":"task"})
+            );
+            assert_eq!(reply["result"]["backwardsCursor"], "attempt");
+            assert!(!wire.contains("tool output") && !wire.contains("file-key"));
+        }
     }
 
     #[test]
