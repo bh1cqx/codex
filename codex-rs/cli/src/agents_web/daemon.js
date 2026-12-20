@@ -9507,7 +9507,11 @@ export function createAgentClient({
   }
 
   async function turnFromHeaders(threadId, page, cursor, index, current, read = request) {
-    const turnId = page.data[index].id;
+    const turns = await turnsFromHeaders(threadId, page, cursor, index, 1, current, read);
+    return turns?.[0] ?? null;
+  }
+
+  async function turnsFromHeaders(threadId, page, cursor, index, count, current, read) {
     if (index > 0) {
       const prefix = await read("thread/turns/list", {
         threadId, cursor, limit: index, itemsView: "notLoaded", sortDirection: "desc",
@@ -9517,14 +9521,13 @@ export function createAgentClient({
       cursor = prefix.nextCursor;
     }
     const full = await read("thread/turns/list", {
-      threadId, cursor, limit: 1, sortDirection: "desc",
+      threadId, cursor, limit: count, sortDirection: "desc",
       ...conversationPage({ itemsView: "full" }, activeSideStorage, false),
     });
-    if (!current()) return null;
-    const found = full.data.find((turn) => turn.id === turnId);
-    if (!found) return null;
+    if (!current() || full.data.length !== count ||
+        full.data.some((turn, offset) => turn.id !== page.data[index + offset].id)) return null;
     rememberSavedPage(full, cursor);
-    return safeTurn(found);
+    return full.data.map(safeTurn);
   }
 
   function rememberCheckpointImpact(turn, { latest, later, completed }) {
@@ -9539,15 +9542,17 @@ export function createAgentClient({
 
   // Check available revisions and count later turns from the newest header.
   function savedHeaderScan(threadId, signal, current, changedMessage) {
-    let revision;
+    let revision, hasRevision = false;
     const read = async (method, params) => {
       current();
       const page = await readScanPage(method, params, signal);
       current();
-      if (page.itemsRevision != null) {
-        if (revision != null && page.itemsRevision !== revision)
-          throw new Error(changedMessage);
-        revision = page.itemsRevision;
+      if (params.itemsView === "notLoaded" || page.itemsRevision != null) {
+        const next = page.itemsRevision ?? null;
+        if (hasRevision && next !== revision)
+          throw changedHistory(changedMessage);
+        revision = next;
+        hasRevision = true;
       }
       return page;
     };
@@ -9581,6 +9586,94 @@ export function createAgentClient({
       } while (cursor);
     }
     return { read, turns };
+  }
+
+  function changedHistory(message) {
+    return Object.assign(new Error(message), { historyChanged: true });
+  }
+
+  function outlineOutcomeSource(threadId, outcome, signal) {
+    if (!olderCursor || !supportsIndexedHistory() || historyAvailability(threadId) !== "online") return null;
+    const visit = sessionVisit(threadId), start = olderCursor;
+    const message = "The saved history changed. Search earlier turns again.";
+    const current = () => {
+      signal.throwIfAborted();
+      if (!visit() || historyAvailability(threadId) !== "online" || !supportsIndexedHistory() || olderCursor !== start)
+        throw changedHistory(message);
+      return true;
+    };
+    const scan = savedHeaderScan(threadId, signal, current, message);
+    const unsupported = new Error("This host does not support searching earlier turn headers.");
+    async function read(method, params) {
+      let page;
+      try {
+        page = await scan.read(method, params);
+      } catch (error) {
+        if (params.itemsView === "notLoaded" && (error.code === -32601 ||
+            ([-32600, -32602].includes(error.code) && /notLoaded|itemsView/.test(error.message)))) throw unsupported;
+        throw error;
+      }
+      if (params.itemsView === "notLoaded" && page.data.some(turn =>
+        (turn.itemsView != null && turn.itemsView !== "notLoaded") || turn.items?.length)) throw unsupported;
+      if (params.itemsView === "full" && page.data.some(turn => turn.itemsView != null && turn.itemsView !== "full"))
+        throw changedHistory(message);
+      return page;
+    }
+    let cursor = start;
+    const locations = new WeakMap(), seenCursors = new Set([start]);
+    const seenIds = new Set(state.turns.map(turn => turn.id));
+    return {
+      async next({ withItems = false } = {}) {
+        current();
+        if (!cursor) return { data: [], more: false };
+        const from = cursor;
+        let page, ids;
+        const data = [];
+        try {
+          page = await read("thread/turns/list", { threadId, cursor: from, limit: 32, sortDirection: "desc", itemsView: "notLoaded" });
+          ids = new Set(page.data.map(turn => turn.id));
+          if (seenCursors.has(page.nextCursor) || ids.size !== page.data.length || page.data.some(turn => seenIds.has(turn.id)))
+            throw changedHistory(message);
+          for (let i = 0; i < page.data.length; i++) {
+            if (page.data[i].status !== outcome) continue;
+            let count = 1;
+            if (withItems) {
+              while (count < HISTORY.limit && page.data[i + count]?.status === outcome) count++;
+            }
+            const rows = withItems ? await turnsFromHeaders(threadId, page, from, i, count, current, read) : [page.data[i]];
+            if (!rows || rows.some(turn => turn.status !== outcome)) throw changedHistory(message);
+            for (const [offset, turn] of rows.entries()) {
+              locations.set(turn, { page, cursor: from, index: i + offset });
+              data.push(turn);
+            }
+            i += count - 1;
+          }
+        } catch (error) {
+          if (error === unsupported) return null;
+          throw error;
+        }
+        current();
+        if (cursor !== from) throw changedHistory(message);
+        for (const id of ids) seenIds.add(id);
+        cursor = page.nextCursor;
+        seenCursors.add(cursor);
+        return { data, more: Boolean(cursor) };
+      },
+      async open(turn, isCurrent = () => true) {
+        current();
+        const location = locations.get(turn);
+        if (!location) throw new Error("Choose a turn from this outline.");
+        const valid = () => current() && isCurrent();
+        if (!valid()) return false;
+        const { page, cursor, index } = location;
+        const fresh = await turnFromHeaders(threadId, page, cursor, index, valid, read);
+        if (!valid()) return false;
+        if (!fresh || fresh.status !== outcome) throw changedHistory(message);
+        state.historyTurn = fresh;
+        changed();
+        return true;
+      },
+    };
   }
 
   function recoveryHistorySource(threadId) {
@@ -11688,6 +11781,7 @@ export function createAgentClient({
     checkSideAvailability,
     archiveSideConversation,
     loadOlderTurns,
+    outlineOutcomeSource,
     recoveryHistorySource,
     isRepeatedTurn,
     requireUniqueTurn,
