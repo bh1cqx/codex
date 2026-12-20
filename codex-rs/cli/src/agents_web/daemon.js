@@ -4810,6 +4810,10 @@ export function createAgentClient({
           threadId, searchTerm, cursor, limit: THREAD_PAGE,
         }, null, signal);
       } catch (error) {
+        if (error.data?.reason === "archiveUnavailable") {
+          if (archiveOrigins.get(threadId) === visit && valid()) forgetArchived(threadId);
+          throw archiveUnavailable();
+        }
         if (error.code === -32601) return null;
         throw error;
       }
@@ -11259,6 +11263,7 @@ export function createAgentClient({
           webCatalogMessageExcerpts: true,
           webItemTypes: true,
           webUserSearchEdits: true,
+          webArchiveOccurrences: true,
           webModelLaunchDefaults: true,
           webIdleRestart: true,
         });
