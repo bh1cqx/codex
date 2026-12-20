@@ -1293,6 +1293,7 @@ test("branch finders keep exact recorded names across pages on newer and older h
       assert.deepEqual(a.data.map(r => r.id), [first.id]);
       assert(a.nextCursor);
       await assert.rejects(read(a.nextCursor, branch.toLowerCase()), /Refresh/);
+      await assert.rejects(readFinderRange(client, mode, a.nextCursor, "", null), /Refresh/);
       const b = await read(a.nextCursor, branch);
       assert.deepEqual(b.data.map(r => r.id), [last.id]);
       assert.equal(b.nextCursor, null);
