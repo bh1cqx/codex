@@ -11851,7 +11851,7 @@ function turnOutline(query = "", outcome = "", earlier = []) {
   let { turns, questions } = historyWithQuestions();
   if (earlier.length) {
     const selected = state.historyTurn && turns[0];
-    turns = mergeOutlineTurns(selected ? turns.slice(1) : turns, selected, earlier);
+    turns = mergeOutlineTurns(selected ? turns.slice(1) : turns, selected, earlier.map(transcriptTurn));
     questions = questionProjection(turns);
   }
   const first = unreadTurnViewId(firstUnreadFor(state.selectedId));
