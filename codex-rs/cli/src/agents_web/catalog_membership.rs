@@ -233,6 +233,17 @@ async fn paged_rows_contain(
     }
 }
 
+#[derive(Debug)]
+pub(super) struct ArchiveUnavailable;
+
+impl std::fmt::Display for ArchiveUnavailable {
+    fn fmt(&self, output: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        output.write_str("This session is no longer available in the archive.")
+    }
+}
+
+impl std::error::Error for ArchiveUnavailable {}
+
 pub(super) async fn check_archived_membership(
     peer: &mut DaemonRpc,
     id: ThreadId,
@@ -268,7 +279,7 @@ pub(super) async fn check_archived_membership(
             anyhow::bail!("This daemon cannot verify the session’s account.")
         }
     };
-    ensure!(found, "This session is no longer available in the archive.");
+    ensure!(found, ArchiveUnavailable);
     Ok(())
 }
 
@@ -566,10 +577,22 @@ mod tests {
             }
             anyhow::Ok(())
         });
-        assert!(search.page(&socket).await.is_err());
+        assert!(
+            search
+                .page(&socket)
+                .await
+                .unwrap_err()
+                .is::<ArchiveUnavailable>()
+        );
         assert!(search.page(&socket).await?.is_none());
         assert_eq!(search.page(&socket).await?.unwrap().data[0].snippet, "map");
-        assert!(search.page(&socket).await.is_err());
+        assert!(
+            search
+                .page(&socket)
+                .await
+                .unwrap_err()
+                .is::<ArchiveUnavailable>()
+        );
         daemon.await??;
         Ok(())
     }
