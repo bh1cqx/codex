@@ -157,6 +157,11 @@
   font-size: var(--other-font-size, 13px);
   overflow-wrap: anywhere;
 }
+.navigator-branch-scope {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 #navigator-create-project-session {
   display: inline-flex;
   align-items: center;
