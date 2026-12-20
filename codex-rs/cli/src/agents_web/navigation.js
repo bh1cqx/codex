@@ -2649,6 +2649,45 @@ export function* indexedMessageMatches(text, query) {
   }
 }
 
+export function* savedMarkdownMatches(text, query) {
+  const projected = text.replace(/\p{White_Space}{2,}|(?! )\p{White_Space}/gu, " ");
+  const matches = indexedMessageMatches(projected, query);
+  if (projected.length === text.length) {
+    yield* matches;
+    return;
+  }
+  // A range spanning one projected space covers the whole whitespace run in the DOM.
+  const runs = text.matchAll(/\p{White_Space}{2,}/gu);
+  let run = runs.next().value, removed = 0;
+  function domOffset(offset) {
+    while (run && run.index - removed < offset) {
+      removed += run[0].length - 1;
+      run = runs.next().value;
+    }
+    return offset + removed;
+  }
+  for (const { start, end } of matches) yield { start: domOffset(start), end: domOffset(end) };
+}
+
+export function savedExcerptMatches(text, start, end, excerpt, range, markdown = false) {
+  if (typeof excerpt !== "string" || !Number.isSafeInteger(range?.start) ||
+      !Number.isSafeInteger(range.end) || range.start < 0 || range.end <= range.start || range.end > excerpt.length)
+    return false;
+  // The daemon clips with three dots; excerpts projected from a loaded message use an ellipsis.
+  const fits = (before, match, after, left, selected, right) =>
+    match === selected &&
+    (before === left || (left.startsWith("... ") && before.endsWith(left.slice(4))) ||
+      (left.startsWith("…") && before.endsWith(left.slice(1)))) &&
+    (after === right || (right.endsWith(" ...") && after.startsWith(right.slice(0, -4))) ||
+      (right.endsWith("…") && after.startsWith(right.slice(0, -1))));
+  const parts = [text.slice(0, start), text.slice(start, end), text.slice(end),
+    excerpt.slice(0, range.start), excerpt.slice(range.start, range.end), excerpt.slice(range.end)];
+  if (fits(...parts)) return true;
+  if (!markdown) return false;
+  const [before, matched, after, left, selected, right] = parts.map(part => part.replace(/\p{White_Space}+/gu, " "));
+  return fits(before.replace(/^ /, ""), matched, after.replace(/ $/, ""), left, selected, right);
+}
+
 export function* pendingSessionQuestions(thread, state) {
   if (!canAcceptCatalogInput(thread)) return;
   const live = state.selectedId === thread.id && state.activeQuestionTitles;
@@ -3258,8 +3297,14 @@ export function installNavigator({
           },
         );
         if (!ok && current(n) && lookup === token) {
-          empty.textContent = "This message or turn is no longer available.";
-          empty.hidden = false;
+          if (point?.turnCursor && client.state.thread.historyMode === "legacy") {
+            const rows = revealedMessageRows(point);
+            draw(rows, rows === matches ? "This search result changed. Search again." :
+              "The saved reply is open. Choose a visible match.", item.id);
+          } else {
+            empty.textContent = "This message or turn is no longer available.";
+            empty.hidden = false;
+          }
         }
       } catch (error) {
         if (current(n) && lookup === token) {
@@ -4292,8 +4337,7 @@ export function installNavigator({
     return { ...row, turnId, id: JSON.stringify([turnId, row.itemId, row.occurrence]) };
   }
 
-  function rememberMessageSearch(item) {
-    if (!input.value.trim()) return;
+  function revealedMessageRows(item) {
     let rows = matches;
     const turn = !localSearch && client.loadedSearchTurn(item);
     // Revealing an older turn can make full follow-up labels available for its saved excerpts.
@@ -4324,6 +4368,11 @@ export function installNavigator({
           return parts?.map((part) => ({ ...row, ...part })) ?? [row];
         });
     }
+    return rows;
+  }
+
+  function rememberMessageSearch(item) {
+    if (!input.value.trim()) return;
     messageReturn = {
       current: client.sessionVisit(sourceThreadId, { allowOffline: true }),
       query: input.value,
@@ -4332,7 +4381,7 @@ export function installNavigator({
       visibleMatches: localSearch && matches.length,
       page: !localSearch && {
         history: messageHistory,
-        rows,
+        rows: revealedMessageRows(item),
         cursor: searchCursor,
         seen: seenSearchCursors,
         counts: messageCounts,
@@ -4398,7 +4447,9 @@ export function installNavigator({
         return null;
       }
       // A jump may load this item after its earlier occurrences were listed.
-      projected = { text, matches: indexedMessageMatches(text, query), occurrence };
+      const matches = client.state.thread.historyMode === "legacy"
+        ? savedMarkdownMatches(text, query) : indexedMessageMatches(text, query);
+      projected = { text, matches, occurrence };
       for (let i = 0; i < occurrence; i++)
         if (projected.matches.next().done) break;
       projectedItems.set(key, projected);
@@ -4478,6 +4529,7 @@ export function installNavigator({
             itemId: hit.itemId,
             turnId: hit.turnId,
             turnCursor: hit.turnCursor,
+            searchRole: hit.role,
             detail: author.value === "all" &&
               (hit.role === "user" ? "You" : hit.role === "assistant" ? "Codex" : ""),
           });
@@ -5727,7 +5779,7 @@ export function installNavigator({
       input.removeAttribute("aria-description");
     }
     dialog.showModal();
-    if (saved && (!saved.page || saved.page.history === client.state.turns)) {
+    if (saved && (!saved.page || client.searchHistoryKey(saved.page.history) === client.searchHistoryKey(client.state.turns))) {
       ++generation;
       historyAvailability = availableHistory();
       more.disabled = false;

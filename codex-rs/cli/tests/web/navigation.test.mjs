@@ -4,6 +4,8 @@ import {
   catalogMatchParts,
   exactTerminalNumber,
   indexedMessageMatches,
+  savedExcerptMatches,
+  savedMarkdownMatches,
   literalSearchRanges,
   loadedMessageMatch,
   mergeOutlineTurns,
@@ -43,6 +45,30 @@ test("literal search returns original non-overlapping Unicode spans", () => {
   assert.deepEqual(literalSearchRanges("ı", "i"), { starts: [], ends: [] });
   assert.deepEqual(literalSearchRanges("aaaaa", "aa"), { starts: [0, 2], ends: [2, 4] });
   assert.deepEqual(literalSearchRanges("anything", ""), { starts: [], ends: [] });
+});
+
+test("a saved excerpt identifies the selected visible occurrence", () => {
+  const text = "🌊 Straße before\nSTRASSE after.";
+  const second = [...indexedMessageMatches(text, "strasse")][1];
+  const excerpt = "... before STRASSE after.";
+  const range = { start: 11, end: 18 };
+  assert(savedExcerptMatches(text, second.start, second.end, excerpt, range, true));
+  const stale = "STRASSE added. " + text;
+  const shifted = [...indexedMessageMatches(stale, "strasse")][1];
+  assert(!savedExcerptMatches(stale, shifted.start, shifted.end, excerpt, range));
+  assert(!savedExcerptMatches("test test", 0, 4, "test", { start: 0, end: 4 }));
+  assert(savedExcerptMatches(text, second.start, second.end, "…before STRASSE…", { start: 8, end: 15 }, true));
+  assert(savedExcerptMatches("... test ...", 4, 8, "... test ...", { start: 4, end: 8 }));
+});
+
+test("saved assistant matches map normalized Markdown whitespace back to UTF-16 ranges", () => {
+  const text = "🌕 Straße\u00a0inlet / STRASSE  \n\tinlet. A\u0085B A\ufeffB";
+  const query = "strasse inlet";
+  assert.deepEqual([...savedMarkdownMatches(text, query)].map(m => text.slice(m.start, m.end)),
+    ["Straße\u00a0inlet", "STRASSE  \n\tinlet"]);
+  assert.deepEqual([...savedMarkdownMatches(text, "A B")].map(m => text.slice(m.start, m.end)), ["A\u0085B"]);
+  assert.deepEqual([...indexedMessageMatches(text, query)], []);
+  assert(!savedExcerptMatches("raw  A", 5, 6, "raw A", { start: 4, end: 5 }));
 });
 
 test("indexed conversation search counts all spellings and preserves source offsets", () => {
