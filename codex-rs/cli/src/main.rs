@@ -3293,6 +3293,8 @@ enabled = true
             "app-server",
             "--archived",
             "--oldest-first",
+            "--sort",
+            "created",
             "--search",
             "Design review",
             "--cwd",
@@ -3309,6 +3311,7 @@ enabled = true
         ])
         .expect("parse sessions");
         assert!(matches!(cli.subcommand, Some(Subcommand::Sessions(_))));
+        assert!(MultitoolCli::try_parse_from(["codex", "sessions", "--sort", "typo"]).is_err());
         assert!(MultitoolCli::try_parse_from(["codex", "sessions", "--source", "typo"]).is_err());
         assert!(MultitoolCli::try_parse_from(["codex", "sessions", "--all", "--jsonl"]).is_ok());
         assert!(MultitoolCli::try_parse_from(["codex", "sessions", "--json", "--jsonl"]).is_err());
