@@ -490,13 +490,20 @@ fn invalid_cursor(cursor: &str) -> ThreadStoreError {
 }
 
 fn searchable_message(item: &ThreadItemPayload) -> Option<(ThreadSearchRole, Cow<'_, str>)> {
+    if let ThreadItemPayload::UserMessage {
+        client_id, content, ..
+    } = item
+        && codex_app_server_protocol::is_stream_retry_input(client_id.as_deref(), content)
+    {
+        return None;
+    }
+    message_search_text(item)
+}
+
+/// Project message text for checking a search result, including results returned by older servers.
+pub fn message_search_text(item: &ThreadItemPayload) -> Option<(ThreadSearchRole, Cow<'_, str>)> {
     match item {
-        ThreadItemPayload::UserMessage {
-            client_id, content, ..
-        } => {
-            if codex_app_server_protocol::is_stream_retry_input(client_id.as_deref(), content) {
-                return None;
-            }
+        ThreadItemPayload::UserMessage { content, .. } => {
             let mut text_parts = content
                 .iter()
                 .filter_map(|input| match input {
@@ -848,6 +855,7 @@ mod tests {
         let mut message = serde_json::json!({"type":"userMessage","id":"user","clientId":client_id,"content":[{"type":"text","text":text,"text_elements":[]}]});
         let carrier = serde_json::from_value(message.clone()).unwrap();
         assert!(super::searchable_message(&carrier).is_none());
+        assert_eq!(super::message_search_text(&carrier).unwrap().1, text);
         message["clientId"] = serde_json::Value::Null;
         let ordinary = serde_json::from_value(message).unwrap();
         assert_eq!(super::searchable_message(&ordinary).unwrap().1, text);
