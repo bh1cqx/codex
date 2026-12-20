@@ -352,18 +352,40 @@ ON CONFLICT(child_thread_id) DO NOTHING
         cwds: &[PathBuf],
         limit: usize,
     ) -> anyhow::Result<Option<Vec<PathBuf>>> {
-        if cwds.is_empty() {
-            return Ok(Some(Vec::new()));
+        self.rollout_paths_for_search(archived, Some(cwds), None, limit)
+            .await
+    }
+
+    /// Return all rollout paths within a small directory or recorded-branch scope.
+    pub async fn rollout_paths_for_search(
+        &self,
+        archived: bool,
+        cwds: Option<&[PathBuf]>,
+        git_branch: Option<&str>,
+        limit: usize,
+    ) -> anyhow::Result<Option<Vec<PathBuf>>> {
+        if cwds.is_none() && git_branch.is_none() {
+            return Ok(None);
         }
         let mut query =
             QueryBuilder::<Sqlite>::new("SELECT rollout_path FROM threads WHERE archived = ");
-        query.push_bind(archived).push(" AND cwd IN (");
-        let mut roots = query.separated(", ");
-        for cwd in cwds {
-            roots.push_bind(cwd.to_string_lossy().into_owned());
+        query.push_bind(archived);
+        if let Some(cwds) = cwds {
+            if cwds.is_empty() {
+                return Ok(Some(Vec::new()));
+            }
+            query.push(" AND cwd IN (");
+            let mut roots = query.separated(", ");
+            for cwd in cwds {
+                roots.push_bind(cwd.to_string_lossy().into_owned());
+            }
+            query.push(")");
+        }
+        if let Some(branch) = git_branch {
+            query.push(" AND git_branch = ").push_bind(branch);
         }
         query
-            .push(") LIMIT ")
+            .push(" LIMIT ")
             .push_bind(i64::try_from(limit)?.saturating_add(1));
         let paths: Vec<String> = query
             .build_query_scalar()
@@ -1907,6 +1929,61 @@ mod tests {
     use std::path::PathBuf;
 
     const CUSTOM_THREAD_SECTION_ID: &str = "01984de2-8f74-7c91-a3b2-5c5e937cf317";
+
+    #[tokio::test]
+    async fn small_rollout_inventory_uses_branch_directory_and_archive() -> Result<()> {
+        let home = unique_temp_dir();
+        let runtime = StateRuntime::init(
+            crate::SqliteConfig::new_for_testing(home.as_path().abs()),
+            "test-provider".to_string(),
+        )
+        .await?;
+        let branch = "work/%_1";
+        let first = home.join("first");
+        let second = home.join("second");
+        let mut paths = Vec::new();
+        for (cwd, recorded, archived) in [
+            (&first, Some(branch), false),
+            (&second, Some(branch), false),
+            (&first, Some("work/AX1"), false),
+            (&first, Some("Work/%_1"), false),
+            (&first, None, false),
+            (&first, Some(branch), true),
+        ] {
+            let mut thread = test_thread_metadata(&home, ThreadId::new(), cwd.clone());
+            thread.git_branch = recorded.map(str::to_owned);
+            thread.archived_at = archived.then_some(thread.updated_at);
+            runtime.upsert_thread(&thread).await?;
+            paths.push(thread.rollout_path);
+        }
+        let dirs = [first];
+        assert_eq!(
+            runtime
+                .rollout_paths_for_search(false, Some(&dirs), Some(branch), 1)
+                .await?,
+            Some(vec![paths[0].clone()]),
+        );
+        assert_eq!(
+            runtime
+                .rollout_paths_for_search(true, None, Some(branch), 1)
+                .await?,
+            Some(vec![paths[5].clone()]),
+        );
+        assert_eq!(
+            runtime
+                .rollout_paths_for_search(false, None, Some(branch), 1)
+                .await?,
+            None
+        );
+        assert_eq!(
+            runtime
+                .rollout_paths_for_search(false, None, Some("absent"), 1)
+                .await?,
+            Some(Vec::new()),
+        );
+        Ok(())
+    }
+
     #[tokio::test]
     async fn upsert_thread_keeps_creation_memory_mode_for_existing_rows() {
         let codex_home = unique_temp_dir();
