@@ -997,6 +997,20 @@ export function fullCatalogMessageText(item, streaming) {
         .join(" ");
 }
 
+export function savedUserTextPart(raw) {
+  const marker = "## My request for Codex:";
+  const prefix = raw.indexOf(marker);
+  let offset = prefix < 0 ? 0 : prefix + marker.length, end = raw.length;
+  while (offset < end && /\p{White_Space}/u.test(raw[offset])) offset++;
+  while (end > offset && /\p{White_Space}/u.test(raw[end - 1])) end--;
+  return { offset, text: raw.slice(offset, end) };
+}
+
+function savedUserSource(item) {
+  return item.content.filter(part => part.type === "text")
+    .map(part => savedUserTextPart(part.text).text).join("");
+}
+
 // A turn item can be revised under its original ID.
 function questionHead(item) {
   if (item.type === "agentMessage")
@@ -2632,6 +2646,7 @@ export function createAgentClient({
   }
   let olderCursor, olderRequest, initialHistory;
   const savedItemPages = new WeakMap();
+  const userEdits = new WeakMap();
   const legacySearchAnchors = new Map();
   const searchHistoryRoots = new WeakMap();
   const checkpointImpacts = new WeakMap();
@@ -2644,6 +2659,7 @@ export function createAgentClient({
   let catalogPreviewUnsupported = false;
   let catalogMessageExcerptsSupported = false;
   let itemTypesSupported = false;
+  let userSearchEditsSupported = false;
   let acceptsSearchRole = true;
   let legacySearchUnavailable = false;
   let previewQueue = [];
@@ -9237,6 +9253,44 @@ export function createAgentClient({
     return searchHistoryRoots.get(turns) ?? turns;
   }
 
+  function rememberUserEdits(projected, loaded = projected) {
+    if (!projected || !loaded || loaded.type !== projected.type || loaded.id !== projected.id) return false;
+    if (projected.type !== "userMessage") return true;
+    const source = savedUserSource(projected);
+    if (loaded !== projected && savedUserSource(loaded) !== source) return false;
+    const edits = projected.webUserSearchEdits;
+    if (edits === undefined) {
+      if (source.includes("](")) throw new Error("The server omitted the saved prompt link ranges.");
+      return true;
+    }
+    const boundary = i => Number.isSafeInteger(i) && i >= 0 && i <= source.length &&
+      !(i > 0 && i < source.length && /[\uD800-\uDBFF]/.test(source[i - 1]) && /[\uDC00-\uDFFF]/.test(source[i]));
+    let previous = 0;
+    const valid = Array.isArray(edits) &&
+      (!edits.length || !loaded.content.some(part => part.text_elements?.length || part.textElements?.length)) &&
+      edits.every(edit => {
+        if (!edit || !boundary(edit.start) || !boundary(edit.end) ||
+            edit.start < previous || edit.start >= edit.end || typeof edit.text !== "string") return false;
+        previous = edit.end;
+        return true;
+      });
+    if (!valid) throw new Error("The server returned invalid saved prompt link ranges.");
+    userEdits.set(loaded, edits);
+    return true;
+  }
+
+  async function loadIndexedUserEdits(threadId, turn, itemId, current) {
+    const item = turn.items?.find(row => row.id === itemId);
+    if (item?.type !== "userMessage" || userEdits.has(item) || !savedUserSource(item).includes("](")) return true;
+    const params = { threadId, turnId: turn.id, itemIds: [itemId], webUserSearchItem: itemId };
+    if (daemonVersionAtLeast(daemonVersion, 178)) params.deferImages = true;
+    const result = await request("thread/items/read", params);
+    if (!current() || result.data?.length !== 1) return false;
+    const row = result.data[0];
+    return row.turnId === turn.id && row.item?.type === "userMessage" && row.item.id === itemId &&
+      (state.turns.includes(turn) || state.historyTurn === turn) && rememberUserEdits(row.item, item);
+  }
+
   function rememberLegacyMatches(hits) {
     let discovered = false;
     function remember(id, anchor) {
@@ -10041,11 +10095,15 @@ export function createAgentClient({
       return isCurrent();
     };
     if (!turnId || !current()) return false;
+    const userItem = userSearchEditsSupported && turnCursor && role !== "assistant" ? itemId : undefined;
     if (savedLegacy) {
       if (!supportsSavedMessageSearch()) return false;
-      return locateLegacySearchTurn(threadId, turnId, turnCursor, itemId, role, current);
+      return locateLegacySearchTurn(threadId, turnId, turnCursor, itemId, role, current, userItem);
     }
-    if (state.turns.some((turn) => turnViewId(turn) === turnId)) {
+    const recentTurn = state.turns.find((turn) => turnViewId(turn) === turnId);
+    if (userItem && (recentTurn || earlier) &&
+        !await loadIndexedUserEdits(threadId, recentTurn ?? state.historyTurn, userItem, current)) return false;
+    if (recentTurn) {
       state.historyTurn = null;
       changed();
       return true;
@@ -10084,14 +10142,18 @@ export function createAgentClient({
       threadId,
       cursor: turnCursor,
       limit: 1,
+      ...(userItem && { webUserSearchItem: userItem }),
       ...conversationPage({ itemsView: "full" }, activeSideStorage, false),
       sortDirection: "desc",
     });
     if (!current() || page.data[0]?.id !== turnId) return false;
     rememberSavedPage(page, turnCursor);
-    state.historyTurn = state.turns.some((turn) => turn.id === turnId)
-      ? null
-      : safeTurn(page.data[0]);
+    const loaded = state.turns.find(turn => turn.id === turnId);
+    if (userItem) {
+      const item = page.data[0].items?.find(row => row.id === userItem);
+      if (!rememberUserEdits(item, loaded ? loaded.items?.find(row => row.id === userItem) ?? null : item)) return false;
+    }
+    state.historyTurn = loaded ? null : safeTurn(page.data[0]);
     changed();
     return true;
   }
@@ -10105,9 +10167,10 @@ export function createAgentClient({
       (type === "agentMessage" && (role == null || role === "assistant"));
   }
 
-  async function locateLegacySearchTurn(threadId, turnId, turnCursor, itemId, role, current) {
+  async function locateLegacySearchTurn(threadId, turnId, turnCursor, itemId, role, current, userItem) {
     const page = await request("thread/turns/list", {
       threadId, cursor: turnCursor, limit: 1, sortDirection: "desc",
+      ...(userItem && { webUserSearchItem: userItem }),
       ...conversationPage({ itemsView: "full" }, activeSideStorage),
     });
     if (!current()) return false;
@@ -10120,10 +10183,13 @@ export function createAgentClient({
     if (loaded && state.turns.includes(loaded)) {
       // The inclusive cursor survives edits to a legacy turn's messages.
       if (!sameSearchMessages(target, loaded)) return false;
+      if (userItem && !rememberUserEdits(target.items.find(row => row.id === userItem),
+          loaded.items.find(row => row.id === userItem) ?? null)) return false;
       state.historyTurn = null;
       changed();
       return turnViewId(loaded);
     }
+    if (userItem) rememberUserEdits(target.items.find(row => row.id === userItem));
     rememberSavedPage(page, turnCursor);
     const saved = safeTurnWithQuestions(target, null);
     state.historyTurn = legacySearchAnchors.get(turnId) === null || state.turns.some(turn => turn.id === turnId)
@@ -11046,6 +11112,7 @@ export function createAgentClient({
     matchingBuilds = false;
     catalogMessageExcerptsSupported = false;
     itemTypesSupported = false;
+    userSearchEditsSupported = false;
     acceptsSearchRole = true;
     legacySearchAnchors.clear();
     legacySearchUnavailable = false;
@@ -11131,6 +11198,7 @@ export function createAgentClient({
           capabilities: { experimentalApi: true, requiredHumanApproval: true },
           webCatalogMessageExcerpts: true,
           webItemTypes: true,
+          webUserSearchEdits: true,
           webModelLaunchDefaults: true,
           webIdleRestart: true,
         });
@@ -11138,6 +11206,7 @@ export function createAgentClient({
         // Earlier daemons silently ignore these request filters.
         catalogMessageExcerptsSupported = initialized?.webCatalogMessageExcerpts === true;
         itemTypesSupported = initialized?.webItemTypes === true;
+        userSearchEditsSupported = initialized?.webUserSearchEdits === true;
         const agent = initialized?.userAgent ?? "";
         daemonVersion = /^[^\s/]+\/(\d+)\.(\d+)\.(\d+)(-[^\s(]+)?(?=\s|$)/.exec(agent);
         const daemonCommit = structuredCommit(initialized?.buildCommit);
@@ -11999,6 +12068,7 @@ export function createAgentClient({
     supportsIndexedHistory,
     supportsSavedMessageSearch,
     loadedSearchTurn,
+    userSearchEdits: item => userEdits.get(item),
     searchHistoryKey,
     searchTurnCursor,
     searchMessages,
