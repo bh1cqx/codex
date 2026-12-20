@@ -1,5 +1,6 @@
 //! List and search saved sessions without opening their threads.
 
+use std::collections::HashMap;
 use std::collections::HashSet;
 use std::collections::VecDeque;
 use std::io;
@@ -37,6 +38,7 @@ pub struct SavedSessionRow {
     pub preview: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub snippet: Option<String>,
+    pub created_at: i64,
     pub updated_at: i64,
     pub cwd: String,
     pub source: SessionSource,
@@ -65,6 +67,7 @@ impl From<Thread> for SavedSessionRow {
             name: thread.name,
             preview: thread.preview,
             snippet: None,
+            created_at: thread.created_at,
             updated_at: thread.updated_at,
             cwd: thread.cwd.into_string(),
             source: thread.source,
@@ -206,12 +209,20 @@ impl SavedSessionSource {
     }
 }
 
+/// Timestamp used to order saved sessions.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, clap::ValueEnum)]
+pub enum SavedSessionSort {
+    Updated,
+    Created,
+}
+
 #[derive(Clone, Copy)]
 pub struct SavedSessionScope<'a> {
     pub archived: bool,
     pub cwd: Option<&'a str>,
     pub git_branch: Option<&'a str>,
     pub range: SessionUpdateRange,
+    pub sort: SavedSessionSort,
     pub sort_direction: SortDirection,
     pub sources: &'a [SavedSessionSource],
 }
@@ -231,6 +242,7 @@ pub async fn run_saved_session_query(
         cwd: cwd.as_deref(),
         git_branch: None,
         range,
+        sort: SavedSessionSort::Updated,
         sort_direction,
         sources: &[],
     }
@@ -256,6 +268,7 @@ pub async fn visit_saved_sessions(
         cwd: cwd.as_deref(),
         git_branch: None,
         range,
+        sort: SavedSessionSort::Updated,
         sort_direction,
         sources: &[],
     }
@@ -451,7 +464,10 @@ fn list_params(
         updated_since: scope.range.since,
         updated_before: scope.range.before,
         git_branch: scope.git_branch.map(str::to_owned),
-        sort_key: Some(ThreadSortKey::UpdatedAt),
+        sort_key: Some(match scope.sort {
+            SavedSessionSort::Updated => ThreadSortKey::UpdatedAt,
+            SavedSessionSort::Created => ThreadSortKey::CreatedAt,
+        }),
         sort_direction: Some(scope.sort_direction),
         model_providers: Some(Vec::new()),
         source_kinds: Some(kinds.to_vec()),
@@ -489,6 +505,7 @@ struct SourcePages {
     kinds: Vec<ThreadSourceKind>,
     cursor: Option<String>,
     rows: VecDeque<(Thread, Option<String>)>,
+    creation_times_ms: HashMap<String, i64>,
     seen_cursors: HashSet<String>,
     exhausted: bool,
     request_range: SessionUpdateRange,
@@ -505,6 +522,7 @@ impl SourcePages {
             kinds,
             cursor: None,
             rows: VecDeque::new(),
+            creation_times_ms: HashMap::new(),
             seen_cursors: HashSet::new(),
             exhausted: false,
             request_range,
@@ -566,6 +584,7 @@ impl SourcePages {
                         Err(error) if self.retry_without_filter(&error, git_branch) => continue,
                         result => result?,
                     };
+                    self.creation_times_ms = page.creation_times_ms.unwrap_or_default();
                     self.rows
                         .extend(page.data.into_iter().map(|thread| (thread, None)));
                     page.next_cursor
@@ -579,7 +598,10 @@ impl SourcePages {
                         updated_since: self.request_range.since,
                         updated_before: self.request_range.before,
                         git_branch: git_branch.map(str::to_owned),
-                        sort_key: Some(ThreadSearchSortKey::UpdatedAt),
+                        sort_key: Some(match scope.sort {
+                            SavedSessionSort::Updated => ThreadSearchSortKey::UpdatedAt,
+                            SavedSessionSort::Created => ThreadSearchSortKey::CreatedAt,
+                        }),
                         sort_direction: Some(scope.sort_direction),
                         source_kinds: Some(self.kinds.clone()),
                         archived: Some(scope.archived),
@@ -659,6 +681,25 @@ impl SourcePages {
         }
         Ok(())
     }
+    fn order_key<'a>(
+        &self,
+        thread: &'a Thread,
+        sort: SavedSessionSort,
+    ) -> (i64, Option<(i64, &'a str)>) {
+        match sort {
+            SavedSessionSort::Updated => (thread.updated_at, None),
+            SavedSessionSort::Created => {
+                // Creation-ordered list pages can expose the store's exact millisecond and ID order.
+                let exact = self
+                    .creation_times_ms
+                    .get(&thread.id)
+                    .filter(|ms| ms.div_euclid(1000) == thread.created_at)
+                    .map(|ms| (*ms, thread.id.as_str()));
+                (thread.created_at, exact)
+            }
+        }
+    }
+
     /// An older server may accept cwd in search JSON and silently ignore it. Its list
     /// operation resolves both symlinks and relative paths on the owning machine.
     async fn verify_directory_members(
@@ -772,14 +813,16 @@ async fn visit_sources(
             source
                 .fill(server, scope, query, limit - seen.len())
                 .await?;
-            if let Some((row, _)) = source.rows.front()
-                && next.is_none_or(|(_, updated)| match scope.sort_direction {
-                    SortDirection::Asc => row.updated_at < updated,
-                    SortDirection::Desc => row.updated_at > updated,
-                })
-            {
-                // Older daemons expose seconds. Equal timestamps retain each source's native order.
-                next = Some((index, row.updated_at));
+            let Some((row, _)) = source.rows.front() else {
+                continue;
+            };
+            let key = source.order_key(row, scope.sort);
+            if next.is_none_or(|(_, prior)| match scope.sort_direction {
+                SortDirection::Asc => key < prior,
+                SortDirection::Desc => key > prior,
+            }) {
+                // Older daemons expose seconds. Equal keys retain each source's native order.
+                next = Some((index, key));
             }
         }
         let Some((index, _)) = next else { break };
