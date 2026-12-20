@@ -1,9 +1,10 @@
 //! List saved turn IDs for use with a single-turn export.
 
 use crate::SessionArchiveCommand;
+use crate::history_output::HistoryOutput;
+use crate::history_output::HistoryOutputOptions;
 use crate::sessions_cmd::single_line;
 use crate::sessions_cmd::utc_timestamp;
-use crate::sessions_cmd::write_json_line;
 use clap::Args;
 use codex_app_server_protocol::SortDirection;
 use codex_app_server_protocol::TurnStatus;
@@ -11,8 +12,6 @@ use codex_tui::SavedTurnRow;
 use codex_tui::SessionArchiveCommandOptions;
 use std::io;
 use std::io::Write;
-use std::num::NonZeroUsize;
-use std::ops::ControlFlow;
 
 #[derive(Debug, Args)]
 #[command(mut_arg("worktree", |arg| arg.hide(true)))]
@@ -34,21 +33,8 @@ pub(super) struct ListOptions {
     #[arg(long, value_name = "STATUS", value_parser = status_parser())]
     status: Vec<TurnStatus>,
 
-    /// Maximum number of matching turns to print (default: 25).
-    #[arg(long, value_name = "N", conflicts_with = "all")]
-    limit: Option<NonZeroUsize>,
-
-    /// List every matching turn.
-    #[arg(long)]
-    all: bool,
-
-    /// Print a JSON array of turn metadata.
-    #[arg(long, conflicts_with = "jsonl")]
-    json: bool,
-
-    /// Write one JSON object per matching turn as pages arrive.
-    #[arg(long)]
-    jsonl: bool,
+    #[command(flatten)]
+    output: HistoryOutputOptions,
 }
 
 fn status_name(status: &TurnStatus) -> &'static str {
@@ -87,42 +73,17 @@ pub(super) async fn run(
     } else {
         SortDirection::Desc
     };
-    let limit = (!list.all).then(|| list.limit.map_or(25, NonZeroUsize::get));
-    let stdout = io::stdout();
-    let mut rows = Vec::new();
-    let mut first = true;
+    let limit = list.output.limit();
+    let mut output = HistoryOutput::new(list.output, write_table_row);
     codex_tui::visit_saved_turns(target, direction, &list.status, limit, options, |row| {
-        let result = if list.json {
-            rows.push(row);
-            Ok(())
-        } else if list.jsonl {
-            write_json_line(stdout.lock(), &row)
-        } else {
-            write_table_row(stdout.lock(), &row, first)
-        };
-        first = false;
-        match result {
-            Ok(()) => Ok(ControlFlow::Continue(())),
-            Err(error) if error.kind() == io::ErrorKind::BrokenPipe => Ok(ControlFlow::Break(())),
-            Err(error) => Err(error),
-        }
+        output.write(row)
     })
     .await
     .map_err(|err| anyhow::anyhow!("{err:#}"))?;
-    let result = if list.json {
-        write_json_line(stdout.lock(), &rows)
-    } else if first && !list.jsonl {
-        writeln!(stdout.lock(), "No matching turns.")
-    } else {
-        Ok(())
-    };
-    match result {
-        Err(error) if error.kind() == io::ErrorKind::BrokenPipe => Ok(()),
-        result => Ok(result?),
-    }
+    Ok(output.finish("No matching turns.")?)
 }
 
-fn write_table_row(mut out: impl Write, row: &SavedTurnRow, first: bool) -> io::Result<()> {
+fn write_table_row(out: &mut dyn Write, row: &SavedTurnRow, first: bool) -> io::Result<()> {
     if first {
         writeln!(out, "ID\tSTATUS\tSTARTED (UTC)\tDURATION (ms)")?;
     }
@@ -148,6 +109,7 @@ mod tests {
     use super::*;
     use crate::MultitoolCli;
     use crate::Subcommand;
+    use crate::sessions_cmd::write_json_line;
     use clap::Parser;
 
     #[test]
@@ -172,7 +134,7 @@ mod tests {
             cmd.list.status,
             [TurnStatus::InProgress, TurnStatus::Failed]
         );
-        assert!(cmd.list.oldest_first && cmd.list.jsonl);
+        assert!(cmd.list.oldest_first && cmd.list.output.jsonl);
         for flags in [
             &["--all", "--limit", "2"][..],
             &["--json", "--jsonl"],
