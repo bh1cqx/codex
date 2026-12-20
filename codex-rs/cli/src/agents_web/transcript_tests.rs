@@ -86,6 +86,7 @@ async fn exports_complete_saved_turns_and_refuses_changed_or_partial_history() -
         "rollout-turn",
         "rollout-turn-changed",
         "rollout-turn-wrong-page",
+        "rollout-turn-replay",
     ] {
         let legacy = scenario.starts_with("rollout");
         let matched_peer = matches!(
@@ -273,10 +274,14 @@ async fn exports_complete_saved_turns_and_refuses_changed_or_partial_history() -
                             );
                             if matches!(
                                 scenario,
-                                "rollout-turn" | "rollout-turn-changed" | "rollout-turn-wrong-page"
+                                "rollout-turn"
+                                    | "rollout-turn-changed"
+                                    | "rollout-turn-wrong-page"
+                                    | "rollout-turn-replay"
                             ) {
                                 assert_eq!(p["sortDirection"], "desc");
                                 if p["itemsView"] == "full" {
+                                    assert_ne!(scenario, "rollout-turn-replay");
                                     assert_eq!(p["limit"], 1);
                                     assert_eq!(p["cursor"], "target-anchor");
                                     assert_eq!(p["deferImages"], true);
@@ -290,12 +295,15 @@ async fn exports_complete_saved_turns_and_refuses_changed_or_partial_history() -
                                     boundaries += 1;
                                     assert_eq!(p["limit"], 1);
                                     json!({"data":[{"id":"last"}],"hasReviewHistory":false,"nextCursor":"earlier","backwardsCursor":if scenario=="rollout-turn-changed" && boundaries==2 {"changed"} else {"last-occurrence"}})
+                                } else if p["cursor"] == "replay" {
+                                    assert_eq!(scenario, "rollout-turn-replay");
+                                    json!({"data":[{"id":"first"}],"nextCursor":null})
                                 } else {
                                     assert_eq!(p["cursor"], "earlier");
                                     if p["limit"] == 1 {
                                         json!({"data":[{"id":"middle"}],"nextCursor":"target-anchor"})
                                     } else {
-                                        json!({"data":[{"id":"middle"},{"id":"first"}],"nextCursor":null})
+                                        json!({"data":[{"id":"middle"},{"id":"first"}],"nextCursor":(scenario=="rollout-turn-replay").then_some("replay")})
                                     }
                                 }
                             } else if p["sortDirection"] == "desc"
@@ -521,7 +529,10 @@ async fn exports_complete_saved_turns_and_refuses_changed_or_partial_history() -
                     assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
                     assert!(!response.headers().contains_key("x-codex-export-scope"));
                     let body = response.json::<Value>().await?;
-                    if matches!(scenario, "turn-repeated" | "rollout-turn-repeated") {
+                    if matches!(
+                        scenario,
+                        "turn-repeated" | "rollout-turn-repeated" | "rollout-turn-replay"
+                    ) {
                         assert_eq!(body["error"], "The saved turn ID is ambiguous.");
                     } else if scenario == "turn-missing" {
                         assert_eq!(body["error"], "No saved turn matches that ID.");
