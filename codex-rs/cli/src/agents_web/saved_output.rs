@@ -100,8 +100,8 @@ impl Projection {
                 return Err(invalid);
             }
             if matching_daemon_build {
-                fields.insert("deferImages".into(), true.into());
-                fields.insert("omitAudioData".into(), true.into());
+                req.method = "thread/turns/messages".into();
+                fields.remove("itemsView");
             }
             return Ok(Some(Self::ArchivePage {
                 match_item,
@@ -528,8 +528,11 @@ mod tests {
             }})).unwrap();
             let projection = Projection::take(&mut request, true).unwrap().unwrap();
             let params = request.params.as_ref().unwrap();
-            assert!(params.get("webArchiveMatchItem").is_none());
-            assert_eq!(params["omitAudioData"], true);
+            assert_eq!(request.method, "thread/turns/messages");
+            assert_eq!(
+                params,
+                &json!({"threadId":"t","cursor":"attempt","limit":1,"sortDirection":"desc"})
+            );
             let wire = projection
                 .response(&request.id, &json!({"id":7,"result":page}).to_string())
                 .unwrap();
@@ -573,6 +576,11 @@ mod tests {
             "threadId":"saved","limit":3,"itemsView":"full","sortDirection":"desc","webArchivePreview":true
         }})).unwrap();
         let projection = Projection::take(&mut request, false).unwrap().unwrap();
+        assert_eq!(request.method, "thread/turns/list");
+        assert_eq!(
+            request.params,
+            Some(json!({"threadId":"saved","limit":3,"itemsView":"full","sortDirection":"desc"}))
+        );
         let wire = projection.response(&request.id, &full).unwrap();
         let reply: Value = serde_json::from_str(&wire).unwrap();
         assert_eq!(reply["result"]["nextCursor"], "older");
