@@ -306,7 +306,7 @@ fn match_ranges_count_complete_utf16_scalars() {
     ] {
         hit.snippet_match_range.start = start;
         hit.snippet_match_range.end = end;
-        assert_eq!(valid_snippet_range(&hit), valid);
+        assert_eq!(snippet_match_bytes(&hit).is_some(), valid);
     }
 }
 
