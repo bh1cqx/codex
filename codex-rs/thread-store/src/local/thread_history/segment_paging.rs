@@ -171,7 +171,7 @@ pub(super) async fn page_turn_rows(
     lineage: &mut LineageWalk<'_>,
     params: &ListTurnsParams,
     options: TurnReadOptions<'_>,
-) -> ThreadStoreResult<(SegmentPage<StoredTurnRow>, Option<String>)> {
+) -> ThreadStoreResult<(SegmentPage<StoredTurnRow>, Option<String>, Option<bool>)> {
     let TurnReadOptions {
         include_sources: include_metadata,
         turn_id,
@@ -189,6 +189,12 @@ pub(super) async fn page_turn_rows(
     let ordinal_column = HistoryOrdinalColumn::Rollout;
     let mut rows = Vec::new();
     let mut items_revision = None;
+    let review_boundary = cursor.is_none()
+        && page_size == 1
+        && direction == SortDirection::Desc
+        && turn_id.is_none()
+        && matches!(items_view, StoredTurnItemsView::NotLoaded);
+    let mut has_review_history = None;
     let mut segments = PageSegments::from_cursor(lineage, direction, cursor).await?;
     while rows.len() <= page_size {
         let Some(range) = segments.next().await? else {
@@ -243,6 +249,11 @@ pub(super) async fn page_turn_rows(
             // SQLite evaluates this uncorrelated lookup once, in the turn rows' read snapshot.
             query.push(", ");
             push_items_revision(&mut query, segment);
+            if review_boundary {
+                query.push(", EXISTS (SELECT 1 FROM thread_items WHERE thread_id = ")
+                    .push_bind(segment.rollout_id().to_string())
+                    .push(" AND item_type IN ('enteredReviewMode', 'exitedReviewMode', '')) AS has_review_history");
+            }
         }
         query
             .push(" FROM thread_turns WHERE thread_id = ")
@@ -316,6 +327,9 @@ LEFT JOIN thread_items AS final_agent
             .map_err(thread_history_error)?;
         if read_revision && let Some(row) = segment_rows.first() {
             items_revision = row.try_get("items_revision")?;
+            if review_boundary {
+                has_review_history = row.try_get("has_review_history")?;
+            }
         }
         rows.extend(
             segment_rows
@@ -342,10 +356,9 @@ LEFT JOIN thread_items AS final_agent
             Ok(turn)
         },
     )?;
-    Ok((
-        page,
-        items_revision.filter(|_| lineage.leaf_covers_history()),
-    ))
+    let items_revision = items_revision.filter(|_| lineage.leaf_covers_history());
+    let has_review_history = has_review_history.filter(|_| items_revision.is_some());
+    Ok((page, items_revision, has_review_history))
 }
 
 fn push_summary_item_join(
