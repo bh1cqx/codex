@@ -24,6 +24,9 @@ use tokio::task::JoinSet;
 use tokio::time::Instant;
 
 #[cfg(test)]
+pub(super) use listener_shutdown_tests::test_processor;
+
+#[cfg(test)]
 #[path = "thread_listener_shutdown_tests.rs"]
 mod listener_shutdown_tests;
 
