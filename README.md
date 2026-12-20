@@ -367,6 +367,8 @@ Run `ccx export "Session name" > conversation.md` to save the same Markdown. Add
 
 To find a session by something you wrote or the assistant said, use `ccx sessions --contains "retry limit"`. Each matching session appears once with an excerpt in the **MATCH** column. Add `--archived` to search the archive, or `--json` to get the original excerpt in the `snippet` field alongside the usual session metadata.
 
+To search within one saved conversation, run `ccx find "Session name" "retry limit"`. Each occurrence appears in conversation order with its turn ID, item ID, author and an excerpt. Add `--role user` or `--role assistant` to narrow the search. The default is 25 occurrences. Use `--limit N` or `--all` to change it. For scripts, `--json` and `--jsonl` preserve the original excerpt and its UTF-16 match offsets. Use a turn ID with `ccx export SESSION --turn TURN_ID` to read the surrounding exchange.
+
 Use `ccx sessions --cwd .` to list sessions saved in your current directory. The filter matches the directory itself and works with title and message searches. For example, `ccx sessions --cwd . --contains "retry limit"` searches saved conversations in that directory. With `--remote`, use a directory on the selected server.
 
 To find sessions updated during a UTC day, run `ccx sessions --since 2025-04-01 --before 2025-04-02`. Dates start at midnight UTC. Both options also accept timestamps with an offset, such as `2025-04-01T09:00:00-04:00`. The range includes its start and excludes its end. You can use either bound alone or combine it with a directory, title, or message search.
