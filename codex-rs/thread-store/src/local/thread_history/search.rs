@@ -345,25 +345,33 @@ pub fn search_legacy_turn_occurrences(
         }
     }
     let matcher = LiteralMatcher::new(&params.search_term);
+    let include_users = params.role != Some(ThreadSearchRole::Assistant);
+    let include_answers = params.role != Some(ThreadSearchRole::User);
     let mut items = Vec::new();
     for (index, turn) in turns.iter().enumerate().skip(start_turn) {
         let mut anchor = None;
-        let final_answer = final_legacy_answer(turn);
+        let final_answer = if include_answers {
+            final_legacy_answer(turn)
+        } else {
+            None
+        };
         let first = if index == start_turn { start_item } else { 0 };
         for (item_index, item) in turn.items.iter().enumerate().skip(first) {
             let cursor = resume.take();
             let message = match &item.payload {
-                ThreadItemPayload::UserMessage { .. }
-                | ThreadItemPayload::AgentMessage {
-                    phase: Some(MessagePhase::PartialAnswer),
-                    ..
-                } => searchable_message(&item.payload),
-                _ if Some(item_index) == final_answer => searchable_message(&item.payload),
+                ThreadItemPayload::UserMessage { .. } if include_users => {
+                    searchable_message(&item.payload)
+                }
+                ThreadItemPayload::AgentMessage { phase, .. }
+                    if include_answers
+                        && (*phase == Some(MessagePhase::PartialAnswer)
+                            || Some(item_index) == final_answer) =>
+                {
+                    searchable_message(&item.payload)
+                }
                 _ => None,
             };
-            let Some((role, text)) =
-                message.filter(|(role, _)| params.role.is_none_or(|requested| requested == *role))
-            else {
+            let Some((role, text)) = message else {
                 if cursor.is_some() {
                     return Err(invalid_cursor("legacy match changed"));
                 }
