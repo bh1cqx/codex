@@ -359,7 +359,7 @@ For scripts, `ccx sessions --all --jsonl` writes one JSON object per match as pa
 
 Run `ccx sessions --archived --oldest-first --limit 5` to list the five least recently updated archived sessions. Title and message searches also accept `--oldest-first`. Older servers whose catalogs mix second and millisecond timestamps can misorder or skip sessions when paging in either direction.
 
-Run `ccx export "Session name" > conversation.md` to save the same Markdown. You can use a session UUID or an exact name, including for archived sessions. Use the UUID when several sessions share a name. Both `ccx sessions` and `ccx export` accept `--remote` to read from the selected server.
+Run `ccx export "Session name" > conversation.md` to save the same Markdown. Add `--last-turns 3` to export the three most recent saved turns in chronological order. You can use a session UUID or an exact name, including for archived sessions. Use the UUID when several sessions share a name. Both `ccx sessions` and `ccx export` accept `--remote` to read from the selected server.
 
 To find a session by something you wrote or the assistant said, use `ccx sessions --contains "retry limit"`. Each matching session appears once with an excerpt in the **MATCH** column. Add `--archived` to search the archive, or `--json` to get the original excerpt in the `snippet` field alongside the usual session metadata.
 
