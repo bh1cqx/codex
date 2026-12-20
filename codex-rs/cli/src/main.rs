@@ -3268,6 +3268,10 @@ enabled = true
         let cli = MultitoolCli::try_parse_from([
             "codex",
             "sessions",
+            "--source",
+            "exec",
+            "--source",
+            "app-server",
             "--archived",
             "--oldest-first",
             "--search",
@@ -3284,6 +3288,7 @@ enabled = true
         ])
         .expect("parse sessions");
         assert!(matches!(cli.subcommand, Some(Subcommand::Sessions(_))));
+        assert!(MultitoolCli::try_parse_from(["codex", "sessions", "--source", "typo"]).is_err());
         assert!(MultitoolCli::try_parse_from(["codex", "sessions", "--all", "--jsonl"]).is_ok());
         assert!(MultitoolCli::try_parse_from(["codex", "sessions", "--json", "--jsonl"]).is_err());
         assert!(MultitoolCli::try_parse_from(["codex", "sessions", "--cwd", ""]).is_err());
