@@ -42,8 +42,10 @@ async function check(browser, touch) {
     await expect(rows).toContainText("Ready");
     await hit(panel.getByRole("button", { name: "Maximize terminal panel" }));
     const shell = shells[0], wrap = "x".repeat(shell.cols - 1) + "界 e\u0301 🙂 end";
-    const lines = ["First", "second", "third", "", wrap, "final", "$ pending"];
-    shell.output("\x1b[2J\x1b[HFirst\r\n\x1b[31msecond\x1b[0m\r\nthird\r\n\r\n" + wrap + "\r\nprogress\r\x1b[2Kfinal\r\n$ pending");
+    const gap = "ab" + " ".repeat(shell.cols - 3) + "界Z";
+    const lines = ["First", "second", "third", "", wrap, gap, "final", "$ pending"];
+    shell.output("\x1b[2J\x1b[HFirst\r\n\x1b[31msecond\x1b[0m\r\nthird\r\n\r\n" + wrap +
+      `\r\nab\x1b[${shell.cols}G界Z\r\nprogress\r\x1b[2Kfinal\r\n$ pending`);
     await expect(rows).toContainText("$ pending");
     const read = panel.getByRole("button", { name: "Read terminal output" });
     const dialog = page.getByRole("dialog", { name: "Terminal output", exact: true });
@@ -147,13 +149,13 @@ async function check(browser, touch) {
     await hit(close);
     await page.evaluate(() => { window.delayCopy = window.denyCopy = false; });
     const mark = code => `\x1b]133;${code}\x07`;
-    const report = value => mark("A") + "build> " + mark("B") + value + "\r\n" + mark("C");
+    const report = value => mark("A") + "build>\x1b[9G" + mark("B") + value + "\r\n" + mark("C");
     const longCommand = "printf " + "x".repeat(shells[1].cols + 3) + "界";
     const firstOutput = "first row\n\n$ prompt-like output";
     const unknown = ["D", "D;", "D;not-a-code", "D;-1", "D;0x5", "D;1.5", "D;9007199254740992", "A;9"];
     const noStatus = unknown.map((code, index) => report("job " + index) + "done\r\n" + mark(code)).join("");
     shells[1].output("\r\n" + report(longCommand) + firstOutput.replaceAll("\n", "\r\n") + "\r\n" + mark("D;0") +
-      report("repeat") + "one\r\n" + mark("D;7") + noStatus +
+      report("repeat") + "one\x1b[18G" + mark("D;7") + "\r\n" + noStatus +
       report("repeat") + "two\r\n" + mark("D;255;aid=1") + report("repeat") + "in progress");
     await expect(panel.locator(".terminal-screen:visible .xterm-rows")).toContainText("in progress");
     await hit(read);
