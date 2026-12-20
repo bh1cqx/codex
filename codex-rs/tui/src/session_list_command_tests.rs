@@ -1,6 +1,7 @@
 use super::SavedSessionQuery;
 use super::SavedSessionRow;
 use super::SavedSessionScope;
+use super::SavedSessionSort;
 use super::SavedSessionSource;
 use super::SessionUpdateRange;
 use super::read_session_pages;
@@ -38,6 +39,7 @@ async fn list_sessions(
             archived,
             cwd,
             range,
+            sort: SavedSessionSort::Updated,
             sort_direction,
         },
         query,
@@ -238,6 +240,7 @@ async fn requested_sources_filter_each_page_before_the_limit() -> color_eyre::Re
             archived,
             cwd: None,
             range: SessionUpdateRange::default(),
+            sort: SavedSessionSort::Updated,
             sort_direction: SortDirection::Desc,
             sources: &[SavedSessionSource::Exec, SavedSessionSource::AppServer],
         };
@@ -320,6 +323,7 @@ async fn branch_filter_checks_each_page_on_servers_that_ignore_or_reject_it()
                 cwd: None,
                 git_branch: Some(BRANCH),
                 range: SessionUpdateRange::default(),
+                sort: SavedSessionSort::Updated,
                 sort_direction: SortDirection::Desc,
                 sources: &[],
             };
@@ -390,6 +394,7 @@ async fn legacy_interactive_fallback_preserves_explicit_sources() -> color_eyre:
             archived: false,
             cwd: None,
             range: SessionUpdateRange::default(),
+            sort: SavedSessionSort::Updated,
             sort_direction: SortDirection::Desc,
             sources: &sources,
         };
@@ -419,14 +424,100 @@ async fn legacy_interactive_fallback_preserves_explicit_sources() -> color_eyre:
 }
 
 #[tokio::test]
+async fn creation_order_merges_split_sources_across_pages_after_filtering_updates()
+-> color_eyre::Result<()> {
+    for direction in [SortDirection::Desc, SortDirection::Asc] {
+        let (client, mut requests, _events) = CloudClient::channel(2);
+        let mut server = AppServerSession::new(
+            crate::backend_id::BackendId::new(),
+            AppServerClient::Cloud(client),
+            ThreadParamsMode::Remote,
+        );
+        let job = tokio::spawn(async move {
+            while let Some(request) = requests.recv().await {
+                let CloudOperation::Request(rpc) = request.operation else {
+                    panic!()
+                };
+                let ClientRequest::ThreadList { params, .. } = *rpc else {
+                    panic!()
+                };
+                assert_eq!(params.sort_key, Some(ThreadSortKey::CreatedAt));
+                assert_eq!(params.sort_direction, Some(direction));
+                assert_eq!(params.search_term.as_deref(), Some("notes"));
+                assert_eq!(params.updated_since, Some(8));
+                let kinds = params.source_kinds.unwrap();
+                let response = if kinds.contains(&ThreadSourceKind::Interactive) {
+                    Err(JSONRPCErrorError {
+                        code: -32600,
+                        message: "unknown variant `interactive`, expected `cli`".into(),
+                        data: None,
+                    })
+                } else {
+                    // Two sources interleave within one second. Rows 2 and 3 share a millisecond.
+                    let (source, mut records) = if kinds.is_empty() {
+                        ("cli", vec![(1, 1300, 9), (3, 1700, 10), (5, 2900, 7)])
+                    } else {
+                        ("exec", vec![(2, 1700, 8), (4, 1800, 11)])
+                    };
+                    if direction == SortDirection::Desc {
+                        records.reverse();
+                    }
+                    let index: usize = params.cursor.as_deref().unwrap_or("0").parse().unwrap();
+                    let (id, ms, updated) = records[index];
+                    let mut thread = row(id, updated, json!(source));
+                    thread["createdAt"] = json!(ms / 1000);
+                    Ok(json!({
+                        "data":[thread], "creationTimesMs":{(thread_id(id)):ms},
+                        "nextCursor":(index+1<records.len()).then(||(index+1).to_string())
+                    }))
+                };
+                request.response.send(Ok(response)).unwrap();
+            }
+        });
+        let scope = SavedSessionScope {
+            archived: false,
+            cwd: None,
+            git_branch: None,
+            sources: &[],
+            sort: SavedSessionSort::Created,
+            sort_direction: direction,
+            range: SessionUpdateRange {
+                since: Some(8),
+                before: None,
+            },
+        };
+        let mut rows = Vec::new();
+        read_session_pages(
+            &mut server,
+            &scope,
+            &SavedSessionQuery::Titles(Some("notes".into())),
+            Some(3),
+            &mut rows,
+        )
+        .await?;
+        let expected = match direction {
+            SortDirection::Asc => [1, 2, 3],
+            SortDirection::Desc => [4, 3, 2],
+        };
+        assert_eq!(
+            rows.into_iter().map(|r| r.id).collect::<Vec<_>>(),
+            expected.map(thread_id)
+        );
+        drop(server);
+        job.await?;
+    }
+    Ok(())
+}
+
+#[tokio::test]
 async fn content_search_keeps_server_snippets_with_their_threads() -> color_eyre::Result<()> {
     use codex_app_server_protocol::ThreadSearchSortKey;
 
-    for (legacy, archived, sort_direction) in [
-        (false, false, SortDirection::Desc),
-        (true, true, SortDirection::Desc),
-        (false, true, SortDirection::Asc),
-        (true, false, SortDirection::Asc),
+    for (legacy, archived, sort, sort_direction) in [
+        (false, false, SavedSessionSort::Updated, SortDirection::Desc),
+        (true, true, SavedSessionSort::Created, SortDirection::Desc),
+        (false, true, SavedSessionSort::Created, SortDirection::Asc),
+        (true, false, SavedSessionSort::Updated, SortDirection::Asc),
     ] {
         let (client, mut requests, _events) = CloudClient::channel(2);
         let mut server = AppServerSession::new(
@@ -445,7 +536,13 @@ async fn content_search_keeps_server_snippets_with_their_threads() -> color_eyre
                 };
                 assert_eq!(params.archived, Some(archived));
                 assert_eq!(params.search_term, "deep sample");
-                assert_eq!(params.sort_key, Some(ThreadSearchSortKey::UpdatedAt));
+                assert_eq!(
+                    params.sort_key,
+                    Some(match sort {
+                        SavedSessionSort::Updated => ThreadSearchSortKey::UpdatedAt,
+                        SavedSessionSort::Created => ThreadSearchSortKey::CreatedAt,
+                    })
+                );
                 assert_eq!(params.sort_direction, Some(sort_direction));
                 assert!(!params.include_attached_threads && !params.current_account_only);
                 let kinds = params.source_kinds.unwrap();
@@ -460,8 +557,8 @@ async fn content_search_keeps_server_snippets_with_their_threads() -> color_eyre
                     })
                 } else {
                     let custom = match (combined, sort_direction) {
-                        (true, SortDirection::Desc) => first,
-                        (true, SortDirection::Asc) => !first,
+                        (true, SortDirection::Desc) => first == (sort == SavedSessionSort::Updated),
+                        (true, SortDirection::Asc) => first == (sort == SavedSessionSort::Created),
                         (false, _) => kinds.is_empty(),
                     };
                     let (id, updated, src) = if custom {
@@ -469,9 +566,11 @@ async fn content_search_keeps_server_snippets_with_their_threads() -> color_eyre
                     } else {
                         (2, 8, json!("exec"))
                     };
+                    let mut thread = row(id, updated, src);
+                    thread["createdAt"] = json!(id);
                     let next = (combined && first).then_some("next");
                     Ok(
-                        json!({"data":[{"thread":row(id,updated,src),"snippet":format!("deep sample {id} 🧭")}],"nextCursor":next}),
+                        json!({"data":[{"thread":thread,"snippet":format!("deep sample {id} 🧭")}],"nextCursor":next}),
                     )
                 };
                 calls += 1;
@@ -488,6 +587,7 @@ async fn content_search_keeps_server_snippets_with_their_threads() -> color_eyre
                 archived,
                 cwd: None,
                 range: SessionUpdateRange::default(),
+                sort,
                 sort_direction,
             },
             &SavedSessionQuery::Content("deep sample".into()),
@@ -499,9 +599,10 @@ async fn content_search_keeps_server_snippets_with_their_threads() -> color_eyre
         )
         .await?;
         assert_eq!(got.len(), 2);
-        let expected_ids = match sort_direction {
-            SortDirection::Asc => [2, 1],
-            SortDirection::Desc => [1, 2],
+        let expected_ids = match (sort, sort_direction) {
+            (SavedSessionSort::Created, SortDirection::Asc)
+            | (SavedSessionSort::Updated, SortDirection::Desc) => [1, 2],
+            _ => [2, 1],
         };
         for (row, id) in got.iter().zip(expected_ids) {
             assert_eq!(row.id, thread_id(id));
@@ -1038,6 +1139,7 @@ async fn stopping_or_failing_the_visitor_leaves_later_pages_unread() -> color_ey
                 archived: false,
                 cwd: None,
                 range: SessionUpdateRange::default(),
+                sort: SavedSessionSort::Updated,
                 sort_direction: SortDirection::Desc,
             },
             &SavedSessionQuery::Titles(None),
@@ -1118,6 +1220,7 @@ async fn only_buffered_output_restarts_after_a_late_source_rejection() -> color_
             archived: false,
             cwd: None,
             range: SessionUpdateRange::default(),
+            sort: SavedSessionSort::Updated,
             sort_direction: SortDirection::Desc,
         };
         let query = SavedSessionQuery::Titles(None);
