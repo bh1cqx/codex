@@ -12028,6 +12028,13 @@ class ThreadListParams(BaseModel):
             description="Thread IDs to exclude before applying the result limit. Up to 100 entries; invalid IDs or a larger list are rejected, never truncated. Send the same exclusions on each page. Omitted, null, or empty means no exclusions.",
         ),
     ] = None
+    git_branch: Annotated[
+        str | None,
+        Field(
+            alias="gitBranch",
+            description="Return only sessions whose recorded Git branch exactly matches this name.",
+        ),
+    ] = None
     included_thread_ids: Annotated[
         list[str] | None,
         Field(
