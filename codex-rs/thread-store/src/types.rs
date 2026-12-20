@@ -637,6 +637,9 @@ pub struct ThreadHistoryHead {
 pub struct TurnPage {
     /// Turns returned for this page.
     pub turns: Vec<StoredTurn>,
+    /// Whether the indexed history covered by the boundary includes review-mode items.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub has_review_history: Option<bool>,
     /// Opaque revision of the persisted items across this thread, when known for this page.
     pub items_revision: Option<String>,
     /// Opaque cursor to continue listing.
