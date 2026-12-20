@@ -997,6 +997,7 @@ export function fullCatalogMessageText(item, streaming) {
         .join(" ");
 }
 
+// Native prompt search trims Unicode White_Space from each text part before joining it.
 export function savedUserTextPart(raw) {
   const marker = "## My request for Codex:";
   const prefix = raw.indexOf(marker);
@@ -9257,7 +9258,8 @@ export function createAgentClient({
     if (!projected || !loaded || loaded.type !== projected.type || loaded.id !== projected.id) return false;
     if (projected.type !== "userMessage") return true;
     const source = savedUserSource(projected);
-    if (loaded !== projected && savedUserSource(loaded) !== source) return false;
+    if (loaded !== projected && ((loaded.clientId ?? null) !== (projected.clientId ?? null) ||
+        savedUserSource(loaded) !== source)) return false;
     const edits = projected.webUserSearchEdits;
     if (edits === undefined) {
       if (source.includes("](")) throw new Error("The server omitted the saved prompt link ranges.");
@@ -10101,8 +10103,11 @@ export function createAgentClient({
       return locateLegacySearchTurn(threadId, turnId, turnCursor, itemId, role, current, userItem);
     }
     const recentTurn = state.turns.find((turn) => turnViewId(turn) === turnId);
-    if (userItem && (recentTurn || earlier) &&
-        !await loadIndexedUserEdits(threadId, recentTurn ?? state.historyTurn, userItem, current)) return false;
+    if (userItem && (recentTurn || earlier)) {
+      const turn = recentTurn ?? state.historyTurn;
+      if (!hasSearchMessage(turn, userItem, role) ||
+          !await loadIndexedUserEdits(threadId, turn, userItem, current) || !current()) return false;
+    }
     if (recentTurn) {
       state.historyTurn = null;
       changed();
@@ -10150,6 +10155,7 @@ export function createAgentClient({
     rememberSavedPage(page, turnCursor);
     const loaded = state.turns.find(turn => turn.id === turnId);
     if (userItem) {
+      if (!hasSearchMessage(page.data[0], userItem, role)) return false;
       const item = page.data[0].items?.find(row => row.id === userItem);
       if (!rememberUserEdits(item, loaded ? loaded.items?.find(row => row.id === userItem) ?? null : item)) return false;
     }
