@@ -12835,6 +12835,31 @@ test("saved prompts keep native link edits only for their verified message and s
   }
 });
 
+test("an indexed link read cannot attach edits to a different session", async (t) => {
+  const prompt = user("prompt", "[note](file)");
+  let held;
+  const { client, peer } = await fixture(t, (p, q) => {
+    if (q.method === "initialize") p.respond(q, { webUserSearchEdits: true });
+    else if (q.method === "thread/resume") p.respond(q, {
+      thread: row(q.params.threadId), initialTurnsPage: page([turn("matching", [prompt])]),
+    });
+    else if (q.method === "thread/items/read") held = q;
+    else return false;
+    return true;
+  });
+  await client.openThread("one");
+  const original = client.state.turns[0].items[0];
+  const reading = client.locateTurn("one", "matching", "cursor", undefined, "prompt", "user");
+  await until(() => held);
+  await client.openThread("two");
+  peer.respond(held, page([{ turnId:"matching", item:{
+    ...prompt, webUserSearchEdits:[{start:0, end:12, text:"note"}],
+  }}]));
+  await assert.rejects(reading, /session changed/);
+  assert.equal(client.userSearchEdits(original), undefined);
+  assert.equal(client.userSearchEdits(client.state.turns[0].items[0]), undefined);
+});
+
 test("only distinct search cursors mark a legacy turn ID ambiguous in its own session", async (t) => {
   const current = turn("shared", [assistant("reply", "Same words")]);
   const hit = anchor => ({
