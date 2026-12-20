@@ -1,0 +1,228 @@
+use super::*;
+use crate::app_server_session::ThreadParamsMode;
+use codex_app_server_client::AppServerClient;
+use codex_app_server_client::CloudClient;
+use codex_app_server_client::CloudOperation;
+use codex_app_server_protocol::JSONRPCErrorError;
+use serde_json::Value;
+use serde_json::json;
+
+#[tokio::test]
+async fn filter_before_limit_and_stream_metadata_in_requested_order() -> Result<()> {
+    for direction in [SortDirection::Asc, SortDirection::Desc] {
+        let id = ThreadId::new();
+        let (client, mut requests, _events) = CloudClient::channel(1);
+        let mut server = AppServerSession::new(
+            crate::backend_id::BackendId::new(),
+            AppServerClient::Cloud(client),
+            ThreadParamsMode::Remote,
+        );
+        let replies = tokio::spawn(async move {
+            for (cursor, data, next) in [
+                (None, json!([{"id":"other","status":"completed"}]), "next"),
+                (
+                    Some("next"),
+                    json!([{"id":"result","status":"failed","startedAt":1,"completedAt":2,"durationMs":987},
+                                        {"id":"later","status":"failed"}]),
+                    "unneeded",
+                ),
+            ] {
+                let request = requests.recv().await.unwrap();
+                let CloudOperation::Request(rpc) = request.operation else {
+                    panic!("unexpected operation")
+                };
+                let ClientRequest::ThreadTurnsList { params, .. } = *rpc else {
+                    panic!("expected turn headers")
+                };
+                assert_eq!(params.thread_id, id.to_string());
+                assert_eq!(params.items_view, Some(TurnItemsView::NotLoaded));
+                assert_eq!(params.cursor.as_deref(), cursor);
+                assert_eq!(params.sort_direction, Some(direction));
+                request
+                    .response
+                    .send(Ok(Ok(
+                        json!({"data":data,"nextCursor":next,"itemsRevision":"r"}),
+                    )))
+                    .unwrap();
+            }
+        });
+        let mut rows = Vec::new();
+        let mut output = TurnOutput {
+            remaining: 1,
+            statuses: &[TurnStatus::Failed],
+            visit: |r| {
+                rows.push(r);
+                Ok(ControlFlow::Continue(()))
+            },
+        };
+        assert!(read_pages(&mut server, id, direction, false, false, &mut output).await?);
+        replies.await?;
+        assert_eq!(
+            serde_json::to_value(rows)?,
+            json!([{"id":"result","status":"failed","startedAt":1,"completedAt":2,"durationMs":987}])
+        );
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_broken_page_writes_only_previous_complete_pages() -> Result<()> {
+    for bad in [
+        json!({"data":[{"id":"two","status":"failed"}],"itemsRevision":"changed"}),
+        json!({"data":[{"id":"two","status":"failed"}],"nextCursor":"next","itemsRevision":"one"}),
+        json!({"data":[{"id":"two","status":"failed"},{"id":"first","status":"completed"}],"itemsRevision":"one"}),
+        json!({"data":[{"id":"two","status":"failed"},{"id":"","status":"failed"}],"itemsRevision":"one"}),
+        json!({"data":[],"nextCursor":"more","itemsRevision":"one"}),
+    ] {
+        let (client, mut requests, _events) = CloudClient::channel(1);
+        let mut server = AppServerSession::new(
+            crate::backend_id::BackendId::new(),
+            AppServerClient::Cloud(client),
+            ThreadParamsMode::Remote,
+        );
+        let replies = tokio::spawn(async move {
+            for data in [
+                json!({"data":[{"id":"first","status":"completed"}],"nextCursor":"next","itemsRevision":"one"}),
+                bad,
+            ] {
+                let request = requests.recv().await.unwrap();
+                request.response.send(Ok(Ok(data))).unwrap();
+            }
+        });
+        let mut ids = Vec::new();
+        let mut output = TurnOutput {
+            remaining: usize::MAX,
+            statuses: &[],
+            visit: |r: SavedTurnRow| {
+                ids.push(r.id);
+                Ok(ControlFlow::Continue(()))
+            },
+        };
+        assert!(
+            read_pages(
+                &mut server,
+                ThreadId::new(),
+                SortDirection::Desc,
+                false,
+                false,
+                &mut output
+            )
+            .await
+            .is_err()
+        );
+        assert_eq!(ids, ["first"]);
+        replies.await?;
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn legacy_list_preserves_attempts_and_falls_back_only_before_output() -> Result<()> {
+    for (same_build, unsupported) in [(true, false), (false, false), (false, true)] {
+        let id = ThreadId::new();
+        let (client, mut requests, _events) = CloudClient::channel(1);
+        let mut server = AppServerSession::new(
+            crate::backend_id::BackendId::new(),
+            AppServerClient::Cloud(client),
+            ThreadParamsMode::Remote,
+        );
+        let replies = tokio::spawn(async move {
+            let send =
+                |value: Value, next: Option<&str>| Ok(json!({"data":[value],"nextCursor":next}));
+            let r = requests.recv().await.unwrap();
+            r.response
+                .send(Ok(if unsupported {
+                    Err(JSONRPCErrorError {
+                        code: -32601,
+                        message: "unsupported".into(),
+                        data: None,
+                    })
+                } else {
+                    send(
+                        json!({"id":"retry","status":"completed"}),
+                        Some("previous attempt"),
+                    )
+                }))
+                .unwrap();
+            if same_build {
+                let r = requests.recv().await.unwrap();
+                r.response
+                    .send(Ok(send(json!({"id":"retry","status":"interrupted"}), None)))
+                    .unwrap();
+            }
+        });
+        let mut statuses = Vec::new();
+        let mut output = TurnOutput {
+            remaining: usize::MAX,
+            statuses: &[],
+            visit: |r: SavedTurnRow| {
+                statuses.push(r.status);
+                Ok(ControlFlow::Continue(()))
+            },
+        };
+        assert_eq!(
+            read_pages(
+                &mut server,
+                id,
+                SortDirection::Desc,
+                true,
+                same_build,
+                &mut output
+            )
+            .await?,
+            same_build
+        );
+        replies.await?;
+        if same_build {
+            assert_eq!(statuses, [TurnStatus::Completed, TurnStatus::Interrupted]);
+        } else {
+            assert!(statuses.is_empty());
+        }
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn stopping_the_consumer_avoids_later_requests() -> Result<()> {
+    let (client, mut requests, _events) = CloudClient::channel(1);
+    let mut server = AppServerSession::new(
+        crate::backend_id::BackendId::new(),
+        AppServerClient::Cloud(client),
+        ThreadParamsMode::Remote,
+    );
+    let replies = tokio::spawn(async move {
+        let request = requests.recv().await.unwrap();
+        request
+            .response
+            .send(Ok(Ok(
+                json!({"data":[{"id":"one","status":"inProgress"}],"nextCursor":"another"}),
+            )))
+            .unwrap();
+    });
+    let mut rows = Vec::new();
+    let mut output = TurnOutput {
+        remaining: usize::MAX,
+        statuses: &[],
+        visit: |r| {
+            rows.push(r);
+            Ok(ControlFlow::Break(()))
+        },
+    };
+    assert!(
+        read_pages(
+            &mut server,
+            ThreadId::new(),
+            SortDirection::Desc,
+            false,
+            true,
+            &mut output
+        )
+        .await?
+    );
+    replies.await?;
+    assert_eq!(
+        serde_json::to_value(rows)?,
+        json!([{"id":"one","status":"inProgress","startedAt":null,"completedAt":null,"durationMs":null}])
+    );
+    Ok(())
+}
