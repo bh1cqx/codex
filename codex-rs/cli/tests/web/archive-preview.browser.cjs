@@ -181,6 +181,20 @@ async function verify(browser, phone) {
     await preview.getByText(prompt, { exact: true }).waitFor();
     const exportAction = preview.getByRole("button", { name: "Export conversation", exact: true });
     const exportDialog = page.getByRole("dialog", { name: "Export conversation", exact: true });
+    const turnAction = preview.getByRole("button", { name: "Export this turn", exact: true });
+    const turnDialog = page.getByRole("dialog", { name: "Export turn", exact: true });
+    await use(turnAction);
+    await expect.poll(() => exportRequests.length).toBe(1);
+    assert.deepEqual(exportRequests[0].request().postDataJSON(), { threadId: target.id, archived: true, turnId: "latest" });
+    const oneTurn = "# Codex conversation\n\nArchived answer\n";
+    await exportRequests[0].fulfill({ contentType: "text/markdown", headers: { "X-Codex-Export-Scope": "turn" }, body: oneTurn });
+    const [turnFile] = await Promise.all([
+      page.waitForEvent("download"), use(turnDialog.getByRole("button", { name: "Download Markdown" })),
+    ]);
+    assert.equal(turnFile.suggestedFilename(), `codex-session-${target.id}-turn-latest.md`);
+    assert.equal(await readFile(await turnFile.path(), "utf8"), oneTurn);
+    await expect(turnDialog).toBeHidden();
+    if (!phone) await expect(turnAction).toBeFocused();
     const download = exportDialog.getByRole("button", { name: "Download Markdown" });
     const copy = exportDialog.getByRole("button", { name: "Copy Markdown" });
     async function openExport(row, lastTurns) {
