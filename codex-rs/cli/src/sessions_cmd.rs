@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::io::Write;
 use std::num::NonZeroUsize;
 use std::ops::ControlFlow;
@@ -193,8 +194,19 @@ pub(super) fn message_query(text: &str) -> Result<String, String> {
     }
 }
 
-pub(super) fn single_line(text: &str) -> String {
-    sanitize_terminal_text(text.into()).replace(['\n', '\t', '\u{2028}', '\u{2029}'], " ")
+pub(super) fn single_line(text: &str) -> Cow<'_, str> {
+    let text = sanitize_terminal_text(text.into());
+    let breaks = ['\n', '\t', '\u{2028}', '\u{2029}'];
+    let Some((first, rest)) = text.split_once(breaks) else {
+        return text;
+    };
+    let mut line = String::with_capacity(text.len());
+    line.push_str(first);
+    for part in rest.split(breaks) {
+        line.push(' ');
+        line.push_str(part);
+    }
+    line.into()
 }
 
 pub(super) fn utc_timestamp(seconds: i64) -> String {
@@ -291,6 +303,8 @@ mod tests {
 
     #[test]
     fn human_rows_stay_on_one_line_and_json_preserves_metadata() -> anyhow::Result<()> {
+        assert!(matches!(single_line("🌊 Côte"), Cow::Borrowed("🌊 Côte")));
+        assert_eq!(single_line("\n🌊\u{2028}\t\u{2029}"), " 🌊   ");
         let mut rows = [SavedSessionRow {
             id: "018f0000-0000-7000-8000-000000000001".into(),
             name: None,
