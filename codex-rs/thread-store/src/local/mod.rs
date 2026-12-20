@@ -31,10 +31,12 @@ mod unarchive_thread;
 mod update_thread_metadata;
 
 pub use thread_history::ImageHydration;
+pub use thread_history::UserSearchEdit;
 pub use thread_history::message_search_text;
 pub use thread_history::search_excerpt_matches;
 pub use thread_history::search_legacy_turn_occurrences;
 pub use thread_history::turn_sources::TurnChange;
+pub use thread_history::user_search_edits;
 
 #[cfg(test)]
 #[path = "compression_writer_tests.rs"]

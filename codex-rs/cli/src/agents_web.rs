@@ -3061,6 +3061,10 @@ fn client_message(
                 .params
                 .as_ref()
                 .is_some_and(|params| params["webItemTypes"] == true);
+            tab.requested_user_search_edits = req
+                .params
+                .as_ref()
+                .is_some_and(|params| params["webUserSearchEdits"] == true);
             tab.requested_model_launch = req
                 .params
                 .as_ref()
@@ -3480,6 +3484,7 @@ fn allow_client_request(req: &JSONRPCRequest) -> bool {
                 "itemIds",
                 "deferImages",
                 "webItemTypes",
+                "webUserSearchItem",
             ]
         }
         "thread/search"
@@ -3591,6 +3596,7 @@ struct BrowserTab {
     requested_idle_restart: bool,
     requested_catalog_excerpts: bool,
     requested_item_types: bool,
+    requested_user_search_edits: bool,
     requested_model_launch: bool,
     default_ticket: Option<model_defaults::Ticket>,
     goal_reads: HashMap<RequestId, (String, u64)>,
@@ -4475,6 +4481,9 @@ fn browser_daemon_message<'a>(
         }
         if tab.requested_item_types {
             result.insert("webItemTypes".to_owned(), true.into());
+        }
+        if tab.requested_user_search_edits {
+            result.insert("webUserSearchEdits".to_owned(), true.into());
         }
         result.insert(
             "webServerVersion".to_owned(),
