@@ -2,6 +2,7 @@
 
 use std::io;
 use std::io::Write;
+use std::num::NonZeroUsize;
 use std::path::Path;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -155,6 +156,7 @@ pub(super) async fn load_export_transcript(
         thread.turns,
         visibility,
         config,
+        /*last_turns*/ None,
     )
 }
 
@@ -219,12 +221,23 @@ pub fn render_saved_transcript(
     turns: Vec<Turn>,
     show_raw_reasoning: bool,
 ) -> Result<String, String> {
+    render_saved_transcript_with_limit(thread_id, cwd, turns, show_raw_reasoning, None)
+}
+
+/// Apply transcript visibility over the supplied history before rendering its latest saved turns.
+pub fn render_saved_transcript_with_limit(
+    thread_id: ThreadId,
+    cwd: &Path,
+    turns: Vec<Turn>,
+    show_raw_reasoning: bool,
+    last_turns: Option<NonZeroUsize>,
+) -> Result<String, String> {
     let visibility = if show_raw_reasoning {
         RawReasoningVisibility::Visible
     } else {
         RawReasoningVisibility::Hidden
     };
-    saved_markdown(thread_id, cwd, turns, visibility, None)
+    saved_markdown(thread_id, cwd, turns, visibility, None, last_turns)
 }
 
 fn saved_markdown(
@@ -233,25 +246,31 @@ fn saved_markdown(
     turns: Vec<Turn>,
     visibility: RawReasoningVisibility,
     config: Option<&Config>,
+    last_turns: Option<NonZeroUsize>,
 ) -> Result<String, String> {
-    let cells = visible_export_turns(turns).flat_map(|(turn, outcome)| {
-        turn.items
-            .into_iter()
-            .flat_map(|item| {
-                if let Some(cell) = export_activity_cell(&item.payload) {
-                    vec![Arc::new(cell) as Arc<dyn HistoryCell>]
-                } else {
-                    thread_items_to_transcript_cells(
-                        Some(thread_id),
-                        cwd,
-                        [item.payload],
-                        visibility,
-                        config,
-                    )
-                }
-            })
-            .chain(outcome)
-    });
+    let skip = turns
+        .len()
+        .saturating_sub(last_turns.map_or(usize::MAX, NonZeroUsize::get));
+    let cells = visible_export_turns(turns)
+        .skip(skip)
+        .flat_map(|(turn, outcome)| {
+            turn.items
+                .into_iter()
+                .flat_map(|item| {
+                    if let Some(cell) = export_activity_cell(&item.payload) {
+                        vec![Arc::new(cell) as Arc<dyn HistoryCell>]
+                    } else {
+                        thread_items_to_transcript_cells(
+                            Some(thread_id),
+                            cwd,
+                            [item.payload],
+                            visibility,
+                            config,
+                        )
+                    }
+                })
+                .chain(outcome)
+        });
     render_markdown_transcript(cells)
 }
 
