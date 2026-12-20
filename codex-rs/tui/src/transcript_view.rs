@@ -923,6 +923,7 @@ impl TranscriptView {
 
     /// Hold the current reading position until every older page has arrived.
     pub(crate) fn jump_to_beginning(&mut self, cells: &[Arc<dyn HistoryCell>]) {
+        self.pending_previous_answer = false;
         self.history_scroll = HistoryScroll::Idle;
         if !self.detailed
             && !self.is_select_mode()

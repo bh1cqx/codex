@@ -142,6 +142,27 @@ fn previous_answer_continues_across_pages_without_answers() {
 }
 
 #[test]
+fn beginning_jump_supersedes_a_pending_previous_answer() {
+    let mut cells = vec![cell("Current tool")];
+    let mut view = TranscriptView::default();
+    view.history = TranscriptHistoryState::LoadingOlder;
+    render(&mut view, &cells, 30, 3);
+    press(&mut view, &cells, 'k');
+    assert!(view.pending_previous_answer);
+    assert!(matches!(
+        view.handle_key(KeyEvent::new(KeyCode::Home, KeyModifiers::CONTROL), &cells),
+        Some(ViewAction::Changed)
+    ));
+
+    cells.splice(0..0, [cell("First prompt"), answer("Earlier answer")]);
+    view.history_loaded(&cells, 0..2);
+    assert_eq!(view.history, TranscriptHistoryState::LoadingBeginning);
+    view.history = TranscriptHistoryState::Complete;
+    view.finish_jump_to_beginning(&cells);
+    assert_at(&view, &cells, 0);
+}
+
+#[test]
 fn live_answer_is_a_target_only_at_the_start_of_a_message() {
     let cells = vec![answer("Committed")];
     let mut view = TranscriptView::default();
