@@ -3,6 +3,7 @@ import { createHash } from "node:crypto";
 import test from "node:test";
 import {
   parseFilePosition,
+  parseTableCell,
   previewFormattedJson,
   previewColumnSpan,
   previewDelimitedTable,
@@ -298,6 +299,16 @@ test("program, config and markup highlighting always preserves the original text
       language,
     );
   }
+});
+
+test("table cell references use spreadsheet columns and positive, exact row numbers", () => {
+  for (const [input, cell, row, column] of [
+    ["A1", "A1", 1, 1], ["z999", "Z999", 999, 26], ["  aa12 ", "AA12", 12, 27],
+    ["AZ1", "AZ1", 1, 52], ["ba2", "BA2", 2, 53],
+    ["BKTXHSOGHKKE9007199254740991", "BKTXHSOGHKKE9007199254740991", Number.MAX_SAFE_INTEGER, Number.MAX_SAFE_INTEGER],
+  ]) assert.deepEqual(parseTableCell(input), { cell, row, column });
+  for (const input of [null, 1, "", "A", "1", "A0", "A01", "A 1", "A-1", "1A", "$B$2", "K1",
+    "A1.2", "A9007199254740992", "BKTXHSOGHKKF1"]) assert.equal(parseTableCell(input), undefined);
 });
 
 test("delimited records preserve field contents, empty fields and row widths", () => {
