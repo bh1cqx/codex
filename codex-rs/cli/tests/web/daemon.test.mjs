@@ -3886,13 +3886,17 @@ test("archive occurrence lookup falls back only for unavailable support and can 
   for (const marker of [false, true]) await t.test(marker ? "gateway" : "older web server", async (t) => {
     let attempt = 0;
     const { client } = await fixture(t, (p, q) => {
-      if (q.method === "initialize") p.respond(q, { userAgent: "codex/0.180.0", webArchiveOccurrences: marker });
-      else if (q.method === "thread/search") p.respond(q, page([{ thread: target, snippet: "x" }]));
+      if (q.method === "initialize") {
+        assert.equal(q.params.webArchiveOccurrences, true);
+        p.respond(q, { userAgent: "codex/0.180.0", webArchiveOccurrences: marker });
+      } else if (q.method === "thread/search") p.respond(q, page([{ thread: target, snippet: "x" }]));
       else if (q.method === "thread/list" && q.params.archived) p.respond(q, page([target]));
       else if (q.method === "web/archive/searchOccurrences") {
         if (++attempt === 1) p.receive({ id: q.id, error: { code: -32000, message: "temporary failure" } });
         else if (attempt === 2) p.respond(q, page([{ turnId: "wrong" }]));
-        else p.respond(q, null);
+        else if (attempt === 3) p.respond(q, null);
+        else p.receive({ id: q.id, error: { code: -32602, message: "No longer in this archive.",
+          data: { reason: "archiveUnavailable" } } });
       } else return false;
       return true;
     });
@@ -3904,6 +3908,11 @@ test("archive occurrence lookup falls back only for unavailable support and can 
     }
     assert.equal(await search(), null);
     assert.equal(attempt, marker ? 3 : 0);
+    if (marker) {
+      assert(client.hasArchivedSession(target.id));
+      await assert.rejects(search(), { code: "ARCHIVE_UNAVAILABLE" });
+      assert(!client.hasArchivedSession(target.id));
+    }
   });
 });
 
