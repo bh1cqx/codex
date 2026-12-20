@@ -7,9 +7,7 @@ use std::path::Path;
 use crate::SavedTranscriptSelection;
 use crate::app_server_session::AppServerSession;
 use crate::app_server_session::is_history_pagination_unsupported;
-use crate::named_session_lookup::LabelVerification;
-use crate::named_session_lookup::SessionCollection;
-use crate::named_session_lookup::lookup;
+use crate::named_session_lookup::read_saved_session;
 use crate::session_archive_commands::SessionArchiveCommandOptions;
 use crate::session_archive_commands::SessionCommand;
 use crate::session_archive_commands::start_app_server_for_session_command;
@@ -81,31 +79,7 @@ pub(super) async fn export_session(
     target: &str,
     selection: SavedTranscriptSelection<'_>,
 ) -> Result<String> {
-    let metadata = if let Ok(id) = ThreadId::from_string(target) {
-        app_server
-            .thread_read(id, /*include_turns*/ false)
-            .await
-            .map_err(|error| eyre!("Could not read saved session '{target}': {error:#}"))?
-    } else {
-        lookup(
-            app_server,
-            codex_home,
-            target,
-            &[SessionCollection::Active, SessionCollection::Archived],
-            &[
-                crate::resume_source_kinds(/*include_non_interactive*/ true),
-                Vec::new(),
-            ],
-            Some(Vec::new()),
-            LabelVerification::ReadThread,
-        )
-        .await?
-        .ok_or_else(|| eyre!("No active or archived session found matching '{target}'."))?
-    };
-    ensure!(
-        !metadata.ephemeral,
-        "Session '{target}' is ephemeral and has no saved conversation to export."
-    );
+    let metadata = read_saved_session(app_server, codex_home, target).await?;
     let id = ThreadId::from_string(&metadata.id).wrap_err("invalid saved session ID")?;
     let config: DisplayConfig = app_server
         .request_handle()
