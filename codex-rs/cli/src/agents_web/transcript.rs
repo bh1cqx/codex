@@ -333,47 +333,52 @@ impl<'a> HistoryReader<'a> {
         boundary: HistoryBoundary,
     ) -> anyhow::Result<Vec<Turn>> {
         let id = self.selected.thread_id;
-        let mut cursor = None;
-        if boundary.last_turn.as_deref() != Some(target) {
-            let mut next = boundary.next_cursor.clone();
-            let mut seen = HashSet::new();
-            loop {
-                let start = next.context("No saved turn matches that ID.")?;
-                ensure!(
-                    !start.is_empty() && seen.insert(start.clone()),
-                    "Invalid saved history cursor."
-                );
-                let mut params = json!({"threadId":id,"sortDirection":"desc","itemsView":"notLoaded","cursor":start,"limit":32});
-                let page = self.peer.call("thread/turns/list", params.clone()).await?;
-                let rows = page["data"]
-                    .as_array()
-                    .context("Invalid saved turn list.")?;
-                ensure!(rows.len() <= 32, "Invalid saved turn list.");
-                if let Some(index) = rows.iter().position(|turn| turn["id"] == target) {
-                    // A shorter header page ends immediately before the selected turn.
-                    cursor = Some(if index == 0 {
-                        start
-                    } else {
-                        params["limit"] = index.into();
-                        let prefix = self.peer.call("thread/turns/list", params).await?;
-                        ensure!(
-                            prefix["data"].as_array().is_some_and(|r| r.len() == index),
-                            "Saved turns changed during export. Try again."
-                        );
-                        prefix["nextCursor"]
-                            .as_str()
-                            .filter(|s| !s.is_empty())
-                            .context("Invalid saved history cursor.")?
-                            .to_owned()
-                    });
-                    break;
+        let mut next = boundary.next_cursor.clone();
+        let mut seen = HashSet::new();
+        let mut found = (boundary.last_turn.as_deref() == Some(target)).then_some((None, 0));
+        while let Some(start) = next {
+            ensure!(
+                !start.is_empty() && seen.insert(start.clone()),
+                "Invalid saved history cursor."
+            );
+            let page = self.peer.call("thread/turns/list", json!({
+                "threadId":id, "sortDirection":"desc", "itemsView":"notLoaded", "cursor":start, "limit":32
+            })).await?;
+            let rows = page["data"]
+                .as_array()
+                .context("Invalid saved turn list.")?;
+            ensure!(rows.len() <= 32, "Invalid saved turn list.");
+            for (index, turn) in rows.iter().enumerate() {
+                if turn["id"] == target {
+                    ensure!(found.is_none(), "The saved turn ID is ambiguous.");
+                    found = Some((Some(start.clone()), index));
                 }
-                next = serde_json::from_value(
-                    page.get("nextCursor")
-                        .context("Missing saved history cursor.")?
-                        .clone(),
-                )?;
             }
+            next = serde_json::from_value(
+                page.get("nextCursor")
+                    .context("Missing saved history cursor.")?
+                    .clone(),
+            )?;
+        }
+        let (mut cursor, index) = found.context("No saved turn matches that ID.")?;
+        if index > 0 {
+            // A shorter header page ends immediately before the selected turn.
+            let prefix = self.peer.call("thread/turns/list", json!({
+                "threadId":id, "sortDirection":"desc", "itemsView":"notLoaded", "cursor":cursor, "limit":index
+            })).await?;
+            ensure!(
+                prefix["data"]
+                    .as_array()
+                    .is_some_and(|rows| rows.len() == index),
+                "Saved turns changed during export. Try again."
+            );
+            cursor = Some(
+                prefix["nextCursor"]
+                    .as_str()
+                    .filter(|s| !s.is_empty())
+                    .context("Invalid saved history cursor.")?
+                    .to_owned(),
+            );
         }
         let mut params = json!({"threadId":id,"sortDirection":"desc","itemsView":"full","deferImages":true,"cursor":cursor,"limit":1});
         if self.same_build {
@@ -398,7 +403,7 @@ impl<'a> HistoryReader<'a> {
     async fn paginated(&mut self, mode: ThreadHistoryMode) -> anyhow::Result<Vec<Turn>> {
         let id = self.selected.thread_id;
         let boundary = history_boundary(&mut self.peer, id).await?;
-        // The legacy boundary reports false only for unique IDs with no review markers.
+        // Legacy turns can be read in full at an opaque cursor even without indexed item pages.
         if mode == ThreadHistoryMode::Legacy
             && boundary.has_review_history == Some(false)
             && let Some(target) = self.selected.turn_id.as_deref()
