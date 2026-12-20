@@ -3837,8 +3837,10 @@ test("archive match pages keep repeated attempts separate and recheck the search
   let member = true, returnedCursor, hidden = false;
   const calls = [];
   const { client, peer } = await fixture(t, (p, q) => {
-    if (q.method === "initialize") p.respond(q, { userAgent: "codex/0.180.0", webArchiveOccurrences: true });
-    else if (q.method === "thread/search") p.respond(q, page([{ thread: target, snippet: "same" }]));
+    if (q.method === "initialize") {
+      assert.equal(q.params.webArchivePreview, true);
+      p.respond(q, { userAgent: "codex/0.180.0", webArchiveOccurrences: true, webArchivePreview: true });
+    } else if (q.method === "thread/search") p.respond(q, page([{ thread: target, snippet: "same" }]));
     else if (q.method === "thread/list" && q.params.archived) {
       calls.push(q.method);
       p.respond(q, page(member ? [target] : []));
@@ -3846,12 +3848,15 @@ test("archive match pages keep repeated attempts separate and recheck the search
       calls.push(q.method);
       assert.deepEqual(q.params, { threadId: target.id, searchTerm: "same", cursor: q.params.cursor, limit: 25 });
       p.respond(q, q.params.cursor === null ? page([first], "next") : page([later]));
+    } else if (q.method === "thread/turns/list" && q.params.limit === 3) {
+      assert.equal(q.params.webArchivePreview, true);
+      p.respond(q, page([turn("latest", [user("user", "full prompt"), assistant("agent", "full reply")])]));
     } else if (q.method === "thread/turns/list") {
       calls.push(q.method);
       assert.deepEqual(q.params, { threadId: target.id, cursor: q.params.cursor, limit: 1, sortDirection: "desc",
         itemsView: "full", webArchiveMatchItem: "message" });
       const searchText = q.params.cursor + " same";
-      const item = { ...assistant("message", "**" + searchText + "**"), searchText };
+      const item = { type: "agentMessage", id: "message", searchText };
       if (hidden) member = false;
       p.respond(q, { ...page([turn("repeat", [item, { type: "reasoning", id: "private" }])]),
         backwardsCursor: returnedCursor ?? q.params.cursor });
@@ -3866,7 +3871,7 @@ test("archive match pages keep repeated attempts separate and recheck the search
   assert.deepEqual(next.data, [later]);
   calls.length = 0;
   const item = (await client.readArchivedMatch(target.id, batch.data[0])).items[0];
-  assert.deepEqual(item, { ...assistant("message", "**first attempt same**"), searchText: "first attempt same" });
+  assert.deepEqual(item, { type: "agentMessage", id: "message", searchText: "first attempt same" });
   assert.deepEqual(calls, ["thread/list", "thread/turns/list", "thread/list"]);
   returnedCursor = first.turnCursor;
   assert.equal(await client.readArchivedMatch(target.id, next.data[0]), null);
@@ -3874,6 +3879,8 @@ test("archive match pages keep repeated attempts separate and recheck the search
   assert.equal((await client.readArchivedMatch(target.id, next.data[0])).items[0].searchText, "later attempt same");
   await assert.rejects(client.readArchivedMatch(target.id, first), /Choose a match/);
   await assert.rejects(client.searchArchivedOccurrences(target.id, "other"), /Choose a result/);
+  const ordinary = await client.readArchivedPage(target.id);
+  assert.deepEqual(ordinary.turns[0].items, [user("user", "full prompt"), assistant("agent", "full reply")]);
   hidden = true;
   await assert.rejects(client.readArchivedMatch(target.id, next.data[0]), { code: "ARCHIVE_UNAVAILABLE" });
   assert.equal(client.hasArchivedSession(target.id), false);
