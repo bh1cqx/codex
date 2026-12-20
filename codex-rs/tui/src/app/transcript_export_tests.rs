@@ -160,6 +160,26 @@ fn transcript_export_excludes_hidden_review_prompts_and_nested_duplicates() {
         vec![user("still-reviewing", "review prompt")],
         TurnStatus::Completed,
     );
+    let mut ending = continuation.clone();
+    ending
+        .items
+        .push(ThreadItem::untimed(exited_review.clone()));
+    ending
+        .items
+        .push(ThreadItem::untimed(user("visible", "Visible after review")));
+    let history = vec![review.clone(), nested.clone(), ending];
+    for limit in [1, 2] {
+        let markdown = super::render_saved_transcript_with_limit(
+            codex_protocol::ThreadId::new(),
+            std::path::Path::new("."),
+            history.clone(),
+            false,
+            std::num::NonZeroUsize::new(limit),
+        )
+        .expect("recent review transcript");
+        assert!(markdown.contains("Visible after review"));
+        assert!(!markdown.contains("review prompt"));
+    }
     assert_eq!(
         items(vec![review.clone(), nested, continuation]),
         vec![

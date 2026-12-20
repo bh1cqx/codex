@@ -394,7 +394,8 @@ async fn export_reads_active_and_archived_sessions_by_uuid_and_label() -> color_
             .map_err(std::io::Error::other)?;
         let original = std::fs::read(&path)?;
         for target in [id.to_string(), label.to_string()] {
-            let text = export_session(&mut server, config.codex_home.as_path(), &target).await?;
+            let text =
+                export_session(&mut server, config.codex_home.as_path(), &target, None).await?;
             assert_eq!(
                 text,
                 format!("# Codex conversation\n\n## User\n\n{label}\n")
@@ -408,9 +409,14 @@ async fn export_reads_active_and_archived_sessions_by_uuid_and_label() -> color_
             .expect("saved metadata");
         assert_eq!(record.archived_at.is_some(), archived);
     }
-    let missing = export_session(&mut server, config.codex_home.as_path(), "unlisted ledger")
-        .await
-        .unwrap_err();
+    let missing = export_session(
+        &mut server,
+        config.codex_home.as_path(),
+        "unlisted ledger",
+        None,
+    )
+    .await
+    .unwrap_err();
     assert!(
         missing
             .to_string()
@@ -497,17 +503,140 @@ async fn export_rejects_changed_history_and_uses_server_display_settings() -> co
     });
     let temp = TempDir::new()?;
     for show_raw in [false, true] {
-        let markdown = export_session(&mut server, temp.path(), &id.to_string()).await?;
+        let markdown = export_session(&mut server, temp.path(), &id.to_string(), None).await?;
         assert!(markdown.contains("Recorded failure"));
         assert!(markdown.contains("[Audio #1]\nReview the media.\n[Image #1]"));
         assert!(markdown.ends_with("## Assistant\n\n**Finished**\n"));
         assert_eq!(markdown.contains("detailed reasoning"), show_raw);
     }
-    let error = export_session(&mut server, temp.path(), &id.to_string())
+    let error = export_session(&mut server, temp.path(), &id.to_string(), None)
         .await
         .unwrap_err();
     assert!(error.to_string().contains("changed during export"));
     replies.await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn recent_export_limits_turn_reads_only_with_review_context_proof() -> color_eyre::Result<()>
+{
+    use codex_app_server_client::AppServerClient;
+    use codex_app_server_client::CloudClient;
+    use codex_app_server_client::CloudOperation;
+    use codex_app_server_protocol::ClientRequest;
+    use codex_app_server_protocol::SortDirection;
+    use codex_app_server_protocol::TurnItemsView;
+    use serde_json::json;
+    use std::num::NonZeroUsize;
+
+    let (client, mut requests, _events) = CloudClient::channel(1);
+    let mut server = AppServerSession::new(
+        crate::backend_id::BackendId::new(),
+        AppServerClient::Cloud(client),
+        ThreadParamsMode::Remote,
+    );
+    let id = ThreadId::new();
+    let temp = TempDir::new()?;
+    let cwd = temp.path().to_path_buf();
+    let cases = [
+        (Some(false), 1, false),
+        (Some(false), 4, false),
+        (Some(true), 1, false),
+        (None, 1, false),
+        (Some(false), 1, true),
+    ];
+    let mock = tokio::spawn(async move {
+        for (proof, requested, change_revision) in cases {
+            let mut boundaries = 0;
+            let mut body_reads = 0;
+            while boundaries < 2 {
+                let request = requests.recv().await.expect("export request");
+                let CloudOperation::Request(rpc) = request.operation else {
+                    panic!("expected a read request");
+                };
+                let response = match *rpc {
+                    ClientRequest::ThreadRead { params, .. } => {
+                        assert!(!params.include_turns);
+                        json!({"thread":{"id":id,"sessionId":id,"preview":"","ephemeral":false,
+                            "modelProvider":"fixture","createdAt":1,"updatedAt":2,"status":{"type":"idle"},
+                            "cwd":cwd,"cliVersion":"test","source":"cli","historyMode":"paginated","turns":[]}})
+                    }
+                    ClientRequest::ConfigRead { .. } => json!({"config":{}}),
+                    ClientRequest::ThreadTurnsList { params, .. } => {
+                        assert_eq!(params.sort_direction, Some(SortDirection::Desc));
+                        assert_eq!(params.limit, Some(1));
+                        match params.items_view {
+                            Some(TurnItemsView::NotLoaded) => {
+                                boundaries += 1;
+                                let mut page = json!({"data":[{"id":"newer"}],"nextCursor":"prior",
+                                    "backwardsCursor":"last","itemsRevision":
+                                    if change_revision && boundaries == 2 {"after"} else {"before"}});
+                                if let Some(proof) = proof {
+                                    page["hasReviewHistory"] = json!(proof);
+                                }
+                                page
+                            }
+                            Some(TurnItemsView::Full) => {
+                                assert!(params.defer_images && params.omit_audio_data);
+                                assert_eq!(
+                                    params.cursor.as_deref(),
+                                    (body_reads != 0).then_some("prior")
+                                );
+                                let newer = body_reads == 0;
+                                body_reads += 1;
+                                let turn = if newer {
+                                    json!({"id":"newer","status":"completed","items":[
+                                        {"type":"userMessage","id":"prompt","content":[{"type":"text","text":"New prompt"}]},
+                                        {"type":"agentMessage","id":"reply","text":"New answer"}]})
+                                } else if proof == Some(false) {
+                                    json!({"id":"older","status":"failed","error":{"message":"Earlier outcome"},"items":[]})
+                                } else {
+                                    json!({"id":"older","status":"completed","items":[
+                                        {"type":"enteredReviewMode","id":"review","review":"Earlier review"}]})
+                                };
+                                json!({"data":[turn],"nextCursor":newer.then_some("prior")})
+                            }
+                            _ => panic!("unexpected item view"),
+                        }
+                    }
+                    _ => panic!("unexpected export request"),
+                };
+                request.response.send(Ok(Ok(response))).unwrap();
+            }
+            assert_eq!(
+                body_reads,
+                if proof == Some(false) && requested == 1 {
+                    1
+                } else {
+                    2
+                }
+            );
+        }
+    });
+    for (proof, limit, change_revision) in cases {
+        let markdown = export_session(
+            &mut server,
+            temp.path(),
+            &id.to_string(),
+            NonZeroUsize::new(limit),
+        )
+        .await;
+        if change_revision {
+            assert!(
+                markdown
+                    .unwrap_err()
+                    .to_string()
+                    .contains("changed during export")
+            );
+        } else {
+            let markdown = markdown?;
+            assert!(markdown.ends_with("## Assistant\n\nNew answer\n"));
+            assert_eq!(markdown.contains("New prompt"), proof == Some(false));
+            assert_eq!(markdown.contains("Earlier outcome"), limit > 1);
+            assert!(!markdown.contains("Earlier review"));
+        }
+    }
+    mock.await?;
     Ok(())
 }
 
@@ -543,9 +672,14 @@ async fn delete_refuses_same_label_in_active_and_archived_sessions() -> color_ey
     }
 
     let mut app_server = start_app_server(config.clone()).await?;
-    let error = export_session(&mut app_server, config.codex_home.as_path(), "preview text")
-        .await
-        .expect_err("a label shared by active and archived sessions is ambiguous");
+    let error = export_session(
+        &mut app_server,
+        config.codex_home.as_path(),
+        "preview text",
+        None,
+    )
+    .await
+    .expect_err("a label shared by active and archived sessions is ambiguous");
     assert!(error.to_string().contains("Multiple sessions match"));
     let error = run_session_archive_action_with_app_server(
         &mut app_server,
