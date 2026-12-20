@@ -34,6 +34,7 @@ pub(super) use realtime_stream::list_realtime;
 pub(super) use realtime_stream::load_realtime_session;
 pub(super) use realtime_stream::load_realtime_session_head;
 pub use search::message_search_text;
+pub use search::search_excerpt_matches;
 pub use search::search_legacy_turn_occurrences;
 pub(super) use search::search_thread_occurrences;
 pub(super) use turn_lookup::find_source_turn;
