@@ -157,7 +157,11 @@ async function check(browser, touch) {
     await command.selectOption("0");
     await hit(copy);
     await expect.poll(() => page.evaluate(() => window.copies.at(-1))).toBe(longCommand + "\n" + firstOutput);
+    await hit(dialog.getByRole("button", { name: "Find in terminal output" }));
+    await dialog.getByRole("searchbox").fill("prompt-like");
     await command.selectOption("1");
+    await expect(dialog.getByRole("searchbox")).toBeHidden();
+    await expect(command).toHaveValue("1");
     assert.equal(await field.evaluate(el => el.value.slice(el.selectionStart, el.selectionEnd)), "repeat\none");
     shells[1].output(" and finished\r\n" + mark("D;0") + report("next") + "more");
     await command.selectOption("2");
