@@ -212,7 +212,7 @@ function lineElement(line, placement) {
   return el;
 }
 
-export function renderPatch(model, layout = "unified") {
+export function renderPatch(model, layout = "unified", lineBodies = []) {
   const pre = document.createElement("pre");
   pre.tabIndex = 0;
   pre.setAttribute("role", "region");
@@ -240,30 +240,31 @@ export function renderPatch(model, layout = "unified") {
     return pre;
   }
   const fragment = document.createDocumentFragment();
-  const indices = new Map(model.lines.map((line, i) => [line, i]));
-  function cell(line, placement) {
+  function cell(line, placement, index) {
     const node = lineElement(line, placement);
-    node.dataset.patchLine = indices.get(line);
+    node.dataset.patchLine = index;
+    lineBodies[index] = node.firstElementChild;
     return node;
   }
   if (pre.dataset.layout === "split") {
+    const indices = new Map(model.lines.map((line, i) => [line, i]));
     const grid = document.createElement("span");
     grid.className = "diff-split-grid";
     for (const { old, next, wide } of model.rows) {
       if (wide) {
-        grid.append(cell(wide, "diff-wide"));
+        grid.append(cell(wide, "diff-wide", indices.get(wide)));
         continue;
       }
       const row = document.createElement("span");
       row.className = "diff-split-row";
-      if (old) row.append(cell(old, "diff-old"));
-      if (next) row.append(cell(next, "diff-new"));
+      if (old) row.append(cell(old, "diff-old", indices.get(old)));
+      if (next) row.append(cell(next, "diff-new", indices.get(next)));
       grid.append(row);
     }
     fragment.append(grid);
   } else {
-    for (const line of model.lines)
-      fragment.append(cell(line, "diff-unified-line"));
+    for (const [index, line] of model.lines.entries())
+      fragment.append(cell(line, "diff-unified-line", index));
   }
   pre.append(fragment);
   return pre;
