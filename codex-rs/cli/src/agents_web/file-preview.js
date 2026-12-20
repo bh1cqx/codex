@@ -178,6 +178,7 @@ const tableCellLimit = 10000;
 
 export function previewDelimitedTable(text, delimiter, truncated = false) {
   const rows = [];
+  const separator = delimiter.charCodeAt(0);
   let row = [], at = 0, cells = 0;
   while (at < text.length) {
     let value;
@@ -197,8 +198,10 @@ export function previewDelimitedTable(text, delimiter, truncated = false) {
         return { error: "Unexpected text after a quoted field." };
     } else {
       const start = at;
-      while (at < text.length && text[at] !== delimiter && text[at] !== "\n" && text[at] !== "\r") {
-        if (text[at] === '"') return { error: "Unexpected quote in an unquoted field." };
+      while (at < text.length) {
+        const code = text.charCodeAt(at);
+        if (code === separator || code === 10 || code === 13) break;
+        if (code === 34) return { error: "Unexpected quote in an unquoted field." };
         at++;
       }
       value = text.slice(start, at);
