@@ -241,6 +241,48 @@ async function verify(browser, touch) {
       el.closest(".table-scroll").scrollWidth > el.closest(".table-scroll").clientWidth, wrappedWidth));
     await hit(wrap);
     assert.equal(await marked.evaluate(el => el.getBoundingClientRect().width), wrappedWidth);
+
+    const record = Array(20).fill("0").join(sep) + "\r\n";
+    const denseTable = record.repeat(499) + record.replace("0", "last visible") + "omitted reading";
+    text = denseTable;
+    url.searchParams.delete("cell");
+    await page.goto(url.href);
+    await notice.filter({ hasText: "500 records in Table view" }).waitFor();
+    assert.equal(await pane.locator("tr").count(), 500);
+    assert.equal(await pane.locator("td").count(), 10000);
+    await hit(find);
+    await query.fill("last visible");
+    assert.equal(await count.textContent(), "1 of 1 in preview · A500");
+    await expectLink("A500");
+    await query.fill("omitted reading");
+    assert.equal(await count.textContent(), "No matches in preview");
+    await hit(panel.getByRole("button", { name: "Source", exact: true }));
+    assert.equal(await count.textContent(), "1 of 1");
+    await hit(panel.getByRole("button", { name: "Table", exact: true }));
+    assert.equal(await count.textContent(), "No matches in preview");
+    text = "sample\r\nomitted reading";
+    watch.peer.send(JSON.stringify({ method: "web/filePreview/changed", params: { watchId: watch.id } }));
+    await count.filter({ hasText: "1 of 1 · A2" }).waitFor();
+
+    text = denseTable + "\r\n" + "x".repeat(initial);
+    url.searchParams.set("cell", "A501");
+    const beforeLimited = limits.length;
+    await page.goto(url.href);
+    await notice.filter({ hasText: "Cell A501 is beyond the records shown" }).waitFor();
+    assert(await page.locator("#file-preview-more").isHidden());
+    await openGoTo();
+    await submit("A501");
+    await error.filter({ hasText: "Cell A501 is beyond the records shown" }).waitFor();
+    await submit("A500");
+    await expectCell("A500", "last visible");
+    await hit(find);
+    await query.fill("omitted reading");
+    assert.equal(await count.textContent(), "No matches in preview");
+    assert(await page.locator("#file-preview-find-more").isHidden());
+    assert.equal(Math.max(...limits.slice(beforeLimited)), initial);
+    await hit(panel.getByRole("button", { name: "Source", exact: true }));
+    await pane.locator("pre.preview-source").waitFor();
+    assert(await page.locator("#file-preview-more").isVisible());
   } finally {
     await context.close();
   }
