@@ -4,36 +4,8 @@ use codex_app_server_protocol::CodexErrorInfo;
 use codex_app_server_protocol::ThreadItemPayload;
 use codex_app_server_protocol::Turn;
 use codex_app_server_protocol::TurnError;
-use codex_app_server_protocol::UserInput;
+pub(crate) use codex_app_server_protocol::is_stream_retry_input as is_carrier_input;
 use std::collections::HashMap;
-use uuid::Uuid;
-
-pub(crate) fn is_carrier_input(client_id: Option<&str>, content: &[UserInput]) -> bool {
-    let (
-        Some(client_id),
-        [
-            UserInput::Text {
-                text,
-                text_elements,
-            },
-        ],
-    ) = (client_id, content)
-    else {
-        return false;
-    };
-    let Some(id) = text.strip_prefix("[Codex stream retry ").and_then(|text| {
-        text.strip_suffix("]\nStop unless the local recovery hook admits this retry.")
-    }) else {
-        return false;
-    };
-    text_elements.is_empty()
-        && id == client_id
-        && Uuid::try_parse(id).is_ok_and(|uuid| {
-            uuid.get_version_num() == 4
-                && uuid.get_variant() == uuid::Variant::RFC4122
-                && uuid.hyphenated().to_string() == id
-        })
-}
 
 pub(crate) fn is_carrier_item(item: &ThreadItemPayload) -> bool {
     matches!(item, ThreadItemPayload::UserMessage { client_id, content, .. }
@@ -97,6 +69,7 @@ pub(crate) fn is_stream_eof(error: &TurnError) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use codex_app_server_protocol::UserInput;
 
     #[test]
     fn stream_retry_requires_an_exact_envelope_and_matching_client_uuid() {
