@@ -47,6 +47,7 @@ fn pin_query(archived: bool, source_kinds: Vec<ThreadSourceKind>) -> ThreadListP
     ThreadListParams {
         updated_since: None,
         updated_before: None,
+        git_branch: None,
         include_attached_threads: false,
         current_account_only: true,
         included_thread_ids: None,
@@ -501,6 +502,7 @@ impl SourcePage {
                     params: ThreadListParams {
                         updated_since: None,
                         updated_before: None,
+                        git_branch: None,
                         include_attached_threads: false,
                         current_account_only: true,
                         included_thread_ids: None,

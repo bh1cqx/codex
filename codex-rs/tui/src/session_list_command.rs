@@ -210,6 +210,7 @@ impl SavedSessionSource {
 pub struct SavedSessionScope<'a> {
     pub archived: bool,
     pub cwd: Option<&'a str>,
+    pub git_branch: Option<&'a str>,
     pub range: SessionUpdateRange,
     pub sort_direction: SortDirection,
     pub sources: &'a [SavedSessionSource],
@@ -228,6 +229,7 @@ pub async fn run_saved_session_query(
     SavedSessionScope {
         archived,
         cwd: cwd.as_deref(),
+        git_branch: None,
         range,
         sort_direction,
         sources: &[],
@@ -252,6 +254,7 @@ pub async fn visit_saved_sessions(
     SavedSessionScope {
         archived,
         cwd: cwd.as_deref(),
+        git_branch: None,
         range,
         sort_direction,
         sources: &[],
@@ -447,6 +450,7 @@ fn list_params(
         limit: Some(limit),
         updated_since: scope.range.since,
         updated_before: scope.range.before,
+        git_branch: scope.git_branch.map(str::to_owned),
         sort_key: Some(ThreadSortKey::UpdatedAt),
         sort_direction: Some(scope.sort_direction),
         model_providers: Some(Vec::new()),
@@ -490,6 +494,7 @@ struct SourcePages {
     request_range: SessionUpdateRange,
     scan_full_pages: bool,
     unscoped_search: bool,
+    branch_rejected: bool,
     missing_cwd_confirmation: bool,
     directory_members: Option<HashSet<String>>,
 }
@@ -505,9 +510,26 @@ impl SourcePages {
             request_range,
             scan_full_pages: false,
             unscoped_search: false,
+            branch_rejected: false,
             missing_cwd_confirmation: false,
             directory_members: None,
         }
+    }
+
+    fn retry_without_filter(
+        &mut self,
+        error: &color_eyre::Report,
+        git_branch: Option<&str>,
+    ) -> bool {
+        if git_branch.is_some() && rejects_field(error, "gitBranch") {
+            self.branch_rejected = true;
+        } else if rejects_range(error, self.request_range.since, self.request_range.before) {
+            self.request_range = SessionUpdateRange::default();
+        } else {
+            return false;
+        }
+        self.scan_full_pages = true;
+        true
     }
 
     async fn fill(
@@ -526,11 +548,13 @@ impl SourcePages {
             } else {
                 remaining.min(100) as u32
             };
+            let git_branch = scope.git_branch.filter(|_| !self.branch_rejected);
             let next = match query {
                 SavedSessionQuery::Titles(search) => {
                     let params = list_params(
                         &SavedSessionScope {
                             range: self.request_range,
+                            git_branch,
                             ..*scope
                         },
                         &self.kinds,
@@ -539,17 +563,7 @@ impl SourcePages {
                         limit,
                     );
                     let page = match server.thread_list(params).await {
-                        Err(error)
-                            if rejects_range(
-                                &error,
-                                self.request_range.since,
-                                self.request_range.before,
-                            ) =>
-                        {
-                            self.scan_full_pages = true;
-                            self.request_range = SessionUpdateRange::default();
-                            continue;
-                        }
+                        Err(error) if self.retry_without_filter(&error, git_branch) => continue,
                         result => result?,
                     };
                     self.rows
@@ -564,6 +578,7 @@ impl SourcePages {
                         limit: Some(limit),
                         updated_since: self.request_range.since,
                         updated_before: self.request_range.before,
+                        git_branch: git_branch.map(str::to_owned),
                         sort_key: Some(ThreadSearchSortKey::UpdatedAt),
                         sort_direction: Some(scope.sort_direction),
                         source_kinds: Some(self.kinds.clone()),
@@ -575,17 +590,7 @@ impl SourcePages {
                         search_term: term.clone(),
                     };
                     let page = match search_page(server, params).await {
-                        Err(error)
-                            if rejects_range(
-                                &error,
-                                self.request_range.since,
-                                self.request_range.before,
-                            ) =>
-                        {
-                            self.scan_full_pages = true;
-                            self.request_range = SessionUpdateRange::default();
-                            continue;
-                        }
+                        Err(error) if self.retry_without_filter(&error, git_branch) => continue,
                         Err(error)
                             if scope.cwd.is_some()
                                 && !self.unscoped_search
@@ -617,6 +622,17 @@ impl SourcePages {
                 let count = self.rows.len();
                 self.rows
                     .retain(|(thread, _)| scope.range.contains(thread.updated_at));
+                self.scan_full_pages |= self.rows.len() < count;
+            }
+            if let Some(branch) = scope.git_branch {
+                let count = self.rows.len();
+                self.rows.retain(|(thread, _)| {
+                    thread
+                        .git_info
+                        .as_ref()
+                        .and_then(|git| git.branch.as_deref())
+                        == Some(branch)
+                });
                 self.scan_full_pages |= self.rows.len() < count;
             }
             if !scope.sources.is_empty() {
@@ -654,7 +670,16 @@ impl SourcePages {
         if let Some(members) = &self.directory_members {
             return Ok(ids.into_iter().filter(|id| members.contains(id)).collect());
         }
-        let mut params = list_params(scope, &self.kinds, None, None, 100);
+        let mut params = list_params(
+            &SavedSessionScope {
+                git_branch: None,
+                ..*scope
+            },
+            &self.kinds,
+            None,
+            None,
+            100,
+        );
         let mut inventory = ids.len() > 100;
         if !inventory {
             params.included_thread_ids = Some(ids.iter().cloned().collect());

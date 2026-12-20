@@ -48,6 +48,10 @@ pub(crate) struct ListOptions {
     )]
     working_directory: Option<String>,
 
+    /// Only show sessions whose recorded Git branch exactly matches this name.
+    #[arg(long, value_name = "BRANCH", value_parser = NonEmptyStringValueParser::new())]
+    git_branch: Option<String>,
+
     /// Include sessions updated at or after a UTC date or an RFC 3339 timestamp.
     #[arg(long, value_name = "WHEN", value_parser = parse_update_bound)]
     since: Option<UpdateBound>,
@@ -103,6 +107,7 @@ pub(crate) async fn run(
     let scope = SavedSessionScope {
         archived: list.archived,
         cwd: list.working_directory.as_deref(),
+        git_branch: list.git_branch.as_deref(),
         range,
         sort_direction,
         sources: &list.sources,
