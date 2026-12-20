@@ -4,6 +4,7 @@ use std::collections::HashSet;
 use std::num::NonZeroUsize;
 use std::path::Path;
 
+use crate::SavedTranscriptSelection;
 use crate::app_server_session::AppServerSession;
 use crate::app_server_session::is_history_pagination_unsupported;
 use crate::named_session_lookup::LabelVerification;
@@ -45,6 +46,22 @@ pub async fn run_session_export_command_with_limit(
     last_turns: Option<NonZeroUsize>,
     options: SessionArchiveCommandOptions,
 ) -> Result<String> {
+    run_session_export_command_with_selection(
+        target,
+        last_turns.map_or(
+            SavedTranscriptSelection::All,
+            SavedTranscriptSelection::Last,
+        ),
+        options,
+    )
+    .await
+}
+
+pub async fn run_session_export_command_with_selection(
+    target: String,
+    selection: SavedTranscriptSelection<'_>,
+    options: SessionArchiveCommandOptions,
+) -> Result<String> {
     let codex_home = find_codex_home().wrap_err("failed to find Codex home")?;
     let mut app_server = start_app_server_for_session_command(
         options,
@@ -52,14 +69,14 @@ pub async fn run_session_export_command_with_limit(
         SessionCommand::Export,
     )
     .await?;
-    export_session(&mut app_server, codex_home.as_path(), &target, last_turns).await
+    export_session(&mut app_server, codex_home.as_path(), &target, selection).await
 }
 
 pub(super) async fn export_session(
     app_server: &mut AppServerSession,
     codex_home: &Path,
     target: &str,
-    last_turns: Option<NonZeroUsize>,
+    selection: SavedTranscriptSelection<'_>,
 ) -> Result<String> {
     let metadata = if let Ok(id) = ThreadId::from_string(target) {
         app_server
@@ -104,21 +121,15 @@ pub(super) async fn export_session(
         .get("show_raw_agent_reasoning")
         .and_then(Value::as_bool)
         .unwrap_or_default();
-    let turns = saved_turns(app_server, id, &metadata, last_turns).await?;
+    let turns = saved_turns(app_server, id, &metadata, selection).await?;
     ensure!(
         turns
             .iter()
             .all(|turn| turn.items_view == TurnItemsView::Full),
         "The server returned incomplete saved turn contents."
     );
-    crate::render_saved_transcript_with_limit(
-        id,
-        metadata.cwd.as_path(),
-        turns,
-        show_raw,
-        last_turns,
-    )
-    .map_err(|message| eyre!(message))
+    crate::render_saved_transcript_selection(id, metadata.cwd.as_path(), turns, show_raw, selection)
+        .map_err(|message| eyre!(message))
 }
 
 #[derive(Deserialize)]
@@ -130,7 +141,7 @@ async fn saved_turns(
     app_server: &mut AppServerSession,
     id: ThreadId,
     metadata: &Thread,
-    last_turns: Option<NonZeroUsize>,
+    selection: SavedTranscriptSelection<'_>,
 ) -> Result<Vec<Turn>> {
     let legacy = metadata.history_mode == ThreadHistoryMode::Legacy;
     let same_build = app_server.uses_embedded_app_server()
@@ -139,7 +150,7 @@ async fn saved_turns(
         });
     // Older servers can collapse repeated attempts with the running turn's ID.
     if !legacy || same_build || !matches!(metadata.status, ThreadStatus::Active { .. }) {
-        let result = paged_turns(app_server, id, same_build, legacy, last_turns).await;
+        let result = paged_turns(app_server, id, same_build, legacy, selection).await;
         let needs_full_legacy_read = legacy && result.as_ref().is_err_and(|error| {
             error.is::<AmbiguousLegacyPages>() ||
                 matches!(error.downcast_ref::<TypedRequestError>(),
@@ -168,15 +179,29 @@ async fn paged_turns(
     id: ThreadId,
     same_build: bool,
     legacy: bool,
-    last_turns: Option<NonZeroUsize>,
+    selection: SavedTranscriptSelection<'_>,
 ) -> Result<Vec<Turn>> {
     let initial = history_boundary(app_server, id).await?;
-    // Review state and nested review prompts can depend on turns before the selected suffix.
-    let maximum = last_turns
-        .filter(|_| initial.has_review_history == Some(false))
-        .map_or(usize::MAX, NonZeroUsize::get);
+    // Sessions without review markers can render a turn independently.
+    let target = match selection {
+        SavedTranscriptSelection::Turn(target) if initial.has_review_history == Some(false) => {
+            Some(target)
+        }
+        _ => None,
+    };
+    let maximum = match selection {
+        SavedTranscriptSelection::Last(limit) if initial.has_review_history == Some(false) => {
+            limit.get()
+        }
+        _ if target.is_some() => 1,
+        _ => usize::MAX,
+    };
     let mut turns = Vec::new();
-    let mut cursor = None;
+    let mut cursor = if let Some(target) = target {
+        find_turn_cursor(app_server, id, target, &initial).await?
+    } else {
+        None
+    };
     let mut cursors = HashSet::new();
     let mut ids = HashSet::new();
     let mut compact = true;
@@ -213,6 +238,12 @@ async fn paged_turns(
             }
             result => result.wrap_err("Could not read a full page of saved turns.")?,
         };
+        if target.is_some() {
+            ensure!(
+                page.data.len() == 1,
+                "Saved turns changed during export. Try again."
+            );
+        }
         for row in page.data.into_iter().take(remaining) {
             let turn = crate::decode_saved_export_turn(row).map_err(|error| eyre!("{error:#}"))?;
             ensure!(
@@ -222,6 +253,9 @@ async fn paged_turns(
             if !ids.insert(turn.id.clone()) {
                 if legacy {
                     return Err(AmbiguousLegacyPages.into());
+                }
+                if selection == SavedTranscriptSelection::Turn(&turn.id) {
+                    return Err(eyre!("The saved turn ID is ambiguous."));
                 }
                 return Err(eyre!("The server repeated a saved turn during export."));
             }
@@ -250,12 +284,64 @@ async fn paged_turns(
         cursor = Some(next);
     }
     ensure!(
-        initial.page.data.first().map(|turn| &turn.id) == turns.first().map(|turn| &turn.id)
+        target.or_else(|| initial.page.data.first().map(|turn| turn.id.as_str()))
+            == turns.first().map(|turn| turn.id.as_str())
             && history_boundary(app_server, id).await? == initial,
         "Saved turns changed during export. Try again."
     );
     turns.reverse();
     Ok(turns)
+}
+
+/// Locate the page cursor immediately before a turn using only turn headers.
+async fn find_turn_cursor(
+    server: &mut AppServerSession,
+    id: ThreadId,
+    target: &str,
+    initial: &ExportBoundary,
+) -> Result<Option<String>> {
+    let mut cursor = initial.page.next_cursor.clone();
+    let mut found = initial
+        .page
+        .data
+        .first()
+        .filter(|turn| turn.id == target)
+        .map(|_| (None, 0));
+    let mut seen = HashSet::new();
+    while let Some(start) = cursor {
+        ensure!(
+            !start.is_empty() && seen.insert(start.clone()),
+            "Invalid saved history cursor."
+        );
+        let page: ThreadTurnsListPage<Vec<LatestTurn>> = server
+            .read_turns_page(id, Some(start.clone()), 32, TurnItemsView::NotLoaded)
+            .await?;
+        ensure!(
+            page.items_revision == initial.page.items_revision,
+            "Saved turns changed during export. Try again."
+        );
+        for (index, turn) in page.data.iter().enumerate() {
+            if turn.id == target {
+                ensure!(found.is_none(), "The saved turn ID is ambiguous.");
+                found = Some((Some(start.clone()), index));
+            }
+        }
+        cursor = page.next_cursor;
+    }
+    let (cursor, index) = found.ok_or_else(|| eyre!("No saved turn matches that ID."))?;
+    if index == 0 {
+        return Ok(cursor);
+    }
+    let prefix: ThreadTurnsListPage<Vec<LatestTurn>> = server
+        .read_turns_page(id, cursor, u32::try_from(index)?, TurnItemsView::NotLoaded)
+        .await?;
+    ensure!(
+        prefix.data.len() == index
+            && prefix.next_cursor.as_deref().is_some_and(|s| !s.is_empty())
+            && prefix.items_revision == initial.page.items_revision,
+        "Saved turns changed during export. Try again."
+    );
+    Ok(prefix.next_cursor)
 }
 
 #[derive(Deserialize, Debug, PartialEq)]
