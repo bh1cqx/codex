@@ -74,17 +74,17 @@ pub(super) async fn run(
         SortDirection::Desc
     };
     let limit = list.output.limit();
-    let mut output = HistoryOutput::new(list.output, write_table_row);
+    let mut output = HistoryOutput::new(list.output);
     codex_tui::visit_saved_turns(target, direction, &list.status, limit, options, |row| {
-        output.write(row)
+        output.write(row, write_table_row)
     })
     .await
     .map_err(|err| anyhow::anyhow!("{err:#}"))?;
     Ok(output.finish("No matching turns.")?)
 }
 
-fn write_table_row(out: &mut dyn Write, row: &SavedTurnRow, first: bool) -> io::Result<()> {
-    if first {
+fn write_table_row(out: &mut dyn Write, row: &SavedTurnRow, number: usize) -> io::Result<()> {
+    if number == 1 {
         writeln!(out, "ID\tSTATUS\tSTARTED (UTC)\tDURATION (ms)")?;
     }
     let status = status_name(&row.status);
@@ -172,7 +172,7 @@ mod tests {
         ];
         let mut table = Vec::new();
         for (index, row) in rows.iter().enumerate() {
-            write_table_row(&mut table, row, index == 0)?;
+            write_table_row(&mut table, row, index + 1)?;
         }
         assert_eq!(
             String::from_utf8(table).unwrap(),
