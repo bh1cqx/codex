@@ -3492,6 +3492,9 @@ fn allow_client_request(req: &JSONRPCRequest) -> bool {
                         || p["cursor"].as_str().is_some_and(|s| !s.is_empty()))
                     && p.get("cwd")
                         .is_none_or(|cwd| cwd.as_str().is_some_and(catalog_views::valid_directory))
+                    && p.get("gitBranch").is_none_or(|branch| {
+                        branch.as_str().is_some_and(|name| !name.trim().is_empty())
+                    })
                     && ["updatedSince", "updatedBefore"]
                         .iter()
                         .all(|key| p[*key].is_null() || p[*key].is_i64())
@@ -3502,6 +3505,7 @@ fn allow_client_request(req: &JSONRPCRequest) -> bool {
             &[
                 "searchTerm",
                 "cwd",
+                "gitBranch",
                 "updatedSince",
                 "updatedBefore",
                 "currentAccountOnly",
