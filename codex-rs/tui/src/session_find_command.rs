@@ -1,0 +1,247 @@
+//! Search one saved conversation without opening it.
+
+use std::collections::HashMap;
+use std::collections::HashSet;
+use std::io;
+use std::ops::ControlFlow;
+
+use crate::app_server_session::AppServerSession;
+use crate::app_server_session::is_method_not_found;
+use crate::named_session_lookup::read_saved_session;
+use crate::session_archive_commands::SessionArchiveCommandOptions;
+use crate::session_archive_commands::SessionCommand;
+use crate::session_archive_commands::start_app_server_for_session_command;
+use codex_app_server_client::TypedRequestError;
+use codex_app_server_protocol::ClientRequest;
+use codex_app_server_protocol::ThreadHistoryMode;
+use codex_app_server_protocol::ThreadItemEntry;
+use codex_app_server_protocol::ThreadItemsReadParams;
+use codex_app_server_protocol::ThreadItemsReadResponse;
+use codex_app_server_protocol::ThreadSearchOccurrence;
+use codex_app_server_protocol::ThreadSearchOccurrencesParams;
+use codex_app_server_protocol::ThreadSearchOccurrencesResponse;
+use codex_app_server_protocol::ThreadSearchRole;
+use codex_utils_home_dir::find_codex_home;
+use color_eyre::eyre::Result;
+use color_eyre::eyre::WrapErr;
+use color_eyre::eyre::bail;
+use color_eyre::eyre::ensure;
+use serde::Deserialize;
+
+/// Visit visible message occurrences in chronological order. The limit counts matching authors.
+pub async fn visit_saved_occurrences(
+    target: &str,
+    search_term: &str,
+    role: Option<ThreadSearchRole>,
+    limit: Option<usize>,
+    options: SessionArchiveCommandOptions,
+    visit: impl FnMut(ThreadSearchOccurrence) -> io::Result<ControlFlow<()>>,
+) -> Result<()> {
+    ensure!(
+        !search_term.trim().is_empty(),
+        "Provide text to search in the saved conversation."
+    );
+    let home = find_codex_home().wrap_err("failed to find Codex home")?;
+    let mut server =
+        start_app_server_for_session_command(options, home.to_path_buf(), SessionCommand::List)
+            .await?;
+    let thread = read_saved_session(&mut server, home.as_path(), target).await?;
+    read_pages(
+        &mut server,
+        &thread.id,
+        search_term,
+        role,
+        limit.unwrap_or(usize::MAX),
+        thread.history_mode,
+        visit,
+    )
+    .await
+}
+
+async fn read_pages(
+    server: &mut AppServerSession,
+    thread_id: &str,
+    search_term: &str,
+    role: Option<ThreadSearchRole>,
+    mut remaining: usize,
+    mode: ThreadHistoryMode,
+    mut visit: impl FnMut(ThreadSearchOccurrence) -> io::Result<ControlFlow<()>>,
+) -> Result<()> {
+    let mut request_role = role;
+    let mut filter_locally = false;
+    let mut cursor = None;
+    let mut seen = HashSet::new();
+    while remaining > 0 {
+        let limit = if filter_locally {
+            100
+        } else {
+            remaining.min(100) as u32
+        };
+        let response = server
+            .request_handle()
+            .request_typed::<ThreadSearchOccurrencesResponse>(
+                ClientRequest::ThreadSearchOccurrences {
+                    request_id: server.next_request_id(),
+                    params: ThreadSearchOccurrencesParams {
+                        thread_id: thread_id.to_owned(),
+                        search_term: search_term.to_owned(),
+                        role: request_role,
+                        cursor: cursor.clone(),
+                        limit: Some(limit),
+                    },
+                },
+            )
+            .await;
+        let mut page = match response {
+            Err(TypedRequestError::Server { ref source, .. })
+                if cursor.is_none()
+                    && request_role.is_some()
+                    && matches!(source.code, -32600 | -32602)
+                    && source.message.contains("unknown field `role`") =>
+            {
+                request_role = None;
+                filter_locally = true;
+                continue;
+            }
+            Err(error) if is_method_not_found(&error) => {
+                bail!(
+                    "The selected server does not support message search for this saved conversation (thread/searchOccurrences)."
+                );
+            }
+            result => result.wrap_err("Could not search the saved conversation.")?,
+        };
+        ensure!(
+            page.data.len() <= limit as usize,
+            "The server returned more message matches than requested."
+        );
+        if let Some(next) = &page.next_cursor {
+            ensure!(
+                !next.is_empty() && !page.data.is_empty() && seen.insert(next.clone()),
+                "The server returned an invalid or repeated message search cursor."
+            );
+        }
+        for hit in &page.data {
+            ensure!(
+                !hit.turn_id.is_empty()
+                    && !hit.item_id.is_empty()
+                    && !hit.turn_cursor.is_empty()
+                    && valid_snippet_range(hit),
+                "The server returned an invalid message search occurrence."
+            );
+        }
+        if let Some(role) = role {
+            if page.data.iter().any(|hit| hit.role != Some(role)) {
+                // Keep requesting full pages when an older server filters only on the client.
+                filter_locally = true;
+            }
+            if page.data.iter().any(|hit| hit.role.is_none()) {
+                ensure!(
+                    mode == ThreadHistoryMode::Paginated,
+                    "The server did not identify the author of a legacy message match."
+                );
+                resolve_missing_authors(server, thread_id, &mut page.data).await?;
+            }
+        }
+        for hit in page.data {
+            if role.is_some() && hit.role != role {
+                continue;
+            }
+            remaining -= 1;
+            if visit(hit)?.is_break() || remaining == 0 {
+                return Ok(());
+            }
+        }
+        cursor = page.next_cursor;
+        if cursor.is_none() {
+            break;
+        }
+    }
+    Ok(())
+}
+
+fn valid_snippet_range(hit: &ThreadSearchOccurrence) -> bool {
+    let start = hit.snippet_match_range.start as usize;
+    let end = hit.snippet_match_range.end as usize;
+    if start >= end {
+        return false;
+    }
+    let mut offset = 0;
+    let mut saw_start = start == 0;
+    for ch in hit.snippet.chars() {
+        offset += ch.len_utf16();
+        saw_start |= offset == start;
+        if offset >= end {
+            return saw_start && offset == end;
+        }
+    }
+    false
+}
+
+async fn resolve_missing_authors(
+    server: &mut AppServerSession,
+    thread_id: &str,
+    hits: &mut [ThreadSearchOccurrence],
+) -> Result<()> {
+    #[derive(Deserialize)]
+    struct ItemKind {
+        id: String,
+        #[serde(rename = "type")]
+        kind: String,
+    }
+
+    let mut groups = HashMap::<String, HashMap<String, Option<ThreadSearchRole>>>::new();
+    for hit in hits.iter().filter(|hit| hit.role.is_none()) {
+        groups
+            .entry(hit.turn_id.clone())
+            .or_default()
+            .insert(hit.item_id.clone(), None);
+    }
+    for (turn_id, items) in &mut groups {
+        let response = server
+            .request_handle()
+            .request_typed::<ThreadItemsReadResponse<Vec<ThreadItemEntry<ItemKind>>>>(
+                ClientRequest::ThreadItemsRead {
+                    request_id: server.next_request_id(),
+                    params: ThreadItemsReadParams {
+                        thread_id: thread_id.to_owned(),
+                        turn_id: turn_id.clone(),
+                        item_ids: items.keys().cloned().collect(),
+                        defer_images: false,
+                        defer_output: None,
+                    },
+                },
+            )
+            .await
+            .wrap_err("Could not identify the author of a saved message match.")?;
+        for entry in response.data {
+            ensure!(
+                entry.turn_id == *turn_id,
+                "The server returned a message from a different turn."
+            );
+            let Some(author) = items.get_mut(&entry.item.id) else {
+                bail!("The server returned an unexpected message while checking its author.");
+            };
+            ensure!(
+                author.is_none(),
+                "The server repeated a message while checking its author."
+            );
+            *author = Some(match entry.item.kind.as_str() {
+                "userMessage" => ThreadSearchRole::User,
+                "agentMessage" => ThreadSearchRole::Assistant,
+                _ => bail!("The matching item is no longer a user or assistant message."),
+            });
+        }
+        ensure!(
+            items.values().all(Option::is_some),
+            "The server did not return every matching message author."
+        );
+    }
+    for hit in hits.iter_mut().filter(|hit| hit.role.is_none()) {
+        hit.role = groups[&hit.turn_id][&hit.item_id];
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+#[path = "session_find_command_tests.rs"]
+mod tests;
