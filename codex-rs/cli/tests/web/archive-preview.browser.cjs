@@ -183,18 +183,20 @@ async function verify(browser, phone) {
     const exportDialog = page.getByRole("dialog", { name: "Export conversation", exact: true });
     const download = exportDialog.getByRole("button", { name: "Download Markdown" });
     const copy = exportDialog.getByRole("button", { name: "Copy Markdown" });
-    async function openExport(row) {
+    async function openExport(row, lastTurns) {
       const index = exportRequests.length;
       await use(exportAction);
       await expect(exportDialog).toBeVisible();
       await expect(exportDialog.getByText(row.name, { exact: true })).toBeVisible();
+      if (lastTurns) await exportDialog.getByRole("spinbutton", { name: "Latest turns" }).fill(String(lastTurns));
+      await use(exportDialog.getByRole("button", { name: "Prepare Markdown" }));
       await expect.poll(() => exportRequests.length).toBe(index + 1);
       const route = exportRequests[index];
       assert.equal(route.request().method(), "POST");
       assert.equal(await route.request().headerValue("authorization"), "Bearer test");
-      assert.deepEqual(route.request().postDataJSON(), { threadId: row.id, archived: true });
-      await expect(download).toBeDisabled();
-      await expect(copy).toBeDisabled();
+      assert.deepEqual(route.request().postDataJSON(), { threadId: row.id, archived: true, ...(lastTurns && { lastTurns }) });
+      await expect(download).toBeHidden();
+      await expect(copy).toBeHidden();
       return route;
     }
     const respond = (route, body) => route.fulfill({ contentType: "text/markdown; charset=utf-8", body });
@@ -214,10 +216,10 @@ async function verify(browser, phone) {
       assert.equal(await historyPanel.evaluate((n) => n.scrollTop), readingPosition);
     }
     assert.equal(await preview.getByText(earlier, { exact: true }).count(), 0);
-    await respond(await openExport(target), markdown);
+    await respond(await openExport(target, 2), markdown);
     await expect(download).toBeEnabled();
     const [file] = await Promise.all([page.waitForEvent("download"), use(download)]);
-    assert.equal(file.suggestedFilename(), `codex-session-${target.id}.md`);
+    assert.equal(file.suggestedFilename(), `codex-session-${target.id}-last-2.md`);
     assert.deepEqual(await readFile(await file.path()), Buffer.from(markdown));
     await expect(exportDialog).toBeHidden();
     await expect(archivedTitle).toHaveText(target.name);
@@ -361,8 +363,8 @@ async function verify(browser, phone) {
     await reading;
     const previousAccount = await openExport(target);
     await respond(previousExport, "Restored elsewhere");
-    await expect(copy).toBeDisabled();
-    await expect(download).toBeDisabled();
+    await expect(copy).toBeHidden();
+    await expect(download).toBeHidden();
     socket.send(JSON.stringify({ method: "account/updated", params: {} }));
     await preview.waitFor({ state: "hidden" });
     await expect(exportDialog).toBeHidden();
