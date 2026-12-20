@@ -575,6 +575,20 @@
   font: var(--other-font-size, 12px) / 1.4 var(--mono);
   color: var(--muted);
 }
+#archive-preview-matches {
+  grid-column: 1 / -1;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+}
+#archive-match-position {
+  margin-inline-end: auto;
+  font-size: var(--other-font-size, 12px);
+}
+#archive-preview-matches button[aria-disabled="true"] {
+  opacity: .5;
+}
 #archive-preview-history {
   min-height: 0;
   overflow: auto;
