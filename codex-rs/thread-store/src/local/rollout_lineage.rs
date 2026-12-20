@@ -5,6 +5,7 @@ use std::path::PathBuf;
 use codex_protocol::ThreadId;
 use codex_protocol::protocol::EventMsg;
 use codex_protocol::protocol::HistoryPosition;
+use codex_protocol::protocol::SessionMeta;
 use codex_protocol::protocol::ThreadHistoryMode;
 
 use codex_rollout::RolloutItem;
@@ -272,6 +273,7 @@ async fn resolve_ancestor_candidate(
         path,
         requested_thread_id,
         rejected.is_some().then_some(rollout_id),
+        /*selected_meta*/ None,
     )
     .await
     .map_err(|scan_error| rejected.map_or(scan_error, |(_, error)| error))
@@ -291,6 +293,7 @@ impl LineageResolutionMode {
         path: PathBuf,
         requested_thread_id: ThreadId,
         expected_owner: Option<ThreadId>,
+        selected_meta: Option<SessionMeta>,
     ) -> ThreadStoreResult<(PathBuf, RolloutBounds)> {
         let path = match self {
             Self::Existing | Self::HistoryPage => path,
@@ -305,7 +308,12 @@ impl LineageResolutionMode {
                 })?
             }
         };
-        let bounds = RolloutBounds::read(&path, requested_thread_id, expected_owner).await?;
+        let bounds = match (self, selected_meta) {
+            (Self::HistoryPage, Some(meta)) => {
+                RolloutBounds::from_header(&path, requested_thread_id, expected_owner, meta)?
+            }
+            _ => RolloutBounds::read(&path, requested_thread_id, expected_owner).await?,
+        };
         Ok((path, bounds))
     }
 }
@@ -321,29 +329,38 @@ impl RolloutBounds {
             .map_err(|err| ThreadStoreError::Internal {
                 message: format!("failed to read lineage metadata {}: {err}", path.display()),
             })?;
-        if expected_owner.is_some_and(|owner| owner != meta.meta.id) {
+        Self::from_header(path, requested_thread_id, expected_owner, meta.meta)
+    }
+
+    fn from_header(
+        path: &Path,
+        requested_thread_id: ThreadId,
+        expected_owner: Option<ThreadId>,
+        meta: SessionMeta,
+    ) -> ThreadStoreResult<Self> {
+        if expected_owner.is_some_and(|owner| owner != meta.id) {
             return Err(malformed_lineage(
                 requested_thread_id,
                 "source rollout belongs to another thread",
             ));
         }
-        if meta.meta.history_mode != ThreadHistoryMode::Paginated {
+        if meta.history_mode != ThreadHistoryMode::Paginated {
             return Err(malformed_lineage(
                 requested_thread_id,
                 "source rollout is not paginated",
             ));
         }
-        let metadata_eligible = meta.meta.id == requested_thread_id
+        let metadata_eligible = meta.id == requested_thread_id
             && path.extension().is_some_and(|ext| ext == "jsonl")
-            && meta.meta.subagent_history_start_ordinal.is_none()
+            && meta.subagent_history_start_ordinal.is_none()
             && !matches!(
-                meta.meta.source,
+                meta.source,
                 codex_protocol::protocol::SessionSource::SubAgent(_)
             );
-        let Some(base) = meta.meta.history_base else {
+        let Some(base) = meta.history_base else {
             return Ok(RolloutBounds {
                 metadata_eligible,
-                owner: meta.meta.id,
+                owner: meta.id,
                 start_ordinal: 1,
                 parent: None,
                 hides_parent: false,
@@ -354,14 +371,14 @@ impl RolloutBounds {
             .checked_add(1)
             .ok_or_else(|| malformed_lineage(requested_thread_id, "source ordinal overflow"))?;
         // Reverts can point to earlier records of the same child. Stop at the original parent bookmark.
-        let hides_parent = meta.meta.attached_thread
-            && codex_rollout::forked_from_ordinal_exclusive(&meta.meta, Some(path))
+        let hides_parent = meta.attached_thread
+            && codex_rollout::forked_from_ordinal_exclusive(&meta, Some(path))
                 .is_some_and(|end| base.end_ordinal_exclusive <= end);
         Ok(RolloutBounds {
             metadata_eligible: metadata_eligible
-                && meta.meta.forked_from_id.is_none()
-                && !meta.meta.attached_thread,
-            owner: meta.meta.id,
+                && meta.forked_from_id.is_none()
+                && !meta.attached_thread,
+            owner: meta.id,
             start_ordinal,
             parent: Some(base),
             hides_parent,
