@@ -296,14 +296,21 @@ pub fn normalize_cwd_for_state_db(cwd: &Path) -> PathBuf {
 
 /// Session source values as stored in the SQLite catalog.
 pub fn stored_session_sources(sources: &[SessionSource]) -> Vec<String> {
-    sources
-        .iter()
-        .map(|source| match serde_json::to_value(source) {
-            Ok(Value::String(s)) => s,
-            Ok(other) => other.to_string(),
-            Err(_) => String::new(),
-        })
-        .collect()
+    let mut stored = Vec::with_capacity(sources.len());
+    for source in sources {
+        match serde_json::to_value(source) {
+            Ok(Value::String(value)) => {
+                // All-source reads also decode JSON-string values for exec and app-server sessions.
+                if matches!(source, SessionSource::Exec | SessionSource::Mcp) {
+                    stored.push(format!(r#""{value}""#));
+                }
+                stored.push(value);
+            }
+            Ok(other) => stored.push(other.to_string()),
+            Err(_) => stored.push(String::new()),
+        }
+    }
+    stored
 }
 
 impl From<ThreadSortKey> for codex_state::SortKey {
