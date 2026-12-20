@@ -6,12 +6,27 @@ import {
   indexedMessageMatches,
   literalSearchRanges,
   loadedMessageMatch,
+  mergeOutlineTurns,
   messageExcerpt,
   pastedSessionLink,
   linkedSessionLabels,
   validTurnLinkId,
   sessionSearchPattern,
 } from "../../src/agents_web/navigation.js";
+
+test("earlier outline pages keep history order and prefer turns already loaded", () => {
+  const turn = id => ({ id, items: [] });
+  const oldest = turn("oldest"), middle = turn("middle"), newest = turn("newest");
+  const earlier = [turn("newest"), turn("middle"), oldest];
+  const recent = [newest];
+  assert.deepEqual(mergeOutlineTurns(recent, middle, earlier), [oldest, middle, newest]);
+  assert.equal(mergeOutlineTurns(recent, middle, earlier)[1], middle);
+  assert.equal(mergeOutlineTurns(recent, null, earlier).at(-1), newest);
+  assert.deepEqual(mergeOutlineTurns(recent, newest, earlier), [oldest, earlier[1], newest]);
+  assert.deepEqual(mergeOutlineTurns(recent, middle, [oldest, oldest]), [oldest, middle, newest]);
+  assert.deepEqual(recent, [newest]);
+  assert.deepEqual(earlier.map(entry => entry.id), ["newest", "middle", "oldest"]);
+});
 
 test("exact terminal numbers use the entire trimmed query", () => {
   assert.equal(exactTerminalNumber("  #0010  "), 10);
