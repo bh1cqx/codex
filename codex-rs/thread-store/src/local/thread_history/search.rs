@@ -627,14 +627,30 @@ fn markdown_to_search_text(markdown: &str) -> Cow<'_, str> {
 
 fn render_markdown_for_search(markdown: &str) -> String {
     let mut text = String::new();
+    let mut pending_space = false;
     for event in Parser::new(markdown) {
         match event {
             Event::Text(value)
             | Event::Code(value)
             | Event::Html(value)
-            | Event::InlineHtml(value) => text.push_str(&value),
-            Event::SoftBreak | Event::HardBreak | Event::Rule => text.push(' '),
-            Event::End(
+            | Event::InlineHtml(value) => {
+                if value.is_empty() {
+                    continue;
+                }
+                pending_space |= value.starts_with(char::is_whitespace);
+                for word in value.split_whitespace() {
+                    if pending_space && !text.is_empty() {
+                        text.push(' ');
+                    }
+                    text.push_str(word);
+                    pending_space = true;
+                }
+                pending_space = value.ends_with(char::is_whitespace);
+            }
+            Event::SoftBreak
+            | Event::HardBreak
+            | Event::Rule
+            | Event::End(
                 TagEnd::Paragraph
                 | TagEnd::Heading(_)
                 | TagEnd::BlockQuote
@@ -645,7 +661,7 @@ fn render_markdown_for_search(markdown: &str) -> String {
                 | TagEnd::TableHead
                 | TagEnd::TableRow
                 | TagEnd::TableCell,
-            ) => text.push(' '),
+            ) => pending_space = true,
             Event::Start(_)
             | Event::End(
                 TagEnd::Emphasis
@@ -661,7 +677,7 @@ fn render_markdown_for_search(markdown: &str) -> String {
             | Event::TaskListMarker(_) => {}
         }
     }
-    text.split_whitespace().collect::<Vec<_>>().join(" ")
+    text
 }
 
 struct LiteralMatcher {
@@ -884,6 +900,16 @@ mod tests {
                 super::render_markdown_for_search(value.trim())
             );
         }
+    }
+
+    #[test]
+    fn markdown_search_joins_adjacent_fragments_and_collapses_block_and_unicode_whitespace() {
+        assert_eq!(
+            super::render_markdown_for_search(
+                "## A  **bold** _word_\n\nRead [this](url)carefully.  \nNext\u{a0}line.\n\n---\n\n終"
+            ),
+            "A bold word Read thiscarefully. Next line. 終"
+        );
     }
 
     #[test]
