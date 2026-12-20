@@ -19,6 +19,15 @@ use std::path::Path;
 use tempfile::TempDir;
 
 #[test]
+fn stored_exec_and_app_server_include_bare_and_json_sources() {
+    let sources = stored_session_sources(&[SessionSource::Exec, SessionSource::Mcp]);
+    assert_eq!(sources.len(), 4);
+    for value in ["exec", r#""exec""#, "mcp", r#""mcp""#] {
+        assert!(sources.iter().any(|source| source == value));
+    }
+}
+
+#[test]
 fn cursor_to_anchor_normalizes_timestamp_format() {
     let ts_str = "2026-01-27T12-34-56";
     let cursor = parse_cursor(ts_str).expect("cursor should parse");
