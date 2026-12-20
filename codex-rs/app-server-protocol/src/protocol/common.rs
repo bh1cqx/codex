@@ -988,6 +988,12 @@ client_request_definitions! {
         stable_schema: v2::ThreadTurnsListResponse,
         experimental_schema: v2::ThreadTurnsListPage<Vec<v2::ThreadListTurn>>,
     },
+    #[experimental("thread/turns/messages")]
+    ThreadTurnsMessages => "thread/turns/messages" {
+        params: v2::ThreadTurnsMessagesParams,
+        serialization: None,
+        response: v2::ThreadTurnsMessagesResponse,
+    },
     #[experimental("thread/metadata/list")]
     ThreadMetadataList => "thread/metadata/list" {
         params: v2::ThreadMetadataListParams,
