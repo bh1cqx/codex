@@ -593,6 +593,10 @@ async function repeatedAttempts(browser) {
   let peer;
   try {
     await fixture([owner.id], ({ id, method, peer: socket }) => {
+      if (method === "thread/searchOccurrences") {
+        socket.send(JSON.stringify({ id, error: { code: -32601, message: "Method not found" } }));
+        return true;
+      }
       if (method !== "thread/resume" && method !== "thread/read") return false;
       peer = socket;
       socket.send(JSON.stringify({ id, result: {
@@ -650,6 +654,73 @@ async function repeatedAttempts(browser) {
     assert.equal(await popup.locator('[aria-selected="true"] strong').innerText(), expected);
     await search.press("Enter");
     await checkFocus();
+  } finally {
+    await page.close();
+  }
+}
+
+async function savedLegacyAttempts(browser) {
+  const page = await browser.newPage();
+  const owner = { ...first, historyMode: "legacy" };
+  const reply = "Cobalt tide. COBALT reef.";
+  const attempts = ["First buoy", "Middle buoy", "Recent buoy"].map((label) => ({
+    ...turn("reused", reply),
+    startedAt: 1,
+    items: [
+      { id: "opening", type: "userMessage", content: [{ type: "text", text: label }] },
+      { id: "answer", type: "agentMessage", phase: "final_answer", text: reply },
+    ],
+  }));
+  const calls = [];
+  try {
+    await fixture([owner.id], ({ id, method, params, peer }) => {
+      const send = result => peer.send(JSON.stringify({ id, result }));
+      if (method === "thread/resume" || method === "thread/read") {
+        send({ thread: owner, initialTurnsPage: { data: attempts.slice(-1), backwardsCursor: "at-2", nextCursor: "previous" } });
+      } else if (method === "thread/searchOccurrences") {
+        calls.push(params);
+        assert.equal(params.role, "assistant");
+        const hits = attempts.flatMap((t, n) => Array.from(reply.matchAll(/cobalt/gi), match => ({
+          turnId: t.id, itemId: "answer", role: "assistant", turnCursor: `at-${n}`,
+          snippet: reply, snippetMatchRange: { start: match.index, end: match.index + 6 },
+        })));
+        send(params.cursor ? { data: hits.slice(3), nextCursor: null } : { data: hits.slice(0, 3), nextCursor: "second" });
+      } else if (method === "thread/turns/list" && /^at-\d$/.test(params.cursor)) {
+        assert.equal(params.limit, 1);
+        send({ data: [attempts[Number(params.cursor.slice(3))]], backwardsCursor: params.cursor, nextCursor: null });
+      } else return false;
+      return true;
+    })(page);
+    await page.goto(origin + "/?thread=" + owner.id + "#token=test");
+    await page.locator("#messages").getByText("Recent buoy", { exact: true }).waitFor();
+    const open = page.locator("#find-prompt"), dialog = page.locator("#navigator[open]");
+    const query = dialog.locator("#navigator-search"), author = dialog.locator("#navigator-author select");
+    const rows = dialog.locator("#navigator-list").getByRole("option");
+    await open.click();
+    await author.selectOption("agentMessage");
+    await query.fill("cobalt");
+    await rows.nth(2).waitFor();
+    await dialog.getByRole("button", { name: "More matches" }).click();
+    await rows.nth(5).waitFor();
+    assert.deepEqual(await rows.locator("mark").allTextContents(), ["Cobalt", "COBALT", "Cobalt", "COBALT", "Cobalt", "COBALT"]);
+    for (const index of [3, 0, 5]) {
+      await rows.nth(index).click();
+      await dialog.waitFor({ state: "hidden" });
+      const focus = page.locator("#messages .message:focus");
+      const [prompt, marked] = await focus.evaluate(article => {
+        const opening = [...document.querySelectorAll('#messages [data-item-id="opening"]')]
+          .find(node => node.dataset.turnId === article.dataset.turnId);
+        const [match] = CSS.highlights.get("conversation-find") ?? [];
+        if (!match || !article.contains(match.startContainer)) return [];
+        return [opening?.textContent, match.toString()];
+      });
+      assert(prompt?.includes(attempts[Math.floor(index / 2)].items[0].content[0].text));
+      assert.equal(marked, index % 2 ? "COBALT" : "Cobalt");
+      await open.click();
+      assert.equal(await author.inputValue(), "agentMessage");
+      assert.equal(await rows.nth(index).getAttribute("aria-selected"), "true");
+      assert.deepEqual(calls.map(call => call.cursor), [null, "second"]);
+    }
   } finally {
     await page.close();
   }
@@ -899,6 +970,7 @@ async function selectionFromHeader(browser, phone) {
     process.argv.includes("--webkit") ? webkit : chromium
   ).launch();
   try {
+    await savedLegacyAttempts(browser);
     await repeatedAttempts(browser);
     await reopenOfflineSearch(browser);
     for (const phone of [false, true]) {
