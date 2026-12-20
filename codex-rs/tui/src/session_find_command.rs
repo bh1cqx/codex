@@ -69,6 +69,7 @@ async fn read_pages(
 ) -> Result<()> {
     let mut request_role = role;
     let mut filter_locally = false;
+    let mut defer_images = true;
     let mut cursor = None;
     let mut seen = HashSet::new();
     while remaining > 0 {
@@ -93,11 +94,8 @@ async fn read_pages(
             )
             .await;
         let mut page = match response {
-            Err(TypedRequestError::Server { ref source, .. })
-                if cursor.is_none()
-                    && request_role.is_some()
-                    && matches!(source.code, -32600 | -32602)
-                    && source.message.contains("unknown field `role`") =>
+            Err(error)
+                if cursor.is_none() && request_role.is_some() && rejects_field(&error, "role") =>
             {
                 request_role = None;
                 filter_locally = true;
@@ -139,7 +137,8 @@ async fn read_pages(
                     mode == ThreadHistoryMode::Paginated,
                     "The server did not identify the author of a legacy message match."
                 );
-                resolve_missing_authors(server, thread_id, &mut page.data).await?;
+                resolve_missing_authors(server, thread_id, &mut page.data, &mut defer_images)
+                    .await?;
             }
         }
         for hit in page.data {
@@ -157,6 +156,12 @@ async fn read_pages(
         }
     }
     Ok(())
+}
+
+fn rejects_field(error: &TypedRequestError, field: &str) -> bool {
+    matches!(error, TypedRequestError::Server { source, .. }
+        if matches!(source.code, -32600 | -32602)
+            && source.message.contains(&format!("unknown field `{field}`")))
 }
 
 fn valid_snippet_range(hit: &ThreadSearchOccurrence) -> bool {
@@ -181,6 +186,7 @@ async fn resolve_missing_authors(
     server: &mut AppServerSession,
     thread_id: &str,
     hits: &mut [ThreadSearchOccurrence],
+    defer_images: &mut bool,
 ) -> Result<()> {
     #[derive(Deserialize)]
     struct ItemKind {
@@ -197,22 +203,32 @@ async fn resolve_missing_authors(
             .insert(hit.item_id.clone(), None);
     }
     for (turn_id, items) in &mut groups {
-        let response = server
-            .request_handle()
-            .request_typed::<ThreadItemsReadResponse<Vec<ThreadItemEntry<ItemKind>>>>(
-                ClientRequest::ThreadItemsRead {
-                    request_id: server.next_request_id(),
-                    params: ThreadItemsReadParams {
-                        thread_id: thread_id.to_owned(),
-                        turn_id: turn_id.clone(),
-                        item_ids: items.keys().cloned().collect(),
-                        defer_images: false,
-                        defer_output: None,
+        let response = loop {
+            let result = server
+                .request_handle()
+                .request_typed::<ThreadItemsReadResponse<Vec<ThreadItemEntry<ItemKind>>>>(
+                    ClientRequest::ThreadItemsRead {
+                        request_id: server.next_request_id(),
+                        params: ThreadItemsReadParams {
+                            thread_id: thread_id.to_owned(),
+                            turn_id: turn_id.clone(),
+                            item_ids: items.keys().cloned().collect(),
+                            defer_images: *defer_images,
+                            defer_output: None,
+                        },
                     },
-                },
-            )
-            .await
-            .wrap_err("Could not identify the author of a saved message match.")?;
+                )
+                .await;
+            match result {
+                Err(error) if *defer_images && rejects_field(&error, "deferImages") => {
+                    *defer_images = false
+                }
+                result => {
+                    break result
+                        .wrap_err("Could not identify the author of a saved message match.")?;
+                }
+            }
+        };
         for entry in response.data {
             ensure!(
                 entry.turn_id == *turn_id,
