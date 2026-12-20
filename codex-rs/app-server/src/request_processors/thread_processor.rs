@@ -3088,6 +3088,7 @@ impl ThreadRequestProcessor {
             parent_thread_id,
             ancestor_thread_id,
             attached_to_thread_id,
+            ..
         } = params;
         let included_thread_ids = included_thread_ids
             .map(|ids| parse_thread_list_ids(ids, "included"))
@@ -3280,6 +3281,7 @@ impl ThreadRequestProcessor {
             archived,
             cwd,
             search_term,
+            ..
         } = params;
         let search_term = search_term.trim().to_string();
         let search_term = (!search_term.is_empty())
