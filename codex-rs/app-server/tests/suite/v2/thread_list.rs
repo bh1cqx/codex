@@ -118,6 +118,7 @@ async fn list_threads_with_sort(
         params: codex_app_server_protocol::ThreadListParams {
             updated_since: None,
             updated_before: None,
+            git_branch: None,
             include_attached_threads: false,
             current_account_only: false,
             included_thread_ids: None,
@@ -165,6 +166,7 @@ async fn list_threads_for_relation(
         params: codex_app_server_protocol::ThreadListParams {
             updated_since: None,
             updated_before: None,
+            git_branch: None,
             include_attached_threads: false,
             current_account_only: false,
             included_thread_ids: None,
@@ -906,6 +908,7 @@ async fn thread_list_respects_cwd_filters() -> Result<()> {
         .send_thread_list_request(codex_app_server_protocol::ThreadListParams {
             updated_since: None,
             updated_before: None,
+            git_branch: None,
             include_attached_threads: false,
             current_account_only: false,
             included_thread_ids: None,
@@ -1113,6 +1116,7 @@ async fn thread_search_returns_content_matches() -> Result<()> {
         .send_thread_search_request(codex_app_server_protocol::ThreadSearchParams {
             updated_since: None,
             updated_before: None,
+            git_branch: None,
             cwd: None,
             include_attached_threads: false,
             current_account_only: false,
@@ -1173,6 +1177,7 @@ async fn thread_search_returns_content_matches() -> Result<()> {
         .send_thread_search_request(codex_app_server_protocol::ThreadSearchParams {
             updated_since: None,
             updated_before: None,
+            git_branch: None,
             cwd: None,
             include_attached_threads: false,
             current_account_only: false,
@@ -1245,6 +1250,7 @@ async fn thread_search_acknowledges_scoped_content_pages() -> Result<()> {
     let mut params = codex_app_server_protocol::ThreadSearchParams {
         updated_since: None,
         updated_before: None,
+        git_branch: None,
         include_attached_threads: false,
         current_account_only: false,
         cursor: None,
@@ -1298,6 +1304,7 @@ async fn thread_search_matches_json_escaped_content() -> Result<()> {
         .send_thread_search_request(codex_app_server_protocol::ThreadSearchParams {
             updated_since: None,
             updated_before: None,
+            git_branch: None,
             cwd: None,
             include_attached_threads: false,
             current_account_only: false,
@@ -1348,6 +1355,7 @@ async fn thread_search_filters_by_source_kind() -> Result<()> {
         .send_thread_search_request(codex_app_server_protocol::ThreadSearchParams {
             updated_since: None,
             updated_before: None,
+            git_branch: None,
             cwd: None,
             include_attached_threads: false,
             current_account_only: false,
@@ -1547,6 +1555,7 @@ sqlite = true
         .send_thread_list_request(codex_app_server_protocol::ThreadListParams {
             updated_since: None,
             updated_before: None,
+            git_branch: None,
             include_attached_threads: false,
             current_account_only: false,
             included_thread_ids: None,
@@ -1591,6 +1600,7 @@ sqlite = true
         .send_thread_list_request(codex_app_server_protocol::ThreadListParams {
             updated_since: None,
             updated_before: None,
+            git_branch: None,
             include_attached_threads: false,
             current_account_only: false,
             included_thread_ids: None,
@@ -1635,6 +1645,7 @@ sqlite = true
         .send_thread_list_request(codex_app_server_protocol::ThreadListParams {
             updated_since: None,
             updated_before: None,
+            git_branch: None,
             include_attached_threads: false,
             current_account_only: false,
             included_thread_ids: None,
@@ -1847,6 +1858,7 @@ async fn thread_list_relation_filters_reject_invalid_requests() -> Result<()> {
         .send_thread_list_request(codex_app_server_protocol::ThreadListParams {
             updated_since: None,
             updated_before: None,
+            git_branch: None,
             include_attached_threads: false,
             current_account_only: false,
             included_thread_ids: None,
@@ -1881,6 +1893,7 @@ async fn thread_list_relation_filters_reject_invalid_requests() -> Result<()> {
         .send_thread_list_request(codex_app_server_protocol::ThreadListParams {
             updated_since: None,
             updated_before: None,
+            git_branch: None,
             include_attached_threads: false,
             current_account_only: false,
             included_thread_ids: None,
@@ -2135,6 +2148,7 @@ async fn thread_list_reports_loaded_subagent_direct_input_capability() -> Result
         .send_thread_search_request(codex_app_server_protocol::ThreadSearchParams {
             updated_since: None,
             updated_before: None,
+            git_branch: None,
             cwd: None,
             include_attached_threads: false,
             current_account_only: false,
@@ -2193,6 +2207,7 @@ async fn thread_list_reports_loaded_subagent_direct_input_capability() -> Result
             params: codex_app_server_protocol::ThreadListParams {
                 updated_since: None,
                 updated_before: None,
+                git_branch: None,
                 include_attached_threads: false,
                 current_account_only: false,
                 included_thread_ids: None,
@@ -3069,6 +3084,7 @@ async fn thread_list_backwards_cursor_can_seed_forward_delta_sync() -> Result<()
             .send_thread_list_request(codex_app_server_protocol::ThreadListParams {
                 updated_since: None,
                 updated_before: None,
+                git_branch: None,
                 include_attached_threads: false,
                 current_account_only: false,
                 included_thread_ids: None,
@@ -3118,6 +3134,7 @@ async fn thread_list_backwards_cursor_can_seed_forward_delta_sync() -> Result<()
             .send_thread_list_request(codex_app_server_protocol::ThreadListParams {
                 updated_since: None,
                 updated_before: None,
+                git_branch: None,
                 include_attached_threads: false,
                 current_account_only: false,
                 included_thread_ids: None,
@@ -3577,6 +3594,7 @@ async fn thread_list_invalid_cursor_returns_error() -> Result<()> {
         .send_thread_list_request(codex_app_server_protocol::ThreadListParams {
             updated_since: None,
             updated_before: None,
+            git_branch: None,
             include_attached_threads: false,
             current_account_only: false,
             included_thread_ids: None,
