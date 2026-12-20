@@ -40,11 +40,24 @@ function terminalName(value) {
   return line.match(/^.{0,80}/u)[0].trimEnd();
 }
 
+function terminalLineText(line, next) {
+  if (!next?.isWrapped) return line.translateToString(true);
+  let end = line.length;
+  // A wide glyph that wraps from the last column leaves one padding cell.
+  if (next.getCell(0).getWidth() === 2) {
+    const last = line.getCell(end - 1);
+    if (last.getWidth() === 1 && !last.getChars()) end--;
+  }
+  return line.translateToString(false, 0, end);
+}
+
 function logicalPosition(buffer, row, column) {
-  let offset = buffer.getLine(row).translateToString(true, 0, column).length;
-  while (row > 0 && buffer.getLine(row).isWrapped) {
-    row--;
-    offset += buffer.getLine(row).translateToString(true).length;
+  let line = buffer.getLine(row);
+  let offset = line.translateToString(false, 0, column).length;
+  while (row > 0 && line.isWrapped) {
+    const previous = buffer.getLine(--row);
+    offset += terminalLineText(previous, line).length;
+    line = previous;
   }
   return { row, offset };
 }
@@ -153,7 +166,7 @@ function terminalOutputSnapshot(session, bellRow) {
       if (!marker.isDisposed) reportedRows.set(marker.line, locations);
     for (const command of session.commands) {
       for (const point of [command.start, command.output, command.end]) {
-        if (point && !point.marker.isDisposed) commandOffsets.set(point.marker.line, 0);
+        if (point && !point.marker.isDisposed) commandOffsets.set(point.marker.line, {});
       }
     }
   }
@@ -167,29 +180,38 @@ function terminalOutputSnapshot(session, bellRow) {
   }
   // xterm reports columns in cells. Textarea positions count UTF-16 code units.
   const textOffset = (line, text, x) => Math.min(text.length, line.translateToString(false, 0, x).length);
+  let next = buffer.getLine(0), commandLine;
   for (let y = 0; y < buffer.length; y++) {
-    const line = buffer.getLine(y);
+    const line = next;
+    next = buffer.getLine(y + 1);
     if (y && !line.isWrapped) {
       finishReports();
       parts.push("\n");
       length++;
       logicalStart = length;
     }
-    const text = line.translateToString(true);
-    if (commandOffsets.has(y)) commandOffsets.set(y, length);
+    const text = terminalLineText(line, next);
+    if (!y || !line.isWrapped || commandOffsets.has(y)) {
+      commandLine = commandOffsets.get(y);
+      if (commandLine) commandLine.start = length;
+    }
     if (reportedRows.has(y)) lineReports = reportedRows.get(y);
     if (y === buffer.viewportY) viewport = length;
     if (selection?.start.y === y) start = length + textOffset(line, text, selection.start.x);
     if (selection?.end.y === y) end = length + textOffset(line, text, selection.end.x);
     parts.push(text);
     length += text.length;
+    if (commandLine) commandLine.end = length;
     if (y === bellRow) bellStart = logicalStart;
     if (logicalStart === bellStart) bellEnd = length;
     if (text || y <= cursorLine) used = length;
   }
   finishReports();
   const text = parts.join("").slice(0, used);
-  const position = point => commandOffsets.get(point.marker.line) + point.offset;
+  const position = point => {
+    const line = commandOffsets.get(point.marker.line);
+    return line ? Math.min(line.start + point.offset, line.end) : NaN;
+  };
   if (buffer.type === "normal") {
     for (const command of session.commands) {
       if (!command.output) continue;
@@ -2187,7 +2209,7 @@ export function installWorkspaceTerminal({ enabled, connect, prepareSession, bef
     for (let i = position.row; i < buffer.length; i++) {
       const part = buffer.getLine(i);
       if (i !== position.row && !part.isWrapped) break;
-      text += part.translateToString(true);
+      text += terminalLineText(part, buffer.getLine(i + 1));
       if (text.length > MAX_TERMINAL_FILE_REFERENCE_LENGTH) return null;
     }
     const file = terminalFileAt(text, position.offset);
