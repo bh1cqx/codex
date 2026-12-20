@@ -531,6 +531,34 @@ pub enum UserInput {
     },
 }
 
+/// Identifies the exact recovery-worker input for the associated submission.
+pub fn is_stream_retry_input(client_id: Option<&str>, content: &[UserInput]) -> bool {
+    let (
+        Some(client_id),
+        [
+            UserInput::Text {
+                text,
+                text_elements,
+            },
+        ],
+    ) = (client_id, content)
+    else {
+        return false;
+    };
+    let Some(id) = text.strip_prefix("[Codex stream retry ").and_then(|text| {
+        text.strip_suffix("]\nStop unless the local recovery hook admits this retry.")
+    }) else {
+        return false;
+    };
+    text_elements.is_empty()
+        && id == client_id
+        && uuid::Uuid::try_parse(id).is_ok_and(|uuid| {
+            uuid.get_version_num() == 4
+                && uuid.get_variant() == uuid::Variant::RFC4122
+                && uuid.hyphenated().to_string() == id
+        })
+}
+
 impl UserInput {
     pub fn into_core(self) -> CoreUserInput {
         match self {
