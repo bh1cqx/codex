@@ -1,6 +1,7 @@
 //! Read a saved conversation as Markdown through its owning app server.
 
 use std::collections::HashSet;
+use std::num::NonZeroUsize;
 use std::path::Path;
 
 use crate::app_server_session::AppServerSession;
@@ -35,6 +36,15 @@ pub async fn run_session_export_command(
     target: String,
     options: SessionArchiveCommandOptions,
 ) -> Result<String> {
+    run_session_export_command_with_limit(target, None, options).await
+}
+
+/// Export a saved session, optionally keeping only its most recent turns.
+pub async fn run_session_export_command_with_limit(
+    target: String,
+    last_turns: Option<NonZeroUsize>,
+    options: SessionArchiveCommandOptions,
+) -> Result<String> {
     let codex_home = find_codex_home().wrap_err("failed to find Codex home")?;
     let mut app_server = start_app_server_for_session_command(
         options,
@@ -42,13 +52,14 @@ pub async fn run_session_export_command(
         SessionCommand::Export,
     )
     .await?;
-    export_session(&mut app_server, codex_home.as_path(), &target).await
+    export_session(&mut app_server, codex_home.as_path(), &target, last_turns).await
 }
 
 pub(super) async fn export_session(
     app_server: &mut AppServerSession,
     codex_home: &Path,
     target: &str,
+    last_turns: Option<NonZeroUsize>,
 ) -> Result<String> {
     let metadata = if let Ok(id) = ThreadId::from_string(target) {
         app_server
@@ -93,15 +104,21 @@ pub(super) async fn export_session(
         .get("show_raw_agent_reasoning")
         .and_then(Value::as_bool)
         .unwrap_or_default();
-    let turns = saved_turns(app_server, id, &metadata).await?;
+    let turns = saved_turns(app_server, id, &metadata, last_turns).await?;
     ensure!(
         turns
             .iter()
             .all(|turn| turn.items_view == TurnItemsView::Full),
         "The server returned incomplete saved turn contents."
     );
-    crate::render_saved_transcript(id, metadata.cwd.as_path(), turns, show_raw)
-        .map_err(|message| eyre!(message))
+    crate::render_saved_transcript_with_limit(
+        id,
+        metadata.cwd.as_path(),
+        turns,
+        show_raw,
+        last_turns,
+    )
+    .map_err(|message| eyre!(message))
 }
 
 #[derive(Deserialize)]
@@ -113,6 +130,7 @@ async fn saved_turns(
     app_server: &mut AppServerSession,
     id: ThreadId,
     metadata: &Thread,
+    last_turns: Option<NonZeroUsize>,
 ) -> Result<Vec<Turn>> {
     let legacy = metadata.history_mode == ThreadHistoryMode::Legacy;
     let same_build = app_server.uses_embedded_app_server()
@@ -121,7 +139,7 @@ async fn saved_turns(
         });
     // Older servers can collapse repeated attempts with the running turn's ID.
     if !legacy || same_build || !matches!(metadata.status, ThreadStatus::Active { .. }) {
-        let result = paged_turns(app_server, id, same_build, legacy).await;
+        let result = paged_turns(app_server, id, same_build, legacy, last_turns).await;
         let needs_full_legacy_read = legacy && result.as_ref().is_err_and(|error| {
             error.is::<AmbiguousLegacyPages>() ||
                 matches!(error.downcast_ref::<TypedRequestError>(),
@@ -150,8 +168,13 @@ async fn paged_turns(
     id: ThreadId,
     same_build: bool,
     legacy: bool,
+    last_turns: Option<NonZeroUsize>,
 ) -> Result<Vec<Turn>> {
     let initial = history_boundary(app_server, id).await?;
+    // Review state and nested review prompts can depend on turns before the selected suffix.
+    let maximum = last_turns
+        .filter(|_| initial.has_review_history == Some(false))
+        .map_or(usize::MAX, NonZeroUsize::get);
     let mut turns = Vec::new();
     let mut cursor = None;
     let mut cursors = HashSet::new();
@@ -160,6 +183,8 @@ async fn paged_turns(
     loop {
         // Older servers may ignore the projection and return inline bytes for an entire page.
         let limit = if same_build && compact { 8 } else { 1 };
+        let remaining = maximum - turns.len();
+        let limit = limit.min(remaining);
         let page = app_server
             .request_handle()
             .request_typed::<ThreadTurnsListPage<Vec<Value>>>(ClientRequest::ThreadTurnsList {
@@ -167,7 +192,7 @@ async fn paged_turns(
                 params: ThreadTurnsListParams {
                     thread_id: id.to_string(),
                     cursor: cursor.clone(),
-                    limit: Some(limit),
+                    limit: Some(limit as u32),
                     sort_direction: Some(SortDirection::Desc),
                     items_view: Some(TurnItemsView::Full),
                     defer_images: compact,
@@ -188,8 +213,12 @@ async fn paged_turns(
             }
             result => result.wrap_err("Could not read a full page of saved turns.")?,
         };
-        for row in page.data {
+        for row in page.data.into_iter().take(remaining) {
             let turn = crate::decode_saved_export_turn(row).map_err(|error| eyre!("{error:#}"))?;
+            ensure!(
+                !turn.id.is_empty(),
+                "The server returned an empty saved turn ID."
+            );
             if !ids.insert(turn.id.clone()) {
                 if legacy {
                     return Err(AmbiguousLegacyPages.into());
@@ -215,10 +244,13 @@ async fn paged_turns(
             }
             return Err(eyre!("The server repeated a saved history cursor."));
         }
+        if turns.len() == maximum {
+            break;
+        }
         cursor = Some(next);
     }
     ensure!(
-        initial.data.first().map(|turn| &turn.id) == turns.first().map(|turn| &turn.id)
+        initial.page.data.first().map(|turn| &turn.id) == turns.first().map(|turn| &turn.id)
             && history_boundary(app_server, id).await? == initial,
         "Saved turns changed during export. Try again."
     );
@@ -231,13 +263,24 @@ struct LatestTurn {
     id: String,
 }
 
+#[derive(Deserialize, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+struct ExportBoundary {
+    has_review_history: Option<bool>,
+    #[serde(flatten)]
+    page: ThreadTurnsListPage<Vec<LatestTurn>>,
+}
+
 async fn history_boundary(
     app_server: &mut AppServerSession,
     id: ThreadId,
-) -> Result<ThreadTurnsListPage<Vec<LatestTurn>>> {
-    let page: ThreadTurnsListPage<Vec<LatestTurn>> = app_server
+) -> Result<ExportBoundary> {
+    let boundary: ExportBoundary = app_server
         .read_turns_page(id, None, 1, TurnItemsView::NotLoaded)
         .await?;
-    ensure!(page.data.len() <= 1, "Invalid saved history boundary.");
-    Ok(page)
+    ensure!(
+        boundary.page.data.len() <= 1,
+        "Invalid saved history boundary."
+    );
+    Ok(boundary)
 }
