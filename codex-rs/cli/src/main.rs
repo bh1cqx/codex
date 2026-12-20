@@ -64,6 +64,8 @@ mod exec_args_tests;
 #[cfg(test)]
 #[path = "exec_server_args_tests.rs"]
 mod exec_server_args_tests;
+mod history_find_cmd;
+mod history_output;
 mod marketplace_cmd;
 mod mcp_cmd;
 mod mcp_login;
@@ -217,6 +219,9 @@ enum Subcommand {
 
     /// List a saved session's turn IDs and outcomes, newest first.
     Turns(turns_cmd::TurnsCommand),
+
+    /// Find occurrences of text in a saved conversation.
+    Find(history_find_cmd::FindCommand),
 
     /// Write a saved session as Markdown to standard output.
     Export(SessionExportCommand),
@@ -1214,6 +1219,7 @@ async fn dispatch_cli(
         Some(Subcommand::Agents(options)) => Some(("agents", &options.remote)),
         Some(Subcommand::Export(options)) => Some(("export", &options.session.remote)),
         Some(Subcommand::Turns(options)) => Some(("turns", &options.session.remote)),
+        Some(Subcommand::Find(options)) => Some(("find", &options.session.remote)),
         Some(Subcommand::Sessions(options)) => Some(("sessions", &options.remote)),
         Some(Subcommand::Resume(options)) => Some(("resume", &options.remote)),
         Some(Subcommand::Fork(options)) => Some(("fork", &options.remote)),
@@ -1813,6 +1819,14 @@ async fn dispatch_cli(
             )?;
             turns_cmd::run(&cmd.session.target, cmd.list, options).await?;
         }
+        Some(Subcommand::Find(cmd)) => {
+            let options = session_options(
+                cmd.session.remote,
+                cmd.session.config_overrides,
+                interactive,
+            )?;
+            history_find_cmd::run(&cmd.session.target, cmd.search, options).await?;
+        }
         Some(Subcommand::Export(cmd)) => {
             let options = session_options(
                 cmd.session.remote,
@@ -2234,6 +2248,7 @@ fn profile_v2_for_subcommand<'a>(
         | Subcommand::Export(_)
         | Subcommand::Sessions(_)
         | Subcommand::Turns(_)
+        | Subcommand::Find(_)
         | Subcommand::Archive(_)
         | Subcommand::Delete(_)
         | Subcommand::Unarchive(_)
@@ -2562,6 +2577,7 @@ fn reject_unsupported_worktree_for_subcommand(
         Some(Subcommand::Queue(command)) => command.config_overrides.shared.worktree,
         Some(Subcommand::Sessions(command)) => command.config_overrides.shared.worktree,
         Some(Subcommand::Turns(command)) => command.session.config_overrides.shared.worktree,
+        Some(Subcommand::Find(command)) => command.session.config_overrides.shared.worktree,
         _ => false,
     };
 
@@ -2634,6 +2650,7 @@ fn unsupported_subcommand_name_for_strict_config(
         | Some(Subcommand::Export(_))
         | Some(Subcommand::Sessions(_))
         | Some(Subcommand::Turns(_))
+        | Some(Subcommand::Find(_))
         | Some(Subcommand::Archive(_))
         | Some(Subcommand::Delete(_))
         | Some(Subcommand::Unarchive(_))
