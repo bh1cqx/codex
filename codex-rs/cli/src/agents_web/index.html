@@ -2879,6 +2879,12 @@
       <form id="file-preview-folder-filter-form" role="search" aria-label="Filter folder names" hidden>
         <input id="file-preview-folder-filter" class="answer-field" type="search"
           aria-label="Filter folder names" placeholder="Filter folder names" autocomplete="off" spellcheck="false" />
+        <select id="file-preview-folder-kind" class="answer-field" aria-label="Entry type" hidden>
+          <option value="">All entries</option>
+          <option value="file">Files</option>
+          <option value="directory">Folders</option>
+          <option value="symlink">Symbolic links</option>
+        </select>
         <button id="file-preview-folder-filter-apply" type="submit" class="secondary">Filter</button>
         <a id="file-preview-folder-filter-clear" hidden>Clear filter</a>
       </form>

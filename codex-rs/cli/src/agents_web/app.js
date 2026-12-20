@@ -2502,7 +2502,7 @@ function diffUrl(path, turnId, scope = null, git = null) {
   return url;
 }
 
-const fileRouteKeys = ["file", "line", "column", "endLine", "endColumn", "lineHash", "sourceLines", "anchor", "encoding", "audioTime", "folderPage", "folderFilter", "previewBytes", "previewPosition", "textPage", "cell"];
+const fileRouteKeys = ["file", "line", "column", "endLine", "endColumn", "lineHash", "sourceLines", "anchor", "encoding", "audioTime", "folderPage", "folderFilter", "folderKind", "previewBytes", "previewPosition", "textPage", "cell"];
 const fileLocationKeys = fileRouteKeys.filter(key => !["file", "encoding", "previewBytes", "cell"].includes(key));
 function clearFileTarget(url) {
   for (const key of fileRouteKeys) url.searchParams.delete(key);
@@ -2528,6 +2528,8 @@ function fileTarget(url) {
   if (Number.isSafeInteger(bytes) && bytes > initialTextBytes && bytes <= maxTextBytes) target.previewBytes = bytes;
   const folderFilter = url.searchParams.get("folderFilter");
   if (folderFilter) target.folderFilter = folderFilter;
+  const folderKind = url.searchParams.get("folderKind");
+  if (["directory", "file", "symlink"].includes(folderKind)) target.folderKind = folderKind;
   const folderPage = url.searchParams.get("folderPage");
   if (/^[pn][df][A-Za-z0-9_-]+$/.test(folderPage ?? "")) target.folderPage = folderPage;
   const encoding = url.searchParams.get("encoding");
@@ -2591,7 +2593,7 @@ function fileHref(target) {
   }
   if (validTextPageCursor(target.textPage)) url.searchParams.set("textPage", target.textPage);
   else if (target.previewPosition === "end") url.searchParams.set("previewPosition", "end");
-  for (const key of ["anchor", "encoding", "audioTime", "folderPage", "folderFilter", "previewBytes"])
+  for (const key of ["anchor", "encoding", "audioTime", "folderPage", "folderFilter", "folderKind", "previewBytes"])
     if (target[key] != null) url.searchParams.set(key, target[key]);
   const cell = routeTableCell(url, target.path, target.cell);
   if (cell) url.searchParams.set("cell", cell);
@@ -2711,6 +2713,7 @@ async function fileRequest(operation, target, { signal, previous } = {}) {
     headers["X-Codex-Preview-Audio"] = "wav";
     headers["X-Codex-Preview-Text-Bytes"] = String(target.previewBytes ?? initialTextBytes);
     headers["X-Codex-Folder-Page"] = target.folderPage ?? "first";
+    if (target.folderKind) headers["X-Codex-Folder-Kind"] = target.folderKind;
     const bytes = new TextEncoder().encode(target.folderFilter ?? "");
     headers["X-Codex-Folder-Filter"] = btoa(Array.from(bytes, byte => String.fromCharCode(byte)).join(""))
       .replaceAll("+", "-").replaceAll("/", "_").replace(/=+$/, "");
