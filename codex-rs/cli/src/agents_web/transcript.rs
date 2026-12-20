@@ -8,6 +8,7 @@ use super::catalog_membership::check_archived_membership;
 use super::catalog_membership::check_saved_membership;
 use super::connect_daemon_with_limit;
 use super::local_files;
+use super::method_unavailable;
 use anyhow::Context;
 use anyhow::ensure;
 use axum::Json;
@@ -556,17 +557,6 @@ fn frame_too_large(error: &anyhow::Error) -> bool {
         error.downcast_ref::<tokio_tungstenite::tungstenite::Error>(),
         Some(tokio_tungstenite::tungstenite::Error::Capacity(_))
     )
-}
-
-fn method_unavailable(error: &anyhow::Error, method: &str) -> bool {
-    error.to_string() == method
-        && error.downcast_ref::<DaemonError>().is_some_and(|rpc| {
-            rpc.code == -32601
-                || (rpc.code == -32600
-                    && rpc
-                        .message
-                        .starts_with(&format!("Invalid request: unknown variant `{method}`")))
-        })
 }
 
 pub(super) async fn markdown(
