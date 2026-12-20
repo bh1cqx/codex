@@ -145,7 +145,8 @@ pub(in crate::local) async fn list_turns(
             && lineage.is_standalone().await?,
         ..options
     };
-    let (page, items_revision) = page_turn_rows(pool, &mut lineage, &params, page_options).await?;
+    let (page, items_revision, has_review_history) =
+        page_turn_rows(pool, &mut lineage, &params, page_options).await?;
     if let Some(turn_id) = options.turn_id
         && page.rows.is_empty()
     {
@@ -220,6 +221,7 @@ pub(in crate::local) async fn list_turns(
 
     Ok(TurnPage {
         turns: turns.into_iter().map(|(_, turn)| turn).collect(),
+        has_review_history,
         items_revision,
         next_cursor: page.next_cursor,
         backwards_cursor: page.backwards_cursor,

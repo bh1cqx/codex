@@ -474,6 +474,7 @@ async fn paginated_stored_thread_routes_projected_turns() -> Result<()> {
         to_response::<ThreadTurnsListResponse>(turns_list_resp)?,
         ThreadTurnsListResponse {
             data: Vec::new(),
+            has_review_history: None,
             items_revision: None,
             next_cursor: None,
             backwards_cursor: None,
