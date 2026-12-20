@@ -48,9 +48,10 @@ async fn local_daemon_reconnects_while_cloud_keeps_its_draft() -> Result<()> {
                 "name": {"type": "legacyManagedConfigTomlFromMdm"}
             }}
         }});
-        serve_reconnect_requests_with_config(
+        serve_reconnect_requests_with_options(
             tokio_tungstenite::accept_async(stream).await?,
-            policy,
+            CODEX_CLI_VERSION,
+            Some(policy),
             |request| {
                 std::future::ready(Some(match request.method.as_str() {
                     "thread/read" => json!({"result": {"thread": thread}}),
