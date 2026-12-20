@@ -33,6 +33,7 @@ async fn list_sessions(
     read_session_pages(
         server,
         &SavedSessionScope {
+            git_branch: None,
             sources: &[],
             archived,
             cwd,
@@ -233,6 +234,7 @@ async fn requested_sources_filter_each_page_before_the_limit() -> color_eyre::Re
             assert!(requests.recv().await.is_none());
         });
         let scope = SavedSessionScope {
+            git_branch: None,
             archived,
             cwd: None,
             range: SessionUpdateRange::default(),
@@ -248,6 +250,92 @@ async fn requested_sources_filter_each_page_before_the_limit() -> color_eyre::Re
         assert_eq!(rows[0].snippet.as_deref(), archived.then_some("notes 🧭"));
         drop(server);
         job.await?;
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn branch_filter_checks_each_page_on_servers_that_ignore_or_reject_it()
+-> color_eyre::Result<()> {
+    const BRANCH: &str = "release/Field-v2";
+    for content in [false, true] {
+        for reject in [false, true] {
+            let (client, mut requests, _events) = CloudClient::channel(2);
+            let mut server = AppServerSession::new(
+                crate::backend_id::BackendId::new(),
+                AppServerClient::Cloud(client),
+                ThreadParamsMode::Remote,
+            );
+            let task = tokio::spawn(async move {
+                let mut rejected = false;
+                let mut page = 0;
+                while let Some(request) = requests.recv().await {
+                    let CloudOperation::Request(rpc) = request.operation else {
+                        panic!("expected a saved-session query")
+                    };
+                    let (branch, cursor, limit) = match *rpc {
+                        ClientRequest::ThreadList { params, .. } if !content => {
+                            (params.git_branch, params.cursor, params.limit)
+                        }
+                        ClientRequest::ThreadSearch { params, .. } if content => {
+                            (params.git_branch, params.cursor, params.limit)
+                        }
+                        other => panic!("unexpected request {other:?}"),
+                    };
+                    assert_eq!(branch.as_deref(), (!rejected).then_some(BRANCH));
+                    assert_eq!(cursor, (page > 0).then(|| page.to_string()));
+                    assert_eq!(limit, Some(if rejected || page > 0 { 100 } else { 1 }));
+                    if reject && !rejected {
+                        rejected = true;
+                        request
+                            .response
+                            .send(Ok(Err(JSONRPCErrorError {
+                                code: -32602,
+                                message: "Invalid params: unknown field `gitBranch`".into(),
+                                data: None,
+                            })))
+                            .unwrap();
+                        continue;
+                    }
+                    let mut thread = row(page + 1, 10 - page as i64, json!("cli"));
+                    if page != 0 {
+                        thread["gitInfo"] =
+                            json!({"branch":if page == 1 {"release/field-v2"} else {BRANCH}});
+                    }
+                    let item = if content {
+                        json!({"thread":thread,"snippet":"notes"})
+                    } else {
+                        thread
+                    };
+                    page += 1;
+                    request
+                        .response
+                        .send(Ok(Ok(json!({"data":[item],"nextCursor":page.to_string()}))))
+                        .unwrap();
+                }
+                assert_eq!(page, 3);
+            });
+            let scope = SavedSessionScope {
+                archived: content,
+                cwd: None,
+                git_branch: Some(BRANCH),
+                range: SessionUpdateRange::default(),
+                sort_direction: SortDirection::Desc,
+                sources: &[],
+            };
+            let query = if content {
+                SavedSessionQuery::Content("notes".into())
+            } else {
+                SavedSessionQuery::Titles(None)
+            };
+            let mut rows = Vec::new();
+            read_session_pages(&mut server, &scope, &query, Some(1), &mut rows).await?;
+            assert_eq!(rows.len(), 1);
+            assert_eq!(rows[0].id, thread_id(3));
+            assert_eq!(rows[0].snippet.as_deref(), content.then_some("notes"));
+            drop(server);
+            task.await?;
+        }
     }
     Ok(())
 }
@@ -298,6 +386,7 @@ async fn legacy_interactive_fallback_preserves_explicit_sources() -> color_eyre:
             sources.push(SavedSessionSource::Exec);
         }
         let scope = SavedSessionScope {
+            git_branch: None,
             archived: false,
             cwd: None,
             range: SessionUpdateRange::default(),
@@ -394,6 +483,7 @@ async fn content_search_keeps_server_snippets_with_their_threads() -> color_eyre
         read_session_pages(
             &mut server,
             &SavedSessionScope {
+                git_branch: None,
                 sources: &[],
                 archived,
                 cwd: None,
@@ -943,6 +1033,7 @@ async fn stopping_or_failing_the_visitor_leaves_later_pages_unread() -> color_ey
         let result = read_session_pages(
             &mut server,
             &SavedSessionScope {
+                git_branch: None,
                 sources: &[],
                 archived: false,
                 cwd: None,
@@ -1022,6 +1113,7 @@ async fn only_buffered_output_restarts_after_a_late_source_rejection() -> color_
             count
         });
         let scope = SavedSessionScope {
+            git_branch: None,
             sources: &[],
             archived: false,
             cwd: None,
