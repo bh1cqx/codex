@@ -5,6 +5,11 @@ import type { ThreadTurnsListTurn } from "./ThreadTurnsListTurn";
 
 export type ThreadTurnsListResponse = { data: Array<ThreadTurnsListTurn>,
 /**
+ * Whether saved review-mode items occur in this history. A newest-first,
+ * one-turn `notLoaded` page may omit this when older context is unknown.
+ */
+hasReviewHistory?: boolean | null,
+/**
  * Opaque revision of the thread's persisted items. Available on
  * `notLoaded` pages and eligible local experimental `summary` pages.
  *
