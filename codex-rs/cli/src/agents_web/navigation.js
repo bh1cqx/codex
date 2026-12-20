@@ -1,7 +1,7 @@
 import { selectionMarkdown } from "./copy-markdown.js";
 import { installFindSelection } from "./viewer-display.js";
 import { readPickLink } from "./patch-view.js";
-import { assistantPreviewText } from "./file-citations.js";
+import { assistantPreviewText, inlineMarkdownTokens } from "./file-citations.js";
 import { parseQuestionReply } from "./questions.js";
 import {
   canAcceptCatalogInput,
@@ -2669,19 +2669,70 @@ export function* savedMarkdownMatches(text, query) {
   for (const { start, end } of matches) yield { start: domOffset(start), end: domOffset(end) };
 }
 
-export function savedExcerptMatches(text, start, end, excerpt, range, markdown = false) {
+// User messages keep literal Markdown outside inline links. Retain each label's source offsets.
+export function savedUserLinks(source) {
+  if (!source.includes("](")) return;
+  const spans = [];
+  let text = "", links = 0;
+  function keep(start, end) {
+    if (start >= end) return;
+    const last = spans.at(-1);
+    if (last?.end === start) last.end = end;
+    else spans.push({ start, end, at: text.length });
+    text += source.slice(start, end);
+  }
+  function read(part, base, label) {
+    let pos = 0;
+    for (const m of part.matchAll(inlineMarkdownTokens)) {
+      const [literal, escaped, ticks, code, strong, bold, italic, emphasis, image, link] = m;
+      const start = base + m.index, end = start + literal.length;
+      keep(base + pos, start);
+      if (link !== undefined && (!image || label)) {
+        links++;
+        read(link, start + (image ? 2 : 1), true);
+      } else if (strong || italic) {
+        const n = (strong ?? italic).length;
+        if (!label) keep(start, start + n);
+        read(bold ?? emphasis, start + n, label);
+        if (!label) keep(end - n, end);
+      } else if (label && escaped) keep(start + 1, end);
+      else if (label && ticks) {
+        const pad = Number(code.startsWith(" ") && code.endsWith(" ") && /[^ ]/.test(code));
+        keep(start + ticks.length + pad, end - ticks.length - pad);
+      } else keep(start, end);
+      pos = m.index + literal.length;
+    }
+    keep(base + pos, base + part.length);
+  }
+  read(source, 0, false);
+  if (!links || !text.trim()) return;
+  return { text, sourceRanges(start, end) {
+    return spans.flatMap(span => {
+      const left = Math.max(0, start - span.at);
+      const right = Math.min(span.end - span.start, end - span.at);
+      return left < right ? [{ start: span.start + left, end: span.start + right }] : [];
+    });
+  } };
+}
+
+export function savedExcerptMatches(text, start, end, excerpt, range, markdown = false, local = false) {
   if (typeof excerpt !== "string" || !Number.isSafeInteger(range?.start) ||
       !Number.isSafeInteger(range.end) || range.start < 0 || range.end <= range.start || range.end > excerpt.length)
     return false;
-  // The daemon clips with three dots; excerpts projected from a loaded message use an ellipsis.
+  if (local) {
+    const fresh = messageExcerpt(text, start, end - start);
+    return fresh.title === excerpt && fresh.range.start === range.start && fresh.range.end === range.end;
+  }
+  // Native clipped excerpts retain 49 preceding and 96 following Unicode scalars.
+  const storedLeft = excerpt.slice(0, range.start), storedRight = excerpt.slice(range.end);
+  const clippedLeft = storedLeft.startsWith("... ") && [...storedLeft.slice(4)].length === 49;
+  const clippedRight = storedRight.endsWith(" ...") && [...storedRight.slice(0, -4)].length === 96;
   const fits = (before, match, after, left, selected, right) =>
     match === selected &&
-    (before === left || (left.startsWith("... ") && before.endsWith(left.slice(4))) ||
-      (left.startsWith("…") && before.endsWith(left.slice(1)))) &&
-    (after === right || (right.endsWith(" ...") && after.startsWith(right.slice(0, -4))) ||
-      (right.endsWith("…") && after.startsWith(right.slice(0, -1))));
+    (before === left || (clippedLeft && before.length > left.length - 4 && before.endsWith(left.slice(4)))) &&
+    (after === right || (clippedRight && after.length > right.length - 4 && after.startsWith(right.slice(0, -4))));
   const parts = [text.slice(0, start), text.slice(start, end), text.slice(end),
-    excerpt.slice(0, range.start), excerpt.slice(range.start, range.end), excerpt.slice(range.end)];
+    storedLeft, excerpt.slice(range.start, range.end), storedRight];
   if (fits(...parts)) return true;
   if (!markdown) return false;
   const [before, matched, after, left, selected, right] = parts.map(part => part.replace(/\p{White_Space}+/gu, " "));
@@ -4447,9 +4498,7 @@ export function installNavigator({
         return null;
       }
       // A jump may load this item after its earlier occurrences were listed.
-      const matches = client.state.thread.historyMode === "legacy"
-        ? savedMarkdownMatches(text, query) : indexedMessageMatches(text, query);
-      projected = { text, matches, occurrence };
+      projected = { text, matches: savedMarkdownMatches(text, query), occurrence };
       for (let i = 0; i < occurrence; i++)
         if (projected.matches.next().done) break;
       projectedItems.set(key, projected);
@@ -4460,6 +4509,7 @@ export function installNavigator({
           {
             ...excerptForHit(projected.text, match),
             occurrence: projected.occurrence++,
+            localExcerpt: true,
           },
         ]
       : [];
