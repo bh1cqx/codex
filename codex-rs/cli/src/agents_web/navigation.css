@@ -1428,14 +1428,17 @@ bdi.inbox-cwd {
   margin-block-end: 0.65rem;
 }
 #catchup-tools button,
-#navigator-author {
+#navigator-author, #navigator-outcome {
   font-size: var(--other-font-size, 0.78rem);
 }
-#navigator-author {
+#navigator-author, #navigator-outcome {
   display: flex;
   align-items: center;
   gap: 0.6rem;
   color: var(--muted);
+}
+@media (pointer: coarse) {
+  #navigator-outcome select { min-height: 44px; }
 }
 .inbox-entry mark,
 .navigator-option mark,
