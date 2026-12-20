@@ -17,9 +17,11 @@ pub(super) enum Projection {
         resume: bool,
         output: bool,
         images: bool,
+        search_item: Option<String>,
     },
     Image(saved_images::Selection),
     ItemTypes,
+    UserSearchItem(String),
     Items {
         turn_id: String,
         item_ids: Vec<String>,
@@ -32,12 +34,22 @@ impl Projection {
         matching_daemon_build: bool,
     ) -> Result<Option<Self>, &'static str> {
         if req.method == "thread/items/read" {
-            return match req
-                .params
-                .as_mut()
-                .and_then(Value::as_object_mut)
-                .and_then(|params| params.remove("webItemTypes"))
-            {
+            let Some(fields) = req.params.as_mut().and_then(Value::as_object_mut) else {
+                return Ok(None);
+            };
+            let types = fields.remove("webItemTypes");
+            if let Some(item) = take_user_search_item(fields)? {
+                if types.is_some_and(|v| v != false)
+                    || !fields
+                        .get("itemIds")
+                        .and_then(Value::as_array)
+                        .is_some_and(|ids| ids.len() == 1 && ids[0].as_str() == Some(item.as_str()))
+                {
+                    return Err("Choose the saved user message being read.");
+                }
+                return Ok(Some(Self::UserSearchItem(item)));
+            }
+            return match types {
                 Some(Value::Bool(true)) => Ok(Some(Self::ItemTypes)),
                 None | Some(Value::Bool(false)) => Ok(None),
                 _ => Err("Invalid saved item type option."),
@@ -59,8 +71,22 @@ impl Projection {
         };
         let output = fields.remove("webToolOutput");
         let images = fields.remove("webSavedImages");
+        let search_item = take_user_search_item(fields)?;
+        if search_item.is_some()
+            && (resume
+                || fields.get("limit").and_then(Value::as_u64) != Some(1)
+                || fields.get("itemsView").and_then(Value::as_str) != Some("full")
+                || !fields
+                    .get("cursor")
+                    .and_then(Value::as_str)
+                    .is_some_and(|s| !s.is_empty()))
+        {
+            return Err("Choose a full saved turn at its message search cursor.");
+        }
         let images = match images {
-            Some(value @ Value::Object(_)) if !resume && output.is_none() => {
+            Some(value @ Value::Object(_))
+                if !resume && output.is_none() && search_item.is_none() =>
+            {
                 return saved_images::Selection::parse(value).map(|image| Some(Self::Image(image)));
             }
             None | Some(Value::Bool(false)) => false,
@@ -71,18 +97,20 @@ impl Projection {
             fields.insert("deferImages".into(), Value::Bool(true));
         }
         match output {
-            None | Some(Value::Bool(false)) if !images => Ok(None),
+            None | Some(Value::Bool(false)) if !images && search_item.is_none() => Ok(None),
             None | Some(Value::Bool(false)) => Ok(Some(Self::Snapshot {
                 resume,
                 output: false,
                 images,
+                search_item,
             })),
             Some(Value::Bool(true)) => Ok(Some(Self::Snapshot {
                 resume,
                 output: true,
                 images,
+                search_item,
             })),
-            Some(value) if !resume && !images => {
+            Some(value) if !resume && !images && search_item.is_none() => {
                 #[derive(Deserialize)]
                 #[serde(rename_all = "camelCase", deny_unknown_fields)]
                 struct Items {
@@ -110,7 +138,12 @@ impl Projection {
         if let Self::ItemTypes = self {
             return Some(item_types(id, text));
         }
-        if let Self::Snapshot { output, images, .. } = self
+        if let Self::Snapshot {
+            output,
+            images,
+            search_item: None,
+            ..
+        } = self
             && !(*output
                 && (text.contains("\"commandExecution\"") || text.contains("\"mcpToolCall\"")))
             && !(*images && (text.contains("\"image\"") || text.contains("\"imageGeneration\"")))
@@ -119,6 +152,26 @@ impl Projection {
         }
         let mut reply: Value = serde_json::from_str(text).ok()?;
         let result = reply.get_mut("result")?;
+        if let Self::UserSearchItem(wanted) = self {
+            let rows = result.get_mut("data")?.as_array_mut()?;
+            let [row] = rows.as_mut_slice() else {
+                return (!rows.is_empty())
+                    .then(|| rpc_error(Some(id), -32603, "Invalid saved user message response."));
+            };
+            let item = row.get_mut("item")?;
+            if item["id"].as_str() != Some(wanted.as_str()) || item["type"] != "userMessage" {
+                return Some(rpc_error(
+                    Some(id),
+                    -32603,
+                    "The saved user message changed.",
+                ));
+            }
+            let content = item.get_mut("content")?.as_array_mut()?;
+            let count = content.len();
+            content.retain(|part| part["type"] == "text");
+            let removed_media = content.len() != count;
+            return (project_user_search(item) || removed_media).then(|| reply.to_string());
+        }
         if let Self::Image(selection) = self {
             *result = selection.read_page(result)?;
             return Some(reply.to_string());
@@ -154,6 +207,7 @@ impl Projection {
             resume,
             output,
             images,
+            search_item,
         } = self
         else {
             return None;
@@ -169,10 +223,11 @@ impl Projection {
         let mut changed = false;
         for turn in turns.as_array_mut()? {
             // A settled legacy turn can contain a completed tool without an item timestamp.
-            if !matches!(
+            let settled = matches!(
                 turn["status"].as_str(),
                 Some("completed" | "failed" | "interrupted")
-            ) {
+            );
+            if !settled && search_item.is_none() {
                 continue;
             }
             let Some(turn_id) = turn["id"].as_str().map(str::to_owned) else {
@@ -180,10 +235,16 @@ impl Projection {
             };
             if let Some(items) = turn.get_mut("items").and_then(Value::as_array_mut) {
                 for item in items {
-                    if *output {
+                    if search_item
+                        .as_deref()
+                        .is_some_and(|id| item["id"].as_str() == Some(id))
+                    {
+                        changed |= project_user_search(item);
+                    }
+                    if settled && *output {
                         changed |= defer_output(item);
                     }
-                    if *images {
+                    if settled && *images {
                         changed |= saved_images::project(&turn_id, item);
                     }
                 }
@@ -191,6 +252,53 @@ impl Projection {
         }
         changed.then(|| reply.to_string())
     }
+}
+
+fn take_user_search_item(
+    fields: &mut serde_json::Map<String, Value>,
+) -> Result<Option<String>, &'static str> {
+    match fields.remove("webUserSearchItem") {
+        None => Ok(None),
+        Some(Value::String(id)) if !id.is_empty() => Ok(Some(id)),
+        _ => Err("Expected a saved user message ID."),
+    }
+}
+
+fn project_user_search(item: &mut Value) -> bool {
+    if item["type"] != "userMessage" {
+        return false;
+    }
+    let Some(content) = item["content"].as_array() else {
+        return false;
+    };
+    let mut parts = content
+        .iter()
+        .filter(|p| p["type"] == "text")
+        .filter_map(|p| p["text"].as_str())
+        .map(codex_protocol::protocol::strip_user_message_prefix)
+        .filter(|s| !s.is_empty());
+    let Some(first) = parts.next() else {
+        return false;
+    };
+    let mut literal = std::borrow::Cow::Borrowed(first);
+    for part in parts {
+        literal.to_mut().push_str(part);
+    }
+    if !literal.contains("](") {
+        return false;
+    }
+    let annotated = content.iter().filter(|p| p["type"] == "text").any(|p| {
+        ["text_elements", "textElements"]
+            .iter()
+            .any(|key| p[*key].as_array().is_some_and(|items| !items.is_empty()))
+    });
+    let edits = if annotated {
+        Vec::new()
+    } else {
+        codex_thread_store::user_search_edits(&literal)
+    };
+    item["webUserSearchEdits"] = json!(edits);
+    true
 }
 
 fn item_types(id: &RequestId, text: &str) -> String {
@@ -284,6 +392,83 @@ mod tests {
         json!({"type":"commandExecution","id":id,"command":"echo report","cwd":"/project",
             "commandActions":[],"status":status,"exitCode":if status=="completed" {0}else{1},
             "aggregatedOutput":output,"completedAtMs":45,"additionalMetadata":"kept"})
+    }
+
+    #[test]
+    fn saved_user_link_edits_apply_to_the_selected_item_in_both_read_methods() {
+        let mut user = json!({"type":"userMessage","id":"u","content":[
+            {"type":"text","text":"context ## My request for Codex: 🎣 ["},
+            {"type":"text","text":"**calm bay**](link \"Title\")"},
+            {"type":"audio","url":"data:audio/wav;base64,YQ=="}
+        ]});
+        for (method, params) in [
+            (
+                "thread/turns/list",
+                json!({"threadId":"s","cursor":"c","limit":1,"itemsView":"full","webToolOutput":true}),
+            ),
+            (
+                "thread/items/read",
+                json!({"threadId":"s","turnId":"t","itemIds":["u"],"deferImages":true}),
+            ),
+        ] {
+            let other = json!({"type":"userMessage","id":"other","content":[{"type":"text","text":"[another](url)"}]});
+            for annotated in [false, true] {
+                user["content"][1]["text_elements"] = if annotated {
+                    json!([{"placeholder":"input"}])
+                } else {
+                    json!([])
+                };
+                let rows = if method == "thread/turns/list" {
+                    json!([{"id":"t","status":"inProgress","items":[user,other]}])
+                } else {
+                    json!([{"turnId":"t","item":user}])
+                };
+                let mut request: JSONRPCRequest =
+                    serde_json::from_value(json!({"id":3,"method":method,"params":params}))
+                        .unwrap();
+                request.params.as_mut().unwrap()["webUserSearchItem"] = "u".into();
+                let projection = Projection::take(&mut request, false).unwrap().unwrap();
+                assert!(
+                    request
+                        .params
+                        .as_ref()
+                        .unwrap()
+                        .get("webUserSearchItem")
+                        .is_none()
+                );
+                let result = projection
+                    .response(
+                        &request.id,
+                        &json!({"id":3,"result":{"data":rows}}).to_string(),
+                    )
+                    .unwrap();
+                let wire: Value = serde_json::from_str(&result).unwrap();
+                let row = &wire["result"]["data"][0];
+                let item = if method == "thread/turns/list" {
+                    assert_eq!(row["items"][1], other);
+                    &row["items"][0]
+                } else {
+                    &row["item"]
+                };
+                let edits = item["webUserSearchEdits"].as_array().unwrap();
+                if method == "thread/items/read" {
+                    assert_eq!(
+                        item["content"],
+                        json!(&user["content"].as_array().unwrap()[..2])
+                    );
+                } else {
+                    assert_eq!(item["content"], user["content"]);
+                }
+                if annotated {
+                    assert!(edits.is_empty());
+                } else {
+                    assert_eq!(edits.len(), 2);
+                    assert_eq!(edits[0], json!({"start":3,"end":6,"text":""}));
+                    assert_eq!(edits[1]["start"], 14);
+                    assert_eq!(edits[1]["text"], "");
+                }
+            }
+        }
     }
 
     #[test]
