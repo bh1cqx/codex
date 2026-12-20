@@ -236,6 +236,55 @@ mod thread_processor_behavior_tests {
     use tempfile::TempDir;
 
     #[tokio::test]
+    async fn generic_message_page_reads_every_reply_before_projecting() -> Result<()> {
+        use crate::request_processors::thread_lifecycle::test_processor;
+        use core_test_support::responses;
+        use core_test_support::test_codex::test_codex;
+
+        let server = responses::start_mock_server().await;
+        responses::mount_sse_once(
+            &server,
+            responses::sse(vec![
+                responses::ev_response_created("saved"),
+                responses::ev_assistant_message("first", "Checking the sample."),
+                responses::ev_assistant_message("last", "The sample is ready."),
+                responses::ev_completed("saved"),
+            ]),
+        )
+        .await;
+        let test = test_codex()
+            .with_history_mode(ThreadHistoryMode::Paginated)
+            .build_with_auto_env(&server)
+            .await?;
+        test.submit_turn("Read the sample.").await?;
+        let (processor, _outgoing) = test_processor(&test).await?;
+        let id = test.session_configured.thread_id;
+        let params = ThreadTurnsMessagesParams {
+            thread_id: id.to_string(),
+            cursor: None,
+            limit: Some(1),
+            sort_direction: Some(SortDirection::Desc),
+        };
+        let generic = processor
+            .paginated_turn_messages(id, params.clone(), None)
+            .await
+            .expect("generic full page");
+        let indexed = processor
+            .paginated_turn_messages(id, params, processor.local_store())
+            .await
+            .expect("indexed message page");
+        assert_eq!(generic, indexed);
+        let turn = generic.data.first().expect("one saved turn");
+        assert_eq!(turn.items.len(), 3);
+        let serialized = serde_json::to_value(&turn.items)?;
+        assert_eq!(serialized[0]["content"][0]["text"], "Read the sample.");
+        assert_eq!(serialized[1]["text"], "Checking the sample.");
+        assert_eq!(serialized[2]["text"], "The sample is ready.");
+        assert!(generic.backwards_cursor.is_some());
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn full_resume_restores_only_evicted_payloads() -> Result<()> {
         use codex_app_server_protocol::LiveThreadProjection;
         use codex_app_server_protocol::TurnStartedNotification;
