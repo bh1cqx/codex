@@ -199,6 +199,49 @@ async fn invalid_later_pages_never_emit_their_leading_matches() -> Result<()> {
 }
 
 #[tokio::test]
+async fn a_later_search_error_keeps_only_completed_pages() -> Result<()> {
+    for first_page in [false, true] {
+        let (mut server, mut requests) = server();
+        let worker = tokio::spawn(async move {
+            if first_page {
+                requests.recv().await.unwrap().response.send(Ok(Ok(json!({
+                    "data": [occurrence("earlier", Some(ThreadSearchRole::User))], "nextCursor":"next"
+                })))).unwrap();
+            }
+            requests
+                .recv()
+                .await
+                .unwrap()
+                .response
+                .send(Ok(Err(error(
+                    -32601,
+                    "unknown method thread/searchOccurrences",
+                ))))
+                .unwrap();
+        });
+        let mut ids = Vec::new();
+        let err = read_pages(
+            &mut server,
+            "session",
+            "tide",
+            None,
+            10,
+            ThreadHistoryMode::Legacy,
+            |hit| {
+                ids.push(hit.item_id);
+                Ok(ControlFlow::Continue(()))
+            },
+        )
+        .await
+        .unwrap_err();
+        assert!(err.to_string().contains("does not support message search"));
+        assert_eq!(ids.len(), usize::from(first_page));
+        worker.await?;
+    }
+    Ok(())
+}
+
+#[tokio::test]
 async fn missing_or_unrelated_authors_prevent_filtered_output() -> Result<()> {
     for items in [
         json!([]),
