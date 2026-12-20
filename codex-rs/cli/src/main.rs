@@ -36,6 +36,7 @@ use codex_utils_cli::ProfileV2Name;
 use codex_utils_cli::SharedCliOptions;
 use std::io::IsTerminal;
 use std::io::Write;
+use std::num::NonZeroUsize;
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -214,7 +215,7 @@ enum Subcommand {
     Sessions(sessions_cmd::SessionsCommand),
 
     /// Write a saved session as Markdown to standard output.
-    Export(SessionArchiveCommand),
+    Export(SessionExportCommand),
 
     /// Archive a saved session by id or session name.
     Archive(SessionArchiveCommand),
@@ -417,6 +418,17 @@ struct SessionArchiveCommand {
 
     #[clap(flatten)]
     config_overrides: SessionArchiveConfigOverrides,
+}
+
+#[derive(Debug, Parser)]
+#[command(mut_arg("worktree", |arg| arg.hide(true)))]
+struct SessionExportCommand {
+    #[clap(flatten)]
+    session: SessionArchiveCommand,
+
+    /// Export only the most recent N saved turns, oldest first.
+    #[arg(long, value_name = "N")]
+    last_turns: Option<NonZeroUsize>,
 }
 
 #[derive(Debug, Args, Clone, Default)]
@@ -1192,7 +1204,7 @@ async fn dispatch_cli(
     };
     let session_remote = match &subcommand {
         Some(Subcommand::Agents(options)) => Some(("agents", &options.remote)),
-        Some(Subcommand::Export(options)) => Some(("export", &options.remote)),
+        Some(Subcommand::Export(options)) => Some(("export", &options.session.remote)),
         Some(Subcommand::Sessions(options)) => Some(("sessions", &options.remote)),
         Some(Subcommand::Resume(options)) => Some(("resume", &options.remote)),
         Some(Subcommand::Fork(options)) => Some(("fork", &options.remote)),
@@ -1785,10 +1797,18 @@ async fn dispatch_cli(
             sessions_cmd::run(cmd.list, options).await?;
         }
         Some(Subcommand::Export(cmd)) => {
-            let options = session_options(cmd.remote, cmd.config_overrides, interactive)?;
-            let markdown = codex_tui::run_session_export_command(cmd.target, options)
-                .await
-                .map_err(|err| anyhow::anyhow!("{err:#}"))?;
+            let options = session_options(
+                cmd.session.remote,
+                cmd.session.config_overrides,
+                interactive,
+            )?;
+            let markdown = codex_tui::run_session_export_command_with_limit(
+                cmd.session.target,
+                cmd.last_turns,
+                options,
+            )
+            .await
+            .map_err(|err| anyhow::anyhow!("{err:#}"))?;
             let mut stdout = std::io::stdout().lock();
             stdout.write_all(markdown.as_bytes())?;
             stdout.flush()?;
@@ -2513,11 +2533,10 @@ fn reject_unsupported_worktree_for_subcommand(
         Some(Subcommand::Exec(command)) => command.shared.worktree,
         Some(Subcommand::Resume(command)) => command.config_overrides.0.shared.worktree,
         Some(Subcommand::Fork(command)) => command.config_overrides.0.shared.worktree,
-        Some(
-            Subcommand::Export(command)
-            | Subcommand::Archive(command)
-            | Subcommand::Unarchive(command),
-        ) => command.config_overrides.shared.worktree,
+        Some(Subcommand::Archive(command) | Subcommand::Unarchive(command)) => {
+            command.config_overrides.shared.worktree
+        }
+        Some(Subcommand::Export(command)) => command.session.config_overrides.shared.worktree,
         Some(Subcommand::Delete(command)) => command.session.config_overrides.shared.worktree,
         Some(Subcommand::Queue(command)) => command.config_overrides.shared.worktree,
         Some(Subcommand::Sessions(command)) => command.config_overrides.shared.worktree,
@@ -3322,14 +3341,26 @@ enabled = true
             "--remote",
             "ws://127.0.0.1:8766",
             "--strict-config",
+            "--last-turns",
+            "3",
         ])
         .expect("parse export");
         let Some(Subcommand::Export(cmd)) = cli.subcommand else {
             panic!("expected export subcommand");
         };
-        assert_eq!(cmd.target, "Design review");
-        assert_eq!(cmd.remote.remote.as_deref(), Some("ws://127.0.0.1:8766"));
-        assert!(cmd.config_overrides.strict_config);
+        assert_eq!(cmd.session.target, "Design review");
+        assert_eq!(
+            cmd.session.remote.remote.as_deref(),
+            Some("ws://127.0.0.1:8766")
+        );
+        assert!(cmd.session.config_overrides.strict_config);
+        assert_eq!(cmd.last_turns.map(NonZeroUsize::get), Some(3));
+        for invalid in ["0", "-1", "none"] {
+            assert!(
+                MultitoolCli::try_parse_from(["codex", "export", "id", "--last-turns", invalid])
+                    .is_err()
+            );
+        }
         assert!(MultitoolCli::try_parse_from(["codex", "export"]).is_err());
     }
 
