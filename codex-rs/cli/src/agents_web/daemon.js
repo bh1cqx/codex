@@ -9506,20 +9506,26 @@ export function createAgentClient({
     await Promise.all(jobs);
   }
 
+  async function beforeHeader(threadId, page, cursor, index, current, read) {
+    if (index > 0) {
+      const prefix = await read("thread/turns/list", {
+        threadId, cursor, limit: index, itemsView: "notLoaded", sortDirection: "desc",
+      });
+      if (!current() || !prefix.nextCursor || prefix.data.at(-1)?.id !== page.data[index - 1].id)
+        return false;
+      return prefix.nextCursor;
+    }
+    return cursor;
+  }
+
   async function turnFromHeaders(threadId, page, cursor, index, current, read = request) {
     const turns = await turnsFromHeaders(threadId, page, cursor, index, 1, current, read);
     return turns?.[0] ?? null;
   }
 
   async function turnsFromHeaders(threadId, page, cursor, index, count, current, read) {
-    if (index > 0) {
-      const prefix = await read("thread/turns/list", {
-        threadId, cursor, limit: index, itemsView: "notLoaded", sortDirection: "desc",
-      });
-      if (!current() || !prefix.nextCursor || prefix.data.at(-1)?.id !== page.data[index - 1].id)
-        return null;
-      cursor = prefix.nextCursor;
-    }
+    cursor = await beforeHeader(threadId, page, cursor, index, current, read);
+    if (cursor === false) return null;
     const full = await read("thread/turns/list", {
       threadId, cursor, limit: count, sortDirection: "desc",
       ...conversationPage({ itemsView: "full" }, activeSideStorage, false),
@@ -9643,7 +9649,7 @@ export function createAgentClient({
             const rows = withItems ? await turnsFromHeaders(threadId, page, from, i, count, current, read) : [page.data[i]];
             if (!rows || rows.some(turn => turn.status !== outcome)) throw changedHistory(message);
             for (const [offset, turn] of rows.entries()) {
-              locations.set(turn, { page, cursor: from, index: i + offset });
+              locations.set(turn, { page, cursor: from, index: i + offset, withItems });
               data.push(turn);
             }
             i += count - 1;
@@ -9665,8 +9671,18 @@ export function createAgentClient({
         if (!location) throw new Error("Choose a turn from this outline.");
         const valid = () => current() && isCurrent();
         if (!valid()) return false;
-        const { page, cursor, index } = location;
-        const fresh = await turnFromHeaders(threadId, page, cursor, index, valid, read);
+        const { page, cursor, index, withItems } = location;
+        const anchor = await beforeHeader(threadId, page, cursor, index, valid, read);
+        if (!valid()) return false;
+        if (anchor === false) throw changedHistory(message);
+        // Full turn pages can omit the revision. Recheck the selected header before revealing it.
+        const header = await read("thread/turns/list", {
+          threadId, cursor: anchor, limit: 1, itemsView: "notLoaded", sortDirection: "desc",
+        });
+        if (!valid()) return false;
+        if (header.data[0]?.id !== turn.id || header.data[0].status !== outcome) throw changedHistory(message);
+        const fresh = withItems && page.itemsRevision != null ? turn :
+          await turnFromHeaders(threadId, header, anchor, 0, valid, read);
         if (!valid()) return false;
         if (!fresh || fresh.status !== outcome) throw changedHistory(message);
         state.historyTurn = fresh;
