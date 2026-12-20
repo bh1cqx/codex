@@ -955,6 +955,7 @@ async fn failed_archive_loaded_list_tracks_attachment_not_cached_metadata() -> R
                 assert_eq!(
                     history?,
                     protocol::ThreadTurnsListResponse {
+                        has_review_history: None,
                         data: Vec::new(),
                         items_revision: None,
                         next_cursor: None,
