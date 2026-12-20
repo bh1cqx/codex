@@ -82,6 +82,17 @@ test("saved user link labels map to literal text without counting destinations",
   assert.deepEqual(slice("amberdock").map(r => r[0].start), [raw.indexOf("amberdock"), raw.lastIndexOf("amberdock")]);
   assert.deepEqual(slice("amberdock then")[0].map(r => raw.slice(r.start, r.end)), ["amberdock", " then"]);
   assert.equal(savedUserLinks("`[label](url)`"), undefined);
+  assert.equal(savedUserLinks(raw, []), undefined);
+  const entity = "🎣 [A &amp; B](target \"title\")";
+  const edits = [
+    { start: 3, end: 4, text: "" }, { start: 6, end: 11, text: "&" },
+    { start: 13, end: entity.length, text: "" },
+  ];
+  const verified = savedUserLinks(entity, edits);
+  assert.equal(verified.text, "🎣 A & B");
+  assert.deepEqual(verified.sourceRanges(5, 6), [{ start: 6, end: 11 }]);
+  assert.deepEqual(verified.sourceRanges(3, 8), [{ start: 4, end: 13 }]);
+  assert.throws(() => savedUserLinks(entity, [...edits, edits[0]]), /prompt changed/i);
 });
 
 test("saved assistant matches map normalized Markdown whitespace back to UTF-16 ranges", () => {
