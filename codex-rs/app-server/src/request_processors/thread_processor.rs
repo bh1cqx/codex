@@ -150,6 +150,7 @@ async fn remove_pending_thread_metadata(
 }
 
 struct ThreadListFilters {
+    git_branch: Option<String>,
     update_window: codex_state::ThreadUpdateWindow,
     account: Option<LocalHistoryAccount>,
     model_providers: Option<Vec<String>>,
@@ -3072,6 +3073,7 @@ impl ThreadRequestProcessor {
             limit,
             included_thread_ids,
             excluded_thread_ids,
+            git_branch,
             updated_since,
             updated_before,
             sort_key,
@@ -3088,7 +3090,6 @@ impl ThreadRequestProcessor {
             parent_thread_id,
             ancestor_thread_id,
             attached_to_thread_id,
-            ..
         } = params;
         let included_thread_ids = included_thread_ids
             .map(|ids| parse_thread_list_ids(ids, "included"))
@@ -3197,6 +3198,7 @@ impl ThreadRequestProcessor {
                 store_sort_key,
                 sort_direction,
                 ThreadListFilters {
+                    git_branch,
                     update_window: codex_state::ThreadUpdateWindow {
                         since: updated_since,
                         before: updated_before,
@@ -3273,6 +3275,7 @@ impl ThreadRequestProcessor {
             current_account_only,
             cursor,
             limit,
+            git_branch,
             updated_since,
             updated_before,
             sort_key,
@@ -3281,7 +3284,6 @@ impl ThreadRequestProcessor {
             archived,
             cwd,
             search_term,
-            ..
         } = params;
         let search_term = search_term.trim().to_string();
         let search_term = (!search_term.is_empty())
@@ -3336,6 +3338,7 @@ impl ThreadRequestProcessor {
         };
         let search = self.thread_store.search_threads_observed(
             StoreSearchThreadsParams {
+                git_branch,
                 update_window: codex_state::ThreadUpdateWindow {
                     since: updated_since,
                     before: updated_before,
@@ -6701,6 +6704,7 @@ impl ThreadRequestProcessor {
         filters: ThreadListFilters,
     ) -> Result<(Vec<StoredThread>, Option<String>), JSONRPCErrorError> {
         let ThreadListFilters {
+            git_branch,
             update_window,
             account,
             model_providers,
@@ -6750,6 +6754,7 @@ impl ThreadRequestProcessor {
             let page = self
                 .thread_store
                 .list_threads(StoreListThreadsParams {
+                    git_branch: git_branch.clone(),
                     update_window,
                     page_size,
                     included_thread_ids: included_thread_ids.clone(),
@@ -6792,6 +6797,9 @@ impl ThreadRequestProcessor {
                     it.agent_role.clone(),
                 );
                 if !excluded_thread_ids.contains(&it.thread_id)
+                    && git_branch.as_deref().is_none_or(|branch| {
+                        it.git_info.as_ref().and_then(|git| git.branch.as_deref()) == Some(branch)
+                    })
                     && source_kind_filter
                         .as_ref()
                         .is_none_or(|filter| source_kind_matches(&source, filter))
