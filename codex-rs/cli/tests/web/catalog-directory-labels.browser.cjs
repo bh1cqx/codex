@@ -51,6 +51,7 @@ async function check(browser, mobile) {
       "billing-current-01",
       "billing-current-02",
     ].map((role) => `/private/warehouse-regional-${role}/numbers/${leaf}`),
+    ...["\r\nA", "\r_B"].map((part) => `/work/regionalWarehouse${part}/breaks/${leaf}`),
   ];
   const records = paths.map((cwd, i) => ({
     id: `00000000-0000-4000-8000-${String(i + 1).padStart(12, "0")}`,
@@ -201,6 +202,8 @@ async function check(browser, mobile) {
       [21, "ערב"],
       [22, "\\x20\\x20"],
       [23, "/boxes/"],
+      [34, "\\r\\nA"],
+      [35, "_B"],
     ]) {
       assert(
         await visiblyStarts(index, value),
