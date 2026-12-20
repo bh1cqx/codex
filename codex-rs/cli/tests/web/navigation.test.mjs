@@ -6,6 +6,7 @@ import {
   indexedMessageMatches,
   savedExcerptMatches,
   savedMarkdownMatches,
+  savedUserLinks,
   literalSearchRanges,
   loadedMessageMatch,
   mergeOutlineTurns,
@@ -50,15 +51,37 @@ test("literal search returns original non-overlapping Unicode spans", () => {
 test("a saved excerpt identifies the selected visible occurrence", () => {
   const text = "🌊 Straße before\nSTRASSE after.";
   const second = [...indexedMessageMatches(text, "strasse")][1];
-  const excerpt = "... before STRASSE after.";
-  const range = { start: 11, end: 18 };
+  const excerpt = "🌊 Straße before STRASSE after.";
+  const range = second;
   assert(savedExcerptMatches(text, second.start, second.end, excerpt, range, true));
   const stale = "STRASSE added. " + text;
   const shifted = [...indexedMessageMatches(stale, "strasse")][1];
   assert(!savedExcerptMatches(stale, shifted.start, shifted.end, excerpt, range));
   assert(!savedExcerptMatches("test test", 0, 4, "test", { start: 0, end: 4 }));
-  assert(savedExcerptMatches(text, second.start, second.end, "…before STRASSE…", { start: 8, end: 15 }, true));
   assert(savedExcerptMatches("... test ...", 4, 8, "... test ...", { start: 4, end: 8 }));
+  for (const [original, start, changed] of [
+    ["... tide", 4, "changed prefix tide"], ["tide ...", 0, "tide changed suffix"],
+    ["…tide", 1, "changed prefix tide"], ["tide…", 0, "tide changed suffix"],
+  ]) {
+    const at = changed.indexOf("tide");
+    assert(!savedExcerptMatches(changed, at, at + 4, original, { start, end: start + 4 }));
+  }
+  const before = "🌊".repeat(49), after = "☀".repeat(96), long = "x" + before + "tide" + after + "y";
+  const native = "... " + before + "tide" + after + " ...";
+  assert(savedExcerptMatches(long, 1 + before.length, 5 + before.length, native,
+    { start: 4 + before.length, end: 8 + before.length }));
+  const local = messageExcerpt(long, 1 + before.length, 4);
+  assert(savedExcerptMatches(long, 1 + before.length, 5 + before.length, local.title, local.range, false, true));
+});
+
+test("saved user link labels map to literal text without counting destinations", () => {
+  const raw = "Keep [**amberdock**](https://example.com/amberdock) then amberdock and `[p](url)`.";
+  const view = savedUserLinks(raw);
+  assert.equal(view.text, "Keep amberdock then amberdock and `[p](url)`.");
+  const slice = q => [...indexedMessageMatches(view.text, q)].map(m => view.sourceRanges(m.start, m.end));
+  assert.deepEqual(slice("amberdock").map(r => r[0].start), [raw.indexOf("amberdock"), raw.lastIndexOf("amberdock")]);
+  assert.deepEqual(slice("amberdock then")[0].map(r => raw.slice(r.start, r.end)), ["amberdock", " then"]);
+  assert.equal(savedUserLinks("`[label](url)`"), undefined);
 });
 
 test("saved assistant matches map normalized Markdown whitespace back to UTF-16 ranges", () => {
