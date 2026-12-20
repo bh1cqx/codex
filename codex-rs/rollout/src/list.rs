@@ -177,6 +177,8 @@ pub enum ThreadListLayout {
 
 #[derive(Clone, Copy)]
 pub struct ThreadListConfig<'a> {
+    pub git_branch: Option<&'a str>,
+    pub branch_state: Option<&'a crate::StateDbHandle>,
     pub update_window: codex_state::ThreadUpdateWindow,
     pub allowed_sources: &'a [SessionSource],
     pub model_providers: Option<&'a [String]>,
@@ -366,6 +368,8 @@ pub async fn get_threads(
         cursor,
         sort_key,
         ThreadListConfig {
+            git_branch: None,
+            branch_state: None,
             update_window: Default::default(),
             allowed_sources,
             model_providers,
@@ -397,6 +401,8 @@ pub async fn get_threads_in_root(
     let anchor = cursor.cloned();
 
     let filters = Arc::new(SummaryFilters {
+        git_branch: config.git_branch.map(ToOwned::to_owned),
+        branch_state: config.branch_state.cloned(),
         update_window: config.update_window,
         allowed_sources: config.allowed_sources.to_vec(),
         provider_matcher: config
@@ -752,10 +758,31 @@ async fn build_thread_item(
     preview_filter: PreviewFilter,
 ) -> Option<ThreadItem> {
     let update_window = filters.update_window;
-    let summary =
-        compression::read_rollout_lines(&path, move |lines| read_head_summary(lines, &filters))
-            .await
-            .ok()??;
+    let scan_filters = Arc::clone(&filters);
+    let mut summary = compression::read_rollout_lines(&path, move |lines| {
+        read_head_summary(lines, &scan_filters)
+    })
+    .await
+    .ok()??;
+    if let Some(branch) = &filters.git_branch {
+        let id = summary.thread_id?;
+        let stored = match &filters.branch_state {
+            Some(db) => db.get_thread(id).await.ok()?,
+            None => None,
+        };
+        // Paginated metadata edits, including explicit clears, only update the SQLite row.
+        summary.git_branch = match stored {
+            Some(row)
+                if row.history_mode == ThreadHistoryMode::Paginated || row.git_branch.is_some() =>
+            {
+                row.git_branch
+            }
+            _ => latest_rollout_branch(&path, id).await.ok()?,
+        };
+        if summary.git_branch.as_ref() != Some(branch) {
+            return None;
+        }
+    }
     if summary.saw_session_meta
         && (matches!(preview_filter, PreviewFilter::IncludeEmpty)
             || summary.preview.is_some()
@@ -840,6 +867,8 @@ pub async fn read_thread_item_from_rollout(path: PathBuf) -> Option<ThreadItem> 
     build_thread_item(
         path,
         Arc::new(SummaryFilters {
+            git_branch: None,
+            branch_state: None,
             update_window: Default::default(),
             allowed_sources: Vec::new(),
             provider_matcher: None,
@@ -931,6 +960,8 @@ impl ProviderMatcher {
 }
 
 struct SummaryFilters {
+    git_branch: Option<String>,
+    branch_state: Option<crate::StateDbHandle>,
     update_window: codex_state::ThreadUpdateWindow,
     allowed_sources: Vec<SessionSource>,
     provider_matcher: Option<ProviderMatcher>,
@@ -1219,6 +1250,26 @@ impl std::error::Error for MetadataReadError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         Some(&self.error)
     }
+}
+
+/// Legacy Git updates append metadata for the owning thread; copied fork headers belong to other IDs.
+async fn latest_rollout_branch(path: &Path, id: ThreadId) -> io::Result<Option<String>> {
+    compression::read_rollout_lines(path, move |lines| {
+        let mut branch = None;
+        for line in lines {
+            let line = line?;
+            if line.contains(r#""session_meta""#)
+                && let Ok(record) = crate::parse_rollout_line(&line)
+                && let RolloutItem::SessionMeta(meta) = record.item
+                && meta.meta.id == id
+                && let Some(git) = meta.git
+            {
+                branch = git.branch;
+            }
+        }
+        Ok(branch)
+    })
+    .await
 }
 
 /// Read the SessionMetaLine from the head of a rollout file for reuse by
