@@ -37,6 +37,7 @@ use codex_app_server_protocol::ThreadHistoryMode as ApiThreadHistoryMode;
 use codex_app_server_protocol::ThreadImageReadParams;
 use codex_app_server_protocol::ThreadItem;
 use codex_app_server_protocol::ThreadItemOutputDeferral;
+use codex_app_server_protocol::ThreadItemPayload;
 use codex_app_server_protocol::ThreadItemRows;
 use codex_app_server_protocol::ThreadItemsListAnchor;
 use codex_app_server_protocol::ThreadItemsListCursor;
@@ -4107,6 +4108,7 @@ impl ThreadRequestProcessor {
         }
         Ok(ThreadTurnsListResponse {
             data: turns,
+            has_review_history: page.has_review_history,
             items_revision: page
                 .items_revision
                 .filter(|_| items_view == TurnItemsView::NotLoaded || metadata_store.is_some()),
@@ -6996,10 +6998,33 @@ fn build_thread_turns_page_response(
     options: ThreadTurnsPageOptions<'_>,
 ) -> Result<ThreadTurnsListResponse, JSONRPCErrorError> {
     apply_live_turn_to_history(&mut turns, running_turn_id, active_turn);
+    let has_review_history = if options.cursor.is_none()
+        && options.limit == Some(1)
+        && options.sort_direction == SortDirection::Desc
+        && options.items_view == TurnItemsView::NotLoaded
+    {
+        let mut ids = HashSet::new();
+        // Retry admissions can span attempts with the same legacy turn ID.
+        turns
+            .iter()
+            .all(|turn| !turn.id.is_empty() && ids.insert(turn.id.as_str()))
+            .then(|| {
+                turns.iter().flat_map(Turn::item_payloads).any(|item| {
+                    matches!(
+                        item,
+                        ThreadItemPayload::EnteredReviewMode { .. }
+                            | ThreadItemPayload::ExitedReviewMode { .. }
+                    )
+                })
+            })
+    } else {
+        None
+    };
     apply_thread_turns_items_view(&mut turns, options.items_view);
     let page = paginate_thread_turns(turns, options.cursor, options.limit, options.sort_direction)?;
     Ok(ThreadTurnsListResponse {
         data: page.turns.into_iter().map(Into::into).collect(),
+        has_review_history,
         items_revision: None,
         next_cursor: page.next_cursor,
         backwards_cursor: page.backwards_cursor,
