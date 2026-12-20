@@ -996,6 +996,7 @@ async fn relay(
     let mut goal_checks = tokio::task::JoinSet::new();
     let mut goal_change = None;
     let mut catalog_lookups = tokio::task::JoinSet::new();
+    let mut archive_search: Option<catalog_membership::ArchiveLookup> = None;
     let mut project_lookup: Option<catalog_projects::Lookup> = None;
     let mut project_start: Option<catalog_projects::Start> = None;
     let mut model_starts = futures::stream::FuturesOrdered::new();
@@ -1311,6 +1312,12 @@ async fn relay(
                             browser.send(BrowserMessage::text(rpc_error(Some(&id), -32000, "A side chat lookup is in progress."))).await?;
                         }
                     }
+                    Ok(Some(BrowserRequest::ArchiveSearch(id, search))) => {
+                        let lookup = catalog_membership::ArchiveLookup::new(id, account_generation, state.socket.clone(), search);
+                        if let Some(previous) = archive_search.replace(lookup) {
+                            browser.send(BrowserMessage::text(rpc_error(Some(&previous.id), -32000, "A newer archive search replaced this one."))).await?;
+                        }
+                    }
                     Ok(Some(BrowserRequest::CatalogMembership(id, ids))) => {
                         if !catalog_lookups.is_empty() {
                             browser.send(BrowserMessage::text(json!({"id":id,"error":{"code":-32000,"message":"Session lookup is already running."}}).to_string())).await?;
@@ -1611,6 +1618,16 @@ async fn relay(
                     _ => rpc_error(Some(&id), -32000, "Could not verify the side chat. Try again."),
                 };
                 browser.send(BrowserMessage::text(message)).await?;
+            }
+            result = async { archive_search.as_mut().expect("pending archive search").result.as_mut().await }, if archive_search.is_some() => {
+                let lookup = archive_search.take().expect("completed archive search");
+                let id = lookup.id;
+                let reply = match result {
+                    _ if lookup.account != account_generation => rpc_error(Some(&id), -32000, "The active account changed. Reopen the archive."),
+                    Ok(page) => json!({"id":id,"result":page}).to_string(),
+                    Err(error) => rpc_error(Some(&id), -32000, &format!("{error:#}")),
+                };
+                browser.send(BrowserMessage::text(reply)).await?;
             }
             Some(done) = catalog_lookups.join_next(), if !catalog_lookups.is_empty() => {
                 let (id, account, result) = done?;
@@ -1998,6 +2015,7 @@ enum BrowserRequest {
     ThreadContext(ContextRead),
     CatalogMark(CatalogMark),
     CatalogMembership(RequestId, Vec<ThreadId>),
+    ArchiveSearch(RequestId, catalog_membership::ArchiveSearch),
     ProjectNames(RequestId, Vec<String>),
     ProjectStart(JSONRPCRequest),
     ModelStart(JSONRPCRequest, PathBuf),
@@ -2308,6 +2326,17 @@ impl std::fmt::Display for DaemonError {
 }
 
 impl std::error::Error for DaemonError {}
+
+fn method_unavailable(error: &anyhow::Error, method: &str) -> bool {
+    error.to_string() == method
+        && error.downcast_ref::<DaemonError>().is_some_and(|rpc| {
+            rpc.code == -32601
+                || (rpc.code == -32600
+                    && rpc
+                        .message
+                        .starts_with(&format!("Invalid request: unknown variant `{method}`")))
+        })
+}
 
 struct DaemonRpc {
     socket: WebSocketStream<UnixStream>,
@@ -3123,6 +3152,20 @@ fn client_message(
                 child,
                 home,
             )));
+        }
+        JSONRPCMessage::Request(req) if req.method == "web/archive/searchOccurrences" => {
+            if tab.account_lookup != catalog_membership::AccountLookup::Indexed {
+                return Err(rpc_error(
+                    Some(&req.id),
+                    -32601,
+                    "Archive message search is unavailable.",
+                ));
+            }
+            let search =
+                catalog_membership::ArchiveSearch::parse(req.params.as_ref()).ok_or_else(|| {
+                    rpc_error(Some(&req.id), -32602, "Invalid archive message search.")
+                })?;
+            return Ok(Some(BrowserRequest::ArchiveSearch(req.id.clone(), search)));
         }
         JSONRPCMessage::Request(req) if req.method == "web/catalog/loadedMembership" => {
             let ids = tab
@@ -4476,6 +4519,10 @@ fn browser_daemon_message<'a>(
             .get_mut("result")
             .and_then(serde_json::Value::as_object_mut)
     {
+        result.insert(
+            "webArchiveOccurrences".to_owned(),
+            (tab.account_lookup == catalog_membership::AccountLookup::Indexed).into(),
+        );
         if tab.requested_catalog_excerpts {
             result.insert("webCatalogMessageExcerpts".to_owned(), true.into());
         }
