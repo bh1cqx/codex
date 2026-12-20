@@ -13,6 +13,8 @@ use codex_app_server_protocol::ThreadSourceKind;
 use codex_protocol::ThreadId;
 use color_eyre::eyre::Result;
 use color_eyre::eyre::WrapErr;
+use color_eyre::eyre::ensure;
+use color_eyre::eyre::eyre;
 
 #[derive(Clone, Copy)]
 pub(super) enum SessionCollection {
@@ -50,6 +52,39 @@ pub(super) fn display_label(thread: &Thread) -> &str {
         .map(str::trim)
         .filter(|name| !name.is_empty())
         .unwrap_or_else(|| thread.preview.trim())
+}
+
+pub(super) async fn read_saved_session(
+    app_server: &mut AppServerSession,
+    codex_home: &Path,
+    target: &str,
+) -> Result<Thread> {
+    let metadata = if let Ok(id) = ThreadId::from_string(target) {
+        app_server
+            .thread_read(id, /*include_turns*/ false)
+            .await
+            .map_err(|error| eyre!("Could not read saved session '{target}': {error:#}"))?
+    } else {
+        lookup(
+            app_server,
+            codex_home,
+            target,
+            &[SessionCollection::Active, SessionCollection::Archived],
+            &[
+                crate::resume_source_kinds(/*include_non_interactive*/ true),
+                Vec::new(),
+            ],
+            Some(Vec::new()),
+            LabelVerification::ReadThread,
+        )
+        .await?
+        .ok_or_else(|| eyre!("No active or archived session found matching '{target}'."))?
+    };
+    ensure!(
+        !metadata.ephemeral,
+        "Session '{target}' is ephemeral and has no saved conversation."
+    );
+    Ok(metadata)
 }
 
 /// Resolve server-listed labels and reject distinct matches before selecting an ID.
