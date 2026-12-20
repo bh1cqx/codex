@@ -12793,11 +12793,14 @@ test("only distinct search cursors mark a legacy turn ID ambiguous in its own se
   assert.equal(repeatedTurn(client.state.turns[0]), true);
   assert.equal(turnViewId(client.state.turns[0]), "shared");
   await client.locateTurn("one", "shared", "previous", undefined, "reply");
-  assert.equal(repeatedTurn(client.state.historyTurn), true);
+  const detached = client.state.historyTurn;
+  assert.equal(repeatedTurn(detached), true);
   await client.locateTurn("one", "shared", "latest", undefined, "reply");
   assert.equal(client.state.historyTurn, null);
   assert.equal(repeatedTurn(client.state.turns[0]), true);
   await assert.rejects(client.requireUniqueTurn("one", "shared"), /multiple attempts/);
+  await client.openThread(null);
+  assert.equal(client.searchTurnCursor(detached), "previous");
   await client.openThread("two");
   hits = [hit("latest")];
   await client.searchMessages("two", "same", null);
