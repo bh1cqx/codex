@@ -7043,7 +7043,7 @@ struct ThreadTurnsPageOptions<'a> {
 }
 
 fn build_thread_turns_page_response(
-    mut turns: Vec<Turn>,
+    turns: Vec<Turn>,
     options: ThreadTurnsPageOptions<'_>,
 ) -> Result<ThreadTurnsListResponse, JSONRPCErrorError> {
     let has_review_history = if options.cursor.is_none()
@@ -7068,8 +7068,9 @@ fn build_thread_turns_page_response(
     } else {
         None
     };
-    apply_thread_turns_items_view(&mut turns, options.items_view);
-    let page = paginate_thread_turns(turns, options.cursor, options.limit, options.sort_direction)?;
+    let mut page =
+        paginate_thread_turns(turns, options.cursor, options.limit, options.sort_direction)?;
+    apply_thread_turns_items_view(&mut page.turns, options.items_view);
     Ok(ThreadTurnsListResponse {
         data: page.turns.into_iter().map(Into::into).collect(),
         has_review_history,
