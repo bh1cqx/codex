@@ -347,7 +347,7 @@ Select text in a session or diff and right-click the selection. **Copy raw text*
 
 Choose **Copy** on a code or diff block to copy its contents. If the browser cannot write to the clipboard, it selects that block’s text in a dialog for manual copying.
 
-To save a conversation, choose **Session actions → Export conversation** or enter `/export`. The host prepares Markdown from the saved history, including earlier turns, and labels image attachments. Choose **Copy Markdown** or **Download Markdown**. The download uses the same `codex-session-<thread ID>.md` filename as the TUI.
+To save a conversation, choose **Session actions → Export conversation** or enter `/export`. Leave **Latest turns** blank for the full conversation or enter a count for the most recent turns. Choose **Prepare Markdown**, then **Copy Markdown** or **Download Markdown**. The export keeps the selected turns in chronological order and labels image attachments. Full downloads use `codex-session-<thread ID>.md`, and limited downloads add `-last-<count>` before the extension.
 
 From a shell, run `ccx sessions` to list the 25 most recently updated saved sessions. Use `--search TEXT` to filter by title, `--archived` to browse archived sessions, and `--limit N` or `--all` to change how many rows you get. `--json` writes an array of session IDs, names, previews, update times, working directories and sources. The `updatedAt` field is in Unix seconds. On older servers, sessions from different sources updated within the same second can appear in a different order.
 
