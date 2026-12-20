@@ -681,7 +681,7 @@ fn render_markdown_for_search(markdown: &str) -> String {
 }
 
 struct LiteralMatcher {
-    folded_needle: String,
+    ascii_needle: Option<String>,
     pattern: Vec<char>,
     prefix: Vec<usize>,
 }
@@ -704,7 +704,7 @@ impl LiteralMatcher {
             prefix[index] = length + usize::from(pattern[length] == pattern[index]);
         }
         Self {
-            folded_needle,
+            ascii_needle: folded_needle.is_ascii().then_some(folded_needle),
             pattern,
             prefix,
         }
@@ -720,9 +720,15 @@ impl LiteralMatcher {
             return Vec::new();
         }
         if text.is_ascii() {
+            let Some(needle) = &self.ascii_needle else {
+                return Vec::new();
+            };
+            if needle.len() > text.len() {
+                return Vec::new();
+            }
             return text
                 .to_ascii_lowercase()
-                .match_indices(&self.folded_needle)
+                .match_indices(needle)
                 .skip(skip)
                 .take(limit)
                 .map(|(start, matched)| start..start + matched.len())
@@ -916,6 +922,10 @@ mod tests {
     fn folded_query_matches_non_overlapping_ascii_ranges_up_to_the_limit() {
         let matcher = LiteralMatcher::new("ß");
         assert_eq!(matcher.find_ranges("XsSsSsS", 0, 2), [1..3, 3..5]);
+        assert!(matcher.find_ranges("s", 0, 1).is_empty());
+        let matcher = LiteralMatcher::new("海");
+        assert!(matcher.find_ranges("Sea", 0, 1).is_empty());
+        assert_eq!(matcher.find_ranges("A海", 0, 1), [1..4]);
     }
 
     #[test]
