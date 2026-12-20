@@ -59,6 +59,7 @@ import {
   initialTextBytes,
   installFilePreview,
   maxTextBytes,
+  parseTableCell,
   previewEncodingLabel,
   previewLineHash as sha256Text,
   rasterMime,
@@ -2501,9 +2502,14 @@ function diffUrl(path, turnId, scope = null, git = null) {
   return url;
 }
 
-const fileRouteKeys = ["file", "line", "column", "endLine", "endColumn", "lineHash", "sourceLines", "anchor", "encoding", "audioTime", "folderPage", "folderFilter", "previewBytes", "previewPosition", "textPage"];
+const fileRouteKeys = ["file", "line", "column", "endLine", "endColumn", "lineHash", "sourceLines", "anchor", "encoding", "audioTime", "folderPage", "folderFilter", "previewBytes", "previewPosition", "textPage", "cell"];
+const fileLocationKeys = fileRouteKeys.filter(key => !["file", "encoding", "previewBytes", "cell"].includes(key));
 function clearFileTarget(url) {
   for (const key of fileRouteKeys) url.searchParams.delete(key);
+}
+function routeTableCell(url, path, value) {
+  if (value && /\.(?:csv|tsv)$/i.test(path) && !fileLocationKeys.some(key => url.searchParams.has(key)))
+    return parseTableCell(value)?.cell;
 }
 function fileTarget(url) {
   const path = url.searchParams.get("file");
@@ -2514,6 +2520,8 @@ function fileTarget(url) {
   )
     return null;
   const target = { path, threadId: fileThread(url) };
+  const cell = routeTableCell(url, path, url.searchParams.get("cell"));
+  if (cell) target.cell = cell;
   if (url.searchParams.has("textPage")) target.textPage = url.searchParams.get("textPage");
   else if (url.searchParams.get("previewPosition") === "end") target.previewPosition = "end";
   const bytes = Number(url.searchParams.get("previewBytes"));
@@ -2585,6 +2593,8 @@ function fileHref(target) {
   else if (target.previewPosition === "end") url.searchParams.set("previewPosition", "end");
   for (const key of ["anchor", "encoding", "audioTime", "folderPage", "folderFilter", "previewBytes"])
     if (target[key] != null) url.searchParams.set(key, target[key]);
+  const cell = routeTableCell(url, target.path, target.cell);
+  if (cell) url.searchParams.set("cell", cell);
   url.hash = "";
   return url.href;
 }
