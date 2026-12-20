@@ -81,6 +81,26 @@ async function verify(browser, phone) {
     });
     await page.goto(origin + "/?thread=" + first + "#token=test");
     await field.fill("Keep this draft");
+    const turnAction = page.getByRole("button", { name: "Export this turn", exact: true });
+    const scoped = page.getByRole("dialog", { name: "Export turn", exact: true });
+    await hit(turnAction);
+    await expect(scoped.getByRole("spinbutton")).toHaveCount(0);
+    await expect.poll(() => requests.length).toBe(1);
+    assert.deepEqual(requests[0].request().postDataJSON(), { threadId: first, turnId: "parent" });
+    await send(requests[0], "All turns from an older host");
+    await expect(scoped.getByRole("status")).toHaveText("This host could not confirm a single-turn export.");
+    await expect(scoped.getByRole("button", { name: "Copy Markdown" })).toBeHidden();
+    await hit(scoped.getByRole("button", { name: "Retry" }));
+    await expect.poll(() => requests.length).toBe(2);
+    const turnMarkdown = "# Codex conversation\n\nOnly the selected exchange.\n";
+    await requests[1].fulfill({ contentType: "text/markdown", headers: { "X-Codex-Export-Scope": "turn" }, body: turnMarkdown });
+    const [turnFile] = await Promise.all([
+      page.waitForEvent("download"), hit(scoped.getByRole("button", { name: "Download Markdown" })),
+    ]);
+    assert.equal(turnFile.suggestedFilename(), `codex-session-${first}-turn-parent.md`);
+    assert.equal(await readFile(await turnFile.path(), "utf8"), turnMarkdown);
+    await expect(scoped).toBeHidden();
+    requests.length = 0;
     await menu();
     await (await pending(0, first)).fulfill({ status: 503, json: { error: "Earlier turns are unavailable." } });
     await expect(dialog.getByText("Earlier turns are unavailable.", { exact: true })).toBeVisible();
