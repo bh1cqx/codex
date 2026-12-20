@@ -110,7 +110,7 @@ function trackTerminalCommands(session) {
   term.parser.registerOscHandler(133, value => {
     const buffer = term.buffer.active;
     if (buffer.type !== "normal") return false;
-    const code = value.split(";", 1)[0];
+    const [code, status] = value.split(";", 2);
     if (code === "B") {
       active?.start.marker.dispose();
       // A shell's prompt end, pre-execution and completion delimit its command and output.
@@ -129,8 +129,11 @@ function trackTerminalCommands(session) {
     } else if (code === "C" && active && !active.output) {
       active.output = mark(buffer);
     } else if ((code === "D" || code === "A") && active) {
-      if (active.output) active.end = mark(buffer);
-      else active.start.marker.dispose();
+      if (active.output) {
+        active.end = mark(buffer);
+        if (code === "D" && /^[0-9]+$/.test(status) && Number.isSafeInteger(Number(status)))
+          active.exitCode = Number(status);
+      } else active.start.marker.dispose();
       active = undefined;
     }
     return false;
@@ -196,7 +199,7 @@ function terminalOutputSnapshot(session, bellRow) {
       // The prompt at the start of the next line owns the separating newline.
       if (text[end - 1] === "\n") end--;
       const label = text.slice(start, output).trim().replace(/\s+/g, " ");
-      if (label) commands.push({ start, end, label });
+      if (label) commands.push({ start, end, label, exitCode: command.exitCode });
     }
   }
   if (bellRow !== undefined)
@@ -1131,7 +1134,7 @@ function installOutputReader(readButton, { currentSession, currentDraft, copyTex
   }, matchingDownload);
   function updateOutputCopy() {
     find.selectionChanged();
-    const command = reading?.commands[commandSelect.selectedIndex - 1];
+    const command = reading?.commands[commandSelect.value];
     if (command && (outputField.selectionStart !== command.start || outputField.selectionEnd !== command.end))
       commandSelect.selectedIndex = 0;
     const selected = Boolean(reading?.range) || outputField.selectionStart !== outputField.selectionEnd;
@@ -1291,11 +1294,17 @@ function installOutputReader(readButton, { currentSession, currentDraft, copyTex
     reading = { session, returnFocus, ownerTitle, folders, commands, lines, parentDialog, closeParent, searchFocus };
     commandSelect.hidden = !commands.length;
     if (commands.length) {
-      const choices = document.createDocumentFragment();
-      choices.append(new Option("Select command…", ""));
-      for (const [index, command] of commands.entries())
-        choices.append(new Option(command.label, String(index)));
-      commandSelect.replaceChildren(choices);
+      const failed = document.createElement("optgroup");
+      failed.label = "Failed commands";
+      const others = document.createDocumentFragment();
+      for (const [index, { label, exitCode }] of commands.entries()) {
+        const group = exitCode > 0 ? failed : others;
+        const status = exitCode === undefined ? "No exit status" : `Exit ${exitCode}`;
+        group.append(new Option(`${status} · ${label}`, String(index)));
+      }
+      commandSelect.replaceChildren(new Option("Select command…", ""));
+      if (failed.childElementCount) commandSelect.append(failed);
+      commandSelect.append(others);
     }
     setLineSelectionMode(false);
     outputRange.disabled = !text;
@@ -1315,7 +1324,7 @@ function installOutputReader(readButton, { currentSession, currentDraft, copyTex
   }
   activateOnEnterRelease(readButton, () => readOutput(currentSession()), currentSession);
   commandSelect.onchange = () => {
-    const command = reading?.commands[commandSelect.selectedIndex - 1];
+    const command = reading?.commands[commandSelect.value];
     if (!command) return;
     find.close();
     if (reading.range) setLineSelectionMode(false);
