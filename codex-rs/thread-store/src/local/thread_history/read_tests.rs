@@ -57,6 +57,66 @@ async fn assert_history_head_matches_pages(
 }
 
 #[tokio::test]
+async fn review_history_is_reported_only_on_an_authoritative_turn_boundary() {
+    let (home, store, id) = store_with_mode(ThreadHistoryMode::Paginated).await;
+    materialize_to_sqlite(&store, id, &rollout_path(home.path(), id))
+        .await
+        .expect("project rollout");
+    let db = history_db(&store).await;
+    for (turn, ordinal) in [("old", 1), ("latest", 3)] {
+        insert_turn(db, id, turn, ordinal, "completed", None, None, None).await;
+    }
+    insert_item(db, id, "old", "a", 2).await;
+    let latest = || {
+        turn_params(
+            id,
+            None,
+            1,
+            SortDirection::Desc,
+            StoredTurnItemsView::NotLoaded,
+        )
+    };
+    let page = store.list_turns(latest()).await.unwrap();
+    assert!(page.items_revision.is_some());
+    assert_eq!(page.has_review_history, Some(false));
+
+    // The review item belongs to the older turn, outside this page.
+    for kind in ["enteredReviewMode", "exitedReviewMode", ""] {
+        sqlx::query("UPDATE thread_items SET item_type = ? WHERE thread_id = ? AND item_id = 'a'")
+            .bind(kind)
+            .bind(id.to_string())
+            .execute(db)
+            .await
+            .unwrap();
+        assert_eq!(
+            store.list_turns(latest()).await.unwrap().has_review_history,
+            Some(true)
+        );
+    }
+    let continuation = ListTurnsParams {
+        cursor: page.next_cursor,
+        ..latest()
+    };
+    assert_eq!(
+        store
+            .list_turns(continuation)
+            .await
+            .unwrap()
+            .has_review_history,
+        None
+    );
+    sqlx::query("UPDATE thread_history_projection_state SET items_revision_byte_offset = 0 WHERE thread_id = ?")
+        .bind(id.to_string())
+        .execute(db)
+        .await
+        .unwrap();
+    assert_eq!(
+        store.list_turns(latest()).await.unwrap().has_review_history,
+        None
+    );
+}
+
+#[tokio::test]
 async fn read_history_head_tracks_turn_and_item_cursors_independently() {
     let (home, store, thread_id) = store_with_mode(ThreadHistoryMode::Paginated).await;
     materialize_to_sqlite(&store, thread_id, &rollout_path(home.path(), thread_id))
