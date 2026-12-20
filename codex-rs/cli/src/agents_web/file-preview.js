@@ -1708,15 +1708,28 @@ export function installFilePreview({
     if (panel.open && !$("goto-cell").hidden) updateLinkLabel();
   });
   const fileActions = linkButton.closest(".file-preview-tools");
-  fileActions.addEventListener("focusin", ({ relatedTarget }) => {
-    // WebKit can clear a table selection as keyboard focus moves through the file actions.
-    if (!tableRange || tableRange.collapsed) return;
-    if (!pane.contains(relatedTarget) && !fileActions.contains(relatedTarget)) return;
+  let tabRange;
+  panel.addEventListener("keydown", ({ key }) => {
+    if (key === "Tab") tabRange ??= tableRange;
+    else if (key !== "Shift") tabRange = null;
+  }, true);
+  panel.addEventListener("pointerdown", () => { tabRange = null; }, true);
+  panel.addEventListener("input", () => { tabRange = null; });
+  panel.addEventListener("focusin", ({ target, relatedTarget }) => {
+    if (!panel.contains(relatedTarget)) tabRange = null;
+    // Focusing a text field can replace the page selection with the field's own text.
+    if (target.matches("input:not([type=checkbox]), textarea")) return;
+    const withinActions = fileActions.contains(target) &&
+      (pane.contains(relatedTarget) || fileActions.contains(relatedTarget));
+    const range = tabRange ?? (withinActions ? tableRange : null);
+    tabRange = null;
+    if (!range || range.collapsed) return;
     const selection = document.getSelection();
     const table = pane.querySelector(":scope > .preview-table");
-    if (selection?.isCollapsed && table?.contains(tableRange.commonAncestorContainer)) {
+    if (selection && table?.contains(range.commonAncestorContainer) &&
+        (selection.isCollapsed || !table.contains(selection.anchorNode))) {
       selection.removeAllRanges();
-      selection.addRange(tableRange.cloneRange());
+      selection.addRange(range.cloneRange());
     }
   });
   linkButton.hidden = !copyLink;
