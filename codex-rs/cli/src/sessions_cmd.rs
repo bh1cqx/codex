@@ -11,6 +11,7 @@ use codex_app_server_protocol::SortDirection;
 use codex_tui::SavedSessionQuery;
 use codex_tui::SavedSessionRow;
 use codex_tui::SavedSessionScope;
+use codex_tui::SavedSessionSort;
 use codex_tui::SavedSessionSource;
 use codex_tui::SessionArchiveCommandOptions;
 use codex_tui::SessionUpdateRange;
@@ -68,7 +69,11 @@ pub(crate) struct ListOptions {
     #[arg(long)]
     archived: bool,
 
-    /// Show the least recently updated sessions first.
+    /// Order sessions by their update or creation time.
+    #[arg(long, value_enum, default_value_t = SavedSessionSort::Updated)]
+    sort: SavedSessionSort,
+
+    /// Show the earliest sessions first for the selected timestamp.
     #[arg(long)]
     oldest_first: bool,
 
@@ -109,6 +114,7 @@ pub(crate) async fn run(
         cwd: list.working_directory.as_deref(),
         git_branch: list.git_branch.as_deref(),
         range,
+        sort: list.sort,
         sort_direction,
         sources: &list.sources,
     };
@@ -131,7 +137,7 @@ pub(crate) async fn run(
         .collect(query, limit, options)
         .await
         .map_err(|err| anyhow::anyhow!("{err:#}"))?;
-    match write_rows(std::io::stdout().lock(), &rows, list.json) {
+    match write_rows(std::io::stdout().lock(), &rows, list.json, list.sort) {
         Err(error) if error.kind() == std::io::ErrorKind::BrokenPipe => Ok(()),
         result => Ok(result?),
     }
@@ -197,7 +203,12 @@ fn write_json_line(mut out: impl Write, row: &SavedSessionRow) -> std::io::Resul
     out.flush()
 }
 
-fn write_rows(mut out: impl Write, rows: &[SavedSessionRow], json: bool) -> std::io::Result<()> {
+fn write_rows(
+    mut out: impl Write,
+    rows: &[SavedSessionRow],
+    json: bool,
+    sort: SavedSessionSort,
+) -> std::io::Result<()> {
     if json {
         serde_json::to_writer(&mut out, rows)?;
         writeln!(out)?;
@@ -206,11 +217,19 @@ fn write_rows(mut out: impl Write, rows: &[SavedSessionRow], json: bool) -> std:
     } else {
         let has_snippets = rows.iter().any(|row| row.snippet.is_some());
         let match_column = if has_snippets { "\tMATCH" } else { "" };
-        writeln!(out, "ID\tUPDATED (UTC)\tTITLE\tDIRECTORY{match_column}")?;
+        let label = match sort {
+            SavedSessionSort::Updated => "UPDATED",
+            SavedSessionSort::Created => "CREATED",
+        };
+        writeln!(out, "ID\t{label} (UTC)\tTITLE\tDIRECTORY{match_column}")?;
         for row in rows {
-            let updated = DateTime::from_timestamp(row.updated_at, 0)
+            let timestamp = match sort {
+                SavedSessionSort::Updated => row.updated_at,
+                SavedSessionSort::Created => row.created_at,
+            };
+            let time = DateTime::from_timestamp(timestamp, 0)
                 .map(|t| t.format("%Y-%m-%d %H:%M:%S").to_string())
-                .unwrap_or_else(|| row.updated_at.to_string());
+                .unwrap_or_else(|| timestamp.to_string());
             let title = row
                 .name
                 .as_deref()
@@ -218,7 +237,7 @@ fn write_rows(mut out: impl Write, rows: &[SavedSessionRow], json: bool) -> std:
                 .unwrap_or(&row.preview);
             write!(
                 out,
-                "{}\t{updated}\t{}\t{}",
+                "{}\t{time}\t{}\t{}",
                 single_line(&row.id),
                 single_line(title),
                 single_line(&row.cwd)
@@ -269,39 +288,48 @@ mod tests {
             id: "018f0000-0000-7000-8000-000000000001".into(),
             name: None,
             preview: "one\n\x1b[31mtwo\x1b[0m".into(),
+            created_at: -2,
             updated_at: 1,
             cwd: "/my  work\tfolder".into(),
             source: SessionSource::Cli,
             snippet: None,
         }];
         let mut text = Vec::new();
-        write_rows(&mut text, &rows, false)?;
+        write_rows(&mut text, &rows, false, SavedSessionSort::Updated)?;
         assert_eq!(
             String::from_utf8(text)?.lines().nth(1),
             Some(
                 "018f0000-0000-7000-8000-000000000001\t1970-01-01 00:00:01\tone two\t/my  work folder"
             )
         );
+        let mut created = Vec::new();
+        write_rows(&mut created, &rows, false, SavedSessionSort::Created)?;
+        let created = String::from_utf8(created)?;
+        assert_eq!(
+            created.lines().next(),
+            Some("ID\tCREATED (UTC)\tTITLE\tDIRECTORY")
+        );
+        assert!(created.contains("\t1969-12-31 23:59:58\t"));
         let mut bytes = Vec::new();
-        write_rows(&mut bytes, &rows, true)?;
+        write_rows(&mut bytes, &rows, true, SavedSessionSort::Created)?;
         let result: serde_json::Value = serde_json::from_slice(&bytes)?;
         assert_eq!(
             result,
             json!([{
-                "id": rows[0].id, "name": null, "preview": rows[0].preview, "updatedAt": 1,
+                "id": rows[0].id, "name": null, "preview": rows[0].preview, "createdAt": -2, "updatedAt": 1,
                 "cwd": rows[0].cwd, "source": "cli",
             }])
         );
         let snippet = "a\tmatching\n\x1b[31mphrase\x1b[0m";
         rows[0].snippet = Some(snippet.to_owned());
         let mut text = Vec::new();
-        write_rows(&mut text, &rows, false)?;
+        write_rows(&mut text, &rows, false, SavedSessionSort::Updated)?;
         let text = String::from_utf8(text)?;
         assert_eq!(text.lines().count(), 2);
         assert!(text.lines().next().unwrap().ends_with("\tMATCH"));
         assert!(text.ends_with("\ta matching phrase\n"));
         let mut bytes = Vec::new();
-        write_rows(&mut bytes, &rows, true)?;
+        write_rows(&mut bytes, &rows, true, SavedSessionSort::Created)?;
         let result: serde_json::Value = serde_json::from_slice(&bytes)?;
         assert_eq!(result[0]["snippet"], snippet);
         assert_eq!(result[0]["preview"], rows[0].preview);
