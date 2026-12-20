@@ -294,6 +294,7 @@ async fn finish_search(
     let mut page_cursor = cursor;
     let scan_page_size = params.page_size.saturating_mul(8).clamp(256, 2048);
     let scan_params = ListThreadsParams {
+        git_branch: params.git_branch.clone(),
         update_window: params.update_window,
         included_thread_ids: None,
         page_size: scan_page_size,
@@ -331,6 +332,7 @@ async fn finish_search(
                 db,
                 scan_page_size,
                 codex_state::ThreadFilterOptions {
+                    git_branch: params.git_branch.as_deref(),
                     update_window: params.update_window,
                     included_thread_ids: None,
                     archived_only: params.archived,
