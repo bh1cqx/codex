@@ -1290,19 +1290,79 @@ test("branch finders keep exact recorded names across pages on newer and older h
       running = true;
       const read = (cursor, name) => readFinderRange(client, mode, cursor, "", finderRange, "created_at", name);
       const a = await read(null, branch);
-      assert.deepEqual(a.data.map(r => r.id), [first.id]);
-      assert(a.nextCursor);
-      await assert.rejects(read(a.nextCursor, branch.toLowerCase()), /Refresh/);
-      await assert.rejects(readFinderRange(client, mode, a.nextCursor, "", null), /Refresh/);
-      const b = await read(a.nextCursor, branch);
-      assert.deepEqual(b.data.map(r => r.id), [last.id]);
-      assert.equal(b.nextCursor, null);
+      assert.deepEqual(a.data.map(r => r.id), [first.id, last.id]);
+      assert.equal(a.nextCursor, null);
       assert.deepEqual(calls.map(p => [p.gitBranch, p.cursor ?? null]), host === "ignore"
         ? [[branch, null], [branch, "first"], [branch, "last"]]
         : [[branch, null], [undefined, null], [undefined, "first"], [undefined, "last"]]);
       assert(calls.every(p => p.updatedSince === 5 && p.updatedBefore === 10 && p.currentAccountOnly));
-      if (searchMode(mode)) assert.equal(b.data[0].searchSnippet, "saved word 🧭 Note 2");
+      if (searchMode(mode)) assert.equal(a.data[1].searchSnippet, "saved word 🧭 Note 2");
       if (archiveMode(mode)) assert(!client.hasArchivedSession(make(3).id));
+    });
+  }
+});
+
+test("sparse branch finders fill visible pages, retain native origins and retry partial reads", async t => {
+  const branch = "docs/shore";
+  for (const mode of finderModes) for (const native of [false, true]) {
+    await t.test(`${mode}, native scope ${native}`, async t => {
+      const hits = archiveMode(mode) ? 50 : 59;
+      const all = Array.from({ length: hits * 5 + 30 }, (_, i) =>
+        projectRow(i, 6, { gitInfo: { branch: i % 5 === 0 && i < hits * 5 ? branch : "other" } }));
+      const correct = all.filter(r => r.gitInfo.branch === branch);
+      const calls = [];
+      let running = false, failNext = false;
+      const { client } = await fixture(t, (peer, req) => {
+        if (req.method === "initialize") {
+          peer.respond(req, { userAgent: "codex/0.170.0" });
+          return true;
+        }
+        if (!running || req.method !== (searchMode(mode) ? "thread/search" : "thread/list")) return false;
+        const p = req.params;
+        calls.push(p);
+        const rows = native ? correct : all;
+        const at = Number(p.cursor ?? 0), next = at + p.limit;
+        if (failNext && at >= 150) {
+          failNext = false;
+          peer.receive({ id: req.id, error: { code: -32000, message: "try again" } });
+        } else peer.respond(req, finderPage(mode, rows.slice(at, next), next < rows.length ? String(next) : null));
+        return true;
+      });
+      await until(() => client.state.catalogStatus === "ready");
+      running = true;
+      const read = (cursor, scope) => readFinderRange(client, mode, cursor, "", null, "created_at", scope);
+      const first = await read(null, branch);
+      assert.strictEqual(first.data.length, 25);
+      assert(first.nextCursor);
+      if (native) assert.equal(calls.length, 1);
+      await assert.rejects(read(first.nextCursor, "other"), /Refresh/);
+      await assert.rejects(read(first.nextCursor, undefined), /Refresh/);
+      if (!native) {
+        failNext = true;
+        await assert.rejects(read(first.nextCursor, branch), /try again/);
+      }
+      const second = await read(first.nextCursor, branch);
+      assert.equal(second.data.length, 25);
+      let rows = [...first.data, ...second.data];
+      if (archiveMode(mode)) {
+        assert.equal(second.nextCursor, null);
+        const last = rows.at(-1);
+        const from = calls.find(p => {
+          const list = native ? correct : all;
+          const at = Number(p.cursor ?? 0);
+          return list.slice(at, at + p.limit).some(row => row.id === last.id);
+        });
+        assert(from);
+        const beforePreview = calls.length;
+        await client.readArchivedPage(last.id);
+        assert.deepEqual(calls.slice(beforePreview), [from, from]);
+      } else {
+        assert(second.nextCursor);
+        const third = await read(second.nextCursor, branch);
+        assert.equal(third.nextCursor, null);
+        rows.push(...third.data);
+      }
+      assert.deepEqual(rows.map(r => r.id), correct.map(r => r.id));
     });
   }
 });
