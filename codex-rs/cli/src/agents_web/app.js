@@ -3646,13 +3646,12 @@ function actionsFor(id) {
       label: "Copy working directory",
       icon: "folder",
     });
-  if (
-    listed &&
-    !thread.archived &&
-    !thread.ephemeral &&
-    recordedGitBranch(thread.gitInfo)
-  )
+  const branch = listed && !thread.archived && !thread.ephemeral && recordedGitBranch(thread.gitInfo);
+  if (branch) {
     links.push({ key: "copy-branch", label: "Copy Git branch", icon: "copy-id" });
+    links.push({ key: "find-branch", label: "Find sessions on this branch", icon: "search", dialog: "navigator",
+      revision: { account: state.catalogAccount, branch } });
+  }
   const directory =
     thread.cwd && thread.cwd !== catalogDirectory
       ? [
@@ -3898,6 +3897,11 @@ async function runRowAction(id, key, revision) {
     return selectDirectory(thread.cwd);
   }
   if (key === "browse-project") return showProjectSessions(thread.projectId);
+  if (key === "find-branch") {
+    if (revision?.branch && revision.account === state.catalogAccount && revision.branch === recordedGitBranch(thread.gitInfo))
+      showBranchSessions(revision.branch);
+    return;
+  }
   if (key === "edit-draft") return editDraft(id);
   if (key === "first-unread") return openFirstUnread(id, thread.readState);
   try {
@@ -5060,6 +5064,7 @@ const {
   showGroupChooser,
   showLinkedSessions,
   showProjectSessions,
+  showBranchSessions,
   checkSearchOwner,
   refreshFinderDates,
   showTurnOutline,
