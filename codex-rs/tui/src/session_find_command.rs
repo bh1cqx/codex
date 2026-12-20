@@ -183,7 +183,7 @@ async fn read_pages(
                 !hit.turn_id.is_empty()
                     && !hit.item_id.is_empty()
                     && !hit.turn_cursor.is_empty()
-                    && valid_snippet_range(hit),
+                    && snippet_match_bytes(hit).is_some(),
                 "The server returned an invalid message search occurrence."
             );
         }
@@ -224,22 +224,27 @@ fn rejects_field(error: &TypedRequestError, field: &str) -> bool {
             && source.message.contains(&format!("unknown field `{field}`")))
 }
 
-fn valid_snippet_range(hit: &ThreadSearchOccurrence) -> bool {
+pub(super) fn snippet_match_bytes(hit: &ThreadSearchOccurrence) -> Option<std::ops::Range<usize>> {
     let start = hit.snippet_match_range.start as usize;
     let end = hit.snippet_match_range.end as usize;
     if start >= end {
-        return false;
+        return None;
     }
     let mut offset = 0;
-    let mut saw_start = start == 0;
-    for ch in hit.snippet.chars() {
+    let mut byte_start = None;
+    for (byte, ch) in hit.snippet.char_indices() {
+        if offset == start {
+            byte_start = Some(byte);
+        }
         offset += ch.len_utf16();
-        saw_start |= offset == start;
-        if offset >= end {
-            return saw_start && offset == end;
+        if offset == end {
+            return Some(byte_start?..byte + ch.len_utf8());
+        }
+        if offset > end {
+            break;
         }
     }
-    false
+    None
 }
 
 async fn resolve_missing_authors(
