@@ -578,6 +578,10 @@ saved-image-loader:not([hidden]) {
   flex: 1 1 8em;
   min-width: 0;
 }
+#file-preview-folder-kind {
+  width: auto;
+  max-width: 100%;
+}
 #file-preview-folder-filter-clear {
   display: inline-flex;
   align-items: center;
