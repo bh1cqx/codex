@@ -1,0 +1,155 @@
+use crate::SessionArchiveCommand;
+use crate::history_output::HistoryOutput;
+use crate::history_output::HistoryOutputOptions;
+use crate::sessions_cmd::message_query;
+use crate::sessions_cmd::single_line;
+use clap::Args;
+use codex_app_server_protocol::ThreadSearchOccurrence;
+use codex_app_server_protocol::ThreadSearchRole;
+use codex_tui::SessionArchiveCommandOptions;
+use std::io;
+use std::io::Write;
+
+#[derive(Debug, Args)]
+#[command(mut_arg("worktree", |arg| arg.hide(true)))]
+pub(super) struct FindCommand {
+    #[command(flatten)]
+    pub(super) session: SessionArchiveCommand,
+    #[command(flatten)]
+    pub(super) search: SearchOptions,
+}
+
+#[derive(Debug, Args)]
+pub(super) struct SearchOptions {
+    /// Case-insensitive literal text to find in saved prompts and replies.
+    #[arg(value_name = "TEXT", value_parser = message_query)]
+    text: String,
+
+    /// Search only messages from this author.
+    #[arg(long, value_parser = role_parser())]
+    role: Option<ThreadSearchRole>,
+
+    #[command(flatten)]
+    output: HistoryOutputOptions,
+}
+
+fn role_parser() -> impl clap::builder::TypedValueParser<Value = ThreadSearchRole> {
+    use clap::builder::PossibleValuesParser;
+    use clap::builder::TypedValueParser;
+    PossibleValuesParser::new(["user", "assistant"]).map(|role| match role.as_str() {
+        "user" => ThreadSearchRole::User,
+        "assistant" => ThreadSearchRole::Assistant,
+        _ => unreachable!("validated author"),
+    })
+}
+
+pub(super) async fn run(
+    target: &str,
+    search: SearchOptions,
+    options: SessionArchiveCommandOptions,
+) -> anyhow::Result<()> {
+    let limit = search.output.limit();
+    let mut output = HistoryOutput::new(search.output, write_table_row);
+    codex_tui::visit_saved_occurrences(target, &search.text, search.role, limit, options, |row| {
+        output.write(row)
+    })
+    .await
+    .map_err(|err| anyhow::anyhow!("{err:#}"))?;
+    Ok(output.finish("No matching messages.")?)
+}
+
+fn write_table_row(
+    out: &mut dyn Write,
+    row: &ThreadSearchOccurrence,
+    first: bool,
+) -> io::Result<()> {
+    if first {
+        writeln!(out, "TURN ID\tITEM ID\tROLE\tMATCH")?;
+    }
+    let role = match row.role {
+        Some(ThreadSearchRole::User) => "user",
+        Some(ThreadSearchRole::Assistant) => "assistant",
+        None => "-",
+    };
+    writeln!(
+        out,
+        "{}\t{}\t{role}\t{}",
+        single_line(&row.turn_id),
+        single_line(&row.item_id),
+        single_line(&row.snippet)
+    )?;
+    out.flush()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::MultitoolCli;
+    use crate::Subcommand;
+    use clap::Parser;
+    use codex_app_server_protocol::ThreadSearchTextRange;
+
+    #[test]
+    fn find_accepts_an_exact_session_label_and_preserves_literal_query_spaces() {
+        let cli = MultitoolCli::try_parse_from([
+            "codex",
+            "find",
+            "Field notes",
+            " two words ",
+            "--role",
+            "assistant",
+            "--limit",
+            "3",
+            "--json",
+        ])
+        .unwrap();
+        let Some(Subcommand::Find(cmd)) = cli.subcommand else {
+            panic!("expected find")
+        };
+        assert_eq!(cmd.session.target, "Field notes");
+        assert_eq!(cmd.search.text, " two words ");
+        assert_eq!(cmd.search.role, Some(ThreadSearchRole::Assistant));
+        assert_eq!(cmd.search.output.limit(), Some(3));
+        for args in [
+            &[" "][..],
+            &["q", "--role", "both"],
+            &["q", "--limit", "0"],
+            &["q", "--json", "--jsonl"],
+        ] {
+            assert!(
+                MultitoolCli::try_parse_from(
+                    ["codex", "find", "Field notes"]
+                        .into_iter()
+                        .chain(args.iter().copied())
+                )
+                .is_err()
+            );
+        }
+    }
+
+    #[test]
+    fn table_sanitizes_control_characters_without_altering_json_offsets() -> io::Result<()> {
+        let row = ThreadSearchOccurrence {
+            turn_id: "turn/α".into(),
+            item_id: "item\t1".into(),
+            role: None,
+            snippet: "🌊\nTide\x1b[0m".into(),
+            snippet_match_range: ThreadSearchTextRange { start: 3, end: 7 },
+            turn_cursor: "opaque".into(),
+        };
+        let mut out = Vec::new();
+        write_table_row(&mut out, &row, true)?;
+        assert_eq!(
+            String::from_utf8(out).unwrap(),
+            "TURN ID\tITEM ID\tROLE\tMATCH\nturn/α\titem 1\t-\t🌊 Tide\n"
+        );
+        let json = serde_json::to_value(row)?;
+        assert_eq!(json["snippet"], "🌊\nTide\x1b[0m");
+        assert_eq!(
+            json["snippetMatchRange"],
+            serde_json::json!({"start":3,"end":7})
+        );
+        assert!(json.get("role").is_none());
+        Ok(())
+    }
+}
