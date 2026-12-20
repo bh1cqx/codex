@@ -120,6 +120,7 @@ import {
   localTimeLabel,
   loadedMessageMatch,
   messageExcerpt,
+  mergeOutlineTurns,
   pendingSessionQuestions,
   placeContextMenu,
   recordedBranchBadge,
@@ -11846,12 +11847,18 @@ function unreadTurnViewId(position) {
   return turnViewId(earliest) ?? position.turnId;
 }
 
-function turnOutline(query = "") {
-  const { turns, questions } = historyWithQuestions();
+function turnOutline(query = "", outcome = "", earlier = []) {
+  let { turns, questions } = historyWithQuestions();
+  if (earlier.length) {
+    const selected = state.historyTurn && turns[0];
+    turns = mergeOutlineTurns(selected ? turns.slice(1) : turns, selected, earlier);
+    questions = questionProjection(turns);
+  }
   const first = unreadTurnViewId(firstUnreadFor(state.selectedId));
   const today = new Date(Date.now());
   return turns
-    .flatMap((turn, index) => {
+    .flatMap((turn) => {
+      if (outcome && turn.status !== outcome) return [];
       const started =
         sessionTime(turn.startedAt) == null
           ? ""
