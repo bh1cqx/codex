@@ -5068,6 +5068,7 @@ async fn direct_input_to_multi_agent_v2_subagent_is_rejected(
             params: codex_app_server_protocol::ThreadListParams {
                 updated_since: None,
                 updated_before: None,
+                git_branch: None,
                 include_attached_threads: false,
                 current_account_only: false,
                 included_thread_ids: None,
