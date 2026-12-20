@@ -1,6 +1,7 @@
 use super::SavedSessionQuery;
 use super::SavedSessionRow;
-use super::Scope;
+use super::SavedSessionScope;
+use super::SavedSessionSource;
 use super::SessionUpdateRange;
 use super::read_session_pages;
 use crate::app_server_session::AppServerSession;
@@ -31,7 +32,8 @@ async fn list_sessions(
     let mut rows = Vec::new();
     read_session_pages(
         server,
-        &Scope {
+        &SavedSessionScope {
+            sources: &[],
             archived,
             cwd,
             range,
@@ -173,6 +175,161 @@ async fn merges_short_pages_and_falls_back_only_for_an_older_source_enum() -> co
 }
 
 #[tokio::test]
+async fn requested_sources_filter_each_page_before_the_limit() -> color_eyre::Result<()> {
+    for (archived, query) in [
+        (false, SavedSessionQuery::Titles(Some("notes".into()))),
+        (true, SavedSessionQuery::Content("notes".into())),
+    ] {
+        let (client, mut requests, _events) = CloudClient::channel(2);
+        let mut server = AppServerSession::new(
+            crate::backend_id::BackendId::new(),
+            AppServerClient::Cloud(client),
+            ThreadParamsMode::Remote,
+        );
+        let job = tokio::spawn(async move {
+            for (page, source) in [json!("cli"), json!("appServer"), json!("exec")]
+                .into_iter()
+                .enumerate()
+            {
+                let request = requests.recv().await.expect("request next page");
+                let CloudOperation::Request(rpc) = request.operation else {
+                    panic!("expected a list or a search")
+                };
+                let (kinds, cursor, request_archived, term) = match *rpc {
+                    ClientRequest::ThreadSearch { params, .. } if archived => (
+                        params.source_kinds,
+                        params.cursor,
+                        params.archived,
+                        Some(params.search_term),
+                    ),
+                    ClientRequest::ThreadList { params, .. } if !archived => (
+                        params.source_kinds,
+                        params.cursor,
+                        params.archived,
+                        params.search_term,
+                    ),
+                    other => panic!("unexpected request {other:?}"),
+                };
+                assert_eq!(
+                    kinds,
+                    Some(vec![ThreadSourceKind::Exec, ThreadSourceKind::AppServer])
+                );
+                assert_eq!(cursor, (page > 0).then(|| page.to_string()));
+                assert_eq!(request_archived, Some(archived));
+                assert_eq!(term.as_deref(), Some("notes"));
+                let thread = row(page + 1, 30 - page as i64, source);
+                let item = if archived {
+                    json!({"thread":thread,"snippet":"notes 🧭"})
+                } else {
+                    thread
+                };
+                request
+                    .response
+                    .send(Ok(Ok(
+                        json!({"data":[item],"nextCursor":(page+1).to_string()}),
+                    )))
+                    .unwrap();
+            }
+            assert!(requests.recv().await.is_none());
+        });
+        let scope = SavedSessionScope {
+            archived,
+            cwd: None,
+            range: SessionUpdateRange::default(),
+            sort_direction: SortDirection::Desc,
+            sources: &[SavedSessionSource::Exec, SavedSessionSource::AppServer],
+        };
+        let mut rows = Vec::new();
+        read_session_pages(&mut server, &scope, &query, Some(2), &mut rows).await?;
+        assert_eq!(
+            rows.iter().map(|r| &r.id).collect::<Vec<_>>(),
+            vec![&thread_id(2), &thread_id(3)]
+        );
+        assert_eq!(rows[0].snippet.as_deref(), archived.then_some("notes 🧭"));
+        drop(server);
+        job.await?;
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn legacy_interactive_fallback_preserves_explicit_sources() -> color_eyre::Result<()> {
+    for mixed in [true, false] {
+        let (client, mut requests, _events) = CloudClient::channel(2);
+        let mut server = AppServerSession::new(
+            crate::backend_id::BackendId::new(),
+            AppServerClient::Cloud(client),
+            ThreadParamsMode::Remote,
+        );
+        let task = tokio::spawn(async move {
+            let mut kinds_seen = Vec::new();
+            while let Some(request) = requests.recv().await {
+                let CloudOperation::Request(rpc) = request.operation else {
+                    panic!("expected list")
+                };
+                let ClientRequest::ThreadList { params, .. } = *rpc else {
+                    panic!("expected list")
+                };
+                let kinds = params.source_kinds.unwrap();
+                let reply = if kinds.contains(&ThreadSourceKind::Interactive) {
+                    Err(JSONRPCErrorError {
+                        code: -32602,
+                        message: "unknown variant `interactive`, expected `cli`".into(),
+                        data: None,
+                    })
+                } else {
+                    let data = if kinds.is_empty() {
+                        vec![
+                            row(1, 3, json!({"custom":"atlas"})),
+                            row(2, 2, json!({"custom":"unlisted"})),
+                        ]
+                    } else {
+                        vec![row(3, 1, json!("exec"))]
+                    };
+                    Ok(json!({"data":data,"nextCursor":null}))
+                };
+                kinds_seen.push(kinds);
+                request.response.send(Ok(reply)).unwrap();
+            }
+            kinds_seen
+        });
+        let mut sources = vec![SavedSessionSource::Interactive];
+        if mixed {
+            sources.push(SavedSessionSource::Exec);
+        }
+        let scope = SavedSessionScope {
+            archived: false,
+            cwd: None,
+            range: SessionUpdateRange::default(),
+            sort_direction: SortDirection::Desc,
+            sources: &sources,
+        };
+        let mut rows = Vec::new();
+        read_session_pages(
+            &mut server,
+            &scope,
+            &SavedSessionQuery::Titles(None),
+            None,
+            &mut rows,
+        )
+        .await?;
+        drop(server);
+        let mut expected_kinds = vec![sources.iter().map(|s| s.kind()).collect(), vec![]];
+        let mut expected_ids = vec![thread_id(1)];
+        if mixed {
+            expected_ids.push(thread_id(3));
+            expected_kinds.push(vec![ThreadSourceKind::Exec]);
+        }
+        assert_eq!(task.await?, expected_kinds);
+        assert_eq!(
+            rows.into_iter().map(|r| r.id).collect::<Vec<_>>(),
+            expected_ids
+        );
+    }
+    Ok(())
+}
+
+#[tokio::test]
 async fn content_search_keeps_server_snippets_with_their_threads() -> color_eyre::Result<()> {
     use codex_app_server_protocol::ThreadSearchSortKey;
 
@@ -236,7 +393,8 @@ async fn content_search_keeps_server_snippets_with_their_threads() -> color_eyre
         let mut got = Vec::new();
         read_session_pages(
             &mut server,
-            &Scope {
+            &SavedSessionScope {
+                sources: &[],
                 archived,
                 cwd: None,
                 range: SessionUpdateRange::default(),
@@ -784,7 +942,8 @@ async fn stopping_or_failing_the_visitor_leaves_later_pages_unread() -> color_ey
         let mut seen = Vec::new();
         let result = read_session_pages(
             &mut server,
-            &Scope {
+            &SavedSessionScope {
+                sources: &[],
                 archived: false,
                 cwd: None,
                 range: SessionUpdateRange::default(),
@@ -862,7 +1021,8 @@ async fn only_buffered_output_restarts_after_a_late_source_rejection() -> color_
             }
             count
         });
-        let scope = Scope {
+        let scope = SavedSessionScope {
+            sources: &[],
             archived: false,
             cwd: None,
             range: SessionUpdateRange::default(),

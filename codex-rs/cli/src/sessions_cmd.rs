@@ -10,6 +10,8 @@ use clap::builder::NonEmptyStringValueParser;
 use codex_app_server_protocol::SortDirection;
 use codex_tui::SavedSessionQuery;
 use codex_tui::SavedSessionRow;
+use codex_tui::SavedSessionScope;
+use codex_tui::SavedSessionSource;
 use codex_tui::SessionArchiveCommandOptions;
 use codex_tui::SessionUpdateRange;
 use codex_utils_cli::sanitize_terminal_text;
@@ -54,6 +56,10 @@ pub(crate) struct ListOptions {
     #[arg(long, value_name = "WHEN", value_parser = parse_update_bound)]
     before: Option<UpdateBound>,
 
+    /// Only show sessions from these sources. Repeat to include more than one.
+    #[arg(long = "source", value_name = "KIND", value_enum)]
+    sources: Vec<SavedSessionSource>,
+
     /// List archived sessions.
     #[arg(long)]
     archived: bool,
@@ -94,38 +100,32 @@ pub(crate) async fn run(
     } else {
         SortDirection::Desc
     };
-    if list.jsonl {
-        let stdout = std::io::stdout();
-        return codex_tui::visit_saved_sessions(
-            list.archived,
-            query,
-            list.working_directory,
-            range,
-            sort_direction,
-            limit,
-            options,
-            |row| match write_json_line(stdout.lock(), &row) {
-                Ok(()) => Ok(ControlFlow::Continue(())),
-                Err(error) if error.kind() == std::io::ErrorKind::BrokenPipe => {
-                    Ok(ControlFlow::Break(()))
-                }
-                Err(error) => Err(error),
-            },
-        )
-        .await
-        .map_err(|err| anyhow::anyhow!("{err:#}"));
-    }
-    let rows = codex_tui::run_saved_session_query(
-        list.archived,
-        query,
-        list.working_directory,
+    let scope = SavedSessionScope {
+        archived: list.archived,
+        cwd: list.working_directory.as_deref(),
         range,
         sort_direction,
-        limit,
-        options,
-    )
-    .await
-    .map_err(|err| anyhow::anyhow!("{err:#}"))?;
+        sources: &list.sources,
+    };
+    if list.jsonl {
+        let stdout = std::io::stdout();
+        return scope
+            .visit(query, limit, options, |row| {
+                match write_json_line(stdout.lock(), &row) {
+                    Ok(()) => Ok(ControlFlow::Continue(())),
+                    Err(error) if error.kind() == std::io::ErrorKind::BrokenPipe => {
+                        Ok(ControlFlow::Break(()))
+                    }
+                    Err(error) => Err(error),
+                }
+            })
+            .await
+            .map_err(|err| anyhow::anyhow!("{err:#}"));
+    }
+    let rows = scope
+        .collect(query, limit, options)
+        .await
+        .map_err(|err| anyhow::anyhow!("{err:#}"))?;
     match write_rows(std::io::stdout().lock(), &rows, list.json) {
         Err(error) if error.kind() == std::io::ErrorKind::BrokenPipe => Ok(()),
         result => Ok(result?),
