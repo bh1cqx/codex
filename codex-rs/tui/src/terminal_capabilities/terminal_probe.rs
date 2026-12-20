@@ -70,6 +70,7 @@ mod imp {
     use std::fs::File;
     use std::fs::OpenOptions;
     use std::io;
+    use std::io::IsTerminal;
     use std::io::Write;
     use std::os::fd::AsRawFd;
     use std::os::fd::FromRawFd;
@@ -132,8 +133,8 @@ mod imp {
         /// backpressure. Falling back to `/dev/tty` keeps embedded or redirected environments
         /// usable when they still expose a controlling terminal.
         fn open() -> io::Result<Self> {
-            let stdio_reader = dup_file(libc::STDIN_FILENO);
-            let stdio_writer = dup_file(libc::STDOUT_FILENO);
+            let stdio_reader = dup_terminal(libc::STDIN_FILENO);
+            let stdio_writer = dup_terminal(libc::STDOUT_FILENO);
             match (stdio_reader, stdio_writer) {
                 (Ok(reader), Ok(writer)) => Self::new(reader, writer),
                 (reader, writer) => {
@@ -275,13 +276,18 @@ mod imp {
         }
     }
 
-    /// Duplicates a process stdio descriptor so probe cleanup owns only the duplicate.
-    fn dup_file(fd: libc::c_int) -> io::Result<File> {
+    /// Only terminal descriptors can carry probe requests and replies.
+    fn dup_terminal(fd: libc::c_int) -> io::Result<File> {
         let duplicated = unsafe { libc::dup(fd) };
         if duplicated == -1 {
             return Err(io::Error::last_os_error());
         }
-        Ok(unsafe { File::from_raw_fd(duplicated) })
+        let file = unsafe { File::from_raw_fd(duplicated) };
+        if file.is_terminal() {
+            Ok(file)
+        } else {
+            Err(io::Error::from_raw_os_error(libc::ENOTTY))
+        }
     }
 
     /// Queries OSC 10 and OSC 11 default colors under one shared deadline.
@@ -660,6 +666,15 @@ mod imp {
         use pretty_assertions::assert_eq;
         use std::os::fd::OwnedFd;
         use std::os::unix::net::UnixStream;
+
+        #[test]
+        fn terminal_probe_rejects_redirected_output() {
+            let (socket, _) = UnixStream::pair().expect("create stream");
+            assert_eq!(
+                dup_terminal(socket.as_raw_fd()).unwrap_err().raw_os_error(),
+                Some(libc::ENOTTY)
+            );
+        }
 
         fn tty_with_buffered_input(input: &[u8]) -> Tty {
             let (reader, mut writer) = UnixStream::pair().expect("create terminal input pair");
