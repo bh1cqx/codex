@@ -3492,7 +3492,7 @@ export function installNavigator({
       input.focus({ preventScroll: true });
   }
 
-  function archiveTurn(turn, match) {
+  function archiveTurn(turn, visit) {
     const group = document.createElement("section");
     group.className = "archive-turn";
     for (const item of turn.items ?? []) {
@@ -3526,7 +3526,7 @@ export function installNavigator({
       speaker.textContent = user ? "You" : "Codex";
       const body = document.createElement("p");
       body.dir = "auto";
-      const partsToMark = catalogMatchParts(text, match, false);
+      const partsToMark = catalogMatchParts(text, visit.match, false);
       if (partsToMark) appendSearchMatch(body, partsToMark);
       else body.textContent = text;
       message.append(speaker, body);
@@ -3544,6 +3544,17 @@ export function installNavigator({
         time.refreshClock();
         group.prepend(time);
       }
+    }
+    if (validTurnLinkId(turn.id) && ["completed", "failed", "interrupted"].includes(turn.status)) {
+      const action = document.createElement("button");
+      action.type = "button";
+      action.className = "secondary";
+      action.textContent = "Export this turn";
+      action.setAttribute("aria-haspopup", "dialog");
+      bindPreviewAction(action, current => {
+        if (current === visit) exportArchivePreview(visit, action, turn.id);
+      });
+      group.append(action);
     }
     return group;
   }
@@ -3573,7 +3584,7 @@ export function installNavigator({
       let first;
       for (const turn of page.turns) {
         if (visit.turns.has(turn.id)) continue;
-        const group = archiveTurn(turn, visit.match);
+        const group = archiveTurn(turn, visit);
         visit.turns.add(turn.id);
         if (group) {
           first ??= group;
@@ -3688,13 +3699,14 @@ export function installNavigator({
       if (!event.detail || pressed) action(visit);
     };
   }
-  bindPreviewAction(previewExport, (visit) => {
+  function exportArchivePreview(visit, opener, turnId) {
     const valid = () => currentArchivePreview(visit) && !restoring &&
       client.state.connection === "connected" && client.hasArchivedSession(visit.id);
     if (!valid()) return;
-    previewExport.focus({ preventScroll: true });
-    exportArchivedConversation(visit.id, byId("archive-preview-name").textContent, valid);
-  });
+    opener.focus({ preventScroll: true });
+    exportArchivedConversation(visit.id, byId("archive-preview-name").textContent, valid, turnId);
+  }
+  bindPreviewAction(previewExport, visit => exportArchivePreview(visit, previewExport));
   bindPreviewAction(previewRestore, (preview) => {
     const row = matches.find((item) => item.id === preview.id);
     if (row) void restoreArchived(row, preview);
