@@ -910,8 +910,8 @@ function installOutputFind(dialog, field, { current, prepare, reveal, changed, m
     before.textContent = (start - lineStart > 96 ? "…" : "") + prefix;
     word.textContent = matched;
     after.textContent = suffix + (lineEnd - end > 96 ? "…" : "");
-    // Refining a query can keep the same start on the same wrapped line.
-    const last = search.position;
+    // Keep the two reading positions when comparing adjacent matches.
+    const last = search.position?.start === start ? search.position : search.previous;
     const style = getComputedStyle(field);
     if (last?.start === start && field.clientWidth === last.width && field.clientHeight === last.height &&
         field.scrollHeight === last.scrollHeight && style.font === last.font && style.lineHeight === last.lineHeight) {
@@ -919,6 +919,7 @@ function installOutputFind(dialog, field, { current, prepare, reveal, changed, m
       field.scrollTop = last.top;
     } else {
       reveal(text, start, end);
+      search.previous = search.position;
       search.position = {
         start, top: field.scrollTop, width: field.clientWidth, height: field.clientHeight,
         scrollHeight: field.scrollHeight, font: style.font, lineHeight: style.lineHeight,
@@ -1297,11 +1298,17 @@ function installOutputReader(readButton, { currentSession, currentDraft, copyTex
   function positionOutput(text, start, end, direction) {
     let top = 0;
     if (start > 0 && start < text.length) {
-      // Measure the soft-wrapped prefix at the field's current width.
-      outputField.value = text.slice(0, start);
-      if (outputField.scrollHeight > outputField.clientHeight) top = outputField.scrollHeight - outputField.clientHeight / 2;
+      const bounds = outputField.createValueRange?.(start, start).getBoundingClientRect();
+      if (bounds?.height) {
+        const bottom = bounds.bottom - outputField.getBoundingClientRect().top + outputField.scrollTop;
+        if (bottom > outputField.clientHeight) top = bottom - outputField.clientHeight / 2;
+      } else {
+        // Measure the soft-wrapped prefix when the field cannot report its caret bounds.
+        outputField.value = text.slice(0, start);
+        if (outputField.scrollHeight > outputField.clientHeight) top = outputField.scrollHeight - outputField.clientHeight / 2;
+        outputField.value = text;
+      }
     }
-    outputField.value = text;
     outputField.setSelectionRange(start, end, direction);
     outputField.scrollTop = start === text.length ? outputField.scrollHeight : top;
   }
@@ -1338,6 +1345,7 @@ function installOutputReader(readButton, { currentSession, currentDraft, copyTex
       outputName.append(" · ", owner);
       outputName.title = outputName.textContent;
     }
+    outputField.value = text;
     outputDialog.showModal();
     outputField.focus({ preventScroll: true });
     positionOutput(text, start, end);
