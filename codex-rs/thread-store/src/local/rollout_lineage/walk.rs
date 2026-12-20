@@ -146,14 +146,14 @@ impl<'a> LineageWalk<'a> {
         };
         let (rollout_id, rollout_path, bounds, end) = match next {
             NextRollout::Selected(initial_path) => {
-                let (rollout_id, path) = match initial_path {
+                let (rollout_id, path, meta) = match initial_path {
                     Some(path) => {
                         let id = thread_rollout_resolver::rollout_id_from_path_or_legacy_thread_id(
                             &path,
                             requested_thread_id,
                             ThreadHistoryMode::Paginated,
                         )?;
-                        (id, path)
+                        (id, path, None)
                     }
                     None => {
                         let resolved = thread_rollout_resolver::resolve_current_including_archived(
@@ -164,12 +164,18 @@ impl<'a> LineageWalk<'a> {
                         .ok_or_else(|| {
                             malformed_lineage(requested_thread_id, "missing source rollout")
                         })?;
-                        (resolved.rollout_id, resolved.path)
+                        (resolved.rollout_id, resolved.path, resolved.session_meta)
                     }
                 };
                 let (mut path, mut bounds) = self
                     .mode
-                    .read_rollout(store, path, requested_thread_id, Some(requested_thread_id))
+                    .read_rollout(
+                        store,
+                        path,
+                        requested_thread_id,
+                        Some(requested_thread_id),
+                        meta,
+                    )
                     .await?;
                 match self.mode {
                     LineageResolutionMode::HistoryPage => {
