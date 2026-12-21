@@ -76,6 +76,7 @@ use codex_thread_store::StoredThreadSearchResult;
 use codex_thread_store::ThreadHistoryHead;
 use codex_thread_store::ThreadSearchObserver;
 use codex_thread_store::ThreadSearchSourceKind;
+use codex_thread_store::TurnErrorProjection;
 use codex_utils_path_uri::LegacyAppPathString;
 use std::ops::ControlFlow;
 use tokio::sync::mpsc;
@@ -1154,7 +1155,7 @@ impl ThreadRequestProcessor {
                 view,
                 TurnPageProjection {
                     images: None,
-                    omit_errors: true,
+                    errors: TurnErrorProjection::Omit,
                 },
             )
             .await?;
@@ -3935,14 +3936,22 @@ impl ThreadRequestProcessor {
             defer_images,
             omit_audio_data,
             omit_errors,
+            error_filter,
             cursor,
             limit,
             sort_direction,
             items_view,
         } = params;
         let items_view = items_view.unwrap_or(TurnItemsView::Summary);
-        let omit_errors =
-            experimental_api_enabled && omit_errors && items_view == TurnItemsView::NotLoaded;
+        let errors = if !experimental_api_enabled || items_view != TurnItemsView::NotLoaded {
+            TurnErrorProjection::All
+        } else if omit_errors {
+            TurnErrorProjection::Omit
+        } else if let Some(filter) = &error_filter {
+            TurnErrorProjection::Matching(filter)
+        } else {
+            TurnErrorProjection::All
+        };
         let thread_uuid = ThreadId::from_string(&thread_id)
             .map_err(|err| invalid_request(format!("invalid thread id: {err}")))?;
         match self.turns_history_mode(thread_uuid).await? {
@@ -3967,10 +3976,7 @@ impl ThreadRequestProcessor {
                         limit,
                         sort_direction,
                         items_view,
-                        TurnPageProjection {
-                            images,
-                            omit_errors,
-                        },
+                        TurnPageProjection { images, errors },
                     )
                     .await?;
                 return images::project_turns(
@@ -3994,7 +4000,7 @@ impl ThreadRequestProcessor {
                 limit,
                 sort_direction: sort_direction.unwrap_or(SortDirection::Desc),
                 items_view,
-                omit_errors,
+                errors,
             },
         )?;
         images::project_turns(
@@ -4132,12 +4138,9 @@ impl ThreadRequestProcessor {
         limit: Option<u32>,
         sort_direction: Option<SortDirection>,
         items_view: TurnItemsView,
-        projection: TurnPageProjection,
+        projection: TurnPageProjection<'_>,
     ) -> Result<ThreadTurnsListResponse, JSONRPCErrorError> {
-        let TurnPageProjection {
-            images,
-            omit_errors,
-        } = projection;
+        let TurnPageProjection { images, errors } = projection;
         let page_size = thread_turns_page_size(limit);
         let sort_direction = match sort_direction.unwrap_or(SortDirection::Desc) {
             SortDirection::Asc => StoreSortDirection::Asc,
@@ -4165,11 +4168,7 @@ impl ThreadRequestProcessor {
         let page = if items_view == TurnItemsView::NotLoaded
             && let Some(store) = self.local_store()
         {
-            if omit_errors {
-                store.list_turn_headers_without_errors(params).await
-            } else {
-                store.list_turn_headers(params).await
-            }
+            store.read_turn_headers(params, errors).await
         } else if let Some((images, store)) = metadata_store {
             store
                 .list_turns_with_sources(params, /*turn_id*/ None, images)
@@ -4190,9 +4189,6 @@ impl ThreadRequestProcessor {
             )
             .await;
             let mut turn = stored_turn_to_api_turn(turn, items_view);
-            if omit_errors {
-                turn.error = None;
-            }
             if matches!(items_view, TurnItemsView::Full) {
                 let images = if turn.status == TurnStatus::InProgress {
                     ImageHydration::Eager
@@ -4248,6 +4244,11 @@ impl ThreadRequestProcessor {
                 turns.iter_mut().map(|entry| &mut entry.turn),
                 running.as_deref(),
             );
+        }
+        if !matches!(errors, TurnErrorProjection::All) {
+            for row in &mut turns {
+                project_turn_error(&mut row.turn, errors);
+            }
         }
         Ok(ThreadTurnsListResponse {
             data: turns,
@@ -4352,7 +4353,7 @@ impl ThreadRequestProcessor {
             params.items_view.unwrap_or(TurnItemsView::Summary),
             TurnPageProjection {
                 images: (images == ImageHydration::DeferDisplay).then_some(images),
-                omit_errors: false,
+                errors: TurnErrorProjection::All,
             },
         )
         .await
@@ -7174,13 +7175,13 @@ fn parse_thread_turns_cursor(cursor: &str) -> Result<ThreadTurnsCursor, JSONRPCE
 }
 
 #[derive(Default)]
-struct TurnPageProjection {
+struct TurnPageProjection<'a> {
     images: Option<ImageHydration>,
-    omit_errors: bool,
+    errors: TurnErrorProjection<'a>,
 }
 
 struct ThreadTurnsPageOptions<'a> {
-    omit_errors: bool,
+    errors: TurnErrorProjection<'a>,
     cursor: Option<&'a str>,
     limit: Option<u32>,
     sort_direction: SortDirection,
@@ -7220,13 +7221,26 @@ fn legacy_review_history(turns: &[Turn]) -> Option<bool> {
     Some(false)
 }
 
+fn project_turn_error(turn: &mut Turn, projection: TurnErrorProjection<'_>) {
+    let keep = match projection {
+        TurnErrorProjection::All => true,
+        TurnErrorProjection::Omit => false,
+        TurnErrorProjection::Matching(filter) => filter.matches(&turn.status, turn.started_at),
+    };
+    if !keep {
+        turn.error = None;
+    }
+}
+
 fn build_thread_turns_page_response(
     mut turns: Vec<Turn>,
     options: ThreadTurnsPageOptions<'_>,
 ) -> Result<ThreadTurnsListResponse, JSONRPCErrorError> {
-    if options.omit_errors && options.items_view == TurnItemsView::NotLoaded {
+    if options.items_view == TurnItemsView::NotLoaded
+        && !matches!(options.errors, TurnErrorProjection::All)
+    {
         for turn in &mut turns {
-            turn.error = None;
+            project_turn_error(turn, options.errors);
         }
     }
     let has_review_history = if options.cursor.is_none()
@@ -7266,7 +7280,7 @@ pub(super) fn build_thread_resume_initial_turns_page(
     build_thread_turns_page_response(
         turns,
         ThreadTurnsPageOptions {
-            omit_errors: false,
+            errors: TurnErrorProjection::All,
             cursor: None,
             limit: params.limit,
             sort_direction: params.sort_direction.unwrap_or(SortDirection::Desc),
