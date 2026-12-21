@@ -290,6 +290,7 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
     #[tokio::test]
     async fn hidden_parent_requires_its_own_active_account_membership() -> anyhow::Result<()> {
         use futures::SinkExt;
