@@ -231,6 +231,7 @@ async fn paged_turns(
             &mut compact,
         )
         .await?;
+        initial.check_content_revision(page.items_revision.as_deref())?;
         if target.is_some() {
             ensure!(
                 page.data.len() == 1,
@@ -338,6 +339,7 @@ async fn turn_at_cursor(
                 &mut compact,
             )
             .await?;
+            boundary.check_content_revision(page.items_revision.as_deref())?;
             ensure!(
                 !page.data.is_empty(),
                 "Saved turns changed during export. Try again."
@@ -577,6 +579,16 @@ struct ExportBoundary {
     has_review_history: Option<bool>,
     #[serde(flatten)]
     page: ThreadTurnsListPage<Vec<LatestTurn>>,
+}
+
+impl ExportBoundary {
+    fn check_content_revision(&self, revision: Option<&str>) -> Result<()> {
+        ensure!(
+            revision.is_none() || revision == self.page.items_revision.as_deref(),
+            "Saved turns changed during export. Try again."
+        );
+        Ok(())
+    }
 }
 
 async fn history_boundary(
