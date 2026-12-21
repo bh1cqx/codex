@@ -619,6 +619,7 @@ export function installDiffPanel({
   }
   const layout = $("diff-layout"),
     filter = $("diff-filter"),
+    changeType = $("diff-change-type"),
     foldAll = $("diff-fold-all");
   const wrap = $("diff-wrap"),
     copyLink = $("diff-copy-link");
@@ -1669,6 +1670,7 @@ export function installDiffPanel({
 
   layout.onchange = () => saveDisplay({ diffLayout: layout.value });
   filter.oninput = filterFiles;
+  changeType.onchange = filterFiles;
   const visibleFileSelector = "li:not([hidden]) > button[data-path]";
   filter.onkeydown = list.onkeydown = (event) => {
     if (
@@ -1684,7 +1686,7 @@ export function installDiffPanel({
     const fromFilter = target === filter;
     if (fromFilter) {
       if (!["ArrowDown", "ArrowUp", "Enter"].includes(key)) return;
-      if (key === "Enter" && !filter.value.trim()) return;
+      if (key === "Enter" && !filter.value.trim() && !changeType.value) return;
     } else if (
       !target.matches("button[data-path]") ||
       !["ArrowDown", "ArrowUp", "Home", "End"].includes(key)
@@ -1888,7 +1890,7 @@ export function installDiffPanel({
     for (const path of filesByPath.keys())
       if (!viewed.has(path)) filesByPath.delete(path);
     hunks = [];
-    filter.value = "";
+    filter.value = changeType.value = "";
     $("diff-display-error").hidden = true;
     lastTurns = diff = undefined;
     if (restoreFocus) {
@@ -1911,7 +1913,7 @@ export function installDiffPanel({
       git = requestedGit;
       resetGit();
       sourceOptions();
-      filter.value = "";
+      filter.value = changeType.value = "";
     }
     if (git) turn = null;
     scope = !git && scope === "turn" && turn ? "turn" : null;
@@ -2058,6 +2060,7 @@ export function installDiffPanel({
     const file = {
       models,
       byKey,
+      kinds: new Set(models.map(({ kind }) => kind === "binary" || kind === "mode" ? "update" : kind)),
       identifiable: models.length > 0 && models.every(identifiablePatch),
       counts: countable ? { added, removed, partial } : null,
     };
@@ -2107,11 +2110,14 @@ export function installDiffPanel({
   function filterFiles() {
     matchingFileButtons = undefined;
     const terms = foldPathText(filter.value).match(/\S+/gu) ?? [];
+    const kind = changeType.value;
     const matchesPath = (name) => terms.every((term) => name.includes(term));
     remainingPaths.clear();
     let seen = 0;
     for (const [path, { li, searchPaths }] of fileRows) {
-      const matches = !terms.length || searchPaths.some(matchesPath);
+      const matches =
+        (!kind || filesByPath.get(path).kinds.has(kind)) &&
+        (!terms.length || searchPaths.some(matchesPath));
       li.toggleAttribute("hidden", !matches);
       if (!matches) continue;
       if (viewed.has(path)) seen++;
@@ -2122,7 +2128,7 @@ export function installDiffPanel({
     remainingList.parentElement.hidden = !remainingPaths.size;
     viewedList.parentElement.hidden = !seen;
     const status = $("diff-filter-empty");
-    status.hidden = !terms.length || remainingPaths.size > 0;
+    status.hidden = (!kind && !terms.length) || remainingPaths.size > 0;
     if (!status.hidden)
       setText(
         status,
