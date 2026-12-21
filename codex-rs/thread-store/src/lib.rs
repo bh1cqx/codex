@@ -17,6 +17,7 @@ mod store;
 mod thread_attachments;
 mod thread_metadata_sync;
 mod thread_sections;
+mod turn_header_page_budget;
 mod types;
 
 pub use codex_state::AddThreadAttachmentOutcome;
@@ -88,6 +89,7 @@ pub use thread_sections::ListThreadSectionsParams;
 pub use thread_sections::RenameThreadSectionParams;
 pub use thread_sections::StoredThreadSection;
 pub use thread_sections::StoredThreadSectionsPage;
+pub use turn_header_page_budget::TurnHeaderPageBudget;
 pub use types::AppendThreadItemsParams;
 pub use types::ArchiveThreadParams;
 pub use types::ArchiveThreadsParams;
