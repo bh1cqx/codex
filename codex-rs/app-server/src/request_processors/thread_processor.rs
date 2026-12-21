@@ -1119,6 +1119,7 @@ impl ThreadRequestProcessor {
                 params.cursor.as_deref(),
                 params.limit,
                 params.sort_direction.unwrap_or(SortDirection::Desc),
+                TurnItemsView::Full,
             )?;
             ThreadTurnsMessagesResponse {
                 data: page
@@ -4147,7 +4148,11 @@ impl ThreadRequestProcessor {
         let metadata_store = images
             .filter(|_| items_view == TurnItemsView::Summary)
             .zip(self.local_store());
-        let page = if let Some((images, store)) = metadata_store {
+        let page = if items_view == TurnItemsView::NotLoaded
+            && let Some(store) = self.local_store()
+        {
+            store.list_turn_headers(params).await
+        } else if let Some((images, store)) = metadata_store {
             store
                 .list_turns_with_sources(params, /*turn_id*/ None, images)
                 .await
@@ -7024,6 +7029,7 @@ fn paginate_thread_turns(
     cursor: Option<&str>,
     limit: Option<u32>,
     sort_direction: SortDirection,
+    items_view: TurnItemsView,
 ) -> Result<ThreadTurnsPage, JSONRPCErrorError> {
     if turns.is_empty() {
         return Ok(ThreadTurnsPage::default());
@@ -7042,7 +7048,7 @@ fn paginate_thread_turns(
         })
         .transpose()?;
 
-    let (start, end, more) = match sort_direction {
+    let (mut start, mut end, mut more) = match sort_direction {
         SortDirection::Asc => {
             let start = position.map_or(0, |(index, include)| index + usize::from(!include));
             let end = start.saturating_add(page_size).min(turns.len());
@@ -7056,6 +7062,35 @@ fn paginate_thread_turns(
     };
     if start == end {
         return Ok(ThreadTurnsPage::default());
+    }
+    if items_view == TurnItemsView::NotLoaded && end - start > 1 {
+        let mut budget = codex_thread_store::TurnHeaderPageBudget::default();
+        for offset in 0..end - start {
+            let index = match sort_direction {
+                SortDirection::Asc => start + offset,
+                SortDirection::Desc => end - 1 - offset,
+            };
+            let turn = &turns[index];
+            let error_bytes = match &turn.error {
+                Some(error) => codex_utils_string::serialized_json_bytes(error).map_err(|err| {
+                    internal_error(format!("failed to size saved turn error: {err}"))
+                })?,
+                None => 0,
+            };
+            if !budget.admit(
+                &turn.id,
+                turn.client_turn_id.as_deref(),
+                turn.root_turn_id.as_deref(),
+                error_bytes,
+            ) {
+                match sort_direction {
+                    SortDirection::Asc => end = index,
+                    SortDirection::Desc => start = index + 1,
+                }
+                more = true;
+                break;
+            }
+        }
     }
     let (first, last) = match sort_direction {
         SortDirection::Asc => (start, end - 1),
@@ -7168,8 +7203,13 @@ fn build_thread_turns_page_response(
     } else {
         None
     };
-    let mut page =
-        paginate_thread_turns(turns, options.cursor, options.limit, options.sort_direction)?;
+    let mut page = paginate_thread_turns(
+        turns,
+        options.cursor,
+        options.limit,
+        options.sort_direction,
+        options.items_view,
+    )?;
     apply_thread_turns_items_view(&mut page.turns, options.items_view);
     Ok(ThreadTurnsListResponse {
         data: page.turns.into_iter().map(Into::into).collect(),
