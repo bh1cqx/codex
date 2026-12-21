@@ -12,14 +12,12 @@ use crate::session_archive_commands::SessionCommand;
 use crate::session_archive_commands::start_app_server_for_session_command;
 use crate::session_export_command::same_history_build;
 use crate::session_list_command::HistoryTimeRange;
+use codex_app_server_client::TypedRequestError;
 use codex_app_server_protocol::ClientRequest;
 use codex_app_server_protocol::SortDirection;
 use codex_app_server_protocol::ThreadHistoryMode;
 use codex_app_server_protocol::ThreadReadParams;
 use codex_app_server_protocol::ThreadStatus;
-use codex_app_server_protocol::ThreadTurnsListPage;
-use codex_app_server_protocol::ThreadTurnsListParams;
-use codex_app_server_protocol::TurnItemsView;
 use codex_app_server_protocol::TurnStatus;
 use codex_protocol::ThreadId;
 use codex_utils_home_dir::find_codex_home;
@@ -182,8 +180,15 @@ async fn visit_turn_headers<E: DeserializeOwned>(
     }
     // Old legacy cursors can skip repeated attempts across pages. Read one complete snapshot instead.
     if !legacy || same_build || !matches!(thread.status, ThreadStatus::Active { .. }) {
-        let complete =
-            read_pages(&mut server, id, direction, legacy, same_build, &mut output).await?;
+        let complete = read_pages(
+            &mut server,
+            id,
+            direction,
+            thread.history_mode,
+            same_build,
+            &mut output,
+        )
+        .await?;
         if !matches!(complete, TurnRead::LegacySnapshot) {
             return Ok(());
         }
@@ -284,10 +289,11 @@ pub(super) async fn read_pages<E: DeserializeOwned>(
     server: &mut AppServerSession,
     id: ThreadId,
     direction: SortDirection,
-    legacy: bool,
+    mode: ThreadHistoryMode,
     same_build: bool,
     output: &mut TurnOutput<'_, impl FnMut(SavedTurnRow, Option<E>) -> io::Result<ControlFlow<()>>>,
 ) -> Result<TurnRead> {
+    let legacy = mode == ThreadHistoryMode::Legacy;
     let mut cursor = None;
     let mut revision = None;
     let mut seen_cursors = HashSet::new();
@@ -300,32 +306,20 @@ pub(super) async fn read_pages<E: DeserializeOwned>(
             100
         };
         let response = server
-            .request_handle()
-            .request_typed::<ThreadTurnsListPage<Vec<TurnHeader<E>>>>(
-                ClientRequest::ThreadTurnsList {
-                    request_id: server.next_request_id(),
-                    params: ThreadTurnsListParams {
-                        thread_id: id.to_string(),
-                        cursor: cursor.clone(),
-                        limit: Some(limit),
-                        sort_direction: Some(direction),
-                        items_view: Some(TurnItemsView::NotLoaded),
-                        defer_images: false,
-                        omit_audio_data: false,
-                    },
-                },
-            )
+            .read_saved_turn_page::<TurnHeader<E>>(id, cursor.clone(), limit, direction, mode)
             .await;
         let page = match response {
-            Err(error) if legacy && cursor.is_none() && is_method_not_found(&error) => {
+            Err(error)
+                if legacy
+                    && cursor.is_none()
+                    && error
+                        .downcast_ref::<TypedRequestError>()
+                        .is_some_and(is_method_not_found) =>
+            {
                 return Ok(TurnRead::LegacySnapshot);
             }
             result => result.wrap_err("Could not list saved turns.")?,
         };
-        ensure!(
-            page.data.len() <= limit as usize,
-            "The server returned too many saved turns."
-        );
         if cursor.is_some() {
             ensure!(
                 page.items_revision == revision,
