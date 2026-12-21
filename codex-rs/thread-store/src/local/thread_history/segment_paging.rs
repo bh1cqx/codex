@@ -1,4 +1,5 @@
 use codex_protocol::ThreadId;
+use futures::TryStreamExt;
 use sqlx::FromRow;
 use sqlx::QueryBuilder;
 use sqlx::Row;
@@ -174,6 +175,7 @@ pub(super) async fn page_turn_rows(
 ) -> ThreadStoreResult<(SegmentPage<StoredTurnRow>, Option<String>, Option<bool>)> {
     let TurnReadOptions {
         include_sources: include_metadata,
+        mut header_budget,
         turn_id,
         ..
     } = options;
@@ -196,7 +198,8 @@ pub(super) async fn page_turn_rows(
         && matches!(items_view, StoredTurnItemsView::NotLoaded);
     let mut has_review_history = None;
     let mut segments = PageSegments::from_cursor(lineage, direction, cursor).await?;
-    while rows.len() <= page_size {
+    let mut page_size = page_size;
+    'pages: while rows.len() <= page_size {
         let Some(range) = segments.next().await? else {
             break;
         };
@@ -320,22 +323,36 @@ LEFT JOIN thread_items AS final_agent
                 .push(" ORDER BY page_turns.rollout_ordinal ")
                 .push(order);
         }
-        let segment_rows = query
-            .build()
-            .fetch_all(pool)
+        let mut segment_rows = query.build().fetch(pool);
+        while let Some(row) = segment_rows
+            .try_next()
             .await
-            .map_err(thread_history_error)?;
-        if read_revision && let Some(row) = segment_rows.first() {
-            items_revision = row.try_get("items_revision")?;
-            if review_boundary {
-                has_review_history = row.try_get("has_review_history")?;
+            .map_err(thread_history_error)?
+        {
+            if read_revision && rows.is_empty() {
+                items_revision = row.try_get("items_revision")?;
+                if review_boundary {
+                    has_review_history = row.try_get("has_review_history")?;
+                }
             }
+            if rows.len() < page_size
+                && let Some(budget) = &mut header_budget
+            {
+                let error: Option<&str> = row.try_get("error_json")?;
+                if !budget.admit(
+                    row.try_get("turn_id")?,
+                    row.try_get("client_turn_id")?,
+                    row.try_get("root_turn_id")?,
+                    error.unwrap_or_default().len(),
+                ) {
+                    // Keep one lookahead row. finish_page discards it before decoding.
+                    page_size = rows.len();
+                    rows.push((segment.rollout_id(), row));
+                    break 'pages;
+                }
+            }
+            rows.push((segment.rollout_id(), row));
         }
-        rows.extend(
-            segment_rows
-                .into_iter()
-                .map(|row| (segment.rollout_id(), row)),
-        );
         if turn_id.is_some() && !rows.is_empty() {
             break;
         }
