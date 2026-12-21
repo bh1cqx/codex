@@ -14,6 +14,7 @@ use crate::protocol::v2::TurnItemsView;
 use crate::protocol::v2::TurnStartedNotification;
 use crate::protocol::v2::TurnStatus;
 use std::collections::HashSet;
+use std::mem::discriminant;
 
 // Keep the same amount of command output and truncation marker as codex-apps
 // so reconnecting doesn't change what the user sees.
@@ -90,6 +91,12 @@ impl LiveThreadProjection {
                 {
                     self.reset();
                 }
+            }
+            ServerNotification::TurnPlanUpdated(plan) => {
+                self.record_turn_update(&plan.turn_id, notification);
+            }
+            ServerNotification::TurnDiffUpdated(diff) => {
+                self.record_turn_update(&diff.turn_id, notification);
             }
             ServerNotification::ItemStarted(notification) => {
                 self.upsert_item(
@@ -205,6 +212,28 @@ impl LiveThreadProjection {
         Some(snapshot(&turn.turn, view))
     }
 
+    /// Replays the latest plan and diff when the response includes their running turn in full.
+    pub fn updates_for_resume<'a>(
+        &self,
+        mut returned_turns: impl Iterator<Item = &'a Turn>,
+    ) -> Vec<ServerNotification> {
+        let Some(live) = &self.current_turn else {
+            return Vec::new();
+        };
+        if !live.updates.is_empty()
+            && live.turn.id == live.event_turn_id
+            && returned_turns.any(|turn| {
+                turn.id == live.event_turn_id
+                    && turn.status == TurnStatus::InProgress
+                    && turn.items_view == TurnItemsView::Full
+            })
+        {
+            live.updates.clone()
+        } else {
+            Vec::new()
+        }
+    }
+
     /// Empty text alone cannot distinguish an evicted message from an empty model response.
     pub fn evicted_agent_message_ids(&self) -> HashSet<String> {
         self.current_turn
@@ -273,6 +302,19 @@ impl LiveThreadProjection {
         }
     }
 
+    fn record_turn_update(&mut self, turn_id: &str, update: &ServerNotification) {
+        if self.retention != ItemRetention::InProgressOnly
+            && let Some(turn) = self
+                .current_turn
+                .as_mut()
+                .filter(|turn| turn.event_turn_id == turn_id)
+        {
+            turn.updates
+                .retain(|previous| discriminant(previous) != discriminant(update));
+            turn.updates.push(update.clone());
+        }
+    }
+
     fn upsert_item(&mut self, turn_id: &str, item: &ThreadItem, completed: bool) {
         if let Some(turn) = self
             .current_turn
@@ -303,6 +345,7 @@ struct LiveTurn {
     thread_id: String,
     event_turn_id: String,
     turn: Turn,
+    updates: Vec<ServerNotification>,
     item_index: TurnItemIndex,
     evictable_agent_message_id: Option<String>,
     evicted_agent_message_ids: HashSet<String>,
@@ -332,6 +375,7 @@ impl LiveTurn {
             thread_id: notification.thread_id.clone(),
             event_turn_id: event_turn_id.to_owned(),
             turn,
+            updates: Vec::new(),
             item_index: TurnItemIndex::default(),
             evictable_agent_message_id: None,
             evicted_agent_message_ids: HashSet::new(),
