@@ -2636,7 +2636,7 @@ function foldIndexedPart(part) {
   return (newerLowercase.get(part) ?? part).toUpperCase();
 }
 
-function foldIndexedText(text) {
+export function foldIndexedText(text) {
   if (!/[a-z]|[^\x00-\x7f]/.test(text)) return text;
   // An older browser can classify a character in the newer case tables as unassigned.
   return text.replace(/[\x00-\x7f]+|[\p{Cased}\p{Unassigned}]/gu, foldIndexedPart);
