@@ -22,9 +22,9 @@ const latest = {
     patch(paths[1], `check${needle}()`, "validate()") +
     patch(paths[2], "old()", `check${needle.toUpperCase()}()`) +
     patch(longFile, longQuery, longQuery.toLowerCase()) +
-    patch("second.txt", "Before AbCdEf", "After abcdef") +
+    patch("second.txt", "Before AbCdEf Fee=0 Fee=1 fee=0 fee=1", "After abcdef") +
     "diff --git a/rates.txt b/rates.txt\n@@ -8,2 +10,3 @@ base_surcharge\n" +
-    " surcharge率 unchanged\n-surcharge retired\n+SURCHARGE active\n+surcharge pending\n" +
+    " surcharge率 unchanged\n-surcharge retired\n+SURCHARGE active\n+surcharge pending FEE=0 FEE=1\n" +
     "diff --git a/raw.txt b/raw.txt\n+surcharge unclassified\n",
 };
 const older = {
@@ -227,6 +227,29 @@ async function check(browser, phone) {
     assert.equal(await matchCase.isChecked(), false);
     assert.equal(await wholeWords.isChecked(), false);
     assert.equal(await lineScope.inputValue(), "all");
+    await query.fill("fee=");
+    await query.press("Enter");
+    await query.fill("fee=0");
+    await hit("second.txt", "fee=0", "oldLine", 12, "2 of 3");
+    await query.fill("fee=");
+    await query.press("Enter");
+    await query.fill("fee=00");
+    await panel.getByText("No matches", { exact: true }).waitFor();
+    await query.fill("fee=0");
+    await hit("rates.txt", "FEE=0", "newLine", 12, "3 of 3");
+    await query.fill("fee=");
+    await query.press("Enter");
+    await query.fill("fee=0");
+    await hit("second.txt", "Fee=0", "oldLine", 12, "1 of 3");
+    await query.fill("t");
+    await searchLines("Added lines");
+    await toggle(perFile);
+    await query.press("Enter");
+    await hit(paths[1], "t", "newLine", 30, "2 of 4 files · raw patches skipped");
+    await searchLines("Removed lines");
+    await hit("rates.txt", "t", "oldLine", 9, "2 of 2 files · raw patches skipped", lineScope);
+    await toggle(perFile);
+    await searchLines("All lines");
     await query.fill("surcharge");
     await panel.getByText("1 of 6", { exact: true }).waitFor();
     await query.press("Shift+Enter");
@@ -259,7 +282,7 @@ async function check(browser, phone) {
     await query.press("Enter");
     await hit("rates.txt", "SURCHARGE", "newLine", 11, "2 of 3 · raw patches skipped");
     await toggle(matchCase);
-    await hit("rates.txt", "surcharge", "oldLine", 9, "1 of 2 · raw patches skipped", matchCase);
+    await hit("rates.txt", "surcharge", "newLine", 12, "2 of 2 · raw patches skipped", matchCase);
     await query.fill("SurCharge");
     await panel.getByText("No matches · raw patches skipped", { exact: true }).waitFor();
     assert(await panel.locator("#diff-find-next").isDisabled());
