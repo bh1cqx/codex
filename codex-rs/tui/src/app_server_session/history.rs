@@ -26,6 +26,7 @@ use codex_app_server_protocol::ThreadItemsListResponse;
 use codex_app_server_protocol::ThreadRevertParams;
 use codex_app_server_protocol::ThreadRevertResponse;
 use codex_app_server_protocol::ThreadStatus;
+use codex_app_server_protocol::ThreadTurnStartRange;
 use codex_app_server_protocol::ThreadTurnsListPage;
 use codex_app_server_protocol::ThreadTurnsListParams;
 use codex_app_server_protocol::Turn;
@@ -43,6 +44,28 @@ pub(crate) const INITIAL_HISTORY_TURN_LIMIT: u32 = 5;
 const HISTORY_TURN_PAGE_LIMIT: u32 = 100;
 pub(crate) const HISTORY_ITEM_PAGE_LIMIT: u32 = 100;
 pub(crate) const HISTORY_ITEM_SCAN_LIMIT: usize = 4 * HISTORY_ITEM_PAGE_LIMIT as usize;
+
+#[derive(Clone, Copy)]
+pub(crate) struct TurnPageQuery {
+    pub(crate) direction: SortDirection,
+    pub(crate) started_at_range: Option<ThreadTurnStartRange>,
+}
+
+impl TurnPageQuery {
+    pub(crate) fn matches_start(self, started_at: Option<i64>) -> bool {
+        self.started_at_range
+            .is_none_or(|range| range.matches(started_at))
+    }
+}
+
+impl From<SortDirection> for TurnPageQuery {
+    fn from(direction: SortDirection) -> Self {
+        Self {
+            direction,
+            started_at_range: None,
+        }
+    }
+}
 
 pub(super) struct SavedTurnPaging {
     target: AppServerTarget,
@@ -635,7 +658,7 @@ impl AppServerSession {
         id: ThreadId,
         cursor: Option<String>,
         requested: u32,
-        direction: SortDirection,
+        mut query: TurnPageQuery,
         mode: ThreadHistoryMode,
         errors: TurnErrorProjection<'_>,
     ) -> Result<ThreadTurnsListPage<Vec<Row>>> {
@@ -646,6 +669,9 @@ impl AppServerSession {
         };
         if let Some(paging) = &self.saved_turn_paging {
             field = field.filter(|name| !paging.unsupported_fields.contains(name));
+            if paging.unsupported_fields.contains("startedAtRange") {
+                query.started_at_range = None;
+            }
         }
         let without_duration = |filter: &codex_app_server_protocol::ThreadTurnErrorFilter| {
             let mut filter = filter.clone();
@@ -677,7 +703,7 @@ impl AppServerSession {
                     cursor.clone(),
                     limit,
                     TurnItemsView::NotLoaded,
-                    direction,
+                    query,
                     projection,
                 )
                 .await
@@ -697,6 +723,11 @@ impl AppServerSession {
             {
                 compatible = Some(without_duration(filter));
                 Some("minDurationMs")
+            } else if query.started_at_range.is_some()
+                && super::rejects_field(&error, "startedAtRange")
+            {
+                query.started_at_range = None;
+                Some("startedAtRange")
             } else if let Some(name) = field
                 && super::rejects_field(&error, name)
             {
@@ -751,7 +782,7 @@ impl AppServerSession {
                 cursor,
                 1,
                 TurnItemsView::NotLoaded,
-                direction,
+                direction.into(),
                 TurnErrorProjection::Omit,
             )
             .await;
@@ -802,7 +833,7 @@ impl AppServerSession {
             cursor,
             limit,
             items_view,
-            SortDirection::Desc,
+            SortDirection::Desc.into(),
             TurnErrorProjection::All,
         )
     }
@@ -813,7 +844,7 @@ impl AppServerSession {
         cursor: Option<String>,
         limit: u32,
         items_view: TurnItemsView,
-        direction: SortDirection,
+        query: TurnPageQuery,
         errors: TurnErrorProjection<'_>,
     ) -> impl Future<Output = Result<T>> + use<T> {
         let omit_errors = matches!(errors, TurnErrorProjection::Omit);
@@ -833,10 +864,10 @@ impl AppServerSession {
                         omit_audio_data: false,
                         omit_errors,
                         error_filter,
-                        started_at_range: None,
+                        started_at_range: query.started_at_range,
                         cursor,
                         limit: Some(limit),
-                        sort_direction: Some(direction),
+                        sort_direction: Some(query.direction),
                         items_view: Some(items_view),
                     },
                 })
