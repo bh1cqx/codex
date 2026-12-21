@@ -3940,6 +3940,7 @@ impl ThreadRequestProcessor {
             omit_audio_data,
             omit_errors,
             error_filter,
+            started_at_range: _,
             cursor,
             limit,
             sort_direction,
