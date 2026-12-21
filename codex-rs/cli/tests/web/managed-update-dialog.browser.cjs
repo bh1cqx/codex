@@ -1,0 +1,83 @@
+const assert = require("node:assert/strict");
+const { chromium, expect, webkit } = require("playwright/test");
+const { fixture, origin } = require("./row-actions.browser.cjs");
+
+const id = "00000000-0000-4000-8000-000000000082";
+const notice = "Web update pending. Finish here and close this dialog to continue.";
+
+async function check(browser, touch) {
+  const page = await browser.newPage({
+    viewport: { width: touch ? 360 : 1200, height: touch ? 700 : 800 },
+    hasTouch: touch,
+    isMobile: touch,
+  });
+  const errors = [], ballots = [];
+  let peer;
+  page.on("pageerror", error => errors.push(error.message));
+  try {
+    await fixture([id], request => {
+      if (request.method === "initialize") peer = request.peer;
+      if (request.method !== "thread/resume" && request.method !== "thread/read") return false;
+      request.peer.send(JSON.stringify({ id: request.id, result: {
+        thread: { id, name: "Field survey", cwd: "/project", source: "cli", ephemeral: false,
+          historyMode: "paginated", canAcceptDirectInput: true, status: { type: "idle" } },
+        initialTurnsPage: { data: [{
+          id: "survey", status: "completed", itemsView: "full", items: [
+            { id: "question", type: "userMessage", content: [{type:"text",text:"Inspect basalt"}] },
+            { id: "answer", type: "agentMessage", text: "One sample recorded." },
+          ],
+        }], nextCursor: null },
+      }}));
+      return true;
+    }, origin, (method, params) => {
+      if (method.startsWith("web/restart/")) ballots.push({ method, ...params });
+    })(page);
+    await page.goto(origin + "/?thread=" + id + "#token=test");
+    await page.getByText("One sample recorded.", {exact:true}).waitFor();
+    const open = async () => {
+      const hit = locator => touch ? locator.tap() : locator.click();
+      await hit(page.locator("#thread-actions"));
+      await hit(page.getByRole("menuitem", { name: "Turn outline", exact: true }));
+    };
+    const check = round => peer.send(JSON.stringify({ method: "web/restart/check", params: {round} }));
+    const until = (method, round) => expect.poll(() => ballots.some(m => m.method === method && m.round === round)).toBe(true);
+    await open();
+    const outline = page.getByRole("dialog", { name: "Turn outline" });
+    const focused = await page.evaluate(() => document.activeElement.id);
+    check(1);
+    await until("web/restart/vote", 1);
+    const status = outline.getByRole("status").filter({hasText: notice});
+    await expect(status).toBeVisible();
+    assert.equal(await page.evaluate(() => document.activeElement.id), focused);
+    const box = await status.boundingBox();
+    assert(box.y >= 0 && box.x >= 0 && box.x + box.width <= (touch ? 360 : 1200));
+    await page.evaluate(() => {
+      const child = document.createElement("dialog");
+      child.setAttribute("aria-label", "Item details");
+      child.innerHTML = "<button>Close details</button>";
+      child.querySelector("button").onclick = () => child.close();
+      child.addEventListener("close", () => child.remove(), {once:true});
+      document.body.append(child);
+      child.showModal();
+    });
+    const inner = page.getByRole("dialog", {name:"Item details"});
+    await expect(inner.getByRole("status").filter({hasText:notice})).toBeVisible();
+    await inner.getByRole("button").click();
+    await expect(status).toBeVisible();
+    assert(!ballots.some(m => m.method === "web/restart/retry"));
+    await page.keyboard.press("Escape");
+    await until("web/restart/retry", 1);
+    await expect(page.locator("#web-restart-waiting")).toBeHidden();
+    assert.deepEqual(ballots.filter(m => m.method === "web/restart/retry").map(m => m.round), [1]);
+    check(2);
+    await until("web/restart/vote", 2);
+    assert.deepEqual(ballots.filter(m => m.method === "web/restart/vote").map(m => m.ready), [false,true]);
+    assert.deepEqual(errors, []);
+  } finally { await page.close(); }
+}
+
+(async () => {
+  const browser = await (process.argv.includes("--webkit") ? webkit : chromium).launch();
+  try { for (const touch of [false,true]) await check(browser, touch); }
+  finally { await browser.close(); }
+})().catch(error => { console.error(error); process.exitCode = 1; });
