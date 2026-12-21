@@ -2038,14 +2038,17 @@
           Last active
         </button>
       </div>
-      <label id="navigator-author" hidden
-        >Author
-        <select>
-          <option value="all">Everyone</option>
-          <option value="userMessage">You</option>
-          <option value="agentMessage">Codex</option>
-        </select></label
-      >
+      <div id="navigator-message-options" role="group" aria-label="Message search options" hidden>
+        <label id="navigator-author">Author
+          <select>
+            <option value="all">Everyone</option>
+            <option value="userMessage">You</option>
+            <option value="agentMessage">Codex</option>
+          </select>
+        </label>
+        <label><input id="navigator-match-case" type="checkbox" /> Match case</label>
+        <label><input id="navigator-whole-words" type="checkbox" /> Whole words</label>
+      </div>
       <label id="navigator-outcome" hidden>Outcome
         <select aria-label="Outcome" aria-controls="navigator-list">
           <option value="">All outcomes</option>
