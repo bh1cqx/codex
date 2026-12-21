@@ -94,6 +94,10 @@ pub(crate) struct ListOptions {
     #[arg(long)]
     oldest_first: bool,
 
+    /// Write one saved session UUID per line in listing order.
+    #[arg(long, conflicts_with_all = ["json", "jsonl", "count"])]
+    ids: bool,
+
     #[command(flatten)]
     output: HistoryOutputOptions,
 }
@@ -131,6 +135,14 @@ pub(crate) async fn run(
         sources: &list.sources,
     };
     let stdout = std::io::stdout();
+    if list.ids {
+        return scope
+            .visit_ids(query, limit, options, |id| {
+                stream_result(writeln!(stdout.lock(), "{id}"))
+            })
+            .await
+            .map_err(|err| anyhow::anyhow!("{err:#}"));
+    }
     if list.output.jsonl && !list.output.count {
         return scope
             .visit(query, limit, options, |row| {
