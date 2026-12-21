@@ -726,6 +726,13 @@ async function repeatedAttempts(browser) {
     assert.equal(await popup.locator('[aria-selected="true"] strong').innerText(), expected);
     await search.press("Enter");
     await checkFocus();
+    const attemptId = await page.locator("#messages .message:focus").getAttribute("data-turn-id");
+    const escapedId = await page.evaluate(id => CSS.escape(id), attemptId);
+    const action = page.locator(`.turn-recap[data-turn-id=${escapedId}]`).getByRole("button", { name: "Search this turn" });
+    await action.click();
+    await search.fill("Cobalt");
+    await results.filter({ hasText: expected }).waitFor();
+    assert.equal(await popup.locator(".navigator-option").count(), 1);
   } finally {
     await page.close();
   }
@@ -1167,6 +1174,92 @@ async function selectionFromHeader(browser, phone) {
   }
 }
 
+async function scopedTurnSearch(browser, phone) {
+  const context = await browser.newContext({
+    viewport: { width: phone ? 390 : 1240, height: 830 }, hasTouch: phone, isMobile: phone,
+  });
+  const page = await context.newPage();
+  page.setDefaultTimeout(6500);
+  const owner = first;
+  const selectedTurn = { ...turn("target", "Amber target reply"), items: [
+    { type: "userMessage", id: "prompt", content: [{ type: "text", text: "Amber target prompt" }] },
+    { type: "agentMessage", id: "answer", text: "Amber target reply" },
+  ] };
+  const otherTurn = turn("elsewhere", "Amber outside this turn");
+  const hit = (t, itemId, snippet, role) => ({
+    turnId: t.id, itemId, turnCursor: "at-" + t.id, snippet, role, snippetMatchRange: { start: 0, end: 5 },
+  });
+  const outside = hit(otherTurn, otherTurn.items[0].id, otherTurn.items[0].text, "assistant");
+  const prompt = hit(selectedTurn, "prompt", "Amber target prompt", "user");
+  const answer = hit(selectedTurn, "answer", "Amber target reply", "assistant");
+  const requests = [];
+  let socket, fail = true, incorrectReceipt = false, offline = false;
+  try {
+    await fixture([owner.id], ({ id, method, params, peer }) => {
+      const send = result => peer.send(JSON.stringify({ id, result }));
+      if (offline && method === "initialize") { peer.close(); return true; }
+      if (method === "thread/read" || method === "thread/resume") {
+        socket = peer;
+        send({ thread: owner, initialTurnsPage: { data: [otherTurn, selectedTurn], nextCursor: null } });
+      } else if (method === "thread/searchOccurrences") {
+        requests.push({ ...params });
+        if (incorrectReceipt) send({ appliedTurnId: "elsewhere", data: [outside], nextCursor: null });
+        else if (params.role === "user") send({ appliedTurnId: "target", data: [prompt], nextCursor: null });
+        else if (!params.cursor) send({ data: [outside], nextCursor: "skip" });
+        else if (params.cursor === "skip") send({ data: [outside, answer], nextCursor: "more" });
+        else if (fail) {
+          fail = false;
+          peer.send(JSON.stringify({ id, error: { code: -32000, message: "Temporarily unreadable page" } }));
+        } else send({ data: [prompt, outside], nextCursor: null });
+      } else return false;
+      return true;
+    })(page);
+    const activate = node => phone ? node.tap() : node.click();
+    await page.goto(origin + "/?thread=" + owner.id + "#token=test");
+    const find = id => page.locator(`.turn-recap[data-turn-id="${id}"]`).getByRole("button", { name: "Search this turn" });
+    const dialog = page.locator("#navigator"), input = dialog.locator("#navigator-search");
+    const results = dialog.locator(".navigator-option");
+    await activate(find("target"));
+    await dialog.getByRole("heading", { name: "Search this turn" }).waitFor();
+    await input.fill("Amber");
+    await results.filter({ hasText: "target reply" }).waitFor();
+    assert.equal(await results.count(), 1);
+    assert.deepEqual(requests.map(p => [p.turnId, p.cursor]), [["target", null], ["target", "skip"]]);
+    await activate(dialog.getByRole("button", { name: "More matches" }));
+    await activate(dialog.getByRole("button", { name: "Retry more matches" }));
+    await results.filter({ hasText: "target prompt" }).waitFor();
+    assert.equal(await results.count(), 2);
+    assert.equal(await results.filter({ hasText: "outside" }).count(), 0);
+    const author = dialog.locator("#navigator-author select");
+    await author.selectOption("userMessage");
+    await dialog.getByText("Amber target prompt", { exact: true }).waitFor();
+    await activate(results.filter({ hasText: "target prompt" }));
+    await dialog.waitFor({ state: "hidden" });
+    await activate(find("target"));
+    assert.equal(await input.inputValue(), "Amber");
+    assert.equal(await author.inputValue(), "userMessage");
+    assert.equal(await results.count(), 1);
+    incorrectReceipt = true;
+    await author.selectOption("all");
+    await dialog.getByText(/invalid turn search page/).waitFor();
+    assert.equal(await results.filter({ hasText: "outside" }).count(), 0);
+    await dialog.getByRole("button", { name: "Search again" }).waitFor();
+    await input.press("Escape");
+    assert(requests.every(p => p.turnId === "target"));
+    const knownRequests = requests.length;
+    offline = true;
+    socket.close();
+    await page.locator("#connection").filter({ hasText: /Reconnect|Offline/i }).waitFor();
+    await activate(find("elsewhere"));
+    await input.fill("Amber");
+    await results.filter({ hasText: "outside this turn" }).waitFor();
+    assert.equal(await results.count(), 1);
+    assert.equal(requests.length, knownRequests);
+  } finally {
+    await context.close();
+  }
+}
+
 (async () => {
   const browser = await (
     process.argv.includes("--webkit") ? webkit : chromium
@@ -1177,6 +1270,7 @@ async function selectionFromHeader(browser, phone) {
     await repeatedAttempts(browser);
     await reopenOfflineSearch(browser);
     for (const phone of [false, true]) {
+      await scopedTurnSearch(browser, phone);
       await check(browser, phone);
       await selectionFromHeader(browser, phone);
     }
