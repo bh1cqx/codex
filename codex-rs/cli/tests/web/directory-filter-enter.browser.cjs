@@ -5,8 +5,9 @@ const { fixture, origin } = require("./row-actions.browser.cjs");
 async function check(browser, width, touch) {
   const page = await browser.newPage({ viewport: {width,height:760}, hasTouch:touch, isMobile:touch });
   const root = "/workspace", composed = "Café", decomposed = "Cafe\u0301";
+  const street = "Straße", alternate = "Strasse", month = "Μαΐου", decomposedMonth = month.normalize("NFD");
   const entries = [...Array.from({length:130}, (_, i) => `Earlier ${i} target`), "target", "Invoice draft",
-    "Planning", "Planning notes", "REPORT", "Report", "report details", "Group alpha", "Group beta", composed, decomposed, "Moving folder"].sort();
+    "Planning", "Planning notes", "REPORT", "Report", "report details", "Group alpha", "Group beta", composed, decomposed, street, alternate, month, decomposedMonth, "Moving folder"].sort();
   const reads = [], writes = [], errors = [];
   let moved = false;
   const picker = page.locator("#host-directory-dialog"), filter = picker.getByRole("searchbox",{name:"Filter folders"});
@@ -66,6 +67,16 @@ async function check(browser, width, touch) {
     await filter.fill("report"); await filter.press("Enter");
     await expect(folders.getByRole("button",{name:"REPORT",exact:true})).toBeFocused();
     assert.equal(reads.length, beforeChoice);
+    for (const [query, first, other] of [["STRASSE", street, alternate], [month.toUpperCase(), month, decomposedMonth]]) {
+      const start = reads.length;
+      await filter.fill(query); await expect(rows).toHaveCount(2); await filter.press("Enter");
+      await expect(address).toHaveText(root); await expect(picker.getByRole("status")).toHaveText("Choose a matching folder to open.");
+      assert.equal(reads.length, start);
+      await hit(folders.getByRole("button", {name:other,exact:true})); await ready(root + "/" + other);
+      await hit(picker.getByRole("button",{name:"Back to previous folder",exact:true})); await ready(root);
+      await expect(filter).toHaveValue(query); await expect(folders.getByRole("button", {name:other,exact:true})).toBeFocused();
+      await open(first, first); await hit(up); await ready(root);
+    }
     await open("Report", "Report"); await hit(up); await ready(root);
     await open(decomposed, decomposed); await hit(up); await ready(root);
     await filter.fill("Moving"); await expect(rows).toHaveCount(1); moved = true;
