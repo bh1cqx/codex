@@ -7,6 +7,15 @@
     },
     "FileUpdateChange": {
       "properties": {
+        "appliedOrder": {
+          "description": "Zero-based position in the patch when the completed item's execution order is known.",
+          "format": "uint32",
+          "minimum": 0.0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
         "diff": {
           "type": "string"
         },

@@ -93,7 +93,12 @@ pub fn build_file_change_begin_item(payload: &PatchApplyBeginEvent) -> ThreadIte
 pub fn build_file_change_end_item(payload: &PatchApplyEndEvent) -> ThreadItemPayload {
     ThreadItemPayload::FileChange {
         id: payload.call_id.clone(),
-        changes: convert_patch_changes(&payload.changes, payload.environment_cwd.as_ref()),
+        changes: completed_patch_changes(
+            &payload.changes,
+            payload.environment_cwd.as_ref(),
+            (payload.status == codex_protocol::protocol::PatchApplyStatus::Completed)
+                .then_some(payload.stdout.as_str()),
+        ),
         status: (&payload.status).into(),
     }
 }
@@ -359,6 +364,7 @@ pub fn convert_patch_changes(
     let mut converted: Vec<FileUpdateChange> = changes
         .iter()
         .map(|(path, change)| FileUpdateChange {
+            applied_order: None,
             path: path.as_ref().to_string_lossy().into_owned(),
             path_uri: qualify(path.as_ref()),
             kind: match change {
@@ -374,6 +380,68 @@ pub fn convert_patch_changes(
         .collect();
     converted.sort_by(|a, b| a.path.cmp(&b.path));
     converted
+}
+
+pub(crate) fn completed_patch_changes(
+    changes: &HashMap<impl AsRef<Path>, FileChange>,
+    environment_cwd: Option<&RegisteredPath>,
+    stdout: Option<&str>,
+) -> Vec<FileUpdateChange> {
+    let mut files = convert_patch_changes(changes, environment_cwd);
+    if let Some(order) =
+        stdout.and_then(|summary| applied_update_order(&files, environment_cwd, summary))
+    {
+        for (step, index) in order.into_iter().enumerate() {
+            files[index].applied_order = u32::try_from(step).ok();
+        }
+    }
+    files
+}
+
+// apply_patch prints modified destinations in execution order. Additions and deletions are grouped separately.
+fn applied_update_order(
+    files: &[FileUpdateChange],
+    cwd: Option<&RegisteredPath>,
+    stdout: &str,
+) -> Option<Vec<usize>> {
+    if files.len() < 2
+        || u32::try_from(files.len()).is_err()
+        || !files.iter().any(|change| change.move_path().is_some())
+    {
+        return None;
+    }
+    let mut lines = stdout.lines();
+    if lines.next()? != "Success. Updated the following files:" {
+        return None;
+    }
+    let key = |path: &str| match cwd {
+        Some(cwd) => Some(cwd.path.join(path).ok()?.to_string()),
+        None => Some(path.to_owned()),
+    };
+    let mut destinations = HashMap::with_capacity(files.len());
+    for (index, change) in files.iter().enumerate() {
+        let PatchChangeKind::Update { move_path, .. } = &change.kind else {
+            return None;
+        };
+        let path = match move_path {
+            Some(path) => path.to_str()?,
+            None => &change.path,
+        };
+        if path.contains(['\r', '\n']) || change.path.contains(['\r', '\n']) {
+            return None;
+        }
+        let key = key(path)?;
+        if destinations.insert(key, index).is_some() {
+            return None;
+        }
+    }
+    let mut order = Vec::with_capacity(files.len());
+    for line in lines {
+        let path = line.strip_prefix("M ")?;
+        let key = key(path)?;
+        order.push(destinations.remove(&key)?);
+    }
+    destinations.is_empty().then_some(order)
 }
 
 // Legacy clients display the destination as part of the diff.
