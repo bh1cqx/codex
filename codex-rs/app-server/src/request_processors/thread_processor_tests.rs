@@ -606,6 +606,81 @@ mod thread_processor_behavior_tests {
     }
 
     #[test]
+    fn scoped_legacy_occurrences_keep_repeated_attempt_anchors_and_bind_the_cursor() -> Result<()> {
+        let id = " old/É ' ";
+        let turn = |id: &str, number: i64| -> Result<Turn> {
+            Ok(serde_json::from_value(json!({
+                "id":id, "status":"completed", "startedAt":number,
+                "items":[{"type":"agentMessage","id":format!("answer-{number}"),"text":"😀 Straße","phase":"final_answer"}]
+            }))?)
+        };
+        let turns = [turn(id, 1)?, turn("other", 2)?, turn(id, 3)?];
+        let anchor = |i| Ok(serialize_thread_turns_cursor(&turns, i, true).unwrap());
+        let all = StoreSearchThreadOccurrencesParams {
+            thread_id: ThreadId::new(),
+            turn_id: None,
+            search_term: "strasse".into(),
+            role: None,
+            cursor: None,
+            page_size: 10,
+        };
+        for order in [
+            codex_thread_store::SortDirection::Asc,
+            codex_thread_store::SortDirection::Desc,
+        ] {
+            let list = |q: &StoreSearchThreadOccurrencesParams| {
+                codex_thread_store::search_legacy_turn_occurrences_in_order(
+                    &turns, q, order, anchor,
+                )
+            };
+            let count = |q: &StoreSearchThreadOccurrencesParams| {
+                codex_thread_store::count_legacy_turn_occurrences_in_order(&turns, q, order, anchor)
+            };
+            let reference = list(&all)?;
+            assert!(reference.applied_turn_id.is_none());
+            let expected = reference
+                .items
+                .into_iter()
+                .filter(|r| r.turn_id == id)
+                .collect::<Vec<_>>();
+            assert_eq!(expected.len(), 2);
+            assert_ne!(expected[0].turn_cursor, expected[1].turn_cursor);
+            let mut scoped = StoreSearchThreadOccurrencesParams {
+                turn_id: Some(id.into()),
+                page_size: 1,
+                ..all.clone()
+            };
+            let page = list(&scoped)?;
+            let counted = count(&scoped)?;
+            assert_eq!(page.items, expected[..1]);
+            assert_eq!(page.items[0].snippet_match_range.start, 3);
+            assert_eq!(page.applied_turn_id.as_deref(), Some(id));
+            assert_eq!(counted.applied_turn_id, page.applied_turn_id);
+            assert_eq!(counted.next_cursor, page.next_cursor);
+            scoped.cursor = Some(counted.next_cursor.unwrap());
+            assert_eq!(list(&scoped)?.items, expected[1..]);
+            let foreign = StoreSearchThreadOccurrencesParams {
+                turn_id: None,
+                ..scoped.clone()
+            };
+            assert!(matches!(
+                list(&foreign),
+                Err(ThreadStoreError::InvalidRequest { .. })
+            ));
+            scoped.turn_id = Some(id.trim().into());
+            assert!(matches!(
+                count(&scoped),
+                Err(ThreadStoreError::InvalidRequest { .. })
+            ));
+            scoped.cursor = None;
+            let empty = count(&scoped)?;
+            assert_eq!(empty.applied_turn_id.as_deref(), Some(id.trim()));
+            assert_eq!((empty.count, empty.next_cursor), (0, None));
+        }
+        Ok(())
+    }
+
+    #[test]
     fn legacy_occurrences_page_visible_messages_and_open_the_exact_attempt() -> Result<()> {
         use codex_app_server_protocol::ThreadSearchRole;
 
@@ -631,6 +706,7 @@ mod thread_processor_behavior_tests {
         ];
         let mut params = StoreSearchThreadOccurrencesParams {
             thread_id: ThreadId::new(),
+            turn_id: None,
             search_term: "strasse".into(),
             role: None,
             cursor: None,
