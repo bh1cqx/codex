@@ -215,6 +215,167 @@ async fn invalid_count_continuations_and_late_errors_do_not_return_a_total() -> 
 }
 
 #[tokio::test]
+async fn newest_first_replays_only_the_unwritten_tail_after_a_method_or_role_downgrade()
+-> Result<()> {
+    let unknown = || {
+        error(
+            -32600,
+            "Invalid request: unknown variant `thread/searchOccurrences/reverse`",
+        )
+    };
+    for (late, changed, rejection) in [
+        (false, false, unknown()),
+        (true, false, unknown()),
+        (true, false, error(-32602, "unknown field `role`")),
+        (true, true, unknown()),
+    ] {
+        let (mut server, mut requests) = server();
+        let role = Some(ThreadSearchRole::Assistant);
+        let worker = tokio::spawn(async move {
+            if late {
+                let req = requests.recv().await.unwrap();
+                let CloudOperation::Request(call) = req.operation else {
+                    panic!("expected search")
+                };
+                let ClientRequest::ThreadSearchOccurrencesReverse { params, .. } = *call else {
+                    panic!("expected reverse search")
+                };
+                assert_eq!(
+                    (params.cursor, params.role, params.limit),
+                    (None, role, Some(3))
+                );
+                req.response
+                    .send(Ok(Ok(
+                        json!({"data":[occurrence("four", role)],"nextCursor":"reverse"}),
+                    )))
+                    .unwrap();
+            }
+            let req = requests.recv().await.unwrap();
+            let CloudOperation::Request(call) = req.operation else {
+                panic!("expected search")
+            };
+            let ClientRequest::ThreadSearchOccurrencesReverse { params, .. } = *call else {
+                panic!("expected reverse search")
+            };
+            assert_eq!(params.cursor.as_deref(), late.then_some("reverse"));
+            assert_eq!(params.role, role);
+            req.response.send(Ok(Err(rejection))).unwrap();
+
+            let last = if changed { "replacement" } else { "four" };
+            for (cursor, hits, next) in [
+                (
+                    None,
+                    vec![
+                        occurrence("one", role),
+                        occurrence("twice", role),
+                        occurrence("twice", role),
+                    ],
+                    Some("forward"),
+                ),
+                (
+                    Some("forward"),
+                    vec![
+                        occurrence(last, role),
+                        occurrence("user", Some(ThreadSearchRole::User)),
+                    ],
+                    None,
+                ),
+            ] {
+                let req = requests.recv().await.unwrap();
+                let CloudOperation::Request(call) = req.operation else {
+                    panic!("expected search")
+                };
+                let ClientRequest::ThreadSearchOccurrences { params, .. } = *call else {
+                    panic!("expected forward search")
+                };
+                assert_eq!(
+                    (params.cursor.as_deref(), params.role, params.limit),
+                    (cursor, role, Some(100))
+                );
+                req.response
+                    .send(Ok(Ok(json!({"data":hits,"nextCursor":next}))))
+                    .unwrap();
+            }
+        });
+        let mut ids = Vec::new();
+        let result = ordered_pages(
+            &mut server,
+            "session",
+            "tide",
+            role,
+            SortDirection::Desc,
+            3,
+            ThreadHistoryMode::Paginated,
+            |hit| {
+                ids.push(hit.item_id);
+                Ok(ControlFlow::Continue(()))
+            },
+        )
+        .await;
+        if changed {
+            let err = result.unwrap_err();
+            assert!(err.to_string().contains("results changed"), "{err:#}");
+            assert_eq!(ids, ["four"]);
+        } else {
+            assert_eq!(result?, 3);
+            assert_eq!(ids, ["four", "twice", "twice"]);
+        }
+        worker.await?;
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn newest_first_filters_unscoped_reverse_pages_and_can_stop_before_a_continuation()
+-> Result<()> {
+    let (mut server, mut requests) = server();
+    let worker = tokio::spawn(async move {
+        for (role, limit) in [(Some(ThreadSearchRole::Assistant), 2), (None, 100)] {
+            let req = requests.recv().await.unwrap();
+            let CloudOperation::Request(call) = req.operation else {
+                panic!("expected search")
+            };
+            let ClientRequest::ThreadSearchOccurrencesReverse { params, .. } = *call else {
+                panic!("expected reverse search")
+            };
+            assert_eq!(
+                (params.cursor, params.role, params.limit),
+                (None, role, Some(limit))
+            );
+            let reply = if role.is_some() {
+                Err(error(-32602, "unknown field `role`"))
+            } else {
+                Ok(
+                    json!({"data":[occurrence("user",Some(ThreadSearchRole::User)),occurrence("last",Some(ThreadSearchRole::Assistant))],"nextCursor":"reverse"}),
+                )
+            };
+            req.response.send(Ok(reply)).unwrap();
+        }
+        assert!(requests.recv().await.is_none());
+    });
+    let mut ids = Vec::new();
+    let count = ordered_pages(
+        &mut server,
+        "session",
+        "tide",
+        Some(ThreadSearchRole::Assistant),
+        SortDirection::Desc,
+        2,
+        ThreadHistoryMode::Paginated,
+        |hit| {
+            ids.push(hit.item_id);
+            Ok(ControlFlow::Break(()))
+        },
+    )
+    .await?;
+    assert_eq!(count, 1);
+    assert_eq!(ids, ["last"]);
+    drop(server);
+    worker.await?;
+    Ok(())
+}
+
+#[tokio::test]
 async fn repeated_occurrences_are_streamed_in_order_and_early_exit_stops_paging() -> Result<()> {
     let (mut server, mut requests) = server();
     let worker = tokio::spawn(async move {
@@ -234,11 +395,12 @@ async fn repeated_occurrences_are_streamed_in_order_and_early_exit_stops_paging(
         assert!(requests.recv().await.is_none());
     });
     let mut ids = Vec::new();
-    read_pages(
+    stream_pages(
         &mut server,
         "session",
         " tide ",
         None,
+        SortDirection::Asc,
         3,
         ThreadHistoryMode::Paginated,
         |row| {
@@ -320,11 +482,12 @@ async fn an_older_peer_can_reject_the_role_or_omit_it_from_results() -> Result<(
         }
     });
     let mut ids = Vec::new();
-    read_pages(
+    stream_pages(
         &mut server,
         "session",
         "tide",
         Some(ThreadSearchRole::Assistant),
+        SortDirection::Asc,
         2,
         ThreadHistoryMode::Paginated,
         |hit| {
@@ -364,11 +527,12 @@ async fn invalid_later_pages_never_emit_their_leading_matches() -> Result<()> {
         });
         let mut ids = Vec::new();
         assert!(
-            read_pages(
+            stream_pages(
                 &mut server,
                 "session",
                 "tide",
                 None,
+                SortDirection::Asc,
                 10,
                 ThreadHistoryMode::Paginated,
                 |hit| {
@@ -407,11 +571,12 @@ async fn a_later_search_error_keeps_only_completed_pages() -> Result<()> {
                 .unwrap();
         });
         let mut ids = Vec::new();
-        let err = read_pages(
+        let err = stream_pages(
             &mut server,
             "session",
             "tide",
             None,
+            SortDirection::Asc,
             10,
             ThreadHistoryMode::Legacy,
             |hit| {
@@ -449,11 +614,12 @@ async fn missing_or_unrelated_authors_prevent_filtered_output() -> Result<()> {
         });
         let mut count = 0;
         assert!(
-            read_pages(
+            stream_pages(
                 &mut server,
                 "session",
                 "tide",
                 Some(ThreadSearchRole::User),
+                SortDirection::Asc,
                 10,
                 ThreadHistoryMode::Paginated,
                 |_| {
@@ -571,6 +737,7 @@ async fn exporting_a_repeated_attempt_preserves_review_visibility() -> Result<()
         &thread,
         "tide",
         Some(ThreadSearchRole::Assistant),
+        SortDirection::Asc,
         NonZeroUsize::new(2).unwrap(),
     )
     .await?;
