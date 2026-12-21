@@ -382,7 +382,9 @@ impl Ticket {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ReasoningEffort::{High, Low, Ultra};
+    use ReasoningEffort::High;
+    use ReasoningEffort::Low;
+    use ReasoningEffort::Ultra;
 
     fn target() -> Model {
         serde_json::from_value(json!({"id":trials::ASTRA,"model":trials::ASTRA,"displayName":"Astra","description":"Model","isDefault":false,"hidden":false,
@@ -430,7 +432,10 @@ mod tests {
     }
     #[test]
     fn preferences_accept_only_a_server_issued_identifier_on_the_selected_session() {
-        use super::super::{BrowserRequest, BrowserTab, client_message, forward_daemon};
+        use super::super::BrowserRequest;
+        use super::super::BrowserTab;
+        use super::super::client_message;
+        use super::super::forward_daemon;
         let mut tab = BrowserTab {
             daemon_release: Some((0, 178, 0, true)),
             home: Some("/home/test".into()),
