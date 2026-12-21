@@ -27,6 +27,7 @@ use codex_app_server_protocol::Turn;
 use codex_app_server_protocol::TurnItemsView;
 use codex_app_server_protocol::TurnStatus;
 use codex_protocol::ThreadId;
+use codex_thread_store::TurnErrorProjection;
 use codex_utils_home_dir::find_codex_home;
 use color_eyre::eyre::Result;
 use color_eyre::eyre::WrapErr;
@@ -550,7 +551,7 @@ async fn find_turn_cursor(
                 32,
                 SortDirection::Desc,
                 mode,
-                /*omit_errors*/ true,
+                TurnErrorProjection::Omit,
             )
             .await?;
         ensure!(
@@ -609,7 +610,7 @@ async fn cursor_after_headers(
                 u32::try_from(remaining)?,
                 direction,
                 mode,
-                /*omit_errors*/ true,
+                TurnErrorProjection::Omit,
             )
             .await?;
         ensure!(
@@ -676,7 +677,7 @@ async fn history_boundary(
             1,
             SortDirection::Desc,
             mode,
-            /*omit_errors*/ true,
+            TurnErrorProjection::Omit,
         )
         .await
 }
