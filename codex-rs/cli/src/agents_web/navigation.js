@@ -3538,48 +3538,62 @@ export function installNavigator({
     }
     if (!matches.some((item) => item.id === row.id && item.findInSession)) return;
     const query = search?.query ?? input.value.trim();
-    if (client.state.connection !== "connected") {
-      const visit = client.sessionVisit(row.id, { allowOffline: true });
-      if (!visit()) return;
-      dialog.close();
-      show("messages", "", query, { visit });
-      return;
-    }
+    const { state } = client;
+    const offline = state.connection !== "connected";
+    if (offline && !canFindOffline(row.id)) return;
     // Keep Escape available while the requested conversation attaches.
     const handoff = ++generation;
-    clearTimeout(timer);
-    client.cancelSavedSearches();
-    sessionSearch = null;
+    if (search) search.generation = handoff;
     refreshLocalSessions = null;
     sourceThreadId = row.id;
+    const needsAttach = !offline && (state.mainId !== row.id || state.thread?.id !== row.id || state.loadingThread);
+    draw([], needsAttach ? `Opening ${row.title}…` : `Checking messages in ${row.title}…`);
     dialog.setAttribute("aria-busy", "true");
     input.readOnly = true;
     input.focus();
-    archive.hidden =
-      sortButton.hidden =
-      previousButton.hidden =
-      more.hidden =
-        true;
-    draw([], `Opening ${row.title}…`);
-    const { state } = client;
-    if (
-      state.mainId !== row.id ||
-      state.thread?.id !== row.id ||
-      state.loadingThread
-    ) {
+    if (needsAttach) {
       const opening = openThread(row.id);
       ownerVisit = client.sessionVisit(row.id);
       await opening;
     }
     if (generation !== handoff || !dialog.open) return;
-    const attached =
-      current(handoff) &&
-      state.thread?.id === row.id &&
-      !state.loadingThread &&
-      !state.sessionUnavailable;
+    const visit = client.sessionVisit(row.id, { allowOffline: true });
+    if (!current(handoff) || !visit() || state.thread?.id !== row.id ||
+        (!offline && (state.loadingThread || state.sessionUnavailable))) {
+      dialog.close();
+      return;
+    }
+    ownerVisit = visit;
+    empty.textContent = `Checking messages in ${row.title}…`;
+    let firstPage = null, readError;
+    if (!offline && client.supportsSavedMessageSearch()) {
+      try {
+        firstPage = await client.searchMessages(row.id, query, null, "all");
+      } catch (error) {
+        if (client.supportsSavedMessageSearch()) readError = error.message;
+      }
+    }
+    if (!current(handoff) || !visit()) return;
+    const canSearch = firstPage ? firstPage.data.length || firstPage.nextCursor :
+      (!offline && state.hasOlderTurns) || !loadedMessages(query, "all").next().done;
+    if (!canSearch) {
+      const notice = firstPage
+        ? "The session matched the catalog search. No visible message contains these words."
+        : readError ? `No match in the loaded turns. Could not check saved messages. ${readError}`
+        : "No visible match in the loaded turns.";
+      input.readOnly = false;
+      dialog.removeAttribute("aria-busy");
+      ownerVisit = null;
+      if (search) {
+        search.note = notice;
+        search.restoreId = row.id;
+        refreshMetadataMatches(search, true);
+        search.restoreId = null;
+      } else update(notice, row.id);
+      return;
+    }
     dialog.close();
-    if (attached)
-      show("messages", "", query, { visit: client.sessionVisit(row.id) });
+    show("messages", "", query, { visit, firstPage, readError });
   }
 
   async function restoreArchived(row, preview) {
@@ -4110,6 +4124,7 @@ export function installNavigator({
   }
 
   function draw(rows, message, previous = matches?.[selected]?.id, appendFrom = 0) {
+    if (input.readOnly) return;
     const local = Boolean(refreshLocalSessions);
     const savedSearch = sessionSearch?.saved && sessionSearch;
     const sessions = local || Boolean(savedSearch);
@@ -4437,8 +4452,8 @@ export function installNavigator({
         find.onclick = () => openArchivePreview(row, index, find);
       } else {
         find.classList.add("find-in-result");
-        find.textContent = "Find matches";
-        find.title = `Find matches in ${row.title}`;
+        find.textContent = row.findInSession === "check" ? "Check messages" : "Find matches";
+        find.title = `${find.textContent} in ${row.title}`;
         find.onclick = () => {
           if (!list.contains(find)) return;
           const current = matches.find((match) => match.id === row.id);
@@ -4741,13 +4756,12 @@ export function installNavigator({
     }
   }
 
-  async function findMessages(n, query, cursor) {
+  async function findMessages(n, query, cursor, page) {
     if (!current(n)) return;
     if (!cursor) messageHistory = client.state.turns;
-    let page;
     try {
       for (;;) {
-        page = await client.searchMessages(
+        page ??= await client.searchMessages(
           sourceThreadId,
           query,
           cursor,
@@ -4851,6 +4865,13 @@ export function installNavigator({
     return parent && (requiredParent === undefined || parent === requiredParent) ? path : "";
   }
 
+  function catalogMessageAction(source, query, clipped) {
+    if (!source.includes("](")) return true;
+    if (clipped) return "check";
+    const projected = savedUserLinks(source)?.text;
+    return projected && indexedMessageMatches(projected, query).next().done ? "check" : true;
+  }
+
   function sessionEntry(thread, { query, match, exactId, snippetPattern }, metadata = {}) {
     const { status, reason, outcome } = metadata;
     const exact = thread.id === exactId;
@@ -4880,31 +4901,32 @@ export function installNavigator({
         ),
       statusMatch,
       snippetMatch: !exact && catalogMatch(snippet, snippetPattern, "compact-words"),
-      findInSession: Boolean(snippet),
+      findInSession: Boolean(snippet) && catalogMessageAction(snippet, query, snippet.startsWith("... ") || snippet.endsWith(" ...")),
       thread,
     };
-    if (query && !exact && !snippet) {
+    if (query && !exact && (!snippet || row.findInSession === "check")) {
       const lowerQuery = query.toLowerCase();
-      for (const [label, text, attachment] of [
-        ["Latest prompt", thread.latestPromptAttachment || thread.latestPrompt, thread.latestPromptAttachment],
-        ["Latest reply", thread.lastMessage],
+      for (const [label, text, attachment, excerptEnd] of [
+        ["Latest prompt", thread.latestPromptAttachment || thread.latestPrompt, thread.latestPromptAttachment, thread.promptExcerptEnd],
+        ["Latest reply", thread.lastMessage, false, thread.replyExcerptEnd],
       ]) {
         if (typeof text !== "string" || !text) continue;
         // The local finder compares locale-independent lowercase strings.
         const hit = loadedMessageMatch(text, lowerQuery, "und");
         if (!hit) continue;
-        if (!row.matchedField && !row.titleMatch && !row.agentPathMatch && !statusMatch) {
+        if (!snippet && !row.matchedField && !row.titleMatch && !row.agentPathMatch && !statusMatch) {
           row.matchedField = {
             label, text, excerpt: matchAt(text, hit.start, hit.end, "compact-words"),
           };
         }
         if (!attachment) {
-          row.findInSession = true;
-          break;
+          row.findInSession = catalogMessageAction(text, query, excerptEnd !== undefined);
+          if (row.findInSession === true) break;
         }
       }
     }
-    row.findInSession &&= client.state.connection === "connected" || canFindOffline(row.id);
+    if (row.findInSession && client.state.connection !== "connected" && !canFindOffline(row.id))
+      row.findInSession = false;
     return row;
   }
 
@@ -5415,7 +5437,7 @@ export function installNavigator({
   }
 
   let compositionStartValue;
-  function update(note = "", restoreId, refreshPages = 0) {
+  function update(note = "", restoreId, refreshPages = 0, firstMessagePage) {
     if (compositionStartValue !== undefined) return;
     resultTab?.finish();
     if (archivePreview) closeArchivePreview(false);
@@ -5483,12 +5505,13 @@ export function installNavigator({
       projectedItems = new Map();
       messageCounts = new Map();
       const saved = client.supportsSavedMessageSearch();
-      if (!query || historyAvailability === "offline" || !saved) {
-        loadedResults(term, saved ? "" : loadedSearchNotice());
+      if (!query || historyAvailability === "offline" || !saved || firstMessagePage === null) {
+        loadedResults(term, note || (saved && firstMessagePage !== null ? "" : loadedSearchNotice()));
         return;
       }
       more.hidden = true;
       draw([], "Searching conversation…");
+      if (firstMessagePage) return void findMessages(current, term, null, firstMessagePage);
       timer = setTimeout(
         () => findMessages(current, term, null),
         160,
@@ -5685,9 +5708,12 @@ export function installNavigator({
         if (retry.hidden !== hideRetry) retry.hidden = hideRetry;
         if ((focused === more && hideMore) || (focused === retry && hideRetry))
           keyboardTarget.focus({ preventScroll: true });
+        const previous = restoreId;
+        restoreId = undefined;
         draw(
           query ? orderSessionMatches(rows, searchSort, query) : rows,
-          localOnly ? localSessionNotice(rows.length > 0) : "Reconnect to search older sessions.",
+          note || (localOnly ? localSessionNotice(rows.length > 0) : "Reconnect to search older sessions."),
+          previous,
         );
       };
       return refreshLocalSessions();
@@ -5950,7 +5976,7 @@ export function installNavigator({
     }
   }
 
-  function show(next, filter = "", query = "", { linkScope, visit, directory, branch } = {}) {
+  function show(next, filter = "", query = "", { linkScope, visit, directory, branch, firstPage, readError } = {}) {
     const fromCatalog =
       next === "sessions" || next === "project" || next === "groups";
     if (
@@ -6070,7 +6096,8 @@ export function installNavigator({
         draw(page.rows, saved.notice, saved.selected.id);
       } else loadedResults(saved.query.trim(), saved.notice, currentMessagePoint(saved.selected)?.id, saved.visibleMatches);
       highlightedOption?.scrollIntoView({ block: "nearest" });
-    } else update("", outline ? currentMessagePoint(outline.selected)?.turnId : initialGroup);
+    } else update(readError ? `Searching loaded turns. ${readError}` : "",
+      outline ? currentMessagePoint(outline.selected)?.turnId : initialGroup, 0, firstPage);
     keyboardTarget.focus();
     if (saved || outline) input.select();
     if (outline || (initialGroup && matches[selected]?.id === initialGroup))
