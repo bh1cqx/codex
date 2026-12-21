@@ -156,7 +156,7 @@ const AGENT_INDEX_PAGE = 100;
 const CATALOG_READ_TIMEOUT_MS = 30_000;
 const CATALOG_PAGE_TTL_MS = 60_000;
 const METADATA_READ_CONCURRENCY = 8;
-const THREAD_LIST_ID_LIMIT = 100;
+export const THREAD_LIST_ID_LIMIT = 100;
 const PREVIEW_WORKERS = 3;
 // Keep at most one suspended row for each worker.
 const MAX_PREVIEW_SCANS = PREVIEW_WORKERS * 2;
@@ -5454,58 +5454,72 @@ export function createAgentClient({
     const id = exactSessionId(term);
     const empty = (status) => ({ status, thread: null });
     if (!id || singleThreadId) return empty("unsupported");
-    const peer = socket,
-      account = catalogAccount;
-    if (
-      !peer ||
-      catalogPeer !== peer ||
-      state.catalogStatus !== "ready" ||
-      !current()
-    )
-      return empty("retry");
+    if (!socket || catalogPeer !== socket || state.catalogStatus !== "ready" || !current()) return empty("retry");
     const known = catalogSessionById(id);
     if (known && (!fresh || !verifyLoadedMembership || !acceptsListIds))
       return {
         status: "done",
         thread: !directory || known.cwd === directory ? known : null,
       };
-    if (!verifyLoadedMembership || !acceptsListIds) return empty("unsupported");
+    const results = await findSessionIdPage([id], current, directory, read, includeExcluded);
+    return results.get(id);
+  }
 
-    const lookup = { id, fields: {}, removed: false };
-    idLookups.add(lookup);
+  async function findSessionIdPage(ids, current, directory = "", read = request, includeExcluded = false) {
+    const empty = (status) => ({ status, thread: null });
+    const all = (status) => new Map(ids.map(id => [id, empty(status)]));
+    if (!ids.length || ids.length > THREAD_LIST_ID_LIMIT ||
+        ids.some(id => !id || exactSessionId(id) !== id)) return all("unsupported");
+    const peer = socket, account = catalogAccount;
+    const active = () => peer && peer === socket && catalogPeer === peer &&
+      account === catalogAccount && state.catalogStatus === "ready" && current();
+    if (!active()) return all("retry");
+    if (singleThreadId || !verifyLoadedMembership || !acceptsListIds) return all("unsupported");
+
+    const lookups = new Map(ids.map(id => [id, { id, fields: {}, removed: false }]));
+    const results = new Map();
+    let missing = [...lookups.keys()];
+    let status = "done";
+    for (const lookup of lookups.values()) idLookups.add(lookup);
     try {
       for (const kinds of [NAMED_SOURCES, SOURCES[0]]) {
-        const result = await listIdPage([id], peer, kinds, directory, read);
-        if (peer !== socket || account !== catalogAccount || !current())
-          return empty("retry");
-        if (lookup.removed) return empty("done");
-        if (!result) return empty(result === false ? "unsupported" : "retry");
-        const row = result.data[0];
-        if (!row) continue;
-        if (!visibleThread(row) || row.archived === true)
-          return empty(includeExcluded ? "excluded" : "done");
-        if (
-          !savedDirectoryRow(row) ||
-          !listedSource(row, kinds) ||
-          typeof row.status?.type !== "string" ||
-          !Number.isFinite(row.updatedAt)
-        )
-          return empty("retry");
-        return {
-          status: "done",
-          thread: {
-            ...row,
-            readState: readReceipt(result.readStates?.[id]),
-            isPinned:
-              (row.section === undefined ? pinOrder.includes(id) : Boolean(pinnedSectionId && row.section?.id === pinnedSectionId)) ||
-              Boolean(devicePins?.ready && devicePins.ids.has(id)),
-            ...lookup.fields,
-          },
-        };
+        const page = await listIdPage(missing, peer, kinds, directory, read);
+        if (!active()) return all("retry");
+        if (!page) {
+          status = page === false ? "unsupported" : "retry";
+          break;
+        }
+        for (const row of page.data) {
+          if (!visibleThread(row) || row.archived === true) {
+            results.set(row.id, empty(includeExcluded ? "excluded" : "done"));
+          } else if (!savedDirectoryRow(row) || !listedSource(row, kinds) ||
+                     typeof row.status?.type !== "string" || !Number.isFinite(row.updatedAt)) {
+            results.set(row.id, empty("retry"));
+          } else {
+            const pinned = row.section === undefined
+              ? pinOrder.includes(row.id)
+              : Boolean(pinnedSectionId && row.section?.id === pinnedSectionId);
+            results.set(row.id, {
+              status: "done",
+              thread: {
+                ...row,
+                readState: readReceipt(page.readStates?.[row.id]),
+                isPinned: pinned || Boolean(devicePins?.ready && devicePins.ids.has(row.id)),
+              },
+            });
+          }
+        }
+        missing = missing.filter(id => !results.has(id) && !lookups.get(id).removed);
+        if (!missing.length) break;
       }
-      return empty("done");
+      for (const [id, lookup] of lookups) {
+        const result = lookup.removed ? empty("done") : results.get(id) ?? empty(status);
+        if (result.thread) Object.assign(result.thread, lookup.fields);
+        results.set(id, result);
+      }
+      return results;
     } finally {
-      idLookups.delete(lookup);
+      for (const lookup of lookups.values()) idLookups.delete(lookup);
     }
   }
 
@@ -12154,6 +12168,7 @@ export function createAgentClient({
     catalogAgentParent,
     openSessionOrigin,
     findSessionById,
+    findSessionIdPage,
     findSessionLink,
     searchCatalogById,
     searchCatalogLink,
