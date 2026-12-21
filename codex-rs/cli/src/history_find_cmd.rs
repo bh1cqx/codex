@@ -1,6 +1,7 @@
 use crate::SessionArchiveCommand;
 use crate::history_output::HistoryOutput;
 use crate::history_output::HistoryOutputOptions;
+use crate::history_output::write_count;
 use crate::history_output::write_markdown;
 use crate::sessions_cmd::message_query;
 use crate::sessions_cmd::single_line;
@@ -62,8 +63,15 @@ pub(super) async fn run(
                 .map_err(|err| anyhow::anyhow!("{err:#}"))?;
         return Ok(write_markdown(io::stdout().lock(), &markdown)?);
     }
-    let numbered = io::stdout().is_terminal();
     let limit = search.output.limit();
+    if search.output.count {
+        let count =
+            codex_tui::count_saved_occurrences(target, &search.text, search.role, limit, options)
+                .await
+                .map_err(|err| anyhow::anyhow!("{err:#}"))?;
+        return Ok(write_count(count)?);
+    }
+    let numbered = io::stdout().is_terminal();
     let mut output = HistoryOutput::new(search.output);
     codex_tui::visit_saved_occurrences(target, &search.text, search.role, limit, options, |row| {
         output.write(row, |out, row, number| {
