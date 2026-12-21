@@ -375,6 +375,8 @@ Run `ccx sessions --archived --oldest-first --limit 5` to list the five least re
 
 Run `ccx turns "Session name"` to list the 25 newest turn IDs, their status, start time in UTC, and duration in milliseconds. For example, `ccx turns "Session name" --status failed --limit 5` lists the five most recent failures. Use `--oldest-first` to reverse the order, `--all` for the full list, or repeat `--status` to include several outcomes. `--json` and `--jsonl` include both start and completion times in Unix seconds. Unknown times are null. Archived sessions and `--remote` work the same way as in `ccx export`.
 
+Use `ccx turns "Session name" --ids` to print one turn ID per line. The list keeps your filters, order, and limit. Each saved attempt gets a line, even when attempts share an ID. Add `--all` for every match. If an ID contains a line break or terminal control character, the command stops and keeps the lines already printed. Use `--jsonl` to read those IDs.
+
 To see why attempts ended, run `ccx turns "Session name" --status failed --status interrupted --show-errors`. The **ERROR** column shows each attempt’s recorded message on one line. With `--json` or `--jsonl`, `errorMessage` preserves the original text and is null when no message is available.
 
 Use `ccx turns "Session name" --since 2025-04-01 --before 2025-04-02` to list turns started on April 1 UTC. Each bound also accepts an RFC 3339 timestamp with an offset. The start is inclusive and the end is exclusive. Turns with unknown start times appear only when you omit both bounds.
