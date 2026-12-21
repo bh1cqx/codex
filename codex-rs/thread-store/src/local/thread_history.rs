@@ -39,6 +39,7 @@ pub(super) use search::count_thread_occurrences;
 pub use search::message_search_text;
 pub use search::search_excerpt_matches;
 pub use search::search_legacy_turn_occurrences;
+pub use search::search_legacy_turn_occurrences_in_order;
 pub(super) use search::search_thread_occurrences;
 pub use search::user_search_edits;
 pub(super) use turn_lookup::find_source_turn;
