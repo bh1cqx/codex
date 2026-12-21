@@ -34,6 +34,7 @@ async fn list_sessions(
     read_session_pages(
         server,
         &SavedSessionScope {
+            created: Default::default(),
             git_branch: None,
             sources: &[],
             archived,
@@ -236,6 +237,7 @@ async fn requested_sources_filter_each_page_before_the_limit() -> color_eyre::Re
             assert!(requests.recv().await.is_none());
         });
         let scope = SavedSessionScope {
+            created: Default::default(),
             git_branch: None,
             archived,
             cwd: None,
@@ -319,6 +321,7 @@ async fn branch_filter_checks_each_page_on_servers_that_ignore_or_reject_it()
                 assert_eq!(page, 3);
             });
             let scope = SavedSessionScope {
+                created: Default::default(),
                 archived: content,
                 cwd: None,
                 git_branch: Some(BRANCH),
@@ -390,6 +393,7 @@ async fn legacy_interactive_fallback_preserves_explicit_sources() -> color_eyre:
             sources.push(SavedSessionSource::Exec);
         }
         let scope = SavedSessionScope {
+            created: Default::default(),
             git_branch: None,
             archived: false,
             cwd: None,
@@ -445,6 +449,10 @@ async fn creation_order_merges_split_sources_across_pages_after_filtering_update
                 assert_eq!(params.sort_direction, Some(direction));
                 assert_eq!(params.search_term.as_deref(), Some("notes"));
                 assert_eq!(params.updated_since, Some(8));
+                assert_eq!(
+                    (params.created_since, params.created_before),
+                    (Some(1), Some(2))
+                );
                 let kinds = params.source_kinds.unwrap();
                 let response = if kinds.contains(&ThreadSourceKind::Interactive) {
                     Err(JSONRPCErrorError {
@@ -455,7 +463,7 @@ async fn creation_order_merges_split_sources_across_pages_after_filtering_update
                 } else {
                     // Two sources interleave within one second. Rows 2 and 3 share a millisecond.
                     let (source, mut records) = if kinds.is_empty() {
-                        ("cli", vec![(1, 1300, 9), (3, 1700, 10), (5, 2900, 7)])
+                        ("cli", vec![(1, 1300, 9), (3, 1700, 10), (5, 2900, 9)])
                     } else {
                         ("exec", vec![(2, 1700, 8), (4, 1800, 11)])
                     };
@@ -475,6 +483,10 @@ async fn creation_order_merges_split_sources_across_pages_after_filtering_update
             }
         });
         let scope = SavedSessionScope {
+            created: SessionUpdateRange {
+                since: Some(1),
+                before: Some(2),
+            },
             archived: false,
             cwd: None,
             git_branch: None,
@@ -582,6 +594,7 @@ async fn content_search_keeps_server_snippets_with_their_threads() -> color_eyre
         read_session_pages(
             &mut server,
             &SavedSessionScope {
+                created: Default::default(),
                 git_branch: None,
                 sources: &[],
                 archived,
@@ -893,8 +906,7 @@ async fn verifies_every_unconfirmed_hit_and_keeps_paging_to_the_directory_limit(
 }
 
 #[tokio::test]
-async fn update_range_keeps_legacy_seconds_after_a_page_of_older_millisecond_rows()
--> color_eyre::Result<()> {
+async fn creation_and_update_ranges_check_every_page_of_older_catalogs() -> color_eyre::Result<()> {
     for content in [false, true] {
         for reject_range in [false, true] {
             let (client, mut requests, _events) = CloudClient::channel(2);
@@ -916,6 +928,11 @@ async fn update_range_keeps_legacy_seconds_after_a_page_of_older_millisecond_row
                                 Some(codex_app_server_protocol::ThreadSearchSortKey::UpdatedAt)
                             );
                             assert_eq!(params.search_term, "needle");
+                            assert_eq!(params.created_since, Some(1));
+                            assert_eq!(
+                                params.created_before,
+                                (!reject_range || sizes.is_empty()).then_some(2)
+                            );
                             (
                                 params.updated_since,
                                 params.updated_before,
@@ -927,6 +944,11 @@ async fn update_range_keeps_legacy_seconds_after_a_page_of_older_millisecond_row
                         ClientRequest::ThreadList { params, .. } if !content => {
                             assert_eq!(params.sort_key, Some(ThreadSortKey::UpdatedAt));
                             assert_eq!(params.search_term.as_deref(), Some("notes"));
+                            assert_eq!(params.created_since, Some(1));
+                            assert_eq!(
+                                params.created_before,
+                                (!reject_range || sizes.is_empty()).then_some(2)
+                            );
                             (
                                 params.updated_since,
                                 params.updated_before,
@@ -939,7 +961,7 @@ async fn update_range_keeps_legacy_seconds_after_a_page_of_older_millisecond_row
                     };
                     assert_eq!(archived, Some(content));
                     sizes.push(limit.unwrap());
-                    if sizes.len() == 1 || !reject_range {
+                    if sizes.len() <= 2 || !reject_range {
                         assert_eq!((since, before), (Some(5), Some(8)));
                     } else {
                         assert_eq!((since, before), (None, None));
@@ -949,16 +971,23 @@ async fn update_range_keeps_legacy_seconds_after_a_page_of_older_millisecond_row
                             .response
                             .send(Ok(Err(JSONRPCErrorError {
                                 code: -32602,
-                                message: "unknown field `updatedBefore`, expected `cursor`".into(),
+                                message: if sizes.len() == 1 {
+                                    "unknown field `createdBefore`".into()
+                                } else {
+                                    "unknown field `updatedBefore`, expected `cursor`".into()
+                                },
                                 data: None,
                             })))
                             .unwrap();
                         continue;
                     }
+                    let mut outside = row(6, 7, json!("cli"));
+                    outside["createdAt"] = json!(2);
                     let (rows, next) = match cursor.as_deref() {
                         None => (vec![row(1, 8, json!("exec"))], Some("after-boundary")),
                         Some("after-boundary") => (
                             vec![
+                                outside,
                                 row(2, 7, json!("exec")),
                                 row(3, 5, json!("cli")),
                                 row(4, 4, json!("cli")),
@@ -987,19 +1016,24 @@ async fn update_range_keeps_legacy_seconds_after_a_page_of_older_millisecond_row
             } else {
                 SavedSessionQuery::Titles(Some("notes".into()))
             };
-            let got = list_sessions(
-                &mut server,
-                content,
-                &query,
-                None,
-                SessionUpdateRange {
+            let scope = SavedSessionScope {
+                archived: content,
+                cwd: None,
+                git_branch: None,
+                range: SessionUpdateRange {
                     since: Some(5),
                     before: Some(8),
                 },
-                SortDirection::Desc,
-                None,
-            )
-            .await?;
+                created: SessionUpdateRange {
+                    since: Some(1),
+                    before: Some(2),
+                },
+                sort: SavedSessionSort::Updated,
+                sort_direction: SortDirection::Desc,
+                sources: &[],
+            };
+            let mut got = Vec::new();
+            read_session_pages(&mut server, &scope, &query, Some(3), &mut got).await?;
             assert_eq!(
                 got.iter().map(|r| r.updated_at).collect::<Vec<_>>(),
                 [7, 5, 7]
@@ -1012,9 +1046,9 @@ async fn update_range_keeps_legacy_seconds_after_a_page_of_older_millisecond_row
             assert_eq!(
                 job.await?,
                 if reject_range {
-                    vec![100, 100, 100, 100]
+                    vec![3, 100, 100, 100, 100]
                 } else {
-                    vec![100, 100, 100]
+                    vec![3, 100, 100]
                 }
             );
         }
@@ -1165,6 +1199,7 @@ async fn counting_restarts_without_double_counting_a_replayed_page() -> color_ey
     read_session_pages(
         &mut server,
         &SavedSessionScope {
+            created: Default::default(),
             sources: &[SavedSessionSource::Interactive],
             archived: false,
             cwd: None,
@@ -1250,6 +1285,7 @@ async fn stopping_or_failing_the_visitor_leaves_later_pages_unread() -> color_ey
         let result = read_session_pages(
             &mut server,
             &SavedSessionScope {
+                created: Default::default(),
                 git_branch: None,
                 sources: &[],
                 archived: false,
@@ -1331,6 +1367,7 @@ async fn only_buffered_output_restarts_after_a_late_source_rejection() -> color_
             count
         });
         let scope = SavedSessionScope {
+            created: Default::default(),
             git_branch: None,
             sources: &[],
             archived: false,
