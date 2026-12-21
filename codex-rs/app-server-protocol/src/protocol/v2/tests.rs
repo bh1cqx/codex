@@ -252,17 +252,33 @@ fn turn_defaults_legacy_missing_items_view_to_full() {
 
 #[test]
 fn thread_turns_list_params_accepts_items_view() {
-    let params = serde_json::from_value::<ThreadTurnsListParams>(json!({
+    let mut request = json!({
         "threadId": "thr_123",
         "cursor": null,
         "limit": 25,
         "sortDirection": "desc",
         "itemsView": "notLoaded",
-    }))
-    .expect("thread turns list params should deserialize");
+    });
+    let params = serde_json::from_value::<ThreadTurnsListParams>(request.clone())
+        .expect("thread turns list params should deserialize");
 
     assert_eq!(params.thread_id, "thr_123");
     assert_eq!(params.items_view, Some(TurnItemsView::NotLoaded));
+    assert!(!params.omit_errors);
+    assert_eq!(
+        crate::experimental_api::ExperimentalApi::experimental_reason(&params),
+        None
+    );
+    assert_eq!(serde_json::to_value(params).unwrap(), request);
+
+    request["omitErrors"] = json!(true);
+    let params = serde_json::from_value::<ThreadTurnsListParams>(request.clone()).unwrap();
+    assert!(params.omit_errors);
+    assert_eq!(
+        crate::experimental_api::ExperimentalApi::experimental_reason(&params),
+        Some("thread/turns/list.omitErrors")
+    );
+    assert_eq!(serde_json::to_value(params).unwrap(), request);
 }
 
 #[test]
