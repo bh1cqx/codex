@@ -45,7 +45,8 @@ const older = turn(
     "Additional detail below the match. ".repeat(45),
   ].join("\n"),
 );
-async function explicitOpen(browser, advertised) {
+async function explicitOpen(browser, probePage) {
+  const advertised = probePage !== undefined;
   const page = await browser.newPage();
   const calls = [];
   try {
@@ -55,7 +56,7 @@ async function explicitOpen(browser, advertised) {
       if (method === "initialize") result = { userAgent: "test/0.180.0", webCatalogOccurrenceSearch: advertised };
       else if (method === "thread/search")
         result = { data: [{ thread: target, snippet: "A cerulean sample" }], nextCursor: null };
-      else if (method === "web/catalog/searchOccurrences") result = null;
+      else if (method === "web/catalog/searchOccurrences") result = probePage;
       else if (method === "thread/resume")
         result = { thread: target, initialTurnsPage: { data: [latest], nextCursor: null } };
       else if (method === "thread/searchOccurrences") result = { data: [], nextCursor: null };
@@ -73,6 +74,12 @@ async function explicitOpen(browser, advertised) {
     }
     const open = dialog.getByRole("button", { name: `Open and search ${target.name}` });
     await open.waitFor();
+    if (probePage?.nextCursor) {
+      await dialog.getByRole("combobox").fill("paper");
+      await dialog.getByRole("button", { name: `Find matches in ${target.name}` }).waitFor();
+      await dialog.getByRole("combobox").fill("cerulean");
+      await open.waitFor();
+    }
     assert.equal(new URL(page.url()).searchParams.get("thread"), null);
     assert.equal(calls.includes("thread/resume"), false);
     assert.equal(calls.filter(m => m === "web/catalog/searchOccurrences").length, Number(advertised));
@@ -1165,7 +1172,7 @@ async function selectionFromHeader(browser, phone) {
     process.argv.includes("--webkit") ? webkit : chromium
   ).launch();
   try {
-    for (const advertised of [false, true]) await explicitOpen(browser, advertised);
+    for (const page of [undefined, null, { data: [], nextCursor: "later" }]) await explicitOpen(browser, page);
     await savedLegacyAttempts(browser);
     await repeatedAttempts(browser);
     await reopenOfflineSearch(browser);
