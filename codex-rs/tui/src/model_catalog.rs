@@ -256,6 +256,17 @@ impl ProviderCatalogs {
             .then(|| Arc::clone(models))
     }
 
+    /// Retains the last scoped listing for deciding whether a failed refresh needs retrying.
+    pub(crate) fn last_scoped_models(
+        &self,
+        provider: &str,
+        definition: &ModelProviderInfo,
+    ) -> Option<Arc<[ModelPreset]>> {
+        let entries = self.entries();
+        let (source, models) = entries.get(&Some(provider.to_owned()))?.source.as_ref()?;
+        same_catalog_source(source, definition).then(|| Arc::clone(models))
+    }
+
     pub(crate) fn repeats_previous_default(
         &self,
         id: &str,
