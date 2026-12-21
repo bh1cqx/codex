@@ -265,6 +265,7 @@ fn thread_turns_list_params_accepts_items_view() {
     assert_eq!(params.thread_id, "thr_123");
     assert_eq!(params.items_view, Some(TurnItemsView::NotLoaded));
     assert!(!params.omit_errors);
+    assert!(params.error_filter.is_none());
     assert_eq!(
         crate::experimental_api::ExperimentalApi::experimental_reason(&params),
         None
@@ -279,6 +280,37 @@ fn thread_turns_list_params_accepts_items_view() {
         Some("thread/turns/list.omitErrors")
     );
     assert_eq!(serde_json::to_value(params).unwrap(), request);
+}
+
+#[test]
+fn turn_error_filters_round_trip_and_require_experimental_access() {
+    let request = json!({"threadId":"t", "itemsView":"notLoaded", "errorFilter":{}});
+    let params = serde_json::from_value::<ThreadTurnsListParams>(request).unwrap();
+    assert_eq!(params.error_filter, Some(ThreadTurnErrorFilter::default()));
+    assert_eq!(
+        crate::experimental_api::ExperimentalApi::experimental_reason(&params),
+        Some("thread/turns/list.errorFilter")
+    );
+
+    let wire = json!({
+        "statuses": ["failed", "interrupted"], "startedSince": -2, "startedBefore": 3
+    });
+    let filter = serde_json::from_value::<ThreadTurnErrorFilter>(wire.clone()).unwrap();
+    assert_eq!(serde_json::to_value(&filter).unwrap(), wire);
+    assert!(filter.matches(&TurnStatus::Failed, Some(-2)));
+    assert!(filter.matches(&TurnStatus::Interrupted, Some(2)));
+    assert!(!filter.matches(&TurnStatus::Completed, Some(0)));
+    assert!(!filter.matches(&TurnStatus::Interrupted, Some(3)));
+    assert!(!filter.matches(&TurnStatus::Failed, Some(-3)));
+    assert!(!filter.matches(&TurnStatus::Failed, None));
+
+    let any = ThreadTurnErrorFilter::default();
+    assert!(any.matches(&TurnStatus::InProgress, None));
+    for bound in [json!({"startedSince":0}), json!({"startedBefore":1})] {
+        let filter = serde_json::from_value::<ThreadTurnErrorFilter>(bound).unwrap();
+        assert!(filter.matches(&TurnStatus::Completed, Some(0)));
+        assert!(!filter.matches(&TurnStatus::Interrupted, None));
+    }
 }
 
 #[test]
