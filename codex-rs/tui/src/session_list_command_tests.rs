@@ -1122,6 +1122,68 @@ async fn a_small_update_range_limit_skips_newer_pages_before_checking_directory_
 }
 
 #[tokio::test]
+async fn counting_restarts_without_double_counting_a_replayed_page() -> color_eyre::Result<()> {
+    let (client, mut requests, _events) = CloudClient::channel(1);
+    let mut server = AppServerSession::new(
+        crate::backend_id::BackendId::new(),
+        AppServerClient::Cloud(client),
+        ThreadParamsMode::Remote,
+    );
+    let task = tokio::spawn(async move {
+        let first = requests.recv().await.unwrap();
+        first
+            .response
+            .send(Ok(Ok(json!({
+                "data": [row(1, 9, json!("cli"))], "nextCursor": "more"
+            }))))
+            .unwrap();
+        let more = requests.recv().await.unwrap();
+        more.response
+            .send(Ok(Err(JSONRPCErrorError {
+                code: -32602,
+                message: "unknown variant `interactive`".into(),
+                data: None,
+            })))
+            .unwrap();
+        let fallback = requests.recv().await.unwrap();
+        let CloudOperation::Request(request) = fallback.operation else {
+            panic!("expected request")
+        };
+        let ClientRequest::ThreadList { params, .. } = *request else {
+            panic!("expected listing")
+        };
+        assert_eq!(params.cursor, None);
+        assert_eq!(params.source_kinds, Some(Vec::new()));
+        fallback
+            .response
+            .send(Ok(Ok(json!({
+                "data": [row(1, 9, json!("cli")), row(2, 8, json!("cli"))], "nextCursor": null
+            }))))
+            .unwrap();
+    });
+    let mut count = 0usize;
+    read_session_pages(
+        &mut server,
+        &SavedSessionScope {
+            sources: &[SavedSessionSource::Interactive],
+            archived: false,
+            cwd: None,
+            git_branch: None,
+            range: SessionUpdateRange::default(),
+            sort: SavedSessionSort::Updated,
+            sort_direction: SortDirection::Desc,
+        },
+        &SavedSessionQuery::Titles(None),
+        None,
+        &mut count,
+    )
+    .await?;
+    task.await?;
+    assert_eq!(count, 2);
+    Ok(())
+}
+
+#[tokio::test]
 async fn a_server_error_after_an_in_range_page_discards_accumulated_rows() -> color_eyre::Result<()>
 {
     let (client, mut requests, _events) = CloudClient::channel(1);
