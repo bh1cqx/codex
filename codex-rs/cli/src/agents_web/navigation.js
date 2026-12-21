@@ -2595,8 +2595,17 @@ export function literalSearchRanges(text, query, options) {
   return { starts, ends };
 }
 
-export function relatedSearchQueries(previous, current) {
-  return Boolean(previous && current && (current.includes(previous) || previous.includes(current)));
+export function relatedSearchQueries(previous, current, caseSensitive) {
+  if (!previous || !current) return false;
+  const [needle, text] = previous.length <= current.length ? [previous, current] : [current, previous];
+  if (text.includes(needle)) return true;
+  if (caseSensitive) return false;
+  let found = false;
+  compileLiteralSearch(needle)(text, () => {
+    found = true;
+    return false;
+  });
+  return found;
 }
 
 export function lowerBound(offsets, target) {

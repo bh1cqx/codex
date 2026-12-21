@@ -217,7 +217,7 @@ async function verify(browser, mobile, detached) {
     await count("3 of 3 in preview");
     assert(await counter.evaluate((text) => text.isConnected), "Match navigation replaced the count text");
     await counter.dispose();
-    await query.fill("MARKER");
+    await query.fill("marker");
     assert.equal(await panel.locator("#file-preview-find-count").textContent(), "3 of 3 in preview");
     assert.equal(await highlighted(), "marker");
     await query.fill("COBALT-MARKER");
