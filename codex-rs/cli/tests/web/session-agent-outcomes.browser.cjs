@@ -54,7 +54,7 @@ async function check(browser, width, height, touch) {
       const respond = result => peer.send(JSON.stringify({id:seq,result}));
       if (method === "initialize") {
         socket = peer;
-        respond({userAgent:"codex/0.177.4"});
+        respond({webCatalogOccurrenceSearch: true, userAgent:"codex/0.177.4"});
       } else if (method === "web/preferences/get" && touch) {
         respond({palette:"github",mobileFontSizes:{other:24}});
       } else if (method === "thread/list") {
