@@ -13,10 +13,17 @@ const indented = (text) => `${" ".repeat(180)}${text};`;
 function patch(path, before, after) {
   return `diff --git a/${path} b/${path}\n--- a/${path}\n+++ b/${path}\n@@ -12 +30 @@\n-${before}\n+${after}\n`;
 }
+const itemPath = "records.log";
+const itemChange = (line, value) => ({
+  path: itemPath, kind: { type: "update" }, diff: `@@ -1 +${line} @@\n-old\n+${value}\n`,
+});
 const latest = {
   id: "recent",
   status: "completed",
-  items: [],
+  items: [
+    { type: "fileChange", id: "first-record", status: "completed", changes: [itemChange(5, "key=one")] },
+    { type: "fileChange", id: "second-record", status: "completed", changes: [itemChange(6, "key=blue")] },
+  ],
   diff:
     patch(paths[0], indented(oldStatement), indented(statement)) +
     patch(paths[1], `check${needle}()`, "validate()") +
@@ -175,6 +182,33 @@ async function check(browser, phone) {
       params: { threadId: id, turnId: latest.id, diff },
     }));
     const shippingPatch = patch(paths[2], "old()", `check${needle.toUpperCase()}()`);
+    const originalLine = `check${needle.toUpperCase()}()`;
+    const refreshed = `const label = "🌊"; ${originalLine}`;
+    edit(latest.diff.replace(shippingPatch, patch(paths[2], "old()", refreshed)));
+    await page.waitForFunction(text => [...document.querySelectorAll(".diff-line-text")]
+      .some(line => line.textContent.includes(text)), refreshed);
+    await hit(paths[2], needle.toUpperCase(), "newLine", 30, "2 of 2");
+    const shifted = patch(paths[2], "old()", refreshed).replace("@@ -12 +30 @@", "@@ -12 +33 @@");
+    edit(latest.diff.replace(shippingPatch, shifted));
+    await hit(paths[2], needle.toUpperCase(), "newLine", 33, "2 of 2");
+    edit(latest.diff.replace(shippingPatch, patch(paths[2], "old()", refreshed)));
+    await hit(paths[2], needle.toUpperCase(), "newLine", 30, "2 of 2");
+    edit(latest.diff);
+    await hit(paths[2], needle.toUpperCase(), "newLine", 30, "2 of 2");
+    await query.fill("key=");
+    await hit(itemPath, "key=", "newLine", 5, "1 of 2");
+    await query.press("Enter");
+    await hit(itemPath, "key=", "newLine", 6, "2 of 2");
+    connection.send(JSON.stringify({
+      method: "item/fileChange/patchUpdated",
+      params: { threadId: id, turnId: latest.id, itemId: "first-record",
+        changes: [itemChange(5, "key=one"), itemChange(7, "key=plum")] },
+    }));
+    await hit(itemPath, "key=", "newLine", 6, "3 of 3");
+    await query.fill(needle);
+    await hit(paths[1], needle, "oldLine", 12, "1 of 2");
+    await query.press("Enter");
+    await hit(paths[2], needle.toUpperCase(), "newLine", 30, "2 of 2");
     const earlierHunk = `@@ -2 +3 @@\n-oldRule()\n+before${needle}()\n`;
     const ledgerPatch = patch(paths[1], `check${needle}()`, "validate()");
     const paired = `diff --git a/${paths[1]} b/${paths[1]}\n@@ -11,3 +29,3 @@\n-before\n-check${needle}()\n-last\n+before\n+validate()\n+last\n`;
