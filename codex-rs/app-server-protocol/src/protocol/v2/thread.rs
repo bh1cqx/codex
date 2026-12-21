@@ -2298,6 +2298,36 @@ pub struct ThreadTurnsListParams {
     pub items_view: Option<TurnItemsView>,
 }
 
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, JsonSchema, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export_to = "v2/")]
+pub struct ThreadTurnsListIdsParams {
+    pub thread_id: String,
+    /// Continue after the previous page in the same sort direction.
+    #[ts(optional = nullable)]
+    pub cursor: Option<String>,
+    /// Maximum number of saved turn headers to examine in this page.
+    #[ts(optional = nullable)]
+    pub limit: Option<u32>,
+    #[ts(optional = nullable)]
+    pub sort_direction: Option<SortDirection>,
+    /// Match the recorded status, start time and duration of each turn.
+    #[ts(optional = nullable)]
+    pub filter: Option<ThreadTurnErrorFilter>,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, JsonSchema, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export_to = "v2/")]
+pub struct ThreadTurnsListIdsResponse {
+    /// Matching IDs in history order. Separate attempts can have the same ID.
+    pub data: Vec<String>,
+    /// Continue even when this page contains no matching IDs.
+    pub next_cursor: Option<String>,
+    /// Revision of the persisted items when available.
+    pub items_revision: Option<String>,
+}
+
 #[derive(Serialize, Deserialize, Debug, Clone, Copy, Default, PartialEq, Eq, JsonSchema, TS)]
 #[serde(rename_all = "camelCase")]
 #[ts(export_to = "v2/")]
