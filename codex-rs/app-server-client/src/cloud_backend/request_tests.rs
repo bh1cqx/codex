@@ -12,10 +12,16 @@ async fn cloud_turn_headers_omit_recorded_errors_only_on_request() -> Result<()>
     use wiremock::matchers::path;
 
     let server = MockServer::start().await;
-    // One failed turn with a message, additional details and both page cursors.
-    let turn = b"\x1a\x0f\x0a\x05debug\x1a\x06failed\x22\x01u\x40\x03";
-    let mut rows = vec![0x0a, u8::try_from(turn.len())?];
-    rows.extend(turn);
+    // Include three turns with failure details, two known start times and one unknown.
+    let mut rows = Vec::new();
+    for turn in [
+        b"\x1a\x0f\x0a\x05debug\x1a\x06failed\x22\x01u\x38\x02\x40\x03".as_slice(),
+        b"\x1a\x06\x1a\x04stop\x22\x01v\x38\x03\x40\x02",
+        b"\x1a\x05\x1a\x03old\x22\x01w\x40\x03",
+    ] {
+        rows.extend([0x0a, u8::try_from(turn.len())?]);
+        rows.extend(turn);
+    }
     let mut page = vec![0x0a, u8::try_from(rows.len())?];
     page.extend(rows);
     page.extend(b"\x12\x01n\x1a\x01b");
@@ -26,14 +32,14 @@ async fn cloud_turn_headers_omit_recorded_errors_only_on_request() -> Result<()>
         "/oaiproto.codex_app_server_backend.ThreadService/ListTurns",
     ))
     .and(body_bytes(
-        b"\x00\x00\x00\x00\x0a\x0a\x01t\x12\x01c\x18\x01\x20\x01".as_slice(),
+        b"\x00\x00\x00\x00\x0a\x0a\x01t\x12\x01c\x18\x03\x20\x01".as_slice(),
     ))
     .respond_with(
         ResponseTemplate::new(200)
             .insert_header("grpc-status", "0")
             .set_body_raw(frame, "application/grpc"),
     )
-    .expect(2)
+    .expect(5)
     .mount(&server)
     .await;
     let native = cloud::Client::new(
@@ -44,21 +50,44 @@ async fn cloud_turn_headers_omit_recorded_errors_only_on_request() -> Result<()>
         cloud::Credentials::new("test", "account")?,
     )?;
     let mut params = serde_json::from_value::<protocol::ThreadTurnsListParams>(json!({
-        "threadId":"t", "cursor":"c", "limit":1, "sortDirection":"asc", "itemsView":"notLoaded",
+        "threadId":"t", "cursor":"c", "limit":3, "sortDirection":"asc", "itemsView":"notLoaded",
     }))?;
-    let mut expected = list_turns(&native, params.clone()).await?;
-    let [row] = expected["data"].as_array_mut().unwrap().as_mut_slice() else {
-        panic!("expected one turn")
-    };
-    assert_eq!(row["id"], "u");
-    assert_eq!(row["status"], "failed");
-    assert_eq!(row["error"]["message"], "failed");
-    assert_eq!(row["error"]["additionalDetails"], "debug");
-    row["error"] = Value::Null;
-    assert_eq!(expected["nextCursor"], "n");
-    assert_eq!(expected["backwardsCursor"], "b");
-    params.omit_errors = true;
-    assert_eq!(list_turns(&native, params.clone()).await?, expected);
+    let original = list_turns(&native, params.clone()).await?;
+    assert_eq!(original["data"].as_array().unwrap().len(), 3);
+    assert_eq!(original["data"][0]["id"], "u");
+    assert_eq!(original["data"][0]["status"], "failed");
+    assert_eq!(original["data"][0]["error"]["message"], "failed");
+    assert_eq!(original["data"][0]["error"]["additionalDetails"], "debug");
+    assert_eq!(original["data"][1]["error"]["message"], "stop");
+    assert_eq!(original["data"][2]["error"]["message"], "old");
+    assert_eq!(original["nextCursor"], "n");
+    assert_eq!(original["backwardsCursor"], "b");
+
+    for (filter, omit_errors, keep) in [
+        (Value::Null, true, [false, false, false]),
+        (json!({"statuses":["failed"]}), false, [true, false, true]),
+        (
+            json!({"startedSince":2, "startedBefore":3}),
+            false,
+            [true, false, false],
+        ),
+        (json!({"statuses":["failed"]}), true, [false, false, false]),
+    ] {
+        params.error_filter = serde_json::from_value(filter)?;
+        params.omit_errors = omit_errors;
+        let mut expected = original.clone();
+        for (turn, keep) in expected["data"]
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .zip(keep)
+        {
+            if !keep {
+                turn["error"] = Value::Null;
+            }
+        }
+        assert_eq!(list_turns(&native, params.clone()).await?, expected);
+    }
     params.items_view = Some(protocol::TurnItemsView::Full);
     assert!(list_turns(&native, params).await.is_err());
     Ok(())
