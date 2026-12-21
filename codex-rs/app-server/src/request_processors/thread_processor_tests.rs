@@ -711,7 +711,7 @@ mod thread_processor_behavior_tests {
         let page = build_thread_turns_page_response(
             turns,
             ThreadTurnsPageOptions {
-                omit_errors: false,
+                errors: TurnErrorProjection::All,
                 cursor: None,
                 limit: Some(1),
                 sort_direction: SortDirection::Desc,
@@ -847,7 +847,7 @@ mod thread_processor_behavior_tests {
                 let page = build_thread_turns_page_response(
                     turns.clone(),
                     ThreadTurnsPageOptions {
-                        omit_errors: false,
+                        errors: TurnErrorProjection::All,
                         cursor: cursor.as_deref(),
                         limit: Some(5),
                         sort_direction: direction,
@@ -892,7 +892,7 @@ mod thread_processor_behavior_tests {
                 let page = build_thread_turns_page_response(
                     turns.clone(),
                     ThreadTurnsPageOptions {
-                        omit_errors: true,
+                        errors: TurnErrorProjection::Omit,
                         cursor: cursor.as_deref(),
                         limit: Some(3),
                         sort_direction: direction,
@@ -931,7 +931,7 @@ mod thread_processor_behavior_tests {
             let page = build_thread_turns_page_response(
                 turns.clone(),
                 ThreadTurnsPageOptions {
-                    omit_errors: false,
+                    errors: TurnErrorProjection::All,
                     cursor: None,
                     limit: Some(2),
                     sort_direction: SortDirection::Asc,
@@ -963,7 +963,7 @@ mod thread_processor_behavior_tests {
                     limit: Some(2),
                     sort_direction: SortDirection::Asc,
                     items_view: view,
-                    omit_errors: true,
+                    errors: TurnErrorProjection::Omit,
                 },
             )
             .expect("list the saved attempts");
@@ -974,6 +974,73 @@ mod thread_processor_behavior_tests {
                 view == TurnItemsView::NotLoaded
             );
             assert!(page.next_cursor.is_none());
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn filtered_legacy_errors_remain_attached_to_the_matching_attempt() -> Result<()> {
+        use codex_app_server_protocol::ThreadTurnErrorFilter;
+        let turns: Vec<Turn> = serde_json::from_value(json!([
+            {"id":"repeat","status":"failed","startedAt":7,"items":[],"error":{"message":"first"}},
+            {"id":"repeat","status":"interrupted","startedAt":9,"items":[],"error":{"message":"interrupted"}},
+            {"id":"repeat","status":"failed","startedAt":9,"items":[],"error":{"message":"third"}},
+            {"id":"repeat","status":"failed","startedAt":null,"items":[],"error":{"message":"undated"}}
+        ]))?;
+        let filter = ThreadTurnErrorFilter {
+            statuses: vec![TurnStatus::Failed],
+            started_since: Some(9),
+            started_before: Some(10),
+        };
+        for direction in [SortDirection::Asc, SortDirection::Desc] {
+            let mut cursor = None;
+            let mut matches = Vec::new();
+            loop {
+                let page = build_thread_turns_page_response(
+                    turns.clone(),
+                    ThreadTurnsPageOptions {
+                        errors: TurnErrorProjection::Matching(&filter),
+                        cursor: cursor.as_deref(),
+                        limit: Some(2),
+                        sort_direction: direction,
+                        items_view: TurnItemsView::NotLoaded,
+                    },
+                )
+                .expect("page the original attempts");
+                matches.extend(
+                    page.data
+                        .into_iter()
+                        .map(|r| r.turn.error.map(|e| e.message)),
+                );
+                cursor = page.next_cursor;
+                if cursor.is_none() {
+                    break;
+                }
+            }
+            let mut expected = vec![None, None, Some("third".to_owned()), None];
+            if direction == SortDirection::Desc {
+                expected.reverse();
+            }
+            assert_eq!(matches, expected);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn error_projection_uses_the_effective_status_after_recovery() -> Result<()> {
+        let original: Turn = serde_json::from_value(
+            json!({"id":"unfinished","status":"inProgress","items":[],"error":{"message":"recorded interruption","codexErrorInfo":"other"}}),
+        )?;
+        for (running, expected) in [(None, true), (Some("unfinished"), false)] {
+            let mut turn = original.clone();
+            interrupt_other_turns(std::iter::once(&mut turn), running);
+            let filter = codex_app_server_protocol::ThreadTurnErrorFilter {
+                statuses: vec![TurnStatus::Interrupted],
+                started_since: None,
+                started_before: None,
+            };
+            project_turn_error(&mut turn, TurnErrorProjection::Matching(&filter));
+            assert_eq!(turn.error.is_some(), expected);
         }
         Ok(())
     }
