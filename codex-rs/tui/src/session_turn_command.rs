@@ -258,16 +258,21 @@ pub(super) async fn read_pages(
             );
         } else {
             revision = page.items_revision;
-            if legacy
-                && !same_build
-                && ((page.next_cursor.is_some()
-                    && (!output.filter.is_unfiltered() || page.data.len() < output.remaining))
+            if legacy && !same_build {
+                let mut matches = page
+                    .data
+                    .iter()
+                    .filter(|row| output.filter.matches(&row.status, row.started_at));
+                let needs_next_page =
+                    page.next_cursor.is_some() && matches.nth(output.remaining - 1).is_none();
+                if needs_next_page
                     || page
                         .data
                         .iter()
-                        .any(|row| row.status == TurnStatus::InProgress))
-            {
-                return Ok(TurnRead::LegacySnapshot);
+                        .any(|row| row.status == TurnStatus::InProgress)
+                {
+                    return Ok(TurnRead::LegacySnapshot);
+                }
             }
         }
         if let Some(next) = page.next_cursor.as_ref() {
