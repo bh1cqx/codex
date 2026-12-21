@@ -6,11 +6,13 @@ use std::path::Path;
 
 use crate::SavedTranscriptSelection;
 use crate::app_server_session::AppServerSession;
+use crate::app_server_session::TurnPageQuery;
 use crate::app_server_session::is_history_pagination_unsupported;
 use crate::named_session_lookup::read_saved_session;
 use crate::session_archive_commands::SessionArchiveCommandOptions;
 use crate::session_archive_commands::SessionCommand;
 use crate::session_archive_commands::start_app_server_for_session_command;
+use crate::session_turn_command::TurnPagePrefix;
 use codex_app_server_client::TypedRequestError;
 use codex_app_server_protocol::ClientRequest;
 use codex_app_server_protocol::ConfigReadParams;
@@ -550,7 +552,7 @@ async fn find_turn_cursor(
                 id,
                 Some(start.clone()),
                 32,
-                SortDirection::Desc,
+                SortDirection::Desc.into(),
                 mode,
                 TurnErrorProjection::Omit,
             )
@@ -580,46 +582,68 @@ async fn find_turn_cursor(
         server,
         id,
         mode,
-        SortDirection::Desc,
+        SortDirection::Desc.into(),
         cursor,
-        index,
+        TurnPagePrefix {
+            raw: index,
+            in_range: index,
+        },
         initial.items_revision.as_deref(),
     )
     .await?;
     Ok((cursor, row))
 }
 
-/// Replay the raw rows before a selected turn. A byte-limited page can cover only part of the prefix.
+/// Advance over preceding headers in the range, even if the server returns unfiltered pages.
 async fn cursor_after_headers(
     server: &mut AppServerSession,
     id: ThreadId,
     mode: ThreadHistoryMode,
-    direction: SortDirection,
+    query: TurnPageQuery,
     mut cursor: Option<String>,
-    mut remaining: usize,
+    mut prefix: TurnPagePrefix,
     revision: Option<&str>,
 ) -> Result<Option<String>> {
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct HeaderStart {
+        started_at: Option<i64>,
+    }
     let mut seen = HashSet::new();
     if let Some(start) = &cursor {
         seen.insert(start.clone());
     }
-    while remaining > 0 {
+    while prefix.raw > 0 || prefix.in_range > 0 {
+        // The discovery page's offset is a lower bound on the number of unfiltered predecessors.
+        let (replay, limit) = if prefix.raw > 0 {
+            (TurnPageQuery::from(query.direction), prefix.raw)
+        } else {
+            (query, prefix.in_range)
+        };
         let page = server
-            .read_saved_turn_page::<serde::de::IgnoredAny>(
+            .read_saved_turn_page::<HeaderStart>(
                 id,
                 cursor,
-                u32::try_from(remaining)?,
-                direction,
+                u32::try_from(limit)?,
+                replay,
                 mode,
                 TurnErrorProjection::Omit,
             )
             .await?;
         ensure!(
-            (1..=remaining).contains(&page.data.len())
-                && page.items_revision.as_deref() == revision,
+            (1..=limit).contains(&page.data.len()) && page.items_revision.as_deref() == revision,
             "Saved turns changed during export. Try again."
         );
-        remaining -= page.data.len();
+        prefix.raw = prefix.raw.saturating_sub(page.data.len());
+        let matches = page
+            .data
+            .iter()
+            .filter(|row| query.matches_start(row.started_at))
+            .count();
+        prefix.in_range = prefix
+            .in_range
+            .checked_sub(matches)
+            .ok_or_else(|| eyre!("Saved turns changed during export. Try again."))?;
         let next = page
             .next_cursor
             .filter(|next| !next.is_empty() && seen.insert(next.clone()))
@@ -676,7 +700,7 @@ async fn history_boundary(
             id,
             None,
             1,
-            SortDirection::Desc,
+            SortDirection::Desc.into(),
             mode,
             TurnErrorProjection::Omit,
         )
