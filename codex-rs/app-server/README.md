@@ -65,6 +65,11 @@ After a successful `thread/resume`, app-server sends the reconnecting client an
 These notifications arrive before new live events and include streamed assistant text
 and the latest 20,000 characters of command output.
 
+When the response includes the full running turn, the client also receives its
+latest `turn/plan/updated` and `turn/diff/updated` notifications, if available.
+An empty diff clears the previous patch. App-server skips these notifications
+when an inline review forwards updates under a different turn ID.
+
 Replay is best effort. If a command is still running after its turn ends, you may
 receive output or `item/completed` for it without seeing `item/started` first.
 
