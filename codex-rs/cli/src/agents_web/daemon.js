@@ -4819,13 +4819,14 @@ export function createAgentClient({
       });
   }
 
-  function canCheckCatalogMessages(threadId) {
-    return catalogOccurrencesSupported && (!unsupportedCatalogThread ||
-      unsupportedCatalogThread.id !== threadId || unsupportedCatalogThread.account !== catalogAccount);
+  function canCheckCatalogMessages(threadId, query) {
+    const last = unsupportedCatalogThread;
+    return catalogOccurrencesSupported && (!last || last.id !== threadId || last.account !== catalogAccount ||
+      (last.query != null && last.query !== query?.toLowerCase()));
   }
 
   async function checkCatalogMessages(threadId, searchTerm) {
-    if (!canCheckCatalogMessages(threadId)) return null;
+    if (!canCheckCatalogMessages(threadId, searchTerm)) return null;
     if (singleThreadId || filePreviewOnly) throw new Error(fixedWindow);
     savedSearchVisit ??= new AbortController();
     const { signal } = savedSearchVisit;
@@ -4843,7 +4844,7 @@ export function createAgentClient({
       throw new Error("The session list changed. Check the message again.");
     if (page !== null && !validMatchPage(page)) throw new Error("Codex returned an invalid catalog match page.");
     if (page === null || (!page.data.length && page.nextCursor)) {
-      unsupportedCatalogThread = { id: threadId, account };
+      unsupportedCatalogThread = { id: threadId, account, query: page && searchTerm.toLowerCase() };
       return null;
     }
     return page;
