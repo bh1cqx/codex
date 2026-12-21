@@ -249,6 +249,7 @@ async fn list_section_threads(
     let filters = ThreadFilterOptions {
         git_branch: params.git_branch.as_deref(),
         update_window: params.update_window,
+        creation_window: params.creation_window,
         included_thread_ids: params.included_thread_ids.as_deref(),
         archived_only: params.archived,
         allowed_sources: allowed_sources.as_slice(),
@@ -335,6 +336,7 @@ pub(super) async fn list_rollout_threads(
             params.project_id.as_ref().map(Option::as_deref),
             params.search_term.as_deref(),
             params.update_window,
+            params.creation_window,
             params.git_branch.as_deref(),
         )
         .await
@@ -359,6 +361,7 @@ pub(super) async fn list_rollout_threads(
         default_model_provider_id,
         params.archived,
         params.update_window,
+        params.creation_window,
         params.git_branch.as_deref(),
         params.search_term.as_deref(),
         include_attached_threads,
@@ -430,6 +433,7 @@ mod tests {
             .list_threads(ListThreadsParams {
                 git_branch: None,
                 update_window: Default::default(),
+                creation_window: Default::default(),
                 included_thread_ids: None,
                 page_size: 10,
                 cursor: None,
@@ -495,6 +499,7 @@ mod tests {
             .list_threads(ListThreadsParams {
                 git_branch: None,
                 update_window: Default::default(),
+                creation_window: Default::default(),
                 included_thread_ids: None,
                 page_size: 10,
                 cursor: None,
@@ -573,6 +578,7 @@ mod tests {
             .list_threads(ListThreadsParams {
                 git_branch: None,
                 update_window: Default::default(),
+                creation_window: Default::default(),
                 included_thread_ids: None,
                 page_size: 10,
                 cursor: None,
@@ -614,6 +620,7 @@ mod tests {
             .list_threads(ListThreadsParams {
                 git_branch: None,
                 update_window: Default::default(),
+                creation_window: Default::default(),
                 included_thread_ids: None,
                 page_size: 10,
                 cursor: None,
@@ -635,6 +642,7 @@ mod tests {
             .list_threads(ListThreadsParams {
                 git_branch: None,
                 update_window: Default::default(),
+                creation_window: Default::default(),
                 included_thread_ids: None,
                 page_size: 10,
                 cursor: None,
@@ -697,6 +705,7 @@ mod tests {
         let params = ListThreadsParams {
             git_branch: None,
             update_window: Default::default(),
+            creation_window: Default::default(),
             included_thread_ids: None,
             page_size: 10,
             cursor: None,
@@ -793,6 +802,7 @@ mod tests {
         let params = ListThreadsParams {
             git_branch: None,
             update_window: Default::default(),
+            creation_window: Default::default(),
             included_thread_ids: None,
             page_size: 2,
             cursor: None,
@@ -871,6 +881,7 @@ mod tests {
             .list_threads(ListThreadsParams {
                 git_branch: None,
                 update_window: Default::default(),
+                creation_window: Default::default(),
                 included_thread_ids: None,
                 page_size: 10,
                 cursor: Some("not-a-cursor".to_string()),
