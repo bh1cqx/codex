@@ -119,6 +119,7 @@ pub use session_list_command::visit_saved_sessions;
 pub use session_queue_commands::run_session_queue_command;
 pub use session_turn_command::SavedTurnFilter;
 pub use session_turn_command::SavedTurnRow;
+pub use session_turn_command::visit_filtered_saved_turn_ids;
 pub use session_turn_command::visit_filtered_saved_turns;
 pub use session_turn_command::visit_saved_turns;
 pub use session_turn_command::visit_saved_turns_with_errors;
