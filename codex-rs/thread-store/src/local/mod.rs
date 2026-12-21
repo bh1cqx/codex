@@ -31,6 +31,7 @@ mod unarchive_thread;
 mod update_thread_metadata;
 
 pub use thread_history::ImageHydration;
+pub use thread_history::LiteralMatcher;
 pub use thread_history::TurnErrorProjection;
 pub use thread_history::UserSearchEdit;
 pub use thread_history::count_legacy_turn_occurrences;
