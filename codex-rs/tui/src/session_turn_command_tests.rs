@@ -55,7 +55,10 @@ async fn filter_before_limit_and_stream_metadata_in_requested_order() -> Result<
                 Ok(ControlFlow::Continue(()))
             },
         };
-        assert!(read_pages(&mut server, id, direction, false, false, &mut output).await?);
+        assert!(matches!(
+            read_pages(&mut server, id, direction, false, false, &mut output).await?,
+            TurnRead::Stopped { .. }
+        ));
         replies.await?;
         assert_eq!(
             serde_json::to_value(rows)?,
@@ -161,15 +164,18 @@ async fn legacy_list_preserves_attempts_and_falls_back_only_before_output() -> R
             },
         };
         assert_eq!(
-            read_pages(
-                &mut server,
-                id,
-                SortDirection::Desc,
-                true,
-                same_build,
-                &mut output
-            )
-            .await?,
+            !matches!(
+                read_pages(
+                    &mut server,
+                    id,
+                    SortDirection::Desc,
+                    true,
+                    same_build,
+                    &mut output
+                )
+                .await?,
+                TurnRead::LegacySnapshot
+            ),
             same_build
         );
         replies.await?;
@@ -208,7 +214,7 @@ async fn stopping_the_consumer_avoids_later_requests() -> Result<()> {
             Ok(ControlFlow::Break(()))
         },
     };
-    assert!(
+    assert!(matches!(
         read_pages(
             &mut server,
             ThreadId::new(),
@@ -217,8 +223,9 @@ async fn stopping_the_consumer_avoids_later_requests() -> Result<()> {
             true,
             &mut output
         )
-        .await?
-    );
+        .await?,
+        TurnRead::Stopped { .. }
+    ));
     replies.await?;
     assert_eq!(
         serde_json::to_value(rows)?,
