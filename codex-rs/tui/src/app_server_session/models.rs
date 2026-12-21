@@ -34,7 +34,9 @@ pub(super) struct StartupModels {
 #[derive(Clone, Copy)]
 pub(crate) enum ModelQuery<'a> {
     Initial,
-    Refresh,
+    Refresh {
+        require_fresh: bool,
+    },
     Background {
         target: &'a str,
         supports_selector: bool,
@@ -209,10 +211,13 @@ impl AppServerSession {
         };
         // An unchanged gateway may have added a model since we last listed it.
         // Recheck only if the cached default would replace the saved model.
-        if let Some(models) = self.catalogs.current(id, definition)
-            && has_provider_inventory(config, id, &models)
-            && (config.model_catalog.is_some() || !would_replace(&models))
-        {
+        let current = self.catalogs.current(id, definition);
+        let refresh = config.model_catalog.is_none()
+            && current
+                .clone()
+                .or_else(|| self.catalogs.last_scoped_models(id, definition))
+                .is_some_and(|models| would_replace(&models));
+        if !refresh && current.is_some_and(|models| has_provider_inventory(config, id, &models)) {
             return None;
         }
         // A partial list cannot establish that the saved model is missing.
@@ -221,7 +226,9 @@ impl AppServerSession {
             self.request_handle(),
             RequestId::String(format!("model-list-{}", Uuid::new_v4())),
             Some(id.to_owned()),
-            ModelQuery::Refresh,
+            ModelQuery::Refresh {
+                require_fresh: refresh,
+            },
             Some(Duration::from_secs(/*secs*/ 5)),
         )
         .await
@@ -391,7 +398,9 @@ impl AppServerSession {
         {
             ModelQuery::Initial
         } else {
-            ModelQuery::Refresh
+            ModelQuery::Refresh {
+                require_fresh: false,
+            }
         };
         let models = list(
             self.thread_params_mode,
@@ -454,6 +463,7 @@ pub(crate) async fn list_models(
             ),
         });
     }
+    let refresh = matches!(query, ModelQuery::Refresh { require_fresh: true });
     let mut models = Vec::new();
     let mut cursor = None;
     let mut seen = HashSet::new();
@@ -468,6 +478,7 @@ pub(crate) async fn list_models(
                 limit: None,
                 include_hidden: Some(true),
                 model_provider: model_provider.clone(),
+                refresh,
             },
         });
         let response = match deadline {
@@ -493,6 +504,10 @@ pub(crate) async fn list_models(
             }
             Err(error) => return Err(error),
         };
+        // Older daemons can ignore the refresh flag and serve their cached rows.
+        if refresh && !page.refreshed {
+            return Ok(Vec::new());
+        }
         let repeated = page
             .next_cursor
             .as_ref()
