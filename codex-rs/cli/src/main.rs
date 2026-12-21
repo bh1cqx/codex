@@ -217,7 +217,7 @@ enum Subcommand {
     /// List saved sessions, most recently updated first by default.
     Sessions(sessions_cmd::SessionsCommand),
 
-    /// List a saved session's turn IDs and outcomes, newest first.
+    /// List a saved session's turns, newest first, or export one by number.
     Turns(turns_cmd::TurnsCommand),
 
     /// Find occurrences of text in a saved conversation.
