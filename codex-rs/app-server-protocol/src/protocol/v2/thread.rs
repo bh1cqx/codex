@@ -1995,6 +1995,17 @@ pub struct ThreadSearchOccurrencesResponse {
     pub next_cursor: Option<String>,
 }
 
+/// A bounded page of matches for the same query and cursors as `thread/searchOccurrences`.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, JsonSchema, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export_to = "v2/")]
+pub struct ThreadSearchOccurrencesCountResponse {
+    /// Number of occurrences in this page.
+    pub count: u32,
+    /// Opaque cursor to continue after the last counted occurrence.
+    pub next_cursor: Option<String>,
+}
+
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Default, JsonSchema, TS)]
 #[serde(rename_all = "camelCase")]
 #[ts(export_to = "v2/")]
