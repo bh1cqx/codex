@@ -142,7 +142,8 @@ async fn saved_turns(
     let same_build = same_history_build(app_server);
     // Older servers can collapse repeated attempts with the running turn's ID.
     if !legacy || same_build || !matches!(metadata.status, ThreadStatus::Active { .. }) {
-        let result = paged_turns(app_server, id, same_build, legacy, selection).await;
+        let result =
+            paged_turns(app_server, id, same_build, metadata.history_mode, selection).await;
         let needs_full_legacy_read = legacy && result.as_ref().is_err_and(|error| {
             error.is::<AmbiguousLegacyPages>() ||
                 matches!(error.downcast_ref::<TypedRequestError>(),
@@ -174,9 +175,10 @@ async fn paged_turns(
     app_server: &mut AppServerSession,
     id: ThreadId,
     same_build: bool,
-    legacy: bool,
+    mode: ThreadHistoryMode,
     selection: SavedTranscriptSelection<'_>,
 ) -> Result<Vec<Turn>> {
+    let legacy = mode == ThreadHistoryMode::Legacy;
     let initial = history_boundary(app_server, id).await?;
     // Sessions without review markers can render a turn independently.
     let target = match selection {
@@ -193,12 +195,13 @@ async fn paged_turns(
         _ => usize::MAX,
     };
     let mut turns = Vec::new();
-    let mut cursor = if let Some(target) = target {
-        find_turn_cursor(app_server, id, target, &initial).await?
+    let selected = if let Some(target) = target {
+        Some(find_turn_cursor(app_server, id, mode, target, &initial).await?)
     } else {
         None
     };
-    if let Some(target) = target
+    let mut cursor = selected.as_ref().and_then(|(cursor, _)| cursor.clone());
+    if let Some((_, selected_header)) = &selected
         && !legacy
     {
         let header: ThreadTurnsListPage<Vec<Turn>> = app_server
@@ -207,7 +210,7 @@ async fn paged_turns(
         let [mut turn] = <[Turn; 1]>::try_from(header.data)
             .map_err(|_| eyre!("Saved turns changed during export. Try again."))?;
         ensure!(
-            turn.id == target && header.items_revision == initial.page.items_revision,
+            selected_header.matches(&turn) && header.items_revision == initial.page.items_revision,
             "Saved turns changed during export. Try again."
         );
         if load_selected_items(app_server, id, &mut turn).await? {
@@ -234,9 +237,9 @@ async fn paged_turns(
         )
         .await?;
         initial.check_content_revision(page.items_revision.as_deref())?;
-        if target.is_some() {
+        if let Some((_, selected_header)) = &selected {
             ensure!(
-                page.data.len() == 1,
+                page.data.len() == 1 && selected_header.matches(&page.data[0]),
                 "Saved turns changed during export. Try again."
             );
         }
@@ -523,54 +526,106 @@ async fn load_selected_items(
 async fn find_turn_cursor(
     server: &mut AppServerSession,
     id: ThreadId,
+    mode: ThreadHistoryMode,
     target: &str,
     initial: &ExportBoundary,
-) -> Result<Option<String>> {
+) -> Result<(Option<String>, LatestTurn)> {
     let mut cursor = initial.page.next_cursor.clone();
     let mut found = initial
         .page
         .data
         .first()
         .filter(|turn| turn.id == target)
-        .map(|_| (None, 0));
+        .map(|row| (None, 0, row.clone()));
     let mut seen = HashSet::new();
     while let Some(start) = cursor {
         ensure!(
             !start.is_empty() && seen.insert(start.clone()),
             "Invalid saved history cursor."
         );
-        let page: ThreadTurnsListPage<Vec<LatestTurn>> = server
-            .read_turns_page(id, Some(start.clone()), 32, TurnItemsView::NotLoaded)
+        let page = server
+            .read_saved_turn_page::<LatestTurn>(
+                id,
+                Some(start.clone()),
+                32,
+                SortDirection::Desc,
+                mode,
+            )
             .await?;
         ensure!(
-            page.items_revision == initial.page.items_revision,
+            page.items_revision == initial.page.items_revision
+                && page.data.len() <= 32
+                && (!page.data.is_empty() || page.next_cursor.is_none()),
             "Saved turns changed during export. Try again."
         );
-        for (index, turn) in page.data.iter().enumerate() {
+        for (index, turn) in page.data.into_iter().enumerate() {
             if turn.id == target {
                 ensure!(found.is_none(), "The saved turn ID is ambiguous.");
-                found = Some((Some(start.clone()), index));
+                found = Some((Some(start.clone()), index, turn));
             }
         }
         cursor = page.next_cursor;
     }
-    let (cursor, index) = found.ok_or_else(|| eyre!("No saved turn matches that ID."))?;
-    if index == 0 {
-        return Ok(cursor);
-    }
-    let prefix: ThreadTurnsListPage<Vec<LatestTurn>> = server
-        .read_turns_page(id, cursor, u32::try_from(index)?, TurnItemsView::NotLoaded)
-        .await?;
-    ensure!(
-        prefix.data.len() == index
-            && prefix.next_cursor.as_deref().is_some_and(|s| !s.is_empty())
-            && prefix.items_revision == initial.page.items_revision,
-        "Saved turns changed during export. Try again."
-    );
-    Ok(prefix.next_cursor)
+    let Some((cursor, index, row)) = found else {
+        ensure!(
+            history_boundary(server, id).await? == *initial,
+            "Saved turns changed during export. Try again."
+        );
+        return Err(eyre!("No saved turn matches that ID."));
+    };
+    let cursor = cursor_after_headers(
+        server,
+        id,
+        mode,
+        SortDirection::Desc,
+        cursor,
+        index,
+        initial.page.items_revision.as_deref(),
+    )
+    .await?;
+    Ok((cursor, row))
 }
 
-#[derive(Deserialize, Debug, PartialEq)]
+/// Replay the raw rows before a selected turn. A byte-limited page can cover only part of the prefix.
+async fn cursor_after_headers(
+    server: &mut AppServerSession,
+    id: ThreadId,
+    mode: ThreadHistoryMode,
+    direction: SortDirection,
+    mut cursor: Option<String>,
+    mut remaining: usize,
+    revision: Option<&str>,
+) -> Result<Option<String>> {
+    let mut seen = HashSet::new();
+    if let Some(start) = &cursor {
+        seen.insert(start.clone());
+    }
+    while remaining > 0 {
+        let page = server
+            .read_saved_turn_page::<serde::de::IgnoredAny>(
+                id,
+                cursor,
+                u32::try_from(remaining)?,
+                direction,
+                mode,
+            )
+            .await?;
+        ensure!(
+            (1..=remaining).contains(&page.data.len())
+                && page.items_revision.as_deref() == revision,
+            "Saved turns changed during export. Try again."
+        );
+        remaining -= page.data.len();
+        let next = page
+            .next_cursor
+            .filter(|next| !next.is_empty() && seen.insert(next.clone()))
+            .ok_or_else(|| eyre!("Saved turns changed during export. Try again."))?;
+        cursor = Some(next);
+    }
+    Ok(cursor)
+}
+
+#[derive(Clone, Deserialize, Debug, PartialEq)]
 #[serde(rename_all = "camelCase")]
 struct LatestTurn {
     id: String,
@@ -578,6 +633,23 @@ struct LatestTurn {
     started_at: Option<i64>,
     completed_at: Option<i64>,
     duration_ms: Option<i64>,
+}
+
+impl LatestTurn {
+    fn matches(&self, turn: &Turn) -> bool {
+        self.id == turn.id
+            && self
+                .status
+                .as_ref()
+                .is_none_or(|status| status == &turn.status)
+            && self.started_at.is_none_or(|at| turn.started_at == Some(at))
+            && self
+                .completed_at
+                .is_none_or(|at| turn.completed_at == Some(at))
+            && self
+                .duration_ms
+                .is_none_or(|ms| turn.duration_ms == Some(ms))
+    }
 }
 
 #[derive(Deserialize, Debug, PartialEq)]
