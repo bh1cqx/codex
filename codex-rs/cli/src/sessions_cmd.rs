@@ -153,34 +153,62 @@ pub(super) enum TimeBound {
     Ago(TimeDelta),
 }
 
+pub(super) fn parse_duration(value: &str) -> Result<TimeDelta, &'static str> {
+    duration_components(value, true).map_err(|e| match e {
+        DurationError::Syntax => "expected a duration such as 250ms, 30s, or 1h30m",
+        DurationError::Overflow => "duration is too large",
+    })
+}
+
+enum DurationError {
+    Syntax,
+    Overflow,
+}
+
+fn duration_components(value: &str, allow_millis: bool) -> Result<TimeDelta, DurationError> {
+    if value.is_empty() {
+        return Err(DurationError::Syntax);
+    }
+    let mut rest = value;
+    let mut duration = TimeDelta::zero();
+    while !rest.is_empty() {
+        let digits = rest.bytes().take_while(u8::is_ascii_digit).count();
+        if digits == 0 {
+            return Err(DurationError::Syntax);
+        }
+        let amount: i64 = rest[..digits]
+            .parse()
+            .map_err(|_| DurationError::Overflow)?;
+        let suffix = &rest[digits..];
+        let (unit_len, part) = match suffix.as_bytes() {
+            [b'm', b's', ..] if allow_millis => (2, TimeDelta::try_milliseconds(amount)),
+            [b's', ..] => (1, TimeDelta::try_seconds(amount)),
+            [b'm', ..] => (1, TimeDelta::try_minutes(amount)),
+            [b'h', ..] => (1, TimeDelta::try_hours(amount)),
+            [b'd', ..] => (1, TimeDelta::try_days(amount)),
+            [b'w', ..] => (1, TimeDelta::try_weeks(amount)),
+            _ => return Err(DurationError::Syntax),
+        };
+        duration = part
+            .and_then(|d| duration.checked_add(&d))
+            .ok_or(DurationError::Overflow)?;
+        rest = &suffix[unit_len..];
+    }
+    Ok(duration)
+}
+
 pub(super) fn parse_time_bound(value: &str) -> Result<TimeBound, String> {
     const EXPECTED: &str = "expected YYYY-MM-DD, an RFC 3339 timestamp with a time zone, now, or a lookback such as 1h30m";
     if value == "now" {
         return Ok(TimeBound::Ago(TimeDelta::zero()));
     }
     if value.ends_with(['s', 'm', 'h', 'd', 'w']) {
-        let mut rest = value;
-        let mut age = TimeDelta::zero();
-        while !rest.is_empty() {
-            let unit = rest
-                .bytes()
-                .position(|b| !b.is_ascii_digit())
-                .ok_or(EXPECTED)?;
-            let amount: i64 = rest[..unit].parse().map_err(|_| EXPECTED)?;
-            let part = match rest.as_bytes()[unit] {
-                b's' => TimeDelta::try_seconds(amount),
-                b'm' => TimeDelta::try_minutes(amount),
-                b'h' => TimeDelta::try_hours(amount),
-                b'd' => TimeDelta::try_days(amount),
-                b'w' => TimeDelta::try_weeks(amount),
-                _ => return Err(EXPECTED.into()),
-            };
-            age = part
-                .and_then(|part| age.checked_add(&part))
-                .ok_or("lookback is too large")?;
-            rest = &rest[unit + 1..];
-        }
-        return Ok(TimeBound::Ago(age));
+        return duration_components(value, false)
+            .map(TimeBound::Ago)
+            .map_err(|e| match e {
+                DurationError::Syntax => EXPECTED.to_owned(),
+                DurationError::Overflow => "lookback is too large".to_owned(),
+            });
     }
     let timestamp = if value.len() == 10 {
         DateTime::parse_from_rfc3339(&format!("{value}T00:00:00Z"))
@@ -392,6 +420,13 @@ mod tests {
         ] {
             assert!(parse_time_bound(invalid).is_err(), "{invalid}");
         }
+        let syntax = parse_time_bound("frogs").unwrap_err();
+        assert!(syntax.contains("1h30m") && !syntax.contains("250ms"));
+        assert_eq!(parse_time_bound("1ms").unwrap_err(), syntax);
+        assert_eq!(
+            parse_time_bound("9223372036854775807w").unwrap_err(),
+            "lookback is too large"
+        );
     }
 
     #[test]
