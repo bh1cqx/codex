@@ -356,6 +356,23 @@ test("pasted session links identify one main session and optional saved chat on 
     assert.deepEqual(Object.keys(parse(value)), ["error"]);
 });
 
+test("pasted session IDs preserve the first occurrence and leave ordinary searches alone", () => {
+  const page = new URL("https://console.example/");
+  const a = "abc00000-0000-4000-a000-000000000001";
+  const b = "abc00000-0000-4000-a000-000000000002";
+  const parse = text => pastedSessionLink(text, page);
+  for (const separator of [" ", "\r\n", "\t"]) {
+    assert.deepEqual(parse([b.toUpperCase(), a, b].join(separator)), {
+      idsOnly: true, links: [{ main: b, side: null }, { main: a, side: null }],
+    });
+  }
+  assert.deepEqual(parse(`${a} ${a}`), { idsOnly: true, links: [{ main: a, side: null }] });
+  assert.equal(parse(`${a}\n`), null);
+  assert.equal(parse(`mentions ${a} ${b}`), null);
+  assert.equal(parse(`${a} ${b.slice(0, -1)}`), null);
+  assert.ok(parse(`${a} ${page}?thread=${b}#token=example`).error);
+});
+
 test("copied destinations retain their order and mixed session-link text stays local", () => {
   const page = new URL("https://console.example/app/");
   const main = "f5200000-0000-4000-a000-000000000001";
