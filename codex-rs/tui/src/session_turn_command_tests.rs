@@ -38,6 +38,39 @@ fn saved_turn_errors_only_report_recorded_terminal_messages() -> Result<()> {
     Ok(())
 }
 
+#[test]
+fn one_row_probe_preserves_required_errors() -> Result<()> {
+    let filter = ThreadTurnErrorFilter {
+        statuses: vec![TurnStatus::Failed, TurnStatus::Interrupted],
+        started_since: Some(10),
+        started_before: Some(20),
+        min_duration_ms: Some(100),
+    };
+    let page = |data| {
+        serde_json::from_value::<ThreadTurnsListPage<Vec<TurnHeader<SavedTurnError>>>>(
+            json!({"data":data}),
+        )
+    };
+    for (status, started, duration, can_omit) in [
+        ("failed", 10, Some(99), true),
+        ("failed", 10, None, true),
+        ("failed", 10, Some(100), false),
+        ("interrupted", 19, Some(101), false),
+        ("failed", 20, Some(100), true),
+        ("completed", 10, Some(100), true),
+    ] {
+        let row = json!({"id":"a","status":status,"startedAt":started,"durationMs":duration});
+        assert_eq!(
+            excludes_probed_error(&page(json!([row]))?, &filter),
+            can_omit
+        );
+    }
+    let row = json!({"id":"a","status":"failed"});
+    assert!(!excludes_probed_error(&page(json!([]))?, &filter));
+    assert!(!excludes_probed_error(&page(json!([row, row]))?, &filter));
+    Ok(())
+}
+
 #[tokio::test]
 async fn filter_before_limit_and_stream_metadata_in_requested_order() -> Result<()> {
     for direction in [SortDirection::Asc, SortDirection::Desc] {
