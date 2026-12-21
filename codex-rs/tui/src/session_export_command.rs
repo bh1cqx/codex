@@ -404,6 +404,7 @@ async fn full_turn_page(
                     items_view: Some(TurnItemsView::Full),
                     defer_images: *compact,
                     omit_audio_data: *compact,
+                    omit_errors: false,
                 },
             })
             .await;
