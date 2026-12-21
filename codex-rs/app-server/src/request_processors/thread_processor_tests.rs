@@ -698,6 +698,16 @@ mod thread_processor_behavior_tests {
                 ..params.clone()
             },
         )?;
+        let all_reverse = codex_thread_store::count_legacy_turn_occurrences_in_order(
+            &turns,
+            &StoreSearchThreadOccurrencesParams {
+                page_size: 5,
+                ..params.clone()
+            },
+            StoreSortDirection::Desc,
+            |_| panic!("a complete reverse count needs no turn anchor"),
+        )?;
+        assert_eq!(all_reverse, all);
         let mut reversed = Vec::new();
         loop {
             let page = codex_thread_store::search_legacy_turn_occurrences_in_order(
@@ -706,8 +716,16 @@ mod thread_processor_behavior_tests {
                 StoreSortDirection::Desc,
                 |i| Ok(serialize_thread_turns_cursor(&turns, i, true).unwrap()),
             )?;
+            let counted = codex_thread_store::count_legacy_turn_occurrences_in_order(
+                &turns,
+                &params,
+                StoreSortDirection::Desc,
+                |i| Ok(serialize_thread_turns_cursor(&turns, i, true).unwrap()),
+            )?;
+            assert_eq!(counted.count, page.items.len());
+            assert_eq!(counted.next_cursor, page.next_cursor);
             reversed.extend(page.items);
-            params.cursor = page.next_cursor;
+            params.cursor = counted.next_cursor;
             if params.cursor.is_none() {
                 break;
             }

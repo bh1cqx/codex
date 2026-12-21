@@ -51,6 +51,7 @@ pub use local::TurnChange;
 pub use local::TurnErrorProjection;
 pub use local::UserSearchEdit;
 pub use local::count_legacy_turn_occurrences;
+pub use local::count_legacy_turn_occurrences_in_order;
 pub use local::message_search_text;
 pub use local::search_excerpt_matches;
 pub use local::search_legacy_turn_occurrences;
