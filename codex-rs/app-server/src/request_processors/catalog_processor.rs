@@ -358,13 +358,18 @@ impl CatalogRequestProcessor {
             cursor,
             include_hidden,
             model_provider: _,
+            refresh,
         } = params;
         let presets = self
             .model_catalog
             .list_models_from_snapshot(
                 config,
                 models_manager,
-                codex_models_manager::manager::RefreshStrategy::OnlineIfUncached,
+                if refresh {
+                    codex_models_manager::manager::RefreshStrategy::OnlineOnly
+                } else {
+                    codex_models_manager::manager::RefreshStrategy::OnlineIfUncached
+                },
             )
             .await
             .map_err(|err| config_load_error(&err))?;
@@ -375,6 +380,7 @@ impl CatalogRequestProcessor {
             return Ok(ModelListResponse {
                 data: Vec::new(),
                 next_cursor: None,
+                refreshed: refresh,
             });
         }
 
@@ -403,6 +409,7 @@ impl CatalogRequestProcessor {
         Ok(ModelListResponse {
             data: items,
             next_cursor,
+            refreshed: refresh,
         })
     }
 
