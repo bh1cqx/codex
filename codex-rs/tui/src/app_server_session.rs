@@ -296,9 +296,11 @@ pub(crate) fn is_method_not_found(error: &TypedRequestError) -> bool {
     // Older servers report an unknown method as an invalid request during deserialization.
     source.code == JSONRPC_METHOD_NOT_FOUND
         || (source.code == JSONRPC_INVALID_REQUEST
-            && source.message.contains(method.as_str())
-            && (source.message.contains("unknown variant")
-                || source.message.contains("unknown method")))
+            && (source
+                .message
+                .contains(&format!("unknown variant `{method}`"))
+                || (source.message.contains("unknown method")
+                    && source.message.contains(method.as_str()))))
 }
 
 pub(crate) fn rejects_field(error: &color_eyre::Report, field: &str) -> bool {
