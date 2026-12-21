@@ -315,13 +315,46 @@ impl SavedSessionScope<'_> {
     ) -> Result<()> {
         read_saved_sessions(self, query, limit, options, &mut visit).await
     }
+
+    /// Report a source fallback after output so the visitor can verify its displayed prefix.
+    pub async fn visit_with_retry(
+        self,
+        query: SavedSessionQuery,
+        limit: Option<usize>,
+        options: SessionArchiveCommandOptions,
+        visit: impl FnMut(SavedSessionRow) -> io::Result<ControlFlow<()>>,
+        restart: impl FnMut(),
+    ) -> Result<()> {
+        let mut output = RestartableVisitor { visit, restart };
+        read_saved_sessions(self, query, limit, options, &mut output).await
+    }
 }
 
 trait SessionOutput {
     fn write_row(&mut self, row: SavedSessionRow) -> io::Result<ControlFlow<()>>;
 
-    fn discard_for_retry(&mut self) -> bool {
+    fn restart_for_retry(&mut self) -> bool {
         false
+    }
+}
+
+struct RestartableVisitor<F, R> {
+    visit: F,
+    restart: R,
+}
+
+impl<F, R> SessionOutput for RestartableVisitor<F, R>
+where
+    F: FnMut(SavedSessionRow) -> io::Result<ControlFlow<()>>,
+    R: FnMut(),
+{
+    fn write_row(&mut self, row: SavedSessionRow) -> io::Result<ControlFlow<()>> {
+        (self.visit)(row)
+    }
+
+    fn restart_for_retry(&mut self) -> bool {
+        (self.restart)();
+        true
     }
 }
 
@@ -331,7 +364,7 @@ impl SessionOutput for Vec<SavedSessionRow> {
         Ok(ControlFlow::Continue(()))
     }
 
-    fn discard_for_retry(&mut self) -> bool {
+    fn restart_for_retry(&mut self) -> bool {
         self.clear();
         true
     }
@@ -343,7 +376,7 @@ impl SessionOutput for usize {
         Ok(ControlFlow::Continue(()))
     }
 
-    fn discard_for_retry(&mut self) -> bool {
+    fn restart_for_retry(&mut self) -> bool {
         *self = 0;
         true
     }
@@ -395,14 +428,8 @@ async fn read_saved_sessions(
     let mut server =
         start_app_server_for_session_command(options, home.to_path_buf(), SessionCommand::List)
             .await?;
-    read_session_pages(
-        &mut server,
-        &SavedSessionScope { cwd, ..scope },
-        &query,
-        limit,
-        output,
-    )
-    .await
+    let scope = SavedSessionScope { cwd, ..scope };
+    read_session_pages(&mut server, &scope, &query, limit, output).await
 }
 
 async fn read_session_pages(
@@ -438,7 +465,7 @@ async fn read_session_pages(
     if let Err(error) = &result
         && interactive
         && rejects_interactive_source(error)
-        && (seen.is_empty() || output.discard_for_retry())
+        && (seen.is_empty() || output.restart_for_retry())
     {
         // An empty source list requests the legacy server's interactive group.
         let mut sources = vec![SourcePages::new(Vec::new(), scope.range)];
