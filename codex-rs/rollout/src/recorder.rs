@@ -496,6 +496,7 @@ impl RolloutRecorder {
             search_term,
             include_attached_threads,
             Default::default(),
+            Default::default(),
             /*git_branch*/ None,
         )
         .await
@@ -530,6 +531,7 @@ impl RolloutRecorder {
             ThreadListRepairMode::StateDbOnly,
             search_term,
             /*include_attached_threads*/ false,
+            Default::default(),
             Default::default(),
             /*git_branch*/ None,
         )
@@ -568,6 +570,7 @@ impl RolloutRecorder {
             search_term,
             include_attached_threads,
             Default::default(),
+            Default::default(),
             /*git_branch*/ None,
         )
         .await
@@ -587,6 +590,7 @@ impl RolloutRecorder {
         default_provider: &str,
         archived: bool,
         update_window: codex_state::ThreadUpdateWindow,
+        creation_window: codex_state::ThreadTimeWindow,
         git_branch: Option<&str>,
         search_term: Option<&str>,
         include_attached_threads: bool,
@@ -611,6 +615,7 @@ impl RolloutRecorder {
             search_term,
             include_attached_threads,
             update_window,
+            creation_window,
             git_branch,
         )
         .await
@@ -633,6 +638,7 @@ impl RolloutRecorder {
         search_term: Option<&str>,
         include_attached_threads: bool,
         update_window: codex_state::ThreadUpdateWindow,
+        creation_window: codex_state::ThreadTimeWindow,
         git_branch: Option<&str>,
     ) -> std::io::Result<ThreadsPage> {
         let codex_home = config.codex_home();
@@ -661,6 +667,7 @@ impl RolloutRecorder {
                 /*project_id*/ None,
                 search_term,
                 update_window,
+                creation_window,
                 git_branch,
             )
             .await
@@ -676,7 +683,8 @@ impl RolloutRecorder {
             || cwd_filters.is_some()
             || search_term.is_some()
             || git_branch.is_some()
-            || !update_window.is_unbounded();
+            || !update_window.is_unbounded()
+            || !creation_window.is_unbounded();
         // Filesystem-first listing intentionally overfetches so we can repair stale/missing
         // SQLite rows before returning the scan page for filtered listings or the DB page for
         // unfiltered listings.
@@ -684,6 +692,7 @@ impl RolloutRecorder {
             git_branch,
             branch_state: state_db_ctx.as_ref(),
             update_window,
+            creation_window,
             allowed_sources,
             model_providers,
             cwd_filters,
@@ -791,6 +800,7 @@ impl RolloutRecorder {
             /*project_id*/ None,
             search_term,
             update_window,
+            creation_window,
             git_branch,
         )
         .await;
@@ -825,6 +835,7 @@ impl RolloutRecorder {
                     /*project_id*/ None,
                     search_term,
                     update_window,
+                    creation_window,
                     git_branch,
                 )
                 .await
@@ -870,6 +881,7 @@ impl RolloutRecorder {
                         /*project_id*/ None,
                         search_term,
                         update_window,
+                        creation_window,
                         git_branch,
                     )
                     .await

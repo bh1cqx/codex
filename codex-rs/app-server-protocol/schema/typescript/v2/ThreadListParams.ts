@@ -31,6 +31,12 @@ updatedSince?: number | null, /**
  * Include threads updated before this Unix timestamp in whole seconds.
  */
 updatedBefore?: number | null, /**
+ * Include threads created at or after this Unix timestamp in whole seconds.
+ */
+createdSince?: number | null, /**
+ * Include threads created before this Unix timestamp in whole seconds.
+ */
+createdBefore?: number | null, /**
  * Return only sessions whose recorded Git branch exactly matches this name.
  */
 gitBranch?: string | null, /**
