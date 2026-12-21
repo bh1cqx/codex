@@ -95,6 +95,7 @@ fn recorded_error(status: &TurnStatus, error: Option<SavedTurnError>) -> Option<
 pub struct SavedTurnFilter<'a> {
     pub statuses: &'a [TurnStatus],
     pub started: HistoryTimeRange,
+    pub min_duration_ms: Option<i64>,
 }
 
 impl SavedTurnFilter<'_> {
@@ -103,12 +104,20 @@ impl SavedTurnFilter<'_> {
     }
 
     fn is_unfiltered(self) -> bool {
-        self.statuses.is_empty() && !self.has_time_bounds()
+        self.statuses.is_empty() && !self.has_time_bounds() && self.min_duration_ms.is_none()
     }
 
-    pub(super) fn matches(self, status: &TurnStatus, started_at: Option<i64>) -> bool {
+    pub(super) fn matches(
+        self,
+        status: &TurnStatus,
+        started_at: Option<i64>,
+        duration_ms: Option<i64>,
+    ) -> bool {
         self.includes_status(status)
             && (!self.has_time_bounds() || started_at.is_some_and(|at| self.started.contains(at)))
+            && self
+                .min_duration_ms
+                .is_none_or(|min| duration_ms.is_some_and(|ms| ms >= min))
     }
 
     fn includes_status(self, status: &TurnStatus) -> bool {
@@ -123,6 +132,7 @@ impl SavedTurnFilter<'_> {
                 .collect(),
             started_since: self.started.since,
             started_before: self.started.before,
+            min_duration_ms: self.min_duration_ms,
         }
     }
 }
@@ -299,7 +309,10 @@ impl<F> TurnOutput<'_, F> {
     where
         F: FnMut(SavedTurnRow, Option<E>) -> io::Result<ControlFlow<()>>,
     {
-        if !self.filter.matches(&header.status, header.started_at) {
+        if !self
+            .filter
+            .matches(&header.status, header.started_at, header.duration_ms)
+        {
             return Ok(ControlFlow::Continue(()));
         }
         self.remaining -= 1;
@@ -371,10 +384,11 @@ pub(super) async fn read_pages<E: HeaderError>(
         } else {
             revision = page.items_revision;
             if legacy && !same_build {
-                let mut matches = page
-                    .data
-                    .iter()
-                    .filter(|row| output.filter.matches(&row.status, row.started_at));
+                let mut matches = page.data.iter().filter(|row| {
+                    output
+                        .filter
+                        .matches(&row.status, row.started_at, row.duration_ms)
+                });
                 let needs_next_page =
                     page.next_cursor.is_some() && matches.nth(output.remaining - 1).is_none();
                 if needs_next_page
