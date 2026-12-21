@@ -7,6 +7,7 @@ pub use user_links::user_search_edits;
 use std::borrow::Cow;
 use std::collections::HashMap;
 use std::collections::VecDeque;
+use std::ops::Range;
 
 use caseless::Caseless;
 use codex_app_server_protocol::ThreadItemPayload;
@@ -34,6 +35,7 @@ use super::thread_history_error;
 use super::turn_lookup::find_visible_turn;
 use crate::SearchTextRange;
 use crate::SearchThreadOccurrencesParams;
+use crate::SortDirection;
 use crate::StoredThreadOccurrence;
 use crate::ThreadOccurrenceCountPage;
 use crate::ThreadOccurrenceSearchPage;
@@ -42,6 +44,22 @@ use crate::ThreadStoreResult;
 
 const SNIPPET_CONTEXT_BEFORE_CHARS: usize = 48;
 const SNIPPET_CONTEXT_AFTER_CHARS: usize = 96;
+const REVERSE_CURSOR_PREFIX: &str = "reverse:";
+
+fn search_indices(
+    len: usize,
+    start: Option<usize>,
+    direction: SortDirection,
+) -> impl Iterator<Item = usize> {
+    let mut range = match direction {
+        SortDirection::Asc => start.unwrap_or(0)..len,
+        SortDirection::Desc => 0..start.map_or(len, |index| index + 1),
+    };
+    std::iter::from_fn(move || match direction {
+        SortDirection::Asc => range.next(),
+        SortDirection::Desc => range.next_back(),
+    })
+}
 
 #[derive(Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -76,9 +94,10 @@ struct CandidateRow {
 pub(in crate::local) async fn search_thread_occurrences(
     store: &LocalThreadStore,
     params: SearchThreadOccurrencesParams,
+    direction: SortDirection,
 ) -> ThreadStoreResult<ThreadOccurrenceSearchPage> {
     let mut items = Vec::with_capacity(params.page_size);
-    let page = scan_thread_occurrences(store, params, Some(&mut items)).await?;
+    let page = scan_thread_occurrences(store, params, direction, Some(&mut items)).await?;
     Ok(ThreadOccurrenceSearchPage {
         items,
         next_cursor: page.next_cursor,
@@ -89,12 +108,13 @@ pub(in crate::local) async fn count_thread_occurrences(
     store: &LocalThreadStore,
     params: SearchThreadOccurrencesParams,
 ) -> ThreadStoreResult<ThreadOccurrenceCountPage> {
-    scan_thread_occurrences(store, params, None).await
+    scan_thread_occurrences(store, params, SortDirection::Asc, None).await
 }
 
 async fn scan_thread_occurrences(
     store: &LocalThreadStore,
     params: SearchThreadOccurrencesParams,
+    direction: SortDirection,
     mut excerpts: Option<&mut Vec<StoredThreadOccurrence>>,
 ) -> ThreadStoreResult<ThreadOccurrenceCountPage> {
     validate_search(&params)?;
@@ -110,6 +130,7 @@ async fn scan_thread_occurrences(
         params.thread_id,
         &params.search_term,
         params.role,
+        direction,
     )?;
     let matcher = LiteralMatcher::new(params.search_term.as_str());
     let lineage = store
@@ -129,28 +150,30 @@ async fn scan_thread_occurrences(
     let pool = store.thread_history_db().await?;
     let mut count = 0;
     let mut effective_turn_ordinals = HashMap::new();
-    for (segment_index, segment) in lineage
-        .segments()
-        .iter()
-        .enumerate()
-        .skip(cursor_segment.unwrap_or(0))
-    {
+    for segment_index in search_indices(lineage.segments().len(), cursor_segment, direction) {
+        let segment = &lineage.segments()[segment_index];
         let segment_start_ordinal = sqlite_integer(segment.start_ordinal(), "rollout ordinal")?;
-        let next_rollout_ordinal = if Some(segment_index) == cursor_segment {
-            cursor
-                .as_ref()
-                .map_or(0, |cursor| cursor.next_rollout_ordinal)
-        } else {
-            segment_start_ordinal
-        };
         let end_rollout_ordinal = segment
             .end_ordinal()
             .map(|ordinal| sqlite_integer(ordinal, "rollout ordinal"))
             .transpose()?
             .unwrap_or(i64::MAX);
+        let anchor = cursor
+            .as_ref()
+            .filter(|_| Some(segment_index) == cursor_segment);
+        let (start, end) = match (anchor, direction) {
+            (Some(cursor), SortDirection::Asc) => {
+                (cursor.next_rollout_ordinal, end_rollout_ordinal)
+            }
+            (Some(cursor), SortDirection::Desc) => (
+                segment_start_ordinal,
+                cursor.next_rollout_ordinal.saturating_add(1),
+            ),
+            (None, _) => (segment_start_ordinal, end_rollout_ordinal),
+        };
         // Filter by kind before looking up turn metadata for each item in this ordinal range.
         // Older writers can leave the indexed kind empty.
-        let mut rows = sqlx::query(
+        let mut query = sqlx::QueryBuilder::<sqlx::Sqlite>::new(
             r#"
 SELECT
     items.turn_id,
@@ -176,17 +199,22 @@ WHERE items.thread_id = ?
   AND items.rollout_ordinal < ?
   AND turns.rollout_ordinal >= ?
   AND turns.rollout_ordinal < ?
-ORDER BY items.rollout_ordinal ASC
-        "#,
-        )
-        .bind(segment.rollout_id().to_string())
-        .bind(params.role != Some(ThreadSearchRole::Assistant))
-        .bind(params.role != Some(ThreadSearchRole::User))
-        .bind(next_rollout_ordinal)
-        .bind(end_rollout_ordinal)
-        .bind(segment_start_ordinal)
-        .bind(end_rollout_ordinal)
-        .fetch(pool);
+ORDER BY items.rollout_ordinal "#,
+        );
+        query.push(match direction {
+            SortDirection::Asc => "ASC",
+            SortDirection::Desc => "DESC",
+        });
+        let mut rows = query
+            .build()
+            .bind(segment.rollout_id().to_string())
+            .bind(params.role != Some(ThreadSearchRole::Assistant))
+            .bind(params.role != Some(ThreadSearchRole::User))
+            .bind(start)
+            .bind(end)
+            .bind(segment_start_ordinal)
+            .bind(end_rollout_ordinal)
+            .fetch(pool);
 
         let mut matching_turns = Vec::new();
         let mut next_cursor = None;
@@ -205,8 +233,6 @@ ORDER BY items.rollout_ordinal ASC
             let row_cursor = cursor
                 .as_ref()
                 .filter(|cursor| cursor.next_rollout_ordinal == row.rollout_ordinal);
-            let first_occurrence_index =
-                row_cursor.map_or(0, |cursor| cursor.next_visible_occurrence_index);
             // Older cursors and replaced item snapshots resume by occurrence count.
             let position = row_cursor
                 .and_then(|cursor| cursor.position.as_ref())
@@ -215,26 +241,34 @@ ORDER BY items.rollout_ordinal ASC
                         && position.updated_at_ordinal == row.updated_at_ordinal
                         && text.is_char_boundary(position.byte_offset)
                 });
-            let (start, skip) = position.map_or((0, first_occurrence_index), |position| {
-                (position.byte_offset, 0)
-            });
             let remaining = params.page_size - count;
-            let mut matches =
-                matcher.find_ranges(&text[start..], skip, remaining.saturating_add(1));
+            let mut matches = matcher.page_ranges(
+                &text,
+                direction,
+                row_cursor.map(|cursor| cursor.next_visible_occurrence_index),
+                position.map(|position| position.byte_offset),
+                remaining.saturating_add(1),
+            );
             if matches.len() > remaining {
-                let next = &matches[remaining];
-                next_cursor = Some(serialize_cursor_for_search(SearchCursor {
-                    thread_id: params.thread_id,
-                    search_term: params.search_term.clone(),
-                    role: params.role,
-                    next_rollout_ordinal: row.rollout_ordinal,
-                    next_visible_occurrence_index: first_occurrence_index.saturating_add(remaining),
-                    position: Some(SearchPosition {
-                        rollout_id: segment.rollout_id(),
-                        updated_at_ordinal: row.updated_at_ordinal,
-                        byte_offset: start + next.start,
-                    }),
-                })?);
+                let (index, next) = &matches[remaining];
+                next_cursor = Some(serialize_search_cursor(
+                    &SearchCursor {
+                        thread_id: params.thread_id,
+                        search_term: params.search_term.clone(),
+                        role: params.role,
+                        next_rollout_ordinal: row.rollout_ordinal,
+                        next_visible_occurrence_index: *index,
+                        position: Some(SearchPosition {
+                            rollout_id: segment.rollout_id(),
+                            updated_at_ordinal: row.updated_at_ordinal,
+                            byte_offset: match direction {
+                                SortDirection::Asc => next.start,
+                                SortDirection::Desc => next.end,
+                            },
+                        }),
+                    },
+                    direction,
+                )?);
                 matches.truncate(remaining);
             }
             count += matches.len();
@@ -242,15 +276,8 @@ ORDER BY items.rollout_ordinal ASC
                 && !matches.is_empty()
             {
                 let first = items.len();
-                items.extend(matches.into_iter().map(|matched| {
-                    occurrence_in_item(
-                        &row.turn_id,
-                        &row.item_id,
-                        role,
-                        &text,
-                        start + matched.start..start + matched.end,
-                        "",
-                    )
+                items.extend(matches.into_iter().map(|(_, matched)| {
+                    occurrence_in_item(&row.turn_id, &row.item_id, role, &text, matched, "")
                 }));
                 matching_turns.push((row.turn_id, row.turn_rollout_ordinal, first..items.len()));
             }
@@ -329,8 +356,19 @@ pub fn search_legacy_turn_occurrences(
     params: &SearchThreadOccurrencesParams,
     turn_cursor: impl Fn(usize) -> ThreadStoreResult<String>,
 ) -> ThreadStoreResult<ThreadOccurrenceSearchPage> {
+    search_legacy_turn_occurrences_in_order(turns, params, SortDirection::Asc, turn_cursor)
+}
+
+/// Search reconstructed legacy turns in the requested occurrence order.
+pub fn search_legacy_turn_occurrences_in_order(
+    turns: &[Turn],
+    params: &SearchThreadOccurrencesParams,
+    direction: SortDirection,
+    turn_cursor: impl Fn(usize) -> ThreadStoreResult<String>,
+) -> ThreadStoreResult<ThreadOccurrenceSearchPage> {
     let mut items = Vec::new();
-    let page = scan_legacy_turn_occurrences(turns, params, turn_cursor, Some(&mut items))?;
+    let page =
+        scan_legacy_turn_occurrences(turns, params, direction, turn_cursor, Some(&mut items))?;
     Ok(ThreadOccurrenceSearchPage {
         items,
         next_cursor: page.next_cursor,
@@ -343,12 +381,13 @@ pub fn count_legacy_turn_occurrences(
     params: &SearchThreadOccurrencesParams,
     turn_cursor: impl Fn(usize) -> ThreadStoreResult<String>,
 ) -> ThreadStoreResult<ThreadOccurrenceCountPage> {
-    scan_legacy_turn_occurrences(turns, params, turn_cursor, None)
+    scan_legacy_turn_occurrences(turns, params, SortDirection::Asc, turn_cursor, None)
 }
 
 fn scan_legacy_turn_occurrences(
     turns: &[Turn],
     params: &SearchThreadOccurrencesParams,
+    direction: SortDirection,
     turn_cursor: impl Fn(usize) -> ThreadStoreResult<String>,
     mut excerpts: Option<&mut Vec<StoredThreadOccurrence>>,
 ) -> ThreadStoreResult<ThreadOccurrenceCountPage> {
@@ -357,7 +396,8 @@ fn scan_legacy_turn_occurrences(
         .cursor
         .as_deref()
         .map(|raw| {
-            serde_json::from_str(raw).map_err(|_| invalid_cursor("invalid legacy occurrence"))
+            serde_json::from_str(cursor_json(raw, direction)?)
+                .map_err(|_| invalid_cursor("invalid legacy occurrence"))
         })
         .transpose()?;
     if resume.as_ref().is_some_and(|c| {
@@ -367,16 +407,14 @@ fn scan_legacy_turn_occurrences(
     }) {
         return Err(invalid_cursor("different legacy search"));
     }
-    let start_turn = resume.as_ref().map_or(0, |c| c.turn_index);
-    let start_item = resume.as_ref().map_or(0, |c| c.item_index);
     if let Some(cursor) = &resume {
         let turn = turns
-            .get(start_turn)
+            .get(cursor.turn_index)
             .ok_or_else(|| invalid_cursor("legacy turn changed"))?;
-        if cursor.turn_cursor != turn_cursor(start_turn)?
+        if cursor.turn_cursor != turn_cursor(cursor.turn_index)?
             || !turn
                 .items
-                .get(start_item)
+                .get(cursor.item_index)
                 .is_some_and(|item| item.id() == cursor.item_id)
         {
             return Err(invalid_cursor("legacy search anchor changed"));
@@ -386,15 +424,24 @@ fn scan_legacy_turn_occurrences(
     let include_users = params.role != Some(ThreadSearchRole::Assistant);
     let include_answers = params.role != Some(ThreadSearchRole::User);
     let mut count = 0;
-    for (index, turn) in turns.iter().enumerate().skip(start_turn) {
+    for index in search_indices(
+        turns.len(),
+        resume.as_ref().map(|c| c.turn_index),
+        direction,
+    ) {
+        let turn = &turns[index];
         let mut anchor = None;
         let final_answer = if include_answers {
             final_legacy_answer(turn)
         } else {
             None
         };
-        let first = if index == start_turn { start_item } else { 0 };
-        for (item_index, item) in turn.items.iter().enumerate().skip(first) {
+        for item_index in search_indices(
+            turn.items.len(),
+            resume.as_ref().map(|c| c.item_index),
+            direction,
+        ) {
+            let item = &turn.items[item_index];
             let cursor = resume.take();
             let message = match &item.payload {
                 ThreadItemPayload::UserMessage { .. } if include_users => {
@@ -415,28 +462,34 @@ fn scan_legacy_turn_occurrences(
                 }
                 continue;
             };
-            let skip = cursor.as_ref().map_or(0, |c| c.occurrence);
             let remaining = params.page_size - count;
-            let ranges = matcher.find_ranges(&text, skip, remaining.saturating_add(1));
+            let mut ranges = matcher.page_ranges(
+                &text,
+                direction,
+                cursor.as_ref().map(|c| c.occurrence),
+                None,
+                remaining.saturating_add(1),
+            );
             if ranges.is_empty() {
                 if cursor.is_some() {
                     return Err(invalid_cursor("legacy match changed"));
                 }
                 continue;
             }
-            let more = ranges.len() > remaining;
-            count += ranges.len().min(remaining);
-            if excerpts.is_some() || more {
+            let next = (ranges.len() > remaining).then(|| ranges[remaining].0);
+            ranges.truncate(remaining);
+            count += ranges.len();
+            if excerpts.is_some() || next.is_some() {
                 let anchor = match &anchor {
                     Some(anchor) => anchor,
                     None => anchor.insert(turn_cursor(index)?),
                 };
                 if let Some(items) = excerpts.as_deref_mut() {
-                    items.extend(ranges.into_iter().take(remaining).map(|matched| {
+                    items.extend(ranges.into_iter().map(|(_, matched)| {
                         occurrence_in_item(&turn.id, item.id(), role, &text, matched, anchor)
                     }));
                 }
-                if more {
+                if let Some(occurrence) = next {
                     let cursor = LegacySearchCursor {
                         thread_id: params.thread_id,
                         search_term: params.search_term.clone(),
@@ -445,13 +498,11 @@ fn scan_legacy_turn_occurrences(
                         item_index,
                         turn_cursor: anchor.clone(),
                         item_id: item.id().to_string(),
-                        occurrence: skip + remaining,
+                        occurrence,
                     };
                     return Ok(ThreadOccurrenceCountPage {
                         count,
-                        next_cursor: Some(
-                            serde_json::to_string(&cursor).map_err(thread_history_error)?,
-                        ),
+                        next_cursor: Some(serialize_search_cursor(&cursor, direction)?),
                     });
                 }
             }
@@ -500,12 +551,13 @@ fn parse_cursor(
     thread_id: ThreadId,
     search_term: &str,
     role: Option<ThreadSearchRole>,
+    direction: SortDirection,
 ) -> ThreadStoreResult<Option<SearchCursor>> {
     let Some(cursor) = cursor else {
         return Ok(None);
     };
-    let cursor_value: SearchCursor =
-        serde_json::from_str(cursor).map_err(|_| invalid_cursor(cursor))?;
+    let cursor_value: SearchCursor = serde_json::from_str(cursor_json(cursor, direction)?)
+        .map_err(|_| invalid_cursor(cursor))?;
     if cursor_value.thread_id != thread_id
         || cursor_value.search_term != search_term
         || cursor_value.role != role
@@ -516,8 +568,24 @@ fn parse_cursor(
     Ok(Some(cursor_value))
 }
 
-fn serialize_cursor_for_search(cursor: SearchCursor) -> ThreadStoreResult<String> {
-    serde_json::to_string(&cursor).map_err(thread_history_error)
+fn cursor_json(raw: &str, direction: SortDirection) -> ThreadStoreResult<&str> {
+    match direction {
+        SortDirection::Asc => Ok(raw),
+        SortDirection::Desc => raw
+            .strip_prefix(REVERSE_CURSOR_PREFIX)
+            .ok_or_else(|| invalid_cursor("expected a reverse occurrence cursor")),
+    }
+}
+
+fn serialize_search_cursor(
+    cursor: &impl Serialize,
+    direction: SortDirection,
+) -> ThreadStoreResult<String> {
+    let json = serde_json::to_string(cursor).map_err(thread_history_error)?;
+    Ok(match direction {
+        SortDirection::Asc => json,
+        SortDirection::Desc => format!("{REVERSE_CURSOR_PREFIX}{json}"),
+    })
 }
 
 fn invalid_cursor(cursor: &str) -> ThreadStoreError {
@@ -706,35 +774,63 @@ impl LiteralMatcher {
         }
     }
 
-    fn find_ranges(
+    fn page_ranges(
         &self,
         text: &str,
-        mut skip: usize,
+        direction: SortDirection,
+        occurrence: Option<usize>,
+        byte_offset: Option<usize>,
         limit: usize,
-    ) -> Vec<std::ops::Range<usize>> {
+    ) -> VecDeque<(usize, Range<usize>)> {
+        let mut ranges = VecDeque::new();
         if limit == 0 {
-            return Vec::new();
+            return ranges;
         }
-        if text.is_ascii() {
-            let Some(needle) = &self.ascii_needle else {
-                return Vec::new();
-            };
-            if needle.len() > text.len() {
-                return Vec::new();
+        let first = occurrence.unwrap_or(0);
+        match direction {
+            SortDirection::Asc => {
+                let start = byte_offset.unwrap_or(0);
+                let mut index = if byte_offset.is_some() { first } else { 0 };
+                self.visit_ranges(&text[start..], |range| {
+                    if index >= first {
+                        ranges.push_back((index, start + range.start..start + range.end));
+                    }
+                    index += 1;
+                    ranges.len() < limit
+                });
             }
-            return text
-                .to_ascii_lowercase()
-                .match_indices(needle)
-                .skip(skip)
-                .take(limit)
-                .map(|(start, matched)| start..start + matched.len())
-                .collect();
+            SortDirection::Desc => {
+                // Reversing the forward matches preserves overlap and Unicode fold boundaries.
+                let mut index = 0;
+                self.visit_ranges(&text[..byte_offset.unwrap_or(text.len())], |range| {
+                    if ranges.len() == limit {
+                        ranges.pop_back();
+                    }
+                    ranges.push_front((index, range));
+                    index += 1;
+                    occurrence.is_none_or(|last| index <= last)
+                });
+            }
         }
+        ranges
+    }
 
+    fn visit_ranges(&self, text: &str, mut visit: impl FnMut(Range<usize>) -> bool) {
+        if text.is_ascii() {
+            if let Some(needle) = &self.ascii_needle
+                && needle.len() <= text.len()
+            {
+                for (start, matched) in text.to_ascii_lowercase().match_indices(needle) {
+                    if !visit(start..start + matched.len()) {
+                        break;
+                    }
+                }
+            }
+            return;
+        }
         // A match can begin in the middle of a folded source character.
         let mut starts = VecDeque::new();
         let mut length = 0;
-        let mut matches = Vec::new();
         for (offset, character) in text.char_indices() {
             for folded in fold_char(character) {
                 if starts.len() == self.pattern.len() {
@@ -746,13 +842,8 @@ impl LiteralMatcher {
                 }
                 length += usize::from(self.pattern[length] == folded);
                 if length == self.pattern.len() {
-                    if skip == 0 {
-                        matches.push(starts[0]..offset + character.len_utf8());
-                        if matches.len() == limit {
-                            return matches;
-                        }
-                    } else {
-                        skip -= 1;
+                    if !visit(starts[0]..offset + character.len_utf8()) {
+                        return;
                     }
                     length = 0;
                     // A match ending inside a fold consumes the entire original character.
@@ -760,7 +851,14 @@ impl LiteralMatcher {
                 }
             }
         }
-        matches
+    }
+
+    #[cfg(test)]
+    fn find_ranges(&self, text: &str, skip: usize, limit: usize) -> Vec<Range<usize>> {
+        self.page_ranges(text, SortDirection::Asc, Some(skip), None, limit)
+            .into_iter()
+            .map(|(_, range)| range)
+            .collect()
     }
 }
 
@@ -948,6 +1046,35 @@ mod tests {
         let matcher = LiteralMatcher::new("海");
         assert!(matcher.find_ranges("Sea", 0, 1).is_empty());
         assert_eq!(matcher.find_ranges("A海", 0, 1), [1..4]);
+    }
+
+    #[test]
+    fn reverse_pages_keep_forward_overlap_and_fold_boundaries() {
+        use crate::SortDirection;
+        for (query, text) in [
+            ("aa", "aaaaa"),
+            ("ss", "sßsßs"),
+            ("sx", "ßxßx"),
+            ("🌊", "é🌊🌊🌊"),
+        ] {
+            let matcher = LiteralMatcher::new(query);
+            let expected = matcher.find_ranges(text, 0, usize::MAX);
+            let mut ordinal = None;
+            let mut end = None;
+            let mut actual = Vec::new();
+            loop {
+                let page = matcher.page_ranges(text, SortDirection::Desc, ordinal, end, 2);
+                let (index, hit) = page.front().unwrap();
+                assert_eq!(&expected[*index], hit);
+                actual.push(hit.clone());
+                let Some((next, range)) = page.get(1) else {
+                    break;
+                };
+                ordinal = Some(*next);
+                end = Some(range.end);
+            }
+            assert_eq!(actual, expected.into_iter().rev().collect::<Vec<_>>());
+        }
     }
 
     #[test]
