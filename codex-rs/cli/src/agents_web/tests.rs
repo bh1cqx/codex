@@ -2074,6 +2074,8 @@ fn session_search_forwards_the_opaque_cursor_with_the_current_account_filter() -
         scoped["gitBranch"] = json!("feature/日本%_v1");
         scoped["updatedSince"] = json!(-1);
         scoped["updatedBefore"] = json!(0);
+        scoped["createdSince"] = json!(-5);
+        scoped["createdBefore"] = json!(4);
         let Some(BrowserRequest::Forward(wire)) =
             client_message(&request(scoped.clone()), &mut tab, "/workspace")
                 .map_err(anyhow::Error::msg)?
@@ -2092,6 +2094,8 @@ fn session_search_forwards_the_opaque_cursor_with_the_current_account_filter() -
         ("gitBranch", json!(" ")),
         ("updatedSince", json!("2025-01-01")),
         ("updatedBefore", json!(0.75)),
+        ("createdSince", json!("yesterday")),
+        ("createdBefore", json!(0.25)),
     ] {
         let mut invalid = p.clone();
         invalid[name] = value;
