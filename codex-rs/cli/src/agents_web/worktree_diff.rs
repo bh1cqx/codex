@@ -23,6 +23,9 @@ use tokio::process::Command;
 
 #[path = "worktree_conversions.rs"]
 mod conversions;
+#[path = "worktree_objects.rs"]
+mod objects;
+use objects::Objects;
 #[cfg(unix)]
 #[path = "worktree_renames.rs"]
 mod renames;
@@ -1140,28 +1143,15 @@ fn quoted(raw: &str) -> String {
     out.push('"');
     out
 }
-async fn contents(git: &Git, root: &Path, version: &FileVersion) -> Result<Option<Vec<u8>>> {
+async fn contents(objects: &mut Objects<'_>, version: &FileVersion) -> Result<Option<Vec<u8>>> {
     match &version.content {
         Content::Raw(data) => Ok(Some(data.clone())),
         Content::Link(id) => Ok(Some(format!("Subproject commit {id}\n").into_bytes())),
         Content::Omitted(_) | Content::Unverified => Ok(None),
-        Content::Blob(id) => {
-            let size = git.bytes(root, &["cat-file", "-s", id], 128).await?;
-            let size = std::str::from_utf8(&size)?.trim().parse::<u64>()?;
-            if size > FILE_BYTES as u64 {
-                return Ok(None);
-            }
-            let data = git
-                .bytes(root, &["cat-file", "blob", id], FILE_BYTES)
-                .await?;
-            ensure!(
-                data.len() as u64 == size,
-                "Git blob size changed during review."
-            );
-            Ok(Some(data))
-        }
+        Content::Blob(id) => objects.blob(id).await,
     }
 }
+
 #[cfg(unix)]
 struct Patch {
     name: String,
@@ -1184,9 +1174,8 @@ enum Prepared {
 
 #[cfg(unix)]
 async fn prepare_patch(
-    git: &Git,
+    objects: &mut Objects<'_>,
     old_blobs: &mut BTreeMap<String, Option<Arc<[u8]>>>,
-    root: &Path,
     name: &str,
     old: Option<&Entry>,
     new: Option<&FileVersion>,
@@ -1204,16 +1193,16 @@ async fn prepare_patch(
             if let Some(cached) = old_blobs.get(&e.oid) {
                 cached.clone()
             } else {
-                let bytes = contents(git, root, &from_entry(e)).await?.map(Arc::from);
+                let bytes = contents(objects, &from_entry(e)).await?.map(Arc::from);
                 old_blobs.insert(e.oid.clone(), bytes.clone());
                 bytes
             }
         }
-        Some(e) => contents(git, root, &from_entry(e)).await?.map(Arc::from),
+        Some(e) => contents(objects, &from_entry(e)).await?.map(Arc::from),
         None => Some(Arc::from([])),
     };
     let mut new_data = if let Some(e) = new {
-        contents(git, root, e).await?
+        contents(objects, e).await?
     } else {
         Some(Vec::new())
     };
@@ -1221,7 +1210,7 @@ async fn prepare_patch(
         && !conversions.has_filter(name)
         && let Some(bytes) = new_data.as_mut()
         && conversions
-            .clean(git, root, name, bytes, staged, old, old_data.as_deref())
+            .clean(objects, name, bytes, staged, old, old_data.as_deref())
             .await
             .is_err()
     {
@@ -1624,6 +1613,7 @@ async fn read_with_config(
         });
         let mut patches = Vec::new();
         let mut old_blobs = BTreeMap::new();
+        let mut objects = Objects::new(&git, target);
         let mut buffered_bytes = 0;
         let (mut updates, mut additions, mut deletions) = (0, 0, 0);
         let mut truncated = false;
@@ -1638,9 +1628,8 @@ async fn read_with_config(
             let raw_filter = new.as_ref().is_some_and(FileVersion::working_bytes)
                 && conversions.has_filter(&name);
             let prepared = match prepare_patch(
-                &git,
+                &mut objects,
                 &mut old_blobs,
-                target,
                 &name,
                 old.as_ref(),
                 new.as_ref(),
@@ -1712,6 +1701,7 @@ async fn read_with_config(
         }
         drop(pending);
         drop(old_blobs);
+        drop(objects);
         let warnings = tokio::time::timeout(git.remaining()?, scan)
             .await
             .context("Worktree review timed out.")???;
