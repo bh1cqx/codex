@@ -50,6 +50,14 @@ pub(super) struct SavedTurnPaging {
     unsupported_fields: HashSet<&'static str>,
 }
 
+impl SavedTurnPaging {
+    async fn reconnect(&self) -> Result<AppServerClient> {
+        crate::app_server_connection::connect(&self.target)
+            .await
+            .wrap_err("Could not reconnect after a saved turn page exceeded the connection limit.")
+    }
+}
+
 #[derive(Debug, thiserror::Error)]
 #[error("some messages may be missing. Try /export again.")]
 pub(crate) struct IncompleteExport;
@@ -716,12 +724,40 @@ impl AppServerSession {
             // Remote readers close the socket on an oversized response. Retry the same cursor.
             limit /= 2;
             paging.max_rows = limit;
-            let client = crate::app_server_connection::connect(&paging.target)
-                .await
-                .wrap_err(
-                    "Could not reconnect after a saved turn page exceeded the connection limit.",
-                )?;
+            let client = paging.reconnect().await?;
             self.resume_saved_turn_read(client, id, mode).await?;
+        }
+    }
+
+    pub(crate) async fn probe_oversized_turn<Row: DeserializeOwned>(
+        &mut self,
+        id: ThreadId,
+        cursor: Option<String>,
+        direction: SortDirection,
+        mode: ThreadHistoryMode,
+    ) -> Result<Option<ThreadTurnsListPage<Vec<Row>>>> {
+        let Some(paging) = self
+            .saved_turn_paging
+            .as_ref()
+            .filter(|paging| !paging.unsupported_fields.contains("omitErrors"))
+        else {
+            return Ok(None);
+        };
+        let client = paging.reconnect().await?;
+        self.resume_saved_turn_read(client, id, mode).await?;
+        let probe = self
+            .read_turns_page_in_order(
+                id,
+                cursor,
+                1,
+                TurnItemsView::NotLoaded,
+                direction,
+                TurnErrorProjection::Omit,
+            )
+            .await;
+        match probe {
+            Err(error) if super::rejects_field(&error, "omitErrors") => Ok(None),
+            result => result.map(Some),
         }
     }
 
