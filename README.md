@@ -361,6 +361,8 @@ Use `ccx sessions --source exec --source app-server` to find sessions from eithe
 
 Use `ccx sessions --git-branch feature/notes` to find sessions recorded on that exact branch. Branch names are case-sensitive. Combine it with `--cwd` to restrict the search to one working directory.
 
+The terminal table displays sessions as pages arrive. If a later page fails, the rows already shown stay on screen and the command exits with an error. If the daemon switches to an older session-list format during a search, the table checks the rows already shown before continuing. A changed result asks you to run the list again.
+
 For scripts, `ccx sessions --all --jsonl` writes one JSON object per match as pages arrive. An empty result writes nothing. If a later page fails, the command exits with an error and the lines already written stay on stdout.
 
 Add `--count` to `ccx sessions`, `ccx turns`, or `ccx find` to print the number of matches after the search finishes. For example, `ccx turns "Session name" --status failed --since 1h --count` counts failed attempts started in the last hour. A session search counts each matching session once. A conversation search counts each matching occurrence. An empty result prints `0`. An explicit `--limit` caps the count.
