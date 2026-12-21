@@ -195,6 +195,10 @@ function backend(acceptsSideInput = true, roster = []) {
         else if (self.archiveError) error = self.archiveError;
         else {
           self.announceArchive(params.sideThreadId);
+          if (self.holdArchiveReply) {
+            self.holdArchiveReply(() => peer.send(JSON.stringify({ id, result: {} })));
+            return true;
+          }
           result = {};
         }
       } else if (method === "web/sideConversation/open") {
@@ -623,9 +627,9 @@ async function filterSideChats(browser, phone) {
     await search.fill("Review notes");
     const labels = await list.ariaSnapshot();
     for (const chat of roster.slice(0, 2)) assert(labels.includes(chat.id.slice(-8)));
+    const focusedSide = () => page.evaluate(() => document.activeElement.dataset.sideId);
     if (!phone) {
       await search.press("ArrowDown");
-      const focusedSide = () => page.evaluate(() => document.activeElement.dataset.sideId);
       assert.equal(await focusedSide(), roster[0].id);
       await page.keyboard.press("ArrowDown");
       assert.equal(await focusedSide(), roster[1].id);
@@ -718,7 +722,11 @@ async function filterSideChats(browser, phone) {
     await page.getByRole("menuitem", { name: "Archive", exact: true }).click();
     const confirm = page.getByRole("dialog", { name: "Archive side conversation?" });
     assert((await confirm.innerText()).includes(roster[1].id));
+    const archiveReply = Promise.withResolvers();
+    api.holdArchiveReply = archiveReply.resolve;
     await confirm.getByRole("button", { name: "Archive", exact: true }).click();
+    await list.locator(`[data-side-id="${roster[1].id}"]`).waitFor({ state: "detached" });
+    (await archiveReply.promise)();
     await route(page, main, null);
     await body(page, "Parent reference only");
     await page.waitForFunction(() => document.activeElement === document.getElementById("side-chat-filter"));
@@ -727,6 +735,10 @@ async function filterSideChats(browser, phone) {
     assert.equal(await search.inputValue(), "Review notes");
     assert.equal(await list.locator("[data-side-id]").count(), 1);
     assert.equal(await list.locator("[data-side-id]").getAttribute("data-side-id"), roster[0].id);
+    const opens = api.opened.length;
+    await search.press("Enter");
+    assert.equal(await focusedSide(), roster[0].id);
+    assert.equal(api.opened.length, opens);
     assert.deepEqual(api.rpc.filter(({ method }) => method === "web/sideConversation/archive").map(({ params }) => params), [
       { threadId: main, sideThreadId: roster[1].id },
     ]);
