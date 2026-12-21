@@ -293,7 +293,8 @@ pub(super) async fn read_pages<E: DeserializeOwned>(
     let mut seen_cursors = HashSet::new();
     let mut seen_ids = HashSet::new();
     loop {
-        let limit = if output.filter.is_unfiltered() {
+        // Try the requested count before scanning wider indexed pages for sparse matches.
+        let limit = if output.filter.is_unfiltered() || (!legacy && cursor.is_none()) {
             output.remaining.min(100) as u32
         } else {
             100
