@@ -1069,18 +1069,21 @@ fn file_change_completion_maps_change_kinds() {
                 id: "patch-1".to_string(),
                 changes: vec![
                     ApiFileUpdateChange {
+                        applied_order: None,
                         path_uri: None,
                         path: "a/added.txt".to_string(),
                         kind: ApiPatchChangeKind::Add,
                         diff: String::new(),
                     },
                     ApiFileUpdateChange {
+                        applied_order: None,
                         path_uri: None,
                         path: "b/deleted.txt".to_string(),
                         kind: ApiPatchChangeKind::Delete,
                         diff: String::new(),
                     },
                     ApiFileUpdateChange {
+                        applied_order: None,
                         path_uri: Some(source.clone()),
                         path: "c/modified.txt".to_string(),
                         kind: ApiPatchChangeKind::Update {
@@ -1144,6 +1147,7 @@ fn file_change_declined_maps_to_failed_status() {
             ThreadItemPayload::FileChange {
                 id: "patch-2".to_string(),
                 changes: vec![ApiFileUpdateChange {
+                    applied_order: None,
                     path_uri: None,
                     path: "file.txt".to_string(),
                     kind: ApiPatchChangeKind::Update {
