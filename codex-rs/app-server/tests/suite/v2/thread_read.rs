@@ -816,6 +816,7 @@ async fn thread_search_occurrences_reads_paginated_projection() -> Result<()> {
     let request_id = mcp
         .send_thread_search_occurrences_request(ThreadSearchOccurrencesParams {
             thread_id: thread_id.to_string(),
+            turn_id: None,
             search_term: "needle".to_string(),
             role: None,
             cursor: None,
@@ -827,7 +828,9 @@ async fn thread_search_occurrences_reads_paginated_projection() -> Result<()> {
         mcp.read_stream_until_response_message(RequestId::Integer(request_id)),
     )
     .await??;
-    let ThreadSearchOccurrencesResponse { data, next_cursor } = to_response(response)?;
+    let ThreadSearchOccurrencesResponse {
+        data, next_cursor, ..
+    } = to_response(response)?;
 
     assert_eq!(
         data.iter()
@@ -853,6 +856,7 @@ async fn thread_search_occurrences_reads_paginated_projection() -> Result<()> {
     );
     let count_params = ThreadSearchOccurrencesParams {
         thread_id: thread_id.to_string(),
+        turn_id: None,
         search_term: "needle".into(),
         role: None,
         cursor: None,
@@ -891,6 +895,7 @@ async fn thread_search_occurrences_reads_paginated_projection() -> Result<()> {
     let request_id = mcp
         .send_thread_search_occurrences_request(ThreadSearchOccurrencesParams {
             thread_id: thread_id.to_string(),
+            turn_id: None,
             search_term: "needle".to_string(),
             role: None,
             cursor: Some(old_cursor.to_string()),
@@ -907,6 +912,7 @@ async fn thread_search_occurrences_reads_paginated_projection() -> Result<()> {
     let request_id = mcp
         .send_thread_search_occurrences_request(ThreadSearchOccurrencesParams {
             thread_id: thread_id.to_string(),
+            turn_id: None,
             search_term: "needle".to_string(),
             role: None,
             cursor: Some(next_cursor),
@@ -918,7 +924,9 @@ async fn thread_search_occurrences_reads_paginated_projection() -> Result<()> {
         mcp.read_stream_until_response_message(RequestId::Integer(request_id)),
     )
     .await??;
-    let ThreadSearchOccurrencesResponse { data, next_cursor } = to_response(response)?;
+    let ThreadSearchOccurrencesResponse {
+        data, next_cursor, ..
+    } = to_response(response)?;
 
     assert_eq!(
         data.iter()
@@ -948,6 +956,7 @@ async fn thread_search_occurrences_reads_paginated_projection() -> Result<()> {
     let request_id = mcp
         .send_thread_search_occurrences_request(ThreadSearchOccurrencesParams {
             thread_id: thread_id.to_string(),
+            turn_id: None,
             search_term: "needle".to_string(),
             role: Some(ThreadSearchRole::Assistant),
             cursor: None,
@@ -997,6 +1006,61 @@ async fn thread_search_occurrences_reads_paginated_projection() -> Result<()> {
 
     assert_eq!(answer.data, vec![data[2].clone()]);
     assert_eq!(answer.next_cursor, None);
+    assert_eq!(answer.applied_turn_id, None);
+    for scope in ["turn-1", " Turn-1 "] {
+        let scoped = ThreadSearchOccurrencesParams {
+            turn_id: Some(scope.into()),
+            limit: Some(30),
+            cursor: None,
+            ..reverse_params.clone()
+        };
+        for reverse in [false, true] {
+            let page: ThreadSearchOccurrencesResponse = mcp
+                .request(|request_id| {
+                    if reverse {
+                        ClientRequest::ThreadSearchOccurrencesReverse {
+                            request_id,
+                            params: scoped.clone(),
+                        }
+                    } else {
+                        ClientRequest::ThreadSearchOccurrences {
+                            request_id,
+                            params: scoped.clone(),
+                        }
+                    }
+                })
+                .await?;
+            let count: ThreadSearchOccurrencesCountResponse = mcp
+                .request(|request_id| {
+                    if reverse {
+                        ClientRequest::ThreadSearchOccurrencesReverseCount {
+                            request_id,
+                            params: scoped.clone(),
+                        }
+                    } else {
+                        ClientRequest::ThreadSearchOccurrencesCount {
+                            request_id,
+                            params: scoped.clone(),
+                        }
+                    }
+                })
+                .await?;
+            let mut expected = reversed
+                .iter()
+                .filter(|hit| hit.turn_id == scope)
+                .cloned()
+                .collect::<Vec<_>>();
+            if !reverse {
+                expected.reverse();
+            }
+            assert_eq!(page.data, expected);
+            assert_eq!(page.applied_turn_id.as_deref(), Some(scope));
+            assert_eq!(count.applied_turn_id, page.applied_turn_id);
+            assert_eq!(count.count as usize, page.data.len());
+            assert!(page.next_cursor.is_none());
+            assert!(count.next_cursor.is_none());
+        }
+    }
 
     for (term, expected_range) in [
         ("partial", 8..15),
@@ -1010,14 +1074,16 @@ async fn thread_search_occurrences_reads_paginated_projection() -> Result<()> {
         let request_id = mcp
             .send_thread_search_occurrences_request(ThreadSearchOccurrencesParams {
                 thread_id: thread_id.to_string(),
+                turn_id: None,
                 search_term: term.to_string(),
                 role: (term == "partial").then_some(ThreadSearchRole::Assistant),
                 cursor: None,
                 limit: Some(3),
             })
             .await?;
-        let ThreadSearchOccurrencesResponse { data, next_cursor } =
-            timeout(DEFAULT_READ_TIMEOUT, mcp.read_response(request_id)).await??;
+        let ThreadSearchOccurrencesResponse {
+            data, next_cursor, ..
+        } = timeout(DEFAULT_READ_TIMEOUT, mcp.read_response(request_id)).await??;
         let [hit] = data.as_slice() else {
             panic!("expected one match for {term}, got {data:?}");
         };
@@ -1070,14 +1136,16 @@ async fn thread_search_occurrences_reads_paginated_projection() -> Result<()> {
     let request_id = mcp
         .send_thread_search_occurrences_request(ThreadSearchOccurrencesParams {
             thread_id: forked_thread_id.clone(),
+            turn_id: None,
             search_term: "needle".to_string(),
             role: None,
             cursor: None,
             limit: Some(6),
         })
         .await?;
-    let ThreadSearchOccurrencesResponse { data, next_cursor } =
-        timeout(DEFAULT_READ_TIMEOUT, mcp.read_response(request_id)).await??;
+    let ThreadSearchOccurrencesResponse {
+        data, next_cursor, ..
+    } = timeout(DEFAULT_READ_TIMEOUT, mcp.read_response(request_id)).await??;
     assert_eq!(data.len(), 6);
     assert!(
         data.iter()
@@ -1087,14 +1155,16 @@ async fn thread_search_occurrences_reads_paginated_projection() -> Result<()> {
     let request_id = mcp
         .send_thread_search_occurrences_request(ThreadSearchOccurrencesParams {
             thread_id: forked_thread_id,
+            turn_id: None,
             search_term: "needle".to_string(),
             role: None,
             cursor: Some(next_cursor),
             limit: Some(6),
         })
         .await?;
-    let ThreadSearchOccurrencesResponse { data, next_cursor } =
-        timeout(DEFAULT_READ_TIMEOUT, mcp.read_response(request_id)).await??;
+    let ThreadSearchOccurrencesResponse {
+        data, next_cursor, ..
+    } = timeout(DEFAULT_READ_TIMEOUT, mcp.read_response(request_id)).await??;
     assert_eq!(data.len(), 1);
     assert!(data[0].snippet.contains("child needle"));
     assert_eq!(next_cursor, None);

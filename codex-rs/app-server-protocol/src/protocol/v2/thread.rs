@@ -1963,12 +1963,16 @@ pub enum ThreadSearchRole {
     Assistant,
 }
 
-/// Parameters for searching visible message occurrences within one paginated thread.
+/// Parameters for searching visible message occurrences within one saved thread.
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, JsonSchema, TS)]
 #[serde(rename_all = "camelCase")]
 #[ts(export_to = "v2/")]
 pub struct ThreadSearchOccurrencesParams {
     pub thread_id: String,
+    /// Restrict matches to visible turns with this exact ID. Repeated attempts may share a turn ID.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub turn_id: Option<String>,
     /// Case-insensitive literal substring to find in visible user messages and both partial and
     /// final assistant answers.
     pub search_term: String,
@@ -1976,7 +1980,7 @@ pub struct ThreadSearchOccurrencesParams {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[ts(optional = nullable)]
     pub role: Option<ThreadSearchRole>,
-    /// Opaque cursor returned by a previous call for the same thread, search term and role.
+    /// Opaque cursor for the same thread, turn scope, search term, role and direction.
     #[ts(optional = nullable)]
     pub cursor: Option<String>,
     /// Optional occurrence page size.
@@ -2017,6 +2021,10 @@ pub struct ThreadSearchOccurrence {
 #[serde(rename_all = "camelCase")]
 #[ts(export_to = "v2/")]
 pub struct ThreadSearchOccurrencesResponse {
+    /// Exact turn ID the server filtered on, including when no occurrence matched.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub applied_turn_id: Option<String>,
     /// Occurrences in chronological message order.
     pub data: Vec<ThreadSearchOccurrence>,
     /// Opaque cursor to continue after the last returned occurrence.
@@ -2028,6 +2036,10 @@ pub struct ThreadSearchOccurrencesResponse {
 #[serde(rename_all = "camelCase")]
 #[ts(export_to = "v2/")]
 pub struct ThreadSearchOccurrencesCountResponse {
+    /// Exact turn ID the server filtered on, including when no occurrence matched.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub applied_turn_id: Option<String>,
     /// Number of occurrences in this page.
     pub count: u32,
     /// Opaque cursor to continue after the last counted occurrence.
