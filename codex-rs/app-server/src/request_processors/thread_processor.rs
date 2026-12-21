@@ -96,6 +96,11 @@ pub(crate) enum ThreadSearchDelivery {
     Streaming,
 }
 
+enum OccurrencePage {
+    Count(codex_thread_store::ThreadOccurrenceCountPage),
+    Excerpts(codex_thread_store::ThreadOccurrenceSearchPage),
+}
+
 async fn stage_pending_thread_metadata(
     thread_manager: &ThreadManager,
     thread_store: &dyn ThreadStore,
@@ -1053,15 +1058,6 @@ impl ThreadRequestProcessor {
     ) -> Result<ThreadSearchResponse, JSONRPCErrorError> {
         self.thread_search_response_inner(params, request_id, cancellation, delivery)
             .await
-    }
-
-    pub(crate) async fn thread_search_occurrences(
-        &self,
-        params: ThreadSearchOccurrencesParams,
-    ) -> Result<Option<ClientResponsePayload>, JSONRPCErrorError> {
-        self.thread_search_occurrences_response_inner(params)
-            .await
-            .map(|response| Some(response.into()))
     }
 
     pub(crate) async fn thread_loaded_list(
@@ -4057,10 +4053,11 @@ impl ThreadRequestProcessor {
         Ok(turns)
     }
 
-    async fn thread_search_occurrences_response_inner(
+    pub(crate) async fn thread_search_occurrences(
         &self,
         params: ThreadSearchOccurrencesParams,
-    ) -> Result<ThreadSearchOccurrencesResponse, JSONRPCErrorError> {
+        count_only: bool,
+    ) -> Result<Option<ClientResponsePayload>, JSONRPCErrorError> {
         let ThreadSearchOccurrencesParams {
             thread_id,
             search_term,
@@ -4086,11 +4083,18 @@ impl ThreadRequestProcessor {
             cursor,
             page_size,
         };
-        let page = match self
-            .thread_store
-            .search_thread_occurrences(search.clone())
-            .await
-        {
+        let result = if count_only {
+            self.thread_store
+                .count_thread_occurrences(search.clone())
+                .await
+                .map(OccurrencePage::Count)
+        } else {
+            self.thread_store
+                .search_thread_occurrences(search.clone())
+                .await
+                .map(OccurrencePage::Excerpts)
+        };
+        let page = match result {
             Ok(page) => page,
             Err(ThreadStoreError::Unsupported { operation }) => {
                 let thread = self
@@ -4111,35 +4115,52 @@ impl ThreadRequestProcessor {
                     return Err(unsupported_thread_store_operation(operation));
                 }
                 let turns = self.legacy_turns_for_page(thread_id).await?;
-                codex_thread_store::search_legacy_turn_occurrences(&turns, &search, |index| {
+                let turn_cursor = |index| {
                     serialize_thread_turns_cursor(&turns, index, /*include_anchor*/ true).map_err(
                         |err| ThreadStoreError::Internal {
                             message: err.message,
                         },
                     )
-                })
+                };
+                if count_only {
+                    codex_thread_store::count_legacy_turn_occurrences(&turns, &search, turn_cursor)
+                        .map(OccurrencePage::Count)
+                } else {
+                    codex_thread_store::search_legacy_turn_occurrences(&turns, &search, turn_cursor)
+                        .map(OccurrencePage::Excerpts)
+                }
                 .map_err(occurrence_store_error)?
             }
             Err(error) => return Err(occurrence_store_error(error)),
         };
-        Ok(ThreadSearchOccurrencesResponse {
-            data: page
-                .items
-                .into_iter()
-                .map(|item| ThreadSearchOccurrence {
-                    turn_id: item.turn_id,
-                    item_id: item.item_id,
-                    role: item.role,
-                    snippet: item.snippet,
-                    snippet_match_range: ThreadSearchTextRange {
-                        start: item.snippet_match_range.start,
-                        end: item.snippet_match_range.end,
-                    },
-                    turn_cursor: item.turn_cursor,
-                })
-                .collect(),
-            next_cursor: page.next_cursor,
-        })
+        let response = match page {
+            OccurrencePage::Count(page) => ThreadSearchOccurrencesCountResponse {
+                count: u32::try_from(page.count)
+                    .map_err(|_| internal_error("occurrence count exceeds u32"))?,
+                next_cursor: page.next_cursor,
+            }
+            .into(),
+            OccurrencePage::Excerpts(page) => ThreadSearchOccurrencesResponse {
+                data: page
+                    .items
+                    .into_iter()
+                    .map(|item| ThreadSearchOccurrence {
+                        turn_id: item.turn_id,
+                        item_id: item.item_id,
+                        role: item.role,
+                        snippet: item.snippet,
+                        snippet_match_range: ThreadSearchTextRange {
+                            start: item.snippet_match_range.start,
+                            end: item.snippet_match_range.end,
+                        },
+                        turn_cursor: item.turn_cursor,
+                    })
+                    .collect(),
+                next_cursor: page.next_cursor,
+            }
+            .into(),
+        };
+        Ok(Some(response))
     }
 
     async fn paginated_thread_turns_page(
