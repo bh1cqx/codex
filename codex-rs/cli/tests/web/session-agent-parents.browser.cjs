@@ -27,7 +27,7 @@ async function check(browser, width, touch) {
     page.on("pageerror", error => errors.push(error.message));
     await fixture([], ({ id: seq, method, params, peer }) => {
       const send = result => peer.send(JSON.stringify({ id: seq, result }));
-      if (method === "initialize") { socket = peer; send({ userAgent: "codex/0.177.4" }); }
+      if (method === "initialize") { socket = peer; send({ webCatalogOccurrenceSearch: true, userAgent: "codex/0.177.4" }); }
       else if (method === "thread/list") {
         const kinds = params.sourceKinds || [];
         const included = params.includedThreadIds;
