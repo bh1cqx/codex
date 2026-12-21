@@ -65,6 +65,8 @@ fn search_indices(
 #[serde(rename_all = "camelCase")]
 struct SearchCursor {
     thread_id: ThreadId,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    turn_id: Option<String>,
     search_term: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     role: Option<ThreadSearchRole>,
@@ -99,6 +101,7 @@ pub(in crate::local) async fn search_thread_occurrences(
     let mut items = Vec::with_capacity(params.page_size);
     let page = scan_thread_occurrences(store, params, direction, Some(&mut items)).await?;
     Ok(ThreadOccurrenceSearchPage {
+        applied_turn_id: page.applied_turn_id,
         items,
         next_cursor: page.next_cursor,
     })
@@ -126,13 +129,7 @@ async fn scan_thread_occurrences(
         "thread/searchOccurrences",
     )
     .await?;
-    let cursor = parse_cursor(
-        params.cursor.as_deref(),
-        params.thread_id,
-        &params.search_term,
-        params.role,
-        direction,
-    )?;
+    let cursor = parse_cursor(&params, direction)?;
     let matcher = LiteralMatcher::new(params.search_term.as_str());
     let lineage = store
         .resolve_rollout_lineage_for_history_page(params.thread_id)
@@ -186,7 +183,12 @@ SELECT
     items.updated_at_ordinal,
     items.item_json,
     turns.rollout_ordinal AS turn_rollout_ordinal
-FROM thread_items AS items
+FROM thread_items AS items"#,
+        );
+        if params.turn_id.is_some() {
+            query.push(" INDEXED BY idx_thread_items_by_turn_page");
+        }
+        query.push(r#"
 JOIN thread_turns AS turns
   ON turns.thread_id = items.thread_id
  AND turns.turn_id = items.turn_id
@@ -202,9 +204,12 @@ WHERE items.thread_id = ?
   AND items.rollout_ordinal >= ?
   AND items.rollout_ordinal < ?
   AND turns.rollout_ordinal >= ?
-  AND turns.rollout_ordinal < ?
-ORDER BY items.rollout_ordinal "#,
+  AND turns.rollout_ordinal < ?"#,
         );
+        if params.turn_id.is_some() {
+            query.push(" AND items.turn_id = ?");
+        }
+        query.push(" ORDER BY items.rollout_ordinal ");
         query.push(match direction {
             SortDirection::Asc => "ASC",
             SortDirection::Desc => "DESC",
@@ -217,8 +222,11 @@ ORDER BY items.rollout_ordinal "#,
             .bind(start)
             .bind(end)
             .bind(segment_start_ordinal)
-            .bind(end_rollout_ordinal)
-            .fetch(pool);
+            .bind(end_rollout_ordinal);
+        if let Some(turn_id) = &params.turn_id {
+            rows = rows.bind(turn_id);
+        }
+        let mut rows = rows.fetch(pool);
 
         let mut matching_turns = Vec::new();
         let mut next_cursor = None;
@@ -258,6 +266,7 @@ ORDER BY items.rollout_ordinal "#,
                 next_cursor = Some(serialize_search_cursor(
                     &SearchCursor {
                         thread_id: params.thread_id,
+                        turn_id: params.turn_id.clone(),
                         search_term: params.search_term.clone(),
                         role: params.role,
                         next_rollout_ordinal: row.rollout_ordinal,
@@ -317,11 +326,16 @@ ORDER BY items.rollout_ordinal "#,
             }
         }
         if next_cursor.is_some() {
-            return Ok(ThreadOccurrenceCountPage { count, next_cursor });
+            return Ok(ThreadOccurrenceCountPage {
+                applied_turn_id: params.turn_id,
+                count,
+                next_cursor,
+            });
         }
     }
 
     Ok(ThreadOccurrenceCountPage {
+        applied_turn_id: params.turn_id,
         count,
         next_cursor: None,
     })
@@ -345,6 +359,8 @@ fn validate_search(params: &SearchThreadOccurrencesParams) -> ThreadStoreResult<
 #[serde(rename_all = "camelCase")]
 struct LegacySearchCursor {
     thread_id: ThreadId,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    turn_id: Option<String>,
     search_term: String,
     role: Option<ThreadSearchRole>,
     turn_index: usize,
@@ -374,6 +390,7 @@ pub fn search_legacy_turn_occurrences_in_order(
     let page =
         scan_legacy_turn_occurrences(turns, params, direction, turn_cursor, Some(&mut items))?;
     Ok(ThreadOccurrenceSearchPage {
+        applied_turn_id: page.applied_turn_id,
         items,
         next_cursor: page.next_cursor,
     })
@@ -416,6 +433,7 @@ fn scan_legacy_turn_occurrences(
         .transpose()?;
     if resume.as_ref().is_some_and(|c| {
         c.thread_id != params.thread_id
+            || c.turn_id != params.turn_id
             || c.search_term != params.search_term
             || c.role != params.role
     }) {
@@ -425,7 +443,8 @@ fn scan_legacy_turn_occurrences(
         let turn = turns
             .get(cursor.turn_index)
             .ok_or_else(|| invalid_cursor("legacy turn changed"))?;
-        if cursor.turn_cursor != turn_cursor(cursor.turn_index)?
+        if params.turn_id.as_ref().is_some_and(|id| id != &turn.id)
+            || cursor.turn_cursor != turn_cursor(cursor.turn_index)?
             || !turn
                 .items
                 .get(cursor.item_index)
@@ -444,6 +463,9 @@ fn scan_legacy_turn_occurrences(
         direction,
     ) {
         let turn = &turns[index];
+        if params.turn_id.as_ref().is_some_and(|id| id != &turn.id) {
+            continue;
+        }
         let mut anchor = None;
         let final_answer = if include_answers {
             final_legacy_answer(turn)
@@ -506,6 +528,7 @@ fn scan_legacy_turn_occurrences(
                 if let Some(occurrence) = next {
                     let cursor = LegacySearchCursor {
                         thread_id: params.thread_id,
+                        turn_id: params.turn_id.clone(),
                         search_term: params.search_term.clone(),
                         role: params.role,
                         turn_index: index,
@@ -515,6 +538,7 @@ fn scan_legacy_turn_occurrences(
                         occurrence,
                     };
                     return Ok(ThreadOccurrenceCountPage {
+                        applied_turn_id: params.turn_id.clone(),
                         count,
                         next_cursor: Some(serialize_search_cursor(&cursor, direction)?),
                     });
@@ -523,6 +547,7 @@ fn scan_legacy_turn_occurrences(
         }
     }
     Ok(ThreadOccurrenceCountPage {
+        applied_turn_id: params.turn_id.clone(),
         count,
         next_cursor: None,
     })
@@ -561,20 +586,18 @@ fn candidate_row(row: sqlx::sqlite::SqliteRow) -> ThreadStoreResult<CandidateRow
 }
 
 fn parse_cursor(
-    cursor: Option<&str>,
-    thread_id: ThreadId,
-    search_term: &str,
-    role: Option<ThreadSearchRole>,
+    params: &SearchThreadOccurrencesParams,
     direction: SortDirection,
 ) -> ThreadStoreResult<Option<SearchCursor>> {
-    let Some(cursor) = cursor else {
+    let Some(cursor) = params.cursor.as_deref() else {
         return Ok(None);
     };
     let cursor_value: SearchCursor = serde_json::from_str(cursor_json(cursor, direction)?)
         .map_err(|_| invalid_cursor(cursor))?;
-    if cursor_value.thread_id != thread_id
-        || cursor_value.search_term != search_term
-        || cursor_value.role != role
+    if cursor_value.thread_id != params.thread_id
+        || cursor_value.turn_id != params.turn_id
+        || cursor_value.search_term != params.search_term
+        || cursor_value.role != params.role
         || cursor_value.next_rollout_ordinal < 0
     {
         return Err(invalid_cursor(cursor));
