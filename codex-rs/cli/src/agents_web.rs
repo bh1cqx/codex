@@ -212,9 +212,13 @@ impl ThreadLocks {
 
 #[derive(Clone)]
 enum Restart {
-    Check(u32, tokio::sync::mpsc::UnboundedSender<bool>),
+    Check(u32, tokio::sync::mpsc::UnboundedSender<RestartVote>),
     Close(u32),
 }
+
+type RestartVote = Result<(), &'static str>;
+const RELAY_BUSY: &str = "a browser connection is still busy";
+const TAB_WAITING: &str = "a browser tab asked to stay connected";
 
 struct WebState {
     socket: PathBuf,
@@ -264,55 +268,65 @@ impl WebState {
     }
 
     #[cfg(any(unix, test))]
-    async fn restart_if_idle(&self, stable_token: bool) -> bool {
+    async fn restart_if_idle(&self, stable_token: bool) -> RestartVote {
         if self.close_if_idle() {
-            return true;
+            return Ok(());
         }
         let peers = self.restarts.receiver_count();
         let only_peers = |requests: &TaskTracker| {
             requests.len() == peers && self.restarts.receiver_count() == peers && self.can_restart()
         };
-        if !stable_token
-            || peers == 0
-            || !only_peers(&self.requests.lock().unwrap_or_else(|err| err.into_inner()))
-        {
-            return false;
+        if !self.can_restart() {
+            return Err("a download or an automatic-answer session is still active");
+        }
+        if peers == 0 || !only_peers(&self.requests.lock().unwrap_or_else(|err| err.into_inner())) {
+            return Err("the web server has other work in progress");
+        }
+        if !stable_token {
+            return Err("the open tabs need a reusable launch token to reconnect");
         }
         let round = rand::random::<u32>();
         let (vote, mut votes) = tokio::sync::mpsc::unbounded_channel();
         if self.restarts.send(Restart::Check(round, vote)).ok() != Some(peers) {
-            return false;
+            return Err("the set of connected tabs changed");
         }
         // A suspended browser can miss a check. The next signal starts a fresh round.
-        let stopping = tokio::time::timeout(Duration::from_secs(1), async {
+        let mut timeout_reason = "a browser tab did not answer the restart check in time";
+        let result = tokio::time::timeout(Duration::from_secs(1), async {
             for _ in 0..peers {
-                if votes.recv().await != Some(true) {
-                    return false;
-                }
+                votes
+                    .recv()
+                    .await
+                    .ok_or("the restart check was interrupted")??;
             }
             let requests = {
                 let requests = self.requests.lock().unwrap_or_else(|err| err.into_inner());
                 if !only_peers(&requests)
                     || self.restarts.send(Restart::Close(round)).ok() != Some(peers)
                 {
-                    return false;
+                    return Err(
+                        "connections or web server activity changed during the restart check",
+                    );
                 }
                 // Close admission under the same lock that registers incoming requests.
                 requests.close();
                 requests.clone()
             };
+            timeout_reason = "the web server is waiting for connections or accepted work to finish";
             requests.wait().await;
             self.can_restart()
+                .then_some(())
+                .ok_or("a download or an automatic-answer session is still active")
         })
-        .await
-        .unwrap_or(false);
-        if !stopping {
+        .await;
+        let result = result.unwrap_or(Err(timeout_reason));
+        if result.is_err() {
             self.requests
                 .lock()
                 .unwrap_or_else(|err| err.into_inner())
                 .reopen();
         }
-        stopping
+        result
     }
 
     fn new(
@@ -435,6 +449,7 @@ pub(crate) async fn run(
     #[cfg(unix)]
     let server = server.with_graceful_shutdown(async move {
         let mut requested = false;
+        let mut last_reason = None;
         loop {
             tokio::select! {
                 signal = restarts.recv() => {
@@ -445,8 +460,13 @@ pub(crate) async fn run(
                 }
                 () = state.restart_retry.notified(), if requested => (),
             }
-            if state.restart_if_idle(web_token_stdin).await {
-                return;
+            match state.restart_if_idle(web_token_stdin).await {
+                Ok(()) => return,
+                Err(reason) if last_reason != Some(reason) => {
+                    let _ = writeln!(std::io::stderr(), "Web restart deferred because {reason}.");
+                    last_reason = Some(reason);
+                }
+                Err(_) => (),
             }
         }
         std::future::pending::<()>().await;
@@ -1031,7 +1051,7 @@ async fn relay(
     let mut temporary: Option<side::Temporary> = None;
     let mut next_snapshot: Option<ContextRead> = None;
     let mut restarts = state.restarts.subscribe();
-    let mut ballot: Option<(u32, tokio::sync::mpsc::UnboundedSender<bool>)> = None;
+    let mut ballot: Option<(u32, tokio::sync::mpsc::UnboundedSender<RestartVote>)> = None;
     let mut approved = None;
     let mut declined = None;
     loop {
@@ -1047,7 +1067,7 @@ async fn relay(
                             ballot = Some((round, vote));
                             browser.send(BrowserMessage::text(json!({"method":"web/restart/check","params":{"round":round}}).to_string())).await?;
                         } else {
-                            let _ = vote.send(false);
+                            let _ = vote.send(Err(RELAY_BUSY));
                         }
                     }
                     Restart::Close(round) if eligible && approved.take() == Some(round) => {
@@ -1060,10 +1080,16 @@ async fn relay(
                 Some(BrowserMessage::Text(text)) => match client_message(&text, &mut tab, &state.cwd) {
                     Ok(Some(BrowserRequest::RestartVote(round, ready))) => {
                         if let Some((_, vote)) = ballot.take_if(|(current, _)| *current == round) {
-                            let ready = ready && tab.restartable() && temporary.is_none();
-                            if vote.send(ready).is_ok() && ready {
+                            let reply = if !tab.restartable() || temporary.is_some() {
+                                Err(RELAY_BUSY)
+                            } else if ready {
+                                Ok(())
+                            } else {
+                                Err(TAB_WAITING)
+                            };
+                            if vote.send(reply).is_ok() && reply.is_ok() {
                                 approved = Some(round);
-                            } else if !ready {
+                            } else if reply.is_err() {
                                 declined = Some(round);
                             }
                         }
