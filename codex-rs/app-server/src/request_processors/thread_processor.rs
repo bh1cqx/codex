@@ -57,6 +57,8 @@ use codex_app_server_protocol::ThreadSectionChangedNotification;
 use codex_app_server_protocol::ThreadSectionMoveParams;
 use codex_app_server_protocol::ThreadSectionMoveResponse;
 use codex_app_server_protocol::ThreadTurnStartRange;
+use codex_app_server_protocol::ThreadTurnsListIdsParams;
+use codex_app_server_protocol::ThreadTurnsListIdsResponse;
 use codex_app_server_protocol::ThreadTurnsListTurn;
 use codex_config::types::WindowsSandboxModeToml;
 use codex_core::ExplicitSessionInstructions;
@@ -1096,9 +1098,55 @@ impl ThreadRequestProcessor {
         params: ThreadTurnsListParams,
         experimental_api_enabled: bool,
     ) -> Result<Option<ClientResponsePayload>, JSONRPCErrorError> {
-        self.thread_turns_list_response_inner(params, experimental_api_enabled)
+        let (page, projection) = self
+            .read_thread_turns_page(params, experimental_api_enabled)
+            .await?;
+        images::project_turns(page, projection)
             .await
             .map(Some)
+            .map_err(|_| internal_error("history projection worker failed"))
+    }
+
+    pub(crate) async fn thread_turns_list_ids(
+        &self,
+        params: ThreadTurnsListIdsParams,
+    ) -> Result<Option<ClientResponsePayload>, JSONRPCErrorError> {
+        let filter = params.filter.unwrap_or_default();
+        let (page, _) = self
+            .read_thread_turns_page(
+                ThreadTurnsListParams {
+                    thread_id: params.thread_id,
+                    cursor: params.cursor,
+                    limit: params.limit,
+                    sort_direction: params.sort_direction,
+                    items_view: Some(TurnItemsView::NotLoaded),
+                    started_at_range: Some(ThreadTurnStartRange {
+                        since: filter.started_since,
+                        before: filter.started_before,
+                    }),
+                    omit_errors: true,
+                    error_filter: None,
+                    defer_images: false,
+                    omit_audio_data: false,
+                },
+                /*experimental_api_enabled*/ true,
+            )
+            .await?;
+        let data = page
+            .data
+            .into_iter()
+            .map(|row| row.turn)
+            .filter(|turn| filter.matches(&turn.status, turn.started_at, turn.duration_ms))
+            .map(|turn| turn.id)
+            .collect();
+        Ok(Some(
+            ThreadTurnsListIdsResponse {
+                data,
+                next_cursor: page.next_cursor,
+                items_revision: page.items_revision,
+            }
+            .into(),
+        ))
     }
 
     pub(crate) async fn thread_turns_messages(
@@ -3956,11 +4004,11 @@ impl ThreadRequestProcessor {
         }
     }
 
-    async fn thread_turns_list_response_inner(
+    async fn read_thread_turns_page(
         &self,
         params: ThreadTurnsListParams,
         experimental_api_enabled: bool,
-    ) -> Result<ClientResponsePayload, JSONRPCErrorError> {
+    ) -> Result<(ThreadTurnsListResponse, images::ListProjection), JSONRPCErrorError> {
         let ThreadTurnsListParams {
             thread_id,
             defer_images,
@@ -4017,15 +4065,13 @@ impl ThreadRequestProcessor {
                         },
                     )
                     .await?;
-                return images::project_turns(
+                return Ok((
                     page,
                     images::ListProjection {
                         defer_images: images == Some(ImageHydration::DeferDisplay),
                         omit_audio_data: experimental_api_enabled && omit_audio_data,
                     },
-                )
-                .await
-                .map_err(|_| internal_error("history projection worker failed"));
+                ));
             }
             ThreadHistoryMode::Legacy => {}
         }
@@ -4042,15 +4088,13 @@ impl ThreadRequestProcessor {
                 started_at_range,
             },
         )?;
-        images::project_turns(
+        Ok((
             page,
             images::ListProjection {
                 defer_images: false,
                 omit_audio_data: experimental_api_enabled && omit_audio_data,
             },
-        )
-        .await
-        .map_err(|_| internal_error("history projection worker failed"))
+        ))
     }
 
     async fn legacy_turns_for_page(
