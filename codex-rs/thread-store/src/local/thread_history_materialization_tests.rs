@@ -529,6 +529,7 @@ async fn split_homes_support_backfill_listing_and_paginated_history() {
         .list_threads(ListThreadsParams {
             git_branch: None,
             update_window: Default::default(),
+            creation_window: Default::default(),
             included_thread_ids: None,
             page_size: 10,
             cursor: None,
