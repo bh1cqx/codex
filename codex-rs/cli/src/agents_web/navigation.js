@@ -3529,6 +3529,11 @@ export function installNavigator({
     return client.state.mainId === id && client.historyAvailability(id) === "offline";
   }
 
+  function needsSearchAttach(id) {
+    const { state } = client;
+    return state.mainId !== id || state.thread?.id !== id || state.loadingThread;
+  }
+
   async function findInResult(row, search) {
     if (!matches.includes(row)) return;
     if (refreshLocalSessions) refreshLocalSessions();
@@ -3541,17 +3546,51 @@ export function installNavigator({
     const { state } = client;
     const offline = state.connection !== "connected";
     if (offline && !canFindOffline(row.id)) return;
-    // Keep Escape available while the requested conversation attaches.
     const handoff = ++generation;
     if (search) search.generation = handoff;
     refreshLocalSessions = null;
-    sourceThreadId = row.id;
-    const needsAttach = !offline && (state.mainId !== row.id || state.thread?.id !== row.id || state.loadingThread);
-    draw([], needsAttach ? `Opening ${row.title}…` : `Checking messages in ${row.title}…`);
+    sourceThreadId = state.selectedId;
+    const needsAttach = !offline && needsSearchAttach(row.id);
+    const explicitOpen = row.findInSession === "open";
+    draw([], `Checking messages in ${row.title}…`);
     dialog.setAttribute("aria-busy", "true");
     input.readOnly = true;
     input.focus();
+    function keepResult(notice) {
+      input.readOnly = false;
+      dialog.removeAttribute("aria-busy");
+      ownerVisit = null;
+      if (search) {
+        search.checkNotice = notice;
+        search.restoreId = row.id;
+        refreshMetadataMatches(search, true);
+        search.restoreId = null;
+      } else update(notice, row.id);
+    }
+    const noMatch = "The session matched the catalog search. No visible message contains these words.";
+    let firstPage = null, readError;
     if (needsAttach) {
+      if (!explicitOpen) {
+        ownerVisit = client.sessionVisit(sourceThreadId);
+        try {
+          firstPage = await client.checkCatalogMessages(row.id, query);
+        } catch (error) {
+          if (current(handoff)) keepResult(`Could not check messages. ${error.message}`);
+          return;
+        }
+        if (!current(handoff)) return;
+        if (!firstPage) {
+          keepResult("This server checks messages after you open the session. Choose Open and search.");
+          return;
+        }
+        if (!firstPage.data.length) {
+          keepResult(noMatch);
+          return;
+        }
+      }
+      ownerVisit = null;
+      sourceThreadId = row.id;
+      empty.textContent = `Opening ${row.title}…`;
       const opening = openThread(row.id);
       ownerVisit = client.sessionVisit(row.id);
       await opening;
@@ -3565,11 +3604,11 @@ export function installNavigator({
     }
     ownerVisit = visit;
     empty.textContent = `Checking messages in ${row.title}…`;
-    let firstPage = null, readError;
     if (!offline && client.supportsSavedMessageSearch()) {
       try {
-        firstPage = await client.searchMessages(row.id, query, null, "all");
+        firstPage = await client.searchMessages(row.id, query, null, "all", firstPage);
       } catch (error) {
+        firstPage = null;
         if (client.supportsSavedMessageSearch()) readError = error.message;
       }
     }
@@ -3577,19 +3616,9 @@ export function installNavigator({
     const canSearch = firstPage ? firstPage.data.length || firstPage.nextCursor :
       (!offline && state.hasOlderTurns) || !loadedMessages(query, "all").next().done;
     if (!canSearch) {
-      const notice = firstPage
-        ? "The session matched the catalog search. No visible message contains these words."
-        : readError ? `No match in the loaded turns. Could not check saved messages. ${readError}`
-        : "No visible match in the loaded turns.";
-      input.readOnly = false;
-      dialog.removeAttribute("aria-busy");
-      ownerVisit = null;
-      if (search) {
-        search.checkNotice = notice;
-        search.restoreId = row.id;
-        refreshMetadataMatches(search, true);
-        search.restoreId = null;
-      } else update(notice, row.id);
+      keepResult(firstPage ? noMatch :
+        readError ? `No match in the loaded turns. Could not check saved messages. ${readError}` :
+        "No visible match in the loaded turns.");
       return;
     }
     dialog.close();
@@ -4452,8 +4481,13 @@ export function installNavigator({
         find.onclick = () => openArchivePreview(row, index, find);
       } else {
         find.classList.add("find-in-result");
-        find.textContent = row.findInSession === "check" ? "Check messages" : "Find matches";
-        find.title = `${find.textContent} in ${row.title}`;
+        if (row.findInSession === "open") {
+          find.textContent = "Open and search";
+          find.title = `Open and search ${row.title}`;
+        } else {
+          find.textContent = row.findInSession === "check" ? "Check messages" : "Find matches";
+          find.title = `${find.textContent} in ${row.title}`;
+        }
         find.onclick = () => {
           if (!list.contains(find)) return;
           const current = matches.find((match) => match.id === row.id);
@@ -4925,8 +4959,13 @@ export function installNavigator({
         }
       }
     }
-    if (row.findInSession && client.state.connection !== "connected" && !canFindOffline(row.id))
-      row.findInSession = false;
+    if (row.findInSession) {
+      if (client.state.connection !== "connected") {
+        if (!canFindOffline(row.id)) row.findInSession = false;
+      } else if (!client.canCheckCatalogMessages(row.id) && needsSearchAttach(row.id)) {
+        row.findInSession = "open";
+      }
+    }
     return row;
   }
 
