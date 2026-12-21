@@ -6,6 +6,7 @@ use crate::history_output::write_markdown;
 use crate::sessions_cmd::message_query;
 use crate::sessions_cmd::single_line;
 use clap::Args;
+use codex_app_server_protocol::SortDirection;
 use codex_app_server_protocol::ThreadSearchOccurrence;
 use codex_app_server_protocol::ThreadSearchRole;
 use codex_tui::SessionArchiveCommandOptions;
@@ -33,7 +34,11 @@ pub(super) struct SearchOptions {
     #[arg(long, value_parser = role_parser())]
     role: Option<ThreadSearchRole>,
 
-    /// Write the turn containing the Nth match as Markdown, counting from 1.
+    /// List the most recent matching occurrences first.
+    #[arg(long)]
+    newest_first: bool,
+
+    /// Write the turn containing the Nth match as Markdown, counting from 1 in list order.
     #[arg(long, value_name = "N", conflicts_with_all = ["limit", "all", "json", "jsonl", "count"])]
     export: Option<NonZeroUsize>,
 
@@ -56,11 +61,22 @@ pub(super) async fn run(
     search: SearchOptions,
     options: SessionArchiveCommandOptions,
 ) -> anyhow::Result<()> {
+    let direction = if search.newest_first {
+        SortDirection::Desc
+    } else {
+        SortDirection::Asc
+    };
     if let Some(number) = search.export {
-        let markdown =
-            codex_tui::export_saved_occurrence(target, &search.text, search.role, number, options)
-                .await
-                .map_err(|err| anyhow::anyhow!("{err:#}"))?;
+        let markdown = codex_tui::export_saved_occurrence(
+            target,
+            &search.text,
+            search.role,
+            direction,
+            number,
+            options,
+        )
+        .await
+        .map_err(|err| anyhow::anyhow!("{err:#}"))?;
         return Ok(write_markdown(io::stdout().lock(), &markdown)?);
     }
     let limit = search.output.limit();
@@ -73,11 +89,19 @@ pub(super) async fn run(
     }
     let numbered = io::stdout().is_terminal();
     let mut output = HistoryOutput::new(search.output);
-    codex_tui::visit_saved_occurrences(target, &search.text, search.role, limit, options, |row| {
-        output.write(row, |out, row, number| {
-            write_table_row(out, row, number, numbered)
-        })
-    })
+    codex_tui::visit_saved_occurrences(
+        target,
+        &search.text,
+        search.role,
+        direction,
+        limit,
+        options,
+        |row| {
+            output.write(row, |out, row, number| {
+                write_table_row(out, row, number, numbered)
+            })
+        },
+    )
     .await
     .map_err(|err| anyhow::anyhow!("{err:#}"))?;
     Ok(output.finish("No matching messages.")?)
@@ -130,6 +154,7 @@ mod tests {
             " two words ",
             "--role",
             "assistant",
+            "--newest-first",
             "--limit",
             "3",
             "--json",
@@ -141,6 +166,7 @@ mod tests {
         assert_eq!(cmd.session.target, "Field notes");
         assert_eq!(cmd.search.text, " two words ");
         assert_eq!(cmd.search.role, Some(ThreadSearchRole::Assistant));
+        assert!(cmd.search.newest_first);
         assert_eq!(cmd.search.output.limit(), Some(3));
         for args in [
             &[" "][..],
