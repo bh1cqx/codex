@@ -396,6 +396,12 @@ pub struct ListThreadsParams {
         skip_serializing_if = "codex_state::ThreadUpdateWindow::is_unbounded"
     )]
     pub update_window: codex_state::ThreadUpdateWindow,
+    /// Restrict the reported creation time to this whole-second window.
+    #[serde(
+        default,
+        skip_serializing_if = "codex_state::ThreadTimeWindow::is_unbounded"
+    )]
+    pub creation_window: codex_state::ThreadTimeWindow,
     /// Restrict the list to these IDs. An empty list matches nothing.
     pub included_thread_ids: Option<Vec<ThreadId>>,
     /// Maximum number of threads to return.
@@ -487,6 +493,12 @@ pub struct SearchThreadsParams {
         skip_serializing_if = "codex_state::ThreadUpdateWindow::is_unbounded"
     )]
     pub update_window: codex_state::ThreadUpdateWindow,
+    /// Restrict the reported creation time to this whole-second window.
+    #[serde(
+        default,
+        skip_serializing_if = "codex_state::ThreadTimeWindow::is_unbounded"
+    )]
+    pub creation_window: codex_state::ThreadTimeWindow,
     #[serde(default)]
     pub include_attached_threads: bool,
     /// The current login when searching account-scoped local history.
