@@ -6692,6 +6692,7 @@ dialog h2 {
   white-space: nowrap;
 }
 #diff-layout,
+#diff-change-type,
 #diff-filter {
   min-height: 32px;
   border: 1px solid var(--line);
@@ -6701,10 +6702,15 @@ dialog h2 {
   background: var(--surface);
   color: var(--ink);
 }
+#diff-change-type,
 #diff-filter {
   width: 100%;
   min-width: 0;
   font-size: 13px;
+}
+#diff-change-type {
+  margin-block-start: 4px;
+  flex: none;
 }
 #diff-filter-empty {
   margin: 4px 8px;
@@ -7319,6 +7325,11 @@ dialog h2 {
   #diff-panel:not([data-mobile-menu="options"]) #diff-options {
     display: none;
   }
+  #diff-change-type {
+    width: auto;
+    margin: 0;
+  }
+  #diff-change-type,
   #diff-filter,
   #diff-layout {
     min-height: 44px;
@@ -7386,6 +7397,7 @@ dialog h2 {
 }
 @media (pointer: coarse) {
   #diff-layout,
+  #diff-change-type,
   #diff-filter,
   .diff-hunk-nav button,
   .diff-file-toggle,
