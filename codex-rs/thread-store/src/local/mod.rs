@@ -650,6 +650,23 @@ impl LocalThreadStore {
         .await
     }
 
+    /// Lists metadata-only turns with bounded response bytes and same-snapshot cursors.
+    pub async fn list_turn_headers(
+        &self,
+        mut params: ListTurnsParams,
+    ) -> ThreadStoreResult<TurnPage> {
+        params.items_view = crate::StoredTurnItemsView::NotLoaded;
+        thread_history::list_turns(
+            self,
+            params,
+            thread_history::TurnReadOptions {
+                header_budget: Some(crate::TurnHeaderPageBudget::default()),
+                ..Default::default()
+            },
+        )
+        .await
+    }
+
     /// Reads each completed turn's source position in the same snapshot as its summary.
     pub async fn list_turns_with_sources(
         &self,
@@ -659,6 +676,7 @@ impl LocalThreadStore {
     ) -> ThreadStoreResult<TurnPage> {
         let options = thread_history::TurnReadOptions {
             include_sources: true,
+            header_budget: None,
             turn_id,
             images,
         };
