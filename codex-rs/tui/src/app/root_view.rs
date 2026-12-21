@@ -412,7 +412,11 @@ impl App {
                 let refresh = current.models().is_empty() || widget.daybreak_uses_api_key_auth();
                 widget.refresh_retained_model_catalog(Arc::new(
                     current
-                        .for_backend(key.backend_id, server.thread_params_mode(), &mut self.provider_writes)
+                        .for_backend(
+                            key.backend_id,
+                            server.thread_params_mode(),
+                            &mut self.provider_writes,
+                        )
                         .with_collaboration_modes(retained.collaboration_modes.clone()),
                 ));
                 if refresh {
