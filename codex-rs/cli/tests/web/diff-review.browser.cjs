@@ -36,12 +36,15 @@ const turn = (id, changes) => ({
     { type: "fileChange", status: "completed", id: id + "-file", changes },
   ],
 });
-function mock(changes = [file(source, original), file(config, settings)]) {
+function mock(
+  changes = [file(source, original), file(config, settings)],
+  diff = binary,
+) {
   const store = mockPreferences(),
     peers = new Set(),
     writes = [];
   const main = turn("patch", changes);
-  main.diff = binary;
+  main.diff = diff;
   const large = turn("large", [
     file("generated/all.txt", excessive),
     file("src/long-line.js", wide),
@@ -122,6 +125,14 @@ function mock(changes = [file(source, original), file(config, settings)]) {
           }),
         );
       }
+    },
+    completeFileChange(itemId, changes) {
+      const item = { id: itemId, type: "fileChange", status: "completed", changes };
+      for (const peer of peers)
+        peer.send(JSON.stringify({
+          method: "item/completed",
+          params: { threadId: id, turnId: main.id, item },
+        }));
     },
   };
 }
@@ -1007,6 +1018,91 @@ async function filterFilesByKeyboard(browser, mobile) {
   }
 }
 
+async function filterRenamedFiles(browser, mobile) {
+  const page = await browser.newPage({
+    viewport: { width: mobile ? 390 : 1200, height: 800 },
+    isMobile: mobile,
+    hasTouch: mobile,
+  });
+  try {
+    const rename = (path, destination) => ({
+      path,
+      diff: settings,
+      kind: { type: "update", move_path: destination },
+    });
+    const first = "legacy/Café.json";
+    const middle = "api/staging.toml";
+    const aggregate = [
+      `diff --git a/${first} b/${source}`,
+      `--- a/${first}`,
+      `+++ b/${source}`,
+      settings,
+    ].join("\n");
+    const host = mock(
+      [rename(first, middle), rename(middle, source)],
+      aggregate,
+    );
+    await host.setup(page);
+    await page.goto(`${origin}/?thread=${id}&diff=#token=test`);
+    await panel(page).waitFor();
+    await openDiffControl(page, "files");
+    const field = filter(page);
+    const row = nav(page, source);
+    const empty = page.getByText("No matching files", { exact: true });
+    await row.waitFor();
+    await field.fill("legacy cache");
+    await empty.waitFor();
+    for (const query of [
+      "CACHE SRC",
+      "CAFÉ legacy".normalize("NFD"),
+      "TOML api",
+    ]) {
+      await field.fill(query);
+      assert(await row.isVisible(), `Expected ${source} to match ${query}`);
+      assert.equal(
+        await page.locator("#diff-remaining-count").textContent(),
+        "1",
+      );
+    }
+    for (const attribute of ["title", "aria-description"]) {
+      const names = await row.getAttribute(attribute);
+      assert(names.includes(first) && names.includes(middle));
+    }
+    await field.press("Enter");
+    await page.waitForURL((url) => url.searchParams.get("diff") === source);
+    await group(page, source).waitFor();
+    assert.equal(await patch(page, source).count(), 1);
+
+    await openDiffControl(page, "files");
+    await row.waitFor();
+    const revised = "archive/ledger.ini";
+    const renames = [rename(first, revised), rename(revised, source)];
+    host.replaceFiles(renames, aggregate);
+    await empty.waitFor();
+    assert(await row.isHidden());
+    await field.fill("ledger archive");
+    await row.waitFor();
+    const description = await row.getAttribute("aria-description");
+    assert(description.includes(revised) && !description.includes(middle));
+
+    const added = {
+      path: revised,
+      kind: { type: "add" },
+      diff: "separate ledger\n",
+    };
+    host.completeFileChange("reuse-intermediate", [added]);
+    const reused = nav(page, revised);
+    await reused.waitFor();
+    assert(await row.isVisible());
+    await reused.click();
+    await page.waitForURL((url) => url.searchParams.get("diff") === revised);
+    await group(page, revised).waitFor();
+    assert.match(await patch(page, revised).textContent(), /separate ledger/);
+  } finally {
+    await page.close();
+  }
+}
+
 if (require.main === module)
   (async () => {
     const engine = process.argv.includes("--webkit") ? webkit : chromium;
@@ -1017,6 +1113,7 @@ if (require.main === module)
     );
     try {
       for (const mobile of [false, true]) {
+        await filterRenamedFiles(b, mobile);
         await reviewHunkNavigation(b, mobile);
         await filterFilesByKeyboard(b, mobile);
         if (engine === chromium) await review(b, mobile);
