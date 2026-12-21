@@ -63,6 +63,14 @@ pub(super) struct ListOptions {
     #[arg(long, value_name = "DURATION", value_parser = parse_duration, conflicts_with = "min_duration_ms")]
     min_duration: Option<chrono::TimeDelta>,
 
+    /// Include turns with a recorded duration of at most this many milliseconds.
+    #[arg(long, value_name = "MS", value_parser = clap::value_parser!(i64).range(0..))]
+    max_duration_ms: Option<i64>,
+
+    /// Include turns with a recorded duration of at most this long (e.g. 250ms or 1m30s).
+    #[arg(long, value_name = "DURATION", value_parser = parse_duration, conflicts_with = "max_duration_ms")]
+    max_duration: Option<chrono::TimeDelta>,
+
     /// Write the Nth matching turn as Markdown, counting from 1 in list order.
     #[arg(long, value_name = "N", conflicts_with_all = ["limit", "all", "json", "jsonl", "count"])]
     export: Option<NonZeroUsize>,
@@ -117,7 +125,15 @@ pub(super) async fn run(
             .min_duration
             .map(|d| d.num_milliseconds())
             .or(list.min_duration_ms),
+        max_duration_ms: list
+            .max_duration
+            .map(|d| d.num_milliseconds())
+            .or(list.max_duration_ms),
     };
+    anyhow::ensure!(
+        !matches!((filter.min_duration_ms, filter.max_duration_ms), (Some(min), Some(max)) if min > max),
+        "The minimum duration must be at most the maximum duration."
+    );
     let direction = if list.oldest_first {
         SortDirection::Asc
     } else {
@@ -259,6 +275,11 @@ mod tests {
             &["--min-duration", "200"],
             &["--min-duration", "1.5s"],
             &["--min-duration", "1µs"],
+            &["--max-duration", "1s", "--max-duration-ms", "1000"],
+            &["--max-duration-ms", "-1"],
+            &["--max-duration-ms", "1.5"],
+            &["--max-duration", "2.5s"],
+            &["--max-duration", "9223372036854775s808ms"],
             &["--export", "0"],
             &["--export", "-1"],
             &["--export", "2", "--all"],
@@ -280,7 +301,7 @@ mod tests {
     }
 
     #[test]
-    fn minimum_duration_uses_exact_milliseconds_and_checks_overflow() {
+    fn duration_bounds_use_exact_milliseconds_and_check_overflow() {
         for (text, ms) in [
             ("0ms", 0),
             ("250ms", 250),
@@ -321,6 +342,8 @@ mod tests {
             "1970-01-02",
             "--min-duration-ms",
             "0",
+            "--max-duration",
+            "2s250ms",
         ])
         .unwrap();
         let Some(Subcommand::Turns(cmd)) = cli.subcommand else {
@@ -328,6 +351,7 @@ mod tests {
         };
         assert_eq!(cmd.list.export.map(NonZeroUsize::get), Some(26));
         assert_eq!(cmd.list.min_duration_ms, Some(0));
+        assert_eq!(cmd.list.max_duration.unwrap().num_milliseconds(), 2250);
         let started = time_range(cmd.list.since, cmd.list.before, SystemTime::UNIX_EPOCH).unwrap();
         assert_eq!((started.since, started.before), (Some(1), Some(86_400)));
         assert_eq!(cmd.list.status, [TurnStatus::Failed]);
