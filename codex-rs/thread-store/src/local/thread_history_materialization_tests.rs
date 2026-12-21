@@ -165,6 +165,50 @@ async fn bounded_turn_headers_keep_revision_and_both_cursors()
             expected.reverse();
         }
         assert_eq!(collected, expected);
+        let short = store
+            .list_turn_headers_without_errors(ListTurnsParams {
+                page_size: 3,
+                ..params.clone()
+            })
+            .await?;
+        assert_eq!(short.items_revision, revision);
+        assert!(
+            short
+                .turns
+                .iter()
+                .all(|t| t.error.is_none() && t.status == StoredTurnStatus::Failed)
+        );
+        assert_eq!(
+            short
+                .turns
+                .iter()
+                .map(|t| t.turn_id.as_str())
+                .collect::<Vec<_>>(),
+            expected[..3]
+        );
+        let tail = store
+            .list_turn_headers_without_errors(ListTurnsParams {
+                cursor: short.next_cursor,
+                ..params.clone()
+            })
+            .await?;
+        assert!(tail.next_cursor.is_none());
+        assert_eq!(
+            tail.turns
+                .iter()
+                .map(|t| t.turn_id.as_str())
+                .collect::<Vec<_>>(),
+            expected[3..]
+        );
+        let reversed = store
+            .list_turn_headers_without_errors(ListTurnsParams {
+                cursor: tail.backwards_cursor,
+                sort_direction: opposite,
+                page_size: 1,
+                ..params.clone()
+            })
+            .await?;
+        assert_eq!(reversed.turns[0].turn_id, expected[3]);
     }
     let base = prepare_paginated_fork(&store, thread_id, ForkBoundary::Latest)
         .await
