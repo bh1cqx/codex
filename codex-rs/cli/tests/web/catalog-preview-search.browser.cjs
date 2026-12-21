@@ -26,7 +26,9 @@ async function verify(browser, phone) {
       { id: "r", type: "agentMessage", text: id === ids[0] ? reply : linkPrefix + (id === ids[1] ? ")" : "") },
     ] };
   }
-  let peer, offline = false;
+  const creationRequest = Promise.withResolvers(), occurrenceRequest = Promise.withResolvers();
+  const recentRetry = Promise.withResolvers();
+  let peer, offline = false, rejectCreation = false;
   try {
     await page.addInitScript(({ id, text, filenames }) => {
       sessionStorage.setItem(`codex-draft:${id}`, text);
@@ -37,6 +39,16 @@ async function verify(browser, phone) {
       const { method, id, params } = request;
       peer = request.peer;
       if (offline && method === "initialize") { peer.close(); return true; }
+      if (method === "thread/search" && params.searchTerm === "garden-marker") {
+        if (params.sortKey === "created_at") {
+          creationRequest.resolve(() => {
+            rejectCreation = true;
+            request.peer.send(JSON.stringify({ id, error: { code: -32602, message: "Unrecognized created_at sort key" } }));
+          });
+          return true;
+        }
+        if (rejectCreation) recentRetry.resolve();
+      }
       if (method === "thread/resume" || method.endsWith("readState/update") ||
           method === "turn/start" || method === "thread/turns/list" || method === "thread/items/list") rpc.push(method);
       let result;
@@ -61,6 +73,10 @@ async function verify(browser, phone) {
           snippetMatchRange: { start, end: start + params.searchTerm.length } }], nextCursor: null };
       }
       else return false;
+      if (method === "thread/searchOccurrences" && params.searchTerm === "garden-marker") {
+        occurrenceRequest.resolve(() => request.peer.send(JSON.stringify({ id, result })));
+        return true;
+      }
       peer.send(JSON.stringify({ id, result }));
       return true;
     })(page);
@@ -180,9 +196,18 @@ async function verify(browser, phone) {
     await preview.getByRole("button", { name: "Close" }).click();
     await page.locator("#switch-session").click();
     await finderInput.fill("garden-marker");
+    await finder.locator("#navigator-sort").click();
+    const reject = await creationRequest.promise;
     await finder.getByRole("button", { name: `Check messages in ${title}` }).click();
+    const finish = await occurrenceRequest.promise;
+    reject();
+    await recentRetry.promise;
+    finish();
     await finder.getByText("The session matched the catalog search. No visible message contains these words.").waitFor();
     assert.equal(await finderInput.inputValue(), "garden-marker");
+    assert(await finderInput.isEditable());
+    assert.equal(await finder.getAttribute("aria-busy"), null);
+    assert((await finder.getByRole("status").innerText()).includes("Showing last active first."));
     assert(await result(ids[0]).isVisible());
     await finderInput.fill("boundary-marker");
     assert.equal(await findMatches(ids[1]).innerText(), "Check messages");
