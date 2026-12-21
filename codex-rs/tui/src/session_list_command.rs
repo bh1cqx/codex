@@ -44,17 +44,23 @@ pub struct SavedSessionRow {
     pub source: SessionSource,
 }
 
-/// Bounds on the reported last update, in Unix seconds.
+/// Inclusive start and exclusive end of a saved-history range, in Unix seconds.
 #[derive(Clone, Copy, Debug, Default)]
-pub struct SessionUpdateRange {
-    /// Include sessions updated at or after this second.
+pub struct HistoryTimeRange {
+    /// Include timestamps at or after this second.
     pub since: Option<i64>,
-    /// Exclude sessions updated at or after this second.
+    /// Exclude timestamps at or after this second.
     pub before: Option<i64>,
 }
 
-impl SessionUpdateRange {
-    fn contains(self, seconds: i64) -> bool {
+pub use HistoryTimeRange as SessionUpdateRange;
+
+impl HistoryTimeRange {
+    pub(super) fn is_empty(self) -> bool {
+        matches!((self.since, self.before), (Some(start), Some(end)) if start >= end)
+    }
+
+    pub(super) fn contains(self, seconds: i64) -> bool {
         self.since.is_none_or(|since| seconds >= since)
             && self.before.is_none_or(|before| seconds < before)
     }
