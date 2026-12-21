@@ -779,7 +779,13 @@ pub struct SearchThreadOccurrencesParams {
     /// Match only visible turns with this exact ID.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub turn_id: Option<String>,
-    /// Case-insensitive literal substring to find.
+    /// Match the original visible text with exact case.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub case_sensitive: bool,
+    /// Match only at Unicode identifier boundaries.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub whole_word: bool,
+    /// Literal substring to find.
     pub search_term: String,
     /// Optional author of the matching messages.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -813,6 +819,12 @@ pub struct StoredThreadOccurrence {
 /// A page of visible message occurrences within one stored thread.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct ThreadOccurrenceSearchPage {
+    /// Whether this page applied case-sensitive matching.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub applied_case_sensitive: bool,
+    /// Whether this page applied whole-word matching.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub applied_whole_word: bool,
     /// Exact turn filter applied by the store.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub applied_turn_id: Option<String>,
@@ -823,6 +835,10 @@ pub struct ThreadOccurrenceSearchPage {
 /// Number of visible occurrences on one search page and its continuation.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ThreadOccurrenceCountPage {
+    /// Whether this page applied case-sensitive matching.
+    pub applied_case_sensitive: bool,
+    /// Whether this page applied whole-word matching.
+    pub applied_whole_word: bool,
     /// Exact turn filter applied by the store.
     pub applied_turn_id: Option<String>,
     pub count: usize,
