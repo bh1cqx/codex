@@ -2642,6 +2642,11 @@ export function foldIndexedText(text) {
   return text.replace(/[\x00-\x7f]+|[\p{Cased}\p{Unassigned}]/gu, foldIndexedPart);
 }
 
+export function foldPathText(text) {
+  // Case folding can introduce combining marks.
+  return foldIndexedText(text.normalize("NFD")).normalize("NFD");
+}
+
 export function* indexedMessageMatches(text, query) {
   const needle = foldIndexedText(query);
   if (!needle) return;

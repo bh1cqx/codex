@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { folderFilterChoice, folderRange, hostFolderPath, matchingFolders, parentFolders } from "../../src/agents_web/directory-picker.js";
+import { foldPathText } from "../../src/agents_web/navigation.js";
 
 test("go to folder keeps raw POSIX names and resolves relative input on the session host", () => {
   assert.equal(hostFolderPath("../Other set/列\n ", "/root/work", "/"), "/root/work/../Other set/列\n ");
@@ -34,22 +35,23 @@ test("narrowing a folder filter scans only previous matches in the same director
       },
     })),
   };
-  assert.equal(matchingFolders(data, ""), data.directories);
+  const matchesFor = (data, query, previous) => matchingFolders(data, foldPathText(query), previous);
+  assert.equal(matchesFor(data, ""), data.directories);
   assert.deepEqual(reads, []);
 
-  const matches = matchingFolders(data, "café");
+  const matches = matchesFor(data, "café");
   assert.deepEqual(matches, data.directories.slice(0, 2));
-  const previous = { data, query: "café", matches };
+  const previous = { data, query: foldPathText("café"), matches };
   reads.length = 0;
-  assert.equal(matchingFolders(data, "café", previous), matches);
-  assert.deepEqual(matchingFolders(data, "café n", previous), [data.directories[1]]);
+  assert.equal(matchesFor(data, "café", previous), matches);
+  assert.deepEqual(matchesFor(data, "café n", previous), [data.directories[1]]);
   assert.deepEqual(reads, names.slice(0, 2));
-  assert.deepEqual(matchingFolders(data, "caf", previous), data.directories.slice(0, 3));
-  assert.deepEqual(matchingFolders(data, "notes", previous), [data.directories[1], data.directories[3]]);
-  assert.equal(matchingFolders(data, "", previous), data.directories);
+  assert.deepEqual(matchesFor(data, "caf", previous), data.directories.slice(0, 3));
+  assert.deepEqual(matchesFor(data, "notes", previous), [data.directories[1], data.directories[3]]);
+  assert.equal(matchesFor(data, "", previous), data.directories);
 
   const refreshed = { directories: [{ name: "New café" }] };
-  assert.deepEqual(matchingFolders(refreshed, "café", previous), refreshed.directories);
+  assert.deepEqual(matchesFor(refreshed, "café", previous), refreshed.directories);
 });
 
 test("filter Enter preserves exact host names and leaves ambiguous matches selectable", () => {
@@ -63,6 +65,26 @@ test("filter Enter preserves exact host names and leaves ambiguous matches selec
   assert.deepEqual(choose(["Café notes", "Cafe\u0301", "Café"], "Cafe\u0301"), {index:1,open:true});
   assert.deepEqual(choose(["  notes", "notes ", "notes"], "notes "), {index:1,open:true});
   assert.deepEqual(choose(["alpha notes", "beta notes"], "notes"), {index:0,open:false});
+});
+
+test("Unicode folder filtering keeps raw names for Enter and widens when backspacing", () => {
+  const data = { directories: ["Straße", "Strasse", "Straße notes", "Μαΐου", "Μαι\u0308\u0301ου", "I", "ı"].map(name => ({ name })) };
+  const matchesFor = (text, previous) => {
+    const query = foldPathText(text);
+    return { data, query, matches: matchingFolders(data, query, previous) };
+  };
+  const sharp = matchesFor("STRASS");
+  assert.deepEqual(sharp.matches, data.directories.slice(0, 3));
+  const narrow = matchesFor("STRASSE N", sharp);
+  assert.deepEqual(narrow.matches, [data.directories[2]]);
+  assert.deepEqual(matchesFor("STRASSE", narrow).matches, sharp.matches);
+  assert.deepEqual(folderFilterChoice(sharp.matches, "STRASSE"), { index: 0, open: false });
+  assert.deepEqual(folderFilterChoice(sharp.matches, "Strasse"), { index: 1, open: true });
+  const greek = matchesFor("Μαΐου".toUpperCase()).matches;
+  assert.deepEqual(greek, data.directories.slice(3, 5));
+  assert.deepEqual(folderFilterChoice(greek, "Μαΐου".toUpperCase()), { index: 0, open: false });
+  assert.deepEqual(folderFilterChoice(greek, data.directories[4].name), { index: 1, open: true });
+  assert.deepEqual(matchesFor("ı").matches, [data.directories[6]]);
 });
 
 test("folder ranges retain an expanded prefix and restore a moved folder from a later batch", () => {
