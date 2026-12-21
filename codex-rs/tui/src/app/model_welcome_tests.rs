@@ -609,6 +609,33 @@ async fn restored_threads_preserve_effort_and_require_enterprise_opt_in() -> Res
     Ok(())
 }
 
+#[tokio::test]
+async fn overridden_plan_effort_keeps_the_saved_launch_choice() -> Result<()> {
+    let (mut app, _events, _ops) = crate::app::tests::make_test_app_with_channels().await;
+    let server = Box::pin(crate::start_app_server_for_picker(
+        crate::backend_id::BackendId::new(),
+        &app.config,
+        &crate::AppServerTarget::Embedded,
+        vec![("plan_mode_reasoning_effort".into(), "low".into())],
+        codex_config::LoaderOverrides::without_managed_config_for_tests(),
+        Arc::clone(&app.environment_manager),
+    ))
+    .await?;
+    app.chat_widget.set_reasoning_effort(Some(High));
+    app.chat_widget.set_plan_mode_reasoning_effort(Some(High));
+    app.save_launch_choice(&server, launch::ASTRA).await;
+
+    let file = std::fs::read_to_string(app.config.codex_home.join("config.toml"))?;
+    let saved: toml::Value = toml::from_str(&file)?;
+    assert_eq!(saved["model"].as_str(), Some(launch::ASTRA));
+    assert_eq!(saved["model_reasoning_effort"].as_str(), Some("high"));
+    assert_eq!(saved["plan_mode_reasoning_effort"].as_str(), Some("high"));
+    assert_eq!(app.config.model.as_deref(), Some(launch::ASTRA));
+    assert_eq!(app.config.model_reasoning_effort, Some(High));
+    server.shutdown().await?;
+    Ok(())
+}
+
 async fn check_restored_thread(plan: PlanType) -> Result<(String, String)> {
     let (mut app, mut events, _ops) = crate::app::tests::make_test_app_with_channels().await;
     let old = "gpt-6.2-astra";
