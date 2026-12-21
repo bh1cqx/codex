@@ -1281,6 +1281,109 @@ async function scopedTurnSearch(browser, phone) {
   }
 }
 
+async function literalOptions(browser, phone) {
+  const context = await browser.newContext({ viewport: { width: phone ? 320 : 1240, height: 820 }, isMobile: phone, hasTouch: phone });
+  const page = await context.newPage();
+  page.setDefaultTimeout(7000);
+  const owner = first, itemText = "aAA AA xAA _AA AAé AÁ Straße STRASSE strasse. xa-a-a.";
+  const target = { ...turn("literal-turn", itemText), items: [
+    { type: "userMessage", id: "q", content: [{ type: "text", text: "AA prompt" }] },
+    { type: "agentMessage", id: "a", text: itemText, phase: "final_answer" },
+  ] };
+  const other = turn("other-turn", "AA elsewhere");
+  let behavior = "confirmed";
+  const calls = [];
+  try {
+    await fixture([owner.id], ({ id, method, params, peer }) => {
+      const send = result => peer.send(JSON.stringify({ id, result }));
+      if (method === "thread/read" || method === "thread/resume") send({
+        thread: owner, initialTurnsPage: { data: [other, target], nextCursor: null },
+      });
+      else if (method === "thread/searchOccurrences") {
+        calls.push(params);
+        const firstPage = params.cursor == null;
+        if (behavior === "reject" && (params.caseSensitive || params.wholeWord)) {
+          peer.send(JSON.stringify({ id, error: { code: -32602, message: "unknown field `caseSensitive`" } }));
+          return true;
+        }
+        const fromQuery = params.searchTerm === "AA";
+        const options = behavior === "confirmed" || (behavior === "later-unconfirmed" && firstPage);
+        const appliedCase = !!params.caseSensitive && options, appliedWord = !!params.wholeWord && options;
+        const positions = !fromQuery ? [] : appliedWord ? [4] : appliedCase ? [1, 4, 8, 12, 15, 19] : [0, 4, 8, 12, 15, 19];
+        const hit = (turnId, itemId, snippet, start, role) => ({ turnId, itemId, snippet, role, turnCursor: "at-" + turnId, snippetMatchRange: { start, end: start + 2 } });
+        let hits = [
+          ...positions.map(i => hit(target.id, "a", itemText, i, "assistant")),
+          ...(fromQuery ? [hit(target.id, "q", "AA prompt", 0, "user"), hit(other.id, other.items[0].id, "AA elsewhere", 0, "assistant")] : []),
+        ].filter(h => (!params.turnId || h.turnId === params.turnId) && (!params.role || h.role === params.role));
+        const nextCursor = firstPage && hits.length > 1 ? "second-page" : null;
+        hits = firstPage ? hits.slice(0, 1) : hits.slice(1);
+        send({ data: hits, nextCursor, ...(params.turnId && { appliedTurnId: params.turnId }),
+          ...(appliedCase && { appliedCaseSensitive: true }), ...(appliedWord && { appliedWholeWord: true }) });
+      } else return false;
+      return true;
+    })(page);
+    await page.goto(origin + "/?thread=" + owner.id + "#token=test");
+    const activate = n => phone ? n.tap() : n.click();
+    const control = page.locator('.turn-recap[data-turn-id="literal-turn"]').getByRole("button", { name: "Search this turn" });
+    const dialog = page.locator("#navigator"), field = dialog.locator("#navigator-search"), rows = dialog.locator(".navigator-option");
+    const exact = dialog.getByRole("checkbox", { name: "Match case" }), words = dialog.getByRole("checkbox", { name: "Whole words" });
+    const author = dialog.locator("#navigator-author select"), more = dialog.getByRole("button", { name: "More matches" });
+    await activate(control);
+    assert.equal(await exact.isChecked(), false);
+    assert.equal(await words.isChecked(), false);
+    await author.selectOption("agentMessage");
+    await activate(exact);
+    if (phone) assert(await words.evaluate(n => n.parentElement.getBoundingClientRect().height >= 44));
+    await field.fill("AA");
+    await rows.first().waitFor();
+    assert.equal(calls.at(-1).caseSensitive, true);
+    assert.equal(calls.at(-1).wholeWord, undefined);
+    await activate(more);
+    await rows.nth(5).waitFor();
+    await activate(rows.first());
+    await dialog.waitFor({ state: "hidden" });
+    const position = await page.evaluate(() => [...CSS.highlights.get("conversation-find")][0].startOffset);
+    assert.equal(position, 1);
+    await activate(control);
+    assert(await exact.isChecked()); assert.equal(await author.inputValue(), "agentMessage");
+    assert.equal(await rows.count(), 6);
+    await activate(words);
+    await dialog.getByText(itemText, { exact: true }).first().waitFor();
+    await page.waitForFunction(() => document.querySelectorAll("#navigator-list .navigator-option").length === 1);
+    assert.equal(calls.at(-1).wholeWord, true);
+    behavior = "old";
+    await activate(words);
+    await dialog.getByText(/cannot confirm these matching options/).waitFor();
+    await rows.nth(5).waitFor();
+    await activate(rows.first());
+    await dialog.waitFor({ state: "hidden" });
+    assert.equal(await page.evaluate(() => [...CSS.highlights.get("conversation-find")][0].startOffset), 1);
+    await activate(control);
+    behavior = "reject";
+    await activate(words);
+    await dialog.getByText(/cannot confirm these matching options/).waitFor();
+    await page.waitForFunction(() => document.querySelectorAll("#navigator-list .navigator-option").length === 1);
+    await field.fill("a-a");
+    await rows.first().waitFor();
+    assert.equal(await rows.locator("mark").innerText(), "a-a");
+    await activate(rows.first());
+    await dialog.waitFor({ state: "hidden" });
+    assert.equal(await page.evaluate(() => [...CSS.highlights.get("conversation-find")][0].startOffset), itemText.lastIndexOf("a-a"));
+    await activate(control);
+    behavior = "later-unconfirmed";
+    await activate(words);
+    await field.fill("AA");
+    await more.waitFor();
+    await activate(more);
+    await dialog.getByText(/cannot confirm these matching options/).waitFor();
+    await rows.nth(5).waitFor();
+    assert.equal(await rows.count(), 6);
+    assert(!await rows.filter({ hasText: "elsewhere" }).count());
+  } finally {
+    await context.close();
+  }
+}
+
 (async () => {
   const browser = await (
     process.argv.includes("--webkit") ? webkit : chromium
@@ -1291,6 +1394,7 @@ async function scopedTurnSearch(browser, phone) {
     await repeatedAttempts(browser);
     await reopenOfflineSearch(browser);
     for (const phone of [false, true]) {
+      await literalOptions(browser, phone);
       await scopedTurnSearch(browser, phone);
       await check(browser, phone);
       await selectionFromHeader(browser, phone);
