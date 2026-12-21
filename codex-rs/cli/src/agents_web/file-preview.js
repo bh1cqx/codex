@@ -1292,7 +1292,7 @@ export function installFilePreview({
   };
   $("find-close").onclick = () => setFind(false, true);
   query.oninput = wholeWords.onchange = matchCase.onchange = () => {
-    const anchor = relatedSearchQueries(matches.query, query.value)
+    const anchor = relatedSearchQueries(matches.query, query.value, matchCase.checked)
       ? matches.starts[matchIndex] ?? matches.anchor
       : undefined;
     matchIndex = 0;
