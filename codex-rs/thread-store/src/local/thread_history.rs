@@ -47,6 +47,7 @@ pub(super) use turn_lookup::first_message_preview;
 pub(super) struct TurnReadOptions<'a> {
     pub include_sources: bool,
     pub header_budget: Option<crate::TurnHeaderPageBudget>,
+    pub omit_errors: bool,
     pub images: ImageHydration,
     pub turn_id: Option<&'a str>,
 }
