@@ -194,6 +194,165 @@ async fn filter_before_limit_and_stream_metadata_in_requested_order() -> Result<
 }
 
 #[tokio::test]
+async fn compact_turn_ids_keep_sparse_pages_and_repeated_legacy_attempts() -> Result<()> {
+    for mode in [ThreadHistoryMode::Paginated, ThreadHistoryMode::Legacy] {
+        let (client, mut requests, _events) = CloudClient::channel(1);
+        let mut server = AppServerSession::new(
+            crate::backend_id::BackendId::new(),
+            AppServerClient::Cloud(client),
+            ThreadParamsMode::Remote,
+        );
+        let id = ThreadId::new();
+        let second = if mode == ThreadHistoryMode::Legacy {
+            "retry"
+        } else {
+            "next"
+        };
+        let replies = tokio::spawn(async move {
+            for (cursor, width, data, next) in [
+                (
+                    None,
+                    if mode == ThreadHistoryMode::Legacy {
+                        100
+                    } else {
+                        2
+                    },
+                    json!([]),
+                    "p2",
+                ),
+                (Some("p2"), 100, json!(["retry"]), "p3"),
+                (Some("p3"), 100, json!([second, "unneeded"]), "p4"),
+            ] {
+                let request = requests.recv().await.unwrap();
+                let CloudOperation::Request(rpc) = request.operation else {
+                    panic!("expected turn ID request");
+                };
+                let ClientRequest::ThreadTurnsListIds { params, .. } = *rpc else {
+                    panic!("expected compact turn IDs");
+                };
+                assert_eq!(params.thread_id, id.to_string());
+                assert_eq!(params.cursor.as_deref(), cursor);
+                assert_eq!(params.limit, Some(width));
+                assert_eq!(params.sort_direction, Some(SortDirection::Asc));
+                assert_eq!(
+                    serde_json::to_value(params.filter).unwrap(),
+                    json!({
+                        "statuses":["inProgress","completed"],"startedSince":9,"startedBefore":12,
+                        "minDurationMs":0,"maxDurationMs":300
+                    })
+                );
+                request
+                    .response
+                    .send(Ok(Ok(
+                        json!({"data":data,"nextCursor":next,"itemsRevision":"v"}),
+                    )))
+                    .unwrap();
+            }
+        });
+        let mut found = Vec::new();
+        assert!(
+            read_id_pages(
+                &mut server,
+                id,
+                SortDirection::Asc,
+                mode,
+                SavedTurnFilter {
+                    statuses: &[TurnStatus::InProgress, TurnStatus::Completed],
+                    started: HistoryTimeRange {
+                        since: Some(9),
+                        before: Some(12)
+                    },
+                    min_duration_ms: Some(0),
+                    max_duration_ms: Some(300),
+                },
+                Some(2),
+                &mut |id| {
+                    found.push(id.to_owned());
+                    Ok(ControlFlow::Continue(()))
+                }
+            )
+            .await?
+        );
+        replies.await?;
+        assert_eq!(found, ["retry", second]);
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn compact_turn_ids_reject_broken_pages_before_appending_them() -> Result<()> {
+    let unavailable = || {
+        Err(JSONRPCErrorError {
+            code: -32602,
+            message: "unknown variant `thread/turns/listIds`, expected a known request".into(),
+            data: None,
+        })
+    };
+    let first = || Ok(json!({"data":["first"],"nextCursor":"more","itemsRevision":"v"}));
+    for replies in [
+        vec![unavailable()],
+        vec![first(), unavailable()],
+        vec![
+            first(),
+            Ok(json!({"data":["second"],"itemsRevision":"changed"})),
+        ],
+        vec![
+            first(),
+            Ok(json!({"data":["second"],"itemsRevision":"v","nextCursor":"more"})),
+        ],
+        vec![
+            first(),
+            Ok(json!({"data":["second",""],"itemsRevision":"v"})),
+        ],
+        vec![
+            first(),
+            Ok(json!({"data":["second","first"],"itemsRevision":"v"})),
+        ],
+        vec![
+            first(),
+            Ok(json!({"data":["second","third","fourth","extra"],"itemsRevision":"v"})),
+        ],
+    ] {
+        let (client, mut requests, _events) = CloudClient::channel(1);
+        let mut server = AppServerSession::new(
+            crate::backend_id::BackendId::new(),
+            AppServerClient::Cloud(client),
+            ThreadParamsMode::Remote,
+        );
+        let first_attempt = replies.len() == 1;
+        let peer = tokio::spawn(async move {
+            for reply in replies {
+                let request = requests.recv().await.unwrap();
+                request.response.send(Ok(reply)).unwrap();
+            }
+        });
+        let mut rows = Vec::new();
+        let result = read_id_pages(
+            &mut server,
+            ThreadId::new(),
+            SortDirection::Desc,
+            ThreadHistoryMode::Paginated,
+            SavedTurnFilter::default(),
+            Some(4),
+            &mut |id| {
+                rows.push(id.to_owned());
+                Ok(ControlFlow::Continue(()))
+            },
+        )
+        .await;
+        peer.await?;
+        if first_attempt {
+            assert!(!result?);
+            assert!(rows.is_empty());
+        } else {
+            assert!(result.is_err());
+            assert_eq!(rows, ["first"]);
+        }
+    }
+    Ok(())
+}
+
+#[tokio::test]
 async fn compact_headers_retry_only_an_unsupported_projection() -> Result<()> {
     for (field, code, message, retry) in [
         ("omitErrors", -32602, "unknown field `omitErrors`", true),
