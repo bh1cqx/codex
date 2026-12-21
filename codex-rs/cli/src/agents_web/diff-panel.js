@@ -1361,7 +1361,7 @@ export function installDiffPanel({
   }
   function collectFind() {
     const term = findQuery.value;
-    const old = relatedSearchQueries(findTerm, term)
+    const old = relatedSearchQueries(findTerm, term, findCase.checked)
       ? findHits[findIndex] ?? findAnchor
       : undefined;
     findTerm = term;
