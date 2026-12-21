@@ -87,11 +87,49 @@ impl Selection {
 
 #[derive(PartialEq)]
 struct HistoryBoundary {
-    last_turn: Option<String>,
+    last_turn: Option<TurnHeader>,
     backwards_cursor: Option<String>,
     next_cursor: Option<String>,
     revision: Option<String>,
     has_review_history: Option<bool>,
+}
+
+#[derive(Clone, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+struct TurnHeader {
+    id: String,
+    status: Option<TurnStatus>,
+    started_at: Option<i64>,
+    completed_at: Option<i64>,
+    duration_ms: Option<i64>,
+}
+
+impl TurnHeader {
+    fn matches(&self, turn: &Turn) -> bool {
+        self.id == turn.id
+            && self
+                .status
+                .as_ref()
+                .is_none_or(|status| status == &turn.status)
+            && self.started_at.is_none_or(|at| Some(at) == turn.started_at)
+            && self
+                .completed_at
+                .is_none_or(|at| Some(at) == turn.completed_at)
+            && self
+                .duration_ms
+                .is_none_or(|ms| Some(ms) == turn.duration_ms)
+    }
+}
+
+impl HistoryBoundary {
+    fn check_revision(&self, page: &Value, full: bool) -> anyhow::Result<()> {
+        let revision: Option<&str> = Option::deserialize(&page["itemsRevision"])?;
+        ensure!(
+            full && revision.is_none() || revision == self.revision.as_deref(),
+            "Saved turns changed during export. Try again."
+        );
+        Ok(())
+    }
 }
 
 #[derive(Debug)]
@@ -116,12 +154,8 @@ async fn history_boundary(peer: &mut DaemonRpc, id: ThreadId) -> anyhow::Result<
         .as_array()
         .context("Invalid saved turn list.")?;
     ensure!(rows.len() <= 1, "Invalid saved turn list.");
-    let last = rows
-        .first()
-        .map(|t| t["id"].as_str().context("Missing saved turn ID."))
-        .transpose()?;
     Ok(HistoryBoundary {
-        last_turn: last.map(str::to_owned),
+        last_turn: rows.first().map(TurnHeader::deserialize).transpose()?,
         backwards_cursor: serde_json::from_value(page["backwardsCursor"].clone())?,
         next_cursor: serde_json::from_value(page["nextCursor"].clone())?,
         revision: serde_json::from_value(page["itemsRevision"].clone())?,
@@ -192,6 +226,7 @@ impl<'a> HistoryReader<'a> {
         method: &str,
         mut params: Value,
         maximum: Option<NonZeroUsize>,
+        boundary: Option<&HistoryBoundary>,
         mut consume: impl FnMut(Value) -> anyhow::Result<()>,
     ) -> anyhow::Result<()> {
         let mut limit = 32;
@@ -213,6 +248,9 @@ impl<'a> HistoryReader<'a> {
                 }
                 result => result?,
             };
+            if let Some(boundary) = boundary {
+                boundary.check_revision(&page, params["itemsView"] == "full")?;
+            }
             let rows = page
                 .get_mut("data")
                 .and_then(Value::as_array_mut)
@@ -249,21 +287,28 @@ impl<'a> HistoryReader<'a> {
         &mut self,
         view: &str,
         last_turns: Option<NonZeroUsize>,
+        boundary: &HistoryBoundary,
     ) -> anyhow::Result<Vec<Turn>> {
         let mut turns = Vec::new();
         let mut params = json!({"threadId":self.selected.thread_id,"itemsView":view,"sortDirection":if last_turns.is_some() {"desc"} else {"asc"}});
         if last_turns.is_some() && view == "full" {
             params["deferImages"] = true.into();
         }
-        self.pages("thread/turns/list", params, last_turns, |row| {
-            let turn = codex_tui::decode_saved_export_turn(row)?;
-            ensure!(
-                !turn.id.is_empty(),
-                "Saved turns changed during export. Try again."
-            );
-            turns.push(turn);
-            Ok(())
-        })
+        self.pages(
+            "thread/turns/list",
+            params,
+            last_turns,
+            Some(boundary),
+            |row| {
+                let turn = codex_tui::decode_saved_export_turn(row)?;
+                ensure!(
+                    !turn.id.is_empty(),
+                    "Saved turns changed during export. Try again."
+                );
+                turns.push(turn);
+                Ok(())
+            },
+        )
         .await?;
         if last_turns.is_some() {
             turns.reverse();
@@ -287,7 +332,7 @@ impl<'a> HistoryReader<'a> {
         if let Some(id) = turn_id {
             params["turnId"] = id.into();
         }
-        self.pages("thread/items/list", params, None, |mut row| {
+        self.pages("thread/items/list", params, None, None, |mut row| {
             let turn_id = row["turnId"]
                 .as_str()
                 .context("Missing saved item turn ID.")?
@@ -336,7 +381,11 @@ impl<'a> HistoryReader<'a> {
         let id = self.selected.thread_id;
         let mut next = boundary.next_cursor.clone();
         let mut seen = HashSet::new();
-        let mut found = (boundary.last_turn.as_deref() == Some(target)).then_some((None, 0));
+        let mut found = boundary
+            .last_turn
+            .as_ref()
+            .filter(|turn| turn.id == target)
+            .map(|turn| (None, 0, turn.clone()));
         while let Some(start) = next {
             ensure!(
                 !start.is_empty() && seen.insert(start.clone()),
@@ -345,6 +394,7 @@ impl<'a> HistoryReader<'a> {
             let page = self.peer.call("thread/turns/list", json!({
                 "threadId":id, "sortDirection":"desc", "itemsView":"notLoaded", "cursor":start, "limit":32
             })).await?;
+            boundary.check_revision(&page, false)?;
             let rows = page["data"]
                 .as_array()
                 .context("Invalid saved turn list.")?;
@@ -352,7 +402,7 @@ impl<'a> HistoryReader<'a> {
             for (index, turn) in rows.iter().enumerate() {
                 if turn["id"] == target {
                     ensure!(found.is_none(), "The saved turn ID is ambiguous.");
-                    found = Some((Some(start.clone()), index));
+                    found = Some((Some(start.clone()), index, TurnHeader::deserialize(turn)?));
                 }
             }
             next = serde_json::from_value(
@@ -361,12 +411,14 @@ impl<'a> HistoryReader<'a> {
                     .clone(),
             )?;
         }
-        let (mut cursor, index) = found.context("No saved turn matches that ID.")?;
+        let (mut cursor, index, selected_header) =
+            found.context("No saved turn matches that ID.")?;
         if index > 0 {
             // A shorter header page ends immediately before the selected turn.
             let prefix = self.peer.call("thread/turns/list", json!({
                 "threadId":id, "sortDirection":"desc", "itemsView":"notLoaded", "cursor":cursor, "limit":index
             })).await?;
+            boundary.check_revision(&prefix, false)?;
             ensure!(
                 prefix["data"]
                     .as_array()
@@ -386,6 +438,7 @@ impl<'a> HistoryReader<'a> {
             params["omitAudioData"] = true.into();
         }
         let mut page = self.peer.call("thread/turns/list", params).await?;
+        boundary.check_revision(&page, true)?;
         let rows = page["data"]
             .as_array_mut()
             .context("Invalid saved turn list.")?;
@@ -395,7 +448,8 @@ impl<'a> HistoryReader<'a> {
         );
         let turn = codex_tui::decode_saved_export_turn(rows[0].take())?;
         ensure!(
-            history_boundary(&mut self.peer, id).await? == boundary,
+            selected_header.matches(&turn)
+                && history_boundary(&mut self.peer, id).await? == boundary,
             "Saved turns changed during export. Try again."
         );
         Ok(vec![turn])
@@ -415,11 +469,13 @@ impl<'a> HistoryReader<'a> {
         if let Some(last_turns) = self.selected.last_turns
             && boundary.has_review_history == Some(false)
         {
-            let turns = match self.turn_pages("full", Some(last_turns)).await {
+            let turns = match self.turn_pages("full", Some(last_turns), &boundary).await {
                 // One turn can exceed the response budget even after excluding media bytes.
                 Err(error) if frame_too_large(&error) => {
                     self.reopen().await?;
-                    let mut turns = self.turn_pages("notLoaded", Some(last_turns)).await?;
+                    let mut turns = self
+                        .turn_pages("notLoaded", Some(last_turns), &boundary)
+                        .await?;
                     for turn in &mut turns {
                         self.load_turn(turn).await?;
                     }
@@ -430,7 +486,7 @@ impl<'a> HistoryReader<'a> {
             self.verify_boundary(id, &turns, boundary).await?;
             return Ok(turns);
         }
-        let mut turns = self.turn_pages("notLoaded", None).await?;
+        let mut turns = self.turn_pages("notLoaded", None, &boundary).await?;
         // Older daemons collapse every saved attempt with the live turn’s ID in both page directions.
         if mode == ThreadHistoryMode::Legacy
             && !self.same_build
@@ -488,11 +544,16 @@ impl<'a> HistoryReader<'a> {
                 "thread/turns/list",
                 json!({"threadId":id,"itemsView":"notLoaded","sortDirection":"desc"}),
                 None,
+                Some(&boundary),
                 |row| {
-                    let id = row["id"].as_str().context("Missing saved turn ID.")?;
-                    if reverse.next().is_none_or(|turn| turn.id != id) {
+                    let header = TurnHeader::deserialize(row)?;
+                    let Some(turn) = reverse.next().filter(|turn| turn.id == header.id) else {
                         return Err(InconsistentTurnPages.into());
-                    }
+                    };
+                    ensure!(
+                        header.matches(turn),
+                        "Saved turns changed during export. Try again."
+                    );
                     Ok(())
                 },
             )
@@ -503,12 +564,16 @@ impl<'a> HistoryReader<'a> {
             true
         };
         if need_full_turns {
-            let full = self.turn_pages("full", None).await?;
+            let full = self.turn_pages("full", None, &boundary).await?;
             ensure!(
-                turns
-                    .iter()
-                    .map(|turn| &turn.id)
-                    .eq(full.iter().map(|turn| &turn.id)),
+                turns.len() == full.len()
+                    && turns.iter().zip(&full).all(|(header, body)| {
+                        header.id == body.id
+                            && header.status == body.status
+                            && header.started_at == body.started_at
+                            && header.completed_at == body.completed_at
+                            && header.duration_ms == body.duration_ms
+                    }),
                 "Saved turns changed during export. Try again."
             );
             turns = full;
@@ -524,8 +589,11 @@ impl<'a> HistoryReader<'a> {
         boundary: HistoryBoundary,
     ) -> anyhow::Result<()> {
         ensure!(
-            turns.last().map(|turn| turn.id.as_str()) == boundary.last_turn.as_deref()
-                && history_boundary(&mut self.peer, id).await? == boundary,
+            match (turns.last(), &boundary.last_turn) {
+                (Some(turn), Some(header)) => header.matches(turn),
+                (None, None) => true,
+                _ => false,
+            } && history_boundary(&mut self.peer, id).await? == boundary,
             "Saved turns changed during export. Try again."
         );
         Ok(())
