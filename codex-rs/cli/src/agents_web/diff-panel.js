@@ -657,6 +657,7 @@ export function installDiffPanel({
     picker = $("diff-source-picker"),
     query = $("diff-source-query"),
     results = $("diff-source-results");
+  const sourceRows = new Map();
   const noChanges = { files: [], other: [] };
   let git = null,
     registry = null,
@@ -667,56 +668,69 @@ export function installDiffPanel({
     gitReview,
     gitModel,
     gitError = "";
-  function highlightSource(option, scroll = false) {
-    const previous = $(query.getAttribute("aria-activedescendant"));
-    previous?.setAttribute("aria-selected", "false");
+  function activeSource() {
+    return $(query.getAttribute("aria-activedescendant"));
+  }
+  function highlightSource(option) {
+    const previous = activeSource();
+    if (previous !== option) previous?.setAttribute("aria-selected", "false");
     if (!option) {
       query.removeAttribute("aria-activedescendant");
       return;
     }
     option.setAttribute("aria-selected", "true");
     query.setAttribute("aria-activedescendant", option.id);
-    if (scroll) option.scrollIntoView({ block: "nearest" });
+    option.scrollIntoView({ block: "nearest" });
   }
-  function renderSources() {
-    const terms = query.value.toLowerCase().trim().split(/\s+/);
+  function filterSources(preferred) {
+    const terms = foldPathText(query.value).match(/\S+/gu) ?? [];
+    let count = 0;
+    let first, current;
+    for (const [row, text] of sourceRows) {
+      const matches = terms.every((term) => text.includes(term));
+      row.toggleAttribute("hidden", !matches);
+      if (!matches) continue;
+      count++;
+      first ??= row;
+      if (row.hasAttribute("aria-current")) current = row;
+    }
+    setText(
+      $("diff-source-status"),
+      count
+        ? `${count} ${count === 1 ? "source" : "sources"}`
+        : "No matching branches or paths.",
+    );
+    highlightSource(preferred && !preferred.hidden ? preferred : current ?? first);
+  }
+  function renderSources(preferredRoot = activeSource()?.dataset.root) {
     const entries = [
       { path: "", branch: "Session changes" },
       ...(registry ?? []),
     ];
-    const rows = [];
-    let current;
+    sourceRows.clear();
+    let preferred;
     for (const entry of entries) {
       const label = entry.branch || "Detached HEAD";
-      const text = `${label} ${entry.path}`.toLowerCase();
-      if (!terms.every((term) => text.includes(term))) continue;
       const row = element("button", "navigator-option");
       row.type = "button";
       row.tabIndex = -1;
       row.setAttribute("role", "option");
       row.setAttribute("aria-selected", "false");
       row.dataset.root = entry.path;
-      row.id = `diff-source-result-${rows.length}`;
+      row.id = `diff-source-result-${sourceRows.size}`;
       const name = element("span", "option-name");
       name.append(element("strong", "", label));
       if (entry.path) name.append(element("small", "", entry.path));
       row.append(name);
       if (entry.path === (git?.root ?? "")) {
-        current = row;
         row.setAttribute("aria-current", "true");
         row.append(element("span", "source-current", "Current"));
       }
-      rows.push(row);
+      if (entry.path === preferredRoot) preferred = row;
+      sourceRows.set(row, foldPathText(`${label} ${entry.path}`));
     }
-    results.replaceChildren(...rows);
-    const status = $("diff-source-status");
-    setText(
-      status,
-      rows.length
-        ? `${rows.length} ${rows.length === 1 ? "source" : "sources"}`
-        : "No matching branches or paths.",
-    );
-    highlightSource(current || rows[0], true);
+    results.replaceChildren(...sourceRows.keys());
+    filterSources(preferred);
   }
   function chooseSource(root) {
     if (root === undefined) return;
@@ -728,24 +742,29 @@ export function installDiffPanel({
     query.value = "";
     picker.showModal();
     query.focus();
-    renderSources();
+    renderSources(git?.root ?? "");
   };
   $("diff-source-dismiss").onclick = () => picker.close();
-  query.oninput = renderSources;
+  picker.addEventListener("close", () => {
+    if (picker.open) return;
+    highlightSource(null);
+    results.replaceChildren();
+    sourceRows.clear();
+  });
+  query.oninput = () => filterSources(activeSource());
   query.onkeydown = (event) => {
     if (isCompositionKey(event)) return;
-    const active = $(query.getAttribute("aria-activedescendant"));
+    const active = activeSource();
     if (event.key === "Enter") {
       event.preventDefault();
       chooseSource(active?.dataset.root);
     } else if (event.key === "ArrowDown" || event.key === "ArrowUp") {
       event.preventDefault();
-      highlightSource(
-        (event.key === "ArrowDown"
-          ? active?.nextElementSibling
-          : active?.previousElementSibling) ?? active,
-        true,
-      );
+      const sibling =
+        event.key === "ArrowDown" ? "nextElementSibling" : "previousElementSibling";
+      let next = active?.[sibling];
+      while (next?.hidden) next = next[sibling];
+      highlightSource(next ?? active);
     } else if (event.key === "Escape") {
       event.preventDefault();
       picker.close();
