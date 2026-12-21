@@ -52,6 +52,7 @@ use codex_app_server_protocol::ThreadSetNameResponse;
 use codex_app_server_protocol::ThreadStartParams;
 use codex_app_server_protocol::ThreadStartResponse;
 use codex_app_server_protocol::ThreadStatus;
+use codex_app_server_protocol::ThreadTurnsListIdsResponse;
 use codex_app_server_protocol::ThreadTurnsListParams;
 use codex_app_server_protocol::ThreadTurnsListResponse;
 use codex_app_server_protocol::Turn;
@@ -2844,6 +2845,74 @@ fn mcp_output_deferral_items(thread_id: codex_protocol::ThreadId) -> Result<Vec<
         ));
     }
     Ok(items)
+}
+
+#[tokio::test]
+async fn thread_turns_list_ids_filters_final_status_and_keeps_empty_pages() -> Result<()> {
+    let server = create_mock_responses_server_repeating_assistant("Done").await;
+    let home = TempDir::new()?;
+    MockResponsesConfig::new(&server.uri()).write(home.path())?;
+    let id = codex_protocol::ThreadId::new();
+    let store = create_paginated_thread(home.path(), id).await?;
+    store
+        .append_items(AppendThreadItemsParams {
+            thread_id: id,
+            items: vec![
+                paginated_turn_started("done"),
+                paginated_turn_completed("done"),
+                paginated_turn_started("abandoned"),
+                paginated_turn_started("running"),
+            ],
+        })
+        .await?;
+    let mut reader = TestAppServer::builder()
+        .with_codex_home(home.path())
+        .without_auto_env()
+        .build_initialized()
+        .await?;
+    let header = read_turns_page(
+        &mut reader,
+        id,
+        None,
+        Some(1),
+        SortDirection::Desc,
+        Some(TurnItemsView::NotLoaded),
+    )
+    .await?;
+    assert!(header.items_revision.is_some());
+    for (filter, order, expected) in [
+        (
+            json!({"statuses":["interrupted"]}),
+            "asc",
+            vec![None, Some("abandoned"), None],
+        ),
+        (
+            json!({"statuses":["completed","inProgress"],"startedSince":10,"startedBefore":11,
+                "minDurationMs":10000,"maxDurationMs":10000}),
+            "desc",
+            vec![None, None, Some("done")],
+        ),
+        (
+            Value::Null,
+            "desc",
+            vec![Some("running"), Some("abandoned"), Some("done")],
+        ),
+    ] {
+        let mut cursor = None;
+        let mut pages = expected.into_iter().peekable();
+        while let Some(expected_id) = pages.next() {
+            let request = reader.send_request("thread/turns/listIds", Some(json!({
+                "threadId":id, "limit":1, "cursor":cursor, "sortDirection":order, "filter":filter,
+            }))).await?;
+            let page: ThreadTurnsListIdsResponse =
+                timeout(DEFAULT_READ_TIMEOUT, reader.read_response(request)).await??;
+            assert_eq!(page.data, expected_id.into_iter().collect::<Vec<_>>());
+            assert_eq!(page.items_revision, header.items_revision);
+            assert_eq!(page.next_cursor.is_some(), pages.peek().is_some());
+            cursor = page.next_cursor;
+        }
+    }
+    Ok(())
 }
 
 #[tokio::test]
