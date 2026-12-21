@@ -676,3 +676,104 @@ async fn legacy_fallback_reads_only_headers_from_the_requested_saved_thread() ->
     }
     Ok(())
 }
+
+#[tokio::test]
+async fn recovery_batches_empty_spans_and_reads_one_eligible_diagnostic() -> Result<()> {
+    let id = ThreadId::new();
+    let (client, mut requests, _events) = CloudClient::channel(1);
+    let mut server = AppServerSession::new(
+        crate::backend_id::BackendId::new(),
+        AppServerClient::Cloud(client),
+        ThreadParamsMode::Remote,
+    );
+    let peer = tokio::spawn(async move {
+        for (at, width, annotated, changed) in [
+            (0, 100, false, false),
+            (100, 100, false, false),
+            (100, 80, false, false),
+            (180, 100, false, false),
+            (180, 1, true, false),
+            (181, 100, true, false),
+            (180, 100, false, false),
+            (180, 1, true, true),
+        ] {
+            let request = requests.recv().await.unwrap();
+            let CloudOperation::Request(call) = request.operation else {
+                panic!("expected request")
+            };
+            let ClientRequest::ThreadTurnsList { params, .. } = *call else {
+                panic!("expected turn headers")
+            };
+            assert_eq!(params.cursor, (at > 0).then(|| at.to_string()));
+            assert_eq!(params.limit, Some(width));
+            assert_eq!(params.omit_errors, !annotated);
+            assert_eq!(params.error_filter.is_some(), annotated);
+            assert!(params.started_at_range.is_none());
+            let end = (at + width).min(281);
+            let rows: Vec<_> = (at..end).map(|i| {
+                json!({"id":i.to_string(),"status":"failed","startedAt":if i >= 180 && !changed { 1 } else { 0 },
+                       "error":annotated.then(|| json!({"message":"selected"}))})
+            }).collect();
+            request.response.send(Ok(Ok(json!({"data":rows,"itemsRevision":"r",
+                "nextCursor":(end < 281).then(||end.to_string()),"backwardsCursor":at.to_string()})))).unwrap();
+        }
+    });
+    let filter = ThreadTurnErrorFilter {
+        statuses: vec![TurnStatus::Failed],
+        started_since: Some(1),
+        ..Default::default()
+    };
+    let mut cursor = None;
+    for expected in [100, 80, 1] {
+        let (page, needs_recovery) = read_recovered_page::<SavedTurnError>(
+            &mut server,
+            id,
+            cursor.clone(),
+            SortDirection::Asc,
+            ThreadHistoryMode::Paginated,
+            &filter,
+        )
+        .await?;
+        assert_eq!(page.data.len(), expected);
+        assert_eq!(needs_recovery, expected != 1);
+        if expected == 1 {
+            assert_eq!(
+                page.data[0]
+                    .error
+                    .as_ref()
+                    .and_then(|e| e.message.as_deref()),
+                Some("selected")
+            );
+        }
+        cursor = page.next_cursor;
+    }
+    let dense = server
+        .read_saved_turn_page::<TurnHeader<SavedTurnError>>(
+            id,
+            cursor,
+            100,
+            SortDirection::Asc.into(),
+            ThreadHistoryMode::Paginated,
+            TurnErrorProjection::Matching(&filter),
+        )
+        .await?;
+    assert_eq!(dense.data.len(), 100);
+    assert!(
+        dense
+            .data
+            .iter()
+            .all(|row| row.error.as_ref().and_then(|e| e.message.as_deref()) == Some("selected"))
+    );
+    let changed = read_recovered_page::<SavedTurnError>(
+        &mut server,
+        id,
+        Some("180".into()),
+        SortDirection::Asc,
+        ThreadHistoryMode::Paginated,
+        &filter,
+    )
+    .await;
+    assert!(changed.is_err_and(|e| e.to_string().contains("changed")));
+    peer.await?;
+    Ok(())
+}
