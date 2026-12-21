@@ -212,6 +212,9 @@ fn push_turn_error_projection(query: &mut QueryBuilder<Sqlite>, errors: TurnErro
             if let Some(minimum) = filter.min_duration_ms {
                 query.push(" AND duration_ms >= ").push_bind(minimum);
             }
+            if let Some(maximum) = filter.max_duration_ms {
+                query.push(" AND duration_ms <= ").push_bind(maximum);
+            }
             if !filter.statuses.is_empty() {
                 query.push(" AND status IN (");
                 let mut statuses = query.separated(", ");
