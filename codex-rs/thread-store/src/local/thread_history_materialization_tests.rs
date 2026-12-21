@@ -290,6 +290,7 @@ async fn turn_error_filter_projects_before_the_indexed_header_budget()
             panic!("expected turn completion")
         };
         event.started_at = if i == 3 { None } else { Some(20 + i as i64) };
+        event.duration_ms = [Some(9), Some(10), None, Some(11)][i];
         event.error = Some(codex_protocol::protocol::ErrorEvent {
             message: if i == 0 {
                 "x".repeat(9 * 1024 * 1024)
@@ -322,6 +323,7 @@ async fn turn_error_filter_projects_before_the_indexed_header_budget()
         statuses: vec![TurnStatus::Failed],
         started_since: Some(21),
         started_before: Some(22),
+        min_duration_ms: None,
     };
     let projected = store
         .read_turn_headers(params.clone(), TurnErrorProjection::Matching(&filter))
@@ -360,10 +362,39 @@ async fn turn_error_filter_projects_before_the_indexed_header_budget()
     .await?;
     sqlx::query("UPDATE thread_turns SET error_json = '[]' WHERE thread_id = ? AND turn_id = 'out-of-range'")
         .bind(thread_id.to_string()).execute(pool).await?;
+    // The short 9 MiB failure and the invalid diagnostic without a duration stay out of the page.
+    let duration = ThreadTurnErrorFilter {
+        min_duration_ms: Some(10),
+        ..Default::default()
+    };
+    let timed = store
+        .read_turn_headers(params.clone(), TurnErrorProjection::Matching(&duration))
+        .await?;
+    assert_eq!(timed.items_revision, compact.items_revision);
+    assert_eq!(timed.next_cursor, compact.next_cursor);
+    assert_eq!(timed.backwards_cursor, compact.backwards_cursor);
+    assert_eq!(
+        timed
+            .turns
+            .iter()
+            .map(|t| (
+                t.turn_id.as_str(),
+                t.duration_ms,
+                t.error.as_ref().map(|e| e.message.as_str())
+            ))
+            .collect::<Vec<_>>(),
+        [
+            ("large", Some(9), None),
+            ("wanted", Some(10), Some("wanted")),
+            ("out-of-range", None, None),
+            ("missing-start", Some(11), Some("missing-start")),
+        ]
+    );
     let interrupted = ThreadTurnErrorFilter {
         statuses: vec![TurnStatus::Interrupted],
         started_since: None,
         started_before: None,
+        min_duration_ms: None,
     };
     let all = store
         .read_turn_headers(
