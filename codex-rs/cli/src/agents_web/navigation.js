@@ -3056,6 +3056,7 @@ export function installNavigator({
   headerHasOutline,
   openDecisionInbox,
   exportArchivedConversation,
+  turnIdButton,
   newProjectSession,
   catalogGroupChoices,
   jumpToGroup,
@@ -3831,6 +3832,8 @@ export function installNavigator({
         group.prepend(time);
       }
     }
+    const actions = document.createElement("div");
+    actions.className = "archive-turn-actions";
     if (!visit.ambiguous.has(turn.id) && validTurnLinkId(turn.id) &&
         ["completed", "failed", "interrupted"].includes(turn.status)) {
       const action = document.createElement("button");
@@ -3842,8 +3845,11 @@ export function installNavigator({
       bindPreviewAction(action, current => {
         if (current === visit) exportArchivePreview(visit, action, turn.id);
       });
-      group.append(action);
+      actions.append(action);
     }
+    actions.append(turnIdButton(turn.id, () =>
+      currentArchivePreview(visit) && !restoring && client.hasArchivedSession(visit.id)));
+    group.append(actions);
     return group;
   }
 
