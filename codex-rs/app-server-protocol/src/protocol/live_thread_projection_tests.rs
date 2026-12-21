@@ -400,6 +400,7 @@ fn snapshots_include_plan_reasoning_and_file_change_updates() {
         },
     ));
     let changes = vec![FileUpdateChange {
+        applied_order: None,
         path_uri: None,
         path: "src/main.rs".to_string(),
         kind: PatchChangeKind::Update {
