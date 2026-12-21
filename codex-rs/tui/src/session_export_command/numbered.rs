@@ -70,36 +70,32 @@ async fn export_numbered(
 ) -> Result<String> {
     let id = ThreadId::from_string(&thread.id).wrap_err("invalid saved session ID")?;
     let legacy = thread.history_mode == ThreadHistoryMode::Legacy;
+    let active = matches!(thread.status, ThreadStatus::Active { .. });
     let raw = show_raw_reasoning(server, thread).await?;
     // Old legacy cursors can resolve a duplicate ID to the wrong attempt.
     // A running revisionless legacy history can replace identical attempts between reads.
-    let boundary =
-        if legacy && (!same_build || matches!(thread.status, ThreadStatus::Active { .. })) {
-            None
-        } else {
-            match history_boundary(server, id).await {
-                Err(e)
-                    if legacy
-                        && e.downcast_ref::<TypedRequestError>()
-                            .is_some_and(is_method_not_found) =>
-                {
-                    None
-                }
-                result => Some(result?),
+    let boundary = if legacy && (!same_build || active) {
+        None
+    } else {
+        match history_boundary(server, id).await {
+            Err(e)
+                if legacy
+                    && e.downcast_ref::<TypedRequestError>()
+                        .is_some_and(is_method_not_found) =>
+            {
+                None
             }
-        };
+            result => Some(result?),
+        }
+    };
     let (turns, index) = if let Some(boundary) = boundary {
-        let (row, anchor) = numbered_header(
-            server,
-            id,
-            direction,
-            statuses,
-            ordinal,
-            legacy,
-            boundary.page.items_revision.as_deref(),
-        )
-        .await?
-        .ok_or_else(|| eyre!("No saved turn matches number {ordinal}."))?;
+        let revision = boundary.page.items_revision.as_deref();
+        let Some((row, anchor)) =
+            numbered_header(server, id, direction, statuses, ordinal, legacy, revision).await?
+        else {
+            ensure!(history_boundary(server, id).await? == boundary, CHANGED);
+            return Err(eyre!("No saved turn matches number {ordinal}."));
+        };
         let (turns, index) =
             turn_at_cursor(server, id, thread.history_mode, &anchor, &row.id, &boundary).await?;
         ensure!(row.matches(&turns[index]), CHANGED);
@@ -110,11 +106,10 @@ async fn export_numbered(
                 CHANGED
             );
         }
-        ensure!(history_boundary(server, id).await? == boundary, CHANGED);
-        if boundary.page.items_revision.is_none() {
-            // An unchanged newest ID cannot prove that earlier outcomes still match the filter.
+        if active || revision.is_none() {
+            // A live turn's outcome can change without changing the stored items revision.
             let (current, position) =
-                numbered_header(server, id, direction, statuses, ordinal, legacy, None)
+                numbered_header(server, id, direction, statuses, ordinal, legacy, revision)
                     .await?
                     .ok_or_else(|| eyre!(CHANGED))?;
             ensure!(
@@ -122,6 +117,7 @@ async fn export_numbered(
                 CHANGED
             );
         }
+        ensure!(history_boundary(server, id).await? == boundary, CHANGED);
         (turns, index)
     } else {
         let turns = full_legacy_turns(server, id).await?;
@@ -167,14 +163,18 @@ async fn numbered_header(
         &mut output,
     )
     .await?;
-    let TurnRead::Stopped {
-        page_cursor: cursor,
-        index: offset,
-        anchor,
-        revision,
-    } = result
-    else {
-        return Ok(None);
+    let (cursor, offset, anchor, revision) = match result {
+        TurnRead::Stopped {
+            page_cursor,
+            index,
+            anchor,
+            revision,
+        } => (page_cursor, index, anchor, revision),
+        TurnRead::Complete { revision } => {
+            ensure!(revision.as_deref() == expected_revision, CHANGED);
+            return Ok(None);
+        }
+        TurnRead::LegacySnapshot => return Err(eyre!(CHANGED)),
     };
     let row = selected.ok_or_else(|| eyre!(CHANGED))?;
     ensure!(revision.as_deref() == expected_revision, CHANGED);
@@ -285,6 +285,9 @@ mod tests {
         BoundaryRevision,
         BodyRevision,
         FilteredOrder,
+        LiveOutcome,
+        LatestOutcome,
+        EmptyScanRevision,
     }
 
     #[tokio::test]
@@ -297,10 +300,17 @@ mod tests {
             (SortDirection::Asc, true, Change::BoundaryRevision, ""),
             (SortDirection::Asc, true, Change::BodyRevision, ""),
             (SortDirection::Asc, true, Change::FilteredOrder, ""),
+            (SortDirection::Asc, true, Change::LiveOutcome, ""),
+            (SortDirection::Asc, true, Change::LatestOutcome, ""),
+            (SortDirection::Asc, true, Change::EmptyScanRevision, ""),
         ] {
             let id = ThreadId::new();
-            let metadata = json!({"id":id,"sessionId":id,"preview":"","ephemeral":false,"modelProvider":"test",
+            let mut metadata = json!({"id":id,"sessionId":id,"preview":"","ephemeral":false,"modelProvider":"test",
                 "createdAt":1,"updatedAt":2,"status":{"type":"idle"},"cwd":"/notes","cliVersion":"test","source":"cli","historyMode":"legacy","turns":[]});
+            if change == Change::LiveOutcome {
+                metadata["historyMode"] = json!("paginated");
+                metadata["status"] = json!({"type":"active","activeFlags":[]});
+            }
             let thread: Thread = serde_json::from_value(metadata.clone())?;
             let row = |id: &str, status: &str, items: Value| json!({"id":id,"status":status,"itemsView":"full","items":items});
             let rows = vec![
@@ -311,7 +321,11 @@ mod tests {
                     json!([{"type":"enteredReviewMode","id":"review","review":"notes"}]),
                 ),
                 row(
-                    "attempt",
+                    if change == Change::LiveOutcome {
+                        "first"
+                    } else {
+                        "attempt"
+                    },
                     "completed",
                     json!([{"type":"userMessage","id":"ask","content":[{"type":"text","text":"Hidden review input."}]},{"type":"agentMessage","id":"answer","text":"First reply."}]),
                 ),
@@ -336,6 +350,7 @@ mod tests {
             let worker = tokio::spawn(async move {
                 let mut full_read = false;
                 let mut boundary_reads = 0;
+                let mut read_contents = false;
                 while let Some(req) = requests.recv().await {
                     let CloudOperation::Request(call) = req.operation else {
                         panic!("unexpected operation")
@@ -365,15 +380,23 @@ mod tests {
                             let len = ordered.len().min(params.limit.unwrap() as usize);
                             assert!(len > 0);
                             let view = params.items_view.unwrap();
+                            let latest = !asc && params.cursor.is_none() && params.limit == Some(1);
                             let data: Vec<_> = ordered[..len]
                                 .iter()
                                 .map(|&i| {
                                     let mut row = rows[i].clone();
-                                    if change == Change::FilteredOrder
-                                        && boundary_reads > 1
+                                    if matches!(change, Change::FilteredOrder | Change::LiveOutcome)
+                                        && read_contents
+                                        && view == TurnItemsView::NotLoaded
                                         && i == 1
                                     {
                                         row["status"] = json!("failed");
+                                    }
+                                    if change == Change::LatestOutcome
+                                        && latest
+                                        && boundary_reads > 0
+                                    {
+                                        row["status"] = json!("interrupted");
                                     }
                                     if view == TurnItemsView::NotLoaded {
                                         row["items"] = json!([]);
@@ -384,7 +407,8 @@ mod tests {
                                 .collect();
                             if view == TurnItemsView::Full {
                                 assert!(params.omit_audio_data && params.defer_images);
-                            } else if !asc && params.cursor.is_none() && params.limit == Some(1) {
+                                read_contents = true;
+                            } else if latest {
                                 boundary_reads += 1;
                             }
                             let revision = match change {
@@ -392,7 +416,12 @@ mod tests {
                                 Change::BodyRevision if view == TurnItemsView::Full => {
                                     Some("changed")
                                 }
-                                Change::BoundaryRevision | Change::BodyRevision => Some("one"),
+                                Change::EmptyScanRevision if !latest => Some("changed"),
+                                Change::BoundaryRevision
+                                | Change::BodyRevision
+                                | Change::LiveOutcome
+                                | Change::LatestOutcome
+                                | Change::EmptyScanRevision => Some("one"),
                                 Change::None | Change::FilteredOrder => None,
                             };
                             json!({"data":data,"hasReviewHistory":null,"itemsRevision":revision,
@@ -409,7 +438,12 @@ mod tests {
                 &thread,
                 direction,
                 &[TurnStatus::Completed],
-                NonZeroUsize::new(3).unwrap(),
+                NonZeroUsize::new(if change == Change::EmptyScanRevision {
+                    5
+                } else {
+                    3
+                })
+                .unwrap(),
                 same_build,
             )
             .await;
