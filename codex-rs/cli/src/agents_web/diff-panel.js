@@ -549,6 +549,7 @@ export function installDiffPanel({
   const fileRows = new Map(),
     groups = new Map(),
     remainingPaths = new Set();
+  let matchingFileButtons;
   const reviewScopes = new Map();
   const bookmarks = diffReviewBookmarks(readReviewOwner);
   let reviewKey,
@@ -1653,22 +1654,47 @@ export function installDiffPanel({
 
   layout.onchange = () => saveDisplay({ diffLayout: layout.value });
   filter.oninput = filterFiles;
-  filter.onkeydown = (event) => {
+  const visibleFileSelector = "li:not([hidden]) > button[data-path]";
+  filter.onkeydown = list.onkeydown = (event) => {
     if (
       event.defaultPrevented ||
       isCompositionKey(event) ||
       event.ctrlKey ||
       event.metaKey ||
       event.altKey ||
-      event.shiftKey ||
-      !["Enter", "ArrowDown"].includes(event.key)
+      event.shiftKey
     )
       return;
-    const first = list.querySelector("li:not([hidden]) > button[data-path]");
-    if (!first || (event.key === "Enter" && !filter.value.trim())) return;
+    const { key, target } = event;
+    const fromFilter = target === filter;
+    if (fromFilter) {
+      if (!["ArrowDown", "ArrowUp", "Enter"].includes(key)) return;
+      if (key === "Enter" && !filter.value.trim()) return;
+    } else if (
+      !target.matches("button[data-path]") ||
+      !["ArrowDown", "ArrowUp", "Home", "End"].includes(key)
+    ) {
+      return;
+    }
+
+    let next;
+    if (key === "Home" || (fromFilter && key !== "ArrowUp")) {
+      next = list.querySelector(visibleFileSelector);
+    } else {
+      matchingFileButtons ??= Array.from(
+        list.querySelectorAll(visibleFileSelector),
+      );
+      if (fromFilter || key === "End") next = matchingFileButtons.at(-1);
+      else {
+        const index = matchingFileButtons.indexOf(target);
+        const step = key === "ArrowDown" ? 1 : -1;
+        next = matchingFileButtons[index + step] ?? target;
+      }
+    }
+    if (!next) return;
     event.preventDefault();
-    if (event.key === "ArrowDown") first.focus();
-    else if (!event.repeat) first.click();
+    if (key !== "Enter") next.focus();
+    else if (!event.repeat) next.click();
   };
   function patchViewportTop() {
     return (
@@ -1840,6 +1866,7 @@ export function installDiffPanel({
     viewedList.replaceChildren();
     content.replaceChildren();
     fileRows.clear();
+    matchingFileButtons = undefined;
     remainingPaths.clear();
     groups.clear();
     observer?.disconnect();
@@ -2063,6 +2090,7 @@ export function installDiffPanel({
     }
   }
   function filterFiles() {
+    matchingFileButtons = undefined;
     const terms = foldPathText(filter.value).match(/\S+/gu) ?? [];
     remainingPaths.clear();
     let seen = 0;
