@@ -13,6 +13,7 @@ import {
   messageExcerpt,
   pastedSessionLink,
   linkedSessionLabels,
+  relatedSearchQueries,
   validTurnLinkId,
   sessionSearchPattern,
 } from "../../src/agents_web/navigation.js";
@@ -143,6 +144,20 @@ test("literal case-sensitive matches retain original Unicode offsets for short a
   const lower = query.toLowerCase(), long = lower + query + lower;
   assert.deepEqual(literalSearchRanges(long, query, exact), { starts: [lower.length], ends: [lower.length + query.length] });
   assert.equal(literalSearchRanges(long, query).starts.length, 3);
+});
+
+test("related Find queries use the active literal case rules", () => {
+  const long = "a".repeat(2049) + "K";
+  for (const [short, longQuery] of [
+    ["marker", "COBALT-MARKER"], ["σ", "ς"], ["ſ.[", "S.[x"], [long, long.toUpperCase() + "x"],
+  ]) {
+    assert.equal(relatedSearchQueries(short, longQuery, false), true);
+    assert.equal(relatedSearchQueries(longQuery, short, false), true);
+    assert.equal(relatedSearchQueries(short, longQuery, true), false);
+  }
+  for (const [previous, current] of [["", "marker"], ["", ""], ["ß", "SS"], ["ı", "I"], ["cobalt", "marker"]])
+    assert.equal(relatedSearchQueries(previous, current, false), false);
+  assert.equal(relatedSearchQueries("marker", "cobalt-marker", true), true);
 });
 
 test("whole words exclude Unicode identifier neighbors and respect Match case", () => {
