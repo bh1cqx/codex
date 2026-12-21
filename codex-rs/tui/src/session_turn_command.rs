@@ -13,14 +13,18 @@ use crate::session_archive_commands::SessionCommand;
 use crate::session_archive_commands::start_app_server_for_session_command;
 use crate::session_export_command::same_history_build;
 use crate::session_list_command::HistoryTimeRange;
+use crate::session_list_command::compact_method_unavailable;
 use codex_app_server_client::TypedRequestError;
 use codex_app_server_protocol::ClientRequest;
 use codex_app_server_protocol::SortDirection;
+use codex_app_server_protocol::Thread;
 use codex_app_server_protocol::ThreadHistoryMode;
 use codex_app_server_protocol::ThreadReadParams;
 use codex_app_server_protocol::ThreadStatus;
 use codex_app_server_protocol::ThreadTurnErrorFilter;
 use codex_app_server_protocol::ThreadTurnStartRange;
+use codex_app_server_protocol::ThreadTurnsListIdsParams;
+use codex_app_server_protocol::ThreadTurnsListIdsResponse;
 use codex_app_server_protocol::ThreadTurnsListPage;
 use codex_app_server_protocol::TurnStatus;
 use codex_protocol::ThreadId;
@@ -145,12 +149,9 @@ impl SavedTurnFilter<'_> {
         self.statuses.is_empty() || self.statuses.contains(status)
     }
 
-    fn error_filter(self) -> ThreadTurnErrorFilter {
+    fn header_filter(self, statuses: Vec<TurnStatus>) -> ThreadTurnErrorFilter {
         ThreadTurnErrorFilter {
-            statuses: [TurnStatus::Failed, TurnStatus::Interrupted]
-                .into_iter()
-                .filter(|status| self.includes_status(status))
-                .collect(),
+            statuses,
             started_since: self.started.since,
             started_before: self.started.before,
             min_duration_ms: self.min_duration_ms,
@@ -212,6 +213,135 @@ pub async fn visit_saved_turns_with_errors(
     .await
 }
 
+async fn open_saved_turns(
+    target: &str,
+    options: SessionArchiveCommandOptions,
+) -> Result<(AppServerSession, Thread)> {
+    let home = find_codex_home().wrap_err("failed to find Codex home")?;
+    let mut server =
+        start_app_server_for_session_command(options, home.to_path_buf(), SessionCommand::List)
+            .await?;
+    let thread = read_saved_session(&mut server, home.as_path(), target).await?;
+    Ok((server, thread))
+}
+
+pub async fn visit_filtered_saved_turn_ids(
+    target: &str,
+    direction: SortDirection,
+    filter: SavedTurnFilter<'_>,
+    limit: Option<usize>,
+    options: SessionArchiveCommandOptions,
+    mut visit: impl FnMut(&str) -> io::Result<ControlFlow<()>>,
+) -> Result<()> {
+    if filter.started.is_empty() || limit == Some(0) {
+        return Ok(());
+    }
+    let (mut server, thread) = open_saved_turns(target, options).await?;
+    let id = ThreadId::from_string(&thread.id).wrap_err("invalid saved session ID")?;
+    if read_id_pages(
+        &mut server,
+        id,
+        direction,
+        thread.history_mode,
+        filter,
+        limit,
+        &mut visit,
+    )
+    .await?
+    {
+        return Ok(());
+    }
+    read_turn_headers::<IgnoredAny>(&mut server, &thread, direction, filter, limit, |row, _| {
+        visit(&row.id)
+    })
+    .await
+}
+
+/// Returns false if the peer needs the turn-header reader.
+async fn read_id_pages(
+    server: &mut AppServerSession,
+    id: ThreadId,
+    direction: SortDirection,
+    mode: ThreadHistoryMode,
+    filter: SavedTurnFilter<'_>,
+    limit: Option<usize>,
+    visit: &mut impl FnMut(&str) -> io::Result<ControlFlow<()>>,
+) -> Result<bool> {
+    let mut remaining = limit.unwrap_or(usize::MAX);
+    let mut cursor = None;
+    let mut seen_cursors = HashSet::new();
+    let mut seen_ids = HashSet::new();
+    let mut revision = None;
+    let filter = (!filter.is_unfiltered()).then(|| filter.header_filter(filter.statuses.to_vec()));
+    while remaining > 0 {
+        let page_size =
+            if filter.is_none() || (cursor.is_none() && mode == ThreadHistoryMode::Paginated) {
+                remaining.min(100) as u32
+            } else {
+                100
+            };
+        let first = cursor.is_none();
+        let request = ClientRequest::ThreadTurnsListIds {
+            request_id: server.next_request_id(),
+            params: ThreadTurnsListIdsParams {
+                thread_id: id.to_string(),
+                cursor,
+                limit: Some(page_size),
+                sort_direction: Some(direction),
+                filter: filter.clone(),
+            },
+        };
+        let page = match server
+            .request_handle()
+            .request_typed::<ThreadTurnsListIdsResponse>(request)
+            .await
+        {
+            Ok(page) => page,
+            Err(error) if first && compact_method_unavailable(&error) => return Ok(false),
+            Err(error) => return Err(error).wrap_err("Could not list saved turn IDs."),
+        };
+        if first {
+            revision = page.items_revision;
+        } else {
+            ensure!(
+                page.items_revision == revision,
+                "Saved turns changed during pagination. Try again."
+            );
+        }
+        if let Some(next) = &page.next_cursor {
+            ensure!(
+                !next.is_empty() && seen_cursors.insert(next.clone()),
+                "The server returned an invalid or repeated turn cursor."
+            );
+        }
+        ensure!(
+            page.data.len() <= page_size as usize,
+            "The server returned more saved turn IDs than requested."
+        );
+        ensure!(
+            page.data.iter().all(|id| !id.is_empty()),
+            "The server returned an empty saved turn ID."
+        );
+        if mode == ThreadHistoryMode::Paginated {
+            ensure!(
+                page.data.iter().all(|id| seen_ids.insert(id.clone())),
+                "The server returned a repeated saved turn ID."
+            );
+        }
+        for id in page.data {
+            remaining -= 1;
+            if visit(&id)?.is_break() || remaining == 0 {
+                return Ok(true);
+            }
+        }
+        cursor = page.next_cursor;
+        if cursor.is_none() {
+            break;
+        }
+    }
+    Ok(true)
+}
+
 async fn visit_turn_headers<E: HeaderError>(
     target: &str,
     direction: SortDirection,
@@ -223,14 +353,21 @@ async fn visit_turn_headers<E: HeaderError>(
     if filter.started.is_empty() {
         return Ok(());
     }
-    let home = find_codex_home().wrap_err("failed to find Codex home")?;
-    let mut server =
-        start_app_server_for_session_command(options, home.to_path_buf(), SessionCommand::List)
-            .await?;
-    let thread = read_saved_session(&mut server, home.as_path(), target).await?;
+    let (mut server, thread) = open_saved_turns(target, options).await?;
+    read_turn_headers(&mut server, &thread, direction, filter, limit, visit).await
+}
+
+async fn read_turn_headers<E: HeaderError>(
+    server: &mut AppServerSession,
+    thread: &Thread,
+    direction: SortDirection,
+    filter: SavedTurnFilter<'_>,
+    limit: Option<usize>,
+    visit: impl FnMut(SavedTurnRow, Option<E>) -> io::Result<ControlFlow<()>>,
+) -> Result<()> {
     let id = ThreadId::from_string(&thread.id).wrap_err("invalid saved session ID")?;
     let legacy = thread.history_mode == ThreadHistoryMode::Legacy;
-    let same_build = same_history_build(&server);
+    let same_build = same_history_build(server);
     let mut output = TurnOutput {
         filter,
         remaining: limit.unwrap_or(usize::MAX),
@@ -242,7 +379,7 @@ async fn visit_turn_headers<E: HeaderError>(
     // Old legacy cursors can skip repeated attempts across pages. Read one complete snapshot instead.
     if !legacy || same_build || !matches!(thread.status, ThreadStatus::Active { .. }) {
         let complete = read_pages(
-            &mut server,
+            server,
             id,
             direction,
             thread.history_mode,
@@ -254,7 +391,7 @@ async fn visit_turn_headers<E: HeaderError>(
             return Ok(());
         }
     }
-    let mut turns = read_legacy_headers(&mut server, id).await?;
+    let mut turns = read_legacy_headers(server, id).await?;
     if direction == SortDirection::Desc {
         turns.reverse();
     }
@@ -369,8 +506,13 @@ pub(super) async fn read_pages<E: HeaderError>(
     let mut seen_ids = HashSet::new();
     let query = output.filter.page_query(direction);
     let mut recovery_filter = None;
-    let error_filter =
-        (!E::OMIT_ERRORS && !output.filter.is_unfiltered()).then(|| output.filter.error_filter());
+    let error_filter = (!E::OMIT_ERRORS && !output.filter.is_unfiltered()).then(|| {
+        let statuses = [TurnStatus::Failed, TurnStatus::Interrupted]
+            .into_iter()
+            .filter(|status| output.filter.includes_status(status))
+            .collect();
+        output.filter.header_filter(statuses)
+    });
     let errors = match &error_filter {
         Some(filter) if !filter.statuses.is_empty() => TurnErrorProjection::Matching(filter),
         None if !E::OMIT_ERRORS => TurnErrorProjection::All,
