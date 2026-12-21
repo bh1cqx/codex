@@ -368,6 +368,7 @@ pub async fn list_threads_db(
         project_id,
         search_term,
         Default::default(),
+        Default::default(),
         /*git_branch*/ None,
     )
     .await
@@ -391,6 +392,7 @@ pub async fn list_threads_db_with_window(
     project_id: Option<Option<&str>>,
     search_term: Option<&str>,
     update_window: codex_state::ThreadUpdateWindow,
+    creation_window: codex_state::ThreadTimeWindow,
     git_branch: Option<&str>,
 ) -> Option<codex_state::ThreadsPage> {
     let ctx = context?;
@@ -419,6 +421,7 @@ pub async fn list_threads_db_with_window(
         let filters = codex_state::ThreadFilterOptions {
             git_branch,
             update_window,
+            creation_window,
             included_thread_ids,
             archived_only: archived,
             section,
