@@ -102,6 +102,8 @@ async fn projects_list_by_recency_and_preserve_metadata_timestamps() -> Result<(
                     params: ThreadListParams {
                         updated_since: None,
                         updated_before: None,
+                        created_since: None,
+                        created_before: None,
                         git_branch: None,
                         include_attached_threads: false,
                         current_account_only: false,
@@ -334,6 +336,8 @@ async fn projects_persist_and_assign_threads() -> Result<()> {
             params: ThreadListParams {
                 updated_since: None,
                 updated_before: None,
+                created_since: None,
+                created_before: None,
                 git_branch: None,
                 include_attached_threads: false,
                 current_account_only: false,
@@ -389,6 +393,8 @@ async fn projects_persist_and_assign_threads() -> Result<()> {
             params: ThreadListParams {
                 updated_since: None,
                 updated_before: None,
+                created_since: None,
+                created_before: None,
                 git_branch: None,
                 include_attached_threads: false,
                 current_account_only: false,
@@ -447,6 +453,8 @@ async fn projects_persist_and_assign_threads() -> Result<()> {
             params: ThreadListParams {
                 updated_since: None,
                 updated_before: None,
+                created_since: None,
+                created_before: None,
                 git_branch: None,
                 include_attached_threads: false,
                 current_account_only: false,
@@ -650,6 +658,8 @@ async fn projects_persist_and_assign_threads() -> Result<()> {
             params: ThreadListParams {
                 updated_since: None,
                 updated_before: None,
+                created_since: None,
+                created_before: None,
                 git_branch: None,
                 include_attached_threads: false,
                 current_account_only: false,
@@ -938,6 +948,8 @@ async fn deleted_project_is_dropped_before_first_durable_thread_persistence() ->
             params: ThreadListParams {
                 updated_since: None,
                 updated_before: None,
+                created_since: None,
+                created_before: None,
                 git_branch: None,
                 include_attached_threads: false,
                 current_account_only: false,
@@ -1136,6 +1148,8 @@ async fn projects_validate_filters_cursors_and_sqlite_less_assignment() -> Resul
             .send_thread_list_request(ThreadListParams {
                 updated_since: None,
                 updated_before: None,
+                created_since: None,
+                created_before: None,
                 git_branch: None,
                 include_attached_threads: false,
                 current_account_only: false,
@@ -1230,6 +1244,8 @@ async fn projects_validate_filters_cursors_and_sqlite_less_assignment() -> Resul
         .send_thread_list_request(ThreadListParams {
             updated_since: None,
             updated_before: None,
+            created_since: None,
+            created_before: None,
             git_branch: None,
             include_attached_threads: false,
             current_account_only: false,
