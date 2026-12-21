@@ -618,6 +618,8 @@ mod thread_processor_behavior_tests {
         let anchor = |i| Ok(serialize_thread_turns_cursor(&turns, i, true).unwrap());
         let all = StoreSearchThreadOccurrencesParams {
             thread_id: ThreadId::new(),
+            case_sensitive: false,
+            whole_word: false,
             turn_id: None,
             search_term: "strasse".into(),
             role: None,
@@ -636,6 +638,38 @@ mod thread_processor_behavior_tests {
             let count = |q: &StoreSearchThreadOccurrencesParams| {
                 codex_thread_store::count_legacy_turn_occurrences_in_order(&turns, q, order, anchor)
             };
+            let exact_words = StoreSearchThreadOccurrencesParams {
+                search_term: "Straße".into(),
+                case_sensitive: true,
+                whole_word: true,
+                page_size: 1,
+                ..all.clone()
+            };
+            let page = list(&exact_words)?;
+            let counted = count(&exact_words)?;
+            assert!(page.applied_case_sensitive && page.applied_whole_word);
+            assert!(counted.applied_case_sensitive && counted.applied_whole_word);
+            assert_eq!(counted.next_cursor, page.next_cursor);
+            assert_eq!(page.items[0].snippet_match_range.start, 3);
+            let cursor = page.next_cursor.unwrap();
+            for (case_sensitive, whole_word) in [(false, true), (true, false)] {
+                let changed = StoreSearchThreadOccurrencesParams {
+                    case_sensitive,
+                    whole_word,
+                    cursor: Some(cursor.clone()),
+                    ..exact_words.clone()
+                };
+                assert!(matches!(
+                    count(&changed),
+                    Err(ThreadStoreError::InvalidRequest { .. })
+                ));
+            }
+            let empty = count(&StoreSearchThreadOccurrencesParams {
+                search_term: "STRASSE".into(),
+                ..exact_words
+            })?;
+            assert_eq!(empty.count, 0);
+            assert!(empty.applied_case_sensitive && empty.applied_whole_word);
             let reference = list(&all)?;
             assert!(reference.applied_turn_id.is_none());
             let expected = reference
@@ -706,6 +740,8 @@ mod thread_processor_behavior_tests {
         ];
         let mut params = StoreSearchThreadOccurrencesParams {
             thread_id: ThreadId::new(),
+            case_sensitive: false,
+            whole_word: false,
             turn_id: None,
             search_term: "strasse".into(),
             role: None,
