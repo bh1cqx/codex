@@ -167,8 +167,8 @@ ORDER BY items.rollout_ordinal ASC
         .bind(end_rollout_ordinal)
         .fetch(pool);
 
-        let mut matching_rows = Vec::new();
-        let mut matching_occurrences = 0_usize;
+        let mut matching_turns = Vec::new();
+        let mut next_cursor = None;
         while let Some(row) = rows.try_next().await.map_err(thread_history_error)? {
             let item = serde_json::from_str::<ThreadItemPayload>(row.try_get("item_json")?)
                 .map_err(|err| ThreadStoreError::Internal {
@@ -197,45 +197,56 @@ ORDER BY items.rollout_ordinal ASC
             let (start, skip) = position.map_or((0, first_occurrence_index), |position| {
                 (position.byte_offset, 0)
             });
-            let remaining = params
-                .page_size
-                .saturating_add(1)
-                .saturating_sub(items.len())
-                .saturating_sub(matching_occurrences);
-            let matches = matcher.find_ranges(&text[start..], skip, remaining);
+            let remaining = params.page_size - items.len();
+            let matches = matcher.find_ranges(&text[start..], skip, remaining.saturating_add(1));
             if matches.is_empty() {
                 continue;
             }
-            matching_occurrences += matches.len();
-            matching_rows.push((
-                row,
-                role,
-                text.into_owned(),
-                matches,
-                start,
-                first_occurrence_index,
-            ));
-            if matching_occurrences
-                == params
-                    .page_size
-                    .saturating_add(1)
-                    .saturating_sub(items.len())
-            {
+            let first = items.len();
+            for (index, matched) in matches.into_iter().enumerate() {
+                let matched = start + matched.start..start + matched.end;
+                if index == remaining {
+                    next_cursor = Some(serialize_cursor_for_search(SearchCursor {
+                        thread_id: params.thread_id,
+                        search_term: params.search_term.clone(),
+                        role: params.role,
+                        next_rollout_ordinal: row.rollout_ordinal,
+                        next_visible_occurrence_index: first_occurrence_index.saturating_add(index),
+                        position: Some(SearchPosition {
+                            rollout_id: segment.rollout_id(),
+                            updated_at_ordinal: row.updated_at_ordinal,
+                            byte_offset: matched.start,
+                        }),
+                    })?);
+                    break;
+                }
+                items.push(occurrence_in_item(
+                    &row.turn_id,
+                    &row.item_id,
+                    role,
+                    &text,
+                    matched,
+                    "",
+                ));
+            }
+            matching_turns.push((row.turn_id, row.turn_rollout_ordinal, first..items.len()));
+            if next_cursor.is_some() {
                 break;
             }
         }
         drop(rows);
 
-        for (row, role, text, matches, start, first_occurrence_index) in matching_rows {
+        // Inherited turn lookups need the connection held by the SQLite reader.
+        for (turn_id, turn_rollout_ordinal, range) in matching_turns {
             let turn_rollout_ordinal = if segment_index + 1 == lineage.segments().len() {
-                row.turn_rollout_ordinal
-            } else if let Some(ordinal) = effective_turn_ordinals.get(&row.turn_id) {
+                turn_rollout_ordinal
+            } else if let Some(ordinal) = effective_turn_ordinals.get(&turn_id) {
                 *ordinal
             } else {
-                let ordinal = find_visible_turn(pool, &lineage, row.turn_id.as_str())
+                let ordinal = find_visible_turn(pool, &lineage, &turn_id)
                     .await?
                     .rollout_ordinal;
-                effective_turn_ordinals.insert(row.turn_id.clone(), ordinal);
+                effective_turn_ordinals.insert(turn_id, ordinal);
                 ordinal
             };
             let turn_cursor = serialize_cursor(
@@ -244,35 +255,12 @@ ORDER BY items.rollout_ordinal ASC
                 turn_rollout_ordinal,
                 /*include_anchor*/ true,
             )?;
-            for (index, matched) in matches.into_iter().enumerate() {
-                let matched = start + matched.start..start + matched.end;
-                if items.len() == params.page_size {
-                    return Ok(ThreadOccurrenceSearchPage {
-                        items,
-                        next_cursor: Some(serialize_cursor_for_search(SearchCursor {
-                            thread_id: params.thread_id,
-                            search_term: params.search_term,
-                            role: params.role,
-                            next_rollout_ordinal: row.rollout_ordinal,
-                            next_visible_occurrence_index: first_occurrence_index
-                                .saturating_add(index),
-                            position: Some(SearchPosition {
-                                rollout_id: segment.rollout_id(),
-                                updated_at_ordinal: row.updated_at_ordinal,
-                                byte_offset: matched.start,
-                            }),
-                        })?),
-                    });
-                }
-                items.push(occurrence_in_item(
-                    row.turn_id.as_str(),
-                    row.item_id.as_str(),
-                    role,
-                    text.as_str(),
-                    matched,
-                    turn_cursor.as_str(),
-                ));
+            for occurrence in &mut items[range] {
+                occurrence.turn_cursor.clone_from(&turn_cursor);
             }
+        }
+        if next_cursor.is_some() {
+            return Ok(ThreadOccurrenceSearchPage { items, next_cursor });
         }
     }
 
