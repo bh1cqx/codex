@@ -70,6 +70,14 @@ pub(crate) struct ListOptions {
     #[arg(long, value_name = "WHEN", value_parser = parse_time_bound)]
     before: Option<TimeBound>,
 
+    /// Include sessions created at or after a UTC date, RFC 3339 timestamp, or lookback.
+    #[arg(long, value_name = "WHEN", value_parser = parse_time_bound)]
+    created_since: Option<TimeBound>,
+
+    /// Include sessions created before a UTC date, RFC 3339 timestamp, or lookback.
+    #[arg(long, value_name = "WHEN", value_parser = parse_time_bound)]
+    created_before: Option<TimeBound>,
+
     /// Only show sessions from these sources. Repeat to include more than one.
     #[arg(long = "source", value_name = "KIND", value_enum)]
     sources: Vec<SavedSessionSource>,
@@ -94,7 +102,14 @@ pub(crate) async fn run(
     list: ListOptions,
     options: SessionArchiveCommandOptions,
 ) -> anyhow::Result<()> {
-    let range = time_range(list.since, list.before, SystemTime::now())?;
+    let now = SystemTime::now();
+    let range = time_range(list.since, list.before, now)?;
+    let created = resolve_time_range(
+        list.created_since,
+        list.created_before,
+        now,
+        "--created-since must be at or before --created-before",
+    )?;
     let limit = list.output.limit();
     let query = match list.contains {
         Some(text) => SavedSessionQuery::Content(text),
@@ -110,6 +125,7 @@ pub(crate) async fn run(
         cwd: list.working_directory.as_deref(),
         git_branch: list.git_branch.as_deref(),
         range,
+        created,
         sort: list.sort,
         sort_direction,
         sources: &list.sources,
@@ -259,6 +275,15 @@ pub(super) fn time_range(
     before: Option<TimeBound>,
     now: SystemTime,
 ) -> anyhow::Result<HistoryTimeRange> {
+    resolve_time_range(since, before, now, "--since must be at or before --before")
+}
+
+fn resolve_time_range(
+    since: Option<TimeBound>,
+    before: Option<TimeBound>,
+    now: SystemTime,
+    order_error: &'static str,
+) -> anyhow::Result<HistoryTimeRange> {
     let epoch_offset = match now.duration_since(SystemTime::UNIX_EPOCH) {
         Ok(elapsed) => TimeDelta::from_std(elapsed).ok(),
         Err(before) => TimeDelta::from_std(before.duration())
@@ -280,7 +305,7 @@ pub(super) fn time_range(
     let before = before.map(resolve).transpose()?;
     anyhow::ensure!(
         !matches!((&since, &before), (Some(start), Some(end)) if start > end),
-        "--since must be at or before --before"
+        "{order_error}"
     );
     // Saved history reports timestamps in whole seconds.
     let boundary = |(timestamp, extra_digits): (DateTime<Utc>, String)| {
