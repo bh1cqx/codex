@@ -850,8 +850,10 @@ async function filterFilesByKeyboard(browser, mobile) {
   }
   try {
     const composed = "config/κόσμος/Μαΐου.conf",
-      decomposed = composed.normalize("NFD");
-    await mock([file(composed, settings), file(decomposed, settings)]).setup(page);
+      decomposed = composed.normalize("NFD"),
+      changes = [file(composed, settings), file(decomposed, settings)],
+      host = mock(changes);
+    await host.setup(page);
     await page.goto(`${origin}/?thread=${id}&diff=#token=test`);
     await group(page, composed).waitFor();
     const field = filter(page),
@@ -872,6 +874,8 @@ async function filterFilesByKeyboard(browser, mobile) {
     assert.equal(currentFile(), "");
     await field.fill("assets .conf");
     await page.getByText("No matching files", { exact: true }).waitFor();
+    await field.press("ArrowUp");
+    assert(await field.evaluate((node) => node === document.activeElement));
     await field.press("Enter");
     assert.equal(currentFile(), "");
     await field.fill("Μαΐου".toUpperCase());
@@ -968,9 +972,36 @@ async function filterFilesByKeyboard(browser, mobile) {
     assert(await nav(page, image).isHidden());
     assert.equal(await page.locator("#diff-remaining-count").innerText(), "1");
     assert.equal(await page.locator("#diff-viewed-count").innerText(), "1");
+    async function moveFocus(key, path) {
+      await page.keyboard.press(key);
+      assert.equal(
+        await page.evaluate(() => document.activeElement.dataset.path),
+        path,
+        `${key} should focus ${path}`,
+      );
+      assert.equal(currentFile(), decomposed);
+    }
+    await moveFocus("ArrowUp", composed);
+    await moveFocus("ArrowDown", composed);
+    await moveFocus("ArrowUp", decomposed);
+    await moveFocus("ArrowUp", decomposed);
+    await moveFocus("Shift+ArrowDown", decomposed);
+    await moveFocus("ArrowDown", composed);
+    assert(await group(page, decomposed).isVisible());
     await field.fill(" \t ");
     await nav(page, image).waitFor();
     assert.equal(await page.locator("#diff-remaining-count").innerText(), "2");
+    await moveFocus("ArrowDown", image);
+    await moveFocus("End", composed);
+    await moveFocus("Home", image);
+    await moveFocus("ArrowDown", decomposed);
+    await moveFocus("ArrowUp", image);
+    host.replaceFiles([file(source, original), ...changes], binary);
+    await nav(page, source).waitFor();
+    await moveFocus("ArrowDown", source);
+    await page.keyboard.press("Enter");
+    await group(page, source).waitFor();
+    assert.equal(currentFile(), source);
   } finally {
     await page.close();
   }
