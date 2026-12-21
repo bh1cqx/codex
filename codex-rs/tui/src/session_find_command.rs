@@ -126,6 +126,47 @@ pub(super) async fn nth_occurrence(
     direction: SortDirection,
     ordinal: NonZeroUsize,
 ) -> Result<ThreadSearchOccurrence> {
+    // The ordinary first page already contains a nearby match.
+    if ordinal.get() > OCCURRENCE_PAGE_LIMIT as usize {
+        let skip = ordinal.get() - 1;
+        if let Some((skipped, cursor)) =
+            compact_pages(server, &thread.id, search_term, role, direction, skip).await?
+        {
+            let Some(cursor) = cursor else {
+                bail!("Search match {ordinal} is out of range (found {skipped}).");
+            };
+            let page = occurrence_page(
+                server,
+                &thread.id,
+                search_term,
+                role,
+                direction,
+                Some(cursor.clone()),
+                1,
+            )
+            .await;
+            match page {
+                Ok(mut page) => {
+                    let mut seen = HashSet::from([cursor]);
+                    validate_page(page.data.len(), 1, page.next_cursor.as_deref(), &mut seen)?;
+                    let hit = page.data.pop().ok_or_else(|| {
+                        color_eyre::eyre::eyre!(
+                            "The saved search match changed during export. Search again."
+                        )
+                    })?;
+                    validate_occurrence(&hit)?;
+                    if role.is_none() || hit.role == role {
+                        return Ok(hit);
+                    }
+                    // A peer that omitted or ignored the role must replay with author checks.
+                }
+                Err(error) if search_unavailable(&error, role) => {}
+                Err(error) => {
+                    return Err(error).wrap_err("Could not read the selected message match.");
+                }
+            }
+        }
+    }
     let mut count = 0;
     let mut selected = None;
     ordered_pages(
@@ -240,6 +281,32 @@ async fn ordered_pages(
     Ok(reported)
 }
 
+const OCCURRENCE_PAGE_LIMIT: u32 = 100;
+
+async fn occurrence_page(
+    server: &mut AppServerSession,
+    thread_id: &str,
+    search_term: &str,
+    role: Option<ThreadSearchRole>,
+    direction: SortDirection,
+    cursor: Option<String>,
+    limit: u32,
+) -> std::result::Result<ThreadSearchOccurrencesResponse, TypedRequestError> {
+    let params = ThreadSearchOccurrencesParams {
+        thread_id: thread_id.to_owned(),
+        search_term: search_term.to_owned(),
+        role,
+        cursor,
+        limit: Some(limit),
+    };
+    let request_id = server.next_request_id();
+    let request = match direction {
+        SortDirection::Asc => ClientRequest::ThreadSearchOccurrences { request_id, params },
+        SortDirection::Desc => ClientRequest::ThreadSearchOccurrencesReverse { request_id, params },
+    };
+    server.request_handle().request_typed(request).await
+}
+
 async fn stream_pages(
     server: &mut AppServerSession,
     thread_id: &str,
@@ -258,28 +325,20 @@ async fn stream_pages(
     let mut seen = HashSet::new();
     while remaining > 0 {
         let limit = if filter_locally {
-            100
+            OCCURRENCE_PAGE_LIMIT
         } else {
-            remaining.min(100) as u32
+            remaining.min(OCCURRENCE_PAGE_LIMIT as usize) as u32
         };
-        let params = ThreadSearchOccurrencesParams {
-            thread_id: thread_id.to_owned(),
-            search_term: search_term.to_owned(),
-            role: request_role,
-            cursor: cursor.clone(),
-            limit: Some(limit),
-        };
-        let request_id = server.next_request_id();
-        let request = match direction {
-            SortDirection::Asc => ClientRequest::ThreadSearchOccurrences { request_id, params },
-            SortDirection::Desc => {
-                ClientRequest::ThreadSearchOccurrencesReverse { request_id, params }
-            }
-        };
-        let response = server
-            .request_handle()
-            .request_typed::<ThreadSearchOccurrencesResponse>(request)
-            .await;
+        let response = occurrence_page(
+            server,
+            thread_id,
+            search_term,
+            request_role,
+            direction,
+            cursor.clone(),
+            limit,
+        )
+        .await;
         let mut page = match response {
             Err(error)
                 if cursor.is_none() && request_role.is_some() && rejects_field(&error, "role") =>
@@ -302,13 +361,7 @@ async fn stream_pages(
             &mut seen,
         )?;
         for hit in &page.data {
-            ensure!(
-                !hit.turn_id.is_empty()
-                    && !hit.item_id.is_empty()
-                    && !hit.turn_cursor.is_empty()
-                    && snippet_match_bytes(hit).is_some(),
-                "The server returned an invalid message search occurrence."
-            );
+            validate_occurrence(hit)?;
         }
         if let Some(role) = role {
             if page.data.iter().any(|hit| hit.role != Some(role)) {
@@ -349,44 +402,66 @@ async fn count_pages(
     maximum: usize,
     mode: ThreadHistoryMode,
 ) -> Result<usize> {
+    if let Some((count, _)) = compact_pages(
+        server,
+        thread_id,
+        search_term,
+        role,
+        SortDirection::Asc,
+        maximum,
+    )
+    .await?
+    {
+        return Ok(count);
+    }
+    stream_pages(
+        server,
+        thread_id,
+        search_term,
+        role,
+        SortDirection::Asc,
+        maximum,
+        mode,
+        |_| Ok(ControlFlow::Continue(())),
+    )
+    .await
+}
+
+async fn compact_pages(
+    server: &mut AppServerSession,
+    thread_id: &str,
+    search_term: &str,
+    role: Option<ThreadSearchRole>,
+    direction: SortDirection,
+    maximum: usize,
+) -> Result<Option<(usize, Option<String>)>> {
     let mut count = 0;
     let mut cursor = None;
     let mut seen = HashSet::new();
     while count < maximum {
         let limit = (maximum - count).min(250) as u32;
-        let response = server
-            .request_handle()
-            .request_typed::<ThreadSearchOccurrencesCountResponse>(
-                ClientRequest::ThreadSearchOccurrencesCount {
-                    request_id: server.next_request_id(),
-                    params: ThreadSearchOccurrencesParams {
-                        thread_id: thread_id.to_owned(),
-                        search_term: search_term.to_owned(),
-                        role,
-                        cursor: cursor.clone(),
-                        limit: Some(limit),
-                    },
-                },
-            )
-            .await;
-        let page = match response {
-            Err(error)
-                if is_method_not_found(&error)
-                    || (role.is_some() && rejects_field(&error, "role")) =>
-            {
-                // Replay with the listing method's own cursor and author checks.
-                return stream_pages(
-                    server,
-                    thread_id,
-                    search_term,
-                    role,
-                    SortDirection::Asc,
-                    maximum,
-                    mode,
-                    |_| Ok(ControlFlow::Continue(())),
-                )
-                .await;
+        let params = ThreadSearchOccurrencesParams {
+            thread_id: thread_id.to_owned(),
+            search_term: search_term.to_owned(),
+            role,
+            cursor,
+            limit: Some(limit),
+        };
+        let request_id = server.next_request_id();
+        let request = match direction {
+            SortDirection::Asc => {
+                ClientRequest::ThreadSearchOccurrencesCount { request_id, params }
             }
+            SortDirection::Desc => {
+                ClientRequest::ThreadSearchOccurrencesReverseCount { request_id, params }
+            }
+        };
+        let page = match server
+            .request_handle()
+            .request_typed::<ThreadSearchOccurrencesCountResponse>(request)
+            .await
+        {
+            Err(error) if search_unavailable(&error, role) => return Ok(None),
             result => {
                 result.wrap_err("Could not count message matches in the saved conversation.")?
             }
@@ -403,7 +478,22 @@ async fn count_pages(
             break;
         }
     }
-    Ok(count)
+    Ok(Some((count, cursor)))
+}
+
+fn search_unavailable(error: &TypedRequestError, role: Option<ThreadSearchRole>) -> bool {
+    is_method_not_found(error) || (role.is_some() && rejects_field(error, "role"))
+}
+
+fn validate_occurrence(hit: &ThreadSearchOccurrence) -> Result<()> {
+    ensure!(
+        !hit.turn_id.is_empty()
+            && !hit.item_id.is_empty()
+            && !hit.turn_cursor.is_empty()
+            && snippet_match_bytes(hit).is_some(),
+        "The server returned an invalid message search occurrence."
+    );
+    Ok(())
 }
 
 fn validate_page(
