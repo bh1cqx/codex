@@ -21,6 +21,7 @@ use zstd::stream::raw::Operation;
 use zstd::stream::raw::OutBuffer;
 
 use crate::ConnectionId;
+use crate::ResponseTooLarge;
 
 pub const WEBSOCKET_COMPRESSION_HEADER: &str = "x-codex-app-server-compression";
 pub const ZSTD_STREAM_PROTOCOL: &str = "zstd-stream-v1";
@@ -117,7 +118,9 @@ impl ZstdDecoder {
             if status.bytes_written > self.max_message_size.saturating_sub(decoded.len()) {
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidData,
-                    "decompressed app-server WebSocket message exceeds size limit",
+                    ResponseTooLarge(
+                        "decompressed app-server WebSocket message exceeds size limit".into(),
+                    ),
                 ));
             }
             decoded.extend_from_slice(&buffer[..status.bytes_written]);
