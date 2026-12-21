@@ -234,6 +234,48 @@ test("a catalog tab can yield without a selected thread", async (t) => {
   assert.equal(peer.readyState, 3);
 });
 
+test("a managed update keeps the approval recipient until the running turn settles", async (t) => {
+  const id = "saved", running = "observed", active = { type: "active", activeFlags: [] };
+  const { peer, client } = await fixture(t, (p, q) => {
+    if (q.method === "thread/resume") p.respond(q, {
+      thread: row(id, 1, { ephemeral: false, status: active }),
+      initialTurnsPage: page([turn(running, [], "inProgress")]),
+    });
+    else if (q.id !== undefined && !["initialize", "web/preferences/get", "thread/read"].includes(q.method)) p.respond(q, page());
+    else return false;
+    return true;
+  }, { singleThreadId: id });
+  await until(() => client.state.activeTurnId === running && !client.state.loadingThread);
+  const check = (round) => {
+    peer.notify("web/restart/check", { round });
+    return peer.messages.at(-1).params.ready;
+  };
+  const close = (round) => peer.notify("web/restart/close", { round });
+  assert.equal(check(1), false);
+  close(1);
+  assert.equal(peer.readyState, 1);
+  assert.equal(client.state.restartWaiting, true);
+  peer.receive({ id: 19, method: "item/commandExecution/requestApproval",
+    params: { threadId: id, turnId: running, itemId: "cmd", kind: "humanCommand", command: "echo tide" } });
+  assert.equal(client.state.requests[0].id, 19);
+  await client.answer(19, { decision: "decline" });
+  assert.deepEqual(peer.messages.filter(m => m.id === 19), [{ id: 19, result: { decision: "decline" } }]);
+  peer.notify("serverRequest/resolved", { threadId: id, requestId: 19 });
+  peer.notify("turn/completed", { threadId: id, turn: turn(running) });
+  assert(!peer.messages.some(m => m.method === "web/restart/retry"));
+  peer.notify("thread/status/changed", { threadId: id, status: { type: "idle" } });
+  await until(() => peer.messages.some(m => m.method === "web/restart/retry"));
+  assert.deepEqual(peer.messages.filter(m => m.method === "web/restart/retry"), [
+    { method: "web/restart/retry", params: { round: 1 } },
+  ]);
+  close(1);
+  assert.equal(peer.readyState, 1);
+  assert.equal(check(2), true);
+  close(2);
+  assert.equal(peer.readyState, 3);
+  assert.equal(client.state.restartWaiting, false);
+});
+
 function projectFixture(t, version, respond) {
   return fixture(t, (peer, q) => {
     if (q.method === "initialize")
