@@ -50,6 +50,7 @@ pub(super) async fn startup_list(
             handle.clone(),
             request_id.clone(),
             Some(provider.clone()),
+            /*refresh*/ false,
         )
         .await
         {
@@ -69,7 +70,10 @@ pub(super) async fn startup_list(
     if explicit {
         return Ok(StartupModels::default());
     }
-    let models = list(mode, handle, request_id, /*model_provider*/ None).await?;
+    let models = list(
+        mode, handle, request_id, /*model_provider*/ None, /*refresh*/ false,
+    )
+    .await?;
     Ok(StartupModels {
         models,
         ..Default::default()
@@ -182,10 +186,13 @@ impl AppServerSession {
         };
         // An unchanged gateway may have added a model since we last listed it.
         // Recheck only if the cached default would replace the saved model.
-        if let Some(models) = self.catalogs.current(id, definition)
-            && has_provider_inventory(config, id, &models)
-            && (config.model_catalog.is_some() || !would_replace(&models))
-        {
+        let current = self.catalogs.current(id, definition);
+        let refresh = config.model_catalog.is_none()
+            && current
+                .clone()
+                .or_else(|| self.catalogs.last_scoped_models(id, definition))
+                .is_some_and(|models| would_replace(&models));
+        if !refresh && current.is_some_and(|models| has_provider_inventory(config, id, &models)) {
             return None;
         }
         let request = list(
@@ -193,6 +200,7 @@ impl AppServerSession {
             self.request_handle(),
             RequestId::String(format!("model-list-{}", Uuid::new_v4())),
             Some(id.to_owned()),
+            refresh,
         );
         // A slow or unavailable catalog must not prevent a new thread from
         // starting with a configured model, including private gateway aliases.
@@ -361,6 +369,7 @@ impl AppServerSession {
             provider
                 .filter(|_| self.thread_params_mode != ThreadParamsMode::Cloud)
                 .map(str::to_owned),
+            /*refresh*/ false,
         );
         let tiers = self.server_service_tiers;
         tokio::spawn(async move {
@@ -384,6 +393,7 @@ async fn list(
     request_handle: AppServerRequestHandle,
     request_id: RequestId,
     model_provider: Option<String>,
+    refresh: bool,
 ) -> Result<Vec<ModelPreset>, TypedRequestError> {
     let response: ModelListResponse = match request_handle
         .request_typed(ClientRequest::ModelList {
@@ -393,6 +403,7 @@ async fn list(
                 limit: None,
                 include_hidden: Some(true),
                 model_provider,
+                refresh,
             },
         })
         .await
@@ -406,6 +417,10 @@ async fn list(
         }
         Err(error) => return Err(error),
     };
+    // Older daemons can ignore the refresh flag and serve their cached rows.
+    if refresh && !response.refreshed {
+        return Ok(Vec::new());
+    }
     Ok(response
         .data
         .into_iter()

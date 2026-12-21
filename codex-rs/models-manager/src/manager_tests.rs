@@ -1762,6 +1762,51 @@ async fn refresh_available_models_refetches_when_version_mismatch() {
 }
 
 #[tokio::test]
+async fn online_only_rechecks_warm_model_choices_and_omits_stale_rows_on_error() {
+    let fallback = remote_model("gateway-default", "Gateway Default", 1);
+    let saved = remote_model("saved-choice", "Saved Choice", 2);
+    let endpoint = TestModelsEndpoint::with_command_auth(vec![
+        Ok(vec![fallback.clone()]),
+        Ok(vec![fallback, saved]),
+        Err(CodexErr::RequestTimeout),
+    ]);
+    let home = tempdir().unwrap();
+    let manager = OpenAiModelsManager::new_with_cache(
+        Arc::new(FileModelsCache::new(
+            home.path().join(MODEL_CACHE_FILE),
+            DEFAULT_MODEL_CACHE_TTL,
+        )),
+        endpoint.clone(),
+        None,
+    );
+    for (strategy, has_pin, expected_fetches) in [
+        (RefreshStrategy::OnlineIfUncached, false, 1),
+        (RefreshStrategy::OnlineIfUncached, false, 1),
+        (RefreshStrategy::OnlineOnly, true, 2),
+        (RefreshStrategy::OnlineIfUncached, true, 2),
+    ] {
+        let catalog = manager
+            .raw_model_catalog(strategy, DEFAULT_HTTP_CLIENT_FACTORY)
+            .await;
+        assert!(catalog.models.iter().any(|m| m.slug == "gateway-default"));
+        assert_eq!(
+            catalog.models.iter().any(|m| m.slug == "saved-choice"),
+            has_pin
+        );
+        assert_eq!(endpoint.fetch_count(), expected_fetches);
+    }
+    let failed = manager
+        .raw_model_catalog(RefreshStrategy::OnlineOnly, DEFAULT_HTTP_CLIENT_FACTORY)
+        .await;
+    assert!(failed.models.is_empty());
+    let warm = manager
+        .raw_model_catalog(RefreshStrategy::InMemory, DEFAULT_HTTP_CLIENT_FACTORY)
+        .await;
+    assert!(warm.models.iter().any(|m| m.slug == "saved-choice"));
+    assert_eq!(endpoint.fetch_count(), 3);
+}
+
+#[tokio::test]
 async fn refresh_available_models_drops_removed_remote_models() {
     let initial_models = vec![remote_model(
         "remote-old",

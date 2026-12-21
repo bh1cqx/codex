@@ -1292,6 +1292,7 @@ client_request_definitions! {
 
     ModelList => "model/list" {
         params: v2::ModelListParams,
+        inspect_params: true,
         serialization: None,
         response: v2::ModelListResponse,
     },
@@ -3953,6 +3954,51 @@ mod tests {
             }),
             serde_json::to_value(&request)?,
         );
+        Ok(())
+    }
+
+    #[test]
+    fn model_list_refresh_requires_experimental_access_only_when_enabled() -> Result<()> {
+        use crate::experimental_api::ExperimentalApi;
+
+        let request = json!({
+            "method": "model/list",
+            "id": 6,
+            "params": {
+                "modelProvider": "gateway",
+                "cursor": null,
+                "limit": null,
+                "includeHidden": null
+            }
+        });
+        let mut explicit = request.clone();
+        explicit["params"]["refresh"] = json!(false);
+        for wire in [request.clone(), explicit] {
+            let parsed: ClientRequest = serde_json::from_value(wire)?;
+            assert_eq!(parsed.experimental_reason(), None);
+            assert_eq!(serde_json::to_value(parsed)?, request);
+        }
+
+        let mut refresh = request;
+        refresh["params"]["refresh"] = json!(true);
+        let parsed: ClientRequest = serde_json::from_value(refresh.clone())?;
+        assert_eq!(parsed.experimental_reason(), Some("model/list.refresh"));
+        assert_eq!(serde_json::to_value(parsed)?, refresh);
+        Ok(())
+    }
+
+    #[test]
+    fn model_list_responses_acknowledge_only_requested_refreshes() -> Result<()> {
+        let legacy = json!({ "data": [], "nextCursor": null });
+        let response = serde_json::from_value::<v2::ModelListResponse>(legacy.clone())?;
+        assert!(!response.refreshed);
+        assert_eq!(serde_json::to_value(response)?, legacy);
+
+        let mut acknowledged = legacy;
+        acknowledged["refreshed"] = json!(true);
+        let response = serde_json::from_value::<v2::ModelListResponse>(acknowledged.clone())?;
+        assert!(response.refreshed);
+        assert_eq!(serde_json::to_value(response)?, acknowledged);
         Ok(())
     }
 
