@@ -3525,18 +3525,32 @@ export function installNavigator({
     }
   }
 
+  function canFindOffline(id) {
+    return client.state.mainId === id && client.historyAvailability(id) === "offline";
+  }
+
   async function findInResult(row, search) {
-    if (!activeSessionSearch(search) || !matches.includes(row)) return;
-    if (searchDirectory || searchBranch || dateRange) {
+    if (!matches.includes(row)) return;
+    if (refreshLocalSessions) refreshLocalSessions();
+    else {
+      if (!search || !activeSessionSearch(search)) return;
       refreshMetadataMatches(search, true);
-      if (!matches.some((item) => item.id === row.id)) return;
     }
-    const { query } = search;
+    if (!matches.some((item) => item.id === row.id && item.findInSession)) return;
+    const query = search?.query ?? input.value.trim();
+    if (client.state.connection !== "connected") {
+      const visit = client.sessionVisit(row.id, { allowOffline: true });
+      if (!visit()) return;
+      dialog.close();
+      show("messages", "", query, { visit });
+      return;
+    }
     // Keep Escape available while the requested conversation attaches.
     const handoff = ++generation;
     clearTimeout(timer);
     client.cancelSavedSearches();
     sessionSearch = null;
+    refreshLocalSessions = null;
     sourceThreadId = row.id;
     dialog.setAttribute("aria-busy", "true");
     input.readOnly = true;
@@ -4439,12 +4453,7 @@ export function installNavigator({
           .join(" · "),
       );
       find.dataset.session = row.id;
-      find.onfocus = () =>
-        highlight(
-          savedSearch
-            ? matches.findIndex((match) => match.id === row.id)
-            : index,
-        );
+      find.onfocus = () => highlight(resultIndex());
       cell.append(find);
       wrapper.append(cell);
       return wrapper;
@@ -4871,26 +4880,31 @@ export function installNavigator({
         ),
       statusMatch,
       snippetMatch: !exact && catalogMatch(snippet, snippetPattern, "compact-words"),
+      findInSession: Boolean(snippet),
       thread,
     };
-    if (query && !exact && !snippet && !row.matchedField &&
-        !row.titleMatch && !row.agentPathMatch && !statusMatch) {
+    if (query && !exact && !snippet) {
       const lowerQuery = query.toLowerCase();
-      for (const [label, text] of [
-        ["Latest prompt", thread.latestPromptAttachment || thread.latestPrompt],
+      for (const [label, text, attachment] of [
+        ["Latest prompt", thread.latestPromptAttachment || thread.latestPrompt, thread.latestPromptAttachment],
         ["Latest reply", thread.lastMessage],
       ]) {
         if (typeof text !== "string" || !text) continue;
         // The local finder compares locale-independent lowercase strings.
         const hit = loadedMessageMatch(text, lowerQuery, "und");
-        if (hit) {
+        if (!hit) continue;
+        if (!row.matchedField && !row.titleMatch && !row.agentPathMatch && !statusMatch) {
           row.matchedField = {
             label, text, excerpt: matchAt(text, hit.start, hit.end, "compact-words"),
           };
+        }
+        if (!attachment) {
+          row.findInSession = true;
           break;
         }
       }
     }
+    row.findInSession &&= client.state.connection === "connected" || canFindOffline(row.id);
     return row;
   }
 
@@ -5184,12 +5198,7 @@ export function installNavigator({
       }
     }
     if (!withinUpdateRange(merged, dateRange) || (searchBranch && recordedGitBranch(merged.gitInfo) !== searchBranch)) return;
-    return {
-      ...sessionEntry(merged, search, metadata),
-      findInSession:
-        typeof thread.searchSnippet === "string" &&
-        Boolean(thread.searchSnippet.trim()),
-    };
+    return sessionEntry(merged, search, metadata);
   }
 
   function drawSessionMatches(search, rows, activating) {
@@ -5636,8 +5645,11 @@ export function installNavigator({
     }
     const match = sessionSearchPattern(term);
     const exactId = searchDirectory || searchBranch ? null : exactSessionId(query);
-    if (scope || (!query && !dateRange && !searchBranch)) {
+    const localOnly = scope || (!query && !dateRange && !searchBranch);
+    if (localOnly || client.state.connection !== "connected") {
       refreshLocalSessions = () => {
+        if (!localOnly && client.state.connection === "connected")
+          return update("", matches[selected]?.id);
         updateHeader();
         if (match && !exactId) client.loadProjectNames();
         const confirmed = exactId && client.catalogSessionById(exactId);
@@ -5675,7 +5687,7 @@ export function installNavigator({
           keyboardTarget.focus({ preventScroll: true });
         draw(
           query ? orderSessionMatches(rows, searchSort, query) : rows,
-          localSessionNotice(rows.length > 0),
+          localOnly ? localSessionNotice(rows.length > 0) : "Reconnect to search older sessions.",
         );
       };
       return refreshLocalSessions();
@@ -5707,10 +5719,6 @@ export function installNavigator({
       note || (local.length ? "" : "Searching sessions…"),
       restoreId,
     );
-    if (client.state.connection !== "connected") {
-      draw(local, "Reconnect to search older sessions.");
-      return;
-    }
     timer = setTimeout(() => findSessions(search), 220);
   }
 
@@ -6687,6 +6695,9 @@ export function installNavigator({
         if (archivePreview) closeArchivePreview(false);
         return;
       }
+      if (sessionSearch?.saved && client.state.connection !== "connected" && current(sessionSearch.generation) &&
+          matches.some(row => row.findInSession && canFindOffline(row.id)))
+        return update("", matches[selected]?.id);
       if (
         (ownerVisit && !ownerVisit()) ||
         sourceAccount !== client.state.catalogAccount ||
