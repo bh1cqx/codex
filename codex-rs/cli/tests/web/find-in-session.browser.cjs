@@ -1193,7 +1193,7 @@ async function scopedTurnSearch(browser, phone) {
   const prompt = hit(selectedTurn, "prompt", "Amber target prompt", "user");
   const answer = hit(selectedTurn, "answer", "Amber target reply", "assistant");
   const requests = [];
-  let socket, fail = true, incorrectReceipt = false, offline = false;
+  let socket, fail = true, incorrectReceipt = false, foreignInConfirmedPage = false, unknownTurnField = false, offline = false;
   try {
     await fixture([owner.id], ({ id, method, params, peer }) => {
       const send = result => peer.send(JSON.stringify({ id, result }));
@@ -1203,7 +1203,10 @@ async function scopedTurnSearch(browser, phone) {
         send({ thread: owner, initialTurnsPage: { data: [otherTurn, selectedTurn], nextCursor: null } });
       } else if (method === "thread/searchOccurrences") {
         requests.push({ ...params });
-        if (incorrectReceipt) send({ appliedTurnId: "elsewhere", data: [outside], nextCursor: null });
+        if (unknownTurnField && params.turnId) {
+          peer.send(JSON.stringify({ id, error: { code: phone ? -32600 : -32602, message: "Invalid params: unknown field `turnId`, expected searchTerm or cursor" } }));
+        } else if (foreignInConfirmedPage) send({ appliedTurnId: "target", data: [answer, outside], nextCursor: "bad-next" });
+        else if (incorrectReceipt) send({ appliedTurnId: "elsewhere", data: [outside], nextCursor: null });
         else if (params.role === "user") send({ appliedTurnId: "target", data: [prompt], nextCursor: null });
         else if (!params.cursor) send({ data: [outside], nextCursor: "skip" });
         else if (params.cursor === "skip") send({ data: [outside, answer], nextCursor: "more" });
@@ -1244,8 +1247,26 @@ async function scopedTurnSearch(browser, phone) {
     await dialog.getByText(/invalid turn search page/).waitFor();
     assert.equal(await results.filter({ hasText: "outside" }).count(), 0);
     await dialog.getByRole("button", { name: "Search again" }).waitFor();
-    await input.press("Escape");
     assert(requests.every(p => p.turnId === "target"));
+    incorrectReceipt = false;
+    foreignInConfirmedPage = true;
+    await activate(dialog.getByRole("button", { name: "Search again" }));
+    await dialog.getByText(/invalid turn search page/).waitFor();
+    assert.equal(await results.filter({ hasText: "outside" }).count(), 0);
+    assert(!requests.some(p => p.cursor === "bad-next"));
+    foreignInConfirmedPage = false;
+    unknownTurnField = true;
+    const fallback = requests.length;
+    await activate(dialog.getByRole("button", { name: "Search again" }));
+    await dialog.getByRole("button", { name: "More matches" }).waitFor();
+    await activate(dialog.getByRole("button", { name: "More matches" }));
+    await results.filter({ hasText: "target prompt" }).waitFor();
+    assert.equal(await results.count(), 2);
+    assert.equal(await results.filter({ hasText: "outside" }).count(), 0);
+    assert.deepEqual(requests.slice(fallback).map(p => [p.turnId ?? null, p.cursor]), [
+      ["target", null], [null, null], ["target", "skip"], [null, "skip"], ["target", "more"], [null, "more"],
+    ]);
+    await input.press("Escape");
     const knownRequests = requests.length;
     offline = true;
     socket.close();
