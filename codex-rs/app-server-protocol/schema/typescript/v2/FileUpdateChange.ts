@@ -4,7 +4,11 @@
 import type { EnvironmentPathUri } from "../EnvironmentPathUri";
 import type { PatchChangeKind } from "./PatchChangeKind";
 
-export type FileUpdateChange = { path: string,
+export type FileUpdateChange = {
+/**
+ * Zero-based position in the patch when the completed item's execution order is known.
+ */
+appliedOrder?: number, path: string,
 /**
  * Older servers omit this field.
  */
