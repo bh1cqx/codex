@@ -7,6 +7,87 @@ use pretty_assertions::assert_eq;
 use std::collections::HashSet;
 
 #[tokio::test]
+async fn reconnected_turn_reads_verify_server_and_saved_thread() -> color_eyre::Result<()> {
+    use codex_app_server_protocol::JSONRPCMessage;
+    use codex_app_server_protocol::ThreadHistoryMode;
+    use codex_protocol::ThreadId;
+    use futures::{SinkExt, StreamExt};
+    use serde_json::json;
+    use tokio_tungstenite::tungstenite::Message;
+
+    let id = ThreadId::new();
+    for (home, returned_id, mode, ephemeral, valid) in [
+        ("original", id, "paginated", false, true),
+        ("moved", id, "paginated", false, false),
+        ("original", ThreadId::new(), "paginated", false, false),
+        ("original", id, "legacy", false, false),
+        ("original", id, "paginated", true, false),
+    ] {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let endpoint = crate::resolve_remote_addr(&format!("ws://{}", listener.local_addr()?))?;
+        let peer = tokio::spawn(async move {
+            for (attempt, reported_home) in ["original", home].into_iter().enumerate() {
+                let (stream, _) = listener.accept().await?;
+                let mut socket = tokio_tungstenite::accept_async(stream).await?;
+                while let Some(Ok(Message::Text(text))) = socket.next().await {
+                    let call = match serde_json::from_str(&text)? {
+                        JSONRPCMessage::Request(call) => call,
+                        JSONRPCMessage::Notification(n)
+                            if n.method == "initialized"
+                                && (attempt == 0 || reported_home != "original") =>
+                        {
+                            break;
+                        }
+                        _ => continue,
+                    };
+                    let result = match call.method.as_str() {
+                        "initialize" => {
+                            json!({"userAgent":"history/1","buildCommit":"a","codexHome":reported_home})
+                        }
+                        "thread/read" => {
+                            assert_eq!(attempt, 1);
+                            assert_eq!(reported_home, "original");
+                            let params: codex_app_server_protocol::ThreadReadParams =
+                                serde_json::from_value(call.params.expect("thread/read params"))?;
+                            assert_eq!(params.thread_id, id.to_string());
+                            assert!(!params.include_turns);
+                            json!({"thread":{"id":returned_id, "sessionId":id, "ephemeral":ephemeral, "preview":"",
+                                "modelProvider":"test", "createdAt":1, "updatedAt":1, "status":{"type":"idle"},
+                                "cwd":std::env::current_dir()?, "cliVersion":"test", "source":"cli", "historyMode":mode, "turns":[]}})
+                        }
+                        other => panic!("unexpected call: {other}"),
+                    };
+                    socket
+                        .send(Message::Text(
+                            json!({"id":call.id,"result":result}).to_string().into(),
+                        ))
+                        .await?;
+                    if call.method == "thread/read" {
+                        break;
+                    }
+                }
+            }
+            Ok::<_, color_eyre::Report>(())
+        });
+        let mut session = super::AppServerSession::new(
+            crate::backend_id::BackendId::new(),
+            crate::connect_remote_app_server(endpoint.clone()).await?,
+            crate::app_server_session::ThreadParamsMode::Remote,
+        );
+        let client = crate::connect_remote_app_server(endpoint).await?;
+        assert_eq!(
+            session
+                .resume_saved_turn_read(client, id, ThreadHistoryMode::Paginated)
+                .await
+                .is_ok(),
+            valid
+        );
+        peer.await??;
+    }
+    Ok(())
+}
+
+#[tokio::test]
 async fn cloud_history_overlaps_initial_pages_only_during_prepared_navigation()
 -> color_eyre::Result<()> {
     use codex_app_server_client::AppServerClient;
