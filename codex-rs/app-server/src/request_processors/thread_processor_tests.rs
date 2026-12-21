@@ -1142,6 +1142,7 @@ mod thread_processor_behavior_tests {
             {"id":"repeat","status":"failed","startedAt":9,"durationMs":10,"items":[],"error":{"message":"third"}},
             {"id":"repeat","status":"failed","startedAt":null,"durationMs":10,"items":[],"error":{"message":"undated"}},
             {"id":"repeat","status":"failed","startedAt":9,"durationMs":9,"items":[],"error":{"message":"short"}},
+            {"id":"repeat","status":"failed","startedAt":9,"durationMs":11,"items":[],"error":{"message":"long"}},
             {"id":"repeat","status":"failed","startedAt":9,"completedAt":25,"items":[],"error":{"message":"unknown"}}
         ]))?;
         let filter = ThreadTurnErrorFilter {
@@ -1149,6 +1150,7 @@ mod thread_processor_behavior_tests {
             started_since: Some(9),
             started_before: Some(10),
             min_duration_ms: Some(10),
+            max_duration_ms: Some(10),
         };
         for direction in [SortDirection::Asc, SortDirection::Desc] {
             let mut cursor = None;
@@ -1176,7 +1178,7 @@ mod thread_processor_behavior_tests {
                     break;
                 }
             }
-            let mut expected = vec![None, None, Some("third".to_owned()), None, None, None];
+            let mut expected = vec![None, None, Some("third".to_owned()), None, None, None, None];
             if direction == SortDirection::Desc {
                 expected.reverse();
             }
@@ -1198,6 +1200,7 @@ mod thread_processor_behavior_tests {
                 started_since: None,
                 started_before: None,
                 min_duration_ms: None,
+                max_duration_ms: None,
             };
             project_turn_error(&mut turn, TurnErrorProjection::Matching(&filter));
             assert_eq!(turn.error.is_some(), expected);
