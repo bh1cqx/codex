@@ -3028,9 +3028,16 @@ kbd {
   }
 }
 #web-restart-waiting {
+  flex: none;
   padding: 4px 0;
   color: var(--muted);
   font-size: 0.875em;
+}
+dialog > #web-restart-waiting, body > #web-restart-waiting {
+  width: auto;
+  margin-inline: 0;
+  padding: 6px 12px;
+  background: var(--subtle);
 }
 .reading-width {
   width: min(100%, 820px);
