@@ -975,6 +975,14 @@ client_request_definitions! {
         serialization: None,
         response: v2::ThreadSearchOccurrencesCountResponse,
     },
+    #[experimental("thread/searchOccurrences/reverse/count")]
+    /// Count one page in reverse occurrence order using the reverse listing cursor.
+    ThreadSearchOccurrencesReverseCount => "thread/searchOccurrences/reverse/count" {
+        params: v2::ThreadSearchOccurrencesParams,
+        serialization: None,
+        manual_payload_conversion: manual,
+        response: v2::ThreadSearchOccurrencesCountResponse,
+    },
     ThreadLoadedList => "thread/loaded/list" {
         params: v2::ThreadLoadedListParams,
         serialization: None,
