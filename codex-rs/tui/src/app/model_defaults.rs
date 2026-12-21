@@ -14,7 +14,6 @@ use crate::legacy_core::config::edit::ConfigEditsBuilder;
 use crate::model_catalog::same_catalog_source;
 use crate::service_tier_resolution;
 use codex_app_server_client::AppServerRequestHandle;
-use codex_app_server_client::TypedRequestError;
 use codex_app_server_protocol::ConfigEdit;
 use codex_app_server_protocol::WriteStatus;
 use codex_config::ConfigLayerSource;
@@ -517,9 +516,10 @@ impl App {
         mut edits: Vec<ConfigEdit>,
         setting: &str,
     ) -> Result<DefaultSave> {
+        let declined = self.opt_out_edit(&mut edits);
         // Another client may have switched the default while the picker was open.
         // Check the server's default without project layers, just like modelProvider/list.
-        let version = if edits.iter().any(|edit| {
+        let response = if edits.iter().any(|edit| {
             matches!(
                 edit.key_path.as_str(),
                 "model" | "model_reasoning_effort" | "plan_mode_reasoning_effort"
@@ -539,36 +539,18 @@ impl App {
             ) {
                 return Ok(DefaultSave::SessionOnly);
             }
-            // Layers are ordered highest first. The first user layer is the write target,
-            // including when a profile is active.
-            let Some(version) = layers
-                .iter()
-                .find(|layer| layer["name"]["type"] == "user")
-                .and_then(|layer| layer["version"].as_str())
+            let Some(response) = crate::config_update::write_config_batch_to_user_layer(
+                &request_handle,
+                &edits,
+                &current,
+            )
+            .await?
             else {
                 return Ok(DefaultSave::SessionOnly);
             };
-            Some(version.to_owned())
+            response
         } else {
-            None
-        };
-        let declined = self.opt_out_edit(&mut edits);
-        let response = match crate::config_update::write_config_batch_at_version(
-            request_handle,
-            edits,
-            version,
-        )
-        .await
-        {
-            Err(err)
-                if matches!(err.downcast_ref::<TypedRequestError>(),
-                    Some(TypedRequestError::Server { source, .. }) if source.data.as_ref()
-                        .is_some_and(|data| data["config_write_error_code"] == "configVersionConflict")
-                ) =>
-            {
-                return Ok(DefaultSave::SessionOnly);
-            }
-            result => result?,
+            crate::config_update::write_config_batch(request_handle, edits).await?
         };
         let notices = &mut self.local_settings.notices;
         notices.model_migrations.extend(declined);
