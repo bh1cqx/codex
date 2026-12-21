@@ -2806,6 +2806,86 @@ async fn next<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>(
 
 #[cfg(unix)]
 #[tokio::test]
+async fn catalog_occurrence_checks_replace_older_reads_and_drop_changed_account_results()
+-> anyhow::Result<()> {
+    let temp = tempfile::tempdir()?;
+    let socket = temp.path().join("catalog.sock");
+    let listener = tokio::net::UnixListener::bind(&socket)?;
+    let addr = start_web(&socket).await?;
+    let accept = || async {
+        let (stream, _) = listener.accept().await?;
+        anyhow::Ok(tokio_tungstenite::accept_async(stream).await?)
+    };
+    let (mut browser, mut primary) = tokio::try_join!(tab(addr), accept())?;
+    let wire = |msg: Value| DaemonMessage::text(msg.to_string());
+    let init = json!({"userAgent":"codex/0.180.0"});
+    browser
+        .send(wire(
+            json!({"id":1,"method":"initialize","params":{"webCatalogOccurrenceSearch":true}}),
+        ))
+        .await?;
+    assert_eq!(next(&mut primary).await?["method"], "initialize");
+    primary.send(wire(json!({"id":1,"result":init}))).await?;
+    assert_eq!(
+        next(&mut browser).await?["result"]["webCatalogOccurrenceSearch"],
+        true
+    );
+
+    let thread = ThreadId::new();
+    let search = |id| {
+        wire(
+            json!({"id":id,"method":"web/catalog/searchOccurrences","params":{"threadId":thread,"searchTerm":"map","limit":1}}),
+        )
+    };
+    browser.send(search(2)).await?;
+    let mut older = accept().await?;
+    assert_eq!(next(&mut older).await?["method"], "initialize");
+    browser.send(search(3)).await?;
+    let replaced = next(&mut browser).await?;
+    assert_eq!(replaced["id"], 2);
+    assert_eq!(replaced["error"]["code"], -32000);
+    let end = tokio::time::timeout(Duration::from_secs(3), older.next()).await?;
+    assert!(!matches!(end, Some(Ok(DaemonMessage::Text(_)))));
+
+    let mut current = accept().await?;
+    let initialize = next(&mut current).await?;
+    current
+        .send(wire(json!({"id":initialize["id"],"result":init})))
+        .await?;
+    assert_eq!(next(&mut current).await?["method"], "initialized");
+    let membership = json!({"data":[{"id":thread,"ephemeral":false}],"nextCursor":null});
+    let list = next(&mut current).await?;
+    assert_eq!(list["method"], "thread/list");
+    current
+        .send(wire(json!({"id":list["id"],"result":membership})))
+        .await?;
+    let page = next(&mut current).await?;
+    assert_eq!(page["method"], "thread/searchOccurrences");
+    primary
+        .send(wire(
+            json!({"method":"account/updated","params":{"reason":"login"}}),
+        ))
+        .await?;
+    assert_eq!(next(&mut browser).await?["method"], "account/updated");
+    current
+        .send(wire(
+            json!({"id":page["id"],"result":{"data":[],"nextCursor":null}}),
+        ))
+        .await?;
+    let list = next(&mut current).await?;
+    assert_eq!(list["method"], "thread/list");
+    current
+        .send(wire(json!({"id":list["id"],"result":membership})))
+        .await?;
+    let changed = next(&mut browser).await?;
+    assert_eq!(changed["id"], 3);
+    assert_eq!(changed["error"]["code"], -32000);
+    assert!(changed.get("result").is_none());
+    Ok(())
+}
+
+#[cfg(unix)]
+#[tokio::test]
 async fn workspace_terminal_uses_a_dedicated_daemon_connection_and_closes_on_account_change()
 -> anyhow::Result<()> {
     let temp = tempfile::tempdir()?;
