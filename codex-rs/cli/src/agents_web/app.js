@@ -22703,6 +22703,7 @@ function render() {
   frame = 0;
   scheduleSlackPicker();
   if (!state || accountResetting) return;
+  $("web-restart-waiting").hidden = !state.restartWaiting;
   if (draftScope.pending) {
     $("connection").dataset.state = state.connection;
     return;
