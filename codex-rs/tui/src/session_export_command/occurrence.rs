@@ -26,7 +26,7 @@ pub(crate) async fn export_occurrence(
     ordinal: NonZeroUsize,
 ) -> Result<String> {
     let id = ThreadId::from_string(&thread.id).wrap_err("invalid saved session ID")?;
-    let before = history_boundary(server, id).await?;
+    let before = history_boundary(server, id, thread.history_mode).await?;
     let hit = nth_occurrence(server, thread, query, role, ordinal).await?;
     let (turns, index) = turn_at_cursor(
         server,
@@ -53,7 +53,7 @@ pub(crate) async fn export_occurrence(
                 )
             })
             && items.next().is_none()
-            && history_boundary(server, id).await? == before,
+            && history_boundary(server, id, thread.history_mode).await? == before,
         CHANGED
     );
     let raw = show_raw_reasoning(server, thread).await?;
