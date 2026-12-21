@@ -957,18 +957,29 @@ async fn thread_search_occurrences_reads_paginated_projection() -> Result<()> {
     let mut cursor = None;
     let mut reversed = Vec::new();
     loop {
+        let params = ThreadSearchOccurrencesParams {
+            cursor,
+            limit: Some(2),
+            ..reverse_params.clone()
+        };
+        let counted: ThreadSearchOccurrencesCountResponse = mcp
+            .request(
+                |request_id| ClientRequest::ThreadSearchOccurrencesReverseCount {
+                    request_id,
+                    params: params.clone(),
+                },
+            )
+            .await?;
         let page: ThreadSearchOccurrencesResponse = mcp
             .request(|request_id| ClientRequest::ThreadSearchOccurrencesReverse {
                 request_id,
-                params: ThreadSearchOccurrencesParams {
-                    cursor,
-                    limit: Some(2),
-                    ..reverse_params.clone()
-                },
+                params,
             })
             .await?;
+        assert_eq!(counted.count as usize, page.data.len());
+        assert_eq!(counted.next_cursor, page.next_cursor);
         reversed.extend(page.data);
-        cursor = page.next_cursor;
+        cursor = counted.next_cursor;
         if cursor.is_none() {
             break;
         }
