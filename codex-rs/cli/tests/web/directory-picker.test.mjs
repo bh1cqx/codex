@@ -24,7 +24,7 @@ test("go to folder uses the host drive or share even when the browser runs elsew
   assert.equal(hostFolderPath("D:/Other", null), "D:/Other");
 });
 
-test("narrowing a folder filter scans only previous matches in the same directory listing", () => {
+test("narrowing scans previous folder matches and backspacing reuses their folded names", () => {
   const reads = [];
   const names = ["Cafe\u0301", "Café notes", "Cafeteria", "Notes"];
   const data = {
@@ -39,16 +39,18 @@ test("narrowing a folder filter scans only previous matches in the same director
   assert.equal(matchesFor(data, ""), data.directories);
   assert.deepEqual(reads, []);
 
-  const matches = matchesFor(data, "café");
-  assert.deepEqual(matches, data.directories.slice(0, 2));
+  const matches = data.directories.slice(0, 2);
   const previous = { data, query: foldPathText("café"), matches };
-  reads.length = 0;
   assert.equal(matchesFor(data, "café", previous), matches);
   assert.deepEqual(matchesFor(data, "café n", previous), [data.directories[1]]);
   assert.deepEqual(reads, names.slice(0, 2));
   assert.deepEqual(matchesFor(data, "caf", previous), data.directories.slice(0, 3));
   assert.deepEqual(matchesFor(data, "notes", previous), [data.directories[1], data.directories[3]]);
   assert.equal(matchesFor(data, "", previous), data.directories);
+  assert.deepEqual(reads, names);
+  reads.length = 0;
+  assert.deepEqual(folderFilterChoice(matches, "CAFÉ"), { index: 0, open: true });
+  assert.deepEqual(reads, names.slice(0, 2));
 
   const refreshed = { directories: [{ name: "New café" }] };
   assert.deepEqual(matchesFor(refreshed, "café", previous), refreshed.directories);
