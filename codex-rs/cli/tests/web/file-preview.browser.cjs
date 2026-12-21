@@ -525,8 +525,16 @@ async function verify(browser, width, capture = async () => {}) {
     assert.equal(page.url(), originalUrl);
     assert(await goTo.evaluate((node) => node === document.activeElement));
     await openGo();
-    await filter.fill("check forest");
+    await filter.fill("check");
     const go = dialog.getByRole("button", { name: "Go", exact: true });
+    assert.equal(await picker.inputValue(), "checklist");
+    await filter.press("ArrowDown");
+    assert.equal(await picker.inputValue(), "checklist-1");
+    assert(await filter.evaluate((node) => node === document.activeElement));
+    assert.equal(await dialog.locator("#file-preview-heading-status").textContent(), forest);
+    await filter.press("ArrowUp");
+    assert.equal(await picker.inputValue(), "checklist");
+    await filter.press("ArrowDown");
     if (mobile) await go.tap();
     else await filter.press("Enter");
     await page.waitForURL(
