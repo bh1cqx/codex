@@ -1565,6 +1565,7 @@ export function createAgentClient({
   const fixedWindow = "This window is limited to its selected session.";
   const state = {
     connection: "disconnected",
+    restartWaiting: false,
     runtimeBuilds: null,
     get movingQueue() {
       return Boolean(queueMove && queueMove.id === state.selectedId);
@@ -1679,10 +1680,14 @@ export function createAgentClient({
       unconfirmed.get(state.selectedId) ?? emptySubmissions;
     if (state.thread && state.thread.id === state.mainId)
       state.mainThread = state.thread;
+    if (deferredRestartRound !== undefined && restartReady()) {
+      socket.send(JSON.stringify({ method: "web/restart/retry", params: { round: deferredRestartRound } }));
+      deferredRestartRound = undefined;
+    }
     onChange(state);
   };
   const skillCatalogs = new Map();
-  let socket, poll, retry, restartRound;
+  let socket, poll, retry, restartRound, deferredRestartRound;
   let previewWatch;
   const reverting = new Set();
   let revertUnsupported = false;
@@ -10341,21 +10346,32 @@ export function createAgentClient({
     );
   }
 
+  function restartReady() {
+    const catalog = !singleThreadId && !state.selectedId && !state.mainId && !subscription &&
+      !state.thread && state.catalogStatus === "ready";
+    const saved = hasLoadedHistory(state.mainId) && state.thread.ephemeral === false &&
+      state.thread.status?.type === "idle";
+    return (catalog || saved) && socket?.readyState === 1 && state.connection === "connected" &&
+      !state.loadingThread && !state.sessionUnavailable &&
+      !state.activeTurnId && !state.waitingForResponse && !state.requests.length &&
+      !state.queued.length && !state.queueStartingId && !state.temporarySideId &&
+      !state.creatingSide && !pending.size && canRestart();
+  }
+
   function notify(method, p, local = false) {
     if (method === "web/restart/check" || method === "web/restart/close") {
       if (socket?.readyState !== 1 || !Number.isInteger(p.round)) return;
-      const catalog = !singleThreadId && !state.selectedId && !state.mainId && !subscription &&
-        !state.thread && state.catalogStatus === "ready";
-      const saved = hasLoadedHistory(state.mainId) && state.thread.ephemeral === false &&
-        state.thread.status?.type === "idle";
-      const ready = (catalog || saved) && state.connection === "connected" &&
-        !state.loadingThread && !state.sessionUnavailable &&
-        !state.activeTurnId && !state.waitingForResponse && !state.requests.length &&
-        !state.queued.length && !state.queueStartingId && !state.temporarySideId &&
-        !state.creatingSide && !pending.size && canRestart();
+      const ready = restartReady();
       if (method === "web/restart/check") {
         restartRound = ready ? p.round : undefined;
+        const waiting = !ready && hasLoadedHistory(state.mainId) && state.thread.ephemeral === false &&
+          (Boolean(state.activeTurnId) || state.thread.status?.type === "active");
+        deferredRestartRound = waiting ? p.round : undefined;
         socket.send(JSON.stringify({ method: "web/restart/vote", params: { round: p.round, ready } }));
+        if (state.restartWaiting !== waiting) {
+          state.restartWaiting = waiting;
+          changed();
+        }
       } else if (ready && restartRound !== undefined && restartRound === p.round) {
         socket.close();
       }
@@ -11141,6 +11157,8 @@ export function createAgentClient({
   function disconnected(peer) {
     if (peer !== socket) return;
     restartRound = undefined;
+    deferredRestartRound = undefined;
+    state.restartWaiting = false;
     if (state.connection === "connected") beforeDisconnect?.(state);
     previousAttachedId = unavailableParent = null;
     cancelOriginLookup();
