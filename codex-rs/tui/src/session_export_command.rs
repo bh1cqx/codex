@@ -34,6 +34,8 @@ use color_eyre::eyre::eyre;
 use serde::Deserialize;
 use serde_json::Value;
 
+mod numbered;
+pub use numbered::export_saved_turn_number;
 mod occurrence;
 pub(super) use occurrence::export_occurrence;
 
@@ -121,7 +123,7 @@ struct DisplayConfig {
     config: serde_json::Map<String, Value>,
 }
 
-fn same_history_build(app_server: &AppServerSession) -> bool {
+pub(super) fn same_history_build(app_server: &AppServerSession) -> bool {
     app_server.uses_embedded_app_server()
         || app_server.server_build_commit().is_some_and(|remote| {
             codex_build_info::BuildInfo::get().git_commit().as_deref() == Some(remote)
@@ -148,11 +150,15 @@ async fn saved_turns(
             return result;
         }
     }
+    full_legacy_turns(app_server, id).await
+}
+
+async fn full_legacy_turns(app_server: &mut AppServerSession, id: ThreadId) -> Result<Vec<Turn>> {
     let full = app_server.thread_read(id, /*include_turns*/ true).await.map_err(|error| {
         eyre!("Could not read complete legacy history. This session requires a full response from the server: {error:#}")
     })?;
     ensure!(
-        !full.ephemeral && full.history_mode == metadata.history_mode,
+        !full.ephemeral && full.history_mode == ThreadHistoryMode::Legacy,
         "Saved session changed during export. Try again."
     );
     Ok(full.turns)
@@ -273,6 +279,98 @@ async fn paged_turns(
     );
     turns.reverse();
     Ok(turns)
+}
+
+async fn turn_at_cursor(
+    server: &mut AppServerSession,
+    id: ThreadId,
+    mode: ThreadHistoryMode,
+    cursor: &str,
+    turn_id: &str,
+    boundary: &ExportBoundary,
+) -> Result<(Vec<Turn>, usize)> {
+    let page: ThreadTurnsListPage<Vec<Turn>> = server
+        .read_turns_page(id, Some(cursor.to_owned()), 1, TurnItemsView::NotLoaded)
+        .await?;
+    let [mut anchor] = <[Turn; 1]>::try_from(page.data)
+        .map_err(|_| eyre!("Saved turns changed during export. Try again."))?;
+    ensure!(
+        anchor.id == turn_id
+            && page.backwards_cursor.as_deref() == Some(cursor)
+            && page.items_revision == boundary.page.items_revision,
+        "Saved turns changed during export. Try again."
+    );
+
+    let independent = boundary.has_review_history == Some(false);
+    if independent
+        && mode == ThreadHistoryMode::Paginated
+        && load_selected_items(server, id, &mut anchor).await?
+    {
+        return Ok((vec![anchor], 0));
+    }
+
+    let mut turns = Vec::new();
+    let mut index = 0;
+    let mut compact = true;
+    let same_build = same_history_build(server);
+    // Earlier review markers and recovery inputs on either side can change the selected Markdown.
+    for (direction, mut next) in [
+        (
+            SortDirection::Desc,
+            page.next_cursor.filter(|_| !independent),
+        ),
+        (SortDirection::Asc, Some(cursor.to_owned())),
+    ] {
+        let mut seen = HashSet::new();
+        while let Some(start) = next {
+            ensure!(
+                !start.is_empty() && seen.insert(start.clone()),
+                "Invalid saved history cursor."
+            );
+            let limit = if independent { 1 } else { usize::MAX };
+            let page = full_turn_page(
+                server,
+                id,
+                Some(&start),
+                direction,
+                limit,
+                same_build,
+                &mut compact,
+            )
+            .await?;
+            ensure!(
+                !page.data.is_empty(),
+                "Saved turns changed during export. Try again."
+            );
+            if direction == SortDirection::Asc && seen.len() == 1 {
+                ensure!(
+                    page.backwards_cursor.as_deref() == Some(cursor),
+                    "Saved turns changed during export. Try again."
+                );
+            }
+            turns.extend(page.data);
+            next = page.next_cursor.filter(|_| !independent);
+        }
+        if direction == SortDirection::Desc {
+            turns.reverse();
+            index = turns.len();
+        }
+    }
+    let selected = turns
+        .get(index)
+        .ok_or_else(|| eyre!("Saved turns changed during export. Try again."))?;
+    ensure!(
+        selected.id == anchor.id
+            && selected.started_at == anchor.started_at
+            && selected.status == anchor.status
+            && selected.completed_at == anchor.completed_at
+            && selected.client_turn_id == anchor.client_turn_id
+            && selected.root_turn_id == anchor.root_turn_id
+            && (independent
+                || turns.last().map(|t| &t.id) == boundary.page.data.first().map(|t| &t.id)),
+        "Saved turns changed during export. Try again."
+    );
+    Ok((turns, index))
 }
 
 async fn full_turn_page(
