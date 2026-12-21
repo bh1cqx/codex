@@ -2088,10 +2088,11 @@ export function installDiffPanel({
   function filterFiles() {
     matchingFileButtons = undefined;
     const terms = foldPathText(filter.value).match(/\S+/gu) ?? [];
+    const matchesPath = (name) => terms.every((term) => name.includes(term));
     remainingPaths.clear();
     let seen = 0;
-    for (const [path, { li, searchPath }] of fileRows) {
-      const matches = terms.every((term) => searchPath.includes(term));
+    for (const [path, { li, searchPaths }] of fileRows) {
+      const matches = !terms.length || searchPaths.some(matchesPath);
       li.toggleAttribute("hidden", !matches);
       if (!matches) continue;
       if (viewed.has(path)) seen++;
@@ -2114,21 +2115,33 @@ export function installDiffPanel({
     const wanted = new Set(),
       remaining = [],
       seen = [];
-    for (const { path } of files) {
+    for (const { path, aliases, formerPaths } of files) {
       wanted.add(path);
-      if (!fileRows.has(path)) {
+      let row = fileRows.get(path);
+      if (!row) {
         const li = element("li");
         const button = element("button");
         button.type = "button";
         button.dataset.path = path;
-        button.title = path;
         button.setAttribute("aria-label", path);
         button.append(pathLabel(path), element("span", "diff-stats"));
         li.append(button);
-        fileRows.set(path, { li, searchPath: foldPathText(path) });
+        row = { li };
+        fileRows.set(path, row);
       }
-      const { li } = fileRows.get(path);
+      const { li } = row;
       const button = li.firstElementChild;
+      const paths = formerPaths ? [...new Set([...aliases, ...formerPaths])] : aliases;
+      if (
+        row.paths?.length !== paths.length ||
+        paths.some((name, index) => name !== row.paths[index])
+      ) {
+        row.paths = paths;
+        row.searchPaths = paths.map(foldPathText);
+        const former = paths.filter((name) => name !== path);
+        row.formerNames = former.length ? "Formerly " + former.join(", ") : "";
+        button.title = row.formerNames ? path + "\n" + row.formerNames : path;
+      }
       button.setAttribute("aria-pressed", String(selected === path));
       button.toggleAttribute("data-viewed", viewed.has(path));
       stats(button.lastElementChild, filesByPath.get(path).counts);
@@ -2136,6 +2149,7 @@ export function installDiffPanel({
         "aria-description",
         [
           viewed.has(path) ? "Viewed" : "",
+          row.formerNames,
           filesByPath.get(path).counts && button.lastElementChild.title,
         ]
           .filter(Boolean)
