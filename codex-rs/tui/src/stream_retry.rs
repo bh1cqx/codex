@@ -25,15 +25,13 @@ pub(crate) struct Admissions(HashMap<String, Vec<String>>);
 
 impl Admissions {
     pub(crate) fn from_turns(turns: &[Turn]) -> Self {
-        Self(
-            turns
-                .iter()
-                .filter_map(|turn| {
-                    let texts: Vec<_> = admission_texts(turn).collect();
-                    (!texts.is_empty()).then(|| (turn.id.clone(), texts))
-                })
-                .collect(),
-        )
+        let mut admissions = HashMap::<String, Vec<String>>::new();
+        for turn in turns {
+            for text in admission_texts(turn) {
+                admissions.entry(turn.id.clone()).or_default().push(text);
+            }
+        }
+        Self(admissions)
     }
 
     pub(crate) fn remove_from(&self, turn_id: &str, item: &mut ThreadItemPayload) {
