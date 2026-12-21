@@ -118,6 +118,7 @@ pub use session_turn_command::SavedTurnFilter;
 pub use session_turn_command::SavedTurnRow;
 pub use session_turn_command::visit_filtered_saved_turns;
 pub use session_turn_command::visit_saved_turns;
+pub use session_turn_command::visit_saved_turns_with_errors;
 use std::fs::OpenOptions;
 use std::io::IsTerminal;
 use std::io::Write;
