@@ -3,6 +3,7 @@ use crate::history_output::HistoryOutput;
 use crate::history_output::HistoryOutputOptions;
 use crate::history_output::write_count;
 use crate::history_output::write_markdown;
+use crate::sessions_cmd::flatten_line;
 use crate::sessions_cmd::message_query;
 use crate::sessions_cmd::single_line;
 use clap::Args;
@@ -10,6 +11,9 @@ use codex_app_server_protocol::SortDirection;
 use codex_app_server_protocol::ThreadSearchOccurrence;
 use codex_app_server_protocol::ThreadSearchRole;
 use codex_tui::SessionArchiveCommandOptions;
+use codex_utils_cli::sanitize_terminal_text_with_range;
+use owo_colors::OwoColorize;
+use std::borrow::Cow;
 use std::io;
 use std::io::IsTerminal;
 use std::io::Write;
@@ -88,6 +92,10 @@ pub(super) async fn run(
         return Ok(write_count(count)?);
     }
     let numbered = io::stdout().is_terminal();
+    let highlight = numbered
+        && std::env::var_os("NO_COLOR").is_none()
+        && std::env::var("TERM").as_deref() != Ok("dumb")
+        && codex_tui::stdout_supports_color();
     let mut output = HistoryOutput::new(search.output);
     codex_tui::visit_saved_occurrences(
         target,
@@ -98,7 +106,7 @@ pub(super) async fn run(
         options,
         |row| {
             output.write(row, |out, row, number| {
-                write_table_row(out, row, number, numbered)
+                write_table_row(out, row, number, numbered, highlight)
             })
         },
     )
@@ -112,6 +120,7 @@ fn write_table_row(
     row: &ThreadSearchOccurrence,
     number: usize,
     numbered: bool,
+    highlight: bool,
 ) -> io::Result<()> {
     if number == 1 {
         if numbered {
@@ -132,9 +141,30 @@ fn write_table_row(
         "{}\t{}\t{role}\t{}",
         single_line(&row.turn_id),
         single_line(&row.item_id),
-        single_line(&row.snippet)
+        if highlight {
+            highlighted_snippet(row)
+        } else {
+            single_line(&row.snippet)
+        }
     )?;
     out.flush()
+}
+
+fn highlighted_snippet(row: &ThreadSearchOccurrence) -> Cow<'_, str> {
+    let Some(range) = codex_tui::snippet_match_bytes(row) else {
+        return single_line(&row.snippet);
+    };
+    let (text, visible) = sanitize_terminal_text_with_range(&row.snippet, range);
+    if visible.is_empty() {
+        return flatten_line(text);
+    }
+    format!(
+        "{}{}{}",
+        flatten_line(text[..visible.start].into()),
+        flatten_line(text[visible.clone()].into()).bold(),
+        flatten_line(text[visible.end..].into())
+    )
+    .into()
 }
 
 #[cfg(test)]
@@ -196,14 +226,14 @@ mod tests {
             turn_cursor: "opaque".into(),
         };
         let mut out = Vec::new();
-        write_table_row(&mut out, &row, 1, false)?;
+        write_table_row(&mut out, &row, 1, false, false)?;
         assert_eq!(
             String::from_utf8(out).unwrap(),
             "TURN ID\tITEM ID\tROLE\tMATCH\nturn/α\titem 1\t-\t🌊 Tide\n"
         );
         let mut terminal = Vec::new();
-        write_table_row(&mut terminal, &row, 1, true)?;
-        write_table_row(&mut terminal, &row, 2, true)?;
+        write_table_row(&mut terminal, &row, 1, true, false)?;
+        write_table_row(&mut terminal, &row, 2, true, false)?;
         assert_eq!(
             String::from_utf8(terminal).unwrap(),
             "#\tTURN ID\tITEM ID\tROLE\tMATCH\n1\tturn/α\titem 1\t-\t🌊 Tide\n2\tturn/α\titem 1\t-\t🌊 Tide\n"
@@ -216,6 +246,41 @@ mod tests {
         );
         assert!(json.get("role").is_none());
         Ok(())
+    }
+
+    #[test]
+    fn highlight_follows_the_selected_utf16_range_through_the_terminal_filter() {
+        let snippet = "🌊 hit\x1b[31m\u{2028}hi\x1b[0mt\nhit";
+        let start = snippet.find("hi\x1b").unwrap();
+        let end = snippet.find("\nhit").unwrap();
+        let mut row = ThreadSearchOccurrence {
+            turn_id: "t".into(),
+            item_id: "i".into(),
+            role: None,
+            snippet: snippet.into(),
+            snippet_match_range: ThreadSearchTextRange {
+                start: snippet[..start].encode_utf16().count() as u32,
+                end: snippet[..end].encode_utf16().count() as u32,
+            },
+            turn_cursor: "c".into(),
+        };
+        assert_eq!(
+            highlighted_snippet(&row),
+            format!("🌊 hit {} hit", "hit".bold())
+        );
+
+        let link = "\x1b]8;;https://example.org\x07";
+        row.snippet = format!("left{link}right");
+        for (end, expected) in [
+            ("left\x1b]8;;https".len(), "leftright".to_string()),
+            (4 + link.len() + 2, format!("left{}ght", "ri".bold())),
+        ] {
+            row.snippet_match_range = ThreadSearchTextRange {
+                start: 9,
+                end: end as u32,
+            };
+            assert_eq!(highlighted_snippet(&row), expected);
+        }
     }
 
     #[test]
