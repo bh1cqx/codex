@@ -75,30 +75,49 @@ async fn a_managed_restart_requires_every_tab_to_agree_and_disconnect() -> anyho
     let second = state.admit_request().context("second tab")?;
     let mut a = state.restarts.subscribe();
     let mut b = state.restarts.subscribe();
-    assert!(!state.restart_if_idle(false).await);
+    assert_eq!(
+        state.restart_if_idle(false).await,
+        Err("the open tabs need a reusable launch token to reconnect")
+    );
     let terminal = state.admit_request().context("terminal")?;
-    assert!(!state.restart_if_idle(true).await);
+    assert_eq!(
+        state.restart_if_idle(true).await,
+        Err("the web server has other work in progress")
+    );
     drop(terminal);
     let attempt = start();
     let Restart::Check(_, vote) = a.recv().await? else {
         bail!("expected check")
     };
-    vote.send(true)?;
+    vote.send(Ok(()))?;
     let Restart::Check(_, vote) = b.recv().await? else {
         bail!("expected check")
     };
-    vote.send(false)?;
-    assert!(!attempt.await?);
+    vote.send(Err(TAB_WAITING))?;
+    assert_eq!(attempt.await?, Err(TAB_WAITING));
+
+    let attempt = start();
+    let Restart::Check(_, vote) = a.recv().await? else {
+        bail!("expected check")
+    };
+    let Restart::Check(_, _) = b.recv().await? else {
+        bail!("expected check")
+    };
+    vote.send(Ok(()))?;
+    assert_eq!(
+        attempt.await?,
+        Err("a browser tab did not answer the restart check in time")
+    );
     let attempt = start();
     let Restart::Check(round, vote) = a.recv().await? else {
         bail!("expected check")
     };
-    vote.send(true)?;
+    vote.send(Ok(()))?;
     let Restart::Check(b_round, vote) = b.recv().await? else {
         bail!("expected check")
     };
     assert_eq!(b_round, round);
-    vote.send(true)?;
+    vote.send(Ok(()))?;
     assert!(matches!(a.recv().await?, Restart::Close(id) if id == round));
     assert!(matches!(b.recv().await?, Restart::Close(id) if id == round));
     assert!(state.admit_request().is_none());
@@ -108,7 +127,7 @@ async fn a_managed_restart_requires_every_tab_to_agree_and_disconnect() -> anyho
     tokio::task::yield_now().await;
     assert!(!attempt.is_finished());
     drop(worker);
-    assert!(attempt.await?);
+    assert_eq!(attempt.await?, Ok(()));
     assert!(state.admit_request().is_none());
     Ok(())
 }
