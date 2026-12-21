@@ -335,6 +335,18 @@ async fn watchable_skill_root_paths_exclude_plugin_and_system_roots() {
     assert!(!watchable_paths.contains(&codex_home.path().join("skills/.system").abs()));
 }
 
+// The loader can also discover skills installed outside the temporary profile.
+fn fixture_skills<'a>(
+    skills: &'a [codex_skills::SkillMetadata],
+    codex_home: &TempDir,
+) -> impl Iterator<Item = &'a codex_skills::SkillMetadata> {
+    let root = dunce::canonicalize(codex_home.path()).expect("canonical fixture home");
+    let root = PathUri::from_abs_path(&root.abs());
+    skills
+        .iter()
+        .filter(move |skill| skill.path_to_skills_md.starts_with(&root))
+}
+
 #[tokio::test]
 async fn snapshot_for_config_merges_extension_host_and_legacy_plugin_roots() {
     let codex_home = tempfile::tempdir().expect("tempdir");
@@ -367,10 +379,7 @@ async fn snapshot_for_config_merges_extension_host_and_legacy_plugin_roots() {
             Some(&codex_exec_server::FileSystemEnvironmentAccessor::unrestricted(&LOCAL_FS)),
         )
         .await;
-    let skills = snapshot
-        .outcome()
-        .skills
-        .iter()
+    let skills = fixture_skills(&snapshot.outcome().skills, &codex_home)
         .map(|skill| (skill.name.as_str(), skill.plugin_id.as_deref()))
         .collect::<Vec<_>>();
 
@@ -417,7 +426,9 @@ async fn snapshot_for_config_preserves_host_precedence_for_symlinked_plugin_root
     .await;
 
     assert_eq!(
-        outcome.skills,
+        fixture_skills(&outcome.skills, &codex_home)
+            .cloned()
+            .collect::<Vec<_>>(),
         vec![codex_skills::SkillMetadata {
             name: "sample:search".to_string(),
             description: "shared skill".to_string(),
