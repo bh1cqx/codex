@@ -2917,6 +2917,7 @@ mod tests {
                 thread_id: "thread-1".to_string(),
                 defer_images: false,
                 omit_audio_data: false,
+                omit_errors: false,
                 cursor: None,
                 limit: None,
                 sort_direction: None,
