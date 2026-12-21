@@ -1422,6 +1422,16 @@ function canLinkTurn() {
       ["online", "offline"].includes(client.historyAvailability(thread.id)),
   );
 }
+function turnSearchButton(turnId) {
+  const owner = state.selectedId, account = state.catalogAccount;
+  const search = button("Search this turn", "", () => {
+    if (search.isConnected && state.selectedId === owner && state.catalogAccount === account)
+      searchTurnMessages(turnId);
+  });
+  search.setAttribute("aria-haspopup", "dialog");
+  return search;
+}
+
 function turnLinkButton(turnId) {
   const main = state.mainId,
     owner = state.selectedId,
@@ -5098,6 +5108,7 @@ const {
   checkSearchOwner,
   refreshFinderDates,
   showTurnOutline,
+  searchTurnMessages,
   showWorkingSessions,
 } = installNavigator({
   canShowOutline,
@@ -13448,13 +13459,7 @@ function turnRecapEntry(turn, diff, canFork, linkAccess) {
   const files = diff.files.length;
   const hasChanges = Boolean(files || diff.other.length);
   const entry =
-    commands ||
-    calls ||
-    hasChanges ||
-    failures.length ||
-    elapsed ||
-    canFork ||
-    linkAccess
+    turn.id || commands || calls || hasChanges || failures.length || elapsed || canFork || linkAccess
       ? {
           key: `recap/${turn.id}`,
           version: [turn, canFork, linkAccess],
@@ -13555,6 +13560,7 @@ function renderRecap(
     fork.prepend(icon("fork-icon"));
     row.append(fork);
   }
+  if (turn.id) row.append(turnSearchButton(turn.id));
   if (linkAccess) row.append(turnLinkButton(turn.id));
   if (linkAccess === "connected") {
     const main = state.mainId, owner = state.selectedId, account = state.catalogAccount;
@@ -14414,6 +14420,13 @@ function renderHistory(changedThread) {
         version: turn.id,
         build: () => turnLinkButton(turn.id),
       });
+    if (turn.id && (!finished || retryError || answersOnly)) {
+      entries.push({
+        key: `turn-search/${turn.id}`,
+        version: turn.id,
+        build: () => turnSearchButton(turn.id),
+      });
+    }
     if (finished && !retryError && !answersOnly) {
       const recap = turnRecapEntry(
         turn,
