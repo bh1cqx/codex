@@ -919,6 +919,7 @@ async fn run_worker_with_prepared(
                     thread_id,
                     defer_images: false,
                     omit_audio_data: false,
+                    omit_errors: false,
                     cursor,
                     limit: Some(5),
                     sort_direction: Some(protocol::SortDirection::Desc),

@@ -1952,6 +1952,7 @@ async fn realtime_conversation_stop_emits_closed_notification(
                 thread_id: started.thread_id.clone(),
                 defer_images: false,
                 omit_audio_data: false,
+                omit_errors: false,
                 cursor: None,
                 limit: None,
                 sort_direction: None,
