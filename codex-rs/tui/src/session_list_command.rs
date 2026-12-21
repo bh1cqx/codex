@@ -7,6 +7,7 @@ use std::io;
 use std::ops::ControlFlow;
 
 use crate::app_server_session::AppServerSession;
+use crate::app_server_session::rejects_field;
 use crate::session_archive_commands::SessionArchiveCommandOptions;
 use crate::session_archive_commands::SessionCommand;
 use crate::session_archive_commands::start_app_server_for_session_command;
@@ -488,18 +489,6 @@ fn list_params(
         use_state_db_only: true,
         search_term,
     }
-}
-
-fn rejects_field(error: &color_eyre::Report, field: &str) -> bool {
-    let Some(TypedRequestError::Server { source, .. }) = error.downcast_ref() else {
-        return false;
-    };
-    let reason = source
-        .message
-        .split(", expected")
-        .next()
-        .unwrap_or_default();
-    matches!(source.code, -32600 | -32602) && reason.contains(&format!("unknown field `{field}`"))
 }
 
 fn rejects_range(error: &color_eyre::Report, since: Option<i64>, before: Option<i64>) -> bool {
