@@ -687,31 +687,40 @@ export function sessionTime(seconds) {
     : null;
 }
 
-export function withinUpdateRange(thread, range) {
-  if (range?.updatedSince == null && range?.updatedBefore == null) return true;
-  const updated = sessionTime(thread?.updatedAt);
-  return updated !== null &&
-    (range.updatedSince == null || updated >= range.updatedSince) &&
-    (range.updatedBefore == null || updated < range.updatedBefore);
+export function withinSessionDateRange(thread, range) {
+  if (!range) return true;
+  const created = range.createdSince != null || range.createdBefore != null;
+  const time = sessionTime(created ? thread?.createdAt : thread?.updatedAt);
+  const since = created ? range.createdSince : range.updatedSince;
+  const before = created ? range.createdBefore : range.updatedBefore;
+  if (since == null && before == null) return true;
+  return time !== null && (since == null || time >= since) && (before == null || time < before);
 }
 
-function checkedUpdateRange(range) {
+function checkedSessionDateRange(range) {
   if (range != null && (typeof range !== "object" || Array.isArray(range)))
     throw new Error("Choose a valid update date range.");
-  const updatedSince = range?.updatedSince, updatedBefore = range?.updatedBefore;
-  if (updatedSince == null && updatedBefore == null) return null;
-  if ((updatedSince != null && !Number.isSafeInteger(updatedSince)) ||
-      (updatedBefore != null && !Number.isSafeInteger(updatedBefore)) ||
-      (updatedSince != null && updatedBefore != null && updatedSince > updatedBefore))
-    throw new Error("Choose a valid update date range.");
-  return {
-    ...(updatedSince != null && { updatedSince }),
-    ...(updatedBefore != null && { updatedBefore }),
-  };
+  const created = range?.createdSince != null || range?.createdBefore != null;
+  const start = created ? "createdSince" : "updatedSince";
+  const end = created ? "createdBefore" : "updatedBefore";
+  const since = range?.[start], before = range?.[end];
+  if (since == null && before == null) return null;
+  if ((created && (range.updatedSince != null || range.updatedBefore != null)) ||
+      (since != null && !Number.isSafeInteger(since)) ||
+      (before != null && !Number.isSafeInteger(before)) ||
+      (since != null && before != null && since > before))
+    throw new Error(created ? "Choose a valid creation date range." : "Choose a valid update date range.");
+  return { ...(since != null && { [start]: since }), ...(before != null && { [end]: before }) };
 }
 
-function sameUpdateRange(a, b) {
-  return a?.updatedSince === b?.updatedSince && a?.updatedBefore === b?.updatedBefore;
+function sameSessionDateRange(a, b) {
+  return a?.updatedSince === b?.updatedSince && a?.updatedBefore === b?.updatedBefore &&
+    a?.createdSince === b?.createdSince && a?.createdBefore === b?.createdBefore;
+}
+
+function emptySessionDateRange(range) {
+  return range != null && ((range.updatedSince != null && range.updatedSince === range.updatedBefore) ||
+    (range.createdSince != null && range.createdSince === range.createdBefore));
 }
 
 export function recency(thread) {
@@ -4344,7 +4353,7 @@ export function createAgentClient({
   }
 
   async function readSavedSearchPage(
-    { searchTerm, cursor, sortKey, sourceKinds = NAMED_SOURCES, cwd, gitBranch, updatedSince, updatedBefore },
+    { searchTerm, cursor, sortKey, sourceKinds = NAMED_SOURCES, cwd, gitBranch, updatedSince, updatedBefore, createdSince, createdBefore },
     archived,
     signal,
   ) {
@@ -4365,6 +4374,8 @@ export function createAgentClient({
         ...(gitBranch && { gitBranch }),
         ...(updatedSince != null && { updatedSince }),
         ...(updatedBefore != null && { updatedBefore }),
+        ...(createdSince != null && { createdSince }),
+        ...(createdBefore != null && { createdBefore }),
         currentAccountOnly: true,
         sourceKinds,
         sortKey,
@@ -4441,7 +4452,7 @@ export function createAgentClient({
     return probe.data[0]?.cwd;
   }
 
-  function rejectsUpdateRange(error, range) {
+  function rejectsSessionDateRange(error, range) {
     return range && Object.keys(range).some(field => rejectsFinderField(error, field));
   }
 
@@ -4465,7 +4476,7 @@ export function createAgentClient({
         }, false, signal, true);
       } catch (error) {
         if (gitBranch && rejectsFinderField(error, "gitBranch")) search.rejectsBranch = true;
-        else if (rejectsUpdateRange(error, range)) search.rejectsRange = true;
+        else if (rejectsSessionDateRange(error, range)) search.rejectsRange = true;
         else if (cwd && rejectsFinderField(error, "cwd")) search.rejectsCwd = true;
         else throw error;
         signal.throwIfAborted();
@@ -4494,7 +4505,7 @@ export function createAgentClient({
       source.rows = data.filter(row => (!directory || row?.cwd === directory) &&
         (!search.gitBranch || row?.gitInfo?.branch === search.gitBranch) &&
         savedDirectoryRow(row) && (listing || typeof row.searchSnippet === "string") &&
-        withinUpdateRange(row, search.range) && groups.some(kinds => listedSource(row, kinds)));
+        withinSessionDateRange(row, search.range) && groups.some(kinds => listedSource(row, kinds)));
       if (gitBranch && data.some(row => row?.gitInfo?.branch !== gitBranch)) search.ignoresBranch = true;
       source.cursor = nextCursor;
       if (nextCursor) source.seen.add(nextCursor);
@@ -4553,9 +4564,9 @@ export function createAgentClient({
     }
     const search = savedFinder;
     if (!search || directory !== search.directory || gitBranch !== search.gitBranch || searchTerm !== search.searchTerm ||
-        sortKey !== search.sortKey || !sameUpdateRange(range, search.range) || cursor !== search.cursor)
+        sortKey !== search.sortKey || !sameSessionDateRange(range, search.range) || cursor !== search.cursor)
       throw new Error("Refresh the saved session search.");
-    if (range && range.updatedSince === range.updatedBefore) return { data: [], nextCursor: null };
+    if (emptySessionDateRange(range)) return { data: [], nextCursor: null };
     search.pending ??= savedFinderPage(search).finally(() => { search.pending = null; });
     return search.pending;
   }
@@ -4578,7 +4589,7 @@ export function createAgentClient({
     if (singleThreadId || filePreviewOnly) throw new Error(fixedWindow);
     if (typeof directory !== "string") throw new Error("Choose an archive directory.");
     checkFinderBranch(gitBranch);
-    const range = checkedUpdateRange(bounds);
+    const range = checkedSessionDateRange(bounds);
     const filtered = Boolean(directory || range || gitBranch);
     if (origin.cursor != null && !gitBranch && archiveFilter?.gitBranch)
       throw new Error("Refresh the archive for these filters.");
@@ -4590,9 +4601,9 @@ export function createAgentClient({
     } else if (!filtered && archiveFilter) closeArchived();
     const scoped = archiveFilter;
     if (filtered && (!scoped || directory !== scoped.directory || gitBranch !== scoped.gitBranch || origin.cursor !== scoped.cursor ||
-        origin.searchTerm !== scoped.searchTerm || origin.sortKey !== scoped.sortKey || !sameUpdateRange(range, scoped.range)))
+        origin.searchTerm !== scoped.searchTerm || origin.sortKey !== scoped.sortKey || !sameSessionDateRange(range, scoped.range)))
       throw new Error("Refresh the archive for these filters.");
-    if (range && range.updatedSince === range.updatedBefore) return { data: [], nextCursor: null };
+    if (emptySessionDateRange(range)) return { data: [], nextCursor: null };
     if (!scoped) return readArchivePage(origin, null);
     scoped.pending ??= readArchivePage(origin, scoped)
       .finally(() => { scoped.pending = null; });
@@ -4627,7 +4638,7 @@ export function createAgentClient({
           page = await archivePage(wire, undefined, signal);
         } catch (error) {
           if (gitBranch && rejectsFinderField(error, "gitBranch")) scoped.rejectsBranch = true;
-          else if (rejectsUpdateRange(error, range)) scoped.rejectsRange = true;
+          else if (rejectsSessionDateRange(error, range)) scoped.rejectsRange = true;
           else if (cwd && rejectsFinderField(error, "cwd")) scoped.unscoped = true;
           else throw error;
           check();
@@ -4664,7 +4675,7 @@ export function createAgentClient({
         const data = page.data.filter(row => row && !removed.has(row.id) &&
           (!scoped || (archivedRow(row) && (!directory || row.cwd === directory) &&
             (!scoped.gitBranch || row.gitInfo?.branch === scoped.gitBranch) &&
-            withinUpdateRange(row, scoped.range))));
+            withinSessionDateRange(row, scoped.range))));
         if (gitBranch && page.data.some(row => row?.gitInfo?.branch !== gitBranch)) scoped.ignoresBranch = true;
         // A branch page can span native pages. Preview replays the page that supplied each row.
         for (const row of data) pending.push({ row, wire });
@@ -4739,7 +4750,7 @@ export function createAgentClient({
         throw new Error("Codex returned an invalid archive membership page.");
       const member = page.data.find(row => row?.id === threadId && archivedRow(row));
       if (!member || (visit.directory && member.cwd !== visit.directory) ||
-          (visit.gitBranch && member.gitInfo?.branch !== visit.gitBranch) || !withinUpdateRange(member, visit.range)) {
+          (visit.gitBranch && member.gitInfo?.branch !== visit.gitBranch) || !withinSessionDateRange(member, visit.range)) {
         forgetArchived(threadId);
         throw archiveUnavailable();
       }
@@ -11992,7 +12003,7 @@ export function createAgentClient({
     },
     async searchSessions(searchTerm, cursor = null, sortKey = "recency_at", directory = "", bounds, gitBranch) {
       savedSearchRenames ??= new Map();
-      const range = checkedUpdateRange(bounds);
+      const range = checkedSessionDateRange(bounds);
       if (directory || range || gitBranch != null) return readSavedFinder(searchTerm, cursor, sortKey, directory, range, gitBranch);
       if (cursor !== null && savedFinder?.gitBranch) throw new Error("Refresh the saved session search.");
       if (cursor === null && savedFinder?.gitBranch) {
@@ -12003,7 +12014,7 @@ export function createAgentClient({
     },
     async listSavedSessions(cursor = null, sortKey = "recency_at", directory = "", bounds, gitBranch) {
       savedSearchRenames ??= new Map();
-      return readSavedFinder(undefined, cursor, sortKey, directory, checkedUpdateRange(bounds), gitBranch);
+      return readSavedFinder(undefined, cursor, sortKey, directory, checkedSessionDateRange(bounds), gitBranch);
     },
     async listTmuxSessions() {
       const { sessions } = await request("web/tmux/list", {});
