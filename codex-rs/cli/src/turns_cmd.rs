@@ -4,11 +4,15 @@ use crate::SessionArchiveCommand;
 use crate::history_output::HistoryOutput;
 use crate::history_output::HistoryOutputOptions;
 use crate::history_output::write_markdown;
+use crate::sessions_cmd::TimeBound;
+use crate::sessions_cmd::parse_time_bound;
 use crate::sessions_cmd::single_line;
+use crate::sessions_cmd::time_range;
 use crate::sessions_cmd::utc_timestamp;
 use clap::Args;
 use codex_app_server_protocol::SortDirection;
 use codex_app_server_protocol::TurnStatus;
+use codex_tui::SavedTurnFilter;
 use codex_tui::SavedTurnRow;
 use codex_tui::SessionArchiveCommandOptions;
 use std::io;
@@ -35,6 +39,14 @@ pub(super) struct ListOptions {
     /// Include matching outcomes. Repeat to include several.
     #[arg(long, value_name = "STATUS", value_parser = status_parser())]
     status: Vec<TurnStatus>,
+
+    /// Include turns started at or after a UTC date or an RFC 3339 timestamp.
+    #[arg(long, value_name = "WHEN", value_parser = parse_time_bound)]
+    since: Option<TimeBound>,
+
+    /// Include turns started before a UTC date or an RFC 3339 timestamp.
+    #[arg(long, value_name = "WHEN", value_parser = parse_time_bound)]
+    before: Option<TimeBound>,
 
     /// Write the Nth matching turn as Markdown, counting from 1 in list order.
     #[arg(long, value_name = "N", conflicts_with_all = ["limit", "all", "json", "jsonl"])]
@@ -75,22 +87,27 @@ pub(super) async fn run(
     list: ListOptions,
     options: SessionArchiveCommandOptions,
 ) -> anyhow::Result<()> {
+    let filter = SavedTurnFilter {
+        statuses: &list.status,
+        started: time_range(list.since, list.before)?,
+    };
     let direction = if list.oldest_first {
         SortDirection::Asc
     } else {
         SortDirection::Desc
     };
     if let Some(number) = list.export {
-        let markdown =
-            codex_tui::export_saved_turn_number(target, direction, &list.status, number, options)
-                .await
-                .map_err(|err| anyhow::anyhow!("{err:#}"))?;
+        let markdown = codex_tui::export_filtered_saved_turn_number(
+            target, direction, filter, number, options,
+        )
+        .await
+        .map_err(|err| anyhow::anyhow!("{err:#}"))?;
         return Ok(write_markdown(io::stdout().lock(), &markdown)?);
     }
     let numbered = io::stdout().is_terminal();
     let limit = list.output.limit();
     let mut output = HistoryOutput::new(list.output);
-    codex_tui::visit_saved_turns(target, direction, &list.status, limit, options, |row| {
+    codex_tui::visit_filtered_saved_turns(target, direction, filter, limit, options, |row| {
         output.write(row, |out, row, number| {
             write_table_row(out, row, number, numbered)
         })
@@ -187,7 +204,7 @@ mod tests {
     }
 
     #[test]
-    fn numbered_export_accepts_status_and_sort_order() {
+    fn numbered_export_accepts_status_start_range_and_sort_order() {
         let cli = MultitoolCli::try_parse_from([
             "codex",
             "turns",
@@ -197,12 +214,18 @@ mod tests {
             "--oldest-first",
             "--export",
             "26",
+            "--since",
+            "1970-01-01T01:00:00.5+01:00",
+            "--before",
+            "1970-01-02",
         ])
         .unwrap();
         let Some(Subcommand::Turns(cmd)) = cli.subcommand else {
             panic!("expected turns")
         };
         assert_eq!(cmd.list.export.map(NonZeroUsize::get), Some(26));
+        let started = time_range(cmd.list.since, cmd.list.before).unwrap();
+        assert_eq!((started.since, started.before), (Some(1), Some(86_400)));
         assert_eq!(cmd.list.status, [TurnStatus::Failed]);
         assert!(cmd.list.oldest_first);
     }
