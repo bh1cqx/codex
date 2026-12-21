@@ -21,6 +21,7 @@ fn changes() -> Vec<FileUpdateChange> {
     vec![
         added_file_change("a-added.txt", "alpha\nbeta\ngamma\ndelta\n"),
         FileUpdateChange {
+            applied_order: None,
             path: "m-updated.txt".to_string(),
             path_uri: None,
             kind: PatchChangeKind::Update {
@@ -30,6 +31,7 @@ fn changes() -> Vec<FileUpdateChange> {
             diff: "@@ -1 +1 @@\n-old\n+new\n".to_string(),
         },
         FileUpdateChange {
+            applied_order: None,
             path: "z-deleted.txt".to_string(),
             path_uri: None,
             kind: PatchChangeKind::Delete,

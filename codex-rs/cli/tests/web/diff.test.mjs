@@ -213,6 +213,54 @@ rename to "new \303\251"
   assert.equal(moveOnly.path, "new");
 });
 
+test("a native saved completion distinguishes a chained move from moving its existing midpoint out first", () => {
+  const moved = (from, to, order) => ({ ...change(from, "update", "@@ -1 +1 @@\n-before\n+after\n", to), appliedOrder: order });
+  for (const reverse of [false, true]) {
+    const a = moved("z-old", "mid", reverse ? 1 : 0), b = moved("mid", "dst", reverse ? 0 : 1);
+    const t = turn("t", [b, a]);
+    let files = sessionDiff([t], cwd).files;
+    assert.deepEqual(files.map(f => f.path), reverse ? ["dst", "mid"] : ["dst"]);
+    assert.deepEqual(files[0].aliases, reverse ? ["mid","dst"] : ["z-old","mid","dst"]);
+    if (!reverse) {
+      t.items.push(recordedChange(change("mid","add","new occupant"),"replacement"));
+      files = sessionDiff([t],cwd).files;
+      assert.deepEqual(files.map(f => f.patches.map(p => p.itemId)), [["item-t","item-t"],["item-replacement"]]);
+    }
+  }
+});
+
+test("a partial aggregate leaves the applied order of uncovered moves intact", () => {
+  const first = {...change("z-old","update","first","mid"), appliedOrder:1};
+  const last = {...change("mid","update","last","dst"), appliedOrder:2};
+  const unrelated = {...change("outside","update","excluded"), appliedOrder:0};
+  const aggregate = patch("outside", "@@ -1 +1 @@\n-old\n+new\n");
+  const { files } = sessionDiff([turn("t", [last,unrelated,first], aggregate)],cwd);
+  assert.deepEqual(files.map(f=>[f.path,f.patches.map(p=>p.text)]), [["outside",[aggregate]],["dst",["first","last"]]]);
+});
+
+test("unordered moves do not borrow a different occupant, ambiguous input, or a cyclic destination", () => {
+  const move = (from, to, ids = "") => change(from, "update",
+    ids ? `diff --git a/${from} b/${to}\nindex ${ids}\n@@ -1 +1 @@\n-old\n+new\n` : "", to);
+  const history = (moves, before = []) => sessionDiff([...before, turn("moves", moves)], cwd).files
+    .map(f => [f.path, f.patches.map(p => [p.oldPath,p.newPath])]).sort();
+  for (const [first,last] of [
+    [move("a","b","aaaaaaa..bbbbbbb"),move("b","c","ddddddd..ccccccc")],
+    [move("a","b","aaaaaaa..bbbbbbb"),move("b","c","bbbbbbb..ccccccc")],
+    [move("a","b","aaaaaaa..aaaaaaa"),move("b","c","aaaaaaa..aaaaaaa")],
+    [move("a","b"),move("b","c")],
+  ]) {
+    for (const moves of [[first,last],[last,first]])
+      assert.deepEqual(history(moves), [["b",[["a","b"]]],["c",[["b","c"]]]]);
+  }
+  const a = move("a","b","1111111..2222222"), b = move("b","a","2222222..1111111");
+  for (const moves of [[a,b],[b,a]])
+    assert.deepEqual(history(moves), [["a",[["b","a"]]],["b",[["a","b"]]]]);
+  const past = turn("already here", [change("b","add","previous b")]);
+  assert.deepEqual(history([a, move("b","c","2222222..3333333")], [past]), [
+    ["b",[["a","b"]]],["c",[[null,"b"],["b","c"]]],
+  ]);
+});
+
 test("one aggregate rename covers its intermediate moves even in source path order", () => {
   const aggregate = movedPatch("start", "finish");
   const moves = [["a", "b"], ["b", "finish"], ["start", "a"]].map(([from, to]) => ({
