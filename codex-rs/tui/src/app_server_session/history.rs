@@ -801,6 +801,7 @@ impl AppServerSession {
                         defer_images: false,
                         omit_audio_data: false,
                         omit_errors,
+                        error_filter: None,
                         cursor,
                         limit: Some(limit),
                         sort_direction: Some(direction),
