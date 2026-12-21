@@ -856,6 +856,8 @@ async fn thread_search_occurrences_reads_paginated_projection() -> Result<()> {
         cursor: None,
         limit: Some(3),
     };
+    let first_hits = data.clone();
+    let reverse_params = count_params.clone();
     let counted: ThreadSearchOccurrencesCountResponse = mcp
         .request(|request_id| ClientRequest::ThreadSearchOccurrencesCount {
             request_id,
@@ -952,6 +954,34 @@ async fn thread_search_occurrences_reads_paginated_projection() -> Result<()> {
         .await?;
     let answer: ThreadSearchOccurrencesResponse =
         timeout(DEFAULT_READ_TIMEOUT, mcp.read_response(request_id)).await??;
+    let mut cursor = None;
+    let mut reversed = Vec::new();
+    loop {
+        let page: ThreadSearchOccurrencesResponse = mcp
+            .request(|request_id| ClientRequest::ThreadSearchOccurrencesReverse {
+                request_id,
+                params: ThreadSearchOccurrencesParams {
+                    cursor,
+                    limit: Some(2),
+                    ..reverse_params.clone()
+                },
+            })
+            .await?;
+        reversed.extend(page.data);
+        cursor = page.next_cursor;
+        if cursor.is_none() {
+            break;
+        }
+    }
+    assert_eq!(
+        reversed,
+        first_hits
+            .into_iter()
+            .chain(data.iter().cloned())
+            .rev()
+            .collect::<Vec<_>>()
+    );
+
     assert_eq!(answer.data, vec![data[2].clone()]);
     assert_eq!(answer.next_cursor, None);
 
