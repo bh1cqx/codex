@@ -2,6 +2,7 @@
 
 use std::collections::HashMap;
 use std::collections::HashSet;
+use std::collections::VecDeque;
 use std::io;
 use std::num::NonZeroUsize;
 use std::ops::ControlFlow;
@@ -14,6 +15,7 @@ use crate::session_archive_commands::SessionCommand;
 use crate::session_archive_commands::start_app_server_for_session_command;
 use codex_app_server_client::TypedRequestError;
 use codex_app_server_protocol::ClientRequest;
+use codex_app_server_protocol::SortDirection;
 use codex_app_server_protocol::Thread;
 use codex_app_server_protocol::ThreadHistoryMode;
 use codex_app_server_protocol::ThreadItemEntry;
@@ -30,22 +32,26 @@ use color_eyre::eyre::WrapErr;
 use color_eyre::eyre::bail;
 use color_eyre::eyre::ensure;
 use serde::Deserialize;
+use sha2::Digest;
+use sha2::Sha256;
 
-/// Visit visible message occurrences in chronological order. The limit counts matching authors.
+/// Visit visible message occurrences in the requested order. The limit counts matching authors.
 pub async fn visit_saved_occurrences(
     target: &str,
     search_term: &str,
     role: Option<ThreadSearchRole>,
+    direction: SortDirection,
     limit: Option<usize>,
     options: SessionArchiveCommandOptions,
     visit: impl FnMut(ThreadSearchOccurrence) -> io::Result<ControlFlow<()>>,
 ) -> Result<()> {
     let (mut server, thread) = open_search(target, search_term, options).await?;
-    read_pages(
+    ordered_pages(
         &mut server,
         &thread.id,
         search_term,
         role,
+        direction,
         limit.unwrap_or(usize::MAX),
         thread.history_mode,
         visit,
@@ -79,6 +85,7 @@ pub async fn export_saved_occurrence(
     target: &str,
     search_term: &str,
     role: Option<ThreadSearchRole>,
+    direction: SortDirection,
     ordinal: NonZeroUsize,
     options: SessionArchiveCommandOptions,
 ) -> Result<String> {
@@ -88,6 +95,7 @@ pub async fn export_saved_occurrence(
         &thread,
         search_term,
         role,
+        direction,
         ordinal,
     )
     .await
@@ -115,15 +123,17 @@ pub(super) async fn nth_occurrence(
     thread: &Thread,
     search_term: &str,
     role: Option<ThreadSearchRole>,
+    direction: SortDirection,
     ordinal: NonZeroUsize,
 ) -> Result<ThreadSearchOccurrence> {
     let mut count = 0;
     let mut selected = None;
-    read_pages(
+    ordered_pages(
         server,
         &thread.id,
         search_term,
         role,
+        direction,
         ordinal.get(),
         thread.history_mode,
         |hit| {
@@ -140,11 +150,102 @@ pub(super) async fn nth_occurrence(
     })
 }
 
-async fn read_pages(
+async fn ordered_pages(
     server: &mut AppServerSession,
     thread_id: &str,
     search_term: &str,
     role: Option<ThreadSearchRole>,
+    direction: SortDirection,
+    maximum: usize,
+    mode: ThreadHistoryMode,
+    mut visit: impl FnMut(ThreadSearchOccurrence) -> io::Result<ControlFlow<()>>,
+) -> Result<usize> {
+    if direction == SortDirection::Asc {
+        return stream_pages(
+            server,
+            thread_id,
+            search_term,
+            role,
+            direction,
+            maximum,
+            mode,
+            visit,
+        )
+        .await;
+    }
+
+    let mut reported = 0;
+    let mut prefix = Sha256::new();
+    let result = stream_pages(
+        server,
+        thread_id,
+        search_term,
+        role,
+        direction,
+        maximum,
+        mode,
+        |hit| {
+            serde_json::to_writer(&mut prefix, &hit)?;
+            reported += 1;
+            visit(hit)
+        },
+    )
+    .await;
+    match result {
+        Err(ref error)
+            if matches!(
+                error.downcast_ref::<TypedRequestError>(),
+                Some(error @ TypedRequestError::Server { method, .. })
+                    if method == "thread/searchOccurrences/reverse"
+                        && (is_method_not_found(error) || (role.is_some() && rejects_field(error, "role")))
+            ) => {}
+        result => return result,
+    }
+
+    // Older servers list oldest first. Keep only the requested tail until the scan is complete.
+    let mut tail = VecDeque::new();
+    stream_pages(
+        server,
+        thread_id,
+        search_term,
+        role,
+        SortDirection::Asc,
+        usize::MAX,
+        mode,
+        |hit| {
+            if tail.len() == maximum {
+                tail.pop_front();
+            }
+            tail.push_back(hit);
+            Ok(ControlFlow::Continue(()))
+        },
+    )
+    .await?;
+
+    // A server can lose reverse paging between requests. Verify any rows already written.
+    let mut replay = Sha256::new();
+    for hit in tail.iter().rev().take(reported) {
+        serde_json::to_writer(&mut replay, hit)?;
+    }
+    ensure!(
+        tail.len() >= reported && replay.finalize() == prefix.finalize(),
+        "The saved search results changed while reading them. Search again."
+    );
+    for hit in tail.into_iter().rev().skip(reported) {
+        reported += 1;
+        if visit(hit)?.is_break() {
+            break;
+        }
+    }
+    Ok(reported)
+}
+
+async fn stream_pages(
+    server: &mut AppServerSession,
+    thread_id: &str,
+    search_term: &str,
+    role: Option<ThreadSearchRole>,
+    direction: SortDirection,
     maximum: usize,
     mode: ThreadHistoryMode,
     mut visit: impl FnMut(ThreadSearchOccurrence) -> io::Result<ControlFlow<()>>,
@@ -161,20 +262,23 @@ async fn read_pages(
         } else {
             remaining.min(100) as u32
         };
+        let params = ThreadSearchOccurrencesParams {
+            thread_id: thread_id.to_owned(),
+            search_term: search_term.to_owned(),
+            role: request_role,
+            cursor: cursor.clone(),
+            limit: Some(limit),
+        };
+        let request_id = server.next_request_id();
+        let request = match direction {
+            SortDirection::Asc => ClientRequest::ThreadSearchOccurrences { request_id, params },
+            SortDirection::Desc => {
+                ClientRequest::ThreadSearchOccurrencesReverse { request_id, params }
+            }
+        };
         let response = server
             .request_handle()
-            .request_typed::<ThreadSearchOccurrencesResponse>(
-                ClientRequest::ThreadSearchOccurrences {
-                    request_id: server.next_request_id(),
-                    params: ThreadSearchOccurrencesParams {
-                        thread_id: thread_id.to_owned(),
-                        search_term: search_term.to_owned(),
-                        role: request_role,
-                        cursor: cursor.clone(),
-                        limit: Some(limit),
-                    },
-                },
-            )
+            .request_typed::<ThreadSearchOccurrencesResponse>(request)
             .await;
         let mut page = match response {
             Err(error)
@@ -184,7 +288,7 @@ async fn read_pages(
                 filter_locally = true;
                 continue;
             }
-            Err(error) if is_method_not_found(&error) => {
+            Err(error) if direction == SortDirection::Asc && is_method_not_found(&error) => {
                 bail!(
                     "The selected server does not support message search for this saved conversation (thread/searchOccurrences)."
                 );
@@ -271,9 +375,16 @@ async fn count_pages(
                     || (role.is_some() && rejects_field(&error, "role")) =>
             {
                 // Replay with the listing method's own cursor and author checks.
-                return read_pages(server, thread_id, search_term, role, maximum, mode, |_| {
-                    Ok(ControlFlow::Continue(()))
-                })
+                return stream_pages(
+                    server,
+                    thread_id,
+                    search_term,
+                    role,
+                    SortDirection::Asc,
+                    maximum,
+                    mode,
+                    |_| Ok(ControlFlow::Continue(())),
+                )
                 .await;
             }
             result => {
