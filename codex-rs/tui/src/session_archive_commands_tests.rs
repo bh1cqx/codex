@@ -677,6 +677,7 @@ async fn export_one_turn_scans_headers_and_reads_only_the_selected_body() -> col
         let mut items = 0;
         let mut full_reads = 0;
         let mut exports = 0;
+        let mut short_prefixes = 0;
         while let Some(request) = requests.recv().await {
             let CloudOperation::Request(rpc) = request.operation else {
                 panic!("expected read");
@@ -693,7 +694,7 @@ async fn export_one_turn_scans_headers_and_reads_only_the_selected_body() -> col
                 ClientRequest::ThreadTurnsList { params, .. } => {
                     assert_eq!(params.sort_direction, Some(SortDirection::Desc));
                     let names = [
-                        "newest", "second", "chosen", "oldest", "repeated", "repeated",
+                        "newest", "second", "third", "chosen", "oldest", "repeated", "repeated",
                     ];
                     let start = params
                         .cursor
@@ -703,14 +704,20 @@ async fn export_one_turn_scans_headers_and_reads_only_the_selected_body() -> col
                         .unwrap();
                     let count = usize::try_from(params.limit.unwrap()).unwrap();
                     if params.items_view == Some(TurnItemsView::Full) {
-                        assert_eq!((exports, start, count), (2, 2, 1));
+                        assert_eq!((exports, start, count), (2, 3, 1));
                         full_reads += 1;
                         let reply = json!({"data":[{"id":"chosen","status":"completed","items":[
                             {"type":"agentMessage","id":"reply","text":"Compatibility answer."}]}]});
                         request.response.send(Ok(Ok(reply))).unwrap();
                         continue;
                     }
-                    let end = names.len().min(start + count);
+                    let delivered = if start == 1 && count == 2 {
+                        short_prefixes += 1;
+                        1
+                    } else {
+                        count
+                    };
+                    let end = names.len().min(start + delivered);
                     assert_eq!(params.items_view, Some(TurnItemsView::NotLoaded));
                     let data: Vec<_> = names[start..end].iter().map(|turn|
                         json!({"id":turn,"status":"completed","items":[],"itemsView":"notLoaded"})
@@ -764,6 +771,7 @@ async fn export_one_turn_scans_headers_and_reads_only_the_selected_body() -> col
         }
         assert_eq!(items, 3);
         assert_eq!(full_reads, 1);
+        assert_eq!(short_prefixes, 4);
     });
     for (attempt, turn) in [
         "chosen", "chosen", "chosen", "chosen", "missing", "repeated",

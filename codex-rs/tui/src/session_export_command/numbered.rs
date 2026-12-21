@@ -1,4 +1,5 @@
 //! Select one saved turn by its position among the requested outcomes.
+use super::cursor_after_headers;
 use super::full_legacy_turns;
 use super::history_boundary;
 use super::same_history_build;
@@ -84,7 +85,8 @@ async fn export_numbered(
     same_build: bool,
 ) -> Result<String> {
     let id = ThreadId::from_string(&thread.id).wrap_err("invalid saved session ID")?;
-    let legacy = thread.history_mode == ThreadHistoryMode::Legacy;
+    let mode = thread.history_mode;
+    let legacy = mode == ThreadHistoryMode::Legacy;
     let active = matches!(thread.status, ThreadStatus::Active { .. });
     let raw = show_raw_reasoning(server, thread).await?;
     // Old legacy cursors can resolve a duplicate ID to the wrong attempt.
@@ -106,13 +108,12 @@ async fn export_numbered(
     let (turns, index) = if let Some(boundary) = boundary {
         let revision = boundary.page.items_revision.as_deref();
         let Some((row, anchor)) =
-            numbered_header(server, id, direction, filter, ordinal, legacy, revision).await?
+            numbered_header(server, id, direction, filter, ordinal, mode, revision).await?
         else {
             ensure!(history_boundary(server, id).await? == boundary, CHANGED);
             return Err(eyre!("No saved turn matches number {ordinal}."));
         };
-        let (turns, index) =
-            turn_at_cursor(server, id, thread.history_mode, &anchor, &row.id, &boundary).await?;
+        let (turns, index) = turn_at_cursor(server, id, mode, &anchor, &row.id, &boundary).await?;
         ensure!(row.matches(&turns[index]), CHANGED);
         if boundary.has_review_history != Some(false) {
             // Review/retry context already required the whole sequence. Confirm the ordinal in that sequence.
@@ -124,7 +125,7 @@ async fn export_numbered(
         if active || revision.is_none() {
             // A live turn's outcome can change without changing the stored items revision.
             let (current, position) =
-                numbered_header(server, id, direction, filter, ordinal, legacy, revision)
+                numbered_header(server, id, direction, filter, ordinal, mode, revision)
                     .await?
                     .ok_or_else(|| eyre!(CHANGED))?;
             ensure!(
@@ -156,7 +157,7 @@ async fn numbered_header(
     direction: SortDirection,
     filter: SavedTurnFilter<'_>,
     ordinal: NonZeroUsize,
-    legacy: bool,
+    mode: ThreadHistoryMode,
     expected_revision: Option<&str>,
 ) -> Result<Option<(SavedTurnRow, String)>> {
     let mut selected = None;
@@ -173,7 +174,7 @@ async fn numbered_header(
         server,
         id,
         direction,
-        legacy,
+        mode,
         /*same_build*/ true,
         &mut output,
     )
@@ -199,16 +200,17 @@ async fn numbered_header(
             anchor
         }
         None => {
-            selected_cursor(
+            let start = cursor_after_headers(
                 server,
                 id,
+                mode,
                 direction,
                 cursor,
                 offset,
-                &row,
                 revision.as_deref(),
             )
-            .await?
+            .await?;
+            selected_cursor(server, id, direction, start, &row, revision.as_deref()).await?
         }
     };
     Ok(Some((row, anchor)))
@@ -245,33 +247,10 @@ async fn selected_cursor(
     server: &mut AppServerSession,
     id: ThreadId,
     direction: SortDirection,
-    cursor: Option<String>,
-    offset: usize,
+    start: Option<String>,
     row: &SavedTurnRow,
     revision: Option<&str>,
 ) -> Result<String> {
-    let start = if offset == 0 {
-        cursor
-    } else {
-        let page: ThreadTurnsListPage<Vec<SavedTurnRow>> = server
-            .read_turns_page_in_order(
-                id,
-                cursor.clone(),
-                u32::try_from(offset)?,
-                TurnItemsView::NotLoaded,
-                direction,
-            )
-            .await?;
-        ensure!(
-            page.data.len() == offset && page.items_revision.as_deref() == revision,
-            CHANGED
-        );
-        Some(
-            page.next_cursor
-                .filter(|next| !next.is_empty() && Some(next) != cursor.as_ref())
-                .ok_or_else(|| eyre!(CHANGED))?,
-        )
-    };
     let selected: ThreadTurnsListPage<Vec<Turn>> = server
         .read_turns_page_in_order(id, start, 1, TurnItemsView::NotLoaded, direction)
         .await?;
@@ -395,7 +374,14 @@ mod tests {
                             } else {
                                 (0..=start).rev().collect()
                             };
-                            let len = ordered.len().min(params.limit.unwrap() as usize);
+                            let mut len = ordered.len().min(params.limit.unwrap() as usize);
+                            // Replaying the header prefix can require several shorter pages.
+                            if change == Change::None
+                                && params.items_view == Some(TurnItemsView::NotLoaded)
+                                && params.limit == Some(3)
+                            {
+                                len = 1;
+                            }
                             assert!(len > 0);
                             let view = params.items_view.unwrap();
                             let latest = !asc && params.cursor.is_none() && params.limit == Some(1);
@@ -482,6 +468,62 @@ mod tests {
                 );
             }
             worker.await?;
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn replayed_header_prefix_rejects_changed_or_nonprogressing_pages() -> Result<()> {
+        for final_page in [
+            json!({"data":[],"nextCursor":"third","itemsRevision":"stable"}),
+            json!({"data":[{}],"nextCursor":null,"itemsRevision":"stable"}),
+            json!({"data":[{}],"nextCursor":"first","itemsRevision":"stable"}),
+            json!({"data":[{}],"nextCursor":"third","itemsRevision":"changed"}),
+            json!({"data":[{},{}],"nextCursor":"third","itemsRevision":"stable"}),
+        ] {
+            let (client, mut requests, _events) = CloudClient::channel(1);
+            let mut server = AppServerSession::new(
+                crate::backend_id::BackendId::new(),
+                AppServerClient::Cloud(client),
+                ThreadParamsMode::Remote,
+            );
+            let id = ThreadId::new();
+            let peer = tokio::spawn(async move {
+                for (cursor, limit, page) in [
+                    (
+                        "first",
+                        2,
+                        json!({"data":[{}],"nextCursor":"second","itemsRevision":"stable"}),
+                    ),
+                    ("second", 1, final_page),
+                ] {
+                    let req = requests.recv().await.unwrap();
+                    let CloudOperation::Request(call) = req.operation else {
+                        panic!("expected request")
+                    };
+                    let ClientRequest::ThreadTurnsList { params, .. } = *call else {
+                        panic!("expected turn headers")
+                    };
+                    assert_eq!(params.thread_id, id.to_string());
+                    assert_eq!(params.cursor.as_deref(), Some(cursor));
+                    assert_eq!(params.limit, Some(limit));
+                    assert_eq!(params.sort_direction, Some(SortDirection::Asc));
+                    assert_eq!(params.items_view, Some(TurnItemsView::NotLoaded));
+                    req.response.send(Ok(Ok(page))).unwrap();
+                }
+            });
+            let result = cursor_after_headers(
+                &mut server,
+                id,
+                ThreadHistoryMode::Paginated,
+                SortDirection::Asc,
+                Some("first".into()),
+                2,
+                Some("stable"),
+            )
+            .await;
+            assert!(result.is_err());
+            peer.await?;
         }
         Ok(())
     }
