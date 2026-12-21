@@ -776,6 +776,9 @@ pub struct TimelinePage {
 pub struct SearchThreadOccurrencesParams {
     /// Thread id to search.
     pub thread_id: ThreadId,
+    /// Match only visible turns with this exact ID.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub turn_id: Option<String>,
     /// Case-insensitive literal substring to find.
     pub search_term: String,
     /// Optional author of the matching messages.
@@ -810,6 +813,9 @@ pub struct StoredThreadOccurrence {
 /// A page of visible message occurrences within one stored thread.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct ThreadOccurrenceSearchPage {
+    /// Exact turn filter applied by the store.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub applied_turn_id: Option<String>,
     pub items: Vec<StoredThreadOccurrence>,
     pub next_cursor: Option<String>,
 }
@@ -817,6 +823,8 @@ pub struct ThreadOccurrenceSearchPage {
 /// Number of visible occurrences on one search page and its continuation.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ThreadOccurrenceCountPage {
+    /// Exact turn filter applied by the store.
+    pub applied_turn_id: Option<String>,
     pub count: usize,
     pub next_cursor: Option<String>,
 }
