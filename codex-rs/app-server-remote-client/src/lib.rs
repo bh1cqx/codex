@@ -93,6 +93,17 @@ impl From<InProcessServerEvent> for AppServerEvent {
     }
 }
 
+#[derive(Debug)]
+struct ResponseTooLarge(String);
+
+impl fmt::Display for ResponseTooLarge {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl Error for ResponseTooLarge {}
+
 /// Layered error for typed app-server requests.
 ///
 /// This keeps transport failures, server-side JSON-RPC failures, and response
@@ -112,6 +123,13 @@ pub enum TypedRequestError {
         method: String,
         source: serde_json::Error,
     },
+}
+
+impl TypedRequestError {
+    /// The remote connection closed after an incoming message exceeded its size limit.
+    pub fn is_response_too_large(&self) -> bool {
+        matches!(self, Self::Transport { source, .. } if source.get_ref().is_some_and(|error| error.is::<ResponseTooLarge>()))
+    }
 }
 
 impl fmt::Display for TypedRequestError {
