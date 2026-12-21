@@ -14,6 +14,8 @@ use std::collections::BTreeSet;
 use std::path::Component;
 use std::path::Path;
 use std::path::PathBuf;
+#[cfg(unix)]
+use std::sync::Arc;
 use std::time::Duration;
 use std::time::Instant;
 use tokio::io::AsyncReadExt;
@@ -21,6 +23,9 @@ use tokio::process::Command;
 
 #[path = "worktree_conversions.rs"]
 mod conversions;
+#[cfg(unix)]
+#[path = "worktree_renames.rs"]
+mod renames;
 
 const TIME_LIMIT: Duration = Duration::from_secs(12);
 const FILE_BYTES: usize = 1024 * 1024;
@@ -1113,13 +1118,12 @@ mod live {
     }
 }
 
-fn quoted(prefix: &str, name: &str) -> String {
-    let raw = format!("{prefix}/{name}");
+fn quoted(raw: &str) -> String {
     if raw
         .bytes()
         .all(|c| c.is_ascii_graphic() && !matches!(c, b'"' | b'\\'))
     {
-        return raw;
+        return raw.to_owned();
     }
     let mut out = String::from("\"");
     for byte in raw.bytes() {
@@ -1158,25 +1162,55 @@ async fn contents(git: &Git, root: &Path, version: &FileVersion) -> Result<Optio
         }
     }
 }
-async fn patch(
+#[cfg(unix)]
+struct Patch {
+    name: String,
+    old_mode: Option<u32>,
+    new_mode: Option<u32>,
+    old_data: Option<Arc<[u8]>>,
+    new_data: Option<Vec<u8>>,
+    reason: Option<String>,
+    raw_filter: bool,
+    object: Option<String>,
+    rename: Option<(String, u8)>,
+}
+
+#[cfg(unix)]
+enum Prepared {
+    Unchanged,
+    Changed(Patch),
+    Omitted(String),
+}
+
+#[cfg(unix)]
+async fn prepare_patch(
     git: &Git,
+    old_blobs: &mut BTreeMap<String, Option<Arc<[u8]>>>,
     root: &Path,
     name: &str,
     old: Option<&Entry>,
     new: Option<&FileVersion>,
     staged: Option<&Entry>,
     conversions: &conversions::Settings,
-) -> Result<Option<(String, Option<String>)>> {
+) -> Result<Prepared> {
     if let (Some(a), Some(b)) = (old, new)
         && a.mode == b.mode
         && matches!(&b.content,Content::Blob(id)|Content::Link(id) if id==&a.oid)
     {
-        return Ok(None);
+        return Ok(Prepared::Unchanged);
     }
-    let old_data = if let Some(e) = old {
-        contents(git, root, &from_entry(e)).await?
-    } else {
-        Some(Vec::new())
+    let old_data = match old {
+        Some(e) if new.is_none() && e.mode != 0o160000 => {
+            if let Some(cached) = old_blobs.get(&e.oid) {
+                cached.clone()
+            } else {
+                let bytes = contents(git, root, &from_entry(e)).await?.map(Arc::from);
+                old_blobs.insert(e.oid.clone(), bytes.clone());
+                bytes
+            }
+        }
+        Some(e) => contents(git, root, &from_entry(e)).await?.map(Arc::from),
+        None => Some(Arc::from([])),
     };
     let mut new_data = if let Some(e) = new {
         contents(git, root, e).await?
@@ -1191,68 +1225,102 @@ async fn patch(
             .await
             .is_err()
     {
-        return Ok(Some((
-            String::new(),
-            Some(format!(
-                "Skipped {name} after its Git working-tree conversion failed."
-            )),
+        return Ok(Prepared::Omitted(format!(
+            "Skipped {name} after its Git working-tree conversion failed."
         )));
     }
     if old.is_some()
         && new.is_some()
         && old.map(|e| e.mode) == new.map(|e| e.mode)
         && old_data.is_some()
-        && old_data == new_data
+        && old_data.as_deref() == new_data.as_deref()
     {
-        return Ok(None);
+        return Ok(Prepared::Unchanged);
     }
     if old.is_none() && new.is_none() {
-        return Ok(None);
+        return Ok(Prepared::Unchanged);
     }
-    let a = quoted("a", name);
-    let b = quoted("b", name);
+    let reason = match new.map(|e| &e.content) {
+        Some(Content::Omitted(reason)) => Some(reason.clone()),
+        _ if old_data.is_none() || new_data.is_none() => Some("large file omitted".into()),
+        _ => None,
+    };
+    Ok(Prepared::Changed(Patch {
+        name: name.to_owned(),
+        old_mode: old.map(|e| e.mode),
+        new_mode: new.map(|e| e.mode),
+        old_data,
+        new_data,
+        reason,
+        raw_filter: new.is_some_and(FileVersion::working_bytes) && conversions.has_filter(name),
+        object: match (old, new) {
+            (Some(entry), None) => Some(entry.oid.clone()),
+            (
+                None,
+                Some(FileVersion {
+                    content: Content::Blob(id) | Content::Link(id),
+                    ..
+                }),
+            ) => Some(id.clone()),
+            _ => None,
+        },
+        rename: None,
+    }))
+}
+
+#[cfg(unix)]
+async fn render_patch(git: &Git, patch: Patch) -> Result<(String, Option<String>)> {
+    let Patch {
+        name,
+        old_mode,
+        new_mode,
+        old_data,
+        new_data,
+        reason,
+        rename,
+        ..
+    } = patch;
+    let source = rename
+        .as_ref()
+        .map_or(name.as_str(), |(from, _)| from.as_str());
+    let a = quoted(&format!("a/{source}"));
+    let b = quoted(&format!("b/{name}"));
     let mut out = format!("diff --git {a} {b}\n");
-    match (old, new) {
-        (None, Some(n)) => out.push_str(&format!("new file mode {:06o}\n", n.mode)),
-        (Some(o), None) => out.push_str(&format!("deleted file mode {:06o}\n", o.mode)),
-        (Some(o), Some(n)) if o.mode != n.mode => out.push_str(&format!(
-            "old mode {:06o}\nnew mode {:06o}\n",
-            o.mode, n.mode
-        )),
+    match (old_mode, new_mode) {
+        (None, Some(n)) => out.push_str(&format!("new file mode {n:06o}\n")),
+        (Some(o), None) => out.push_str(&format!("deleted file mode {o:06o}\n")),
+        (Some(o), Some(n)) if o != n => {
+            out.push_str(&format!("old mode {o:06o}\nnew mode {n:06o}\n"))
+        }
         _ => {}
     }
-    let left = if old.is_some() { &a } else { "/dev/null" };
-    let right = if new.is_some() { &b } else { "/dev/null" };
-    let reason = if let Some(FileVersion {
-        content: Content::Omitted(reason),
-        ..
-    }) = new
-    {
-        Some(reason.as_str())
-    } else if old_data.is_none() || new_data.is_none() {
-        Some("large file omitted")
-    } else {
-        None
-    };
+    let left = if old_mode.is_some() { &a } else { "/dev/null" };
+    let right = if new_mode.is_some() { &b } else { "/dev/null" };
+    if let Some((from, score)) = &rename {
+        out.push_str(&format!(
+            "similarity index {score}%\nrename from {}\nrename to {}\n",
+            quoted(from),
+            quoted(&name)
+        ));
+    }
     if let Some(reason) = reason {
         out.push_str(&format!("File content omitted: {reason}.\n"));
-        return Ok(Some((out, Some(format!("{name}: {reason}.")))));
+        return Ok((out, Some(format!("{name}: {reason}."))));
     }
     let old_data = old_data.context("Missing old data.")?;
     let new_data = new_data.context("Missing new data.")?;
-    if old_data == new_data {
-        return Ok(Some((out, None)));
-    }
-    if old_data.contains(&0)
+    let binary = old_data.contains(&0)
         || new_data.contains(&0)
         || std::str::from_utf8(&old_data).is_err()
-        || std::str::from_utf8(&new_data).is_err()
-    {
+        || std::str::from_utf8(&new_data).is_err();
+    if *old_data == *new_data {
+        let warning =
+            (rename.is_some() && binary).then(|| format!("{name}: binary content omitted."));
+        return Ok((out, warning));
+    }
+    if binary {
         out.push_str(&format!("Binary files {left} and {right} differ\n"));
-        return Ok(Some((
-            out,
-            Some(format!("{name}: binary content omitted.")),
-        )));
+        return Ok((out, Some(format!("{name}: binary content omitted."))));
     }
     let budget = git.remaining()?.min(Duration::from_millis(200));
     let left = left.to_owned();
@@ -1270,7 +1338,7 @@ async fn patch(
             .await
             .context("Worktree review timed out.")???,
     );
-    Ok(Some((out, None)))
+    Ok((out, None))
 }
 
 fn push_warning(out: &mut Vec<String>, omitted: &mut usize, message: String) {
@@ -1278,6 +1346,47 @@ fn push_warning(out: &mut Vec<String>, omitted: &mut usize, message: String) {
         out.push(message);
     } else {
         *omitted += 1;
+    }
+}
+
+#[cfg(unix)]
+impl Review {
+    async fn append_patch(
+        &mut self,
+        git: &Git,
+        conversions: &conversions::Settings,
+        patch: Patch,
+        omitted: &mut usize,
+    ) -> Result<bool> {
+        let raw_filter = patch.raw_filter;
+        let regular = matches!(patch.new_mode, Some(0o100644 | 0o100755));
+        let name = patch.name.clone();
+        let (record, warning) = render_patch(git, patch).await?;
+        if self.diff.len() + record.len() > PATCH_BYTES {
+            return Ok(false);
+        }
+        self.diff.push_str(&record);
+        if let Some(warning) = warning {
+            push_warning(&mut self.warnings, omitted, warning);
+        } else if self.mode != Mode::Staged
+            && regular
+            && let Some(encoding) = conversions.preview_encoding(&name)
+            && tokio::time::timeout(
+                git.remaining()?,
+                can_preview_text(self.root.join(&name), encoding),
+            )
+            .await
+            .context("Worktree review timed out.")?
+        {
+            if encoding != Encoding::Utf8 {
+                self.source_encodings.insert(name.clone(), encoding);
+            }
+            if conversions.has_ident(&name) && !raw_filter {
+                self.source_ident_paths.push(name.clone());
+            }
+            self.source_files.push(name);
+        }
+        Ok(true)
     }
 }
 
@@ -1409,6 +1518,12 @@ async fn read_with_config(
         let conversions = std::sync::Arc::new(conversions);
         let scan_conversions = std::sync::Arc::clone(&conversions);
         let (send, mut pending) = tokio::sync::mpsc::channel(1);
+        let can_rename = if mode == Mode::Unstaged {
+            !index.is_empty()
+        } else {
+            !base.is_empty()
+        };
+        let mut count = 0;
         let scan = tokio::task::spawn_blocking(move || -> Result<_> {
             let root = live::Root::open(&selected)?;
 
@@ -1507,7 +1622,12 @@ async fn read_with_config(
             }
             Ok(warnings)
         });
-        let mut count = 0;
+        let mut patches = Vec::new();
+        let mut old_blobs = BTreeMap::new();
+        let mut buffered_bytes = 0;
+        let (mut updates, mut additions, mut deletions) = (0, 0, 0);
+        let mut truncated = false;
+        let mut content_limited = false;
         let mut omitted = 0;
         while let Some((name, old, new, staged)) =
             tokio::time::timeout(git.remaining()?, pending.recv())
@@ -1517,8 +1637,9 @@ async fn read_with_config(
             git.remaining()?;
             let raw_filter = new.as_ref().is_some_and(FileVersion::working_bytes)
                 && conversions.has_filter(&name);
-            let record = match patch(
+            let prepared = match prepare_patch(
                 &git,
+                &mut old_blobs,
                 target,
                 &name,
                 old.as_ref(),
@@ -1528,7 +1649,7 @@ async fn read_with_config(
             )
             .await
             {
-                Ok(record) => record,
+                Ok(patch) => patch,
                 Err(_) if matches!(mode, Mode::Staged | Mode::Unstaged) => {
                     git.remaining()?;
                     push_warning(
@@ -1549,43 +1670,78 @@ async fn read_with_config(
                     ),
                 );
             }
-            if let Some((record, warning)) = record {
-                if let Some(warning) = warning.as_ref().filter(|_| record.is_empty()) {
-                    push_warning(&mut review.warnings, &mut omitted, warning.clone());
-                    continue;
-                }
-                if count >= MAX_CHANGES || review.diff.len() + record.len() > PATCH_BYTES {
-                    review.warnings.push(format!("Review truncated after {count} files (maximum {MAX_CHANGES} files or 4 MiB of patch text)."));
-                    break;
-                }
-                review.diff.push_str(&record);
-                if let Some(w) = warning {
-                    review.warnings.push(w);
-                } else if mode != Mode::Staged
-                    && new.is_some_and(|file| matches!(file.mode, 0o100644 | 0o100755))
-                    && let Some(encoding) = conversions.preview_encoding(&name)
-                    && tokio::time::timeout(
-                        git.remaining()?,
-                        can_preview_text(target.join(&name), encoding),
-                    )
-                    .await
-                    .context("Worktree review timed out.")?
-                {
-                    if encoding != Encoding::Utf8 {
-                        review.source_encodings.insert(name.clone(), encoding);
+            match prepared {
+                Prepared::Changed(patch) => {
+                    if !can_rename
+                        || (patches.is_empty()
+                            && patch.old_mode.is_some()
+                            && patch.new_mode.is_some())
+                    {
+                        if count >= MAX_CHANGES
+                            || !review
+                                .append_patch(&git, &conversions, patch, &mut omitted)
+                                .await?
+                        {
+                            truncated = true;
+                            break;
+                        }
+                        count += 1;
+                        continue;
                     }
-                    if conversions.has_ident(&name) && !raw_filter {
-                        review.source_ident_paths.push(name.clone());
+                    match (patch.old_mode, patch.new_mode) {
+                        (None, _) => additions += 1,
+                        (_, None) => deletions += 1,
+                        _ => updates += 1,
                     }
-                    review.source_files.push(name);
+                    let bytes = patch.old_data.as_deref().map_or(0, <[u8]>::len)
+                        + patch.new_data.as_ref().map_or(0, Vec::len);
+                    // A rename consumes one addition and one deletion.
+                    content_limited = buffered_bytes + bytes > MAX_HASHED_BYTES as usize;
+                    if content_limited || count + updates + additions.max(deletions) > MAX_CHANGES {
+                        truncated = true;
+                        break;
+                    }
+                    buffered_bytes += bytes;
+                    patches.push(patch);
                 }
-                count += 1;
+                Prepared::Unchanged => {}
+                Prepared::Omitted(warning) => {
+                    push_warning(&mut review.warnings, &mut omitted, warning)
+                }
             }
         }
         drop(pending);
+        drop(old_blobs);
         let warnings = tokio::time::timeout(git.remaining()?, scan)
             .await
             .context("Worktree review timed out.")???;
+        if tokio::time::timeout(git.remaining()?, renames::pair(&git, &mut patches))
+            .await
+            .context("Worktree review timed out.")?
+            .is_err()
+        {
+            git.remaining()?;
+            review.warnings.push("Rename detection was incomplete. Remaining additions and deletions are shown separately.".into());
+        }
+        patches.retain(|patch| patch.old_mode.is_some() || patch.new_mode.is_some());
+        for patch in patches {
+            if count >= MAX_CHANGES
+                || !review
+                    .append_patch(&git, &conversions, patch, &mut omitted)
+                    .await?
+            {
+                truncated = true;
+                break;
+            }
+            count += 1;
+        }
+        if content_limited {
+            review.warnings.push(format!(
+                "Review truncated after {count} files (maximum 128 MiB of comparison content)."
+            ));
+        } else if truncated {
+            review.warnings.push(format!("Review truncated after {count} files (maximum {MAX_CHANGES} files or 4 MiB of patch text)."));
+        }
         review.warnings.extend(warnings);
         if omitted > 0 {
             review
@@ -2271,6 +2427,350 @@ mod tests {
             .context("missing file")?;
         assert!(matches!(version.content, Content::Blob(oid) if oid == working));
         assert_eq!(remaining, 0);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn edited_moves_compare_the_correct_content_in_all_four_snapshots() -> Result<()> {
+        let f = fixture();
+        let from = "before.txt";
+        let into = "after.txt";
+        let baseline: String = (0..50)
+            .map(|n| format!("Stable comparison line {n:02}\n"))
+            .collect();
+        let staged = baseline.replace("line 25", "edit 25");
+        let working = baseline.replace("line 25", "disk 25");
+        fs::write(f.main.join(from), &baseline)?;
+        git(&f.main, &["add", from]);
+        git(&f.main, &["commit", "-qm", "Record move source"]);
+        git(&f.linked, &["merge", "--ff-only", "main"]);
+        fs::rename(f.linked.join(from), f.linked.join(into))?;
+        fs::write(f.linked.join(into), &staged)?;
+        let unstaged = read(&f.main, &f.linked, Mode::Unstaged).await?;
+        assert!(
+            read(&f.main, &f.linked, Mode::Staged)
+                .await?
+                .diff
+                .is_empty()
+        );
+        git(&f.linked, &["add", "-A"]);
+        let status = git(
+            &f.linked,
+            &["diff", "--cached", "--find-renames", "--name-status"],
+        );
+        let score: u8 = status
+            .split_whitespace()
+            .next()
+            .unwrap()
+            .trim_start_matches('R')
+            .parse()?;
+        assert!((50..100).contains(&score));
+        let header = format!("similarity index {score}%\nrename from {from}\nrename to {into}\n");
+        let assert_move = |r: &Review, line: &str| {
+            assert_eq!(r.diff.matches("diff --git ").count(), 1);
+            assert!(r.diff.contains(&header), "{}", r.diff);
+            assert!(r.diff.contains("--- a/before.txt\n+++ b/after.txt\n"));
+            assert!(r.diff.contains("-Stable comparison line 25\n"));
+            assert!(r.diff.contains(line));
+            assert!(!r.diff.contains("new file mode") && !r.diff.contains("deleted file mode"));
+            assert!(r.warnings.is_empty(), "{:?}", r.warnings);
+        };
+        assert_move(&unstaged, "+Stable comparison edit 25\n");
+        assert_eq!(unstaged.source_files, [into]);
+        fs::write(f.linked.join(into), &working)?;
+        let index = f
+            .linked
+            .join(git(&f.linked, &["rev-parse", "--git-path", "index"]));
+        let index_before = fs::read(&index)?;
+        let cached = read(&f.main, &f.linked, Mode::Staged).await?;
+        assert_move(&cached, "+Stable comparison edit 25\n");
+        assert!(cached.source_files.is_empty());
+        let disk = read(&f.main, &f.linked, Mode::Working).await?;
+        assert_move(&disk, "+Stable comparison disk 25\n");
+        assert_eq!(disk.source_files, [into]);
+        let delta = read(&f.main, &f.linked, Mode::Unstaged).await?;
+        assert!(
+            delta
+                .diff
+                .contains("-Stable comparison edit 25\n+Stable comparison disk 25\n")
+        );
+        assert!(!delta.diff.contains("rename from"));
+        assert_eq!(fs::read(&index)?, index_before);
+        git(&f.linked, &["commit", "-qm", "Move on branch"]);
+        let branch = read(&f.main, &f.linked, Mode::Branch).await?;
+        assert_move(&branch, "+Stable comparison disk 25\n");
+        assert_eq!(branch.source_files, [into]);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn identical_rename_sources_use_git_order_across_index_and_working_bytes() -> Result<()> {
+        let f = fixture();
+        fs::create_dir(f.linked.join("old"))?;
+        for name in ["old/aaa.txt", "old/bbb.txt"] {
+            fs::write(f.linked.join(name), "same content\n")?;
+        }
+        git(&f.linked, &["add", "old"]);
+        git(
+            &f.linked,
+            &["commit", "-qm", "Record identical source files"],
+        );
+        fs::create_dir(f.linked.join("new"))?;
+        git(&f.linked, &["mv", "old/aaa.txt", "new/aaa.txt"]);
+        git(&f.linked, &["mv", "old/bbb.txt", "new/zz.txt"]);
+        let git_status = git(&f.linked, &["diff", "--cached", "-M", "--name-status"]);
+        assert_eq!(
+            git_status,
+            "R100\told/aaa.txt\tnew/aaa.txt\nR100\told/bbb.txt\tnew/zz.txt"
+        );
+
+        let now = std::time::SystemTime::now();
+        fs::File::open(f.linked.join("new/zz.txt"))?.set_modified(now - Duration::from_secs(30))?;
+        git(&f.linked, &["add", "--refresh", "--", "new/zz.txt"]);
+        let index = f
+            .linked
+            .join(git(&f.linked, &["rev-parse", "--git-path", "index"]));
+        fs::File::open(index)?.set_modified(now + Duration::from_secs(1))?;
+        fs::File::open(f.linked.join("new/aaa.txt"))?
+            .set_modified(now - Duration::from_secs(31))?;
+        let reader = Git::new()?;
+        let listing = git(&f.linked, &["ls-files", "-v", "--stage", "--debug", "-z"]) + "\n";
+        let entries = index_map(listing.as_bytes(), index_mtime(&reader, &f.linked).await)?;
+        let root = live::Root::open(&f.linked)?;
+        let settings =
+            conversions::Settings::read(&reader, &IgnoreConfig::default(), &f.linked, &[]).await?;
+        let mut remaining = MAX_HASHED_BYTES;
+        for (name, from_index) in [("new/aaa.txt", false), ("new/zz.txt", true)] {
+            let version = root
+                .version(
+                    name,
+                    entries.get(name),
+                    None,
+                    &settings,
+                    &mut remaining,
+                    reader.until,
+                )?
+                .unwrap();
+            assert_eq!(
+                matches!(version.content, Content::Blob(_)),
+                from_index,
+                "{name}"
+            );
+        }
+        for mode in [Mode::Staged, Mode::Working] {
+            let review = read(&f.main, &f.linked, mode).await?;
+            assert_eq!(review.diff.matches("rename from ").count(), 2);
+            assert!(
+                review
+                    .diff
+                    .contains("rename from old/aaa.txt\nrename to new/aaa.txt\n")
+            );
+            assert!(
+                review
+                    .diff
+                    .contains("rename from old/bbb.txt\nrename to new/zz.txt\n")
+            );
+            assert!(review.warnings.is_empty());
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn rename_uses_destination_conversions_and_quotes_both_paths() -> Result<()> {
+        let f = fixture();
+        let from = "old \"name\"";
+        let into = "new\té.txt";
+        let lines: String = (0..40).map(|i| format!("Café {i:02}\n")).collect();
+        fs::write(f.linked.join(from), &lines)?;
+        fs::write(
+            f.linked.join(".gitattributes"),
+            "new* working-tree-encoding=UTF-16LE ident text eol=crlf\n",
+        )?;
+        git(&f.linked, &["add", from, ".gitattributes"]);
+        git(&f.linked, &["commit", "-qm", "Record conversion source"]);
+        fs::remove_file(f.linked.join(from))?;
+        let text = lines
+            .replace("Café 01", "$Id: expanded $")
+            .replace('\n', "\r\n");
+        fs::write(
+            f.linked.join(into),
+            text.encode_utf16()
+                .flat_map(u16::to_le_bytes)
+                .collect::<Vec<_>>(),
+        )?;
+        let review = read(&f.main, &f.linked, Mode::Working).await?;
+        assert_eq!(
+            review.diff.matches("diff --git ").count(),
+            1,
+            "{}",
+            review.diff
+        );
+        assert!(review.diff.contains(&format!(
+            "rename from {}\nrename to {}\n",
+            quoted(from),
+            quoted(into)
+        )));
+        assert!(review.diff.contains("-Café 01\n+$Id$\n"));
+        assert_eq!(review.source_files, [into]);
+        assert_eq!(review.source_ident_paths, [into]);
+        assert_eq!(review.source_encodings[into], Encoding::Utf16Le);
+        assert!(review.warnings.is_empty());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn edited_moves_do_not_read_through_unavailable_working_conversions() -> Result<()> {
+        let f = fixture();
+        let common = "a stable line\n".repeat(50);
+        fs::write(f.linked.join("old"), &common)?;
+        fs::write(
+            f.linked.join(".gitattributes"),
+            "dest* filter=custom\nbroken* working-tree-encoding=UTF-16LE\n",
+        )?;
+        git(&f.linked, &["add", "old", ".gitattributes"]);
+        git(
+            &f.linked,
+            &["commit", "-qm", "Record source and attributes"],
+        );
+        fs::rename(f.linked.join("old"), f.linked.join("dest"))?;
+        fs::write(f.linked.join("broken"), [0xfe])?;
+        let review = read(&f.main, &f.linked, Mode::Working).await?;
+        assert!(!review.diff.contains("rename from old"));
+        assert!(review.diff.contains("deleted file mode") && review.diff.contains("new file mode"));
+        assert!(review.source_files.contains(&"dest".to_owned()));
+        assert!(!review.source_files.contains(&"broken".to_owned()));
+        assert!(
+            review
+                .warnings
+                .iter()
+                .any(|s| s.contains("raw working bytes for dest"))
+        );
+        assert!(review.warnings.iter().any(|s| s.contains("Skipped broken")));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn exact_moves_keep_file_types_preview_limits_and_omission_warnings() -> Result<()> {
+        let f = fixture();
+        for (name, bytes) in [
+            ("a-large", vec![b'x'; FILE_BYTES + 1]),
+            ("a-binary", b"before\0end\n".to_vec()),
+            ("a-copy", b"unchanged original\n".to_vec()),
+        ] {
+            fs::write(f.linked.join(name), bytes)?;
+        }
+        symlink("a-copy", f.linked.join("a-link"))?;
+        symlink("old-target", f.linked.join("a-retargeted"))?;
+        git(&f.linked, &["add", "-A"]);
+        git(
+            &f.linked,
+            &["commit", "-qm", "Record different object types"],
+        );
+        for suffix in ["large", "binary", "link"] {
+            fs::rename(
+                f.linked.join(format!("a-{suffix}")),
+                f.linked.join(format!("z-{suffix}")),
+            )?;
+        }
+        fs::write(f.linked.join("z-copy"), b"unchanged original\n")?;
+        fs::remove_file(f.linked.join("a-retargeted"))?;
+        symlink("different-target", f.linked.join("z-retargeted"))?;
+        let loose = read(&f.main, &f.linked, Mode::Unstaged).await?;
+        assert!(
+            loose
+                .diff
+                .contains("rename from a-link\nrename to z-link\n")
+        );
+        assert!(
+            loose
+                .diff
+                .contains("rename from a-binary\nrename to z-binary\n")
+        );
+        assert!(!loose.diff.contains("rename from a-copy"));
+        assert!(!loose.diff.contains("rename from a-retargeted"));
+        assert!(!loose.diff.contains("rename to z-retargeted"));
+        assert!(loose.diff.contains("deleted file mode 120000"));
+        assert!(loose.diff.contains("new file mode 120000"));
+        assert!(!loose.diff.contains("rename to z-large"));
+        assert!(loose.warnings.iter().any(|s| s.contains("z-large")));
+        assert!(
+            loose
+                .warnings
+                .iter()
+                .any(|s| s.contains("z-binary: binary content omitted"))
+        );
+        assert_eq!(loose.source_files, ["z-copy"]);
+        git(&f.linked, &["add", "-A"]);
+        let staged = read(&f.main, &f.linked, Mode::Staged).await?;
+        assert!(staged.diff.contains(
+            "rename from a-large\nrename to z-large\nFile content omitted: large file omitted."
+        ));
+        assert!(staged.warnings.iter().any(|s| s.contains("z-large")));
+        assert!(staged.source_files.is_empty());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn ordinary_updates_stop_at_the_existing_patch_byte_limit() -> Result<()> {
+        let f = fixture();
+        let old = format!("{}\n", "a".repeat(FILE_BYTES - 1));
+        let new = format!("{}\n", "b".repeat(FILE_BYTES - 1));
+        for name in ["large-a", "large-b", "large-c"] {
+            fs::write(f.linked.join(name), &old)?;
+        }
+        git(&f.linked, &["add", "."]);
+        git(&f.linked, &["commit", "-qm", "Record large text sources"]);
+        for name in ["large-a", "large-b", "large-c"] {
+            fs::write(f.linked.join(name), &new)?;
+        }
+        let review = read(&f.main, &f.linked, Mode::Working).await?;
+        assert_eq!(review.diff.matches("diff --git ").count(), 1);
+        assert!(review.diff.len() <= PATCH_BYTES);
+        assert!(
+            review
+                .warnings
+                .iter()
+                .any(|s| s.contains("Review truncated after 1 files")
+                    && s.contains("4 MiB of patch text"))
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn move_pairs_respect_the_file_limit_and_leave_unrelated_paths_separate() -> Result<()> {
+        let f = fixture();
+        for i in 0..MAX_CHANGES {
+            fs::write(
+                f.linked.join(format!("old-{i:03}")),
+                format!("record number {i:03}\n"),
+            )?;
+        }
+        git(&f.linked, &["add", "."]);
+        git(&f.linked, &["commit", "-qm", "Record rename sources"]);
+        for i in 0..MAX_CHANGES {
+            fs::rename(
+                f.linked.join(format!("old-{i:03}")),
+                f.linked.join(format!("new-{i:03}")),
+            )?;
+        }
+        let moves = read(&f.main, &f.linked, Mode::Unstaged).await?;
+        assert_eq!(
+            moves.diff.matches("similarity index 100%\n").count(),
+            MAX_CHANGES
+        );
+        assert_eq!(moves.source_files.len(), MAX_CHANGES);
+        assert!(moves.warnings.is_empty(), "{:?}", moves.warnings);
+        fs::write(f.linked.join("new-000"), "completely different data\n")?;
+        let limited = read(&f.main, &f.linked, Mode::Working).await?;
+        assert_eq!(limited.diff.matches("diff --git ").count(), MAX_CHANGES);
+        assert!(limited.diff.contains("new file mode"));
+        assert!(!limited.diff.contains("rename to new-000"));
+        assert!(
+            limited
+                .warnings
+                .iter()
+                .any(|s| s.contains("Review truncated after 200 files"))
+        );
         Ok(())
     }
 
