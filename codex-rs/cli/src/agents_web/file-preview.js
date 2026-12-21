@@ -1326,7 +1326,7 @@ export function installFilePreview({
     input.focus();
     if (input !== headingFilter) input.select();
   }
-  function fillHeadings(selected, pickFirst = false) {
+  function fillHeadings(anchor, pickFirst = false) {
     $("heading-status").textContent = "";
     const options = document.createDocumentFragment();
     const prompt = new Option("Choose a heading", "");
@@ -1345,7 +1345,7 @@ export function installFilePreview({
     }
     if (options.childElementCount === 1) prompt.textContent = "No matching headings";
     headingSelect.replaceChildren(options);
-    headingSelect.value = selected?.anchor ?? "";
+    headingSelect.value = anchor ?? "";
     if (terms && pickFirst && !headingSelect.value && headingSelect.options.length > 1)
       headingSelect.selectedIndex = 1;
     $("line-submit").disabled = !headingSelect.hidden && !headingSelect.value;
@@ -1361,7 +1361,7 @@ export function installFilePreview({
       cellInput.value = current?.cell ?? "";
       byteInput.value = "";
       headingFilter.value = "";
-      if (headings.length) fillHeadings(headingForAnchor(current?.anchor));
+      if (headings.length) fillHeadings(headingForAnchor(current?.anchor)?.anchor);
       setGoMode(!$("goto-cell").hidden ? "cell" : numeric || !headings.length ? "line" : "heading");
     } else if (restoreFocus) goTo.focus({ preventScroll: true });
   }
@@ -1369,7 +1369,7 @@ export function installFilePreview({
   for (const name of Object.keys(goInputs))
     $("goto-" + name).onclick = () => setGoMode(name);
   headingFilter.oninput = () => {
-    fillHeadings(undefined, true);
+    fillHeadings(headingFilter.value.trim() ? headingSelect.value : "", true);
     $("line-error").textContent = "";
   };
   headingFilter.onkeydown = (event) => {
@@ -2126,7 +2126,7 @@ export function installFilePreview({
               h.count === previousHeading.count &&
               (h.count === 1 || h.node === previousHeading.node),
           );
-        fillHeadings(selected);
+        fillHeadings(selected?.anchor);
         if (previousHeading && !selected && !headingSelect.hidden)
           $("line-error").textContent =
             "Headings changed. Choose a heading again.";
