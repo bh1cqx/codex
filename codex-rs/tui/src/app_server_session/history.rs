@@ -631,21 +631,38 @@ impl AppServerSession {
         mode: ThreadHistoryMode,
         errors: TurnErrorProjection<'_>,
     ) -> Result<ThreadTurnsListPage<Vec<Row>>> {
-        let field = match errors {
-            TurnErrorProjection::All => None,
-            TurnErrorProjection::Omit => Some("omitErrors"),
-            TurnErrorProjection::Matching(_) => Some("errorFilter"),
+        let (mut field, duration_filter) = match errors {
+            TurnErrorProjection::All => (None, None),
+            TurnErrorProjection::Omit => (Some("omitErrors"), None),
+            TurnErrorProjection::Matching(filter) => (Some("errorFilter"), Some(filter)),
         };
-        let mut field = field.filter(|f| {
-            self.saved_turn_paging
-                .as_ref()
-                .is_none_or(|p| !p.unsupported_fields.contains(f))
-        });
+        if let Some(paging) = &self.saved_turn_paging {
+            field = field.filter(|name| !paging.unsupported_fields.contains(name));
+        }
+        let without_duration = |filter: &codex_app_server_protocol::ThreadTurnErrorFilter| {
+            let mut filter = filter.clone();
+            filter.min_duration_ms = None;
+            filter
+        };
+        let mut compatible = duration_filter
+            .filter(|filter| {
+                filter.min_duration_ms.is_some()
+                    && self
+                        .saved_turn_paging
+                        .as_ref()
+                        .is_some_and(|p| p.unsupported_fields.contains("minDurationMs"))
+            })
+            .map(without_duration);
         let mut limit = self
             .saved_turn_paging
             .as_ref()
             .map_or(requested, |paging| requested.min(paging.max_rows));
         loop {
+            let projection = match (field, &compatible) {
+                (None, _) => TurnErrorProjection::All,
+                (_, Some(filter)) => TurnErrorProjection::Matching(filter),
+                _ => errors,
+            };
             let error = match self
                 .read_turns_page_in_order::<ThreadTurnsListPage<Vec<Row>>>(
                     id,
@@ -653,11 +670,7 @@ impl AppServerSession {
                     limit,
                     TurnItemsView::NotLoaded,
                     direction,
-                    if field.is_some() {
-                        errors
-                    } else {
-                        TurnErrorProjection::All
-                    },
+                    projection,
                 )
                 .await
             {
@@ -670,13 +683,24 @@ impl AppServerSession {
                 }
                 Err(error) => error,
             };
-            if let Some(rejected) = field
-                && super::rejects_field(&error, rejected)
+            let rejected = if let TurnErrorProjection::Matching(filter) = projection
+                && filter.min_duration_ms.is_some()
+                && super::rejects_field(&error, "minDurationMs")
             {
-                if let Some(paging) = &mut self.saved_turn_paging {
-                    paging.unsupported_fields.insert(rejected);
-                }
+                compatible = Some(without_duration(filter));
+                Some("minDurationMs")
+            } else if let Some(name) = field
+                && super::rejects_field(&error, name)
+            {
                 field = None;
+                Some(name)
+            } else {
+                None
+            };
+            if let Some(name) = rejected {
+                if let Some(paging) = &mut self.saved_turn_paging {
+                    paging.unsupported_fields.insert(name);
+                }
                 continue;
             }
             if limit <= 1
