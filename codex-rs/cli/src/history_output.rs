@@ -8,7 +8,7 @@ use std::ops::ControlFlow;
 
 #[derive(Debug, Args)]
 pub(super) struct HistoryOutputOptions {
-    /// Maximum number of matching results to print (default: 25).
+    /// Maximum number of matches (default: 25 when listing, unlimited when counting).
     #[arg(long, value_name = "N", conflicts_with = "all")]
     limit: Option<NonZeroUsize>,
 
@@ -18,16 +18,22 @@ pub(super) struct HistoryOutputOptions {
 
     /// Print the results as a JSON array.
     #[arg(long, conflicts_with = "jsonl")]
-    json: bool,
+    pub(super) json: bool,
 
     /// Write one JSON object per result as pages arrive.
     #[arg(long)]
     pub(super) jsonl: bool,
+
+    /// Print the number of matches as a single integer.
+    #[arg(long)]
+    pub(super) count: bool,
 }
 
 impl HistoryOutputOptions {
     pub(super) fn limit(&self) -> Option<usize> {
-        (!self.all).then(|| self.limit.map_or(25, NonZeroUsize::get))
+        self.limit
+            .map(NonZeroUsize::get)
+            .or_else(|| (!self.all && !self.count).then_some(25))
     }
 }
 
@@ -52,7 +58,9 @@ impl<T: Serialize> HistoryOutput<T> {
         table_row: impl FnOnce(&mut dyn Write, &T, usize) -> io::Result<()>,
     ) -> io::Result<ControlFlow<()>> {
         self.count += 1;
-        let result = if self.options.json {
+        let result = if self.options.count {
+            Ok(())
+        } else if self.options.json {
             self.rows.push(row);
             Ok(())
         } else if self.options.jsonl {
@@ -68,7 +76,9 @@ impl<T: Serialize> HistoryOutput<T> {
     }
 
     pub(super) fn finish(self, empty_message: &str) -> io::Result<()> {
-        let result = if self.options.json {
+        let result = if self.options.count {
+            write_json_line(io::stdout().lock(), &self.count)
+        } else if self.options.json {
             write_json_line(io::stdout().lock(), &self.rows)
         } else if self.count == 0 && !self.options.jsonl {
             writeln!(io::stdout().lock(), "{empty_message}")
@@ -89,6 +99,41 @@ pub(super) fn write_markdown(mut out: impl Write, markdown: &str) -> io::Result<
     {
         Err(error) if error.kind() == io::ErrorKind::BrokenPipe => Ok(()),
         result => result,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use clap::Parser;
+
+    #[derive(Parser)]
+    struct Command {
+        #[command(flatten)]
+        output: HistoryOutputOptions,
+    }
+
+    #[test]
+    fn count_defaults_to_all_matches_and_skips_row_output() {
+        let options = |args: &[&str]| {
+            Command::try_parse_from(std::iter::once("ccx").chain(args.iter().copied()))
+                .unwrap()
+                .output
+        };
+        assert_eq!(options(&[]).limit(), Some(25));
+        assert_eq!(options(&["--count"]).limit(), None);
+        assert_eq!(options(&["--count", "--limit", "3"]).limit(), Some(3));
+        let mut output = HistoryOutput::new(options(&["--count", "--json"]));
+        for row in ["one", "two"] {
+            assert!(
+                output
+                    .write(row, |_, _, _| panic!("count rendered a table row"))
+                    .unwrap()
+                    .is_continue()
+            );
+        }
+        assert_eq!(output.count, 2);
+        assert!(output.rows.is_empty());
     }
 }
 

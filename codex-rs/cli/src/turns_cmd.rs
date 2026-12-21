@@ -59,7 +59,7 @@ pub(super) struct ListOptions {
     min_duration_ms: Option<i64>,
 
     /// Write the Nth matching turn as Markdown, counting from 1 in list order.
-    #[arg(long, value_name = "N", conflicts_with_all = ["limit", "all", "json", "jsonl"])]
+    #[arg(long, value_name = "N", conflicts_with_all = ["limit", "all", "json", "jsonl", "count"])]
     export: Option<NonZeroUsize>,
 
     #[command(flatten)]
@@ -125,7 +125,7 @@ pub(super) async fn run(
     }
     let numbered = io::stdout().is_terminal();
     let limit = list.output.limit();
-    if list.show_errors {
+    if list.show_errors && !list.output.count {
         let mut output = HistoryOutput::new(list.output);
         codex_tui::visit_saved_turns_with_errors(
             target,
@@ -254,6 +254,7 @@ mod tests {
             &["--export", "2", "--json"],
             &["--export", "2", "--jsonl"],
             &["--export", "2", "--show-errors"],
+            &["--export", "2", "--count"],
         ] {
             assert!(
                 MultitoolCli::try_parse_from(
