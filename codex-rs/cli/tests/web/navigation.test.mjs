@@ -127,6 +127,19 @@ test("indexed conversation search counts all spellings and preserves source offs
   assert.deepEqual(spans("anything", ""), []);
 });
 
+test("saved message options find overlapping candidates and map whole words to original Unicode text", () => {
+  const spans = (text, query, options) => [...indexedMessageMatches(text, query, options)].map(({ start, end }) => [start, end]);
+  const exact = { caseSensitive: true }, words = { wholeWord: true };
+  assert.deepEqual(spans("aAA", "AA", exact), [[1, 3]]);
+  assert.deepEqual(spans("xa-a-a ", "a-a", words), [[3, 6]]);
+  assert.deepEqual(spans("ﬃ Straße STRASSE", "strasse", words), [[2, 8], [9, 16]]);
+  assert.deepEqual(spans("ﬃﬃ! ﬃ", "fi", words), [[4, 5]]);
+  assert.deepEqual(spans("Straße STRASSE", "strasse", { ...exact, ...words }), []);
+  assert.deepEqual(spans("é _é é1 漢é é́ 🙂é", "é", words), [[0, 1], [16, 17]]);
+  const text = "xA-A-A\n\nＡＡ";
+  assert.deepEqual([...savedMarkdownMatches(text, "A-A", { ...exact, ...words })], [{ start: 3, end: 6 }]);
+});
+
 test("long wrapped selections retain Unicode case folding and exact offsets", () => {
   const prefix = "文".repeat(40000), query = prefix + "K🙂", hit = prefix + "k🙂";
   const text = "文".repeat(17) + hit + hit;
