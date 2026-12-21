@@ -46,6 +46,7 @@ pub(crate) const HISTORY_ITEM_SCAN_LIMIT: usize = 4 * HISTORY_ITEM_PAGE_LIMIT as
 pub(super) struct SavedTurnPaging {
     target: AppServerTarget,
     max_rows: u32,
+    supports_omit_errors: bool,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -614,6 +615,7 @@ impl AppServerSession {
             self.saved_turn_paging = Some(SavedTurnPaging {
                 target,
                 max_rows: HISTORY_TURN_PAGE_LIMIT,
+                supports_omit_errors: true,
             });
         }
         self
@@ -626,7 +628,13 @@ impl AppServerSession {
         requested: u32,
         direction: SortDirection,
         mode: ThreadHistoryMode,
+        omit_errors: bool,
     ) -> Result<ThreadTurnsListPage<Vec<Row>>> {
+        let mut omit_errors = omit_errors
+            && self
+                .saved_turn_paging
+                .as_ref()
+                .is_none_or(|p| p.supports_omit_errors);
         let mut limit = self
             .saved_turn_paging
             .as_ref()
@@ -639,6 +647,7 @@ impl AppServerSession {
                     limit,
                     TurnItemsView::NotLoaded,
                     direction,
+                    omit_errors,
                 )
                 .await
             {
@@ -651,6 +660,13 @@ impl AppServerSession {
                 }
                 Err(error) => error,
             };
+            if omit_errors && super::rejects_field(&error, "omitErrors") {
+                omit_errors = false;
+                if let Some(paging) = &mut self.saved_turn_paging {
+                    paging.supports_omit_errors = false;
+                }
+                continue;
+            }
             if limit <= 1
                 || !error
                     .downcast_ref::<TypedRequestError>()
@@ -709,16 +725,24 @@ impl AppServerSession {
         limit: u32,
         items_view: TurnItemsView,
     ) -> impl Future<Output = Result<T>> + use<T> {
-        self.read_turns_page_in_order(thread_id, cursor, limit, items_view, SortDirection::Desc)
+        self.read_turns_page_in_order(
+            thread_id,
+            cursor,
+            limit,
+            items_view,
+            SortDirection::Desc,
+            /*omit_errors*/ false,
+        )
     }
 
-    pub(crate) fn read_turns_page_in_order<T: DeserializeOwned>(
+    fn read_turns_page_in_order<T: DeserializeOwned>(
         &mut self,
         thread_id: ThreadId,
         cursor: Option<String>,
         limit: u32,
         items_view: TurnItemsView,
         direction: SortDirection,
+        omit_errors: bool,
     ) -> impl Future<Output = Result<T>> + use<T> {
         let request_id = self.next_request_id();
         let handle = self.request_handle();
@@ -730,7 +754,7 @@ impl AppServerSession {
                         thread_id: thread_id.to_string(),
                         defer_images: false,
                         omit_audio_data: false,
-                        omit_errors: false,
+                        omit_errors,
                         cursor,
                         limit: Some(limit),
                         sort_direction: Some(direction),
