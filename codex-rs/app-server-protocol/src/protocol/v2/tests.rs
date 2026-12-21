@@ -3988,6 +3988,7 @@ fn core_turn_item_into_thread_item_converts_supported_variants() {
         ThreadItemPayload::FileChange {
             id: "patch-1".to_string(),
             changes: vec![FileUpdateChange {
+                applied_order: None,
                 path_uri: None,
                 path: "README.md".to_string(),
                 kind: PatchChangeKind::Add,

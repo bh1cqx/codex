@@ -194,6 +194,7 @@ fn foreign_rename_without_uris_keeps_both_paths() {
         ("C:/work", "C:/work/old.rs", "C:/work/new.rs")
     };
     let change = FileUpdateChange {
+        applied_order: None,
         path: from.into(),
         path_uri: None,
         kind: PatchChangeKind::Update {
@@ -220,4 +221,57 @@ fn renamed_file_strips_the_exact_display_trailer() {
     );
     assert_eq!(files[0].diff_body(), "body");
     assert_eq!(files[0].display_label(/*cwd*/ None), "\"a → b\" → dest-�");
+}
+
+#[test]
+fn completed_updates_recover_only_a_unique_execution_order() {
+    let cwd = RegisteredPath::new("local".to_string(), PathUri::parse("file:///repo").unwrap());
+    let moved = |path: &str| FileChange::Update {
+        unified_diff: "@@ -1 +1 @@\n-before\n+after\n".into(),
+        move_path: Some(path.into()),
+    };
+    let mut changes = HashMap::from([
+        ("/repo/z", moved("/repo/mid")),
+        ("/repo/mid", moved("/repo/app/end")),
+    ]);
+    let positions = |changes: &HashMap<&str, FileChange>, summary: &str| {
+        completed_patch_changes(changes, Some(&cwd), Some(summary))
+            .into_iter()
+            .map(|file| (file.path, file.applied_order))
+            .collect::<Vec<_>>()
+    };
+    let header = "Success. Updated the following files:\n";
+    for (lines, want) in [
+        ("M mid\nM app/end\n", [Some(1), Some(0)]),
+        ("M app/end\nM mid\n", [Some(0), Some(1)]),
+        ("M mid\nM mid\n", [None, None]),
+        ("M mid\n", [None, None]),
+        ("M mid\nM unrelated\n", [None, None]),
+        ("M mid\nM app/end\nM extra\n", [None, None]),
+    ] {
+        assert_eq!(
+            positions(&changes, &format!("{header}{lines}")),
+            [("/repo/mid".into(), want[0]), ("/repo/z".into(), want[1]),]
+        );
+    }
+    changes.insert("/repo/z", moved("/repo/app/end"));
+    assert!(
+        positions(&changes, &format!("{header}M app/end\nM app/end\n"))
+            .iter()
+            .all(|(_, n)| n.is_none())
+    );
+    changes.insert(
+        "/repo/added",
+        FileChange::Add {
+            content: "text".into(),
+        },
+    );
+    assert!(
+        positions(
+            &changes,
+            &format!("{header}A added\nM app/end\nM app/end\n")
+        )
+        .iter()
+        .all(|(_, n)| n.is_none())
+    );
 }
