@@ -382,7 +382,7 @@ async fn turn_at_cursor(
     Ok((turns, index))
 }
 
-async fn full_turn_page(
+pub(super) async fn full_turn_page(
     server: &mut AppServerSession,
     id: ThreadId,
     cursor: Option<&str>,
