@@ -2816,6 +2816,7 @@ async fn migration_preserves_legacy_displayed_thread_names() {
             .list_threads(ListThreadsParams {
                 git_branch: None,
                 update_window: Default::default(),
+                creation_window: Default::default(),
                 included_thread_ids: None,
                 page_size: 10,
                 cursor: None,

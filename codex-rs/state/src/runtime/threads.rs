@@ -369,6 +369,7 @@ ON CONFLICT(child_thread_id) DO NOTHING
             cwds,
             git_branch,
             Default::default(),
+            Default::default(),
             limit,
         )
         .await
@@ -381,9 +382,14 @@ ON CONFLICT(child_thread_id) DO NOTHING
         cwds: Option<&[PathBuf]>,
         git_branch: Option<&str>,
         window: crate::ThreadUpdateWindow,
+        creation_window: crate::ThreadTimeWindow,
         limit: usize,
     ) -> anyhow::Result<Option<Vec<PathBuf>>> {
-        if cwds.is_none() && git_branch.is_none() && window.is_unbounded() {
+        if cwds.is_none()
+            && git_branch.is_none()
+            && window.is_unbounded()
+            && creation_window.is_unbounded()
+        {
             return Ok(None);
         }
         let mut query =
@@ -403,9 +409,8 @@ ON CONFLICT(child_thread_id) DO NOTHING
         if let Some(branch) = git_branch {
             query.push(" AND git_branch = ").push_bind(branch);
         }
-        if !window.is_unbounded() {
-            push_updated_filter(&mut query, window);
-        }
+        push_time_window(&mut query, "threads.updated_at_ms", window);
+        push_time_window(&mut query, "threads.created_at_ms", creation_window);
         query
             .push(" LIMIT ")
             .push_bind(i64::try_from(limit)?.saturating_add(1));
@@ -478,6 +483,7 @@ ON CONFLICT(child_thread_id) DO NOTHING
             ThreadFilterOptions {
                 git_branch: None,
                 update_window: Default::default(),
+                creation_window: Default::default(),
                 included_thread_ids: None,
                 archived_only,
                 allowed_sources,
@@ -624,6 +630,7 @@ ON CONFLICT(child_thread_id) DO NOTHING
             ThreadFilterOptions {
                 git_branch: None,
                 update_window: Default::default(),
+                creation_window: Default::default(),
                 included_thread_ids: None,
                 archived_only,
                 allowed_sources,
@@ -1647,6 +1654,7 @@ fn thread_spawn_parent_thread_id_from_source_str(source: &str) -> Option<ThreadI
 pub struct ThreadFilterOptions<'a> {
     pub git_branch: Option<&'a str>,
     pub update_window: crate::ThreadUpdateWindow,
+    pub creation_window: crate::ThreadTimeWindow,
     pub included_thread_ids: Option<&'a [ThreadId]>,
     pub archived_only: bool,
     pub allowed_sources: &'a [String],
@@ -1684,6 +1692,7 @@ fn push_thread_filters_with_preview<'a>(
     let ThreadFilterOptions {
         git_branch,
         update_window,
+        creation_window,
         included_thread_ids,
         archived_only,
         allowed_sources,
@@ -1771,9 +1780,8 @@ fn push_thread_filters_with_preview<'a>(
     if let Some(branch) = git_branch {
         builder.push(" AND threads.git_branch = ").push_bind(branch);
     }
-    if !update_window.is_unbounded() {
-        push_updated_filter(builder, update_window);
-    }
+    push_time_window(builder, "threads.updated_at_ms", update_window);
+    push_time_window(builder, "threads.created_at_ms", creation_window);
     if let Some(search_term) = search_term {
         builder.push(" AND (instr(COALESCE(threads.name, ''), ");
         builder.push_bind(search_term);
@@ -1817,28 +1825,47 @@ fn push_thread_filters_with_preview<'a>(
 }
 
 // Match epoch_millis_to_datetime without applying a function to the indexed column.
-fn push_updated_filter(builder: &mut QueryBuilder<Sqlite>, window: crate::ThreadUpdateWindow) {
+fn push_time_window(
+    builder: &mut QueryBuilder<Sqlite>,
+    column: &'static str,
+    window: crate::ThreadTimeWindow,
+) {
+    if window.is_unbounded() {
+        return;
+    }
     let split = crate::model::MIN_EPOCH_MILLIS;
     builder
-        .push(" AND ((threads.updated_at_ms < ")
+        .push(" AND ((")
+        .push(column)
+        .push(" < ")
         .push_bind(split);
     if let Some(since) = window.since {
         builder
-            .push(" AND threads.updated_at_ms >= ")
+            .push(" AND ")
+            .push(column)
+            .push(" >= ")
             .push_bind(since);
     }
     if let Some(before) = window.before {
         builder
-            .push(" AND threads.updated_at_ms < ")
+            .push(" AND ")
+            .push(column)
+            .push(" < ")
             .push_bind(before);
     }
     builder
-        .push(") OR (threads.updated_at_ms >= ")
+        .push(") OR (")
+        .push(column)
+        .push(" >= ")
         .push_bind(split);
     if let Some(since) = window.since {
         match since.checked_mul(1000) {
             Some(ms) => {
-                builder.push(" AND threads.updated_at_ms >= ").push_bind(ms);
+                builder
+                    .push(" AND ")
+                    .push(column)
+                    .push(" >= ")
+                    .push_bind(ms);
             }
             None if since > 0 => {
                 builder.push(" AND 0");
@@ -1849,7 +1876,7 @@ fn push_updated_filter(builder: &mut QueryBuilder<Sqlite>, window: crate::Thread
     if let Some(before) = window.before {
         match before.checked_mul(1000) {
             Some(ms) => {
-                builder.push(" AND threads.updated_at_ms < ").push_bind(ms);
+                builder.push(" AND ").push(column).push(" < ").push_bind(ms);
             }
             None if before < 0 => {
                 builder.push(" AND 0");
@@ -2117,6 +2144,7 @@ mod tests {
         let filters = ThreadFilterOptions {
             git_branch: None,
             update_window: Default::default(),
+            creation_window: Default::default(),
             included_thread_ids: None,
             archived_only: false,
             allowed_sources: &[],
@@ -2191,6 +2219,7 @@ mod tests {
         let filters = |archived_only| ThreadFilterOptions {
             git_branch: None,
             update_window: Default::default(),
+            creation_window: Default::default(),
             included_thread_ids: None,
             archived_only,
             allowed_sources: &[],
@@ -2280,6 +2309,7 @@ mod tests {
         let filters = |anchor, section| ThreadFilterOptions {
             git_branch: None,
             update_window: Default::default(),
+            creation_window: Default::default(),
             included_thread_ids: None,
             archived_only: false,
             allowed_sources: &[],
@@ -2416,6 +2446,7 @@ mod tests {
         let filters = |anchor| ThreadFilterOptions {
             git_branch: None,
             update_window: Default::default(),
+            creation_window: Default::default(),
             included_thread_ids: None,
             archived_only: false,
             allowed_sources: &[],
@@ -2667,6 +2698,7 @@ mod tests {
                 ThreadFilterOptions {
                     git_branch: None,
                     update_window: Default::default(),
+                    creation_window: Default::default(),
                     included_thread_ids: None,
                     archived_only: false,
                     allowed_sources: &[],
@@ -2700,6 +2732,7 @@ mod tests {
                 ThreadFilterOptions {
                     git_branch: None,
                     update_window: Default::default(),
+                    creation_window: Default::default(),
                     included_thread_ids: None,
                     archived_only: false,
                     allowed_sources: &[],
@@ -2763,6 +2796,7 @@ mod tests {
                 ThreadFilterOptions {
                     git_branch: None,
                     update_window: Default::default(),
+                    creation_window: Default::default(),
                     included_thread_ids: None,
                     archived_only: false,
                     allowed_sources: &[],
@@ -2800,6 +2834,7 @@ mod tests {
                 ThreadFilterOptions {
                     git_branch: None,
                     update_window: Default::default(),
+                    creation_window: Default::default(),
                     included_thread_ids: None,
                     archived_only: false,
                     allowed_sources: &[],
@@ -2830,6 +2865,7 @@ mod tests {
                 ThreadFilterOptions {
                     git_branch: None,
                     update_window: Default::default(),
+                    creation_window: Default::default(),
                     included_thread_ids: None,
                     archived_only: false,
                     allowed_sources: &[],
@@ -2867,6 +2903,7 @@ mod tests {
                 ThreadFilterOptions {
                     git_branch: None,
                     update_window: Default::default(),
+                    creation_window: Default::default(),
                     included_thread_ids: None,
                     archived_only: false,
                     allowed_sources: &[],
@@ -2908,6 +2945,7 @@ mod tests {
                 ThreadFilterOptions {
                     git_branch: None,
                     update_window: Default::default(),
+                    creation_window: Default::default(),
                     included_thread_ids: Some(&ids),
                     archived_only: false,
                     allowed_sources: &[],
@@ -3003,6 +3041,7 @@ mod tests {
                     ThreadFilterOptions {
                         git_branch: None,
                         update_window: Default::default(),
+                        creation_window: Default::default(),
                         included_thread_ids: None,
                         archived_only: false,
                         allowed_sources: &[],
@@ -3090,30 +3129,57 @@ mod tests {
             .map(|n| ThreadId::from_u128(n as u128))
             .collect();
         let mut paths = Vec::new();
-        for (id, raw) in ids.iter().zip(times) {
+        for ((id, raw), created) in ids.iter().zip(times).zip(times.into_iter().rev()) {
             let meta = test_thread_metadata(&home, *id, home.clone());
             db.upsert_thread(&meta).await?;
             paths.push(meta.rollout_path);
-            sqlx::query("UPDATE threads SET updated_at_ms = ? WHERE id = ?")
+            sqlx::query("UPDATE threads SET updated_at_ms = ?, created_at_ms = ? WHERE id = ?")
                 .bind(raw)
+                .bind(created)
                 .bind(id.to_string())
                 .execute(db.pool.as_ref())
                 .await?;
         }
-        for (since, before, mut indices) in [
-            (None, None, vec![1, 4, 3, 5, 0, 2]),
-            (Some(t), Some(t + 2), vec![4, 3, 5, 0]),
-            (Some(t + 1), Some(t + 2), vec![3, 5, 0]),
-            (None, Some(t), vec![1]),
-            (Some(i64::MIN), Some(i64::MAX), vec![1, 4, 3, 5, 0, 2]),
-            (Some(i64::MAX), None, vec![]),
-            (None, Some(i64::MIN), vec![]),
-            (Some(t), Some(t), vec![]),
+        for (created, since, before, mut indices) in [
+            (false, None, None, vec![1, 4, 3, 5, 0, 2]),
+            (false, Some(t), Some(t + 2), vec![4, 3, 5, 0]),
+            (false, Some(t + 1), Some(t + 2), vec![3, 5, 0]),
+            (false, None, Some(t), vec![1]),
+            (
+                false,
+                Some(i64::MIN),
+                Some(i64::MAX),
+                vec![1, 4, 3, 5, 0, 2],
+            ),
+            (false, Some(i64::MAX), None, vec![]),
+            (false, None, Some(i64::MIN), vec![]),
+            (false, Some(t), Some(t), vec![]),
+            (true, Some(t + 1), Some(t + 2), vec![5, 0]),
+            (true, Some(i64::MIN), Some(i64::MAX), vec![4, 3, 5, 0]),
+            (true, Some(t), Some(t), vec![]),
         ] {
-            let window = crate::ThreadUpdateWindow { since, before };
+            let window = crate::ThreadTimeWindow { since, before };
+            let (update_window, creation_window) = if created {
+                (
+                    crate::ThreadTimeWindow {
+                        since: Some(t),
+                        before: Some(t + 2),
+                    },
+                    window,
+                )
+            } else {
+                (window, Default::default())
+            };
             if !window.is_unbounded() {
                 let actual = db
-                    .rollout_paths_for_search_with_window(false, None, None, window, indices.len())
+                    .rollout_paths_for_search_with_window(
+                        false,
+                        None,
+                        None,
+                        update_window,
+                        creation_window,
+                        indices.len(),
+                    )
                     .await?
                     .expect("bounded inventory fits");
                 let expected = indices.iter().map(|&i| paths[i].clone());
@@ -3134,7 +3200,8 @@ mod tests {
                             1,
                             ThreadFilterOptions {
                                 git_branch: None,
-                                update_window: window,
+                                update_window,
+                                creation_window,
                                 included_thread_ids: None,
                                 archived_only: false,
                                 allowed_sources: &[],
@@ -3189,6 +3256,7 @@ mod tests {
                 ThreadFilterOptions {
                     git_branch: None,
                     update_window: Default::default(),
+                    creation_window: Default::default(),
                     included_thread_ids: None,
                     archived_only: false,
                     allowed_sources: &allowed_sources,
@@ -3246,6 +3314,7 @@ mod tests {
                         ThreadFilterOptions {
                             git_branch: None,
                             update_window: Default::default(),
+                            creation_window: Default::default(),
                             included_thread_ids: None,
                             archived_only: true,
                             allowed_sources: &[],
@@ -3346,6 +3415,7 @@ mod tests {
             ThreadFilterOptions {
                 git_branch: None,
                 update_window: Default::default(),
+                creation_window: Default::default(),
                 included_thread_ids: None,
                 archived_only: false,
                 allowed_sources: &[],
@@ -3379,6 +3449,7 @@ mod tests {
         let filters = |anchor| ThreadFilterOptions {
             git_branch: None,
             update_window: Default::default(),
+            creation_window: Default::default(),
             included_thread_ids: None,
             archived_only: false,
             allowed_sources: &[],
@@ -4186,6 +4257,7 @@ mod tests {
                 ThreadFilterOptions {
                     git_branch: None,
                     update_window: Default::default(),
+                    creation_window: Default::default(),
                     included_thread_ids: None,
                     archived_only: false,
                     allowed_sources: &[],
@@ -4223,6 +4295,7 @@ mod tests {
                 ThreadFilterOptions {
                     git_branch: None,
                     update_window: Default::default(),
+                    creation_window: Default::default(),
                     included_thread_ids: None,
                     archived_only: false,
                     allowed_sources: &[],
@@ -4260,6 +4333,7 @@ mod tests {
                 ThreadFilterOptions {
                     git_branch: None,
                     update_window: Default::default(),
+                    creation_window: Default::default(),
                     included_thread_ids: None,
                     archived_only: false,
                     allowed_sources: &[],

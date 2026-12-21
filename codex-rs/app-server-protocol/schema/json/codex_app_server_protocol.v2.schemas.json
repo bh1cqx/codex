@@ -23823,6 +23823,22 @@
             "null"
           ]
         },
+        "createdBefore": {
+          "description": "Include threads created before this Unix timestamp in whole seconds.",
+          "format": "int64",
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "createdSince": {
+          "description": "Include threads created at or after this Unix timestamp in whole seconds.",
+          "format": "int64",
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
         "currentAccountOnly": {
           "description": "Show local history visible to the current ChatGPT account. Defaults to false.",
           "type": "boolean"
