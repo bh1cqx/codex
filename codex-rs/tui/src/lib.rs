@@ -98,6 +98,7 @@ pub use session_export_command::run_session_export_command_with_limit;
 pub use session_export_command::run_session_export_command_with_selection;
 pub use session_find_command::count_saved_occurrences;
 pub use session_find_command::export_saved_occurrence;
+pub use session_find_command::snippet_match_bytes;
 pub use session_find_command::visit_saved_occurrences;
 pub use session_list_command::HistoryTimeRange;
 pub use session_list_command::SavedSessionQuery;
