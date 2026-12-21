@@ -854,6 +854,18 @@ pub trait ThreadStore: Any + Send + Sync {
         })
     }
 
+    /// Counts one page using the reverse occurrence listing cursor.
+    fn count_thread_occurrences_reverse(
+        &self,
+        _params: SearchThreadOccurrencesParams,
+    ) -> ThreadStoreFuture<'_, ThreadOccurrenceCountPage> {
+        Box::pin(async {
+            Err(ThreadStoreError::Unsupported {
+                operation: "thread/searchOccurrences/reverse/count",
+            })
+        })
+    }
+
     /// Returns the latest turn and item cursors, including for archived threads.
     /// Stores can read these together to avoid loading the underlying item payloads.
     fn read_history_head(&self, thread_id: ThreadId) -> ThreadStoreFuture<'_, ThreadHistoryHead> {
