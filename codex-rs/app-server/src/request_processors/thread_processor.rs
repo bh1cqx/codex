@@ -101,6 +101,16 @@ pub(crate) enum OccurrenceSearch {
     Forward,
     Reverse,
     Count,
+    ReverseCount,
+}
+
+impl OccurrenceSearch {
+    fn direction(self) -> StoreSortDirection {
+        match self {
+            Self::Forward | Self::Count => StoreSortDirection::Asc,
+            Self::Reverse | Self::ReverseCount => StoreSortDirection::Desc,
+        }
+    }
 }
 
 enum OccurrencePage {
@@ -4106,6 +4116,11 @@ impl ThreadRequestProcessor {
                 .count_thread_occurrences(search.clone())
                 .await
                 .map(OccurrencePage::Count),
+            OccurrenceSearch::ReverseCount => self
+                .thread_store
+                .count_thread_occurrences_reverse(search.clone())
+                .await
+                .map(OccurrencePage::Count),
         };
         let page = match result {
             Ok(page) => page,
@@ -4136,22 +4151,20 @@ impl ThreadRequestProcessor {
                     )
                 };
                 match search_mode {
-                    OccurrenceSearch::Count => codex_thread_store::count_legacy_turn_occurrences(
-                        &turns,
-                        &search,
-                        turn_cursor,
-                    )
-                    .map(OccurrencePage::Count),
+                    OccurrenceSearch::Count | OccurrenceSearch::ReverseCount => {
+                        codex_thread_store::count_legacy_turn_occurrences_in_order(
+                            &turns,
+                            &search,
+                            search_mode.direction(),
+                            turn_cursor,
+                        )
+                        .map(OccurrencePage::Count)
+                    }
                     OccurrenceSearch::Forward | OccurrenceSearch::Reverse => {
-                        let direction = if matches!(search_mode, OccurrenceSearch::Reverse) {
-                            StoreSortDirection::Desc
-                        } else {
-                            StoreSortDirection::Asc
-                        };
                         codex_thread_store::search_legacy_turn_occurrences_in_order(
                             &turns,
                             &search,
-                            direction,
+                            search_mode.direction(),
                             turn_cursor,
                         )
                         .map(OccurrencePage::Excerpts)
@@ -4162,12 +4175,18 @@ impl ThreadRequestProcessor {
             Err(error) => return Err(occurrence_store_error(error)),
         };
         let response = match page {
-            OccurrencePage::Count(page) => ThreadSearchOccurrencesCountResponse {
-                count: u32::try_from(page.count)
-                    .map_err(|_| internal_error("occurrence count exceeds u32"))?,
-                next_cursor: page.next_cursor,
+            OccurrencePage::Count(page) => {
+                let response = ThreadSearchOccurrencesCountResponse {
+                    count: u32::try_from(page.count)
+                        .map_err(|_| internal_error("occurrence count exceeds u32"))?,
+                    next_cursor: page.next_cursor,
+                };
+                if matches!(search_mode, OccurrenceSearch::ReverseCount) {
+                    ClientResponsePayload::ThreadSearchOccurrencesReverseCount(response)
+                } else {
+                    response.into()
+                }
             }
-            .into(),
             OccurrencePage::Excerpts(page) => {
                 let response = ThreadSearchOccurrencesResponse {
                     data: page
