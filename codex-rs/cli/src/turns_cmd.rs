@@ -1,8 +1,9 @@
-//! List saved turn IDs for use with a single-turn export.
+//! List saved turns or export one by its position in the list.
 
 use crate::SessionArchiveCommand;
 use crate::history_output::HistoryOutput;
 use crate::history_output::HistoryOutputOptions;
+use crate::history_output::write_markdown;
 use crate::sessions_cmd::single_line;
 use crate::sessions_cmd::utc_timestamp;
 use clap::Args;
@@ -11,7 +12,9 @@ use codex_app_server_protocol::TurnStatus;
 use codex_tui::SavedTurnRow;
 use codex_tui::SessionArchiveCommandOptions;
 use std::io;
+use std::io::IsTerminal;
 use std::io::Write;
+use std::num::NonZeroUsize;
 
 #[derive(Debug, Args)]
 #[command(mut_arg("worktree", |arg| arg.hide(true)))]
@@ -32,6 +35,10 @@ pub(super) struct ListOptions {
     /// Include matching outcomes. Repeat to include several.
     #[arg(long, value_name = "STATUS", value_parser = status_parser())]
     status: Vec<TurnStatus>,
+
+    /// Write the Nth matching turn as Markdown, counting from 1 in list order.
+    #[arg(long, value_name = "N", conflicts_with_all = ["limit", "all", "json", "jsonl"])]
+    export: Option<NonZeroUsize>,
 
     #[command(flatten)]
     output: HistoryOutputOptions,
@@ -73,19 +80,40 @@ pub(super) async fn run(
     } else {
         SortDirection::Desc
     };
+    if let Some(number) = list.export {
+        let markdown =
+            codex_tui::export_saved_turn_number(target, direction, &list.status, number, options)
+                .await
+                .map_err(|err| anyhow::anyhow!("{err:#}"))?;
+        return Ok(write_markdown(io::stdout().lock(), &markdown)?);
+    }
+    let numbered = io::stdout().is_terminal();
     let limit = list.output.limit();
     let mut output = HistoryOutput::new(list.output);
     codex_tui::visit_saved_turns(target, direction, &list.status, limit, options, |row| {
-        output.write(row, write_table_row)
+        output.write(row, |out, row, number| {
+            write_table_row(out, row, number, numbered)
+        })
     })
     .await
     .map_err(|err| anyhow::anyhow!("{err:#}"))?;
     Ok(output.finish("No matching turns.")?)
 }
 
-fn write_table_row(out: &mut dyn Write, row: &SavedTurnRow, number: usize) -> io::Result<()> {
+fn write_table_row(
+    out: &mut dyn Write,
+    row: &SavedTurnRow,
+    number: usize,
+    numbered: bool,
+) -> io::Result<()> {
     if number == 1 {
+        if numbered {
+            write!(out, "#\t")?;
+        }
         writeln!(out, "ID\tSTATUS\tSTARTED (UTC)\tDURATION (ms)")?;
+    }
+    if numbered {
+        write!(out, "{number}\t")?;
     }
     let status = status_name(&row.status);
     let start = row
@@ -140,6 +168,12 @@ mod tests {
             &["--json", "--jsonl"],
             &["--limit", "0"],
             &["--status", "other"],
+            &["--export", "0"],
+            &["--export", "-1"],
+            &["--export", "2", "--all"],
+            &["--export", "2", "--limit", "5"],
+            &["--export", "2", "--json"],
+            &["--export", "2", "--jsonl"],
         ] {
             assert!(
                 MultitoolCli::try_parse_from(
@@ -150,6 +184,27 @@ mod tests {
                 .is_err()
             );
         }
+    }
+
+    #[test]
+    fn numbered_export_accepts_status_and_sort_order() {
+        let cli = MultitoolCli::try_parse_from([
+            "codex",
+            "turns",
+            "notes",
+            "--status",
+            "failed",
+            "--oldest-first",
+            "--export",
+            "26",
+        ])
+        .unwrap();
+        let Some(Subcommand::Turns(cmd)) = cli.subcommand else {
+            panic!("expected turns")
+        };
+        assert_eq!(cmd.list.export.map(NonZeroUsize::get), Some(26));
+        assert_eq!(cmd.list.status, [TurnStatus::Failed]);
+        assert!(cmd.list.oldest_first);
     }
 
     #[test]
@@ -171,12 +226,18 @@ mod tests {
             },
         ];
         let mut table = Vec::new();
+        let mut terminal = Vec::new();
         for (index, row) in rows.iter().enumerate() {
-            write_table_row(&mut table, row, index + 1)?;
+            write_table_row(&mut table, row, index + 1, false)?;
+            write_table_row(&mut terminal, row, index + 1, true)?;
         }
         assert_eq!(
             String::from_utf8(table).unwrap(),
             "ID\tSTATUS\tSTARTED (UTC)\tDURATION (ms)\nolder\tfailed\t1970-01-01 00:00:00\t0\nongoing step\tin-progress\t-\t-\n"
+        );
+        assert_eq!(
+            String::from_utf8(terminal).unwrap(),
+            "#\tID\tSTATUS\tSTARTED (UTC)\tDURATION (ms)\n1\tolder\tfailed\t1970-01-01 00:00:00\t0\n2\tongoing step\tin-progress\t-\t-\n"
         );
         let mut json = Vec::new();
         write_json_line(&mut json, &rows)?;
