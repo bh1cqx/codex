@@ -120,7 +120,8 @@ pub(super) async fn search_threads_observed(
     let selected = if let Some(db) = state_db.as_deref()
         && (params.cwd_filters.is_some()
             || params.git_branch.is_some()
-            || !params.update_window.is_unbounded())
+            || !params.update_window.is_unbounded()
+            || !params.creation_window.is_unbounded())
     {
         tokio::select! {
             biased;
@@ -222,6 +223,7 @@ async fn small_scoped_rollouts(
         cwds.as_deref(),
         params.git_branch.as_deref(),
         params.update_window,
+        params.creation_window,
         FILE_LIMIT,
     )
     .await
@@ -306,6 +308,7 @@ async fn finish_search(
     let scan_params = ListThreadsParams {
         git_branch: params.git_branch.clone(),
         update_window: params.update_window,
+        creation_window: params.creation_window,
         included_thread_ids: None,
         page_size: scan_page_size,
         cursor: None,
@@ -344,6 +347,7 @@ async fn finish_search(
                 codex_state::ThreadFilterOptions {
                     git_branch: params.git_branch.as_deref(),
                     update_window: params.update_window,
+                    creation_window: params.creation_window,
                     included_thread_ids: None,
                     archived_only: params.archived,
                     allowed_sources: &allowed_sources,
