@@ -107,8 +107,9 @@ pub(in crate::local) async fn search_thread_occurrences(
 pub(in crate::local) async fn count_thread_occurrences(
     store: &LocalThreadStore,
     params: SearchThreadOccurrencesParams,
+    direction: SortDirection,
 ) -> ThreadStoreResult<ThreadOccurrenceCountPage> {
-    scan_thread_occurrences(store, params, SortDirection::Asc, None).await
+    scan_thread_occurrences(store, params, direction, None).await
 }
 
 async fn scan_thread_occurrences(
@@ -381,7 +382,17 @@ pub fn count_legacy_turn_occurrences(
     params: &SearchThreadOccurrencesParams,
     turn_cursor: impl Fn(usize) -> ThreadStoreResult<String>,
 ) -> ThreadStoreResult<ThreadOccurrenceCountPage> {
-    scan_legacy_turn_occurrences(turns, params, SortDirection::Asc, turn_cursor, None)
+    count_legacy_turn_occurrences_in_order(turns, params, SortDirection::Asc, turn_cursor)
+}
+
+/// Count matches in the requested direction using the corresponding listing cursor.
+pub fn count_legacy_turn_occurrences_in_order(
+    turns: &[Turn],
+    params: &SearchThreadOccurrencesParams,
+    direction: SortDirection,
+    turn_cursor: impl Fn(usize) -> ThreadStoreResult<String>,
+) -> ThreadStoreResult<ThreadOccurrenceCountPage> {
+    scan_legacy_turn_occurrences(turns, params, direction, turn_cursor, None)
 }
 
 fn scan_legacy_turn_occurrences(

@@ -1775,6 +1775,11 @@ impl MessageProcessor {
                     .thread_search_occurrences(params, OccurrenceSearch::Count)
                     .await
             }
+            ClientRequest::ThreadSearchOccurrencesReverseCount { params, .. } => {
+                self.thread_processor
+                    .thread_search_occurrences(params, OccurrenceSearch::ReverseCount)
+                    .await
+            }
             ClientRequest::ThreadLoadedList { params, .. } => {
                 self.thread_processor.thread_loaded_list(params).await
             }
