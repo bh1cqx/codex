@@ -3565,8 +3565,9 @@ const copyLinkAction = {
   label: "Copy session link",
   icon: "copy-id",
 };
-const copyLinksActions = [
+const copySessionActions = [
   { ...copyLinkAction, label: "Copy session links" },
+  { key: "copy-ids", label: "Copy session IDs", icon: "copy-id" },
   {
     key: "copy-markdown-links",
     label: "Copy links as Markdown",
@@ -4947,7 +4948,7 @@ const rowMenu = installRowMenu($("session-list"), {
       label: reusable.every(slot => slot.reuse) ? "Show existing terminals" : "Open missing terminal in split",
       icon: "terminal",
     }] : [];
-    if (state.connection !== "connected") return [...reuseActions, ...rangeActions, ...copyLinksActions];
+    if (state.connection !== "connected") return [...reuseActions, ...rangeActions, ...copySessionActions];
     const selected = new Set(sessionSelection.selectedIds);
     const threads = state.threads.filter((thread) => selected.has(thread.id));
     const observed = threads.map((t) => snapshot?.reads.get(t.id)).filter(Boolean);
@@ -4971,7 +4972,7 @@ const rowMenu = installRowMenu($("session-list"), {
         ? [{ key: "split-terminals", label: "Open split terminals", icon: "terminal" }]
         : []),
       ...rangeActions,
-      ...copyLinksActions,
+      ...copySessionActions,
       { key: "archive", label: "Archive", icon: "archive-box" },
     ];
   },
@@ -5005,6 +5006,8 @@ const rowMenu = installRowMenu($("session-list"), {
     if (snapshot && (key === "mark-read" || key === "mark-unread"))
       return runBatch(ids, key, batchNames(ids), { receipts: snapshot.reads });
     if (ids.length < 2) return runRowAction(id, key, revision);
+    if (key === "copy-ids")
+      return copyText(ids.join("\n"), `${ids.length} session IDs copied`, "Copy these session IDs", true);
     if (key === "copy-markdown-links") {
       if (catalogOwner !== state.catalogAccount) return;
       return copyText(
@@ -9017,7 +9020,7 @@ function renderCatalog(calendarChanged = false) {
     : (exactId ? idLookupStates : titleSearchStates)[lookupStatus];
   if (!catalogLookup.hidden) {
     const label = link?.links
-      ? "Find linked sessions"
+      ? (link.idsOnly ? "Find sessions by ID" : "Find linked sessions")
       : link
         ? sessionLinkStatus(lookupStatus, link.side)
         : (lookupState?.label ?? (exactId ? "Find by ID" : "Search titles"));
@@ -9088,7 +9091,9 @@ function renderCatalog(calendarChanged = false) {
     else if (link) {
       if (link.error) empty.textContent = link.error;
       else if (link.links)
-        empty.textContent = "Choose Find linked sessions to review the pasted links.";
+        empty.textContent = link.idsOnly
+          ? "Choose Find sessions by ID to review the pasted IDs."
+          : "Choose Find linked sessions to review the pasted links.";
       else if (found)
         empty.textContent =
           "The linked conversation does not match your active filters.";
