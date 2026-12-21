@@ -2140,6 +2140,38 @@ async fn lineage_reads_page_across_parent_and_child_segments() {
     assert_eq!(page_count.count, user_page.items.len());
     assert_eq!(page_count.next_cursor, user_page.next_cursor);
     let after_user = page_count.next_cursor.expect("remaining child prompt");
+    let latest_user = store
+        .search_thread_occurrences_reverse(user_search.clone())
+        .await
+        .unwrap();
+    assert_eq!(latest_user.items[0].item_id, "child-item");
+    let reverse_cursor = latest_user.next_cursor.unwrap();
+    let earlier_user = store
+        .search_thread_occurrences_reverse(SearchThreadOccurrencesParams {
+            cursor: Some(reverse_cursor.clone()),
+            ..user_search.clone()
+        })
+        .await
+        .unwrap();
+    assert_eq!(earlier_user.items, user_page.items);
+    assert!(earlier_user.next_cursor.is_none());
+    for (cursor, direction) in [
+        (after_user.clone(), SortDirection::Desc),
+        (reverse_cursor, SortDirection::Asc),
+    ] {
+        let params = SearchThreadOccurrencesParams {
+            cursor: Some(cursor),
+            ..user_search.clone()
+        };
+        let result = match direction {
+            SortDirection::Asc => store.search_thread_occurrences(params).await,
+            SortDirection::Desc => store.search_thread_occurrences_reverse(params).await,
+        };
+        assert!(matches!(
+            result,
+            Err(ThreadStoreError::InvalidRequest { .. })
+        ));
+    }
     let next_user = store
         .search_thread_occurrences(SearchThreadOccurrencesParams {
             cursor: Some(after_user.clone()),
@@ -2234,6 +2266,22 @@ async fn occurrence_pages_resume_after_item_edits() -> Result<(), Box<dyn std::e
     assert_eq!(counted.count, 1);
     assert_eq!(counted.next_cursor, first.next_cursor);
     let cursor = counted.next_cursor.expect("two nonoverlapping matches");
+    let reverse = store
+        .search_thread_occurrences_reverse(params.clone())
+        .await?;
+    assert_eq!(reverse.items[0], both.items[1]);
+    let reverse_cursor = reverse.next_cursor.expect("reverse continuation");
+    let reverse_params = SearchThreadOccurrencesParams {
+        cursor: Some(reverse_cursor),
+        ..params.clone()
+    };
+    assert_eq!(
+        store
+            .search_thread_occurrences_reverse(reverse_params.clone())
+            .await?
+            .items,
+        first.items
+    );
     let mut legacy: serde_json::Value = serde_json::from_str(&cursor)?;
     assert!(
         legacy
@@ -2267,6 +2315,12 @@ async fn occurrence_pages_resume_after_item_edits() -> Result<(), Box<dyn std::e
             ..params
         })
         .await?;
+    let earlier = store
+        .search_thread_occurrences_reverse(reverse_params)
+        .await?;
+    assert_eq!(earlier.items[0].snippet_match_range.start, 5);
+    assert_eq!(earlier.items[0].snippet_match_range.end, 7);
+    assert!(earlier.next_cursor.is_none());
     assert_eq!(next.items[0].snippet_match_range.start, 7);
     assert_eq!(next.items[0].snippet_match_range.end, 9);
     assert_eq!(next.next_cursor, None);
