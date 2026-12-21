@@ -46,6 +46,7 @@ pub(crate) use history::HISTORY_ITEM_SCAN_LIMIT;
 pub(crate) use history::HistoryHydrationScope;
 pub(crate) use history::INITIAL_HISTORY_TURN_LIMIT;
 pub(crate) use history::IncompleteExport;
+pub(crate) use history::TurnPageQuery;
 pub(crate) use history::thread_items_page_params;
 pub(crate) use models::ModelQuery;
 pub(crate) use models::list_models;
