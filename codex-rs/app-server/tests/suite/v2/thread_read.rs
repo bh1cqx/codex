@@ -43,6 +43,7 @@ use codex_app_server_protocol::ThreadReadResponse;
 use codex_app_server_protocol::ThreadResumeInitialTurnsPageParams;
 use codex_app_server_protocol::ThreadResumeParams;
 use codex_app_server_protocol::ThreadResumeResponse;
+use codex_app_server_protocol::ThreadSearchOccurrencesCountResponse;
 use codex_app_server_protocol::ThreadSearchOccurrencesParams;
 use codex_app_server_protocol::ThreadSearchOccurrencesResponse;
 use codex_app_server_protocol::ThreadSearchRole;
@@ -848,7 +849,35 @@ async fn thread_search_occurrences_reads_paginated_projection() -> Result<()> {
         data[0].snippet,
         "Needle needle needle needle  end\n\n```\na  b\n```"
     );
-    let next_cursor = next_cursor.expect("first page should have another occurrence");
+    let count_params = ThreadSearchOccurrencesParams {
+        thread_id: thread_id.to_string(),
+        search_term: "needle".into(),
+        role: None,
+        cursor: None,
+        limit: Some(3),
+    };
+    let counted: ThreadSearchOccurrencesCountResponse = mcp
+        .request(|request_id| ClientRequest::ThreadSearchOccurrencesCount {
+            request_id,
+            params: count_params.clone(),
+        })
+        .await?;
+    assert_eq!(counted.count as usize, data.len());
+    assert_eq!(counted.next_cursor, next_cursor);
+    let next_cursor = counted
+        .next_cursor
+        .expect("first page should have another occurrence");
+    let counted: ThreadSearchOccurrencesCountResponse = mcp
+        .request(|request_id| ClientRequest::ThreadSearchOccurrencesCount {
+            request_id,
+            params: ThreadSearchOccurrencesParams {
+                cursor: Some(next_cursor.clone()),
+                ..count_params
+            },
+        })
+        .await?;
+    assert_eq!(counted.count, 3);
+    assert_eq!(counted.next_cursor, None);
 
     // A raw-text index may count a URL before a visible hit. Reject it rather than skipping that hit.
     let old_cursor = serde_json::json!({
