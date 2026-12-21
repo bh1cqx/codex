@@ -132,6 +132,93 @@ async fn a_managed_restart_requires_every_tab_to_agree_and_disconnect() -> anyho
     Ok(())
 }
 
+#[cfg(unix)]
+#[tokio::test]
+async fn a_tab_that_stays_after_a_close_request_can_retry_its_round() -> anyhow::Result<()> {
+    let temp = tempfile::tempdir()?;
+    let socket = temp.path().join("restart.sock");
+    let daemon = tokio::net::UnixListener::bind(&socket)?;
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
+    let addr = listener.local_addr()?;
+    let state = Arc::new(WebState::new(
+        &socket,
+        addr.port(),
+        TEST_TOKEN,
+        temp.path(),
+        temp.path(),
+    )?);
+    tokio::spawn(axum::serve(listener, routes(Arc::clone(&state))).into_future());
+    let connect_tab = connect_async(request(
+        addr,
+        &addr.to_string(),
+        &format!("http://{addr}"),
+        &format!("{PROTOCOL}, {TOKEN_PREFIX}{TEST_TOKEN}"),
+    )?);
+    let accept_peer = async {
+        let (stream, _) = daemon.accept().await?;
+        Ok::<_, Error>(tokio_tungstenite::accept_async(stream).await?)
+    };
+    let ((mut tab, _), mut peer) = tokio::try_join!(connect_tab, accept_peer)?;
+    tab.send(DaemonMessage::text(
+        json!({"id":1,"method":"initialize","params":{"webIdleRestart":true}}).to_string(),
+    ))
+    .await?;
+    let _initialize = peer.next().await.context("missing initialize request")??;
+    peer.send(DaemonMessage::text(
+        json!({"id":1,"result":{"codexHome":temp.path()}}).to_string(),
+    ))
+    .await?;
+    let _initialized = tab.next().await.context("tab failed to initialize")??;
+
+    let service = Arc::clone(&state);
+    let attempt = tokio::spawn(async move { service.restart_if_idle(true).await });
+    let check: Value = serde_json::from_str(
+        &tab.next()
+            .await
+            .context("missing restart check")??
+            .into_text()?,
+    )?;
+    let round = check["params"]["round"].as_u64().context("restart round")?;
+    tab.send(DaemonMessage::text(
+        json!({"method":"web/restart/vote","params":{"round":round,"ready":true}}).to_string(),
+    ))
+    .await?;
+    let close: Value = serde_json::from_str(
+        &tab.next()
+            .await
+            .context("missing close request")??
+            .into_text()?,
+    )?;
+    assert_eq!(close["method"], "web/restart/close");
+    assert_eq!(
+        attempt.await?,
+        Err("the web server is waiting for connections or accepted work to finish")
+    );
+
+    let retry = json!({"method":"web/restart/retry","params":{"round":round}}).to_string();
+    tab.send(DaemonMessage::text(retry.clone())).await?;
+    tokio::time::timeout(Duration::from_secs(1), state.restart_retry.notified()).await?;
+    tab.send(DaemonMessage::text(retry)).await?;
+    tab.send(DaemonMessage::text(
+        json!({"id":2,"method":"thread/list","params":{"limit":1}}).to_string(),
+    ))
+    .await?;
+    let list: Value = serde_json::from_str(
+        &peer
+            .next()
+            .await
+            .context("missing list request")??
+            .into_text()?,
+    )?;
+    assert_eq!(list["method"], "thread/list");
+    assert!(
+        tokio::time::timeout(Duration::ZERO, state.restart_retry.notified())
+            .await
+            .is_err()
+    );
+    Ok(())
+}
+
 #[tokio::test]
 async fn browser_assets_report_the_same_revision_in_each_window() -> anyhow::Result<()> {
     let css = static_asset("/style.css".parse()?, HeaderMap::new()).await;
