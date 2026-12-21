@@ -67,6 +67,10 @@ struct SearchCursor {
     thread_id: ThreadId,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     turn_id: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    case_sensitive: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    whole_word: bool,
     search_term: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     role: Option<ThreadSearchRole>,
@@ -101,6 +105,8 @@ pub(in crate::local) async fn search_thread_occurrences(
     let mut items = Vec::with_capacity(params.page_size);
     let page = scan_thread_occurrences(store, params, direction, Some(&mut items)).await?;
     Ok(ThreadOccurrenceSearchPage {
+        applied_case_sensitive: page.applied_case_sensitive,
+        applied_whole_word: page.applied_whole_word,
         applied_turn_id: page.applied_turn_id,
         items,
         next_cursor: page.next_cursor,
@@ -130,7 +136,11 @@ async fn scan_thread_occurrences(
     )
     .await?;
     let cursor = parse_cursor(&params, direction)?;
-    let matcher = LiteralMatcher::new(params.search_term.as_str());
+    let matcher = LiteralMatcher::with_options(
+        &params.search_term,
+        params.case_sensitive,
+        params.whole_word,
+    );
     let lineage = store
         .resolve_rollout_lineage_for_history_page(params.thread_id)
         .await?;
@@ -264,6 +274,8 @@ WHERE items.thread_id = ?
                     &SearchCursor {
                         thread_id: params.thread_id,
                         turn_id: params.turn_id.clone(),
+                        case_sensitive: params.case_sensitive,
+                        whole_word: params.whole_word,
                         search_term: params.search_term.clone(),
                         role: params.role,
                         next_rollout_ordinal: row.rollout_ordinal,
@@ -324,6 +336,8 @@ WHERE items.thread_id = ?
         }
         if next_cursor.is_some() {
             return Ok(ThreadOccurrenceCountPage {
+                applied_case_sensitive: params.case_sensitive,
+                applied_whole_word: params.whole_word,
                 applied_turn_id: params.turn_id,
                 count,
                 next_cursor,
@@ -332,6 +346,8 @@ WHERE items.thread_id = ?
     }
 
     Ok(ThreadOccurrenceCountPage {
+        applied_case_sensitive: params.case_sensitive,
+        applied_whole_word: params.whole_word,
         applied_turn_id: params.turn_id,
         count,
         next_cursor: None,
@@ -358,6 +374,10 @@ struct LegacySearchCursor {
     thread_id: ThreadId,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     turn_id: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    case_sensitive: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    whole_word: bool,
     search_term: String,
     role: Option<ThreadSearchRole>,
     turn_index: usize,
@@ -387,6 +407,8 @@ pub fn search_legacy_turn_occurrences_in_order(
     let page =
         scan_legacy_turn_occurrences(turns, params, direction, turn_cursor, Some(&mut items))?;
     Ok(ThreadOccurrenceSearchPage {
+        applied_case_sensitive: page.applied_case_sensitive,
+        applied_whole_word: page.applied_whole_word,
         applied_turn_id: page.applied_turn_id,
         items,
         next_cursor: page.next_cursor,
@@ -430,6 +452,8 @@ fn scan_legacy_turn_occurrences(
         .transpose()?;
     if resume.as_ref().is_some_and(|c| {
         c.thread_id != params.thread_id
+            || c.case_sensitive != params.case_sensitive
+            || c.whole_word != params.whole_word
             || c.turn_id != params.turn_id
             || c.search_term != params.search_term
             || c.role != params.role
@@ -450,7 +474,11 @@ fn scan_legacy_turn_occurrences(
             return Err(invalid_cursor("legacy search anchor changed"));
         }
     }
-    let matcher = LiteralMatcher::new(&params.search_term);
+    let matcher = LiteralMatcher::with_options(
+        &params.search_term,
+        params.case_sensitive,
+        params.whole_word,
+    );
     let include_users = params.role != Some(ThreadSearchRole::Assistant);
     let include_answers = params.role != Some(ThreadSearchRole::User);
     let mut count = 0;
@@ -526,6 +554,8 @@ fn scan_legacy_turn_occurrences(
                     let cursor = LegacySearchCursor {
                         thread_id: params.thread_id,
                         turn_id: params.turn_id.clone(),
+                        case_sensitive: params.case_sensitive,
+                        whole_word: params.whole_word,
                         search_term: params.search_term.clone(),
                         role: params.role,
                         turn_index: index,
@@ -535,6 +565,8 @@ fn scan_legacy_turn_occurrences(
                         occurrence,
                     };
                     return Ok(ThreadOccurrenceCountPage {
+                        applied_case_sensitive: params.case_sensitive,
+                        applied_whole_word: params.whole_word,
                         applied_turn_id: params.turn_id.clone(),
                         count,
                         next_cursor: Some(serialize_search_cursor(&cursor, direction)?),
@@ -544,6 +576,8 @@ fn scan_legacy_turn_occurrences(
         }
     }
     Ok(ThreadOccurrenceCountPage {
+        applied_case_sensitive: params.case_sensitive,
+        applied_whole_word: params.whole_word,
         applied_turn_id: params.turn_id.clone(),
         count,
         next_cursor: None,
@@ -592,6 +626,8 @@ fn parse_cursor(
     let cursor_value: SearchCursor = serde_json::from_str(cursor_json(cursor, direction)?)
         .map_err(|_| invalid_cursor(cursor))?;
     if cursor_value.thread_id != params.thread_id
+        || cursor_value.case_sensitive != params.case_sensitive
+        || cursor_value.whole_word != params.whole_word
         || cursor_value.turn_id != params.turn_id
         || cursor_value.search_term != params.search_term
         || cursor_value.role != params.role
@@ -778,7 +814,10 @@ fn render_markdown_for_search(markdown: &str) -> String {
     text
 }
 
-struct LiteralMatcher {
+/// A literal search over the text visible in a saved message.
+pub struct LiteralMatcher {
+    exact_needle: Option<String>,
+    whole_word: bool,
     ascii_needle: Option<String>,
     pattern: Vec<char>,
     prefix: Vec<usize>,
@@ -790,8 +829,18 @@ fn fold_char(character: char) -> impl Iterator<Item = char> {
 }
 
 impl LiteralMatcher {
-    fn new(needle: &str) -> Self {
-        let folded_needle: String = needle.chars().flat_map(fold_char).collect();
+    /// Match a literal with Unicode case folding and no word-boundary constraint.
+    pub fn new(needle: &str) -> Self {
+        Self::with_options(needle, false, false)
+    }
+
+    /// Choose exact case and whole-word matching against the original visible text.
+    pub fn with_options(needle: &str, case_sensitive: bool, whole_word: bool) -> Self {
+        let folded_needle: String = if case_sensitive {
+            needle.to_owned()
+        } else {
+            needle.chars().flat_map(fold_char).collect()
+        };
         let pattern: Vec<_> = folded_needle.chars().collect();
         let mut prefix = vec![0; pattern.len()];
         for index in 1..pattern.len() {
@@ -802,7 +851,12 @@ impl LiteralMatcher {
             prefix[index] = length + usize::from(pattern[length] == pattern[index]);
         }
         Self {
-            ascii_needle: folded_needle.is_ascii().then_some(folded_needle),
+            exact_needle: case_sensitive.then(|| needle.to_owned()),
+            whole_word,
+            ascii_needle: (!case_sensitive
+                && !folded_needle.is_empty()
+                && folded_needle.is_ascii())
+            .then_some(folded_needle),
             pattern,
             prefix,
         }
@@ -817,7 +871,7 @@ impl LiteralMatcher {
         limit: usize,
     ) -> VecDeque<(usize, Range<usize>)> {
         let mut ranges = VecDeque::new();
-        if limit == 0 {
+        if limit == 0 || self.pattern.is_empty() {
             return ranges;
         }
         let first = occurrence.unwrap_or(0);
@@ -825,9 +879,9 @@ impl LiteralMatcher {
             SortDirection::Asc => {
                 let start = byte_offset.unwrap_or(0);
                 let mut index = if byte_offset.is_some() { first } else { 0 };
-                self.visit_ranges(&text[start..], |range| {
+                self.visit_window(text, start..text.len(), |range| {
                     if index >= first {
-                        ranges.push_back((index, start + range.start..start + range.end));
+                        ranges.push_back((index, range));
                     }
                     index += 1;
                     ranges.len() < limit
@@ -835,13 +889,13 @@ impl LiteralMatcher {
             }
             SortDirection::Desc => {
                 if let (Some(last), Some(end)) = (occurrence, byte_offset)
-                    && let Some(page) = self.reverse_suffix_page(&text[..end], last, limit)
+                    && let Some(page) = self.reverse_suffix_page(text, end, last, limit)
                 {
                     return page;
                 }
                 // Reversing the forward matches preserves overlap and Unicode fold boundaries.
                 let mut index = 0;
-                self.visit_ranges(&text[..byte_offset.unwrap_or(text.len())], |range| {
+                self.visit_window(text, 0..byte_offset.unwrap_or(text.len()), |range| {
                     if ranges.len() == limit {
                         ranges.pop_back();
                     }
@@ -856,17 +910,28 @@ impl LiteralMatcher {
 
     fn reverse_suffix_page(
         &self,
-        prefix: &str,
+        text: &str,
+        end: usize,
         last: usize,
         limit: usize,
     ) -> Option<VecDeque<(usize, Range<usize>)>> {
-        let needle = self.ascii_needle.as_ref()?.as_bytes();
+        let prefix = &text[..end];
+        let needle = self
+            .exact_needle
+            .as_deref()
+            .or(self.ascii_needle.as_deref())?
+            .as_bytes();
         if let Some(start) = prefix.len().checked_sub(needle.len().checked_mul(limit)?)
+            && !self.whole_word
             && limit <= last.saturating_add(1)
             && needle.iter().all(|byte| *byte == needle[0])
-            && prefix.as_bytes()[start..]
-                .iter()
-                .all(|byte| byte.eq_ignore_ascii_case(&needle[0]))
+            && prefix.as_bytes()[start..].iter().all(|byte| {
+                if self.exact_needle.is_some() {
+                    *byte == needle[0]
+                } else {
+                    byte.eq_ignore_ascii_case(&needle[0])
+                }
+            })
         {
             // In a single-letter run no match can be skipped between adjacent forward matches.
             return Some(
@@ -886,17 +951,21 @@ impl LiteralMatcher {
         let window = prefix.len().saturating_sub(span);
         let seek = window.saturating_sub(span);
         // An ASCII byte absent from the folded query resets the forward matcher.
-        let start = seek
-            + prefix.as_bytes()[seek..window]
-                .iter()
-                .rposition(|b| b.is_ascii() && !needle.contains(&b.to_ascii_lowercase()))?
-            + 1;
+        let start =
+            seek + prefix.as_bytes()[seek..window].iter().rposition(|b| {
+                b.is_ascii()
+                    && !needle.contains(&if self.exact_needle.is_some() {
+                        *b
+                    } else {
+                        b.to_ascii_lowercase()
+                    })
+            })? + 1;
         let mut tail = VecDeque::new();
-        self.visit_ranges(&prefix[start..], |range| {
+        self.visit_window(text, start..end, |range| {
             if tail.len() == limit {
                 tail.pop_back();
             }
-            tail.push_front(start + range.start..start + range.end);
+            tail.push_front(range);
             true
         });
         if tail.len() != limit || limit > last.saturating_add(1) {
@@ -910,24 +979,70 @@ impl LiteralMatcher {
         )
     }
 
-    fn visit_ranges(&self, text: &str, mut visit: impl FnMut(Range<usize>) -> bool) {
-        if text.is_ascii() {
-            if let Some(needle) = &self.ascii_needle
-                && needle.len() <= text.len()
-            {
-                for (start, matched) in text.to_ascii_lowercase().match_indices(needle) {
-                    if !visit(start..start + matched.len()) {
-                        break;
-                    }
+    fn accepts(&self, text: &str, range: &Range<usize>) -> bool {
+        if !self.whole_word {
+            return true;
+        }
+        let word = icu_properties::CodePointSetData::new::<icu_properties::props::IdContinue>();
+        !text[..range.start]
+            .chars()
+            .next_back()
+            .is_some_and(|c| word.contains(c))
+            && !text[range.end..]
+                .chars()
+                .next()
+                .is_some_and(|c| word.contains(c))
+    }
+
+    fn visit_window(
+        &self,
+        text: &str,
+        window: Range<usize>,
+        mut visit: impl FnMut(Range<usize>) -> bool,
+    ) {
+        let piece = &text[window.clone()];
+        let mut ordinary_literal = |haystack: &str, needle: &str| {
+            for (start, hit) in haystack.match_indices(needle) {
+                if !visit((window.start + start)..(window.start + start + hit.len())) {
+                    break;
                 }
             }
+        };
+        if let Some(needle) = &self.exact_needle {
+            if !self.whole_word {
+                ordinary_literal(piece, needle);
+                return;
+            }
+            self.visit_mapped(text, window, std::iter::once, visit);
             return;
         }
+        if piece.is_ascii() {
+            let Some(needle) = &self.ascii_needle else {
+                return;
+            };
+            if needle.len() > piece.len() {
+                return;
+            }
+            if !self.whole_word {
+                ordinary_literal(&piece.to_ascii_lowercase(), needle);
+                return;
+            }
+        }
+        self.visit_mapped(text, window, fold_char, visit);
+    }
+
+    fn visit_mapped<I: Iterator<Item = char>>(
+        &self,
+        text: &str,
+        window: Range<usize>,
+        map: impl Fn(char) -> I,
+        mut visit: impl FnMut(Range<usize>) -> bool,
+    ) {
         // A match can begin in the middle of a folded source character.
         let mut starts = VecDeque::new();
         let mut length = 0;
-        for (offset, character) in text.char_indices() {
-            for folded in fold_char(character) {
+        for (offset, character) in text[window.clone()].char_indices() {
+            for folded in map(character) {
                 if starts.len() == self.pattern.len() {
                     starts.pop_front();
                 }
@@ -937,7 +1052,13 @@ impl LiteralMatcher {
                 }
                 length += usize::from(self.pattern[length] == folded);
                 if length == self.pattern.len() {
-                    if !visit(starts[0]..offset + character.len_utf8()) {
+                    let range =
+                        (window.start + starts[0])..(window.start + offset + character.len_utf8());
+                    if !self.accepts(text, &range) {
+                        length = self.prefix[length - 1];
+                        continue;
+                    }
+                    if !visit(range) {
                         return;
                     }
                     length = 0;
@@ -948,11 +1069,27 @@ impl LiteralMatcher {
         }
     }
 
-    #[cfg(test)]
-    fn find_ranges(&self, text: &str, skip: usize, limit: usize) -> Vec<Range<usize>> {
+    /// Return forward, nonoverlapping UTF-8 byte ranges in the original message.
+    pub fn find_ranges(&self, text: &str, skip: usize, limit: usize) -> Vec<Range<usize>> {
         self.page_ranges(text, SortDirection::Asc, Some(skip), None, limit)
             .into_iter()
             .map(|(_, range)| range)
+            .collect()
+    }
+    /// Project one visible message into the same excerpts and UTF-16 spans as the server.
+    pub fn message_occurrences(
+        &self,
+        turn_id: &str,
+        item_id: &str,
+        role: ThreadSearchRole,
+        text: &str,
+        turn_cursor: &str,
+        direction: SortDirection,
+        limit: usize,
+    ) -> Vec<StoredThreadOccurrence> {
+        self.page_ranges(text, direction, None, None, limit)
+            .into_iter()
+            .map(|(_, r)| occurrence_in_item(turn_id, item_id, role, text, r, turn_cursor))
             .collect()
     }
 }
@@ -1134,6 +1271,112 @@ mod tests {
     }
 
     #[test]
+    fn match_options_use_original_unicode_boundaries_and_keep_rejected_overlaps() {
+        let ranges = |term: &str, text: &str, case, word| {
+            LiteralMatcher::with_options(term, case, word).find_ranges(text, 0, usize::MAX)
+        };
+        for case in [false, true] {
+            assert_eq!(ranges("!!", "a!!!", case, true), [2..4]);
+            assert_eq!(ranges("!!", "é!!!", case, true), [3..5]);
+            assert_eq!(ranges("a", "😀a a!", case, true), [4..5, 6..7]);
+            for adjacent in ['_', '1', 'é', '海', '\u{301}', '\u{203f}', '\u{037a}'] {
+                assert!(ranges("a", &format!("{adjacent}a"), case, true).is_empty());
+                assert!(ranges("a", &format!("a{adjacent}"), case, true).is_empty());
+            }
+            assert!(ranges("", "any text", case, true).is_empty());
+        }
+        assert_eq!(ranges("SS", "ß SS ss", false, true), [0..2, 3..5, 6..8]);
+        assert_eq!(ranges("SS", "ß SS ss", true, true), [3..5]);
+        assert_eq!(ranges("s", "ß ßx", false, true), [0..2]);
+        assert_eq!(ranges("s!!", "ß!!", false, true), [0..4]);
+        assert!(ranges("s!!", "ß!!", true, true).is_empty());
+        assert_eq!(ranges("aa", "aaa", true, false), [0..2]);
+    }
+
+    #[test]
+    fn match_option_pages_and_local_excerpts_share_the_forward_result_set() {
+        use crate::SortDirection;
+        for text in [
+            "a!!! !! a!!x!!!!",
+            "😀ß SS ßx sS Ss Sßs",
+            "_ab AB. aB! ab ab_",
+        ] {
+            for query in ["!!", "ss", "s", "AB", "ab"] {
+                for (case, word) in [(false, true), (true, true), (true, false)] {
+                    let matcher = LiteralMatcher::with_options(query, case, word);
+                    let expected = matcher.find_ranges(text, 0, usize::MAX);
+                    for direction in [SortDirection::Asc, SortDirection::Desc] {
+                        let local = matcher.message_occurrences(
+                            "t",
+                            "i",
+                            super::ThreadSearchRole::User,
+                            text,
+                            "anchor",
+                            direction,
+                            usize::MAX,
+                        );
+                        let mut projected = expected
+                            .iter()
+                            .map(|r| {
+                                super::occurrence_in_item(
+                                    "t",
+                                    "i",
+                                    super::ThreadSearchRole::User,
+                                    text,
+                                    r.clone(),
+                                    "anchor",
+                                )
+                            })
+                            .collect::<Vec<_>>();
+                        if direction == SortDirection::Desc {
+                            projected.reverse();
+                        }
+                        assert_eq!(local, projected);
+                        for (n, range) in expected.iter().enumerate() {
+                            let offset = if direction == SortDirection::Asc {
+                                range.start
+                            } else {
+                                range.end
+                            };
+                            let page =
+                                matcher.page_ranges(text, direction, Some(n), Some(offset), 2);
+                            let reference: Vec<_> = if direction == SortDirection::Asc {
+                                expected
+                                    .iter()
+                                    .enumerate()
+                                    .skip(n)
+                                    .take(2)
+                                    .map(|(i, r)| (i, r.clone()))
+                                    .collect()
+                            } else {
+                                expected[..=n]
+                                    .iter()
+                                    .enumerate()
+                                    .rev()
+                                    .take(2)
+                                    .map(|(i, r)| (i, r.clone()))
+                                    .collect()
+                            };
+                            assert_eq!(page.into_iter().collect::<Vec<_>>(), reference);
+                        }
+                    }
+                }
+            }
+        }
+        let matcher = LiteralMatcher::with_options("!!", true, true);
+        assert!(
+            matcher
+                .page_ranges("a!!", SortDirection::Asc, Some(0), Some(1), 1)
+                .is_empty()
+        );
+        assert!(
+            matcher
+                .page_ranges("!!a", SortDirection::Desc, Some(0), Some(2), 1)
+                .is_empty()
+        );
+    }
+
+    #[test]
     fn folded_query_matches_non_overlapping_ascii_ranges_up_to_the_limit() {
         let matcher = LiteralMatcher::new("ß");
         assert_eq!(matcher.find_ranges("XsSsSsS", 0, 2), [1..3, 3..5]);
@@ -1199,10 +1442,10 @@ mod tests {
             }
         }
         assert_eq!(
-            matcher.reverse_suffix_page("sSSSsSSsSs", 4, 2),
+            matcher.reverse_suffix_page("sSSSsSSsSs", 10, 4, 2),
             Some(std::collections::VecDeque::from([(4, 8..10), (3, 6..8)]))
         );
-        assert!(matcher.reverse_suffix_page("ss ss ss!", 2, 2).is_some());
+        assert!(matcher.reverse_suffix_page("ss ss ss!", 9, 2, 2).is_some());
     }
 
     #[test]

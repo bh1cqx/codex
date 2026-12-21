@@ -4092,6 +4092,8 @@ impl ThreadRequestProcessor {
     ) -> Result<Option<ClientResponsePayload>, JSONRPCErrorError> {
         let ThreadSearchOccurrencesParams {
             thread_id,
+            case_sensitive,
+            whole_word,
             turn_id,
             search_term,
             role,
@@ -4111,6 +4113,8 @@ impl ThreadRequestProcessor {
             .clamp(1, THREAD_SEARCH_OCCURRENCES_MAX_LIMIT);
         let search = StoreSearchThreadOccurrencesParams {
             thread_id,
+            case_sensitive: case_sensitive.unwrap_or(false),
+            whole_word: whole_word.unwrap_or(false),
             turn_id,
             search_term,
             role,
@@ -4194,6 +4198,8 @@ impl ThreadRequestProcessor {
         let response = match page {
             OccurrencePage::Count(page) => {
                 let response = ThreadSearchOccurrencesCountResponse {
+                    applied_case_sensitive: page.applied_case_sensitive.then_some(true),
+                    applied_whole_word: page.applied_whole_word.then_some(true),
                     applied_turn_id: page.applied_turn_id,
                     count: u32::try_from(page.count)
                         .map_err(|_| internal_error("occurrence count exceeds u32"))?,
@@ -4207,6 +4213,8 @@ impl ThreadRequestProcessor {
             }
             OccurrencePage::Excerpts(page) => {
                 let response = ThreadSearchOccurrencesResponse {
+                    applied_case_sensitive: page.applied_case_sensitive.then_some(true),
+                    applied_whole_word: page.applied_whole_word.then_some(true),
                     applied_turn_id: page.applied_turn_id,
                     data: page
                         .items
