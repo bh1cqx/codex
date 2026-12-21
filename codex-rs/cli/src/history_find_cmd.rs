@@ -33,7 +33,7 @@ pub(super) struct SearchOptions {
     role: Option<ThreadSearchRole>,
 
     /// Write the turn containing the Nth match as Markdown, counting from 1.
-    #[arg(long, value_name = "N", conflicts_with_all = ["limit", "all", "json", "jsonl"])]
+    #[arg(long, value_name = "N", conflicts_with_all = ["limit", "all", "json", "jsonl", "count"])]
     export: Option<NonZeroUsize>,
 
     #[command(flatten)]
@@ -204,6 +204,7 @@ mod tests {
             &["2", "--all"],
             &["2", "--json"],
             &["2", "--jsonl"],
+            &["2", "--count"],
         ] {
             assert!(parse(invalid).is_err(), "{invalid:?}");
         }
