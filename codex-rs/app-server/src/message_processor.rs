@@ -1213,10 +1213,7 @@ impl MessageProcessor {
                 search.await
             }
         }?;
-        Ok(Some(match delivery {
-            ThreadSearchDelivery::FinalOnly => ClientResponsePayload::ThreadSearch(response),
-            ThreadSearchDelivery::Streaming => ClientResponsePayload::ThreadSearchStream(response),
-        }))
+        Ok(Some(response))
     }
 
     async fn handle_initialized_client_request(
@@ -1707,7 +1704,14 @@ impl MessageProcessor {
                     .await
             }
             ClientRequest::ThreadList { params, .. } => {
-                self.thread_processor.thread_list(params).await
+                self.thread_processor
+                    .thread_list(params, /*saved_ids_only*/ false)
+                    .await
+            }
+            ClientRequest::ThreadListSavedIds { params, .. } => {
+                self.thread_processor
+                    .thread_list(params, /*saved_ids_only*/ true)
+                    .await
             }
             ClientRequest::ProjectList { params, .. } => {
                 self.project_processor.project_list(params).await
@@ -1737,6 +1741,16 @@ impl MessageProcessor {
                     &request_context,
                     &session,
                     ThreadSearchDelivery::FinalOnly,
+                )
+                .await
+            }
+            ClientRequest::ThreadSearchSavedIds { params, .. } => {
+                self.handle_thread_search(
+                    params,
+                    request_id.clone(),
+                    &request_context,
+                    &session,
+                    ThreadSearchDelivery::SavedIds,
                 )
                 .await
             }
