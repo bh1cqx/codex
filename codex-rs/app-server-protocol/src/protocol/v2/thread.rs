@@ -1664,6 +1664,14 @@ pub struct ThreadListParams {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[ts(optional = nullable, type = "number | null")]
     pub updated_before: Option<i64>,
+    /// Include threads created at or after this Unix timestamp in whole seconds.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable, type = "number | null")]
+    pub created_since: Option<i64>,
+    /// Include threads created before this Unix timestamp in whole seconds.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable, type = "number | null")]
+    pub created_before: Option<i64>,
     /// Return only sessions whose recorded Git branch exactly matches this name.
     #[serde(skip_serializing_if = "Option::is_none")]
     #[ts(optional = nullable)]
@@ -1764,6 +1772,14 @@ pub struct ThreadSearchParams {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[ts(optional = nullable, type = "number | null")]
     pub updated_before: Option<i64>,
+    /// Include threads created at or after this Unix timestamp in whole seconds.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable, type = "number | null")]
+    pub created_since: Option<i64>,
+    /// Include threads created before this Unix timestamp in whole seconds.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable, type = "number | null")]
+    pub created_before: Option<i64>,
     /// Return only sessions whose recorded Git branch exactly matches this name.
     #[serde(skip_serializing_if = "Option::is_none")]
     #[ts(optional = nullable)]

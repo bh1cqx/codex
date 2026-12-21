@@ -285,6 +285,7 @@ mod tests {
             .list_threads(ListThreadsParams {
                 git_branch: None,
                 update_window: Default::default(),
+                creation_window: Default::default(),
                 included_thread_ids: None,
                 page_size: 10,
                 cursor: None,
