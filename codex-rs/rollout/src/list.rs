@@ -108,7 +108,6 @@ pub struct ThreadItem {
     /// CLI version from session metadata.
     pub cli_version: Option<String>,
     /// RFC3339 timestamp string for when the session was created, if available.
-    /// created_at comes from the filename timestamp with second precision.
     pub created_at: Option<String>,
     /// RFC3339 timestamp string for the most recent update (from file mtime).
     pub updated_at: Option<String>,
@@ -180,6 +179,7 @@ pub struct ThreadListConfig<'a> {
     pub git_branch: Option<&'a str>,
     pub branch_state: Option<&'a crate::StateDbHandle>,
     pub update_window: codex_state::ThreadUpdateWindow,
+    pub creation_window: codex_state::ThreadTimeWindow,
     pub allowed_sources: &'a [SessionSource],
     pub model_providers: Option<&'a [String]>,
     pub cwd_filters: Option<&'a [PathBuf]>,
@@ -371,6 +371,7 @@ pub async fn get_threads(
             git_branch: None,
             branch_state: None,
             update_window: Default::default(),
+            creation_window: Default::default(),
             allowed_sources,
             model_providers,
             cwd_filters,
@@ -404,6 +405,7 @@ pub async fn get_threads_in_root(
         git_branch: config.git_branch.map(ToOwned::to_owned),
         branch_state: config.branch_state.cloned(),
         update_window: config.update_window,
+        creation_window: config.creation_window,
         allowed_sources: config.allowed_sources.to_vec(),
         provider_matcher: config
             .model_providers
@@ -805,10 +807,26 @@ async fn build_thread_item(
             agent_role,
             model_provider,
             cli_version,
-            created_at,
+            mut created_at,
             updated_at: mut summary_updated_at,
             ..
         } = summary;
+        if !filters.creation_window.is_unbounded() {
+            let timestamp = created_at
+                .as_deref()
+                .and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok());
+            let seconds = match timestamp {
+                Some(value) => value.timestamp(),
+                None => {
+                    let now = chrono::Utc::now();
+                    created_at = Some(now.to_rfc3339());
+                    now.timestamp()
+                }
+            };
+            if !filters.creation_window.contains(seconds) {
+                return None;
+            }
+        }
         if summary_updated_at.is_none() {
             summary_updated_at = updated_at.or_else(|| created_at.clone());
         }
@@ -870,6 +888,7 @@ pub async fn read_thread_item_from_rollout(path: PathBuf) -> Option<ThreadItem> 
             git_branch: None,
             branch_state: None,
             update_window: Default::default(),
+            creation_window: Default::default(),
             allowed_sources: Vec::new(),
             provider_matcher: None,
             cwd_filters: None,
@@ -963,6 +982,7 @@ struct SummaryFilters {
     git_branch: Option<String>,
     branch_state: Option<crate::StateDbHandle>,
     update_window: codex_state::ThreadUpdateWindow,
+    creation_window: codex_state::ThreadTimeWindow,
     allowed_sources: Vec<SessionSource>,
     provider_matcher: Option<ProviderMatcher>,
     cwd_filters: Option<Vec<PathBuf>>,

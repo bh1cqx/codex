@@ -2513,6 +2513,8 @@ async fn resolve_resume_thread_id(
                     params: ThreadListParams {
                         updated_since: None,
                         updated_before: None,
+                        created_since: None,
+                        created_before: None,
                         git_branch: None,
                         include_attached_threads: false,
                         current_account_only: true,
@@ -2607,6 +2609,8 @@ async fn resolve_resume_thread_id(
                 params: ThreadListParams {
                     updated_since: None,
                     updated_before: None,
+                    created_since: None,
+                    created_before: None,
                     git_branch: None,
                     include_attached_threads: false,
                     current_account_only: false,

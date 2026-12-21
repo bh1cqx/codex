@@ -145,6 +145,8 @@ fn ordinary_multi_backend_resume_queries_cloud_interactive_threads_on_every_page
 fn unsupported_filters_do_not_return_unrelated_cloud_rows() {
     for filter in [
         json!({"sourceKinds": ["exec"]}),
+        json!({"createdSince": 0}),
+        json!({"createdBefore": 1}),
         json!({"attachedToThreadId": "other"}),
         json!({"modelProviders": ["other"]}),
         json!({"sectionId": "other"}),
