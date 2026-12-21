@@ -1380,6 +1380,10 @@ fn transcript_search_and_item_reads_require_the_selected_thread() -> anyhow::Res
             json!({"threadId":"selected", "searchTerm":"result", "limit":20}),
         ),
         (
+            "thread/searchOccurrences",
+            json!({"threadId":"selected", "searchTerm":"result", "turnId":" Turn/α ", "role":"user"}),
+        ),
+        (
             "thread/items/read",
             json!({"threadId":"selected", "turnId":"turn", "itemIds":["item"]}),
         ),
@@ -1404,6 +1408,11 @@ fn transcript_search_and_item_reads_require_the_selected_thread() -> anyhow::Res
         extra["includeHidden"] = json!(true);
         assert!(client_message(&request(extra), &mut tab, "/fixture").is_err());
     }
+    let bad_turn = json!({
+        "id": 2, "method": "thread/searchOccurrences",
+        "params": {"threadId":"selected", "searchTerm":"result", "turnId":42}
+    });
+    assert!(client_message(&bad_turn.to_string(), &mut tab, "/fixture").is_err());
     let bad_image_option = json!({
         "id": 2, "method": "thread/items/read",
         "params": {"threadId":"selected", "turnId":"turn", "itemIds":["item"], "deferImages":"yes"}
