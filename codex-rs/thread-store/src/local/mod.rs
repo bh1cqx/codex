@@ -34,6 +34,7 @@ pub use thread_history::ImageHydration;
 pub use thread_history::TurnErrorProjection;
 pub use thread_history::UserSearchEdit;
 pub use thread_history::count_legacy_turn_occurrences;
+pub use thread_history::count_legacy_turn_occurrences_in_order;
 pub use thread_history::message_search_text;
 pub use thread_history::search_excerpt_matches;
 pub use thread_history::search_legacy_turn_occurrences;
@@ -1208,7 +1209,22 @@ impl ThreadStore for LocalThreadStore {
         &self,
         params: SearchThreadOccurrencesParams,
     ) -> ThreadStoreFuture<'_, ThreadOccurrenceCountPage> {
-        Box::pin(thread_history::count_thread_occurrences(self, params))
+        Box::pin(thread_history::count_thread_occurrences(
+            self,
+            params,
+            crate::SortDirection::Asc,
+        ))
+    }
+
+    fn count_thread_occurrences_reverse(
+        &self,
+        params: SearchThreadOccurrencesParams,
+    ) -> ThreadStoreFuture<'_, ThreadOccurrenceCountPage> {
+        Box::pin(thread_history::count_thread_occurrences(
+            self,
+            params,
+            crate::SortDirection::Desc,
+        ))
     }
 
     fn update_thread_metadata(
