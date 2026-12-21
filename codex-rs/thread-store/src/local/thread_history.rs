@@ -43,11 +43,20 @@ pub(super) use turn_lookup::find_source_turn;
 pub(super) use turn_lookup::find_visible_turn;
 pub(super) use turn_lookup::first_message_preview;
 
+/// Diagnostic fields to read from a stored turn header. All variants preserve row order.
+#[derive(Clone, Copy, Default)]
+pub enum TurnErrorProjection<'a> {
+    #[default]
+    All,
+    Omit,
+    Matching(&'a codex_app_server_protocol::ThreadTurnErrorFilter),
+}
+
 #[derive(Default)]
 pub(super) struct TurnReadOptions<'a> {
     pub include_sources: bool,
     pub header_budget: Option<crate::TurnHeaderPageBudget>,
-    pub omit_errors: bool,
+    pub errors: TurnErrorProjection<'a>,
     pub images: ImageHydration,
     pub turn_id: Option<&'a str>,
 }
