@@ -293,7 +293,11 @@ impl CatalogRequestProcessor {
             .list_models_from_snapshot(
                 Arc::clone(&config),
                 models_manager,
-                RefreshStrategy::OnlineIfUncached,
+                if params.refresh {
+                    RefreshStrategy::OnlineOnly
+                } else {
+                    RefreshStrategy::OnlineIfUncached
+                },
             )
             .await
             .map_err(|err| config_load_error(&err))?;
@@ -381,6 +385,7 @@ impl CatalogRequestProcessor {
             cursor,
             include_hidden,
             model_provider: _,
+            refresh,
         } = params;
         let filtered = models
             .iter()
@@ -391,6 +396,7 @@ impl CatalogRequestProcessor {
             return Ok(ModelListResponse {
                 data: Vec::new(),
                 next_cursor: None,
+                refreshed: *refresh,
             });
         }
 
@@ -419,6 +425,7 @@ impl CatalogRequestProcessor {
         Ok(ModelListResponse {
             data: items,
             next_cursor,
+            refreshed: *refresh,
         })
     }
 
