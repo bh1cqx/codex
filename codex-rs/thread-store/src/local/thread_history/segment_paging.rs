@@ -1,3 +1,4 @@
+use codex_app_server_protocol::ThreadTurnStartRange;
 use codex_app_server_protocol::TurnStatus;
 use codex_protocol::ThreadId;
 use futures::TryStreamExt;
@@ -103,6 +104,19 @@ fn push_items_revision(query: &mut QueryBuilder<Sqlite>, segment: &RolloutLineag
         .push(") AS items_revision");
 }
 
+fn push_turn_page_metadata(
+    query: &mut QueryBuilder<Sqlite>,
+    segment: &RolloutLineageSegment,
+    review_boundary: bool,
+) {
+    push_items_revision(query, segment);
+    if review_boundary {
+        query.push(", EXISTS (SELECT 1 FROM thread_items WHERE thread_id = ")
+            .push_bind(segment.rollout_id().to_string())
+            .push(" AND item_type IN ('enteredReviewMode', 'exitedReviewMode', '')) AS has_review_history");
+    }
+}
+
 /// Finds the newest visible turn and item independently. A fork can start a
 /// new turn before writing any items, leaving the newest item in the parent.
 ///
@@ -169,6 +183,15 @@ pub(super) async fn read_history_head_from_segments(
     Ok(history_head)
 }
 
+fn push_turn_start_range(query: &mut QueryBuilder<Sqlite>, range: ThreadTurnStartRange) {
+    if let Some(since) = range.since {
+        query.push(" AND started_at >= ").push_bind(since);
+    }
+    if let Some(before) = range.before {
+        query.push(" AND started_at < ").push_bind(before);
+    }
+}
+
 fn push_turn_error_projection(query: &mut QueryBuilder<Sqlite>, errors: TurnErrorProjection<'_>) {
     match errors {
         TurnErrorProjection::All => {
@@ -179,12 +202,13 @@ fn push_turn_error_projection(query: &mut QueryBuilder<Sqlite>, errors: TurnErro
         }
         TurnErrorProjection::Matching(filter) => {
             query.push("CASE WHEN TRUE");
-            if let Some(since) = filter.started_since {
-                query.push(" AND started_at >= ").push_bind(since);
-            }
-            if let Some(before) = filter.started_before {
-                query.push(" AND started_at < ").push_bind(before);
-            }
+            push_turn_start_range(
+                query,
+                ThreadTurnStartRange {
+                    since: filter.started_since,
+                    before: filter.started_before,
+                },
+            );
             if let Some(minimum) = filter.min_duration_ms {
                 query.push(" AND duration_ms >= ").push_bind(minimum);
             }
@@ -221,6 +245,7 @@ pub(super) async fn page_turn_rows(
     let TurnReadOptions {
         include_sources: include_metadata,
         mut header_budget,
+        started_at_range,
         errors,
         turn_id,
         ..
@@ -245,7 +270,7 @@ pub(super) async fn page_turn_rows(
     let mut has_review_history = None;
     let mut segments = PageSegments::from_cursor(lineage, direction, cursor).await?;
     let mut page_size = page_size;
-    'pages: while rows.len() <= page_size {
+    while rows.len() <= page_size {
         let Some(range) = segments.next().await? else {
             break;
         };
@@ -299,18 +324,13 @@ pub(super) async fn page_turn_rows(
             || include_metadata)
             && range.newer.is_empty();
         if read_revision {
-            // SQLite evaluates this uncorrelated lookup once, in the turn rows' read snapshot.
             query.push(", ");
-            push_items_revision(&mut query, segment);
-            if review_boundary {
-                query.push(", EXISTS (SELECT 1 FROM thread_items WHERE thread_id = ")
-                    .push_bind(segment.rollout_id().to_string())
-                    .push(" AND item_type IN ('enteredReviewMode', 'exitedReviewMode', '')) AS has_review_history");
-            }
+            push_turn_page_metadata(&mut query, segment, review_boundary);
         }
         query
             .push(" FROM thread_turns WHERE thread_id = ")
             .push_bind(segment.rollout_id().to_string());
+        push_turn_start_range(&mut query, started_at_range);
         if let Some(turn_id) = turn_id {
             query.push(" AND turn_id = ").push_bind(turn_id);
         }
@@ -373,7 +393,17 @@ LEFT JOIN thread_items AS final_agent
                 .push(" ORDER BY page_turns.rollout_ordinal ")
                 .push(order);
         }
-        let mut segment_rows = query.build().fetch(pool);
+        // An empty window still needs the revision from the same read snapshot.
+        let mut snapshot = if read_revision && !started_at_range.is_unbounded() {
+            Some(pool.begin().await?)
+        } else {
+            None
+        };
+        let page_query = query.build();
+        let mut segment_rows = match &mut snapshot {
+            Some(db) => page_query.fetch(&mut **db),
+            None => page_query.fetch(pool),
+        };
         while let Some(row) = segment_rows
             .try_next()
             .await
@@ -398,10 +428,31 @@ LEFT JOIN thread_items AS final_agent
                     // Keep one lookahead row. finish_page discards it before decoding.
                     page_size = rows.len();
                     rows.push((segment.rollout_id(), row));
-                    break 'pages;
+                    break;
                 }
             }
             rows.push((segment.rollout_id(), row));
+        }
+        drop(segment_rows);
+        if rows.is_empty()
+            && let Some(db) = &mut snapshot
+        {
+            let mut metadata = QueryBuilder::new("SELECT ");
+            push_turn_page_metadata(&mut metadata, segment, review_boundary);
+            metadata
+                .push(" FROM thread_turns WHERE thread_id = ")
+                .push_bind(segment.rollout_id().to_string());
+            push_segment_range(&mut metadata, segment, ordinal_column)?;
+            metadata.push(" LIMIT 1");
+            if let Some(row) = metadata.build().fetch_optional(&mut **db).await? {
+                items_revision = row.try_get("items_revision")?;
+                if review_boundary {
+                    has_review_history = row.try_get("has_review_history")?;
+                }
+            }
+        }
+        if let Some(db) = snapshot {
+            db.commit().await?;
         }
         if turn_id.is_some() && !rows.is_empty() {
             break;
