@@ -918,9 +918,17 @@ async function copyLinks(browser, mobile) {
     await use(actions);
     assert.deepEqual(await menu(p).getByRole("menuitem").allTextContents(), [
       "Copy session links",
+      "Copy session IDs",
       "Copy links as Markdown",
     ]);
     await p.evaluate(() => (window.denyClipboard = true));
+    await use(item(p, "Copy session IDs"));
+    const idsDialog = p.getByRole("dialog", { name: "Clipboard unavailable" });
+    const idsField = idsDialog.getByRole("textbox", { name: "Copy these session IDs" });
+    assert.equal(await idsField.inputValue(), [a, b].join("\n"));
+    assert(await idsField.evaluate(el => el.readOnly && el.selectionStart === 0 && el.selectionEnd === el.value.length));
+    await use(idsDialog.getByRole("button", { name: "Close" }));
+    await use(actions);
     await use(links);
     const dialog = p.getByRole("dialog", { name: "Clipboard unavailable" });
     const field = dialog.getByRole("textbox", {
