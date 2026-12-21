@@ -132,27 +132,88 @@ pub(crate) async fn write_config_batch(
     request_handle: AppServerRequestHandle,
     edits: Vec<ConfigEdit>,
 ) -> Result<ConfigWriteResponse> {
-    write_config_batch_at_version(request_handle, edits, /*expected_version*/ None).await
+    write_config_batch_to_file(&request_handle, edits, None, None)
+        .await
+        .wrap_err("config/batchWrite failed in TUI")
 }
 
-pub(crate) async fn write_config_batch_at_version(
-    request_handle: AppServerRequestHandle,
+pub(crate) async fn write_config_batch_to_user_layer(
+    request_handle: &AppServerRequestHandle,
+    edits: &[ConfigEdit],
+    original: &EffectiveConfig,
+) -> Result<Option<ConfigWriteResponse>> {
+    let layers = original.layers.as_deref().unwrap_or_default();
+    let mut user_layers = layers
+        .iter()
+        .filter(|layer| layer["name"]["type"] == "user")
+        .collect::<Vec<_>>();
+    // An automatic layout overlay has a filtered version even when it links to the base file.
+    user_layers.sort_by_key(|layer| {
+        let name = &layer["name"];
+        name["profile"].is_null()
+            && name["file"].as_str().is_some_and(|path| {
+                path.rsplit(['/', '\\']).next()
+                    == Some(codex_config::multiline::MULTILINE_CONFIG_TOML_FILE)
+            })
+    });
+    let mut user_layers = user_layers.into_iter().peekable();
+    while let Some(layer) = user_layers.next() {
+        let (Some(path), Some(version)) =
+            (layer["name"]["file"].as_str(), layer["version"].as_str())
+        else {
+            return Ok(None);
+        };
+        let result = write_config_batch_to_file(
+            request_handle,
+            edits.to_vec(),
+            Some(path.to_owned()),
+            Some(version.to_owned()),
+        )
+        .await;
+        if let Err(TypedRequestError::Server { source, .. }) = &result
+            && let Some(data) = &source.data
+        {
+            match data["config_write_error_code"].as_str() {
+                Some("configLayerReadonly") if user_layers.peek().is_some() => {
+                    // Recheck the provider and layers before trying another path.
+                    let current = read_effective_config_with_optional_layers(
+                        request_handle,
+                        /*cwd*/ None,
+                        /*include_layers*/ true,
+                    )
+                    .await?;
+                    if &current != original {
+                        return Ok(None);
+                    }
+                    continue;
+                }
+                Some("configVersionConflict") => return Ok(None),
+                _ => {}
+            }
+        }
+        return result.map(Some).wrap_err("config/batchWrite failed in TUI");
+    }
+    Ok(None)
+}
+
+async fn write_config_batch_to_file(
+    request_handle: &AppServerRequestHandle,
     edits: Vec<ConfigEdit>,
+    file_path: Option<String>,
     expected_version: Option<String>,
-) -> Result<ConfigWriteResponse> {
+) -> Result<ConfigWriteResponse, TypedRequestError> {
     let request_id = RequestId::String(format!("tui-config-write-{}", Uuid::new_v4()));
     request_handle
         .request_typed(ClientRequest::ConfigBatchWrite {
             request_id,
             params: ConfigBatchWriteParams {
                 edits,
-                file_path: None,
+                file_path,
                 expected_version,
                 reload_user_config: true,
             },
         })
         .await
-        .wrap_err("config/batchWrite failed in TUI")
 }
 
 pub(crate) async fn write_trusted_project(
@@ -476,7 +537,7 @@ pub(crate) fn is_legacy_managed_layer(layer: &JsonValue) -> bool {
 }
 
 /// Settings and layer kinds used by the TUI; ignore server-native paths and origins.
-#[derive(serde::Deserialize)]
+#[derive(serde::Deserialize, PartialEq)]
 pub(crate) struct EffectiveConfig {
     pub config: codex_app_server_protocol::Config,
     pub layers: Option<Vec<JsonValue>>,
