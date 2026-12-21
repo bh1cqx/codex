@@ -80,6 +80,132 @@ use crate::ThreadSortKey;
 use crate::ThreadStore;
 
 #[tokio::test]
+async fn bounded_turn_headers_keep_revision_and_both_cursors()
+-> Result<(), Box<dyn std::error::Error>> {
+    let home = TempDir::new()?;
+    let store = projection_store(home.path()).await;
+    let thread_id = ThreadId::default();
+    create_paginated_thread(&store, thread_id).await;
+    let ids = ["one", "two", "three", "four", "five"];
+    // Two escaped messages fit in a header page. A third starts the next page.
+    let message = "\n".repeat(1_500_000);
+    let mut items = Vec::new();
+    for id in ids {
+        items.push(turn_started(id));
+        let mut completed = turn_completed(id);
+        let RolloutItem::EventMsg {
+            event: EventMsg::TurnComplete(event),
+            ..
+        } = &mut completed
+        else {
+            panic!("expected a turn completion");
+        };
+        event.error = Some(codex_protocol::protocol::ErrorEvent {
+            message: message.clone(),
+            codex_error_info: None,
+            misalignment: None,
+        });
+        items.push(completed);
+    }
+    store
+        .append_items(AppendThreadItemsParams { thread_id, items })
+        .await?;
+    store
+        .persist_thread(thread_id, PersistContext::Standard)
+        .await?;
+    store.flush_thread(thread_id).await?;
+    for (direction, opposite) in [
+        (SortDirection::Asc, SortDirection::Desc),
+        (SortDirection::Desc, SortDirection::Asc),
+    ] {
+        let params = ListTurnsParams {
+            thread_id,
+            include_archived: true,
+            cursor: None,
+            page_size: 5,
+            sort_direction: direction,
+            items_view: StoredTurnItemsView::NotLoaded,
+        };
+        let mut cursor = None;
+        let mut collected = Vec::new();
+        let mut sizes = Vec::new();
+        let revision = store.list_turns(params.clone()).await?.items_revision;
+        assert!(revision.is_some());
+        loop {
+            let page = store
+                .list_turn_headers(ListTurnsParams {
+                    cursor,
+                    ..params.clone()
+                })
+                .await?;
+            sizes.push(page.turns.len());
+            assert_eq!(page.items_revision, revision);
+            let reverse = store
+                .list_turn_headers(ListTurnsParams {
+                    cursor: page.backwards_cursor,
+                    page_size: 1,
+                    sort_direction: opposite,
+                    ..params.clone()
+                })
+                .await?;
+            assert_eq!(reverse.turns[0].turn_id, page.turns[0].turn_id);
+            for turn in page.turns {
+                assert!(turn.items.is_empty());
+                assert!(turn.error.is_some_and(|error| error.message == message));
+                collected.push(turn.turn_id);
+            }
+            cursor = page.next_cursor;
+            if cursor.is_none() {
+                break;
+            }
+        }
+        assert_eq!(sizes, [2, 2, 1]);
+        let mut expected = ids;
+        if direction == SortDirection::Desc {
+            expected.reverse();
+        }
+        assert_eq!(collected, expected);
+    }
+    let base = prepare_paginated_fork(&store, thread_id, ForkBoundary::Latest)
+        .await
+        .history_base
+        .expect("fork prefix");
+    let fork = ThreadId::default();
+    create_paginated_subagent_thread(&store, fork, Some(base), None, RolloutImageMode::Inline)
+        .await;
+    store
+        .append_items(AppendThreadItemsParams {
+            thread_id: fork,
+            items: vec![turn_started("six"), turn_completed("six")],
+        })
+        .await?;
+    store.persist_thread(fork, PersistContext::Standard).await?;
+    store.flush_thread(fork).await?;
+    let mut params = ListTurnsParams {
+        thread_id: fork,
+        include_archived: true,
+        cursor: None,
+        page_size: 6,
+        sort_direction: SortDirection::Desc,
+        items_view: StoredTurnItemsView::NotLoaded,
+    };
+    let mut inherited = Vec::new();
+    loop {
+        let page = store.list_turn_headers(params.clone()).await?;
+        assert_eq!(page.items_revision, None);
+        assert_eq!(page.has_review_history, None);
+        assert!(!page.turns.is_empty());
+        inherited.extend(page.turns.into_iter().map(|t| t.turn_id));
+        params.cursor = page.next_cursor;
+        if params.cursor.is_none() {
+            break;
+        }
+    }
+    assert_eq!(inherited, ["six", "five", "four", "three", "two", "one"]);
+    Ok(())
+}
+
+#[tokio::test]
 async fn paginated_history_without_state_db_does_not_initialize_sqlite() {
     let home = TempDir::new().expect("temp dir");
     let config = test_config(home.path());
