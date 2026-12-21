@@ -10,7 +10,7 @@ import { previewEncodingLabel, previewLineHash, previewSourceRange, updatedTextO
 import {
   compileLiteralSearch,
   downloadTextFile,
-  foldIndexedText,
+  foldPathText,
   isCompositionKey,
   relatedSearchQueries,
 } from "./navigation.js";
@@ -53,10 +53,6 @@ function pathLabel(path) {
     label.append(element("span", "diff-directory", path.slice(0, split)));
   label.append(element("span", "diff-basename", path.slice(split)));
   return label;
-}
-function foldPathText(text) {
-  // Case folding can introduce combining marks.
-  return foldIndexedText(text.normalize("NFD")).normalize("NFD");
 }
 function stats(node, counts) {
   node.hidden = !counts;
