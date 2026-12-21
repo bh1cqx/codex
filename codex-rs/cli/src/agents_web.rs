@@ -1053,7 +1053,7 @@ async fn relay(
     let mut restarts = state.restarts.subscribe();
     let mut ballot: Option<(u32, tokio::sync::mpsc::UnboundedSender<RestartVote>)> = None;
     let mut approved = None;
-    let mut declined = None;
+    let mut retry_round = None;
     loop {
         tokio::select! {
             Ok(step) = restarts.recv() => {
@@ -1061,7 +1061,7 @@ async fn relay(
                 match step {
                     Restart::Check(round, vote) => {
                         approved = None;
-                        declined = None;
+                        retry_round = None;
                         ballot = None;
                         if eligible {
                             ballot = Some((round, vote));
@@ -1071,6 +1071,7 @@ async fn relay(
                         }
                     }
                     Restart::Close(round) if eligible && approved.take() == Some(round) => {
+                        retry_round = Some(round);
                         browser.send(BrowserMessage::text(json!({"method":"web/restart/close","params":{"round":round}}).to_string())).await?;
                     }
                     Restart::Close(_) => (),
@@ -1090,13 +1091,13 @@ async fn relay(
                             if vote.send(reply).is_ok() && reply.is_ok() {
                                 approved = Some(round);
                             } else if reply.is_err() {
-                                declined = Some(round);
+                                retry_round = Some(round);
                             }
                         }
                     }
                     Ok(Some(BrowserRequest::RestartRetry(round))) => {
-                        if declined == Some(round) {
-                            declined = None;
+                        if retry_round == Some(round) {
+                            retry_round = None;
                             state.restart_retry.notify_one();
                         }
                     }
