@@ -10,16 +10,16 @@ async function verify(browser, phone) {
     isMobile: phone,
   });
   const id = "00000000-0000-4000-8000-000000000001";
-  const east = "/projects/east/weekly export";
-  const west = "/projects/west/weekly export";
+  const east = "/projects/Straße/weekly export";
+  const west = "/projects/Strasse/weekly export";
   let worktrees = [
     ...Array.from({ length: 254 }, (_, i) => ({
       branch: `feature/topic-${i}`,
       path: `/projects/worktrees/topic-${i}`,
     })),
-    { branch: "report/ledger", path: east },
-    { branch: "report/ledger-fix", path: west },
+    { branch: "report/east/Café/ledger", path: east },
     { branch: null, path: "/projects/older/weekly export" },
+    { branch: "report/west/Cafe\u0301/ledger-fix", path: west },
   ];
   const reads = [];
   let lists = 0;
@@ -34,7 +34,7 @@ async function verify(browser, phone) {
         reads.push(params);
         reply({
           root: params.path,
-          branch: "report/ledger-fix",
+          branch: worktrees.find((entry) => entry.path === params.path).branch,
           baseLabel: "Merge base with main",
           baseOid: "a".repeat(40),
           headOid: "b".repeat(40),
@@ -48,6 +48,7 @@ async function verify(browser, phone) {
     page.setDefaultTimeout(5000);
     const picker = page.getByRole("dialog", { name: "Choose diff source" });
     const query = picker.getByRole("combobox");
+    const highlighted = picker.getByRole("option", { selected: true });
     const diff = page.locator("#diff-panel[open]");
     const params = () => new URL(page.url()).searchParams;
     const trigger = page.getByRole("button", { name: /^Choose diff source/ });
@@ -89,11 +90,19 @@ async function verify(browser, phone) {
     assert.equal(params().get("worktree"), null);
     assert.equal(reads.length, 0);
     await fill("ledger");
+    await query.press("ArrowDown");
+    assert.equal(await highlighted.getAttribute("data-root"), west);
+    await fill("weekly ledger");
+    assert.equal(await highlighted.getAttribute("data-root"), west);
+    await fill("STRASSE CAFÉ");
+    assert.equal(await picker.getByRole("option").count(), 2);
+    assert.equal(await highlighted.getAttribute("data-root"), west);
+    await query.press("ArrowUp");
+    assert.equal(await highlighted.getAttribute("data-root"), east);
+    await query.press("ArrowDown");
+    assert.equal(await highlighted.getAttribute("data-root"), west);
     if (phone) await picker.getByRole("option").filter({ hasText: west }).tap();
-    else {
-      await query.press("ArrowDown");
-      await query.press("Enter");
-    }
+    else await query.press("Enter");
     await diff.getByText("No changes in this Git comparison.").waitFor();
     assert.equal(params().get("worktree"), west);
     assert.deepEqual(
@@ -115,6 +124,9 @@ async function verify(browser, phone) {
     assert.equal(params().get("compare"), "working");
     await show();
     await fill("east");
+    assert.equal(await highlighted.getAttribute("data-root"), east);
+    await fill("ledger");
+    assert.equal(await highlighted.getAttribute("data-root"), east);
     await query.press("Escape");
     await picker.waitFor({ state: "hidden" });
     assert(await diff.isVisible());
@@ -131,6 +143,7 @@ async function verify(browser, phone) {
     await openDiffControl(page, "options");
     await page.locator("#diff-git-refresh").click();
     await show();
+    assert.equal(await highlighted.getAttribute("data-root"), west);
     await fill("tomorrow");
     const added = picker.getByRole("option", { name: /release\/tomorrow/ });
     await added.waitFor();
