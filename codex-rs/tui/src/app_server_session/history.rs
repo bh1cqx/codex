@@ -33,6 +33,7 @@ use codex_app_server_protocol::TurnItemsView;
 use codex_app_server_protocol::TurnStatus;
 use codex_app_server_protocol::TurnsPage;
 use codex_protocol::ThreadId;
+use codex_thread_store::TurnErrorProjection;
 use color_eyre::eyre::Result;
 use color_eyre::eyre::WrapErr;
 use color_eyre::eyre::ensure;
@@ -46,7 +47,7 @@ pub(crate) const HISTORY_ITEM_SCAN_LIMIT: usize = 4 * HISTORY_ITEM_PAGE_LIMIT as
 pub(super) struct SavedTurnPaging {
     target: AppServerTarget,
     max_rows: u32,
-    supports_omit_errors: bool,
+    unsupported_fields: HashSet<&'static str>,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -615,7 +616,7 @@ impl AppServerSession {
             self.saved_turn_paging = Some(SavedTurnPaging {
                 target,
                 max_rows: HISTORY_TURN_PAGE_LIMIT,
-                supports_omit_errors: true,
+                unsupported_fields: HashSet::new(),
             });
         }
         self
@@ -628,13 +629,18 @@ impl AppServerSession {
         requested: u32,
         direction: SortDirection,
         mode: ThreadHistoryMode,
-        omit_errors: bool,
+        errors: TurnErrorProjection<'_>,
     ) -> Result<ThreadTurnsListPage<Vec<Row>>> {
-        let mut omit_errors = omit_errors
-            && self
-                .saved_turn_paging
+        let field = match errors {
+            TurnErrorProjection::All => None,
+            TurnErrorProjection::Omit => Some("omitErrors"),
+            TurnErrorProjection::Matching(_) => Some("errorFilter"),
+        };
+        let mut field = field.filter(|f| {
+            self.saved_turn_paging
                 .as_ref()
-                .is_none_or(|p| p.supports_omit_errors);
+                .is_none_or(|p| !p.unsupported_fields.contains(f))
+        });
         let mut limit = self
             .saved_turn_paging
             .as_ref()
@@ -647,7 +653,11 @@ impl AppServerSession {
                     limit,
                     TurnItemsView::NotLoaded,
                     direction,
-                    omit_errors,
+                    if field.is_some() {
+                        errors
+                    } else {
+                        TurnErrorProjection::All
+                    },
                 )
                 .await
             {
@@ -660,11 +670,13 @@ impl AppServerSession {
                 }
                 Err(error) => error,
             };
-            if omit_errors && super::rejects_field(&error, "omitErrors") {
-                omit_errors = false;
+            if let Some(rejected) = field
+                && super::rejects_field(&error, rejected)
+            {
                 if let Some(paging) = &mut self.saved_turn_paging {
-                    paging.supports_omit_errors = false;
+                    paging.unsupported_fields.insert(rejected);
                 }
+                field = None;
                 continue;
             }
             if limit <= 1
@@ -731,7 +743,7 @@ impl AppServerSession {
             limit,
             items_view,
             SortDirection::Desc,
-            /*omit_errors*/ false,
+            TurnErrorProjection::All,
         )
     }
 
@@ -742,8 +754,13 @@ impl AppServerSession {
         limit: u32,
         items_view: TurnItemsView,
         direction: SortDirection,
-        omit_errors: bool,
+        errors: TurnErrorProjection<'_>,
     ) -> impl Future<Output = Result<T>> + use<T> {
+        let omit_errors = matches!(errors, TurnErrorProjection::Omit);
+        let error_filter = match errors {
+            TurnErrorProjection::Matching(filter) => Some(filter.clone()),
+            TurnErrorProjection::All | TurnErrorProjection::Omit => None,
+        };
         let request_id = self.next_request_id();
         let handle = self.request_handle();
         async move {
@@ -755,7 +772,7 @@ impl AppServerSession {
                         defer_images: false,
                         omit_audio_data: false,
                         omit_errors,
-                        error_filter: None,
+                        error_filter,
                         cursor,
                         limit: Some(limit),
                         sort_direction: Some(direction),
