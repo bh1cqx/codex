@@ -20762,8 +20762,10 @@ function editDialog(mode, target = state?.thread, project, terminalFolderFinishe
         if (
           sideChooserFor === parentId &&
           document.activeElement === document.body
-        )
-          $("close-side-chooser").focus({ preventScroll: true });
+        ) {
+          sideChoiceLost = true;
+          (sideFilter.hidden ? $("close-side-chooser") : sideFilter).focus({ preventScroll: true });
+        }
       }
     } catch (error) {
       if (ownsDialog()) showError(error);
