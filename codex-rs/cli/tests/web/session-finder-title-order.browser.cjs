@@ -25,7 +25,7 @@ async function check(browser, phone) {
     await fixture([], ({ peer, id, method, params }) => {
       socket = peer;
       const send = (data, nextCursor = null) => peer.send(JSON.stringify({ id, result: { data, nextCursor } }));
-      if (method === "initialize") peer.send(JSON.stringify({ id, result: { userAgent: "codex/0.176.0" } }));
+      if (method === "initialize") peer.send(JSON.stringify({ id, result: { webCatalogOccurrenceSearch: true, userAgent: "codex/0.176.0" } }));
       else if (method === "thread/list")
         send(params.sectionId || params.sourceKinds?.length || params.archived ? [] : loaded);
       else if (method === "thread/search") {
