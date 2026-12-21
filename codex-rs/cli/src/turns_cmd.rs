@@ -3,11 +3,13 @@
 use crate::SessionArchiveCommand;
 use crate::history_output::HistoryOutput;
 use crate::history_output::HistoryOutputOptions;
+use crate::history_output::write_count;
 use crate::history_output::write_markdown;
 use crate::sessions_cmd::TimeBound;
 use crate::sessions_cmd::parse_duration;
 use crate::sessions_cmd::parse_time_bound;
 use crate::sessions_cmd::single_line;
+use crate::sessions_cmd::stream_result;
 use crate::sessions_cmd::time_range;
 use crate::sessions_cmd::utc_timestamp;
 use clap::Args;
@@ -21,6 +23,7 @@ use std::io;
 use std::io::IsTerminal;
 use std::io::Write;
 use std::num::NonZeroUsize;
+use std::ops::ControlFlow;
 use std::time::SystemTime;
 
 #[derive(Debug, Args)]
@@ -74,6 +77,10 @@ pub(super) struct ListOptions {
     /// Write the Nth matching turn as Markdown, counting from 1 in list order.
     #[arg(long, value_name = "N", conflicts_with_all = ["limit", "all", "json", "jsonl", "count"])]
     export: Option<NonZeroUsize>,
+
+    /// Write one saved turn ID per line in listing order.
+    #[arg(long, conflicts_with_all = ["json", "jsonl", "count", "export", "show_errors"])]
+    ids: bool,
 
     #[command(flatten)]
     output: HistoryOutputOptions,
@@ -149,7 +156,24 @@ pub(super) async fn run(
     }
     let numbered = io::stdout().is_terminal();
     let limit = list.output.limit();
-    if list.show_errors && !list.output.count {
+    if list.ids || list.output.count {
+        let mut count = 0;
+        codex_tui::visit_filtered_saved_turn_ids(target, direction, filter, limit, options, |id| {
+            if list.ids {
+                stream_result(write_turn_id(io::stdout().lock(), id))
+            } else {
+                count += 1;
+                Ok(ControlFlow::Continue(()))
+            }
+        })
+        .await
+        .map_err(|err| anyhow::anyhow!("{err:#}"))?;
+        if list.output.count {
+            write_count(count)?;
+        }
+        return Ok(());
+    }
+    if list.show_errors {
         let mut output = HistoryOutput::new(list.output);
         codex_tui::visit_saved_turns_with_errors(
             target,
@@ -189,6 +213,19 @@ pub(super) async fn run(
         .map_err(|err| anyhow::anyhow!("{err:#}"))?;
         Ok(output.finish("No matching turns.")?)
     }
+}
+
+fn write_turn_id(mut out: impl Write, id: &str) -> io::Result<()> {
+    if id.contains(|ch: char| {
+        (ch.is_control() && ch != '\t') || matches!(ch, '\u{2028}' | '\u{2029}')
+    }) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "A turn ID contains a line break or terminal control character. Use --jsonl to read its exact value.",
+        ));
+    }
+    writeln!(out, "{id}")?;
+    out.flush()
 }
 
 fn write_table_row(
@@ -241,6 +278,29 @@ mod tests {
     use clap::Parser;
 
     #[test]
+    fn id_output_keeps_opaque_ids_and_refuses_ambiguous_lines() -> io::Result<()> {
+        let mut output = Vec::new();
+        for id in ["  a\tb  ", "Straße/島", "  a\tb  "] {
+            write_turn_id(&mut output, id)?;
+        }
+        for id in [
+            "a\nb",
+            "a\r",
+            "\0",
+            "\x1b[2J",
+            "a\u{0085}b",
+            "\u{2028}",
+            "\u{2029}",
+        ] {
+            let error = write_turn_id(&mut output, id).unwrap_err();
+            assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+            assert!(error.to_string().contains("--jsonl"));
+        }
+        assert_eq!(output, "  a\tb  \nStraße/島\n  a\tb  \n".as_bytes());
+        Ok(())
+    }
+
+    #[test]
     fn parses_statuses_and_rejects_conflicting_output_or_limits() {
         let cli = MultitoolCli::try_parse_from([
             "codex",
@@ -266,6 +326,11 @@ mod tests {
         for flags in [
             &["--all", "--limit", "2"][..],
             &["--json", "--jsonl"],
+            &["--ids", "--json"],
+            &["--ids", "--jsonl"],
+            &["--ids", "--count"],
+            &["--ids", "--show-errors"],
+            &["--ids", "--export", "1"],
             &["--limit", "0"],
             &["--status", "other"],
             &["--min-duration-ms", "-1"],
