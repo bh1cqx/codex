@@ -11,10 +11,10 @@ use crate::named_session_lookup::read_saved_session;
 use crate::session_archive_commands::SessionArchiveCommandOptions;
 use crate::session_archive_commands::SessionCommand;
 use crate::session_archive_commands::start_app_server_for_session_command;
+use crate::session_turn_command::SavedTurnFilter;
 use crate::session_turn_command::SavedTurnRow;
 use crate::session_turn_command::TurnOutput;
 use crate::session_turn_command::TurnRead;
-use crate::session_turn_command::matches_status;
 use crate::session_turn_command::read_pages;
 use codex_app_server_client::TypedRequestError;
 use codex_app_server_protocol::SortDirection;
@@ -43,28 +43,43 @@ pub async fn export_saved_turn_number(
     ordinal: NonZeroUsize,
     options: SessionArchiveCommandOptions,
 ) -> Result<String> {
+    export_filtered_saved_turn_number(
+        target,
+        direction,
+        SavedTurnFilter {
+            statuses,
+            ..Default::default()
+        },
+        ordinal,
+        options,
+    )
+    .await
+}
+
+pub async fn export_filtered_saved_turn_number(
+    target: &str,
+    direction: SortDirection,
+    filter: SavedTurnFilter<'_>,
+    ordinal: NonZeroUsize,
+    options: SessionArchiveCommandOptions,
+) -> Result<String> {
+    if filter.started.is_empty() {
+        return Err(eyre!("No saved turn matches number {ordinal}."));
+    }
     let home = find_codex_home().wrap_err("failed to find Codex home")?;
     let mut server =
         start_app_server_for_session_command(options, home.to_path_buf(), SessionCommand::Export)
             .await?;
     let thread = read_saved_session(&mut server, home.as_path(), target).await?;
     let same_build = same_history_build(&server);
-    export_numbered(
-        &mut server,
-        &thread,
-        direction,
-        statuses,
-        ordinal,
-        same_build,
-    )
-    .await
+    export_numbered(&mut server, &thread, direction, filter, ordinal, same_build).await
 }
 
 async fn export_numbered(
     server: &mut AppServerSession,
     thread: &Thread,
     direction: SortDirection,
-    statuses: &[TurnStatus],
+    filter: SavedTurnFilter<'_>,
     ordinal: NonZeroUsize,
     same_build: bool,
 ) -> Result<String> {
@@ -91,7 +106,7 @@ async fn export_numbered(
     let (turns, index) = if let Some(boundary) = boundary {
         let revision = boundary.page.items_revision.as_deref();
         let Some((row, anchor)) =
-            numbered_header(server, id, direction, statuses, ordinal, legacy, revision).await?
+            numbered_header(server, id, direction, filter, ordinal, legacy, revision).await?
         else {
             ensure!(history_boundary(server, id).await? == boundary, CHANGED);
             return Err(eyre!("No saved turn matches number {ordinal}."));
@@ -102,14 +117,14 @@ async fn export_numbered(
         if boundary.has_review_history != Some(false) {
             // Review/retry context already required the whole sequence. Confirm the ordinal in that sequence.
             ensure!(
-                numbered_index(&turns, direction, statuses, ordinal) == Some(index),
+                numbered_index(&turns, direction, filter, ordinal) == Some(index),
                 CHANGED
             );
         }
         if active || revision.is_none() {
             // A live turn's outcome can change without changing the stored items revision.
             let (current, position) =
-                numbered_header(server, id, direction, statuses, ordinal, legacy, revision)
+                numbered_header(server, id, direction, filter, ordinal, legacy, revision)
                     .await?
                     .ok_or_else(|| eyre!(CHANGED))?;
             ensure!(
@@ -127,7 +142,7 @@ async fn export_numbered(
                 .all(|t| !t.id.is_empty() && t.items_view == TurnItemsView::Full),
             "The server returned incomplete saved turn contents."
         );
-        let index = numbered_index(&turns, direction, statuses, ordinal)
+        let index = numbered_index(&turns, direction, filter, ordinal)
             .ok_or_else(|| eyre!("No saved turn matches number {ordinal}."))?;
         (turns, index)
     };
@@ -139,14 +154,14 @@ async fn numbered_header(
     server: &mut AppServerSession,
     id: ThreadId,
     direction: SortDirection,
-    statuses: &[TurnStatus],
+    filter: SavedTurnFilter<'_>,
     ordinal: NonZeroUsize,
     legacy: bool,
     expected_revision: Option<&str>,
 ) -> Result<Option<(SavedTurnRow, String)>> {
     let mut selected = None;
     let mut output = TurnOutput {
-        statuses,
+        filter,
         remaining: ordinal.get(),
         visit: |row| {
             selected = Some(row);
@@ -202,13 +217,13 @@ async fn numbered_header(
 fn numbered_index(
     turns: &[Turn],
     direction: SortDirection,
-    statuses: &[TurnStatus],
+    filter: SavedTurnFilter<'_>,
     ordinal: NonZeroUsize,
 ) -> Option<usize> {
     let mut indexed = turns
         .iter()
         .enumerate()
-        .filter(|(_, t)| matches_status(statuses, &t.status));
+        .filter(|(_, t)| filter.matches(&t.status, t.started_at));
     match direction {
         SortDirection::Asc => indexed.nth(ordinal.get() - 1),
         SortDirection::Desc => indexed.rev().nth(ordinal.get() - 1),
@@ -313,7 +328,7 @@ mod tests {
             }
             let thread: Thread = serde_json::from_value(metadata.clone())?;
             let row = |id: &str, status: &str, items: Value| json!({"id":id,"status":status,"itemsView":"full","items":items});
-            let rows = vec![
+            let mut rows = vec![
                 row("before", "interrupted", json!([])),
                 row(
                     "open",
@@ -341,6 +356,9 @@ mod tests {
                 ),
                 row("after", "failed", json!([])),
             ];
+            for row in &mut rows[1..=4] {
+                row["startedAt"] = json!(1);
+            }
             let (client, mut requests, _events) = CloudClient::channel(1);
             let mut server = AppServerSession::new(
                 crate::backend_id::BackendId::new(),
@@ -437,7 +455,13 @@ mod tests {
                 &mut server,
                 &thread,
                 direction,
-                &[TurnStatus::Completed],
+                SavedTurnFilter {
+                    statuses: &[TurnStatus::Completed],
+                    started: crate::HistoryTimeRange {
+                        since: Some(1),
+                        before: Some(2),
+                    },
+                },
                 NonZeroUsize::new(if change == Change::EmptyScanRevision {
                     5
                 } else {
