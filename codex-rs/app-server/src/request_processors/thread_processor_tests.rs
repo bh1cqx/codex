@@ -646,9 +646,14 @@ mod thread_processor_behavior_tests {
             let page = search(&turns, &params)?;
             let [hit] = <[_; 1]>::try_from(page.items).unwrap();
             for dir in [SortDirection::Asc, SortDirection::Desc] {
-                let resolved =
-                    paginate_thread_turns(turns.clone(), Some(&hit.turn_cursor), Some(1), dir)
-                        .unwrap();
+                let resolved = paginate_thread_turns(
+                    turns.clone(),
+                    Some(&hit.turn_cursor),
+                    Some(1),
+                    dir,
+                    TurnItemsView::Full,
+                )
+                .unwrap();
                 assert_eq!(
                     resolved.turns[0].started_at,
                     Some(if hit.item_id == "last" { 20 } else { 10 })
@@ -795,15 +800,21 @@ mod thread_processor_behavior_tests {
         ] {
             let mut cursor: Option<String> = None;
             for (step, timestamp) in expected.into_iter().enumerate() {
-                let page =
-                    paginate_thread_turns(turns.clone(), cursor.as_deref(), Some(1), direction)
-                        .expect("return next turn");
+                let page = paginate_thread_turns(
+                    turns.clone(),
+                    cursor.as_deref(),
+                    Some(1),
+                    direction,
+                    TurnItemsView::NotLoaded,
+                )
+                .expect("return next turn");
                 assert_eq!(page.turns[0].started_at, Some(timestamp));
                 let backwards = paginate_thread_turns(
                     turns.clone(),
                     page.backwards_cursor.as_deref(),
                     Some(1),
                     opposite,
+                    TurnItemsView::NotLoaded,
                 )
                 .expect("reverse from the same turn");
                 assert_eq!(backwards.turns, page.turns);
@@ -811,6 +822,104 @@ mod thread_processor_behavior_tests {
                 assert_eq!(cursor.is_none(), step == 3);
             }
         }
+    }
+
+    #[test]
+    fn bounded_legacy_headers_preserve_occurrences_and_complete_errors() -> Result<()> {
+        let message = "\n".repeat(1_500_000);
+        let turns: Vec<Turn> = (0..5)
+            .map(|i| {
+                serde_json::from_value(json!({
+                    "id":"repeated", "status":"failed", "startedAt":i, "items":[],
+                    "error":{"message":message, "codexErrorInfo":null}
+                }))
+            })
+            .collect::<serde_json::Result<_>>()?;
+        for (direction, opposite) in [
+            (SortDirection::Asc, SortDirection::Desc),
+            (SortDirection::Desc, SortDirection::Asc),
+        ] {
+            let mut cursor = None;
+            let mut starts = Vec::new();
+            let mut sizes = Vec::new();
+            loop {
+                let page = build_thread_turns_page_response(
+                    turns.clone(),
+                    ThreadTurnsPageOptions {
+                        cursor: cursor.as_deref(),
+                        limit: Some(5),
+                        sort_direction: direction,
+                        items_view: TurnItemsView::NotLoaded,
+                    },
+                )
+                .expect("list bounded legacy headers");
+                assert!(serde_json::to_vec(&page)?.len() <= 8 * 1024 * 1024);
+                sizes.push(page.data.len());
+                let reverse = paginate_thread_turns(
+                    turns.clone(),
+                    page.backwards_cursor.as_deref(),
+                    Some(1),
+                    opposite,
+                    TurnItemsView::NotLoaded,
+                )
+                .expect("reverse at the first returned occurrence");
+                assert_eq!(reverse.turns[0].started_at, page.data[0].turn.started_at);
+                for row in page.data {
+                    assert!(row.turn.items.is_empty());
+                    assert_eq!(
+                        row.turn.error.as_ref().map(|e| e.message.as_str()),
+                        Some(message.as_str())
+                    );
+                    starts.push(row.turn.started_at.expect("fixture start"));
+                }
+                cursor = page.next_cursor;
+                if cursor.is_none() {
+                    break;
+                }
+            }
+            assert_eq!(sizes, [2, 2, 1]);
+            let mut expected = [0, 1, 2, 3, 4];
+            if direction == SortDirection::Desc {
+                expected.reverse();
+            }
+            assert_eq!(starts, expected);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn oversized_first_header_is_complete_and_does_not_bound_other_views() -> Result<()> {
+        let message = "x".repeat(8 * 1024 * 1024);
+        let turns: Vec<Turn> = serde_json::from_value(json!([
+            {"id":"large","status":"failed","items":[],"error":{"message":message,"codexErrorInfo":null}},
+            {"id":"small","status":"completed","items":[]}
+        ]))?;
+        for (view, expected_rows) in [
+            (TurnItemsView::NotLoaded, 1),
+            (TurnItemsView::Summary, 2),
+            (TurnItemsView::Full, 2),
+        ] {
+            let page = build_thread_turns_page_response(
+                turns.clone(),
+                ThreadTurnsPageOptions {
+                    cursor: None,
+                    limit: Some(2),
+                    sort_direction: SortDirection::Asc,
+                    items_view: view,
+                },
+            )
+            .expect("read a large first row");
+            assert_eq!(page.data.len(), expected_rows);
+            assert!(
+                page.data[0]
+                    .turn
+                    .error
+                    .as_ref()
+                    .is_some_and(|e| e.message == message)
+            );
+            assert_eq!(page.next_cursor.is_some(), expected_rows == 1);
+        }
+        Ok(())
     }
 
     #[test]
