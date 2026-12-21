@@ -39,7 +39,7 @@ async fn cloud_turn_headers_omit_recorded_errors_only_on_request() -> Result<()>
             .insert_header("grpc-status", "0")
             .set_body_raw(frame, "application/grpc"),
     )
-    .expect(8)
+    .expect(9)
     .mount(&server)
     .await;
     let native = cloud::Client::new(
@@ -62,6 +62,12 @@ async fn cloud_turn_headers_omit_recorded_errors_only_on_request() -> Result<()>
     assert_eq!(original["data"][2]["error"]["message"], "old");
     assert_eq!(original["nextCursor"], "n");
     assert_eq!(original["backwardsCursor"], "b");
+
+    params.started_at_range = Some(protocol::ThreadTurnStartRange {
+        since: Some(2),
+        before: Some(3),
+    });
+    assert_eq!(list_turns(&native, params.clone()).await?, original);
 
     for (filter, omit_errors, keep) in [
         (Value::Null, true, [false, false, false]),
