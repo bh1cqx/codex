@@ -4,6 +4,7 @@ use codex_app_server_client::AppServerClient;
 use codex_app_server_client::CloudClient;
 use codex_app_server_client::CloudOperation;
 use codex_app_server_protocol::JSONRPCErrorError;
+use codex_app_server_protocol::TurnItemsView;
 use serde_json::Value;
 use serde_json::json;
 
@@ -100,7 +101,15 @@ async fn filter_before_limit_and_stream_metadata_in_requested_order() -> Result<
             },
         };
         assert!(matches!(
-            read_pages::<IgnoredAny>(&mut server, id, direction, false, false, &mut output).await?,
+            read_pages::<IgnoredAny>(
+                &mut server,
+                id,
+                direction,
+                ThreadHistoryMode::Paginated,
+                false,
+                &mut output
+            )
+            .await?,
             TurnRead::Stopped { .. }
         ));
         replies.await?;
@@ -150,7 +159,7 @@ async fn a_broken_page_writes_only_previous_complete_pages() -> Result<()> {
                 &mut server,
                 ThreadId::new(),
                 SortDirection::Desc,
-                false,
+                ThreadHistoryMode::Paginated,
                 false,
                 &mut output
             )
@@ -199,7 +208,7 @@ async fn mixed_legacy_listing_uses_the_first_page_only_when_it_satisfies_the_lim
             &mut server,
             ThreadId::new(),
             SortDirection::Asc,
-            true,
+            ThreadHistoryMode::Legacy,
             false,
             &mut output,
         )
@@ -264,7 +273,7 @@ async fn legacy_list_preserves_attempts_and_falls_back_only_before_output() -> R
                     &mut server,
                     id,
                     SortDirection::Desc,
-                    true,
+                    ThreadHistoryMode::Legacy,
                     same_build,
                     &mut output
                 )
@@ -314,7 +323,7 @@ async fn stopping_the_consumer_avoids_later_requests() -> Result<()> {
             &mut server,
             ThreadId::new(),
             SortDirection::Desc,
-            false,
+            ThreadHistoryMode::Paginated,
             true,
             &mut output
         )
