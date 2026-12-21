@@ -2836,6 +2836,8 @@
           class="answer-field"
           type="text"
           aria-label="Filter headings"
+          aria-controls="file-preview-heading-select"
+          aria-keyshortcuts="ArrowUp ArrowDown Enter"
           placeholder="Filter headings"
           autocomplete="off"
           spellcheck="false"
@@ -2855,6 +2857,7 @@
           dir="auto"
           hidden
         ></select>
+        <span id="file-preview-heading-status" class="sr-only" role="status"></span>
         <label id="file-preview-cell-label" for="file-preview-cell-input" hidden>Cell</label>
         <input
           id="file-preview-cell-input"
