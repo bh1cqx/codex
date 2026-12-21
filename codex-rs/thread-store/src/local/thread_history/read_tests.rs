@@ -9,6 +9,7 @@ use codex_app_server_protocol::ThreadItem;
 use codex_app_server_protocol::ThreadItemPayload;
 use codex_app_server_protocol::ThreadSearchRole;
 use codex_app_server_protocol::ThreadTimelineEntry;
+use codex_app_server_protocol::ThreadTurnStartRange;
 use codex_app_server_protocol::UserInput;
 use codex_protocol::ThreadId;
 use codex_protocol::protocol::EventMsg;
@@ -255,6 +256,155 @@ async fn review_history_is_reported_only_on_an_authoritative_turn_boundary() {
         store.list_turns(latest()).await.unwrap().has_review_history,
         None
     );
+}
+
+#[tokio::test]
+async fn header_window_pages_visible_turns_and_keeps_the_unfiltered_revision()
+-> Result<(), Box<dyn std::error::Error>> {
+    let (home, store, id) = store_with_mode(ThreadHistoryMode::Paginated).await;
+    materialize_to_sqlite(&store, id, &rollout_path(home.path(), id)).await?;
+    let db = history_db(&store).await;
+    let latest = turn_params(
+        id,
+        None,
+        1,
+        SortDirection::Desc,
+        StoredTurnItemsView::NotLoaded,
+    );
+    let window = ThreadTurnStartRange {
+        since: Some(-2),
+        before: Some(2),
+    };
+    let read = |params, window| {
+        store.read_turn_headers_in_range(params, crate::TurnErrorProjection::All, window)
+    };
+    let empty = read(latest.clone(), window).await?;
+    assert_eq!(
+        (empty.items_revision, empty.has_review_history),
+        (None, None)
+    );
+    sqlx::query(
+        "INSERT INTO thread_turns(thread_id, turn_id, rollout_ordinal, status, started_at, error_json)
+         VALUES (?1,'outside',1,'failed',20,'[]'), (?1,'first',2,'completed',-2,NULL),
+                (?1,'undated',3,'failed',NULL,'[]'), (?1,'second',4,'interrupted',1,NULL),
+                (?1,'third',5,'completed',0,NULL), (?1,'before',6,'failed',2,'[]')"
+    ).bind(id.to_string()).execute(db).await?;
+    insert_item(db, id, "outside", "review", 2).await;
+    sqlx::query("UPDATE thread_items SET item_type = 'enteredReviewMode' WHERE thread_id = ?")
+        .bind(id.to_string())
+        .execute(db)
+        .await?;
+    let raw = store
+        .list_turn_headers_without_errors(latest.clone())
+        .await?;
+    assert!(raw.items_revision.is_some());
+    assert_eq!(raw.has_review_history, Some(true));
+    let empty = read(
+        latest.clone(),
+        ThreadTurnStartRange {
+            since: Some(25),
+            before: None,
+        },
+    )
+    .await?;
+    assert_eq!(empty.items_revision, raw.items_revision);
+    assert_eq!(empty.has_review_history, raw.has_review_history);
+    assert!(
+        empty.turns.is_empty() && empty.next_cursor.is_none() && empty.backwards_cursor.is_none()
+    );
+    for (direction, reverse, expected) in [
+        (
+            SortDirection::Asc,
+            SortDirection::Desc,
+            ["first", "second", "third"],
+        ),
+        (
+            SortDirection::Desc,
+            SortDirection::Asc,
+            ["third", "second", "first"],
+        ),
+    ] {
+        let params = ListTurnsParams {
+            page_size: 2,
+            sort_direction: direction,
+            ..latest.clone()
+        };
+        let page = read(params.clone(), window).await?;
+        assert_eq!(turn_ids(&page), expected[..2]);
+        let next = read(
+            ListTurnsParams {
+                cursor: page.next_cursor.clone(),
+                ..params.clone()
+            },
+            window,
+        )
+        .await?;
+        assert_eq!(turn_ids(&next), expected[2..]);
+        assert!(next.next_cursor.is_none());
+        for page in [page, next] {
+            assert_eq!(page.items_revision, raw.items_revision);
+            let anchor = store
+                .list_turn_headers_without_errors(ListTurnsParams {
+                    cursor: page.backwards_cursor.clone(),
+                    page_size: 1,
+                    sort_direction: reverse,
+                    ..params.clone()
+                })
+                .await?;
+            assert_eq!(turn_ids(&anchor), turn_ids(&page)[..1]);
+        }
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn header_window_does_not_reveal_a_shadowed_parent_turn()
+-> Result<(), Box<dyn std::error::Error>> {
+    let (home, store, child) = store_with_mode(ThreadHistoryMode::Paginated).await;
+    let parent = ThreadId::default();
+    let path = rollout_path(home.path(), parent);
+    write_rollout_with_end(&path, parent, None, 7);
+    write_rollout_with_end(
+        &rollout_path(home.path(), child),
+        child,
+        Some(history_position(&path, parent, 5)),
+        5,
+    );
+    let db = history_db(&store).await;
+    sqlx::query(
+        "INSERT INTO thread_turns(thread_id, turn_id, rollout_ordinal, status, started_at)
+         VALUES (?1,'inherited',1,'completed',11), (?1,'moved',2,'completed',11),
+                (?1,'past-fork',6,'completed',11), (?2,'moved',6,'interrupted',12),
+                (?2,'local',7,'completed',11)",
+    )
+    .bind(parent.to_string())
+    .bind(child.to_string())
+    .execute(db)
+    .await?;
+    for (direction, expected) in [
+        (SortDirection::Asc, ["inherited", "local"]),
+        (SortDirection::Desc, ["local", "inherited"]),
+    ] {
+        let params = turn_params(child, None, 1, direction, StoredTurnItemsView::NotLoaded);
+        let window = ThreadTurnStartRange {
+            since: Some(11),
+            before: Some(12),
+        };
+        let read = |params| {
+            store.read_turn_headers_in_range(params, crate::TurnErrorProjection::Omit, window)
+        };
+        let page = read(params.clone()).await?;
+        assert_eq!(turn_ids(&page), expected[..1]);
+        assert_eq!((page.items_revision, page.has_review_history), (None, None));
+        let next = read(ListTurnsParams {
+            cursor: page.next_cursor,
+            ..params
+        })
+        .await?;
+        assert_eq!(turn_ids(&next), expected[1..]);
+        assert!(next.next_cursor.is_none());
+    }
+    Ok(())
 }
 
 #[tokio::test]
