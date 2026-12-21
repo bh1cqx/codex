@@ -521,7 +521,8 @@ fn rejects_field(error: &TypedRequestError, field: &str) -> bool {
             && source.message.contains(&format!("unknown field `{field}`")))
 }
 
-pub(super) fn snippet_match_bytes(hit: &ThreadSearchOccurrence) -> Option<std::ops::Range<usize>> {
+/// Return the original UTF-8 byte range for the reported UTF-16 match offsets.
+pub fn snippet_match_bytes(hit: &ThreadSearchOccurrence) -> Option<std::ops::Range<usize>> {
     let start = hit.snippet_match_range.start as usize;
     let end = hit.snippet_match_range.end as usize;
     if start >= end {
