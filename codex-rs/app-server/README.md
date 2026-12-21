@@ -191,8 +191,15 @@ Send `thread/search/stream/cancel` with `{requestId}` on the same connection to 
 the original streaming request. A client can use a UUID string as the search request ID. The cancel RPC has its own ID and returns `{}`; the
 search completes independently with an error if cancellation wins, or may succeed if
 completion races cancellation. Unknown or finished IDs are no-ops. `thread/search/cancel`
-targets only the existing nonstreaming method. A JavaScript client can connect an
+targets `thread/search` and `thread/search/savedIds`. A JavaScript client can connect an
 `AbortSignal` listener to the corresponding cancel RPC.
+
+Clients with `experimentalApi: true` can use `thread/list/savedIds` or
+`thread/search/savedIds` to page through saved root session IDs. They accept the
+same parameters and forward cursors as `thread/list` and `thread/search`.
+Each response contains `ids` in page order and `nextCursor`. Continue while
+`nextCursor` is present, including after a page containing only subagents or
+attached threads.
 
 # Thread list ID filters
 
