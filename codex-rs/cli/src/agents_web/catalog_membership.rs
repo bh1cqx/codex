@@ -156,24 +156,26 @@ pub(super) async fn check_saved_membership(
         AccountLookup::Indexed => {
             super::auto_answer_control::check_membership(peer, thread, parent).await
         }
-        AccountLookup::Paged => tokio::time::timeout(
-            std::time::Duration::from_secs(30),
-            check_paged_membership(peer, thread, parent, cwd),
-        )
-        .await
-        .context("Checking this session’s account took too long. Try again.")?,
+        AccountLookup::Paged => {
+            ensure!(
+                paged_saved_member(peer, thread, parent, cwd, |_| true).await?,
+                "This session is not in the active account’s saved session list."
+            );
+            Ok(())
+        }
         AccountLookup::Unavailable => {
             anyhow::bail!("This daemon cannot verify the session’s account.")
         }
     }
 }
 
-async fn check_paged_membership(
+async fn paged_saved_member(
     peer: &mut DaemonRpc,
     thread: ThreadId,
     parent: Option<&str>,
     cwd: Option<&Path>,
-) -> anyhow::Result<()> {
+    matches: impl Fn(&Value) -> bool,
+) -> anyhow::Result<bool> {
     let thread = thread.to_string();
     let mut params = json!({"archived":false,"useStateDbOnly":true,"currentAccountOnly":true,"limit":100,"modelProviders":[]});
     if let Some(cwd) = cwd {
@@ -182,23 +184,28 @@ async fn check_paged_membership(
     if let Some(parent) = parent {
         params["attachedToThreadId"] = json!(parent);
     }
-    for sources in [
-        &[][..],
-        &["cli", "vscode", "exec", "appServer", "subAgent", "unknown"][..],
-    ] {
-        params["sourceKinds"] = json!(sources);
-        if paged_rows_contain(peer, params.clone(), |row| {
-            row["id"] == thread && row["attachedToThreadId"].as_str() == parent
-        })
-        .await?
-        {
-            return Ok(());
+    let lookup = async {
+        for sources in [
+            &[][..],
+            &["cli", "vscode", "exec", "appServer", "subAgent", "unknown"][..],
+        ] {
+            params["sourceKinds"] = json!(sources);
+            if paged_rows_contain(peer, params.clone(), |row| {
+                row["id"] == thread && row["attachedToThreadId"].as_str() == parent && matches(row)
+            })
+            .await?
+            {
+                return Ok(true);
+            }
+            if parent.is_some() {
+                break;
+            }
         }
-        if parent.is_some() {
-            break;
-        }
-    }
-    anyhow::bail!("This session is not in the active account’s saved session list.")
+        Ok(false)
+    };
+    tokio::time::timeout(std::time::Duration::from_secs(30), lookup)
+        .await
+        .context("Checking this session’s account took too long. Try again.")?
 }
 
 async fn paged_rows_contain(
@@ -233,16 +240,64 @@ async fn paged_rows_contain(
     }
 }
 
-#[derive(Debug)]
-pub(super) struct ArchiveUnavailable;
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum SearchScope {
+    Catalog,
+    Archive,
+}
 
-impl std::fmt::Display for ArchiveUnavailable {
-    fn fmt(&self, output: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        output.write_str("This session is no longer available in the archive.")
+impl SearchScope {
+    pub(super) fn name(self) -> &'static str {
+        match self {
+            Self::Catalog => "catalog",
+            Self::Archive => "archive",
+        }
+    }
+
+    pub(super) fn supported(self, account: AccountLookup) -> bool {
+        account == AccountLookup::Indexed
+            || (self == Self::Catalog && account == AccountLookup::Paged)
+    }
+
+    async fn check(self, peer: &mut DaemonRpc, id: ThreadId) -> anyhow::Result<()> {
+        if self == Self::Archive {
+            return check_archived_membership(peer, id).await;
+        }
+        let found = match peer.account_lookup {
+            AccountLookup::Indexed => has_main(peer, id).await?,
+            AccountLookup::Paged => paged_saved_member(peer, id, None, None, is_main).await?,
+            AccountLookup::Unavailable => {
+                anyhow::bail!("This daemon cannot verify the session’s account.")
+            }
+        };
+        ensure!(found, SearchUnavailable(self));
+        Ok(())
     }
 }
 
-impl std::error::Error for ArchiveUnavailable {}
+#[derive(Debug)]
+pub(super) struct SearchUnavailable(SearchScope);
+
+impl SearchUnavailable {
+    pub(super) fn reason(&self) -> &'static str {
+        match self.0 {
+            SearchScope::Catalog => "catalogUnavailable",
+            SearchScope::Archive => "archiveUnavailable",
+        }
+    }
+}
+
+impl std::fmt::Display for SearchUnavailable {
+    fn fmt(&self, output: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            output,
+            "This session is no longer available in the {}.",
+            self.0.name()
+        )
+    }
+}
+
+impl std::error::Error for SearchUnavailable {}
 
 pub(super) async fn check_archived_membership(
     peer: &mut DaemonRpc,
@@ -279,71 +334,94 @@ pub(super) async fn check_archived_membership(
             anyhow::bail!("This daemon cannot verify the session’s account.")
         }
     };
-    ensure!(found, ArchiveUnavailable);
+    ensure!(found, SearchUnavailable(SearchScope::Archive));
     Ok(())
 }
 
-pub(super) struct ArchiveLookup {
+pub(super) struct SearchLookup {
     pub(super) id: RequestId,
     pub(super) account: u64,
+    pub(super) selection: u64,
+    pub(super) scope: SearchScope,
     pub(super) result: BoxFuture<'static, anyhow::Result<Option<ThreadSearchOccurrencesResponse>>>,
 }
 
-impl ArchiveLookup {
-    pub(super) fn new(id: RequestId, account: u64, socket: PathBuf, search: ArchiveSearch) -> Self {
+impl SearchLookup {
+    pub(super) fn new(
+        id: RequestId,
+        account: u64,
+        selection: u64,
+        scope: SearchScope,
+        socket: PathBuf,
+        search: OccurrenceSearch,
+    ) -> Self {
         Self {
             id,
             account,
-            result: Box::pin(async move { search.page(&socket).await }),
+            selection,
+            scope,
+            result: Box::pin(async move { search.page(&socket, scope).await }),
         }
     }
 }
 
 #[derive(Deserialize, serde::Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub(super) struct ArchiveSearch {
+pub(super) struct OccurrenceSearch {
     thread_id: ThreadId,
     search_term: String,
     cursor: Option<String>,
     limit: u32,
 }
 
-impl ArchiveSearch {
-    pub(super) fn parse(params: Option<&Value>) -> Option<Self> {
+impl OccurrenceSearch {
+    pub(super) fn parse(params: Option<&Value>, scope: SearchScope) -> Option<Self> {
         let params = params?;
         let search = Self::deserialize(params).ok()?;
         (params["threadId"] == search.thread_id.to_string()
             && !search.search_term.trim().is_empty()
             && !search.cursor.as_deref().is_some_and(str::is_empty)
+            && (scope == SearchScope::Archive || search.cursor.is_none())
             && (1..=25).contains(&search.limit))
         .then_some(search)
     }
 
-    async fn page(&self, socket: &Path) -> anyhow::Result<Option<ThreadSearchOccurrencesResponse>> {
+    async fn page(
+        &self,
+        socket: &Path,
+        scope: SearchScope,
+    ) -> anyhow::Result<Option<ThreadSearchOccurrencesResponse>> {
         let mut peer = DaemonRpc::new_with_human_approval(
             socket,
-            "codex_agents_web_archive",
+            match scope {
+                SearchScope::Archive => "codex_agents_web_archive",
+                SearchScope::Catalog => "codex_agents_web_catalog",
+            },
             /*required_human_approval*/ false,
         )
         .await?;
-        if peer.account_lookup != AccountLookup::Indexed {
+        if !scope.supported(peer.account_lookup) {
             return Ok(None);
         }
-        check_archived_membership(&mut peer, self.thread_id).await?;
+        scope.check(&mut peer, self.thread_id).await?;
         let method = "thread/searchOccurrences";
         let page = match peer.call(method, json!(self)).await {
             Err(error) if super::method_unavailable(&error, method) => return Ok(None),
             result => result?,
         };
-        check_archived_membership(&mut peer, self.thread_id).await?;
+        scope.check(&mut peer, self.thread_id).await?;
         let page: ThreadSearchOccurrencesResponse =
-            serde_json::from_value(page).context("Invalid archive message search page.")?;
+            serde_json::from_value(page).context("Invalid saved message search page.")?;
         ensure!(
             page.data.len() <= self.limit as usize,
-            "Invalid archive message search page."
+            "Invalid saved message search page."
         );
         Ok(Some(page))
     }
+}
+
+fn is_main(row: &Value) -> bool {
+    row["ephemeral"] == false && row["attachedToThreadId"].is_null() && row["archived"] != true
 }
 
 pub(super) async fn has_main(peer: &mut DaemonRpc, id: ThreadId) -> anyhow::Result<bool> {
@@ -354,9 +432,7 @@ pub(super) async fn has_main(peer: &mut DaemonRpc, id: ThreadId) -> anyhow::Resu
     for sources in [NAMED_SOURCES, &[]] {
         let page = indexed_page(peer, &[id], sources, true).await?;
         if let Some(row) = indexed_row(&page, id)? {
-            return Ok(row["ephemeral"] == false
-                && row["attachedToThreadId"].is_null()
-                && row["archived"] != true);
+            return Ok(is_main(row));
         }
     }
     Ok(false)
@@ -485,114 +561,170 @@ mod tests {
     }
 
     #[test]
-    fn archive_match_search_requires_a_bounded_request_and_indexed_membership() {
+    fn occurrence_search_requires_a_bounded_request_and_catalog_membership() {
         let thread = ThreadId::new();
         let params = json!({"threadId":thread,"searchTerm":"map","cursor":null,"limit":25});
-        let request = json!({"id":3,"method":"web/archive/searchOccurrences","params":params});
-        let mut tab = BrowserTab::default();
-        assert!(client_message(&request.to_string(), &mut tab, "/sample").is_err());
-        tab.account_lookup = AccountLookup::Indexed;
-        assert!(matches!(
-            client_message(&request.to_string(), &mut tab, "/sample"),
-            Ok(Some(BrowserRequest::ArchiveSearch(_, _)))
-        ));
-        for (key, value) in [
-            ("limit", json!(26)),
-            ("limit", json!(0)),
-            ("cursor", json!("")),
-            ("searchTerm", json!("   ")),
-            ("threadId", json!("other")),
-            ("archived", json!(false)),
-        ] {
-            let mut bad = params.clone();
-            bad[key] = value;
-            assert!(ArchiveSearch::parse(Some(&bad)).is_none());
+        for scope in [SearchScope::Archive, SearchScope::Catalog] {
+            let method = format!("web/{}/searchOccurrences", scope.name());
+            let request = json!({"id":3,"method":method,"params":params});
+            let mut tab = BrowserTab::default();
+            assert!(client_message(&request.to_string(), &mut tab, "/sample").is_err());
+            tab.account_lookup = AccountLookup::Paged;
+            assert_eq!(
+                client_message(&request.to_string(), &mut tab, "/sample").is_ok(),
+                scope == SearchScope::Catalog
+            );
+            tab.account_lookup = AccountLookup::Indexed;
+            assert!(matches!(
+                client_message(&request.to_string(), &mut tab, "/sample"),
+                Ok(Some(BrowserRequest::OccurrenceSearch(_, actual, _))) if scope == actual
+            ));
+            for (key, value) in [
+                ("limit", json!(26)),
+                ("limit", json!(0)),
+                ("cursor", json!("")),
+                ("searchTerm", json!("   ")),
+                ("threadId", json!("other")),
+                ("archived", json!(false)),
+            ] {
+                let mut bad = params.clone();
+                bad[key] = value;
+                assert!(OccurrenceSearch::parse(Some(&bad), scope).is_none());
+            }
+            let mut after = params.clone();
+            after["cursor"] = json!("after");
+            assert_eq!(
+                OccurrenceSearch::parse(Some(&after), scope).is_some(),
+                scope == SearchScope::Archive
+            );
         }
     }
 
     #[cfg(unix)]
     #[tokio::test]
-    async fn archive_match_search_withholds_a_page_if_the_session_leaves_the_archive()
+    async fn occurrence_search_checks_membership_before_and_after_reading_the_page()
     -> anyhow::Result<()> {
         use futures::SinkExt;
         use futures::StreamExt;
         use tokio_tungstenite::tungstenite::Message;
 
         let thread = ThreadId::new();
-        let params = json!({"threadId":thread,"searchTerm":"map","cursor":"next","limit":25});
-        let search = ArchiveSearch::parse(Some(&params)).unwrap();
         let dir = tempfile::tempdir()?;
-        let socket = dir.path().join("archive.sock");
+        let socket = dir.path().join("search.sock");
         let listener = tokio::net::UnixListener::bind(&socket)?;
+        let modes = [
+            (SearchScope::Archive, AccountLookup::Indexed),
+            (SearchScope::Catalog, AccountLookup::Indexed),
+            (SearchScope::Catalog, AccountLookup::Paged),
+        ];
+        let cases = [
+            "removed",
+            "unsupported",
+            "found",
+            "absent",
+            "empty",
+            "oversized",
+        ];
+        let request = move |scope| {
+            json!({"threadId":thread,"searchTerm":"map",
+            "cursor":if scope==SearchScope::Archive {Some("after")} else {None}, "limit":1})
+        };
         let daemon = tokio::spawn(async move {
-            for scenario in ["removed", "unavailable", "found", "absent"] {
-                let (stream, _) = listener.accept().await?;
-                let mut peer = tokio_tungstenite::accept_async(stream).await?;
-                for (index, method) in [
-                    "initialize",
-                    "initialized",
-                    "thread/list",
-                    "thread/searchOccurrences",
-                    "thread/list",
-                ]
-                .into_iter()
-                .enumerate()
-                {
-                    let frame = peer.next().await.context("Expected an archive read")??;
-                    let request: Value = serde_json::from_str(frame.to_text()?)?;
-                    assert_eq!(request["method"], method);
-                    let mut reply = match method {
-                        "initialize" => json!({"result":{"userAgent":"codex/0.180.0"}}),
-                        "initialized" => continue,
-                        "thread/list" => {
-                            assert_eq!(request["params"]["includedThreadIds"], json!([thread]));
-                            assert_eq!(request["params"]["archived"], true);
-                            assert_eq!(request["params"]["currentAccountOnly"], true);
-                            assert_eq!(request["params"]["limit"], 1);
-                            let rows =
-                                if scenario == "absent" || (scenario == "removed" && index == 4) {
+            for (scope, lookup) in modes {
+                let archived = scope == SearchScope::Archive;
+                for case in cases {
+                    let (stream, _) = listener.accept().await?;
+                    let mut peer = tokio_tungstenite::accept_async(stream).await?;
+                    let mut methods = vec!["initialize", "initialized", "thread/list"];
+                    if case != "absent" {
+                        methods.push("thread/searchOccurrences");
+                        if case != "unsupported" {
+                            methods.push("thread/list");
+                        }
+                    }
+                    if !archived && matches!(case, "absent" | "removed") {
+                        methods.push("thread/list");
+                    }
+                    let mut searched = false;
+                    for method in methods {
+                        let frame = peer
+                            .next()
+                            .await
+                            .context("Expected saved search request")??;
+                        let req: Value = serde_json::from_str(frame.to_text()?)?;
+                        assert_eq!(req["method"], method);
+                        let mut reply = match method {
+                            "initialize" => {
+                                let version = if lookup == AccountLookup::Paged {
+                                    "0.170.0"
+                                } else {
+                                    "0.180.0"
+                                };
+                                json!({"result":{"userAgent":format!("codex/{version}")}})
+                            }
+                            "initialized" => continue,
+                            "thread/list" => {
+                                let p = &req["params"];
+                                if lookup == AccountLookup::Indexed {
+                                    assert_eq!(p["includedThreadIds"], json!([thread]));
+                                    assert_eq!(p["limit"], 1);
+                                } else {
+                                    assert!(p.get("includedThreadIds").is_none());
+                                    assert_eq!(p["limit"], LIMIT);
+                                }
+                                assert_eq!(p["archived"], archived);
+                                assert_eq!(p["currentAccountOnly"], true);
+                                assert_eq!(p["useStateDbOnly"], true);
+                                let rows = if case == "absent" || (case == "removed" && searched) {
                                     json!([])
                                 } else {
-                                    json!([{"id":thread,"source":"cli"}])
+                                    json!([{"id":thread,"source":"cli","ephemeral":false}])
                                 };
-                            json!({"result":{"data":rows,"nextCursor":null}})
-                        }
-                        _ => {
-                            assert_eq!(request["params"], params);
-                            if scenario == "unavailable" {
-                                json!({"error":{"code":-32601,"message":"search is not supported yet"}})
-                            } else {
-                                json!({"result":{"data":[{"turnId":"t","itemId":"i","turnCursor":"attempt","snippet":"map","snippetMatchRange":{"start":0,"end":3}}],"nextCursor":null}})
+                                json!({"result":{"data":rows,"nextCursor":null}})
                             }
-                        }
-                    };
-                    reply["id"] = request["id"].clone();
-                    peer.send(Message::text(reply.to_string())).await?;
-                    if (scenario == "unavailable" && index == 3)
-                        || (scenario == "absent" && index == 2)
-                    {
-                        break;
+                            _ => {
+                                searched = true;
+                                assert_eq!(req["params"], request(scope));
+                                if case == "unsupported" {
+                                    json!({"error":{"code":-32601,"message":"search is not supported yet"}})
+                                } else {
+                                    let hit = json!({"turnId":"t","itemId":"i","turnCursor":"attempt","snippet":"map","snippetMatchRange":{"start":0,"end":3}});
+                                    let rows = match case {
+                                        "empty" => vec![],
+                                        "oversized" => vec![hit.clone(), hit],
+                                        _ => vec![hit],
+                                    };
+                                    json!({"result":{"data":rows,"nextCursor":null}})
+                                }
+                            }
+                        };
+                        reply["id"] = req["id"].clone();
+                        peer.send(Message::text(reply.to_string())).await?;
                     }
                 }
             }
             anyhow::Ok(())
         });
-        assert!(
-            search
-                .page(&socket)
-                .await
-                .unwrap_err()
-                .is::<ArchiveUnavailable>()
-        );
-        assert!(search.page(&socket).await?.is_none());
-        assert_eq!(search.page(&socket).await?.unwrap().data[0].snippet, "map");
-        assert!(
-            search
-                .page(&socket)
-                .await
-                .unwrap_err()
-                .is::<ArchiveUnavailable>()
-        );
+        for (scope, _) in modes {
+            let search = OccurrenceSearch::parse(Some(&request(scope)), scope).unwrap();
+            for case in cases {
+                let page = search.page(&socket, scope).await;
+                match case {
+                    "absent" | "removed" => assert_eq!(
+                        page.unwrap_err().downcast::<SearchUnavailable>().unwrap().0,
+                        scope
+                    ),
+                    "unsupported" => assert!(page?.is_none()),
+                    "empty" => assert!(page?.unwrap().data.is_empty()),
+                    "oversized" => assert!(
+                        page.unwrap_err()
+                            .to_string()
+                            .contains("Invalid saved message search page")
+                    ),
+                    _ => assert_eq!(page?.unwrap().data[0].turn_cursor, "attempt"),
+                }
+            }
+        }
         daemon.await??;
         Ok(())
     }

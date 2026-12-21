@@ -359,6 +359,7 @@ mod tests {
             if requested {
                 params["webCatalogMessageExcerpts"] = true.into();
                 params["webArchiveOccurrences"] = true.into();
+                params["webCatalogOccurrenceSearch"] = true.into();
                 params["webArchivePreview"] = true.into();
             }
             let request = json!({"id":7,"method":"initialize","params":params});
@@ -370,6 +371,7 @@ mod tests {
             let wire: Value = serde_json::from_str(&wire).unwrap();
             assert!(wire["params"].get("webCatalogMessageExcerpts").is_none());
             assert!(wire["params"].get("webArchiveOccurrences").is_none());
+            assert!(wire["params"].get("webCatalogOccurrenceSearch").is_none());
             assert!(wire["params"].get("webArchivePreview").is_none());
             let native = json!({"id": 7, "result": {
                 "userAgent": "sdk/4.2.1 editor/0.178.0 (test)",
@@ -378,6 +380,7 @@ mod tests {
                 "webServerVersion": "stale",
                 "webServerBuildCommit": "stale",
                 "webArchiveOccurrences": true,
+                "webCatalogOccurrenceSearch": true,
                 "webArchivePreview": true,
             }});
             let frame = native.to_string();
@@ -398,6 +401,10 @@ mod tests {
             );
             assert_eq!(
                 result.get("webArchivePreview"),
+                requested.then_some(json!(true)).as_ref()
+            );
+            assert_eq!(
+                result.get("webCatalogOccurrenceSearch"),
                 requested.then_some(json!(true)).as_ref()
             );
             assert_eq!(

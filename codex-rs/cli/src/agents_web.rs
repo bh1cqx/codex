@@ -1028,7 +1028,7 @@ async fn relay(
     let mut goal_checks = tokio::task::JoinSet::new();
     let mut goal_change = None;
     let mut catalog_lookups = tokio::task::JoinSet::new();
-    let mut archive_search: Option<catalog_membership::ArchiveLookup> = None;
+    let mut occurrence_search: Option<catalog_membership::SearchLookup> = None;
     let mut project_lookup: Option<catalog_projects::Lookup> = None;
     let mut project_start: Option<catalog_projects::Start> = None;
     let mut model_starts = futures::stream::FuturesOrdered::new();
@@ -1372,10 +1372,11 @@ async fn relay(
                             browser.send(BrowserMessage::text(rpc_error(Some(&id), -32000, "A side chat lookup is in progress."))).await?;
                         }
                     }
-                    Ok(Some(BrowserRequest::ArchiveSearch(id, search))) => {
-                        let lookup = catalog_membership::ArchiveLookup::new(id, account_generation, state.socket.clone(), search);
-                        if let Some(previous) = archive_search.replace(lookup) {
-                            browser.send(BrowserMessage::text(rpc_error(Some(&previous.id), -32000, "A newer archive search replaced this one."))).await?;
+                    Ok(Some(BrowserRequest::OccurrenceSearch(id, scope, search))) => {
+                        let lookup = catalog_membership::SearchLookup::new(id, account_generation, tab.selection_generation, scope, state.socket.clone(), search);
+                        if let Some(previous) = occurrence_search.replace(lookup) {
+                            let message = format!("A newer {} search replaced this one.", previous.scope.name());
+                            browser.send(BrowserMessage::text(rpc_error(Some(&previous.id), -32000, &message))).await?;
                         }
                     }
                     Ok(Some(BrowserRequest::CatalogMembership(id, ids))) => {
@@ -1679,15 +1680,18 @@ async fn relay(
                 };
                 browser.send(BrowserMessage::text(message)).await?;
             }
-            result = async { archive_search.as_mut().expect("pending archive search").result.as_mut().await }, if archive_search.is_some() => {
-                let lookup = archive_search.take().expect("completed archive search");
+            result = async { occurrence_search.as_mut().expect("pending occurrence search").result.as_mut().await }, if occurrence_search.is_some() => {
+                let lookup = occurrence_search.take().expect("completed occurrence search");
                 let id = lookup.id;
                 let reply = match result {
-                    _ if lookup.account != account_generation => rpc_error(Some(&id), -32000, "The active account changed. Reopen the archive."),
+                    _ if lookup.account != account_generation => rpc_error(Some(&id), -32000, &format!("The active account changed. Reopen the {}.", lookup.scope.name())),
+                    _ if lookup.scope == catalog_membership::SearchScope::Catalog && lookup.selection != tab.selection_generation =>
+                        rpc_error(Some(&id), -32000, "The selected session changed."),
                     Ok(page) => json!({"id":id,"result":page}).to_string(),
-                    Err(error) if error.is::<catalog_membership::ArchiveUnavailable>() =>
-                        json!({"id":id,"error":{"code":-32602,"message":error.to_string(),"data":{"reason":"archiveUnavailable"}}}).to_string(),
-                    Err(error) => rpc_error(Some(&id), -32000, &format!("{error:#}")),
+                    Err(error) => match error.downcast_ref::<catalog_membership::SearchUnavailable>() {
+                        Some(unavailable) => json!({"id":id,"error":{"code":-32602,"message":unavailable.to_string(),"data":{"reason":unavailable.reason()}}}).to_string(),
+                        None => rpc_error(Some(&id), -32000, &format!("{error:#}")),
+                    },
                 };
                 browser.send(BrowserMessage::text(reply)).await?;
             }
@@ -2079,7 +2083,11 @@ enum BrowserRequest {
     ThreadContext(ContextRead),
     CatalogMark(CatalogMark),
     CatalogMembership(RequestId, Vec<ThreadId>),
-    ArchiveSearch(RequestId, catalog_membership::ArchiveSearch),
+    OccurrenceSearch(
+        RequestId,
+        catalog_membership::SearchScope,
+        catalog_membership::OccurrenceSearch,
+    ),
     ProjectNames(RequestId, Vec<String>),
     ProjectStart(JSONRPCRequest),
     ModelStart(JSONRPCRequest, PathBuf),
@@ -3158,6 +3166,10 @@ fn client_message(
                 .params
                 .as_ref()
                 .is_some_and(|params| params["webArchivePreview"] == true);
+            tab.requested_catalog_occurrence_search = req
+                .params
+                .as_ref()
+                .is_some_and(|params| params["webCatalogOccurrenceSearch"] == true);
             tab.requested_archive_occurrences = req
                 .params
                 .as_ref()
@@ -3225,19 +3237,38 @@ fn client_message(
                 home,
             )));
         }
-        JSONRPCMessage::Request(req) if req.method == "web/archive/searchOccurrences" => {
-            if tab.account_lookup != catalog_membership::AccountLookup::Indexed {
-                return Err(rpc_error(
-                    Some(&req.id),
-                    -32601,
-                    "Archive message search is unavailable.",
-                ));
+        JSONRPCMessage::Request(req)
+            if matches!(
+                req.method.as_str(),
+                "web/archive/searchOccurrences" | "web/catalog/searchOccurrences"
+            ) =>
+        {
+            use catalog_membership::SearchScope;
+            let scope = if req.method == "web/archive/searchOccurrences" {
+                SearchScope::Archive
+            } else {
+                SearchScope::Catalog
+            };
+            if !scope.supported(tab.account_lookup) {
+                let message = match scope {
+                    SearchScope::Archive => "Archive message search is unavailable.",
+                    SearchScope::Catalog => "Catalog message search is unavailable.",
+                };
+                return Err(rpc_error(Some(&req.id), -32601, message));
             }
-            let search =
-                catalog_membership::ArchiveSearch::parse(req.params.as_ref()).ok_or_else(|| {
-                    rpc_error(Some(&req.id), -32602, "Invalid archive message search.")
+            let search = catalog_membership::OccurrenceSearch::parse(req.params.as_ref(), scope)
+                .ok_or_else(|| {
+                    rpc_error(
+                        Some(&req.id),
+                        -32602,
+                        &format!("Invalid {} message search.", scope.name()),
+                    )
                 })?;
-            return Ok(Some(BrowserRequest::ArchiveSearch(req.id.clone(), search)));
+            return Ok(Some(BrowserRequest::OccurrenceSearch(
+                req.id.clone(),
+                scope,
+                search,
+            )));
         }
         JSONRPCMessage::Request(req) if req.method == "web/catalog/loadedMembership" => {
             let ids = tab
@@ -3721,6 +3752,7 @@ struct BrowserTab {
     requested_item_types: bool,
     requested_user_search_edits: bool,
     requested_archive_occurrences: bool,
+    requested_catalog_occurrence_search: bool,
     requested_archive_preview: bool,
     requested_model_launch: bool,
     default_ticket: Option<model_defaults::Ticket>,
@@ -4605,6 +4637,13 @@ fn browser_daemon_message<'a>(
             result.insert("webArchivePreview".to_owned(), true.into());
         } else {
             result.remove("webArchivePreview");
+        }
+        if tab.requested_catalog_occurrence_search
+            && catalog_membership::SearchScope::Catalog.supported(tab.account_lookup)
+        {
+            result.insert("webCatalogOccurrenceSearch".to_owned(), true.into());
+        } else {
+            result.remove("webCatalogOccurrenceSearch");
         }
         if tab.requested_archive_occurrences
             && tab.account_lookup == catalog_membership::AccountLookup::Indexed
