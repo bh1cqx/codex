@@ -25,3 +25,4 @@ pub use sandbox_mode_cli_arg::SandboxModeCliArg;
 pub use server_startup::ServerStartupOptions;
 pub use shared_options::SharedCliOptions;
 pub use terminal_text::sanitize_terminal_text;
+pub use terminal_text::sanitize_terminal_text_with_range;
