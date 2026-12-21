@@ -3585,7 +3585,7 @@ export function installNavigator({
       dialog.removeAttribute("aria-busy");
       ownerVisit = null;
       if (search) {
-        search.note = notice;
+        search.checkNotice = notice;
         search.restoreId = row.id;
         refreshMetadataMatches(search, true);
         search.restoreId = null;
@@ -5239,7 +5239,7 @@ export function installNavigator({
     }
     draw(
       orderSessionMatches([...rows.values()], search.sort, search.query),
-      [search.note, notice].filter(Boolean).join(" "),
+      [search.note, search.checkNotice, notice].filter(Boolean).join(" "),
       search.restoreId ?? matches?.[selected]?.id,
     );
   }
@@ -5340,10 +5340,17 @@ export function installNavigator({
             /sort.?key|created_at/i.test(error.message)))
       ) {
         searchSort = "recent";
-        update(
-          "This server rejected creation-time search. Showing last active first.",
-          search.restoreId ?? matches?.[selected]?.id,
-        );
+        const note = "This server rejected creation-time search. Showing last active first.";
+        if (input.readOnly) {
+          // Keep the selected conversation's occurrence check alive while retrying the catalog.
+          search.sort = searchSort;
+          search.cursor = null;
+          search.seen.clear();
+          search.note = note;
+          search.loading = false;
+          showSearchSort();
+          await findSessions(search);
+        } else update(note, search.restoreId ?? matches?.[selected]?.id);
         return;
       }
       more.textContent = search.cursor ? "Retry more matches" : "Retry search";
