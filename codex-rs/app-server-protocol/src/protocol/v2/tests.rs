@@ -348,6 +348,15 @@ fn turn_error_filters_round_trip_and_require_experimental_access() {
     assert!(minimum.matches(&TurnStatus::Failed, None, Some(0)));
     assert!(!minimum.matches(&TurnStatus::Failed, None, None));
     assert!(!minimum.matches(&TurnStatus::Failed, None, Some(-1)));
+    let maximum: ThreadTurnErrorFilter =
+        serde_json::from_value(json!({"maxDurationMs":0})).unwrap();
+    assert_eq!(
+        serde_json::to_value(&maximum).unwrap(),
+        json!({"statuses":[], "maxDurationMs":0})
+    );
+    assert!(maximum.matches(&TurnStatus::Failed, None, Some(0)));
+    assert!(!maximum.matches(&TurnStatus::Failed, None, None));
+    assert!(!maximum.matches(&TurnStatus::Failed, None, Some(1)));
     for bound in [json!({"startedSince":0}), json!({"startedBefore":1})] {
         let filter = serde_json::from_value::<ThreadTurnErrorFilter>(bound).unwrap();
         assert!(filter.matches(&TurnStatus::Completed, Some(0), None));
