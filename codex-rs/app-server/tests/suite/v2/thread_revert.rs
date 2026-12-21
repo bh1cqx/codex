@@ -765,6 +765,7 @@ async fn turn_ids_from_cursor(
                 defer_images: false,
                 omit_audio_data: false,
                 omit_errors: false,
+                error_filter: None,
                 cursor,
                 limit: None,
                 sort_direction,

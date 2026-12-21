@@ -250,6 +250,141 @@ async fn bounded_turn_headers_keep_revision_and_both_cursors()
 }
 
 #[tokio::test]
+async fn turn_error_filter_projects_before_the_indexed_header_budget()
+-> Result<(), Box<dyn std::error::Error>> {
+    use crate::TurnErrorProjection;
+    use codex_app_server_protocol::{ThreadTurnErrorFilter, TurnStatus};
+
+    let home = TempDir::new()?;
+    let store = projection_store(home.path()).await;
+    let thread_id = ThreadId::default();
+    create_paginated_thread(&store, thread_id).await;
+    let ids = [
+        "large",
+        "wanted",
+        "out-of-range",
+        "missing-start",
+        "unloaded",
+    ];
+    let mut items = Vec::new();
+    for (i, id) in ids.iter().enumerate() {
+        let mut started = turn_started(id);
+        let RolloutItem::EventMsg {
+            event: EventMsg::TurnStarted(event),
+            ..
+        } = &mut started
+        else {
+            panic!("expected turn start")
+        };
+        event.started_at = if i == 3 { None } else { Some(20 + i as i64) };
+        items.push(started);
+        if i == 4 {
+            continue;
+        }
+        let mut end = turn_completed(id);
+        let RolloutItem::EventMsg {
+            event: EventMsg::TurnComplete(event),
+            ..
+        } = &mut end
+        else {
+            panic!("expected turn completion")
+        };
+        event.started_at = if i == 3 { None } else { Some(20 + i as i64) };
+        event.error = Some(codex_protocol::protocol::ErrorEvent {
+            message: if i == 0 {
+                "x".repeat(9 * 1024 * 1024)
+            } else {
+                id.to_string()
+            },
+            codex_error_info: None,
+            misalignment: None,
+        });
+        items.push(end);
+    }
+    store
+        .append_items(AppendThreadItemsParams { thread_id, items })
+        .await?;
+    store
+        .persist_thread(thread_id, PersistContext::Standard)
+        .await?;
+    store.flush_thread(thread_id).await?;
+    let params = ListTurnsParams {
+        thread_id,
+        include_archived: true,
+        cursor: None,
+        sort_direction: SortDirection::Asc,
+        page_size: 4,
+        items_view: StoredTurnItemsView::NotLoaded,
+    };
+    let baseline = store.list_turn_headers(params.clone()).await?;
+    assert_eq!(baseline.turns.len(), 1);
+    let filter = ThreadTurnErrorFilter {
+        statuses: vec![TurnStatus::Failed],
+        started_since: Some(21),
+        started_before: Some(22),
+    };
+    let projected = store
+        .read_turn_headers(params.clone(), TurnErrorProjection::Matching(&filter))
+        .await?;
+    let compact = store
+        .list_turn_headers_without_errors(params.clone())
+        .await?;
+    assert_eq!(projected.turns.len(), 4);
+    assert_eq!(projected.items_revision, baseline.items_revision);
+    assert_eq!(projected.next_cursor, compact.next_cursor);
+    assert_eq!(projected.backwards_cursor, compact.backwards_cursor);
+    assert_eq!(
+        projected
+            .turns
+            .iter()
+            .map(|t| (
+                t.turn_id.as_str(),
+                t.error.as_ref().map(|e| e.message.as_str())
+            ))
+            .collect::<Vec<_>>(),
+        [
+            ("large", None),
+            ("wanted", Some("wanted")),
+            ("out-of-range", None),
+            ("missing-start", None)
+        ]
+    );
+    // Simulate a stored active row with a diagnostic and a terminal error in a newer encoding.
+    let pool = store.thread_history_db().await?;
+    sqlx::query(
+        "UPDATE thread_turns SET error_json = ? WHERE thread_id = ? AND turn_id = 'unloaded'",
+    )
+    .bind(r#"{"message":"active diagnostic","codexErrorInfo":null,"additionalDetails":null}"#)
+    .bind(thread_id.to_string())
+    .execute(pool)
+    .await?;
+    sqlx::query("UPDATE thread_turns SET error_json = '[]' WHERE thread_id = ? AND turn_id = 'out-of-range'")
+        .bind(thread_id.to_string()).execute(pool).await?;
+    let interrupted = ThreadTurnErrorFilter {
+        statuses: vec![TurnStatus::Interrupted],
+        started_since: None,
+        started_before: None,
+    };
+    let all = store
+        .read_turn_headers(
+            ListTurnsParams {
+                page_size: 5,
+                ..params
+            },
+            TurnErrorProjection::Matching(&interrupted),
+        )
+        .await?;
+    assert_eq!(all.turns.len(), 5);
+    assert!(all.turns[..4].iter().all(|t| t.error.is_none()));
+    assert_eq!(all.turns[4].status, StoredTurnStatus::InProgress);
+    assert_eq!(
+        all.turns[4].error.as_ref().map(|e| e.message.as_str()),
+        Some("active diagnostic")
+    );
+    Ok(())
+}
+
+#[tokio::test]
 async fn paginated_history_without_state_db_does_not_initialize_sqlite() {
     let home = TempDir::new().expect("temp dir");
     let config = test_config(home.path());

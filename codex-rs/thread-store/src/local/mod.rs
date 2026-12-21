@@ -31,6 +31,7 @@ mod unarchive_thread;
 mod update_thread_metadata;
 
 pub use thread_history::ImageHydration;
+pub use thread_history::TurnErrorProjection;
 pub use thread_history::UserSearchEdit;
 pub use thread_history::message_search_text;
 pub use thread_history::search_excerpt_matches;
@@ -652,7 +653,8 @@ impl LocalThreadStore {
 
     /// Lists metadata-only turns with bounded response bytes and same-snapshot cursors.
     pub async fn list_turn_headers(&self, params: ListTurnsParams) -> ThreadStoreResult<TurnPage> {
-        self.read_turn_headers(params, /*omit_errors*/ false).await
+        self.read_turn_headers(params, TurnErrorProjection::All)
+            .await
     }
 
     /// Lists turn headers without reading the stored diagnostic payloads.
@@ -660,13 +662,15 @@ impl LocalThreadStore {
         &self,
         params: ListTurnsParams,
     ) -> ThreadStoreResult<TurnPage> {
-        self.read_turn_headers(params, /*omit_errors*/ true).await
+        self.read_turn_headers(params, TurnErrorProjection::Omit)
+            .await
     }
 
-    async fn read_turn_headers(
+    /// Projects diagnostics before applying the header page budget.
+    pub async fn read_turn_headers(
         &self,
         mut params: ListTurnsParams,
-        omit_errors: bool,
+        errors: TurnErrorProjection<'_>,
     ) -> ThreadStoreResult<TurnPage> {
         params.items_view = crate::StoredTurnItemsView::NotLoaded;
         thread_history::list_turns(
@@ -674,7 +678,7 @@ impl LocalThreadStore {
             params,
             thread_history::TurnReadOptions {
                 header_budget: Some(crate::TurnHeaderPageBudget::default()),
-                omit_errors,
+                errors,
                 ..Default::default()
             },
         )
@@ -691,7 +695,7 @@ impl LocalThreadStore {
         let options = thread_history::TurnReadOptions {
             include_sources: true,
             header_budget: None,
-            omit_errors: false,
+            errors: TurnErrorProjection::All,
             turn_id,
             images,
         };

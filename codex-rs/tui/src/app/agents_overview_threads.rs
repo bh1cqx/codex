@@ -778,6 +778,7 @@ impl App {
                                                     defer_images: false,
                                                     omit_audio_data: false,
                                                     omit_errors: false,
+                                                    error_filter: None,
                                                     cursor: None,
                                                     limit: Some(1),
                                                     sort_direction: None,

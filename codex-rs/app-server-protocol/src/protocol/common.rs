@@ -2919,6 +2919,7 @@ mod tests {
                 defer_images: false,
                 omit_audio_data: false,
                 omit_errors: false,
+                error_filter: None,
                 cursor: None,
                 limit: None,
                 sort_direction: None,
