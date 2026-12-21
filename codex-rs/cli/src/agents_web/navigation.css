@@ -229,7 +229,7 @@
   font-size: var(--other-font-size, 12px);
 }
 #navigator-dates label {
-  flex: 1 1 10rem;
+  flex: 1 1 12ch;
   min-inline-size: 0;
 }
 #navigator-dates :is(input, select) {
