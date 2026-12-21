@@ -10,6 +10,7 @@ use clap::Args;
 use codex_app_server_protocol::SortDirection;
 use codex_app_server_protocol::ThreadSearchOccurrence;
 use codex_app_server_protocol::ThreadSearchRole;
+use codex_tui::SavedOccurrenceFilter;
 use codex_tui::SessionArchiveCommandOptions;
 use codex_utils_cli::sanitize_terminal_text_with_range;
 use owo_colors::OwoColorize;
@@ -38,6 +39,10 @@ pub(super) struct SearchOptions {
     #[arg(long, value_parser = role_parser())]
     role: Option<ThreadSearchRole>,
 
+    /// Search only the saved turn with this exact ID.
+    #[arg(long = "turn", value_name = "TURN_ID", value_parser = clap::builder::NonEmptyStringValueParser::new())]
+    turn_id: Option<String>,
+
     /// List the most recent matching occurrences first.
     #[arg(long)]
     newest_first: bool,
@@ -65,6 +70,10 @@ pub(super) async fn run(
     search: SearchOptions,
     options: SessionArchiveCommandOptions,
 ) -> anyhow::Result<()> {
+    let filter = SavedOccurrenceFilter {
+        role: search.role,
+        turn_id: search.turn_id.as_deref(),
+    };
     let direction = if search.newest_first {
         SortDirection::Desc
     } else {
@@ -74,7 +83,7 @@ pub(super) async fn run(
         let markdown = codex_tui::export_saved_occurrence(
             target,
             &search.text,
-            search.role,
+            filter,
             direction,
             number,
             options,
@@ -86,7 +95,7 @@ pub(super) async fn run(
     let limit = search.output.limit();
     if search.output.count {
         let count =
-            codex_tui::count_saved_occurrences(target, &search.text, search.role, limit, options)
+            codex_tui::count_saved_occurrences(target, &search.text, filter, limit, options)
                 .await
                 .map_err(|err| anyhow::anyhow!("{err:#}"))?;
         return Ok(write_count(count)?);
@@ -100,7 +109,7 @@ pub(super) async fn run(
     codex_tui::visit_saved_occurrences(
         target,
         &search.text,
-        search.role,
+        filter,
         direction,
         limit,
         options,
@@ -182,6 +191,8 @@ mod tests {
             "find",
             "Field notes",
             " two words ",
+            "--turn",
+            " attempt:2 ",
             "--role",
             "assistant",
             "--newest-first",
@@ -195,11 +206,13 @@ mod tests {
         };
         assert_eq!(cmd.session.target, "Field notes");
         assert_eq!(cmd.search.text, " two words ");
+        assert_eq!(cmd.search.turn_id.as_deref(), Some(" attempt:2 "));
         assert_eq!(cmd.search.role, Some(ThreadSearchRole::Assistant));
         assert!(cmd.search.newest_first);
         assert_eq!(cmd.search.output.limit(), Some(3));
         for args in [
             &[" "][..],
+            &["q", "--turn", ""],
             &["q", "--role", "both"],
             &["q", "--limit", "0"],
             &["q", "--json", "--jsonl"],
