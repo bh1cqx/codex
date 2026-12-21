@@ -605,6 +605,17 @@ impl AppServerSession {
         limit: u32,
         items_view: TurnItemsView,
     ) -> impl Future<Output = Result<T>> + use<T> {
+        self.read_turns_page_in_order(thread_id, cursor, limit, items_view, SortDirection::Desc)
+    }
+
+    pub(crate) fn read_turns_page_in_order<T: DeserializeOwned>(
+        &mut self,
+        thread_id: ThreadId,
+        cursor: Option<String>,
+        limit: u32,
+        items_view: TurnItemsView,
+        direction: SortDirection,
+    ) -> impl Future<Output = Result<T>> + use<T> {
         let request_id = self.next_request_id();
         let handle = self.request_handle();
         async move {
@@ -617,7 +628,7 @@ impl AppServerSession {
                         omit_audio_data: false,
                         cursor,
                         limit: Some(limit),
-                        sort_direction: Some(SortDirection::Desc),
+                        sort_direction: Some(direction),
                         items_view: Some(items_view),
                     },
                 })
