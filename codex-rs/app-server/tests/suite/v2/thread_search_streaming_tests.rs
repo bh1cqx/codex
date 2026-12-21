@@ -347,6 +347,14 @@ async fn search_cancel_and_disconnect_stop_only_the_owning_search() -> Result<()
             11,
             12,
         ),
+        (
+            "thread/search/savedIds",
+            "thread/search/stream/cancel",
+            "thread/search/cancel",
+            13,
+            14,
+            15,
+        ),
     ] {
         ws::send_request(&mut owner, method, search_id, Some(params())).await?;
         let child = pid(&fixture.root()).await?;

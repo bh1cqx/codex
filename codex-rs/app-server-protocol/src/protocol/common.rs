@@ -426,10 +426,8 @@ macro_rules! client_request_definitions {
             )*
         ];
         #[cfg(test)]
-        pub(crate) const EXPERIMENTAL_CLIENT_METHOD_PARAM_TYPES: &[&str] = &[
-            $(
-                experimental_type_entry!($(#[experimental($reason)])? $params),
-            )*
+        pub(crate) const CLIENT_METHOD_PARAM_TYPES: &[&str] = &[
+            $(stringify!($params),)*
         ];
         #[cfg(test)]
         pub(crate) const EXPERIMENTAL_CLIENT_METHOD_RESPONSE_TYPES: &[&str] = &[
@@ -865,6 +863,13 @@ client_request_definitions! {
         serialization: None,
         response: v2::ThreadListResponse,
     },
+    #[experimental("thread/list/savedIds")]
+    /// List one catalog page of saved root session IDs.
+    ThreadListSavedIds => "thread/list/savedIds" {
+        params: v2::ThreadListParams,
+        serialization: None,
+        response: v2::ThreadSavedIdsResponse,
+    },
     #[experimental("project/list")]
     ProjectList => "project/list" {
         params: v2::ProjectListParams,
@@ -932,6 +937,14 @@ client_request_definitions! {
         params: v2::ThreadSearchParams,
         serialization: None,
         response: v2::ThreadSearchResponse,
+    },
+    #[experimental("thread/search/savedIds")]
+    /// Return saved root session IDs whose conversation content matches the query.
+    ThreadSearchSavedIds => "thread/search/savedIds" {
+        params: v2::ThreadSearchParams,
+        serialization: None,
+        manual_payload_conversion: manual,
+        response: v2::ThreadSavedIdsResponse,
     },
     #[experimental("thread/search/stream")]
     /// Search with best-effort incremental `thread/search/partial` notifications. The final
