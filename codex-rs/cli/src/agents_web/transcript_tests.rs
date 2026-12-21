@@ -87,8 +87,17 @@ async fn exports_complete_saved_turns_and_refuses_changed_or_partial_history() -
         "rollout-turn-changed",
         "rollout-turn-wrong-page",
         "rollout-turn-replay",
+        "changed-outcome",
+        "changed-header-revision",
+        "limited-body-revision",
+        "turn-fallback-revision",
+        "rollout-turn-scan-revision",
+        "rollout-turn-prefix-revision",
+        "rollout-turn-body-revision",
     ] {
         let legacy = scenario.starts_with("rollout");
+        let legacy_single =
+            scenario.starts_with("rollout-turn") && scenario != "rollout-turn-repeated";
         let matched_peer = matches!(
             scenario,
             "rollout-active-match" | "rollout-repeated" | "paged" | "limited-large-turn"
@@ -175,7 +184,10 @@ async fn exports_complete_saved_turns_and_refuses_changed_or_partial_history() -
                             "Invalid request: unknown variant `thread/turns/list`",
                         ))
                     } else if method == "thread/items/list"
-                        && matches!(scenario, "rollout-paged" | "turn-paged-fallback")
+                        && matches!(
+                            scenario,
+                            "rollout-paged" | "turn-paged-fallback" | "turn-fallback-revision"
+                        )
                     {
                         Some((-32601, "Method not found"))
                     } else {
@@ -189,7 +201,7 @@ async fn exports_complete_saved_turns_and_refuses_changed_or_partial_history() -
                         .await?;
                         continue;
                     }
-                    let result = match method {
+                    let mut result = match method {
                         "initialized" => continue,
                         "initialize" => {
                             let stamp = match scenario {
@@ -272,13 +284,7 @@ async fn exports_complete_saved_turns_and_refuses_changed_or_partial_history() -
                                 p.get("omitAudioData").and_then(Value::as_bool),
                                 (same_build && p["itemsView"] == "full").then_some(true),
                             );
-                            if matches!(
-                                scenario,
-                                "rollout-turn"
-                                    | "rollout-turn-changed"
-                                    | "rollout-turn-wrong-page"
-                                    | "rollout-turn-replay"
-                            ) {
+                            if legacy_single {
                                 assert_eq!(p["sortDirection"], "desc");
                                 if p["itemsView"] == "full" {
                                     assert_ne!(scenario, "rollout-turn-replay");
@@ -379,6 +385,7 @@ async fn exports_complete_saved_turns_and_refuses_changed_or_partial_history() -
                                         | "rollout-repeated-changed"
                                         | "rollout-turn-repeated"
                                         | "turn-paged-fallback"
+                                        | "turn-fallback-revision"
                                 ));
                                 if p["cursor"].is_null() {
                                     let mut row = first.clone();
@@ -390,7 +397,7 @@ async fn exports_complete_saved_turns_and_refuses_changed_or_partial_history() -
                                     json!({"data":[&last],"nextCursor":null})
                                 }
                             } else {
-                                let headers = [first_id,"last"].map(|id|json!({"id":id,"status":if same_build && id == "last" {"inProgress"} else {"completed"},"itemsView":"notLoaded","items":[]}));
+                                let headers = [first_id,"last"].map(|id|json!({"id":id,"status":if matches!(scenario,"paged"|"rollout-active-match") && id == "last" {"inProgress"} else {"completed"},"itemsView":"notLoaded","items":[]}));
                                 if single && !legacy {
                                     if p["cursor"].is_null() {
                                         json!({"data":[&headers[0]],"nextCursor":"target-tail"})
@@ -469,6 +476,34 @@ async fn exports_complete_saved_turns_and_refuses_changed_or_partial_history() -
                         }
                         other => anyhow::bail!("unexpected method {other}"),
                     };
+                    if method == "thread/turns/list" {
+                        let full = p["itemsView"] == "full";
+                        let boundary = !full
+                            && p["sortDirection"] == "desc"
+                            && p["limit"] == 1
+                            && p["cursor"].is_null();
+                        if scenario == "changed-outcome" && boundary {
+                            result["data"][0]["status"] = json!(if boundaries == 1 {
+                                "completed"
+                            } else {
+                                "interrupted"
+                            });
+                        }
+                        let mismatch = match scenario {
+                            "changed-header-revision" => !boundary,
+                            "limited-body-revision"
+                            | "turn-fallback-revision"
+                            | "rollout-turn-body-revision" => full,
+                            "rollout-turn-scan-revision" => !full && p["limit"] == 32,
+                            "rollout-turn-prefix-revision" => !full && !boundary && p["limit"] == 1,
+                            _ => false,
+                        };
+                        if mismatch {
+                            result["itemsRevision"] = json!("transient");
+                        } else if !full && result["itemsRevision"].is_null() && !legacy_single {
+                            result["itemsRevision"] = json!("a");
+                        }
+                    }
                     ws.send(DaemonMessage::text(
                         json!({"id":req["id"],"result":result}).to_string(),
                     ))
@@ -530,6 +565,12 @@ async fn exports_complete_saved_turns_and_refuses_changed_or_partial_history() -
                     assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
                     assert!(!response.headers().contains_key("x-codex-export-scope"));
                     let body = response.json::<Value>().await?;
+                    if scenario.ends_with("-revision") || scenario == "changed-outcome" {
+                        assert_eq!(
+                            body["error"], "Saved turns changed during export. Try again.",
+                            "{scenario}"
+                        );
+                    }
                     if matches!(
                         scenario,
                         "turn-repeated" | "rollout-turn-repeated" | "rollout-turn-replay"
