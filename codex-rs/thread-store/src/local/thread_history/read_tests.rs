@@ -2213,6 +2213,17 @@ async fn occurrence_pages_resume_after_item_edits() -> Result<(), Box<dyn std::e
     };
     let first = store.search_thread_occurrences(params.clone()).await?;
     assert_eq!(first.items[0].snippet_match_range.end, 2);
+    let both = store
+        .search_thread_occurrences(SearchThreadOccurrencesParams {
+            page_size: 2,
+            ..params.clone()
+        })
+        .await?;
+    assert_eq!(both.items.len(), 2);
+    assert_eq!(both.next_cursor, None);
+    assert!(!first.items[0].turn_cursor.is_empty());
+    assert_eq!(both.items[0], first.items[0]);
+    assert_eq!(both.items[1].turn_cursor, first.items[0].turn_cursor);
     let cursor = first.next_cursor.expect("two nonoverlapping matches");
     let mut legacy: serde_json::Value = serde_json::from_str(&cursor)?;
     assert!(
