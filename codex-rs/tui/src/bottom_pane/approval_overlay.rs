@@ -2284,6 +2284,7 @@ mod tests {
         );
         // A remote rename can have exactly the same native names as the local edit.
         let remote = codex_app_server_protocol::FileUpdateChange {
+            applied_order: None,
             path: "old.txt".into(),
             path_uri: Some("env://build/work/old.txt".to_owned().try_into().unwrap()),
             kind: codex_app_server_protocol::PatchChangeKind::Update {
@@ -2296,6 +2297,7 @@ mod tests {
             &changes, /*environment_cwd*/ None,
         );
         changes.push(codex_app_server_protocol::FileUpdateChange {
+            applied_order: None,
             kind: codex_app_server_protocol::PatchChangeKind::Update {
                 move_path: Some("/C:/a.md".into()),
                 move_path_uri: None,
@@ -2303,6 +2305,7 @@ mod tests {
             ..remote.clone()
         });
         changes.push(codex_app_server_protocol::FileUpdateChange {
+            applied_order: None,
             path_uri: Some(
                 "env://local/%5Cserver/share/a.md"
                     .to_owned()
