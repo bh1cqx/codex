@@ -723,6 +723,55 @@ mod thread_processor_behavior_tests {
     }
 
     #[test]
+    fn legacy_review_history_distinguishes_ordinary_repeats_from_recovery() -> anyhow::Result<()> {
+        let submission = "6240cce9-31cd-4f1c-8e04-aef801c07914";
+        let retry_text = format!(
+            "[Codex stream retry {submission}]\nStop unless the local recovery hook admits this retry."
+        );
+        let user = |id: Option<&str>| json!({"type":"userMessage","id":"prompt","clientId":id,"content":[{"type":"text","text":retry_text}]});
+        let assistant = json!({"type":"agentMessage","id":"reply","text":"answer"});
+        let row = |id: &str, item: Value| json!({"id":id,"status":"completed","items":[item]});
+        let hint = |rows: Value| -> anyhow::Result<Option<bool>> {
+            let turns: Vec<Turn> = serde_json::from_value(rows)?;
+            Ok(legacy_review_history(&turns))
+        };
+        let repeated = row("repeat", assistant.clone());
+        assert_eq!(
+            hint(json!([repeated, row("repeat", user(None))]))?,
+            Some(false)
+        );
+        assert_eq!(
+            hint(json!([repeated, row("repeat", user(Some("different")))]))?,
+            Some(false)
+        );
+        let carrier = row("repeat", user(Some(submission)));
+        assert_eq!(hint(json!([carrier, repeated]))?, None);
+        assert_eq!(hint(json!([repeated, carrier]))?, None);
+        assert_eq!(
+            hint(json!([
+                repeated,
+                repeated,
+                row("unique", user(Some(submission)))
+            ]))?,
+            Some(false)
+        );
+        for marker in ["enteredReviewMode", "exitedReviewMode"] {
+            assert_eq!(
+                hint(json!([
+                    repeated,
+                    row(
+                        "repeat",
+                        json!({"type":marker,"id":"review","review":"notes"})
+                    )
+                ]))?,
+                Some(true)
+            );
+        }
+        assert_eq!(hint(json!([row("", assistant)]))?, None);
+        Ok(())
+    }
+
+    #[test]
     fn legacy_turn_cursors_distinguish_repeated_ids_in_both_directions() {
         let turns: Vec<Turn> = ["first", "reused", "reused", "last"]
             .into_iter()
