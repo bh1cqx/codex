@@ -45,6 +45,99 @@ fn error(code: i64, message: &str) -> JSONRPCErrorError {
 }
 
 #[tokio::test]
+async fn an_unconfirmed_turn_count_restarts_and_filters_raw_pages() -> Result<()> {
+    let (mut server, mut requests) = server();
+    let wanted = " Turn 42 ";
+    let filter = SavedOccurrenceFilter {
+        role: Some(ThreadSearchRole::Assistant),
+        turn_id: Some(wanted),
+    };
+    let worker = tokio::spawn(async move {
+        let count = requests.recv().await.unwrap();
+        assert!(matches!(count.operation, CloudOperation::Request(call)
+            if matches!(*call, ClientRequest::ThreadSearchOccurrencesCount { ref params, .. }
+                if params.turn_id.as_deref() == Some(wanted))));
+        count
+            .response
+            .send(Ok(Ok(json!({"count":2,"nextCursor":null}))))
+            .unwrap();
+        for (cursor, limit, next) in [(None, 2, Some("later")), (Some("later"), 100, None)] {
+            let request = requests.recv().await.unwrap();
+            let CloudOperation::Request(call) = request.operation else {
+                panic!("expected search")
+            };
+            let ClientRequest::ThreadSearchOccurrences { params, .. } = *call else {
+                panic!("expected rows")
+            };
+            assert_eq!(params.turn_id.as_deref(), Some(wanted));
+            assert_eq!(params.cursor.as_deref(), cursor);
+            assert_eq!(params.limit, Some(limit));
+            let mut hit = occurrence("relevant", Some(ThreadSearchRole::Assistant));
+            hit["turnId"] = json!(wanted);
+            let data = if cursor.is_none() {
+                vec![occurrence("unrelated", None)]
+            } else {
+                vec![hit]
+            };
+            request
+                .response
+                .send(Ok(Ok(json!({"data":data,"nextCursor":next}))))
+                .unwrap();
+        }
+    });
+    assert_eq!(
+        count_pages(
+            &mut server,
+            "session",
+            "tide",
+            filter,
+            2,
+            ThreadHistoryMode::Legacy
+        )
+        .await?,
+        1
+    );
+    worker.await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_confirmed_turn_page_rejects_foreign_rows_before_writing() -> Result<()> {
+    let (mut server, mut requests) = server();
+    let worker = tokio::spawn(async move {
+        let request = requests.recv().await.unwrap();
+        let mut other = occurrence("wrong", None);
+        other["turnId"] = json!("another turn");
+        request.response.send(Ok(Ok(json!({
+            "appliedTurnId":"opaque turn", "data":[occurrence("right",None),other],"nextCursor":null
+        })))).unwrap();
+    });
+    let mut out = Vec::new();
+    let err = stream_pages(
+        &mut server,
+        "session",
+        "tide",
+        SavedOccurrenceFilter {
+            turn_id: Some("opaque turn"),
+            role: None,
+        },
+        SortDirection::Asc,
+        2,
+        ThreadHistoryMode::Legacy,
+        |hit| {
+            out.push(hit.item_id);
+            Ok(ControlFlow::Continue(()))
+        },
+    )
+    .await
+    .unwrap_err();
+    assert!(format!("{err:#}").contains("different turn"));
+    assert!(out.is_empty());
+    worker.await?;
+    Ok(())
+}
+
+#[tokio::test]
 async fn count_requests_only_the_remaining_matches_and_keeps_the_author() -> Result<()> {
     let (mut server, mut requests) = server();
     let worker = tokio::spawn(async move {
@@ -75,7 +168,7 @@ async fn count_requests_only_the_remaining_matches_and_keeps_the_author() -> Res
         &mut server,
         "session",
         " tide ",
-        Some(ThreadSearchRole::User),
+        Some(ThreadSearchRole::User).into(),
         250,
         ThreadHistoryMode::Legacy,
     )
@@ -146,7 +239,7 @@ async fn deep_export_skips_only_preceding_occurrences_in_the_requested_order() -
             &mut server,
             &thread,
             "tide",
-            role,
+            role.into(),
             direction,
             NonZeroUsize::new(252).unwrap(),
         )
@@ -223,7 +316,7 @@ async fn unsupported_counts_use_filtered_occurrences_from_the_start() -> Result<
                 &mut server,
                 "session",
                 "tide",
-                Some(ThreadSearchRole::Assistant),
+                Some(ThreadSearchRole::Assistant).into(),
                 2,
                 ThreadHistoryMode::Paginated
             )
@@ -281,7 +374,7 @@ async fn invalid_count_continuations_and_late_errors_do_not_return_a_total() -> 
             &mut server,
             "session",
             "tide",
-            None,
+            None.into(),
             3,
             ThreadHistoryMode::Paginated,
         )
@@ -381,7 +474,7 @@ async fn newest_first_replays_only_the_unwritten_tail_after_a_method_or_role_dow
             &mut server,
             "session",
             "tide",
-            role,
+            role.into(),
             SortDirection::Desc,
             3,
             ThreadHistoryMode::Paginated,
@@ -437,7 +530,7 @@ async fn newest_first_filters_unscoped_reverse_pages_and_can_stop_before_a_conti
         &mut server,
         "session",
         "tide",
-        Some(ThreadSearchRole::Assistant),
+        Some(ThreadSearchRole::Assistant).into(),
         SortDirection::Desc,
         2,
         ThreadHistoryMode::Paginated,
@@ -478,7 +571,7 @@ async fn repeated_occurrences_are_streamed_in_order_and_early_exit_stops_paging(
         &mut server,
         "session",
         " tide ",
-        None,
+        None.into(),
         SortDirection::Asc,
         3,
         ThreadHistoryMode::Paginated,
@@ -565,7 +658,7 @@ async fn an_older_peer_can_reject_the_role_or_omit_it_from_results() -> Result<(
         &mut server,
         "session",
         "tide",
-        Some(ThreadSearchRole::Assistant),
+        Some(ThreadSearchRole::Assistant).into(),
         SortDirection::Asc,
         2,
         ThreadHistoryMode::Paginated,
@@ -610,7 +703,7 @@ async fn invalid_later_pages_never_emit_their_leading_matches() -> Result<()> {
                 &mut server,
                 "session",
                 "tide",
-                None,
+                None.into(),
                 SortDirection::Asc,
                 10,
                 ThreadHistoryMode::Paginated,
@@ -654,7 +747,7 @@ async fn a_later_search_error_keeps_only_completed_pages() -> Result<()> {
             &mut server,
             "session",
             "tide",
-            None,
+            None.into(),
             SortDirection::Asc,
             10,
             ThreadHistoryMode::Legacy,
@@ -697,7 +790,7 @@ async fn missing_or_unrelated_authors_prevent_filtered_output() -> Result<()> {
                 &mut server,
                 "session",
                 "tide",
-                Some(ThreadSearchRole::User),
+                Some(ThreadSearchRole::User).into(),
                 SortDirection::Asc,
                 10,
                 ThreadHistoryMode::Paginated,
@@ -811,7 +904,7 @@ async fn exporting_a_repeated_attempt_preserves_review_visibility() -> Result<()
         &mut server,
         &thread,
         "tide",
-        Some(ThreadSearchRole::Assistant),
+        Some(ThreadSearchRole::Assistant).into(),
         SortDirection::Asc,
         NonZeroUsize::new(2).unwrap(),
     )
