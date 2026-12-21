@@ -362,7 +362,7 @@ pub(super) async fn read_pages<E: HeaderError>(
     let mut seen_cursors = HashSet::new();
     let mut seen_ids = HashSet::new();
     let query = output.filter.page_query(direction);
-    let mut page_query = query;
+    let mut recovery_filter = None;
     let error_filter =
         (!E::OMIT_ERRORS && !output.filter.is_unfiltered()).then(|| output.filter.error_filter());
     let errors = match &error_filter {
@@ -377,16 +377,25 @@ pub(super) async fn read_pages<E: HeaderError>(
         } else {
             100
         };
-        let response = server
-            .read_saved_turn_page::<TurnHeader<E>>(
-                id,
-                cursor.clone(),
-                limit,
-                page_query,
-                mode,
-                errors,
-            )
-            .await;
+        let response = if let Some(filter) = recovery_filter {
+            read_recovered_page(server, id, cursor.clone(), direction, mode, filter)
+                .await
+                .map(|(page, needs_recovery)| {
+                    recovery_filter = needs_recovery.then_some(filter);
+                    page
+                })
+        } else {
+            server
+                .read_saved_turn_page::<TurnHeader<E>>(
+                    id,
+                    cursor.clone(),
+                    limit,
+                    query,
+                    mode,
+                    errors,
+                )
+                .await
+        };
         let page = match (response, errors) {
             (Err(error), _)
                 if legacy
@@ -398,14 +407,15 @@ pub(super) async fn read_pages<E: HeaderError>(
                 return Ok(TurnRead::LegacySnapshot);
             }
             (Err(error), TurnErrorProjection::Matching(filter))
-                if matches!(
-                    error.downcast_ref::<TypedRequestError>(),
-                    Some(request @ TypedRequestError::Transport { method, .. })
-                        if method == "thread/turns/list" && request.is_response_too_large()
-                ) =>
+                if recovery_filter.is_none()
+                    && matches!(
+                        error.downcast_ref::<TypedRequestError>(),
+                        Some(request @ TypedRequestError::Transport { method, .. })
+                            if method == "thread/turns/list" && request.is_response_too_large()
+                    ) =>
             {
                 // The annotated page and omit-errors probe can apply the range differently.
-                page_query.started_at_range = None;
+                recovery_filter = Some(filter);
                 let probe = server
                     .probe_oversized_turn(id, cursor.clone(), direction, mode)
                     .await?;
@@ -486,6 +496,60 @@ pub(super) async fn read_pages<E: HeaderError>(
             return Ok(TurnRead::Complete { revision });
         }
     }
+}
+
+async fn read_recovered_page<E: HeaderError>(
+    server: &mut AppServerSession,
+    id: ThreadId,
+    cursor: Option<String>,
+    direction: SortDirection,
+    mode: ThreadHistoryMode,
+    filter: &ThreadTurnErrorFilter,
+) -> Result<(ThreadTurnsListPage<Vec<TurnHeader<E>>>, bool)> {
+    let query = direction.into();
+    let page = server
+        .read_saved_turn_page::<TurnHeader<E>>(
+            id,
+            cursor.clone(),
+            100,
+            query,
+            mode,
+            TurnErrorProjection::Omit,
+        )
+        .await?;
+    let Some(offset) = page
+        .data
+        .iter()
+        .position(|row| filter.matches(&row.status, row.started_at, row.duration_ms))
+    else {
+        return Ok((page, true));
+    };
+    // Return the preceding headers first, then fetch just the eligible turn's diagnostic.
+    let (limit, projection) = if offset == 0 {
+        (1, TurnErrorProjection::Matching(filter))
+    } else {
+        (u32::try_from(offset)?, TurnErrorProjection::Omit)
+    };
+    let replay = server
+        .read_saved_turn_page::<TurnHeader<E>>(id, cursor, limit, query, mode, projection)
+        .await?;
+    ensure!(
+        !replay.data.is_empty()
+            && replay.items_revision == page.items_revision
+            && replay.backwards_cursor == page.backwards_cursor
+            && (replay.data.len() == page.data.len() && replay.next_cursor == page.next_cursor
+                || replay.data.len() < page.data.len() && replay.next_cursor.is_some())
+            && replay.data.iter().zip(&page.data).all(|(a, b)| a.id == b.id
+                && a.status == b.status
+                && a.started_at == b.started_at
+                && a.completed_at == b.completed_at
+                && a.duration_ms == b.duration_ms),
+        "Saved turns changed during pagination. Try again."
+    );
+    if offset == 0 {
+        server.resume_saved_turn_batching();
+    }
+    Ok((replay, offset > 0))
 }
 
 fn excludes_probed_error<E>(
