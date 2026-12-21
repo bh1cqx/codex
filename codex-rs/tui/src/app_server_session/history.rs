@@ -70,6 +70,7 @@ impl From<SortDirection> for TurnPageQuery {
 pub(super) struct SavedTurnPaging {
     target: AppServerTarget,
     max_rows: u32,
+    max_omitted_rows: u32,
     unsupported_fields: HashSet<&'static str>,
 }
 
@@ -647,6 +648,7 @@ impl AppServerSession {
             self.saved_turn_paging = Some(SavedTurnPaging {
                 target,
                 max_rows: HISTORY_TURN_PAGE_LIMIT,
+                max_omitted_rows: HISTORY_TURN_PAGE_LIMIT,
                 unsupported_fields: HashSet::new(),
             });
         }
@@ -687,10 +689,13 @@ impl AppServerSession {
                         .is_some_and(|p| p.unsupported_fields.contains("minDurationMs"))
             })
             .map(without_duration);
-        let mut limit = self
-            .saved_turn_paging
-            .as_ref()
-            .map_or(requested, |paging| requested.min(paging.max_rows));
+        let mut limit = self.saved_turn_paging.as_ref().map_or(requested, |paging| {
+            requested.min(if matches!(errors, TurnErrorProjection::Omit) {
+                paging.max_omitted_rows
+            } else {
+                paging.max_rows
+            })
+        });
         loop {
             let projection = match (field, &compatible) {
                 (None, _) => TurnErrorProjection::All,
@@ -754,9 +759,19 @@ impl AppServerSession {
             };
             // Remote readers close the socket on an oversized response. Retry the same cursor.
             limit /= 2;
-            paging.max_rows = limit;
+            if matches!(errors, TurnErrorProjection::Omit) {
+                paging.max_omitted_rows = limit;
+            } else {
+                paging.max_rows = limit;
+            }
             let client = paging.reconnect().await?;
             self.resume_saved_turn_read(client, id, mode).await?;
+        }
+    }
+
+    pub(crate) fn resume_saved_turn_batching(&mut self) {
+        if let Some(paging) = &mut self.saved_turn_paging {
+            paging.max_rows = HISTORY_TURN_PAGE_LIMIT;
         }
     }
 
