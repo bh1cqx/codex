@@ -176,6 +176,7 @@ pub(super) async fn page_turn_rows(
     let TurnReadOptions {
         include_sources: include_metadata,
         mut header_budget,
+        omit_errors,
         turn_id,
         ..
     } = options;
@@ -216,7 +217,15 @@ pub(super) async fn page_turn_rows(
     root_turn_id,
     rollout_ordinal,
     status,
-    error_json,
+"#,
+        );
+        query.push(if omit_errors {
+            "NULL AS error_json,"
+        } else {
+            "error_json,"
+        });
+        query.push(
+            r#"
     started_at,
     completed_at,
     duration_ms,
