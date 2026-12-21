@@ -3,6 +3,67 @@
 use super::*;
 use pretty_assertions::assert_eq;
 
+#[tokio::test]
+async fn cloud_turn_headers_omit_recorded_errors_only_on_request() -> Result<()> {
+    use wiremock::Mock;
+    use wiremock::MockServer;
+    use wiremock::ResponseTemplate;
+    use wiremock::matchers::body_bytes;
+    use wiremock::matchers::path;
+
+    let server = MockServer::start().await;
+    // One failed turn with a message, additional details and both page cursors.
+    let turn = b"\x1a\x0f\x0a\x05debug\x1a\x06failed\x22\x01u\x40\x03";
+    let mut rows = vec![0x0a, u8::try_from(turn.len())?];
+    rows.extend(turn);
+    let mut page = vec![0x0a, u8::try_from(rows.len())?];
+    page.extend(rows);
+    page.extend(b"\x12\x01n\x1a\x01b");
+    let mut frame = vec![0];
+    frame.extend(u32::try_from(page.len())?.to_be_bytes());
+    frame.extend(page);
+    Mock::given(path(
+        "/oaiproto.codex_app_server_backend.ThreadService/ListTurns",
+    ))
+    .and(body_bytes(
+        b"\x00\x00\x00\x00\x0a\x0a\x01t\x12\x01c\x18\x01\x20\x01".as_slice(),
+    ))
+    .respond_with(
+        ResponseTemplate::new(200)
+            .insert_header("grpc-status", "0")
+            .set_body_raw(frame, "application/grpc"),
+    )
+    .expect(2)
+    .mount(&server)
+    .await;
+    let native = cloud::Client::new(
+        &codex_http_client::HttpClientFactory::new(
+            codex_http_client::OutboundProxyPolicy::ReqwestDefault,
+        ),
+        &server.uri(),
+        cloud::Credentials::new("test", "account")?,
+    )?;
+    let mut params = serde_json::from_value::<protocol::ThreadTurnsListParams>(json!({
+        "threadId":"t", "cursor":"c", "limit":1, "sortDirection":"asc", "itemsView":"notLoaded",
+    }))?;
+    let mut expected = list_turns(&native, params.clone()).await?;
+    let [row] = expected["data"].as_array_mut().unwrap().as_mut_slice() else {
+        panic!("expected one turn")
+    };
+    assert_eq!(row["id"], "u");
+    assert_eq!(row["status"], "failed");
+    assert_eq!(row["error"]["message"], "failed");
+    assert_eq!(row["error"]["additionalDetails"], "debug");
+    row["error"] = Value::Null;
+    assert_eq!(expected["nextCursor"], "n");
+    assert_eq!(expected["backwardsCursor"], "b");
+    params.omit_errors = true;
+    assert_eq!(list_turns(&native, params.clone()).await?, expected);
+    params.items_view = Some(protocol::TurnItemsView::Full);
+    assert!(list_turns(&native, params).await.is_err());
+    Ok(())
+}
+
 #[test]
 fn ordinary_multi_backend_resume_queries_cloud_interactive_threads_on_every_page() {
     // The mixed picker has no shared cwd/provider filter. It sends conventional
