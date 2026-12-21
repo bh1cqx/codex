@@ -247,7 +247,7 @@ To find a conversation by something you or Codex wrote, enter a phrase and choos
 
 When a loaded session matches only on text in its latest prompt or reply, **Find a session** shows the passage above the directory and labels it **Latest prompt** or **Latest reply**. Choose **Find matches** beside the result to search that conversation with the same words. While offline, you can search the loaded turns of the conversation already open.
 
-When a saved conversation matches, **Find a session** highlights the matching words in the excerpt. Hover over the highlight to read the full excerpt. Choose **Find matches** to see the matching messages. If the words may appear only in a Markdown link destination, choose **Check messages**. The finder keeps the source result and tells you when the conversation has no visible match.
+When a saved conversation matches, **Find a session** highlights the matching words in the excerpt. Hover over the highlight to read the full excerpt. Choose **Find matches** to see the matching messages. If the words may appear only in a Markdown link destination, choose **Check messages**. The finder checks before switching conversations. A miss keeps your current conversation, draft, and selected result in place. If the server needs to open the session to check, the action reads **Open and search**.
 
 Paste a full session ID and choose **Find by ID** to find an older session. Your filters still apply. The session marked **Exact ID** appears first. In the session switcher, conversations that mention the ID appear below it. Older daemons support ID matching for sessions already loaded in the list.
 
