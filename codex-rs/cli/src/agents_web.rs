@@ -3654,9 +3654,14 @@ fn allow_client_request(req: &JSONRPCRequest) -> bool {
                     && p.get("gitBranch").is_none_or(|branch| {
                         branch.as_str().is_some_and(|name| !name.trim().is_empty())
                     })
-                    && ["updatedSince", "updatedBefore", "createdSince", "createdBefore"]
-                        .iter()
-                        .all(|key| p[*key].is_null() || p[*key].is_i64())
+                    && [
+                        "updatedSince",
+                        "updatedBefore",
+                        "createdSince",
+                        "createdBefore",
+                    ]
+                    .iter()
+                    .all(|key| p[*key].is_null() || p[*key].is_i64())
                     && p.get("archived")
                         .is_none_or(|archived| *archived == true && archive_search_sources(p))
             }) =>
