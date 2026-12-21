@@ -4962,7 +4962,7 @@ export function installNavigator({
     if (row.findInSession) {
       if (client.state.connection !== "connected") {
         if (!canFindOffline(row.id)) row.findInSession = false;
-      } else if (!client.canCheckCatalogMessages(row.id) && needsSearchAttach(row.id)) {
+      } else if (!client.canCheckCatalogMessages(row.id, query) && needsSearchAttach(row.id)) {
         row.findInSession = "open";
       }
     }
