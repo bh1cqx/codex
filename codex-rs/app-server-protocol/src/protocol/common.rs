@@ -963,6 +963,13 @@ client_request_definitions! {
         serialization: None,
         response: v2::ThreadSearchOccurrencesResponse,
     },
+    #[experimental("thread/searchOccurrences/count")]
+    /// Count one page of visible occurrences without returning excerpts.
+    ThreadSearchOccurrencesCount => "thread/searchOccurrences/count" {
+        params: v2::ThreadSearchOccurrencesParams,
+        serialization: None,
+        response: v2::ThreadSearchOccurrencesCountResponse,
+    },
     ThreadLoadedList => "thread/loaded/list" {
         params: v2::ThreadLoadedListParams,
         serialization: None,
