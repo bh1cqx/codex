@@ -11,6 +11,7 @@ use crate::session_archive_commands::SessionArchiveCommandOptions;
 use crate::session_archive_commands::SessionCommand;
 use crate::session_archive_commands::start_app_server_for_session_command;
 use crate::session_export_command::same_history_build;
+use crate::session_list_command::HistoryTimeRange;
 use codex_app_server_protocol::ClientRequest;
 use codex_app_server_protocol::SortDirection;
 use codex_app_server_protocol::ThreadHistoryMode;
@@ -38,6 +39,27 @@ pub struct SavedTurnRow {
     pub duration_ms: Option<i64>,
 }
 
+#[derive(Clone, Copy, Default)]
+pub struct SavedTurnFilter<'a> {
+    pub statuses: &'a [TurnStatus],
+    pub started: HistoryTimeRange,
+}
+
+impl SavedTurnFilter<'_> {
+    fn has_time_bounds(self) -> bool {
+        self.started.since.is_some() || self.started.before.is_some()
+    }
+
+    fn is_unfiltered(self) -> bool {
+        self.statuses.is_empty() && !self.has_time_bounds()
+    }
+
+    pub(super) fn matches(self, status: &TurnStatus, started_at: Option<i64>) -> bool {
+        (self.statuses.is_empty() || self.statuses.contains(status))
+            && (!self.has_time_bounds() || started_at.is_some_and(|at| self.started.contains(at)))
+    }
+}
+
 /// Visit saved turn headers in history order. The limit counts matching turns.
 pub async fn visit_saved_turns(
     target: &str,
@@ -47,6 +69,31 @@ pub async fn visit_saved_turns(
     options: SessionArchiveCommandOptions,
     visit: impl FnMut(SavedTurnRow) -> io::Result<ControlFlow<()>>,
 ) -> Result<()> {
+    visit_filtered_saved_turns(
+        target,
+        direction,
+        SavedTurnFilter {
+            statuses,
+            ..Default::default()
+        },
+        limit,
+        options,
+        visit,
+    )
+    .await
+}
+
+pub async fn visit_filtered_saved_turns(
+    target: &str,
+    direction: SortDirection,
+    filter: SavedTurnFilter<'_>,
+    limit: Option<usize>,
+    options: SessionArchiveCommandOptions,
+    visit: impl FnMut(SavedTurnRow) -> io::Result<ControlFlow<()>>,
+) -> Result<()> {
+    if filter.started.is_empty() {
+        return Ok(());
+    }
     let home = find_codex_home().wrap_err("failed to find Codex home")?;
     let mut server =
         start_app_server_for_session_command(options, home.to_path_buf(), SessionCommand::List)
@@ -56,7 +103,7 @@ pub async fn visit_saved_turns(
     let legacy = thread.history_mode == ThreadHistoryMode::Legacy;
     let same_build = same_history_build(&server);
     let mut output = TurnOutput {
-        statuses,
+        filter,
         remaining: limit.unwrap_or(usize::MAX),
         visit,
     };
@@ -138,18 +185,14 @@ pub(super) enum TurnRead {
 }
 
 pub(super) struct TurnOutput<'a, F> {
-    pub(super) statuses: &'a [TurnStatus],
+    pub(super) filter: SavedTurnFilter<'a>,
     pub(super) remaining: usize,
     pub(super) visit: F,
 }
 
-pub(super) fn matches_status(statuses: &[TurnStatus], status: &TurnStatus) -> bool {
-    statuses.is_empty() || statuses.contains(status)
-}
-
 impl<F: FnMut(SavedTurnRow) -> io::Result<ControlFlow<()>>> TurnOutput<'_, F> {
     fn write(&mut self, row: SavedTurnRow) -> Result<ControlFlow<()>> {
-        if !matches_status(self.statuses, &row.status) {
+        if !self.filter.matches(&row.status, row.started_at) {
             return Ok(ControlFlow::Continue(()));
         }
         self.remaining -= 1;
@@ -176,7 +219,7 @@ pub(super) async fn read_pages(
     let mut seen_cursors = HashSet::new();
     let mut seen_ids = HashSet::new();
     loop {
-        let limit = if output.statuses.is_empty() {
+        let limit = if output.filter.is_unfiltered() {
             output.remaining.min(100) as u32
         } else {
             100
@@ -218,7 +261,7 @@ pub(super) async fn read_pages(
             if legacy
                 && !same_build
                 && ((page.next_cursor.is_some()
-                    && (!output.statuses.is_empty() || page.data.len() < output.remaining))
+                    && (!output.filter.is_unfiltered() || page.data.len() < output.remaining))
                     || page
                         .data
                         .iter()
