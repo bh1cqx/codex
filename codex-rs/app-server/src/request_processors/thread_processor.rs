@@ -49,6 +49,7 @@ use codex_app_server_protocol::ThreadRevertResponse;
 use codex_app_server_protocol::ThreadRevertedNotification;
 use codex_app_server_protocol::ThreadSampleParams;
 use codex_app_server_protocol::ThreadSampleResponse;
+use codex_app_server_protocol::ThreadSavedIdsResponse;
 use codex_app_server_protocol::ThreadSearchPartialNotification;
 use codex_app_server_protocol::ThreadSection;
 use codex_app_server_protocol::ThreadSectionAppearance;
@@ -94,6 +95,7 @@ const MAX_STREAM_SEARCH_TERM_BYTES: usize = 64 * 1024;
 pub(crate) enum ThreadSearchDelivery {
     FinalOnly,
     Streaming,
+    SavedIds,
 }
 
 #[derive(Clone, Copy)]
@@ -1056,26 +1058,6 @@ impl ThreadRequestProcessor {
                 }),
             )
             .await;
-    }
-
-    pub(crate) async fn thread_list(
-        &self,
-        params: ThreadListParams,
-    ) -> Result<Option<ClientResponsePayload>, JSONRPCErrorError> {
-        self.thread_list_response_inner(params)
-            .await
-            .map(|response| Some(response.into()))
-    }
-
-    pub(crate) async fn thread_search(
-        &self,
-        params: ThreadSearchParams,
-        request_id: ConnectionRequestId,
-        cancellation: CancellationToken,
-        delivery: ThreadSearchDelivery,
-    ) -> Result<ThreadSearchResponse, JSONRPCErrorError> {
-        self.thread_search_response_inner(params, request_id, cancellation, delivery)
-            .await
     }
 
     pub(crate) async fn thread_loaded_list(
@@ -3150,10 +3132,11 @@ impl ThreadRequestProcessor {
         Ok(ThreadApproveGuardianDeniedActionResponse {})
     }
 
-    async fn thread_list_response_inner(
+    pub(crate) async fn thread_list(
         &self,
         params: ThreadListParams,
-    ) -> Result<ThreadListResponse, JSONRPCErrorError> {
+        saved_ids_only: bool,
+    ) -> Result<Option<ClientResponsePayload>, JSONRPCErrorError> {
         let ThreadListParams {
             include_attached_threads,
             current_account_only,
@@ -3312,6 +3295,11 @@ impl ThreadRequestProcessor {
                 },
             )
             .await?;
+        if saved_ids_only {
+            return Ok(Some(ClientResponsePayload::ThreadListSavedIds(
+                saved_ids_page(stored_threads.into_iter(), next_cursor),
+            )));
+        }
         let backwards_cursor = stored_threads.first().and_then(|thread| {
             thread_backwards_cursor_for_sort_key(thread, store_sort_key, sort_direction)
         });
@@ -3348,22 +3336,25 @@ impl ThreadRequestProcessor {
         )
         .await;
         let read_states = super::thread_read_state::snapshots(self.state_db.as_ref(), &data).await;
-        Ok(ThreadListResponse {
-            data,
-            creation_times_ms,
-            read_states,
-            next_cursor,
-            backwards_cursor,
-        })
+        Ok(Some(
+            ThreadListResponse {
+                data,
+                creation_times_ms,
+                read_states,
+                next_cursor,
+                backwards_cursor,
+            }
+            .into(),
+        ))
     }
 
-    async fn thread_search_response_inner(
+    pub(crate) async fn thread_search(
         &self,
         params: ThreadSearchParams,
         request_id: ConnectionRequestId,
         cancellation: CancellationToken,
         delivery: ThreadSearchDelivery,
-    ) -> Result<ThreadSearchResponse, JSONRPCErrorError> {
+    ) -> Result<ClientResponsePayload, JSONRPCErrorError> {
         let ThreadSearchParams {
             include_attached_threads,
             current_account_only,
@@ -3527,6 +3518,12 @@ impl ThreadRequestProcessor {
         })?;
         let search_results = page.items;
         let next_cursor = page.next_cursor;
+        if matches!(delivery, ThreadSearchDelivery::SavedIds) {
+            return Ok(ClientResponsePayload::ThreadSearchSavedIds(saved_ids_page(
+                search_results.into_iter().map(|result| result.thread),
+                next_cursor,
+            )));
+        }
 
         let backwards_cursor = search_results.first().and_then(|result| {
             thread_backwards_cursor_for_sort_key(
@@ -3540,11 +3537,16 @@ impl ThreadRequestProcessor {
             () = cancellation.cancelled() => return Err(invalid_request("thread search cancelled")),
             data = self.thread_search_rows(search_results) => data?,
         };
-        Ok(ThreadSearchResponse {
+        let response = ThreadSearchResponse {
             cwd_filter_applied,
             data,
             next_cursor,
             backwards_cursor,
+        };
+        Ok(if matches!(delivery, ThreadSearchDelivery::Streaming) {
+            ClientResponsePayload::ThreadSearchStream(response)
+        } else {
+            ClientResponsePayload::ThreadSearch(response)
         })
     }
 
@@ -7082,6 +7084,30 @@ impl ThreadRequestProcessor {
 
         Ok((items, next_cursor))
     }
+}
+
+fn saved_ids_page(
+    threads: impl Iterator<Item = StoredThread>,
+    next_cursor: Option<String>,
+) -> ThreadSavedIdsResponse {
+    use codex_protocol::protocol::SessionSource;
+
+    let ids = threads
+        .filter(|thread| {
+            thread.parent_thread_id.is_none()
+                && thread.attached_to_thread_id.is_none()
+                && matches!(
+                    thread.source,
+                    SessionSource::Cli
+                        | SessionSource::VSCode
+                        | SessionSource::Exec
+                        | SessionSource::Mcp
+                        | SessionSource::Custom(_)
+                )
+        })
+        .map(|thread| thread.thread_id.to_string())
+        .collect();
+    ThreadSavedIdsResponse { ids, next_cursor }
 }
 
 fn parse_thread_list_ids<C: FromIterator<ThreadId>>(
