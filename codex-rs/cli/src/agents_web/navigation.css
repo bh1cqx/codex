@@ -1446,17 +1446,23 @@ bdi.inbox-cwd {
   margin-block-end: 0.65rem;
 }
 #catchup-tools button,
-#navigator-author, #navigator-outcome {
+#navigator-message-options label, #navigator-outcome {
   font-size: var(--other-font-size, 0.78rem);
 }
-#navigator-author, #navigator-outcome {
+#navigator-message-options label, #navigator-outcome {
   display: flex;
   align-items: center;
   gap: 0.6rem;
   color: var(--muted);
 }
+#navigator-message-options {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.25rem 0.85rem;
+}
 @media (pointer: coarse) {
-  #navigator-outcome select { min-height: 44px; }
+  #navigator-outcome select, #navigator-message-options label { min-height: 44px; }
 }
 .inbox-entry mark,
 .navigator-option mark,
