@@ -18,6 +18,7 @@ use codex_app_server_protocol::ClientRequest;
 use codex_app_server_protocol::SortDirection;
 use codex_app_server_protocol::Thread;
 use codex_app_server_protocol::ThreadHistoryMode;
+use codex_app_server_protocol::ThreadItem;
 use codex_app_server_protocol::ThreadItemEntry;
 use codex_app_server_protocol::ThreadItemsReadParams;
 use codex_app_server_protocol::ThreadItemsReadResponse;
@@ -26,6 +27,9 @@ use codex_app_server_protocol::ThreadSearchOccurrencesCountResponse;
 use codex_app_server_protocol::ThreadSearchOccurrencesParams;
 use codex_app_server_protocol::ThreadSearchOccurrencesResponse;
 use codex_app_server_protocol::ThreadSearchRole;
+use codex_app_server_protocol::ThreadSearchTextRange;
+use codex_protocol::ThreadId;
+use codex_thread_store::LiteralMatcher;
 use codex_utils_home_dir::find_codex_home;
 use color_eyre::eyre::Result;
 use color_eyre::eyre::WrapErr;
@@ -40,6 +44,8 @@ use sha2::Sha256;
 pub struct SavedOccurrenceFilter<'a> {
     pub role: Option<ThreadSearchRole>,
     pub turn_id: Option<&'a str>,
+    pub case_sensitive: bool,
+    pub whole_word: bool,
 }
 
 impl SavedOccurrenceFilter<'_> {
@@ -51,6 +57,23 @@ impl SavedOccurrenceFilter<'_> {
         Ok(self.turn_id == applied)
     }
 
+    fn options_confirmed(self, case: Option<bool>, word: Option<bool>) -> Result<bool> {
+        let (case, word) = (case.unwrap_or_default(), word.unwrap_or_default());
+        ensure!(
+            (!case || self.case_sensitive) && (!word || self.whole_word),
+            "The server applied different message search options."
+        );
+        Ok(case == self.case_sensitive && word == self.whole_word)
+    }
+
+    fn with_default_matching(self) -> Self {
+        Self {
+            case_sensitive: false,
+            whole_word: false,
+            ..self
+        }
+    }
+
     fn matches_turn(self, hit: &ThreadSearchOccurrence) -> bool {
         self.turn_id.is_none_or(|wanted| wanted == hit.turn_id)
     }
@@ -60,7 +83,7 @@ impl From<Option<ThreadSearchRole>> for SavedOccurrenceFilter<'_> {
     fn from(role: Option<ThreadSearchRole>) -> Self {
         Self {
             role,
-            turn_id: None,
+            ..Self::default()
         }
     }
 }
@@ -185,10 +208,12 @@ pub(super) async fn nth_occurrence(
             .await;
             match page {
                 Ok(mut page) => {
-                    let confirmed = filter.confirmed(page.applied_turn_id.as_deref())?;
+                    let confirmed_turn = filter.confirmed(page.applied_turn_id.as_deref())?;
+                    let confirmed_options = filter
+                        .options_confirmed(page.applied_case_sensitive, page.applied_whole_word)?;
                     let mut seen = HashSet::from([cursor]);
                     validate_page(page.data.len(), 1, page.next_cursor.as_deref(), &mut seen)?;
-                    if confirmed {
+                    if confirmed_turn && confirmed_options {
                         let hit = page.data.pop().ok_or_else(|| {
                             color_eyre::eyre::eyre!(
                                 "The saved search match changed during export. Search again."
@@ -339,11 +364,11 @@ async fn occurrence_page(
 ) -> std::result::Result<ThreadSearchOccurrencesResponse, TypedRequestError> {
     let params = ThreadSearchOccurrencesParams {
         thread_id: thread_id.to_owned(),
-        case_sensitive: None,
-        whole_word: None,
         search_term: search_term.to_owned(),
         role: filter.role,
         turn_id: filter.turn_id.map(str::to_owned),
+        case_sensitive: filter.case_sensitive.then_some(true),
+        whole_word: filter.whole_word.then_some(true),
         cursor,
         limit: Some(limit),
     };
@@ -367,6 +392,8 @@ async fn stream_pages(
 ) -> Result<usize> {
     let mut remaining = maximum;
     let mut request_filter = filter;
+    let mut requested_options_confirmed = None;
+    let mut rematch = None;
     let mut checked_turn = None;
     let mut filter_locally = false;
     let mut defer_images = true;
@@ -407,6 +434,11 @@ async fn stream_pages(
                 filter_locally = true;
                 continue;
             }
+            Err(error) if cursor.is_none() && rejects_match_options(&error, request_filter) => {
+                request_filter = request_filter.with_default_matching();
+                filter_locally = true;
+                continue;
+            }
             Err(error) if direction == SortDirection::Asc && is_method_not_found(&error) => {
                 bail!(
                     "The selected server does not support message search for this saved conversation (thread/searchOccurrences)."
@@ -442,6 +474,38 @@ async fn stream_pages(
                 page.data.retain(|hit| filter.matches_turn(hit));
             }
         }
+        let confirmed = request_filter
+            .options_confirmed(page.applied_case_sensitive, page.applied_whole_word)?
+            && filter.case_sensitive == request_filter.case_sensitive
+            && filter.whole_word == request_filter.whole_word;
+        ensure!(
+            requested_options_confirmed.is_none_or(|prior| prior == confirmed),
+            "Message search options changed during pagination. Search again."
+        );
+        requested_options_confirmed = Some(confirmed);
+        if !confirmed {
+            filter_locally = true;
+            let local = rematch.get_or_insert_with(|| MessageRematch::new(search_term, filter));
+            let mut matches = Vec::new();
+            for hit in page.data {
+                local
+                    .append(
+                        server,
+                        thread_id,
+                        mode,
+                        &hit,
+                        filter,
+                        direction,
+                        remaining - matches.len(),
+                        &mut matches,
+                    )
+                    .await?;
+                if matches.len() == remaining {
+                    break;
+                }
+            }
+            page.data = matches;
+        }
         if let Some(role) = filter.role {
             if page.data.iter().any(|hit| hit.role != Some(role)) {
                 // Keep requesting full pages when an older server filters only on the client.
@@ -471,6 +535,175 @@ async fn stream_pages(
         }
     }
     Ok(maximum - remaining)
+}
+
+// Older peers can confirm the turn while ignoring the new matching options. Their
+// nonoverlapping broad hits identify messages, but not every stricter match offset.
+struct MessageRematch {
+    matcher: LiteralMatcher,
+    last_message: Option<(String, String, String)>,
+    defer_images: bool,
+}
+
+impl MessageRematch {
+    fn new(term: &str, filter: SavedOccurrenceFilter<'_>) -> Self {
+        Self {
+            matcher: LiteralMatcher::with_options(term, filter.case_sensitive, filter.whole_word),
+            last_message: None,
+            defer_images: true,
+        }
+    }
+
+    async fn append(
+        &mut self,
+        server: &mut AppServerSession,
+        thread_id: &str,
+        mode: ThreadHistoryMode,
+        hit: &ThreadSearchOccurrence,
+        filter: SavedOccurrenceFilter<'_>,
+        direction: SortDirection,
+        remaining: usize,
+        output: &mut Vec<ThreadSearchOccurrence>,
+    ) -> Result<()> {
+        if self
+            .last_message
+            .as_ref()
+            .is_some_and(|(turn, cursor, item)| {
+                turn == &hit.turn_id && cursor == &hit.turn_cursor && item == &hit.item_id
+            })
+        {
+            return Ok(());
+        }
+        self.last_message = Some((
+            hit.turn_id.clone(),
+            hit.turn_cursor.clone(),
+            hit.item_id.clone(),
+        ));
+        let item = self.read_message(server, thread_id, mode, hit).await?;
+        let (role, text) =
+            codex_thread_store::message_search_text(&item.payload).ok_or_else(|| {
+                color_eyre::eyre::eyre!("The saved search message changed. Search again.")
+            })?;
+        ensure!(
+            hit.role.is_none_or(|expected| expected == role)
+                && codex_thread_store::search_excerpt_matches(
+                    &text,
+                    &hit.snippet,
+                    snippet_match_bytes(hit).ok_or_else(|| color_eyre::eyre::eyre!(
+                        "Invalid saved message match range."
+                    ))?
+                ),
+            "The saved search message changed. Search again."
+        );
+        if filter.role.is_some_and(|wanted| wanted != role) {
+            return Ok(());
+        }
+        let direction = match direction {
+            SortDirection::Asc => codex_thread_store::SortDirection::Asc,
+            SortDirection::Desc => codex_thread_store::SortDirection::Desc,
+        };
+        output.extend(
+            self.matcher
+                .message_occurrences(
+                    &hit.turn_id,
+                    &hit.item_id,
+                    role,
+                    &text,
+                    &hit.turn_cursor,
+                    direction,
+                    remaining,
+                )
+                .into_iter()
+                .map(|row| ThreadSearchOccurrence {
+                    turn_id: row.turn_id,
+                    item_id: row.item_id,
+                    role: row.role,
+                    snippet: row.snippet,
+                    turn_cursor: row.turn_cursor,
+                    snippet_match_range: ThreadSearchTextRange {
+                        start: row.snippet_match_range.start,
+                        end: row.snippet_match_range.end,
+                    },
+                }),
+        );
+        Ok(())
+    }
+
+    async fn read_message(
+        &mut self,
+        server: &mut AppServerSession,
+        thread_id: &str,
+        mode: ThreadHistoryMode,
+        hit: &ThreadSearchOccurrence,
+    ) -> Result<ThreadItem> {
+        if mode == ThreadHistoryMode::Paginated {
+            loop {
+                let result = server.request_handle().request_typed::<ThreadItemsReadResponse<Vec<ThreadItemEntry<serde_json::Value>>>>(
+                    ClientRequest::ThreadItemsRead {
+                        request_id: server.next_request_id(),
+                        params: ThreadItemsReadParams {
+                            thread_id:thread_id.to_owned(),turn_id:hit.turn_id.clone(),item_ids:vec![hit.item_id.clone()],
+                            defer_images:self.defer_images,defer_output:None,
+                        },
+                    }).await;
+                match result {
+                    Ok(page) => {
+                        let [entry] = <[_; 1]>::try_from(page.data).map_err(|_| {
+                            color_eyre::eyre::eyre!("The server did not return one saved message.")
+                        })?;
+                        ensure!(
+                            entry.turn_id == hit.turn_id && !entry.output_deferred,
+                            "The server returned unrelated or incomplete message contents."
+                        );
+                        let mut value = entry.item;
+                        crate::project_saved_export_media(&hit.turn_id, &mut value)
+                            .map_err(|error| color_eyre::eyre::eyre!(error))?;
+                        let item: ThreadItem = serde_json::from_value(value)?;
+                        ensure!(
+                            item.id() == hit.item_id,
+                            "The server returned another saved message."
+                        );
+                        return Ok(item);
+                    }
+                    Err(error) if self.defer_images && rejects_field(&error, "deferImages") => {
+                        self.defer_images = false
+                    }
+                    Err(error) if is_method_not_found(&error) => break,
+                    Err(error) => return Err(error).wrap_err("Could not read the saved message."),
+                }
+            }
+        }
+        // A legacy turn ID can name several physical attempts. Use the exact inclusive cursor.
+        let id = ThreadId::from_string(thread_id).wrap_err("Invalid saved session ID.")?;
+        let page = crate::session_export_command::full_turn_page(
+            server,
+            id,
+            Some(&hit.turn_cursor),
+            SortDirection::Asc,
+            1,
+            false,
+            &mut self.defer_images,
+        )
+        .await?;
+        let [turn] = <[_; 1]>::try_from(page.data)
+            .map_err(|_| color_eyre::eyre::eyre!("The saved search turn changed. Search again."))?;
+        ensure!(
+            turn.id == hit.turn_id && page.backwards_cursor.as_deref() == Some(&hit.turn_cursor),
+            "The saved search turn changed. Search again."
+        );
+        let mut items = turn
+            .items
+            .into_iter()
+            .filter(|item| item.id() == hit.item_id);
+        let item = items.next().ok_or_else(|| {
+            color_eyre::eyre::eyre!("The saved search message changed. Search again.")
+        })?;
+        ensure!(
+            items.next().is_none(),
+            "The server repeated a saved message ID."
+        );
+        Ok(item)
+    }
 }
 
 async fn count_pages(
@@ -521,11 +754,11 @@ async fn compact_pages(
         let limit = (maximum - count).min(250) as u32;
         let params = ThreadSearchOccurrencesParams {
             thread_id: thread_id.to_owned(),
-            case_sensitive: None,
-            whole_word: None,
             search_term: search_term.to_owned(),
             role: filter.role,
             turn_id: filter.turn_id.map(str::to_owned),
+            case_sensitive: filter.case_sensitive.then_some(true),
+            whole_word: filter.whole_word.then_some(true),
             cursor,
             limit: Some(limit),
         };
@@ -548,8 +781,11 @@ async fn compact_pages(
                 result.wrap_err("Could not count message matches in the saved conversation.")?
             }
         };
-        if !filter.confirmed(page.applied_turn_id.as_deref())? {
-            // A count without a turn receipt can include other turns. Restart with identifiable rows.
+        let confirmed_turn = filter.confirmed(page.applied_turn_id.as_deref())?;
+        let confirmed_options =
+            filter.options_confirmed(page.applied_case_sensitive, page.applied_whole_word)?;
+        if !confirmed_turn || !confirmed_options {
+            // Without confirmation, recompute the total from visible messages.
             return Ok(None);
         }
         validate_page(
@@ -567,10 +803,16 @@ async fn compact_pages(
     Ok(Some((count, cursor)))
 }
 
+fn rejects_match_options(error: &TypedRequestError, filter: SavedOccurrenceFilter<'_>) -> bool {
+    (filter.case_sensitive && rejects_field(error, "caseSensitive"))
+        || (filter.whole_word && rejects_field(error, "wholeWord"))
+}
+
 fn search_unavailable(error: &TypedRequestError, filter: SavedOccurrenceFilter<'_>) -> bool {
     is_method_not_found(error)
         || (filter.role.is_some() && rejects_field(error, "role"))
         || (filter.turn_id.is_some() && rejects_field(error, "turnId"))
+        || rejects_match_options(error, filter)
 }
 
 fn validate_occurrence(hit: &ThreadSearchOccurrence) -> Result<()> {
