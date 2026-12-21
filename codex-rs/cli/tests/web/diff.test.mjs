@@ -23,6 +23,11 @@ const turn = (id, changes = [], diff = "") => ({
 });
 const patch = (path, lines) =>
   `diff --git a/${path} b/${path}\n--- a/${path}\n+++ b/${path}\n${lines}`;
+const movedPatch = (from, to) =>
+  `diff --git a/${from} b/${to}\n--- a/${from}\n+++ b/${to}\n@@ -1 +1 @@\n-old\n+new\n`;
+const recordedChange = (entry, index) => turn(String(index), [entry]).items[0];
+const fileHistory = ({ path, formerPaths = [], patches }) =>
+  [path, formerPaths, patches.map(patch => patch.text)];
 
 test("same-named files on different executors keep separate patches and preview targets", () => {
   const changes = ["build", "local"].map(owner => ({
@@ -206,6 +211,97 @@ rename to "new \303\251"
   ).files[0];
   assert.deepEqual(moveOnly.aliases, ["old", "new"]);
   assert.equal(moveOnly.path, "new");
+});
+
+test("one aggregate rename covers its intermediate moves even in source path order", () => {
+  const aggregate = movedPatch("start", "finish");
+  const moves = [["a", "b"], ["b", "finish"], ["start", "a"]].map(([from, to]) => ({
+    path: from,
+    kind: { type: "update", move_path: to },
+    get diff() { assert.fail("read an item patch covered by the aggregate rename"); },
+  }));
+  const { files } = sessionDiff([turn("move", moves, aggregate)], cwd);
+  assert.deepEqual(files.map(file => file.path), ["finish"]);
+  assert.deepEqual(files[0].formerPaths, ["a", "b"]);
+  assert.deepEqual(files[0].aliases, ["start", "finish"]);
+  assert.deepEqual(files[0].patches.map(patch => patch.text), [aggregate]);
+});
+
+test("two rename chains can pass through the same name before another file takes it", () => {
+  const first = movedPatch("a", "c"), second = movedPatch("x", "d");
+  const changes = [
+    change("a", "update", "", "temp"),
+    change("temp", "update", "intermediate edit"),
+    change("temp", "update", "", "c"),
+    change("x", "update", "", "temp"),
+    change("temp", "update", "", "d"),
+    change("temp", "add", "new file"),
+  ];
+  const items = changes.map(recordedChange);
+  const { files } = sessionDiff([{ id: "move", items, diff: first + second }], cwd);
+  assert.deepEqual(files.map(fileHistory), [
+    ["c", ["temp"], [first]],
+    ["d", ["temp"], [second]],
+    ["temp", [], ["+new file"]],
+  ]);
+  assert.equal(resolveDiffFile(files, "temp", cwd, true), files[2]);
+});
+
+test("an intervening add or competing destination breaks a recorded rename chain", () => {
+  const start = change("start", "update", "", "middle");
+  const finish = change("middle", "update", "", "finish");
+  const aggregate = movedPatch("start", "finish");
+  for (const groups of [
+    [[start], [change("middle", "add", "replacement")], [finish]],
+    [[start, change("other", "update", "", "middle")], [finish]],
+  ]) {
+    const items = groups.map((changes, i) => turn(String(i), changes).items[0]);
+    const file = sessionDiff([{ id: "move", items, diff: aggregate }], cwd).files
+      .find(file => file.path === "finish");
+    assert.deepEqual(file.aliases, ["start", "finish"]);
+    assert.equal(file.formerPaths, undefined);
+  }
+});
+
+test("a move back through the original name still covers the intermediate edit", () => {
+  const aggregate = movedPatch("a", "c");
+  const changes = [
+    change("a", "update", "", "b"),
+    change("b", "update", "intermediate edit"),
+    change("b", "update", "", "a"),
+    change("a", "update", "", "c"),
+  ];
+  const items = changes.map(recordedChange);
+  const { files } = sessionDiff([{ id: "t", items, diff: aggregate }], cwd);
+  assert.deepEqual(files.map(fileHistory), [["c", ["b"], [aggregate]]]);
+});
+
+test("an aggregate addition can cover moves from a newly added or reused name", () => {
+  const addition = "diff --git a/dst b/dst\nnew file mode 100644\n--- /dev/null\n+++ b/dst\n@@ -0,0 +1 @@\n+new\n";
+  const move = change("src", "update", "", "dst");
+  const add = change("src", "add", "new file");
+  const update = patch("src", "@@ -1 +1 @@\n-old\n+replacement\n");
+  for (const [changes, diff, expected] of [
+    [[add, move], addition, [["dst", ["src"], [addition]]]],
+    [[move, add], update + addition, [["src", [], [update]], ["dst", ["src"], [addition]]]],
+  ]) {
+    const items = changes.map(recordedChange);
+    const { files } = sessionDiff([{ id: "t", items, diff }], cwd);
+    assert.deepEqual(files.map(fileHistory), expected);
+  }
+});
+
+test("aggregate endpoints distinguish two occupants of a path in one patch call", () => {
+  const first = movedPatch("a", "c"), second = movedPatch("x", "b");
+  const items = [
+    ...turn("first", [change("a", "update", "", "b")]).items,
+    ...turn("second", [change("b", "update", "", "c"), change("x", "update", "", "b")]).items,
+  ];
+  const { files } = sessionDiff([{ id: "t", items, diff: first + second }], cwd);
+  assert.deepEqual(files.map(fileHistory), [
+    ["c", ["b"], [first]], ["b", [], [second]],
+  ]);
+  assert.equal(resolveDiffFile(files, "b", cwd, true), files[1]);
 });
 
 test("mode-only, binary, /dev/null and Git paths containing a literal b/ are attributable without text", () => {
