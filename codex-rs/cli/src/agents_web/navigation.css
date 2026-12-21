@@ -608,8 +608,10 @@
 .archive-turn + .archive-turn {
   border-block-start: 1px solid var(--line);
 }
-.archive-turn > button {
-  justify-self: start;
+.archive-turn-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
 }
 .archive-turn time,
 #archive-preview-status,
