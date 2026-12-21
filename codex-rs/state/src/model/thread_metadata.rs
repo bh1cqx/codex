@@ -13,14 +13,14 @@ use sqlx::sqlite::SqliteRow;
 use std::collections::HashMap;
 use std::path::PathBuf;
 
-/// A half-open window on the reported thread update time in Unix seconds.
+/// A half-open window on a reported thread timestamp in Unix seconds.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ThreadUpdateWindow {
+pub struct ThreadTimeWindow {
     pub since: Option<i64>,
     pub before: Option<i64>,
 }
 
-impl ThreadUpdateWindow {
+impl ThreadTimeWindow {
     pub fn is_unbounded(&self) -> bool {
         self.since.is_none() && self.before.is_none()
     }
