@@ -409,6 +409,8 @@ An open preview refreshes when an editor saves a file, including when it renames
 
 Choose **Find in file** or press **Ctrl+F** or **⌘F** to search the displayed text. Select **Match case** to match the capitalization you typed. Select **Whole words** to find `port` in `port.rs` and skip `report` and `port_name`. For Markdown, **Preview** searches the rendered text and **Source** searches the markup. Use **Enter** and **Shift+Enter** to move between matches. **Esc** closes Find.
 
+Adding or removing text at either end of a query keeps your place. If the edited query or a search option excludes the current match, Find moves to the next one and wraps at the end. Clear the query or enter an unrelated term to start at the top.
+
 A count marked **in preview** covers the loaded excerpt of a larger file. Choose **Search more** to extend your search from the initial 128 KiB to the largest preview the host supports, up to 1 MiB. If the initial excerpt had no matches, the viewer jumps to the first one it finds. **Show more** doubles the excerpt one step at a time. Opening a source link or using **Go to line** loads a larger excerpt when the requested line, column, or range extends past the preview. A copied preview link retains its size. **Download file** saves the complete original.
 
 Choose **Show end** to read the latest lines of a large text file. **Show more** includes earlier text from the same ending, up to 1 MiB. New lines stay in view while you are at the bottom. If you scroll up, the viewer keeps your place while the passage remains in the excerpt. A copied end link opens the file’s current ending. **Show beginning** returns to the front of the file.
