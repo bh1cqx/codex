@@ -622,6 +622,94 @@ function qualifyAggregatePaths(raw, items, cwd) {
   }
 }
 
+function tracesToSource(write, source, chain) {
+  const pending = [write];
+  const visited = new Set();
+  while (pending.length) {
+    const step = pending.pop();
+    if (!step || chain.has(step) || visited.has(step)) continue;
+    visited.add(step);
+    if (step.change.kind === "rename" && step.from === source) return true;
+    pending.push(step.before, step.within);
+  }
+  return false;
+}
+
+// Trace each aggregate destination through moves recorded by individual patch calls.
+function coverAggregateRenames(raw, changesByItem, cwd) {
+  if (!raw.length || !changesByItem.some(changes => changes.some(change => change.kind === "rename"))) return;
+  const latest = new Map();
+  for (const changes of changesByItem) {
+    const writes = new Map();
+    for (const change of changes) {
+      const path = change.newPath || change.oldPath;
+      if (!path) continue;
+      const key = pathKey(path, cwd);
+      // Multiple writes to one destination leave its final occupant unknown.
+      writes.set(key, change.newPath && !writes.has(key) ? { change } : null);
+    }
+    // A single item's moves can be listed in path order.
+    for (const [key, write] of writes) {
+      if (!write?.change.oldPath) continue;
+      const from = pathKey(write.change.oldPath, cwd);
+      write.from = from;
+      write.before = latest.get(from);
+      if (from !== key) write.within = writes.get(from);
+    }
+    for (const change of changes)
+      if (change.kind === "rename" && change.oldPath) latest.delete(pathKey(change.oldPath, cwd));
+    for (const [key, write] of writes) latest.set(key, write);
+  }
+  const matches = [];
+  for (const block of raw) {
+    if (!block.newPath) continue;
+    const source = block.kind === "rename" && block.oldPath ? pathKey(block.oldPath, cwd) : null;
+    const steps = [];
+    const seen = new Set();
+    let matched = 0;
+    let write = latest.get(pathKey(block.newPath, cwd));
+    while (write && !seen.has(write)) {
+      const { change } = write;
+      seen.add(write);
+      steps.push(write);
+      if (change.kind === "rename" && (!source || write.from === source)) matched = steps.length;
+      if (write.before && write.within) {
+        if (!source) break;
+        const prior = tracesToSource(write.before, source, seen);
+        const within = tracesToSource(write.within, source, seen);
+        if (prior === within) break;
+        write = prior ? write.before : write.within;
+      } else {
+        write = write.before ?? write.within;
+      }
+    }
+    if (matched) {
+      const chain = source ? steps.slice(0, matched) : steps;
+      for (const step of chain) step.claims = (step.claims ?? 0) + 1;
+      matches.push([block, chain.reverse()]);
+    }
+  }
+  const covered = new Set();
+  for (const [block, steps] of matches) {
+    // Only disjoint histories establish intermediate paths.
+    if (steps.some((step) => step.claims > 1)) continue;
+    const names = new Set();
+    for (const { change } of steps) {
+      if (change.oldPath) names.add(change.oldPath);
+      if (change.newPath) names.add(change.newPath);
+      covered.add(change);
+    }
+    names.delete(block.oldPath);
+    names.delete(block.newPath);
+    if (names.size) block.formerPaths = [...names];
+  }
+  return covered;
+}
+
+function keepFormerPaths(file, names) {
+  if (names) file.formerPaths = [...new Set([...(file.formerPaths ?? []), ...names])];
+}
+
 export function sessionDiff(turns, cwd = "") {
   const files = [],
     other = [],
@@ -647,6 +735,7 @@ export function sessionDiff(turns, cwd = "") {
     if (kind === "rename" && priorDestination && priorDestination !== file) {
       for (const alias of priorDestination.aliases)
         if (!file.aliases.includes(alias)) file.aliases.push(alias);
+      keepFormerPaths(file, priorDestination.formerPaths);
       for (const patch of priorDestination.patches) file.patches.push(patch);
       file.patches.sort(
         (a, b) => turnOrder.get(a.turnId) - turnOrder.get(b.turnId),
@@ -659,6 +748,7 @@ export function sessionDiff(turns, cwd = "") {
     else delete file.canPreview;
     for (const alias of [oldPath, newPath])
       if (alias && !file.aliases.includes(alias)) file.aliases.push(alias);
+    keepFormerPaths(file, change.formerPaths);
     file.patches.push({
       turnId, text, kind, oldPath, newPath, ...(itemId && { itemId }),
     });
@@ -666,16 +756,17 @@ export function sessionDiff(turns, cwd = "") {
   }
   for (const turn of turns) {
     const raw = rawBlocks(turn.diff).map((block) => rawChange(block, cwd));
-    const items = (turn.items || [])
+    const changesByItem = (turn.items || [])
       .filter(
         (item) =>
           item.type === "fileChange" &&
           item.status !== "failed" &&
           item.status !== "declined",
       )
-      .flatMap((item) =>
+      .map((item) =>
         (item.changes || []).map((change) => itemChange(change, cwd, item.id)),
       );
+    const items = changesByItem.flat();
     qualifyAggregatePaths(raw, items, cwd);
     // Older producers sometimes stream a hunk without file headers. Attribute it only with unique evidence.
     if (
@@ -695,6 +786,7 @@ export function sessionDiff(turns, cwd = "") {
       )
         Object.assign(raw[0], { oldPath: first.oldPath, newPath: first.newPath, kind: first.kind, canPreview: first.canPreview });
     }
+    const renamedItems = coverAggregateRenames(raw, changesByItem, cwd);
     const covered = new Set(
       raw
         .flatMap(({ oldPath, newPath }) => [oldPath, newPath])
@@ -704,6 +796,7 @@ export function sessionDiff(turns, cwd = "") {
     for (const change of raw) record(change, turn.id);
     for (const change of items) {
       if (
+        !renamedItems?.has(change) &&
         ![change.oldPath, change.newPath].some(
           (path) => path && covered.has(pathKey(path, cwd)),
         )
