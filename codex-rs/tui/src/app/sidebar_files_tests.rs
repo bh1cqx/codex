@@ -97,6 +97,7 @@ fn sidebar_files_chooser_matches_the_grouped_file_inventory() -> color_eyre::eyr
         &ThreadItemPayload::FileChange {
             id: "remote".into(),
             changes: vec![FileUpdateChange {
+                applied_order: None,
                 path: "src/remote.rs".into(),
                 path_uri: Some(registered("env://build/src/remote.rs")),
                 kind: PatchChangeKind::Add,
@@ -685,6 +686,7 @@ fn sidebar_files_respect_page_boundaries_for_typed_voice_and_review_items() {
             entry(ThreadItemPayload::FileChange {
                 id: "edit".into(),
                 changes: vec![FileUpdateChange {
+                    applied_order: None,
                     path: "src/lib.rs".into(),
                     path_uri: Some(registered("env://local/src/lib.rs")),
                     kind: PatchChangeKind::Update {
