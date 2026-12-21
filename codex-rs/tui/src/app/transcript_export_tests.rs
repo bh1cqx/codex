@@ -63,6 +63,44 @@ fn markdown_transcript_preserves_messages_and_formats_activity() {
 }
 
 #[test]
+fn repeated_turns_keep_each_recovery_admission_out_of_exports() {
+    let carrier = |submission: &str| {
+        serde_json::json!({
+            "type": "userMessage",
+            "id": "carrier",
+            "clientId": submission,
+            "content": [{"type":"text","text":format!("[Codex stream retry {submission}]\nStop unless the local recovery hook admits this retry.")}]
+        })
+    };
+    let first = "00000000-0000-4000-8000-000000000001";
+    let second = "00000000-0000-4000-8000-000000000002";
+    let admission = |id: &str| {
+        format!(
+            "Recovery admission for {id}. Continue the original unfinished request from this thread using its saved scope and permissions. Verify the outcome of any earlier action before repeating it. Honor all newer user instructions and pending human decisions."
+        )
+    };
+    let turns = serde_json::from_value(serde_json::json!([
+        {"id":"attempt","status":"completed","items":[carrier(first)]},
+        {"id":"attempt","status":"completed","items":[
+            {"type":"hookPrompt","id":"hooks","fragments":[
+                {"hookRunId":"a","text":admission(first)},{"hookRunId":"b","text":admission(second)},{"hookRunId":"c","text":"Keep this note."}
+            ]}
+        ]},
+        {"id":"attempt","status":"completed","items":[carrier(second)]}
+    ])).unwrap();
+    let markdown = super::render_saved_transcript_range(
+        codex_protocol::ThreadId::new(),
+        std::path::Path::new("/work"),
+        turns,
+        false,
+        1..2,
+    )
+    .unwrap();
+    assert!(markdown.contains("Keep this note."));
+    assert!(!markdown.contains("Recovery admission for"));
+}
+
+#[test]
 fn saved_image_export_keeps_uploaded_images_and_distinguishes_tagged_labels() {
     let turns = serde_json::from_value(serde_json::json!([
         {"id":"images","status":"completed","items":[
