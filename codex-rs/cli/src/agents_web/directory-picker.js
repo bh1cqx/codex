@@ -1,7 +1,6 @@
-import { installDialogMenu, isCompositionKey, revealListItem, scrollByPage } from "./navigation.js";
+import { foldPathText, installDialogMenu, isCompositionKey, revealListItem, scrollByPage } from "./navigation.js";
 
 const pageSize = 100;
-const folderSearchText = value => value.normalize("NFC").toLocaleLowerCase();
 const plainKey = event => !event.defaultPrevented && !isCompositionKey(event) &&
   !event.altKey && !event.metaKey && !event.ctrlKey && !event.shiftKey;
 
@@ -46,17 +45,17 @@ export function matchingFolders(data, query, previous) {
     if (previous.query === query) return previous.matches;
     if (query.includes(previous.query)) folders = previous.matches;
   }
-  return folders.filter(folder => folderSearchText(folder.name).includes(query));
+  return folders.filter(folder => foldPathText(folder.name).includes(query));
 }
 
 export function folderFilterChoice(matches, text) {
   if (!text || !matches.length) return null;
   if (matches.length === 1) return { index: 0, open: true };
-  const query = folderSearchText(text);
+  const query = foldPathText(text);
   let exact = -1, shared = false;
   for (const [index, folder] of matches.entries()) {
     if (folder.name === text) return { index, open: true };
-    if (folderSearchText(folder.name) === query) {
+    if (foldPathText(folder.name) === query) {
       if (exact < 0) exact = index;
       else shared = true;
     }
@@ -321,7 +320,7 @@ export function installDirectoryPicker({ list, displayPath, activate, icon }) {
   function render({ first = 0, visible = pageSize, focusIndex, returning, preserveWindowSize } = {}) {
     const owner = visit, data = owner?.data;
     if (!data) return;
-    const query = folderSearchText(filter.value);
+    const query = foldPathText(filter.value);
     const matches = matchingFolders(data, query, owner.listing);
     const previousIndex = returning?.child ? matches.findIndex(folder => folder.path === returning.child) : -1;
     const range = folderRange(matches.length, first, visible, previousIndex, preserveWindowSize);
@@ -522,7 +521,7 @@ export function installDirectoryPicker({ list, displayPath, activate, icon }) {
   });
   onTextEnter(filter, () => {
     if (!filter.value || !visit?.listing || !visit.current()) return null;
-    if (visit.listing.query !== folderSearchText(filter.value)) render();
+    if (visit.listing.query !== foldPathText(filter.value)) render();
     return visit.listing;
   }, (listing, text) => {
     const choice = folderFilterChoice(listing.matches, text);
