@@ -65,7 +65,13 @@ pub(crate) async fn list_turns(
         data: page
             .data
             .into_iter()
-            .map(|entry| events::turn(entry.summary).map(Into::into))
+            .map(|entry| {
+                let mut turn = events::turn(entry.summary)?;
+                if params.omit_errors {
+                    turn.error = None;
+                }
+                Ok(turn.into())
+            })
             .collect::<Result<_>>()?,
         has_review_history: None,
         items_revision: None,
