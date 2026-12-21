@@ -12,12 +12,12 @@ async fn cloud_turn_headers_omit_recorded_errors_only_on_request() -> Result<()>
     use wiremock::matchers::path;
 
     let server = MockServer::start().await;
-    // Include three turns with failure details, two known start times and one unknown.
+    // The first two turns have recorded durations. The last has only a completion time.
     let mut rows = Vec::new();
     for turn in [
-        b"\x1a\x0f\x0a\x05debug\x1a\x06failed\x22\x01u\x38\x02\x40\x03".as_slice(),
-        b"\x1a\x06\x1a\x04stop\x22\x01v\x38\x03\x40\x02",
-        b"\x1a\x05\x1a\x03old\x22\x01w\x40\x03",
+        b"\x10\x0a\x1a\x0f\x0a\x05debug\x1a\x06failed\x22\x01u\x38\x02\x40\x03".as_slice(),
+        b"\x10\x0b\x1a\x06\x1a\x04stop\x22\x01v\x38\x03\x40\x02",
+        b"\x08\x09\x1a\x05\x1a\x03old\x22\x01w\x40\x03",
     ] {
         rows.extend([0x0a, u8::try_from(turn.len())?]);
         rows.extend(turn);
@@ -39,7 +39,7 @@ async fn cloud_turn_headers_omit_recorded_errors_only_on_request() -> Result<()>
             .insert_header("grpc-status", "0")
             .set_body_raw(frame, "application/grpc"),
     )
-    .expect(5)
+    .expect(8)
     .mount(&server)
     .await;
     let native = cloud::Client::new(
@@ -71,7 +71,14 @@ async fn cloud_turn_headers_omit_recorded_errors_only_on_request() -> Result<()>
             false,
             [true, false, false],
         ),
-        (json!({"statuses":["failed"]}), true, [false, false, false]),
+        (json!({"minDurationMs":10}), false, [true, true, false]),
+        (json!({"minDurationMs":11}), false, [false, true, false]),
+        (json!({"minDurationMs":12}), false, [false, false, false]),
+        (
+            json!({"statuses":["failed"], "minDurationMs":10}),
+            true,
+            [false, false, false],
+        ),
     ] {
         params.error_filter = serde_json::from_value(filter)?;
         params.omit_errors = omit_errors;
