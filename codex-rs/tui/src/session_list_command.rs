@@ -284,6 +284,17 @@ pub async fn visit_saved_sessions(
 }
 
 impl SavedSessionScope<'_> {
+    pub async fn count(
+        self,
+        query: SavedSessionQuery,
+        limit: Option<usize>,
+        options: SessionArchiveCommandOptions,
+    ) -> Result<usize> {
+        let mut count = 0;
+        read_saved_sessions(self, query, limit, options, &mut count).await?;
+        Ok(count)
+    }
+
     pub async fn collect(
         self,
         query: SavedSessionQuery,
@@ -322,6 +333,18 @@ impl SessionOutput for Vec<SavedSessionRow> {
 
     fn discard_for_retry(&mut self) -> bool {
         self.clear();
+        true
+    }
+}
+
+impl SessionOutput for usize {
+    fn write_row(&mut self, _: SavedSessionRow) -> io::Result<ControlFlow<()>> {
+        *self += 1;
+        Ok(ControlFlow::Continue(()))
+    }
+
+    fn discard_for_retry(&mut self) -> bool {
+        *self = 0;
         true
     }
 }
