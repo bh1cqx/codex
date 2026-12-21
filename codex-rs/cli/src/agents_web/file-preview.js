@@ -6,6 +6,7 @@ import {
   literalSearchRanges,
   lowerBound,
   placeContextMenu,
+  relatedSearchQueries,
 } from "./navigation.js";
 
 const languages = {
@@ -1291,9 +1292,9 @@ export function installFilePreview({
   };
   $("find-close").onclick = () => setFind(false, true);
   query.oninput = wholeWords.onchange = matchCase.onchange = () => {
-    const term = query.value;
-    const related = term && matches.query && (term.includes(matches.query) || matches.query.includes(term));
-    const anchor = related ? matches.starts[matchIndex] ?? matches.anchor : undefined;
+    const anchor = relatedSearchQueries(matches.query, query.value)
+      ? matches.starts[matchIndex] ?? matches.anchor
+      : undefined;
     matchIndex = 0;
     searchPreview(true, anchor);
   };
