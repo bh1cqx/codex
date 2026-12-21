@@ -7080,6 +7080,7 @@ async fn inactive_thread_exec_approval_splits_shell_wrapped_command() {
 
 fn added_file_change(path: &str, contents: &str) -> FileUpdateChange {
     FileUpdateChange {
+        applied_order: None,
         path: path.to_string(),
         path_uri: None,
         kind: PatchChangeKind::Add,
