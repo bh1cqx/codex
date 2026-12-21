@@ -103,6 +103,7 @@ impl AppServerSession {
                         thread_id: thread_id.to_string(),
                         defer_images: false,
                         omit_audio_data: false,
+                        omit_errors: false,
                         cursor: None,
                         limit: Some(READ_ONLY_HISTORY_TURN_LIMIT),
                         sort_direction: Some(SortDirection::Desc),
