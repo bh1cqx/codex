@@ -91,6 +91,7 @@ pub use session_archive_commands::DeleteConfirmation;
 pub use session_archive_commands::SessionArchiveAction;
 pub use session_archive_commands::SessionArchiveCommandOptions;
 pub use session_archive_commands::run_session_archive_command;
+pub use session_export_command::export_saved_turn_number;
 pub use session_export_command::run_session_export_command;
 pub use session_export_command::run_session_export_command_with_limit;
 pub use session_export_command::run_session_export_command_with_selection;
