@@ -37,6 +37,184 @@ fn error(code: i64, message: &str) -> JSONRPCErrorError {
 }
 
 #[tokio::test]
+async fn count_requests_only_the_remaining_matches_and_keeps_the_author() -> Result<()> {
+    let (mut server, mut requests) = server();
+    let worker = tokio::spawn(async move {
+        for (cursor, limit, count, next) in [
+            (None, 250, 240, "second"),
+            (Some("second"), 10, 10, "unneeded"),
+        ] {
+            let request = requests.recv().await.unwrap();
+            let CloudOperation::Request(call) = request.operation else {
+                panic!("expected request")
+            };
+            let ClientRequest::ThreadSearchOccurrencesCount { params, .. } = *call else {
+                panic!("expected count")
+            };
+            assert_eq!(params.thread_id, "session");
+            assert_eq!(params.search_term, " tide ");
+            assert_eq!(params.role, Some(ThreadSearchRole::User));
+            assert_eq!(params.cursor.as_deref(), cursor);
+            assert_eq!(params.limit, Some(limit));
+            request
+                .response
+                .send(Ok(Ok(json!({"count":count, "nextCursor":next}))))
+                .unwrap();
+        }
+        assert!(requests.recv().await.is_none());
+    });
+    let count = count_pages(
+        &mut server,
+        "session",
+        " tide ",
+        Some(ThreadSearchRole::User),
+        250,
+        ThreadHistoryMode::Legacy,
+    )
+    .await?;
+    assert_eq!(count, 250);
+    drop(server);
+    worker.await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn unsupported_counts_use_filtered_occurrences_from_the_start() -> Result<()> {
+    for (late, rejection) in [
+        (false, error(-32601, "method not found")),
+        (
+            true,
+            error(
+                -32600,
+                "Invalid request: unknown variant `thread/searchOccurrences/count`, expected one of `thread/searchOccurrences`",
+            ),
+        ),
+        (
+            true,
+            error(-32602, "unknown field `role`, expected `threadId`"),
+        ),
+    ] {
+        let (mut server, mut requests) = server();
+        let worker = tokio::spawn(async move {
+            if late {
+                let first = requests.recv().await.unwrap();
+                first
+                    .response
+                    .send(Ok(Ok(json!({"count":1,"nextCursor":"count-only"}))))
+                    .unwrap();
+            }
+            let rejected = requests.recv().await.unwrap();
+            assert!(
+                matches!(rejected.operation, CloudOperation::Request(ref call)
+                if matches!(call.as_ref(), ClientRequest::ThreadSearchOccurrencesCount { .. }))
+            );
+            rejected.response.send(Ok(Err(rejection))).unwrap();
+            for (cursor, expected_limit, data, next) in [
+                (
+                    None,
+                    2,
+                    vec![occurrence("u", Some(ThreadSearchRole::User))],
+                    Some("second"),
+                ),
+                (
+                    Some("second"),
+                    100,
+                    vec![occurrence("a", Some(ThreadSearchRole::Assistant)); 2],
+                    None,
+                ),
+            ] {
+                let request = requests.recv().await.unwrap();
+                let CloudOperation::Request(call) = request.operation else {
+                    panic!("expected request")
+                };
+                let ClientRequest::ThreadSearchOccurrences { params, .. } = *call else {
+                    panic!("expected excerpt search")
+                };
+                assert_eq!(params.role, Some(ThreadSearchRole::Assistant));
+                assert_eq!(params.limit, Some(expected_limit));
+                assert_eq!(params.cursor.as_deref(), cursor);
+                request
+                    .response
+                    .send(Ok(Ok(json!({"data":data, "nextCursor":next}))))
+                    .unwrap();
+            }
+        });
+        assert_eq!(
+            count_pages(
+                &mut server,
+                "session",
+                "tide",
+                Some(ThreadSearchRole::Assistant),
+                2,
+                ThreadHistoryMode::Paginated
+            )
+            .await?,
+            2
+        );
+        worker.await?;
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn invalid_count_continuations_and_late_errors_do_not_return_a_total() -> Result<()> {
+    for (second, expected) in [
+        (
+            Ok(json!({"count":2,"nextCursor":null})),
+            "more message matches than requested",
+        ),
+        (
+            Ok(json!({"count":1,"nextCursor":"seen"})),
+            "invalid or repeated",
+        ),
+        (
+            Ok(json!({"count":1,"nextCursor":""})),
+            "invalid or repeated",
+        ),
+        (
+            Ok(json!({"count":0,"nextCursor":"another"})),
+            "invalid or repeated",
+        ),
+        (
+            Err(error(-32602, "stale count cursor")),
+            "stale count cursor",
+        ),
+        (
+            Err(error(
+                -32600,
+                "Invalid request: unknown variant `observer` in thread/searchOccurrences/count",
+            )),
+            "unknown variant `observer`",
+        ),
+    ] {
+        let (mut server, mut requests) = server();
+        let worker = tokio::spawn(async move {
+            for reply in [Ok(json!({"count":2,"nextCursor":"seen"})), second] {
+                let request = requests.recv().await.unwrap();
+                assert!(
+                    matches!(request.operation, CloudOperation::Request(ref call)
+                    if matches!(call.as_ref(), ClientRequest::ThreadSearchOccurrencesCount { .. }))
+                );
+                request.response.send(Ok(reply)).unwrap();
+            }
+        });
+        let err = count_pages(
+            &mut server,
+            "session",
+            "tide",
+            None,
+            3,
+            ThreadHistoryMode::Paginated,
+        )
+        .await
+        .unwrap_err();
+        assert!(format!("{err:#}").contains(expected), "{err:#}");
+        worker.await?;
+    }
+    Ok(())
+}
+
+#[tokio::test]
 async fn repeated_occurrences_are_streamed_in_order_and_early_exit_stops_paging() -> Result<()> {
     let (mut server, mut requests) = server();
     let worker = tokio::spawn(async move {
