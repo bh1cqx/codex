@@ -510,6 +510,7 @@ struct SourcePages {
     exhausted: bool,
     request_range: SessionUpdateRange,
     scan_full_pages: bool,
+    skipped_since_match: usize,
     unscoped_search: bool,
     branch_rejected: bool,
     missing_cwd_confirmation: bool,
@@ -527,6 +528,7 @@ impl SourcePages {
             exhausted: false,
             request_range,
             scan_full_pages: false,
+            skipped_since_match: 0,
             unscoped_search: false,
             branch_rejected: false,
             missing_cwd_confirmation: false,
@@ -564,7 +566,7 @@ impl SourcePages {
             {
                 100
             } else {
-                remaining.min(100) as u32
+                remaining.saturating_add(self.skipped_since_match).min(100) as u32
             };
             let git_branch = scope.git_branch.filter(|_| !self.branch_rejected);
             let next = match query {
@@ -826,10 +828,8 @@ async fn visit_sources(
             }
         }
         let Some((index, _)) = next else { break };
-        let (thread, snippet) = sources[index]
-            .rows
-            .pop_front()
-            .expect("selected a nonempty source");
+        let source = &mut sources[index];
+        let (thread, snippet) = source.rows.pop_front().expect("selected a nonempty source");
         if !thread.ephemeral
             && thread.attached_to_thread_id.is_none()
             && thread.parent_thread_id.is_none()
@@ -843,6 +843,7 @@ async fn visit_sources(
             )
             && seen.insert(thread.id.clone())
         {
+            source.skipped_since_match = 0;
             let row = SavedSessionRow {
                 snippet,
                 ..thread.into()
@@ -850,6 +851,8 @@ async fn visit_sources(
             if output.write_row(row)?.is_break() {
                 break;
             }
+        } else {
+            source.skipped_since_match = source.skipped_since_match.saturating_add(1);
         }
     }
     Ok(())
