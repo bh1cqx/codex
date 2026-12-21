@@ -1310,6 +1310,7 @@ export function installFilePreview({
   };
 
   function setGoMode(selected) {
+    $("heading-status").textContent = "";
     for (const name of Object.keys(goInputs))
       $("goto-" + name).setAttribute("aria-pressed", String(name === selected));
     $("line-label").hidden = lineInput.hidden = selected !== "line";
@@ -1326,6 +1327,7 @@ export function installFilePreview({
     if (input !== headingFilter) input.select();
   }
   function fillHeadings(selected, pickFirst = false) {
+    $("heading-status").textContent = "";
     const options = document.createDocumentFragment();
     const prompt = new Option("Choose a heading", "");
     options.append(prompt);
@@ -1369,6 +1371,20 @@ export function installFilePreview({
   headingFilter.oninput = () => {
     fillHeadings(undefined, true);
     $("line-error").textContent = "";
+  };
+  headingFilter.onkeydown = (event) => {
+    if (event.defaultPrevented || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey ||
+        isCompositionKey(event) || !["ArrowDown", "ArrowUp"].includes(event.key)) return;
+    const last = headingSelect.options.length - 1;
+    if (last < 1) return;
+    event.preventDefault();
+    const step = event.key === "ArrowDown" ? 1 : -1;
+    const next = Math.max(1, Math.min(last, headingSelect.selectedIndex + step));
+    if (next !== headingSelect.selectedIndex) {
+      headingSelect.selectedIndex = next;
+      headingSelect.dispatchEvent(new Event("change"));
+      $("heading-status").textContent = headingSelect.options[next].text;
+    }
   };
   headingSelect.onchange = () => {
     $("line-submit").disabled = !headingSelect.value;
