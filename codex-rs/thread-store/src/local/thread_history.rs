@@ -33,6 +33,7 @@ pub(super) use realtime_stream::has_canonical_realtime_session;
 pub(super) use realtime_stream::list_realtime;
 pub(super) use realtime_stream::load_realtime_session;
 pub(super) use realtime_stream::load_realtime_session_head;
+pub use search::LiteralMatcher;
 pub use search::UserSearchEdit;
 pub use search::count_legacy_turn_occurrences;
 pub use search::count_legacy_turn_occurrences_in_order;
