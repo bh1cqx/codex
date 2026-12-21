@@ -50,7 +50,7 @@ pub use thread_metadata::ThreadRelationFilter;
 pub use thread_metadata::ThreadSection;
 pub use thread_metadata::ThreadSectionAppearance;
 pub use thread_metadata::ThreadSectionsPage;
-pub use thread_metadata::ThreadUpdateWindow;
+pub use thread_metadata::ThreadTimeWindow;
 pub use thread_metadata::ThreadsPage;
 pub use thread_metadata_builder::ThreadMetadataBuilder;
 
