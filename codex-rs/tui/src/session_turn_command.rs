@@ -10,6 +10,7 @@ use crate::named_session_lookup::read_saved_session;
 use crate::session_archive_commands::SessionArchiveCommandOptions;
 use crate::session_archive_commands::SessionCommand;
 use crate::session_archive_commands::start_app_server_for_session_command;
+use crate::session_export_command::same_history_build;
 use codex_app_server_protocol::ClientRequest;
 use codex_app_server_protocol::SortDirection;
 use codex_app_server_protocol::ThreadHistoryMode;
@@ -53,10 +54,7 @@ pub async fn visit_saved_turns(
     let thread = read_saved_session(&mut server, home.as_path(), target).await?;
     let id = ThreadId::from_string(&thread.id).wrap_err("invalid saved session ID")?;
     let legacy = thread.history_mode == ThreadHistoryMode::Legacy;
-    let same_build = server.uses_embedded_app_server()
-        || server.server_build_commit().is_some_and(|commit| {
-            codex_build_info::BuildInfo::get().git_commit().as_deref() == Some(commit)
-        });
+    let same_build = same_history_build(&server);
     let mut output = TurnOutput {
         statuses,
         remaining: limit.unwrap_or(usize::MAX),
@@ -69,7 +67,7 @@ pub async fn visit_saved_turns(
     if !legacy || same_build || !matches!(thread.status, ThreadStatus::Active { .. }) {
         let complete =
             read_pages(&mut server, id, direction, legacy, same_build, &mut output).await?;
-        if complete {
+        if !matches!(complete, TurnRead::LegacySnapshot) {
             return Ok(());
         }
     }
@@ -126,15 +124,30 @@ async fn read_legacy_headers(
     Ok(thread.turns)
 }
 
-struct TurnOutput<'a, F> {
-    statuses: &'a [TurnStatus],
-    remaining: usize,
-    visit: F,
+pub(super) enum TurnRead {
+    Complete,
+    LegacySnapshot,
+    Stopped {
+        page_cursor: Option<String>,
+        index: usize,
+        anchor: Option<String>,
+        revision: Option<String>,
+    },
+}
+
+pub(super) struct TurnOutput<'a, F> {
+    pub(super) statuses: &'a [TurnStatus],
+    pub(super) remaining: usize,
+    pub(super) visit: F,
+}
+
+pub(super) fn matches_status(statuses: &[TurnStatus], status: &TurnStatus) -> bool {
+    statuses.is_empty() || statuses.contains(status)
 }
 
 impl<F: FnMut(SavedTurnRow) -> io::Result<ControlFlow<()>>> TurnOutput<'_, F> {
     fn write(&mut self, row: SavedTurnRow) -> Result<ControlFlow<()>> {
-        if !self.statuses.is_empty() && !self.statuses.contains(&row.status) {
+        if !matches_status(self.statuses, &row.status) {
             return Ok(ControlFlow::Continue(()));
         }
         self.remaining -= 1;
@@ -147,15 +160,15 @@ impl<F: FnMut(SavedTurnRow) -> io::Result<ControlFlow<()>>> TurnOutput<'_, F> {
     }
 }
 
-// A false result requests the full legacy read before the first row is delivered.
-async fn read_pages(
+// Request a complete legacy snapshot before delivering any rows if its cursors are ambiguous.
+pub(super) async fn read_pages(
     server: &mut AppServerSession,
     id: ThreadId,
     direction: SortDirection,
     legacy: bool,
     same_build: bool,
     output: &mut TurnOutput<'_, impl FnMut(SavedTurnRow) -> io::Result<ControlFlow<()>>>,
-) -> Result<bool> {
+) -> Result<TurnRead> {
     let mut cursor = None;
     let mut revision = None;
     let mut seen_cursors = HashSet::new();
@@ -185,7 +198,7 @@ async fn read_pages(
             .await;
         let page = match response {
             Err(error) if legacy && cursor.is_none() && is_method_not_found(&error) => {
-                return Ok(false);
+                return Ok(TurnRead::LegacySnapshot);
             }
             result => result.wrap_err("Could not list saved turns.")?,
         };
@@ -209,7 +222,7 @@ async fn read_pages(
                         .iter()
                         .any(|row| row.status == TurnStatus::InProgress))
             {
-                return Ok(false);
+                return Ok(TurnRead::LegacySnapshot);
             }
         }
         if let Some(next) = page.next_cursor.as_ref() {
@@ -228,14 +241,19 @@ async fn read_pages(
                 "The server returned a repeated saved turn ID."
             );
         }
-        for row in page.data {
+        for (index, row) in page.data.into_iter().enumerate() {
             if output.write(row)?.is_break() {
-                return Ok(true);
+                return Ok(TurnRead::Stopped {
+                    page_cursor: cursor,
+                    index,
+                    anchor: page.backwards_cursor.filter(|_| index == 0),
+                    revision,
+                });
             }
         }
         cursor = page.next_cursor;
         if cursor.is_none() {
-            return Ok(true);
+            return Ok(TurnRead::Complete);
         }
     }
 }
