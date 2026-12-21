@@ -1,6 +1,6 @@
 # Browser coverage of stable releases
 
-The browser worktree is based on the upstream prerelease `rust-v0.180.0-alpha.15` at `be8bcd0d1706`. The console connects to a local app server. A terminal or hosted-client feature needs a corresponding local protocol operation before the browser can offer it. [Upstream releases](https://github.com/openai/codex/releases) · [App-server protocol](../codex-rs/app-server-protocol/schema/typescript/v2)
+The browser worktree is based on the upstream prerelease `rust-v0.180.0-alpha.16` at `da92e9c16055`. The console connects to a local app server. A terminal or hosted-client feature needs a corresponding local protocol operation before the browser can offer it. [Upstream releases](https://github.com/openai/codex/releases) · [App-server protocol](../codex-rs/app-server-protocol/schema/typescript/v2)
 
 In alpha.12, a session can retain cached metadata for complete turns that remain visible after a revert. When paging through that metadata, the cursor identifies the source rollout even if a replacement turn reused an ordinal. [Metadata paging](../codex-rs/app-server/src/turn_metadata/reader.rs)
 
