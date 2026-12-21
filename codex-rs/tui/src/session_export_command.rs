@@ -25,6 +25,7 @@ use codex_app_server_protocol::ThreadTurnsListPage;
 use codex_app_server_protocol::ThreadTurnsListParams;
 use codex_app_server_protocol::Turn;
 use codex_app_server_protocol::TurnItemsView;
+use codex_app_server_protocol::TurnStatus;
 use codex_protocol::ThreadId;
 use codex_utils_home_dir::find_codex_home;
 use color_eyre::eyre::Result;
@@ -569,8 +570,13 @@ async fn find_turn_cursor(
 }
 
 #[derive(Deserialize, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
 struct LatestTurn {
     id: String,
+    status: Option<TurnStatus>,
+    started_at: Option<i64>,
+    completed_at: Option<i64>,
+    duration_ms: Option<i64>,
 }
 
 #[derive(Deserialize, Debug, PartialEq)]
