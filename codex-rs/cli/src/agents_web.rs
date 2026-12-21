@@ -3624,6 +3624,16 @@ fn allow_client_request(req: &JSONRPCRequest) -> bool {
             {
                 return false;
             }
+            for option in ["caseSensitive", "wholeWord"] {
+                if req
+                    .params
+                    .as_ref()
+                    .and_then(|params| params.get(option))
+                    .is_some_and(|value| !value.is_boolean())
+                {
+                    return false;
+                }
+            }
             &[
                 "threadId",
                 "searchTerm",
@@ -3631,6 +3641,8 @@ fn allow_client_request(req: &JSONRPCRequest) -> bool {
                 "limit",
                 "role",
                 "turnId",
+                "caseSensitive",
+                "wholeWord",
             ]
         }
         "thread/images/read" if saved_images::valid_image_request(req) => {
