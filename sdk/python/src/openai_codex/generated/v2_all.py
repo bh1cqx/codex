@@ -9666,6 +9666,14 @@ class FileUpdateChange(BaseModel):
     model_config = ConfigDict(
         populate_by_name=True,
     )
+    applied_order: Annotated[
+        int | None,
+        Field(
+            alias="appliedOrder",
+            description="Zero-based position in the patch when the completed item's execution order is known.",
+            ge=0,
+        ),
+    ] = None
     diff: str
     kind: PatchChangeKind
     path: str
