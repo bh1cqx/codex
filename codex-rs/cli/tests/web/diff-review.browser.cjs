@@ -1018,6 +1018,64 @@ async function filterFilesByKeyboard(browser, mobile) {
   }
 }
 
+async function filterFilesByChangeType(browser, mobile) {
+  const page = await browser.newPage({
+    viewport: { width: mobile ? 320 : 1200, height: 800 },
+    isMobile: mobile,
+    hasTouch: mobile,
+  });
+  const added = { path: "src/new.ts", kind: { type: "add" }, diff: "new entry\n" };
+  const deleted = { path: "src/gone.ts", kind: { type: "delete" }, diff: "old entry\n" };
+  const renamed = {
+    path: "legacy/index.js",
+    kind: { type: "update", move_path: "lib/index.js" },
+    diff: settings,
+  };
+  const mode = "diff --git a/tools/run b/tools/run\nold mode 100644\nnew mode 100755\n";
+  const host = mock([added, deleted, renamed, file(config, settings)], binary + mode);
+  try {
+    await host.setup(page);
+    await page.goto(`${origin}/?thread=${id}&diff=#token=test`);
+    await panel(page).waitFor();
+    await openDiffControl(page, "files");
+    const type = page.getByRole("combobox", { name: "Change type", exact: true });
+    const field = filter(page);
+    const names = () => page.locator("#diff-files li:not([hidden]) > button[data-path]")
+      .evaluateAll(buttons => buttons.map(button => button.dataset.path).sort());
+    const check = async (kind, paths) => {
+      await type.selectOption(kind);
+      assert.deepEqual(await names(), [...paths].sort());
+    };
+    await nav(page, added.path).waitFor();
+    await check("add", [added.path]);
+    await check("delete", [deleted.path]);
+    await check("update", [config, image, "tools/run"]);
+    await check("rename", ["lib/index.js"]);
+    await field.fill("LEGACY");
+    assert.deepEqual(await names(), ["lib/index.js"]);
+    await check("delete", []);
+    await page.getByText("No matching files", { exact: true }).waitFor();
+    await field.fill("");
+    await check("rename", ["lib/index.js"]);
+    await field.press("Enter");
+    await page.waitForURL(url => url.searchParams.get("diff") === "lib/index.js");
+    await viewed(page, "lib/index.js").check();
+    await openDiffControl(page, "files");
+    await page.getByText("All matching files viewed.", { exact: true }).waitFor();
+    assert.equal(await page.locator("#diff-viewed-count").textContent(), "1");
+
+    host.replaceFiles([added, deleted, file("lib/index.js", settings), file(config, settings)], binary + mode);
+    await page.getByText("No matching files", { exact: true }).waitFor();
+    await check("update", [config, image, "tools/run", "lib/index.js"]);
+    host.completeFileChange("edit-added", [file(added.path, settings)]);
+    await nav(page, added.path).waitFor();
+    await check("add", [added.path]);
+    assert.deepEqual(host.writes, []);
+  } finally {
+    await page.close();
+  }
+}
+
 async function filterRenamedFiles(browser, mobile) {
   const page = await browser.newPage({
     viewport: { width: mobile ? 390 : 1200, height: 800 },
@@ -1113,6 +1171,7 @@ if (require.main === module)
     );
     try {
       for (const mobile of [false, true]) {
+        await filterFilesByChangeType(b, mobile);
         await filterRenamedFiles(b, mobile);
         await reviewHunkNavigation(b, mobile);
         await filterFilesByKeyboard(b, mobile);
