@@ -3618,7 +3618,20 @@ fn allow_client_request(req: &JSONRPCRequest) -> bool {
             {
                 return false;
             }
-            &["threadId", "searchTerm", "cursor", "limit", "role"]
+            if let Some(turn) = req.params.as_ref().and_then(|params| params.get("turnId"))
+                && !turn.is_null()
+                && !turn.is_string()
+            {
+                return false;
+            }
+            &[
+                "threadId",
+                "searchTerm",
+                "cursor",
+                "limit",
+                "role",
+                "turnId",
+            ]
         }
         "thread/images/read" if saved_images::valid_image_request(req) => {
             &["threadId", "turnId", "itemId", "index", "sourceKey"]
