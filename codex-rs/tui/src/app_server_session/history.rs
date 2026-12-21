@@ -664,31 +664,25 @@ impl AppServerSession {
         mode: ThreadHistoryMode,
         errors: TurnErrorProjection<'_>,
     ) -> Result<ThreadTurnsListPage<Vec<Row>>> {
-        let (mut field, duration_filter) = match errors {
+        let (mut field, mut filter) = match errors {
             TurnErrorProjection::All => (None, None),
             TurnErrorProjection::Omit => (Some("omitErrors"), None),
-            TurnErrorProjection::Matching(filter) => (Some("errorFilter"), Some(filter)),
+            TurnErrorProjection::Matching(filter) => (Some("errorFilter"), Some(filter.clone())),
         };
         if let Some(paging) = &self.saved_turn_paging {
             field = field.filter(|name| !paging.unsupported_fields.contains(name));
             if paging.unsupported_fields.contains("startedAtRange") {
                 query.started_at_range = None;
             }
+            if let Some(filter) = &mut filter {
+                if paging.unsupported_fields.contains("minDurationMs") {
+                    filter.min_duration_ms = None;
+                }
+                if paging.unsupported_fields.contains("maxDurationMs") {
+                    filter.max_duration_ms = None;
+                }
+            }
         }
-        let without_duration = |filter: &codex_app_server_protocol::ThreadTurnErrorFilter| {
-            let mut filter = filter.clone();
-            filter.min_duration_ms = None;
-            filter
-        };
-        let mut compatible = duration_filter
-            .filter(|filter| {
-                filter.min_duration_ms.is_some()
-                    && self
-                        .saved_turn_paging
-                        .as_ref()
-                        .is_some_and(|p| p.unsupported_fields.contains("minDurationMs"))
-            })
-            .map(without_duration);
         let mut limit = self.saved_turn_paging.as_ref().map_or(requested, |paging| {
             requested.min(if matches!(errors, TurnErrorProjection::Omit) {
                 paging.max_omitted_rows
@@ -697,7 +691,7 @@ impl AppServerSession {
             })
         });
         loop {
-            let projection = match (field, &compatible) {
+            let projection = match (field, &filter) {
                 (None, _) => TurnErrorProjection::All,
                 (_, Some(filter)) => TurnErrorProjection::Matching(filter),
                 _ => errors,
@@ -722,12 +716,20 @@ impl AppServerSession {
                 }
                 Err(error) => error,
             };
-            let rejected = if let TurnErrorProjection::Matching(filter) = projection
+            let rejected = if field == Some("errorFilter")
+                && let Some(filter) = &mut filter
                 && filter.min_duration_ms.is_some()
                 && super::rejects_field(&error, "minDurationMs")
             {
-                compatible = Some(without_duration(filter));
+                filter.min_duration_ms = None;
                 Some("minDurationMs")
+            } else if field == Some("errorFilter")
+                && let Some(filter) = &mut filter
+                && filter.max_duration_ms.is_some()
+                && super::rejects_field(&error, "maxDurationMs")
+            {
+                filter.max_duration_ms = None;
+                Some("maxDurationMs")
             } else if query.started_at_range.is_some()
                 && super::rejects_field(&error, "startedAtRange")
             {

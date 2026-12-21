@@ -99,6 +99,7 @@ pub struct SavedTurnFilter<'a> {
     pub statuses: &'a [TurnStatus],
     pub started: HistoryTimeRange,
     pub min_duration_ms: Option<i64>,
+    pub max_duration_ms: Option<i64>,
 }
 
 impl SavedTurnFilter<'_> {
@@ -121,6 +122,7 @@ impl SavedTurnFilter<'_> {
         self.statuses.is_empty()
             && self.start_range().is_unbounded()
             && self.min_duration_ms.is_none()
+            && self.max_duration_ms.is_none()
     }
 
     pub(super) fn matches(
@@ -134,6 +136,9 @@ impl SavedTurnFilter<'_> {
             && self
                 .min_duration_ms
                 .is_none_or(|min| duration_ms.is_some_and(|ms| ms >= min))
+            && self
+                .max_duration_ms
+                .is_none_or(|max| duration_ms.is_some_and(|ms| ms <= max))
     }
 
     fn includes_status(self, status: &TurnStatus) -> bool {
@@ -149,6 +154,7 @@ impl SavedTurnFilter<'_> {
             started_since: self.started.since,
             started_before: self.started.before,
             min_duration_ms: self.min_duration_ms,
+            max_duration_ms: self.max_duration_ms,
         }
     }
 }
