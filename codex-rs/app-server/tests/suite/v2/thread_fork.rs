@@ -2380,6 +2380,8 @@ async fn thread_fork_freezes_active_paginated_turn_as_interrupted(
             request_id,
             params: ThreadSearchOccurrencesParams {
                 thread_id: forked_thread_id.clone(),
+                case_sensitive: None,
+                whole_word: None,
                 turn_id: None,
                 search_term: "needle".to_string(),
                 role: None,
