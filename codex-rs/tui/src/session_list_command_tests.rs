@@ -708,6 +708,60 @@ async fn ignores_children_duplicates_and_empty_pages_and_rejects_repeated_cursor
 }
 
 #[tokio::test]
+async fn page_size_grows_across_skipped_rows_and_resets_after_a_match() -> color_eyre::Result<()> {
+    let (client, mut requests, _events) = CloudClient::channel(1);
+    let mut server = AppServerSession::new(
+        crate::backend_id::BackendId::new(),
+        AppServerClient::Cloud(client),
+        ThreadParamsMode::Remote,
+    );
+    let job = tokio::spawn(async move {
+        let first = row(1, 7, json!("cli"));
+        let mut child = row(2, 6, json!("cli"));
+        child["parentThreadId"] = first["id"].clone();
+        let mut attached = row(3, 5, json!("cli"));
+        attached["attachedToThreadId"] = first["id"].clone();
+        let mut temporary = row(4, 4, json!("cli"));
+        temporary["ephemeral"] = json!(true);
+        let pages = [
+            vec![first.clone(), first, child],
+            vec![attached, temporary],
+            vec![row(5, 3, json!("exec"))],
+            vec![row(6, 2, json!("cli"))],
+        ];
+        let mut limits = Vec::new();
+        for (index, data) in pages.into_iter().enumerate() {
+            let command = requests.recv().await.expect("next session page");
+            let CloudOperation::Request(rpc) = command.operation else {
+                panic!("expected a request");
+            };
+            let ClientRequest::ThreadList { params, .. } = *rpc else {
+                panic!("expected thread/list");
+            };
+            assert_eq!(params.cursor, (index > 0).then(|| index.to_string()));
+            limits.push(params.limit.unwrap());
+            let page = json!({"data": data, "nextCursor": (index + 1).to_string()});
+            command.response.send(Ok(Ok(page))).unwrap();
+        }
+        limits
+    });
+    let rows = list_sessions(
+        &mut server,
+        false,
+        &SavedSessionQuery::Titles(None),
+        None,
+        SessionUpdateRange::default(),
+        SortDirection::Desc,
+        Some(3),
+    )
+    .await?;
+    let ids: Vec<_> = rows.into_iter().map(|row| row.id).collect();
+    assert_eq!(ids, [thread_id(1), thread_id(5), thread_id(6)]);
+    assert_eq!(job.await?, [3, 4, 6, 1]);
+    Ok(())
+}
+
+#[tokio::test]
 async fn a_confirmed_remote_directory_uses_the_saved_search_page_directly() -> color_eyre::Result<()>
 {
     use codex_app_server_protocol::ThreadListCwdFilter;
