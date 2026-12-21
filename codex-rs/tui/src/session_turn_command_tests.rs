@@ -75,6 +75,7 @@ async fn filter_before_limit_and_stream_metadata_in_requested_order() -> Result<
                 assert_eq!(params.thread_id, id.to_string());
                 assert_eq!(params.limit, Some(limit));
                 assert_eq!(params.items_view, Some(TurnItemsView::NotLoaded));
+                assert!(params.omit_errors);
                 assert_eq!(params.cursor.as_deref(), cursor);
                 assert_eq!(params.sort_direction, Some(direction));
                 request
@@ -117,6 +118,78 @@ async fn filter_before_limit_and_stream_metadata_in_requested_order() -> Result<
             serde_json::to_value(rows)?,
             json!([{"id":"result","status":"failed","startedAt":1,"completedAt":2,"durationMs":987}])
         );
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn compact_headers_retry_only_an_unsupported_projection() -> Result<()> {
+    for (code, message, retry) in [
+        (-32602, "unknown field `omitErrors`", true),
+        (-32600, "unknown field `omitErrors`, expected `limit`", true),
+        (
+            -32602,
+            "unknown field `sortDirection`, expected `omitErrors`",
+            false,
+        ),
+        (-32603, "unknown field `omitErrors`", false),
+    ] {
+        let (client, mut requests, _events) = CloudClient::channel(1);
+        let mut server = AppServerSession::new(
+            crate::backend_id::BackendId::new(),
+            AppServerClient::Cloud(client),
+            ThreadParamsMode::Remote,
+        );
+        let id = ThreadId::new();
+        let peer = tokio::spawn(async move {
+            for omit_errors in [true, false] {
+                let req = requests.recv().await.unwrap();
+                let CloudOperation::Request(call) = req.operation else {
+                    panic!("expected request")
+                };
+                let ClientRequest::ThreadTurnsList { params, .. } = *call else {
+                    panic!("expected turn headers")
+                };
+                assert_eq!(params.thread_id, id.to_string());
+                assert_eq!(params.cursor.as_deref(), Some("continued"));
+                assert_eq!(params.limit, Some(5));
+                assert_eq!(params.sort_direction, Some(SortDirection::Asc));
+                assert_eq!(params.omit_errors, omit_errors);
+                let result = if omit_errors {
+                    Err(JSONRPCErrorError {
+                        code,
+                        message: message.to_owned(),
+                        data: None,
+                    })
+                } else {
+                    Ok(
+                        json!({"data":[{"id":"attempt","status":"failed","error":{"message":"complete diagnostic"}}],"itemsRevision":"rev"}),
+                    )
+                };
+                req.response.send(Ok(result)).unwrap();
+                if !retry {
+                    break;
+                }
+            }
+        });
+        let result = server
+            .read_saved_turn_page::<TurnHeader<IgnoredAny>>(
+                id,
+                Some("continued".into()),
+                5,
+                SortDirection::Asc,
+                ThreadHistoryMode::Paginated,
+                true,
+            )
+            .await;
+        if retry {
+            let page = result?;
+            assert_eq!(page.data[0].id, "attempt");
+            assert_eq!(page.items_revision.as_deref(), Some("rev"));
+        } else {
+            assert!(result.is_err());
+        }
+        peer.await?;
     }
     Ok(())
 }

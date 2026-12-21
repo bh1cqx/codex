@@ -94,7 +94,7 @@ async fn export_numbered(
     let boundary = if legacy && (!same_build || active) {
         None
     } else {
-        match history_boundary(server, id).await {
+        match history_boundary(server, id, mode).await {
             Err(e)
                 if legacy
                     && e.downcast_ref::<TypedRequestError>()
@@ -106,11 +106,14 @@ async fn export_numbered(
         }
     };
     let (turns, index) = if let Some(boundary) = boundary {
-        let revision = boundary.page.items_revision.as_deref();
+        let revision = boundary.items_revision.as_deref();
         let Some((row, anchor)) =
             numbered_header(server, id, direction, filter, ordinal, mode, revision).await?
         else {
-            ensure!(history_boundary(server, id).await? == boundary, CHANGED);
+            ensure!(
+                history_boundary(server, id, mode).await? == boundary,
+                CHANGED
+            );
             return Err(eyre!("No saved turn matches number {ordinal}."));
         };
         let (turns, index) = turn_at_cursor(server, id, mode, &anchor, &row.id, &boundary).await?;
@@ -133,7 +136,10 @@ async fn export_numbered(
                 CHANGED
             );
         }
-        ensure!(history_boundary(server, id).await? == boundary, CHANGED);
+        ensure!(
+            history_boundary(server, id, mode).await? == boundary,
+            CHANGED
+        );
         (turns, index)
     } else {
         let turns = full_legacy_turns(server, id).await?;
@@ -210,7 +216,16 @@ async fn numbered_header(
                 revision.as_deref(),
             )
             .await?;
-            selected_cursor(server, id, direction, start, &row, revision.as_deref()).await?
+            selected_cursor(
+                server,
+                id,
+                direction,
+                mode,
+                start,
+                &row,
+                revision.as_deref(),
+            )
+            .await?
         }
     };
     Ok(Some((row, anchor)))
@@ -247,12 +262,13 @@ async fn selected_cursor(
     server: &mut AppServerSession,
     id: ThreadId,
     direction: SortDirection,
+    mode: ThreadHistoryMode,
     start: Option<String>,
     row: &SavedTurnRow,
     revision: Option<&str>,
 ) -> Result<String> {
     let selected: ThreadTurnsListPage<Vec<Turn>> = server
-        .read_turns_page_in_order(id, start, 1, TurnItemsView::NotLoaded, direction)
+        .read_saved_turn_page(id, start, 1, direction, mode, /*omit_errors*/ true)
         .await?;
     let [turn] = <[_; 1]>::try_from(selected.data).map_err(|_| eyre!(CHANGED))?;
     ensure!(
