@@ -2595,6 +2595,16 @@ export function literalSearchRanges(text, query, options) {
   return { starts, ends };
 }
 
+export function lowerBound(offsets, target) {
+  let low = 0, high = offsets.length;
+  while (low < high) {
+    const middle = Math.floor((low + high) / 2);
+    if (offsets[middle] < target) low = middle + 1;
+    else high = middle;
+  }
+  return low;
+}
+
 // These Unicode 16 and 17 lowercase pairs can be missing from browser case tables.
 const newerLowercase = new Map([
   ["\u1c89", "\u1c8a"], ["\ua7cb", "\u0264"], ["\ua7cc", "\ua7cd"], ["\ua7ce", "\ua7cf"],
