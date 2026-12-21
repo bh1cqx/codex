@@ -841,6 +841,23 @@ impl LiteralMatcher {
         limit: usize,
     ) -> Option<VecDeque<(usize, Range<usize>)>> {
         let needle = self.ascii_needle.as_ref()?.as_bytes();
+        if let Some(start) = prefix.len().checked_sub(needle.len().checked_mul(limit)?)
+            && limit <= last.saturating_add(1)
+            && needle.iter().all(|byte| *byte == needle[0])
+            && prefix.as_bytes()[start..]
+                .iter()
+                .all(|byte| byte.eq_ignore_ascii_case(&needle[0]))
+        {
+            // In a single-letter run no match can be skipped between adjacent forward matches.
+            return Some(
+                (0..limit)
+                    .map(|i| {
+                        let end = prefix.len() - i * needle.len();
+                        (last - i, end - needle.len()..end)
+                    })
+                    .collect(),
+            );
+        }
         let span = prefix
             .len()
             .div_ceil(last.saturating_add(1))
@@ -1161,8 +1178,61 @@ mod tests {
                 assert_eq!(page.into_iter().collect::<Vec<_>>(), expected);
             }
         }
-        assert!(matcher.reverse_suffix_page("ssssssssss", 4, 2).is_none());
+        assert_eq!(
+            matcher.reverse_suffix_page("sSSSsSSsSs", 4, 2),
+            Some(std::collections::VecDeque::from([(4, 8..10), (3, 6..8)]))
+        );
         assert!(matcher.reverse_suffix_page("ss ss ss!", 2, 2).is_some());
+    }
+
+    #[test]
+    fn adjacent_reverse_matches_keep_the_forward_phase() {
+        use crate::SortDirection;
+
+        for (needle, text) in [
+            ("aa", "🍃aAAaAaAaA"),
+            ("aba", "ababaababAABA"),
+            ("aba", "ababaaba!aba"),
+            ("ss", "sßSssSSsSSß"),
+        ] {
+            let matcher = LiteralMatcher::new(needle);
+            let all = matcher.find_ranges(text, 0, usize::MAX);
+            for (last, matched) in all.iter().enumerate() {
+                for width in 1..=all.len() + 1 {
+                    let got = matcher.page_ranges(
+                        text,
+                        SortDirection::Desc,
+                        Some(last),
+                        Some(matched.end),
+                        width,
+                    );
+                    let expected = all[..=last]
+                        .iter()
+                        .cloned()
+                        .enumerate()
+                        .rev()
+                        .take(width)
+                        .collect::<Vec<_>>();
+                    assert_eq!(got.into_iter().collect::<Vec<_>>(), expected);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn reverse_page_does_not_shift_an_overlapping_match_before_adjacent_copies() {
+        use crate::SortDirection;
+        let matcher = LiteralMatcher::new("aba");
+        let text = "ababaaba!aba";
+        let next = matcher.page_ranges(text, SortDirection::Desc, None, None, 2);
+        assert_eq!(next[1], (1, 5..8));
+        let (index, range) = &next[1];
+        let earlier =
+            matcher.page_ranges(text, SortDirection::Desc, Some(*index), Some(range.end), 2);
+        assert_eq!(
+            earlier.into_iter().collect::<Vec<_>>(),
+            [(1, 5..8), (0, 0..3)]
+        );
     }
 
     #[test]
