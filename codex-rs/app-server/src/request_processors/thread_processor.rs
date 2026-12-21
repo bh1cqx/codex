@@ -7114,6 +7114,39 @@ struct ThreadTurnsPageOptions<'a> {
     items_view: TurnItemsView,
 }
 
+fn legacy_review_history(turns: &[Turn]) -> Option<bool> {
+    let mut ids = HashSet::new();
+    let mut repeated = HashSet::new();
+    for turn in turns {
+        if turn.id.is_empty() {
+            return None;
+        }
+        if !ids.insert(turn.id.as_str()) {
+            repeated.insert(turn.id.as_str());
+        }
+    }
+    for turn in turns {
+        for item in turn.item_payloads() {
+            match item {
+                ThreadItemPayload::EnteredReviewMode { .. }
+                | ThreadItemPayload::ExitedReviewMode { .. } => return Some(true),
+                // A recovery input can hide a hook fragment in another attempt with this ID.
+                ThreadItemPayload::UserMessage {
+                    client_id: Some(id),
+                    content,
+                    ..
+                } if repeated.contains(turn.id.as_str())
+                    && codex_app_server_protocol::is_stream_retry_input(Some(id), content) =>
+                {
+                    return None;
+                }
+                _ => {}
+            }
+        }
+    }
+    Some(false)
+}
+
 fn build_thread_turns_page_response(
     turns: Vec<Turn>,
     options: ThreadTurnsPageOptions<'_>,
@@ -7123,20 +7156,7 @@ fn build_thread_turns_page_response(
         && options.sort_direction == SortDirection::Desc
         && options.items_view == TurnItemsView::NotLoaded
     {
-        let mut ids = HashSet::new();
-        // Retry admissions can span attempts with the same legacy turn ID.
-        turns
-            .iter()
-            .all(|turn| !turn.id.is_empty() && ids.insert(turn.id.as_str()))
-            .then(|| {
-                turns.iter().flat_map(Turn::item_payloads).any(|item| {
-                    matches!(
-                        item,
-                        ThreadItemPayload::EnteredReviewMode { .. }
-                            | ThreadItemPayload::ExitedReviewMode { .. }
-                    )
-                })
-            })
+        legacy_review_history(&turns)
     } else {
         None
     };
