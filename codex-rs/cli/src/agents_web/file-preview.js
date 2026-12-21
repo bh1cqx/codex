@@ -1165,7 +1165,16 @@ export function installFilePreview({
   function headingForAnchor(anchor) {
     if (!anchor) return;
     const slug = anchor.replace(/^#/, "").toLowerCase() || "#";
-    return headings.find((h) => h.anchor === slug || h.node.id === anchor);
+    const exact = headings.find((h) => h.anchor === slug || h.node.id === anchor);
+    if (exact) return exact;
+    const normalized = slug.normalize("NFC");
+    let match;
+    for (const heading of headings) {
+      if (heading.anchor.normalize("NFC") !== normalized) continue;
+      if (match) return;
+      match = heading;
+    }
+    return match;
   }
   const find = $("find"),
     findForm = $("find-form"),
