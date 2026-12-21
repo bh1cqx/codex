@@ -2664,6 +2664,7 @@ export function createAgentClient({
   let itemTypesSupported = false;
   let userSearchEditsSupported = false;
   let archiveOccurrencesSupported = false;
+  let catalogOccurrencesSupported = false, unsupportedCatalogThread;
   let archivePreviewSupported = false;
   const archiveMatchOrigins = new WeakMap();
   let acceptsSearchRole = true;
@@ -4805,6 +4806,49 @@ export function createAgentClient({
     return { turns: archivedTurns(page, 3), nextCursor: page.nextCursor ?? null };
   }
 
+  function validMatchPage(page) {
+    return Array.isArray(page?.data) && page.data.length <= THREAD_PAGE &&
+      (page.nextCursor == null || (typeof page.nextCursor === "string" && page.nextCursor)) &&
+      page.data.every(hit => {
+        const range = hit?.snippetMatchRange;
+        return hit && [hit.turnId, hit.itemId, hit.turnCursor].every(id => typeof id === "string" && id) &&
+          (hit.role == null || hit.role === "user" || hit.role === "assistant") &&
+          typeof hit.snippet === "string" && Number.isSafeInteger(range?.start) &&
+          Number.isSafeInteger(range.end) && range.start >= 0 && range.start < range.end &&
+          range.end <= hit.snippet.length;
+      });
+  }
+
+  function canCheckCatalogMessages(threadId) {
+    return catalogOccurrencesSupported && (!unsupportedCatalogThread ||
+      unsupportedCatalogThread.id !== threadId || unsupportedCatalogThread.account !== catalogAccount);
+  }
+
+  async function checkCatalogMessages(threadId, searchTerm) {
+    if (!canCheckCatalogMessages(threadId)) return null;
+    if (singleThreadId || filePreviewOnly) throw new Error(fixedWindow);
+    savedSearchVisit ??= new AbortController();
+    const { signal } = savedSearchVisit;
+    const peer = socket, account = catalogAccount;
+    let page;
+    try {
+      page = await request("web/catalog/searchOccurrences", {
+        threadId, searchTerm, cursor: null, limit: THREAD_PAGE,
+      }, null, signal);
+    } catch (error) {
+      if (error.code !== -32601) throw error;
+      page = null;
+    }
+    if (peer !== socket || account !== catalogAccount || signal.aborted)
+      throw new Error("The session list changed. Check the message again.");
+    if (page !== null && !validMatchPage(page)) throw new Error("Codex returned an invalid catalog match page.");
+    if (page === null || (!page.data.length && page.nextCursor)) {
+      unsupportedCatalogThread = { id: threadId, account };
+      return null;
+    }
+    return page;
+  }
+
   async function searchArchivedOccurrences(threadId, searchTerm, cursor = null, valid = () => true, signal) {
     if (!archiveOccurrencesSupported) return null;
     return withArchivedMember(threadId, valid, signal, async visit => {
@@ -4824,16 +4868,7 @@ export function createAgentClient({
         throw error;
       }
       if (page === null) return null;
-      if (!Array.isArray(page?.data) || page.data.length > THREAD_PAGE ||
-          (page.nextCursor != null && (typeof page.nextCursor !== "string" || !page.nextCursor)) ||
-          page.data.some(hit => {
-            const range = hit?.snippetMatchRange;
-            return !hit || [hit.turnId, hit.itemId, hit.turnCursor].some(id => typeof id !== "string" || !id) ||
-              (hit.role != null && hit.role !== "user" && hit.role !== "assistant") ||
-              typeof hit.snippet !== "string" || !Number.isSafeInteger(range?.start) ||
-              !Number.isSafeInteger(range.end) || range.start < 0 || range.start >= range.end ||
-              range.end > hit.snippet.length;
-          })) throw new Error("Codex returned an invalid archive match page.");
+      if (!validMatchPage(page)) throw new Error("Codex returned an invalid archive match page.");
       for (const hit of page.data) archiveMatchOrigins.set(hit, { visit, searchTerm });
       return { data: page.data, nextCursor: page.nextCursor ?? null };
     });
@@ -10022,7 +10057,7 @@ export function createAgentClient({
       !state.thread.ephemeral && activeSideStorage !== "temporary" && !legacySearchUnavailable);
   }
 
-  async function searchMessages(threadId, searchTerm, cursor, role = "all") {
+  async function searchMessages(threadId, searchTerm, cursor, role = "all", page) {
     if (!["all", "agentMessage", "userMessage"].includes(role))
       throw new Error("Unknown message author filter.");
     const current = historyAccess(threadId);
@@ -10035,10 +10070,9 @@ export function createAgentClient({
     const requestedRole = { userMessage: "user", agentMessage: "assistant" }[role];
     if (requestedRole && acceptsSearchRole) params.role = requestedRole;
     const legacy = state.thread.historyMode === "legacy";
-    let page;
     for (;;) {
       try {
-        page = await read("thread/searchOccurrences", params);
+        page ??= await read("thread/searchOccurrences", params);
         break;
       } catch (error) {
         current();
@@ -11216,6 +11250,8 @@ export function createAgentClient({
     itemTypesSupported = false;
     userSearchEditsSupported = false;
     archiveOccurrencesSupported = false;
+    catalogOccurrencesSupported = false;
+    unsupportedCatalogThread = undefined;
     archivePreviewSupported = false;
     acceptsSearchRole = true;
     legacySearchAnchors.clear();
@@ -11304,6 +11340,7 @@ export function createAgentClient({
           webItemTypes: true,
           webUserSearchEdits: true,
           webArchiveOccurrences: true,
+          webCatalogOccurrenceSearch: true,
           webArchivePreview: true,
           webModelLaunchDefaults: true,
           webIdleRestart: true,
@@ -11314,6 +11351,7 @@ export function createAgentClient({
         itemTypesSupported = initialized?.webItemTypes === true;
         userSearchEditsSupported = initialized?.webUserSearchEdits === true;
         archiveOccurrencesSupported = initialized?.webArchiveOccurrences === true;
+        catalogOccurrencesSupported = initialized?.webCatalogOccurrenceSearch === true;
         archivePreviewSupported = initialized?.webArchivePreview === true;
         const agent = initialized?.userAgent ?? "";
         daemonVersion = /^[^\s/]+\/(\d+)\.(\d+)\.(\d+)(-[^\s(]+)?(?=\s|$)/.exec(agent);
@@ -11929,6 +11967,8 @@ export function createAgentClient({
     },
     closeArchived,
     cancelSavedSearches,
+    canCheckCatalogMessages,
+    checkCatalogMessages,
     hasArchivedSession: (id) => archiveOrigins.has(id),
     readArchivedPage,
     searchArchivedOccurrences,
