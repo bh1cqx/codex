@@ -17,6 +17,7 @@ use std::time::Duration;
 
 use crate::AppServerEvent;
 use crate::RequestResult;
+use crate::ResponseTooLarge;
 use crate::SHUTDOWN_TIMEOUT;
 use crate::TypedRequestError;
 use crate::WEBSOCKET_COMPRESSION_HEADER;
@@ -56,6 +57,7 @@ use tokio_tungstenite::connect_async_with_config;
 use tokio_tungstenite::tungstenite::Error as TungsteniteError;
 use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+use tokio_tungstenite::tungstenite::error::CapacityError;
 use tokio_tungstenite::tungstenite::handshake::client::Request;
 use tokio_tungstenite::tungstenite::http::HeaderValue;
 use tokio_tungstenite::tungstenite::http::header::AUTHORIZATION;
@@ -70,6 +72,20 @@ const REMOTE_APP_SERVER_MAX_WEBSOCKET_MESSAGE_SIZE: usize = 128 << 20;
 // Tungstenite still needs an HTTP request URI for the WebSocket handshake;
 // the bytes travel over the Unix socket, not TCP.
 const UDS_WEBSOCKET_HANDSHAKE_URL: &str = "ws://localhost/rpc";
+
+fn remote_read_error(endpoint: &str, source: &TungsteniteError) -> IoError {
+    let message = format!("remote app server at `{endpoint}` transport failed: {source}");
+    let too_large = match source {
+        TungsteniteError::Capacity(CapacityError::MessageTooLong { .. }) => true,
+        TungsteniteError::Io(error) => error.get_ref().is_some_and(|e| e.is::<ResponseTooLarge>()),
+        _ => false,
+    };
+    if too_large {
+        IoError::new(ErrorKind::InvalidData, ResponseTooLarge(message))
+    } else {
+        IoError::new(ErrorKind::InvalidData, message)
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RemoteAppServerEndpoint {
@@ -496,16 +512,16 @@ impl RemoteAppServerClient {
                             | Some(Ok(Message::Pong(_)))
                             | Some(Ok(Message::Frame(_))) => {}
                             Some(Err(err)) => {
-                                let message = format!(
-                                    "remote app server at `{endpoint}` transport failed: {err}"
-                                );
+                                let message = format!("remote app server at `{endpoint}` transport failed: {err}");
                                 let _ = deliver_event(
                                     &event_tx,
                                     AppServerEvent::Disconnected {
-                                        message: message.clone(),
+                                        message,
                                     },
                                 );
-                                worker_exit_error = Some((ErrorKind::InvalidData, message));
+                                for (_, response_tx) in pending_requests.drain() {
+                                    let _ = response_tx.send(Err(remote_read_error(&endpoint, &err)));
+                                }
                                 break;
                             }
                             None => {
@@ -1102,6 +1118,63 @@ fn websocket_close_error_is_already_closed(err: &TungsteniteError) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn typed_size_errors_are_limited_to_oversized_incoming_messages() -> IoResult<()> {
+        let compressed = crate::ZstdEncoder::new()?.encode("12345")?;
+        let oversized = crate::ZstdDecoder::new(4)?.decode(&compressed).unwrap_err();
+        let malformed = crate::ZstdDecoder::new(4)?
+            .decode(b"invalid stream")
+            .unwrap_err();
+        let endpoint = "ws://127.0.0.1:1234";
+        for (source, expected) in [
+            (
+                TungsteniteError::Capacity(CapacityError::MessageTooLong {
+                    size: 5,
+                    max_size: 4,
+                }),
+                true,
+            ),
+            (TungsteniteError::Io(oversized), true),
+            (TungsteniteError::Io(malformed), false),
+            (
+                TungsteniteError::Capacity(CapacityError::TooManyHeaders),
+                false,
+            ),
+            (
+                TungsteniteError::Io(IoError::new(
+                    ErrorKind::InvalidData,
+                    "decompressed app-server WebSocket message exceeds size limit",
+                )),
+                false,
+            ),
+        ] {
+            let error = remote_read_error(endpoint, &source);
+            assert_eq!(error.kind(), ErrorKind::InvalidData);
+            assert_eq!(
+                error.to_string(),
+                format!("remote app server at `{endpoint}` transport failed: {source}")
+            );
+            let request =
+                decode_typed_response::<bool>("thread/turns/list", Err(error)).unwrap_err();
+            assert_eq!(request.is_response_too_large(), expected);
+        }
+        let server = decode_typed_response::<bool>(
+            "thread/turns/list",
+            Ok(Err(JSONRPCErrorError {
+                code: -32603,
+                message: "Message too long: 5 > 4".into(),
+                data: None,
+            })),
+        )
+        .unwrap_err();
+        assert!(!server.is_response_too_large());
+        let decode =
+            decode_typed_response::<bool>("thread/turns/list", Ok(Ok(serde_json::Value::Null)))
+                .unwrap_err();
+        assert!(!decode.is_response_too_large());
+        Ok(())
+    }
 
     #[tokio::test(start_paused = true)]
     async fn shutdown_aborts_worker_when_command_queue_is_full() {
