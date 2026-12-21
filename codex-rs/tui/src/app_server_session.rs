@@ -445,6 +445,7 @@ pub(crate) struct AppServerSession {
     /// The newest docked replay refresh on this connection.
     pub(crate) pending_side_skills_refresh: Option<Uuid>,
     history_pagination: HashMap<ThreadId, history::ThreadHistoryPagination>,
+    saved_turn_paging: Option<history::SavedTurnPaging>,
     pub(crate) attachment_subscribed: Option<bool>,
     pub(crate) focused_conversation: Option<ThreadId>,
     pub(crate) attempted_revision: Option<String>,
@@ -757,6 +758,7 @@ impl AppServerSession {
             pending_side_skills_refresh: None,
             attachment_subscribed: None,
             history_pagination: HashMap::new(),
+            saved_turn_paging: None,
             focused_conversation: None,
             attempted_revision: None,
             frozen_receipt: None,

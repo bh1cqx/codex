@@ -282,11 +282,13 @@ pub(super) async fn start_app_server_for_session_command(
             .build()
             .await
             .wrap_err("failed to load config.toml")?;
+        let target = super::AppServerTarget::Remote { endpoint };
         return Ok(AppServerSession::new(
             crate::backend_id::BackendId::new(),
-            super::connect_remote_app_server(endpoint).await?,
+            super::app_server_connection::connect(&target).await?,
             ThreadParamsMode::Remote,
         )
+        .with_saved_turn_target(target)
         .with_remote_cwd_override(cli.cwd.clone()));
     }
 
@@ -434,7 +436,8 @@ pub(super) async fn start_app_server_for_session_command(
         crate::backend_id::BackendId::new(),
         app_server,
         app_server_target.thread_params_mode(),
-    ))
+    )
+    .with_saved_turn_target(app_server_target))
 }
 
 #[cfg(test)]
