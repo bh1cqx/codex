@@ -734,12 +734,14 @@ impl ChatWidget {
                         turn_id: "turn-1".to_string(),
                         changes: vec![
                             FileUpdateChange {
+                                applied_order: None,
                                 path: "/tmp/test.txt".into(),
                                 path_uri: None,
                                 kind: PatchChangeKind::Add,
                                 diff: "test".into(),
                             },
                             FileUpdateChange {
+                                applied_order: None,
                                 path: "/tmp/test2.txt".into(),
                                 path_uri: None,
                                 kind: PatchChangeKind::Update {
