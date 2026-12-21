@@ -2232,6 +2232,10 @@ pub struct ThreadTurnErrorFilter {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[ts(optional = nullable, type = "number | null")]
     pub started_before: Option<i64>,
+    /// Include errors only when the turn's recorded duration in milliseconds is at least this value.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable, type = "number | null")]
+    pub min_duration_ms: Option<i64>,
 }
 
 // Keep the status enum inside this experimental request field's schema.
@@ -2255,8 +2259,13 @@ fn inline_turn_statuses(
 }
 
 impl ThreadTurnErrorFilter {
-    /// A start-time bound requires the turn to have a recorded start time.
-    pub fn matches(&self, status: &TurnStatus, started_at: Option<i64>) -> bool {
+    /// Each bound requires the corresponding value to have been recorded.
+    pub fn matches(
+        &self,
+        status: &TurnStatus,
+        started_at: Option<i64>,
+        duration_ms: Option<i64>,
+    ) -> bool {
         (self.statuses.is_empty() || self.statuses.contains(status))
             && self
                 .started_since
@@ -2264,6 +2273,9 @@ impl ThreadTurnErrorFilter {
             && self
                 .started_before
                 .is_none_or(|before| started_at.is_some_and(|t| t < before))
+            && self
+                .min_duration_ms
+                .is_none_or(|minimum| duration_ms.is_some_and(|duration| duration >= minimum))
     }
 }
 
