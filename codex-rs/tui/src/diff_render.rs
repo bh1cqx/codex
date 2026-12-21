@@ -2476,6 +2476,7 @@ mod tests {
     #[test]
     fn compact_changes_keep_relative_paths_and_exact_references() {
         let mut change = FileUpdateChange {
+            applied_order: None,
             path: "before/a.md".into(),
             kind: PatchChangeKind::Add,
             path_uri: None,
