@@ -177,6 +177,7 @@ async fn remove_pending_thread_metadata(
 struct ThreadListFilters {
     git_branch: Option<String>,
     update_window: codex_state::ThreadUpdateWindow,
+    creation_window: codex_state::ThreadTimeWindow,
     account: Option<LocalHistoryAccount>,
     model_providers: Option<Vec<String>>,
     source_kinds: Option<Vec<ThreadSourceKind>>,
@@ -3166,6 +3167,8 @@ impl ThreadRequestProcessor {
             git_branch,
             updated_since,
             updated_before,
+            created_since,
+            created_before,
             sort_key,
             sort_direction,
             model_providers,
@@ -3293,6 +3296,10 @@ impl ThreadRequestProcessor {
                         since: updated_since,
                         before: updated_before,
                     },
+                    creation_window: codex_state::ThreadTimeWindow {
+                        since: created_since,
+                        before: created_before,
+                    },
                     account: self.local_history_account(current_account_only),
                     model_providers,
                     source_kinds,
@@ -3368,6 +3375,8 @@ impl ThreadRequestProcessor {
             git_branch,
             updated_since,
             updated_before,
+            created_since,
+            created_before,
             sort_key,
             sort_direction,
             source_kinds,
@@ -3432,6 +3441,10 @@ impl ThreadRequestProcessor {
                 update_window: codex_state::ThreadUpdateWindow {
                     since: updated_since,
                     before: updated_before,
+                },
+                creation_window: codex_state::ThreadTimeWindow {
+                    since: created_since,
+                    before: created_before,
                 },
                 include_attached_threads,
                 account,
@@ -6944,6 +6957,7 @@ impl ThreadRequestProcessor {
         let ThreadListFilters {
             git_branch,
             update_window,
+            creation_window,
             account,
             model_providers,
             source_kinds,
@@ -6994,6 +7008,7 @@ impl ThreadRequestProcessor {
                 .list_threads(StoreListThreadsParams {
                     git_branch: git_branch.clone(),
                     update_window,
+                    creation_window,
                     page_size,
                     included_thread_ids: included_thread_ids.clone(),
                     cursor: cursor_obj.clone(),
