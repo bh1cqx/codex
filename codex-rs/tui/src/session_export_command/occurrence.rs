@@ -6,6 +6,7 @@ use super::turn_at_cursor;
 use crate::app::transcript_export::render_saved_transcript_range;
 use crate::app_server_session::AppServerSession;
 use crate::session_find_command::nth_occurrence;
+use codex_app_server_protocol::SortDirection;
 use codex_app_server_protocol::Thread;
 use codex_app_server_protocol::ThreadSearchOccurrence;
 use codex_app_server_protocol::ThreadSearchRole;
@@ -23,11 +24,12 @@ pub(crate) async fn export_occurrence(
     thread: &Thread,
     query: &str,
     role: Option<ThreadSearchRole>,
+    direction: SortDirection,
     ordinal: NonZeroUsize,
 ) -> Result<String> {
     let id = ThreadId::from_string(&thread.id).wrap_err("invalid saved session ID")?;
     let before = history_boundary(server, id, thread.history_mode).await?;
-    let hit = nth_occurrence(server, thread, query, role, ordinal).await?;
+    let hit = nth_occurrence(server, thread, query, role, direction, ordinal).await?;
     let (turns, index) = turn_at_cursor(
         server,
         id,
