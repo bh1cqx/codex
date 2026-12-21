@@ -67,7 +67,12 @@ pub(crate) async fn list_turns(
             .into_iter()
             .map(|entry| {
                 let mut turn = events::turn(entry.summary)?;
-                if params.omit_errors {
+                if params.omit_errors
+                    || params
+                        .error_filter
+                        .as_ref()
+                        .is_some_and(|filter| !filter.matches(&turn.status, turn.started_at))
+                {
                     turn.error = None;
                 }
                 Ok(turn.into())

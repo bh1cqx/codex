@@ -2195,6 +2195,12 @@ pub struct ThreadTurnsListParams {
     #[experimental("thread/turns/list.omitErrors")]
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub omit_errors: bool,
+    /// When `itemsView` is `notLoaded`, include errors only on matching turns.
+    /// All turns remain on the page. `omitErrors: true` omits even matching errors.
+    #[experimental("thread/turns/list.errorFilter")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub error_filter: Option<ThreadTurnErrorFilter>,
     /// Opaque cursor to pass to the next call to continue after the last turn.
     #[ts(optional = nullable)]
     pub cursor: Option<String>,
@@ -2208,6 +2214,57 @@ pub struct ThreadTurnsListParams {
     /// With experimental API enabled, summary turns can also carry saved metadata.
     #[ts(optional = nullable)]
     pub items_view: Option<TurnItemsView>,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, Default, PartialEq, JsonSchema, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export_to = "v2/")]
+pub struct ThreadTurnErrorFilter {
+    /// Turn statuses eligible for an error. An empty list accepts any status.
+    #[serde(default)]
+    #[schemars(schema_with = "inline_turn_statuses")]
+    pub statuses: Vec<TurnStatus>,
+    /// Include errors on turns started at or after this Unix timestamp in seconds.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable, type = "number | null")]
+    pub started_since: Option<i64>,
+    /// Include errors on turns started before this Unix timestamp in seconds.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable, type = "number | null")]
+    pub started_before: Option<i64>,
+}
+
+// Keep the status enum inside this experimental request field's schema.
+#[cfg(test)]
+fn inline_turn_statuses(
+    generator: &mut schemars::r#gen::SchemaGenerator,
+) -> schemars::schema::Schema {
+    use schemars::schema::ArrayValidation;
+    use schemars::schema::InstanceType;
+    use schemars::schema::SchemaObject;
+
+    SchemaObject {
+        instance_type: Some(InstanceType::Array.into()),
+        array: Some(Box::new(ArrayValidation {
+            items: Some(TurnStatus::json_schema(generator).into()),
+            ..Default::default()
+        })),
+        ..Default::default()
+    }
+    .into()
+}
+
+impl ThreadTurnErrorFilter {
+    /// A start-time bound requires the turn to have a recorded start time.
+    pub fn matches(&self, status: &TurnStatus, started_at: Option<i64>) -> bool {
+        (self.statuses.is_empty() || self.statuses.contains(status))
+            && self
+                .started_since
+                .is_none_or(|since| started_at.is_some_and(|t| t >= since))
+            && self
+                .started_before
+                .is_none_or(|before| started_at.is_some_and(|t| t < before))
+    }
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, JsonSchema, TS, ExperimentalApi)]
