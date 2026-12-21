@@ -130,6 +130,57 @@ async fn a_broken_page_writes_only_previous_complete_pages() -> Result<()> {
 }
 
 #[tokio::test]
+async fn mixed_legacy_listing_uses_the_first_page_only_when_it_satisfies_the_limit() -> Result<()> {
+    for (limit, running, expected_rows) in [(2, false, 2), (3, false, 0), (2, true, 0)] {
+        let (client, mut requests, _events) = CloudClient::channel(1);
+        let mut server = AppServerSession::new(
+            crate::backend_id::BackendId::new(),
+            AppServerClient::Cloud(client),
+            ThreadParamsMode::Remote,
+        );
+        let replies = tokio::spawn(async move {
+            let status = if running { "inProgress" } else { "completed" };
+            let request = requests.recv().await.unwrap();
+            request.response.send(Ok(Ok(json!({
+                "data": [{"id":"a","status":status}, {"id":"b","status":"failed","startedAt":1}, {"id":"b","status":"failed","startedAt":2}],
+                "nextCursor":"older"
+            })))).unwrap();
+        });
+        let mut rows = Vec::new();
+        let mut output = TurnOutput {
+            remaining: limit,
+            filter: SavedTurnFilter {
+                statuses: &[TurnStatus::Failed],
+                started: HistoryTimeRange {
+                    since: Some(1),
+                    before: Some(3),
+                },
+            },
+            visit: |row: SavedTurnRow| {
+                rows.push(row.started_at);
+                Ok(ControlFlow::Continue(()))
+            },
+        };
+        let result = read_pages(
+            &mut server,
+            ThreadId::new(),
+            SortDirection::Asc,
+            true,
+            false,
+            &mut output,
+        )
+        .await?;
+        replies.await?;
+        assert_eq!(
+            matches!(result, TurnRead::LegacySnapshot),
+            expected_rows == 0
+        );
+        assert_eq!(rows, [Some(1), Some(2)][..expected_rows]);
+    }
+    Ok(())
+}
+
+#[tokio::test]
 async fn legacy_list_preserves_attempts_and_falls_back_only_before_output() -> Result<()> {
     for (same_build, unsupported) in [(true, false), (false, false), (false, true)] {
         let id = ThreadId::new();
