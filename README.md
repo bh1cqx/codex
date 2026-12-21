@@ -375,7 +375,7 @@ Use `ccx turns "Session name" --since 2025-04-01 --before 2025-04-02` to list tu
 
 For a rolling window, use `ccx turns "Session name" --since 1h30m --before 15m` to list turns started between 90 and 15 minutes ago. Both bounds use one clock reading from the machine running the CLI, including with `--remote`. Use `now` or combine whole seconds (`s`), minutes (`m`), hours (`h`), 24-hour days (`d`), and seven-day weeks (`w`).
 
-Use `ccx turns "Session name" --min-duration-ms 30000` to list turns with a recorded duration of at least 30 seconds. A minimum of zero includes recorded zero-length turns and excludes turns with unknown duration.
+Use `ccx turns "Session name" --min-duration 1m30s` to list turns with a recorded duration of at least 90 seconds. Combine whole numbers with `ms`, `s`, `m`, `h`, `d`, or `w`, or use `--min-duration-ms 90000`. A minimum of zero includes recorded zero-length turns and excludes turns with unknown duration.
 
 In a terminal, the first column numbers the matching turns. Run `ccx turns "Session name" --status failed --export 2 > turn.md` to save the second most recent failed turn as Markdown. Use the same filters and sort order as your list. Each saved attempt counts separately, even when several share a turn ID. Export uses the current list, so new turns or status changes can shift the numbers.
 
