@@ -179,7 +179,7 @@ async fn paged_turns(
     selection: SavedTranscriptSelection<'_>,
 ) -> Result<Vec<Turn>> {
     let legacy = mode == ThreadHistoryMode::Legacy;
-    let initial = history_boundary(app_server, id).await?;
+    let initial = history_boundary(app_server, id, mode).await?;
     // Sessions without review markers can render a turn independently.
     let target = match selection {
         SavedTranscriptSelection::Turn(target) if initial.has_review_history == Some(false) => {
@@ -210,12 +210,12 @@ async fn paged_turns(
         let [mut turn] = <[Turn; 1]>::try_from(header.data)
             .map_err(|_| eyre!("Saved turns changed during export. Try again."))?;
         ensure!(
-            selected_header.matches(&turn) && header.items_revision == initial.page.items_revision,
+            selected_header.matches(&turn) && header.items_revision == initial.items_revision,
             "Saved turns changed during export. Try again."
         );
         if load_selected_items(app_server, id, &mut turn).await? {
             ensure!(
-                history_boundary(app_server, id).await? == initial,
+                history_boundary(app_server, id, mode).await? == initial,
                 "Saved turns changed during export. Try again."
             );
             return Ok(vec![turn]);
@@ -236,7 +236,7 @@ async fn paged_turns(
             &mut compact,
         )
         .await?;
-        initial.check_content_revision(page.items_revision.as_deref())?;
+        check_content_revision(&initial, page.items_revision.as_deref())?;
         if let Some((_, selected_header)) = &selected {
             ensure!(
                 page.data.len() == 1 && selected_header.matches(&page.data[0]),
@@ -278,9 +278,9 @@ async fn paged_turns(
         cursor = Some(next);
     }
     ensure!(
-        target.or_else(|| initial.page.data.first().map(|turn| turn.id.as_str()))
+        target.or_else(|| initial.data.first().map(|turn| turn.id.as_str()))
             == turns.first().map(|turn| turn.id.as_str())
-            && history_boundary(app_server, id).await? == initial,
+            && history_boundary(app_server, id, mode).await? == initial,
         "Saved turns changed during export. Try again."
     );
     turns.reverse();
@@ -303,7 +303,7 @@ async fn turn_at_cursor(
     ensure!(
         anchor.id == turn_id
             && page.backwards_cursor.as_deref() == Some(cursor)
-            && page.items_revision == boundary.page.items_revision,
+            && page.items_revision == boundary.items_revision,
         "Saved turns changed during export. Try again."
     );
 
@@ -344,7 +344,7 @@ async fn turn_at_cursor(
                 &mut compact,
             )
             .await?;
-            boundary.check_content_revision(page.items_revision.as_deref())?;
+            check_content_revision(boundary, page.items_revision.as_deref())?;
             ensure!(
                 !page.data.is_empty(),
                 "Saved turns changed during export. Try again."
@@ -373,8 +373,7 @@ async fn turn_at_cursor(
             && selected.completed_at == anchor.completed_at
             && selected.client_turn_id == anchor.client_turn_id
             && selected.root_turn_id == anchor.root_turn_id
-            && (independent
-                || turns.last().map(|t| &t.id) == boundary.page.data.first().map(|t| &t.id)),
+            && (independent || turns.last().map(|t| &t.id) == boundary.data.first().map(|t| &t.id)),
         "Saved turns changed during export. Try again."
     );
     Ok((turns, index))
@@ -531,9 +530,8 @@ async fn find_turn_cursor(
     target: &str,
     initial: &ExportBoundary,
 ) -> Result<(Option<String>, LatestTurn)> {
-    let mut cursor = initial.page.next_cursor.clone();
+    let mut cursor = initial.next_cursor.clone();
     let mut found = initial
-        .page
         .data
         .first()
         .filter(|turn| turn.id == target)
@@ -551,10 +549,11 @@ async fn find_turn_cursor(
                 32,
                 SortDirection::Desc,
                 mode,
+                /*omit_errors*/ true,
             )
             .await?;
         ensure!(
-            page.items_revision == initial.page.items_revision
+            page.items_revision == initial.items_revision
                 && page.data.len() <= 32
                 && (!page.data.is_empty() || page.next_cursor.is_none()),
             "Saved turns changed during export. Try again."
@@ -569,7 +568,7 @@ async fn find_turn_cursor(
     }
     let Some((cursor, index, row)) = found else {
         ensure!(
-            history_boundary(server, id).await? == *initial,
+            history_boundary(server, id, mode).await? == *initial,
             "Saved turns changed during export. Try again."
         );
         return Err(eyre!("No saved turn matches that ID."));
@@ -581,7 +580,7 @@ async fn find_turn_cursor(
         SortDirection::Desc,
         cursor,
         index,
-        initial.page.items_revision.as_deref(),
+        initial.items_revision.as_deref(),
     )
     .await?;
     Ok((cursor, row))
@@ -609,6 +608,7 @@ async fn cursor_after_headers(
                 u32::try_from(remaining)?,
                 direction,
                 mode,
+                /*omit_errors*/ true,
             )
             .await?;
         ensure!(
@@ -653,34 +653,29 @@ impl LatestTurn {
     }
 }
 
-#[derive(Deserialize, Debug, PartialEq)]
-#[serde(rename_all = "camelCase")]
-struct ExportBoundary {
-    has_review_history: Option<bool>,
-    #[serde(flatten)]
-    page: ThreadTurnsListPage<Vec<LatestTurn>>,
-}
+type ExportBoundary = ThreadTurnsListPage<Vec<LatestTurn>>;
 
-impl ExportBoundary {
-    fn check_content_revision(&self, revision: Option<&str>) -> Result<()> {
-        ensure!(
-            revision.is_none() || revision == self.page.items_revision.as_deref(),
-            "Saved turns changed during export. Try again."
-        );
-        Ok(())
-    }
+fn check_content_revision(boundary: &ExportBoundary, revision: Option<&str>) -> Result<()> {
+    ensure!(
+        revision.is_none() || revision == boundary.items_revision.as_deref(),
+        "Saved turns changed during export. Try again."
+    );
+    Ok(())
 }
 
 async fn history_boundary(
     app_server: &mut AppServerSession,
     id: ThreadId,
+    mode: ThreadHistoryMode,
 ) -> Result<ExportBoundary> {
-    let boundary: ExportBoundary = app_server
-        .read_turns_page(id, None, 1, TurnItemsView::NotLoaded)
-        .await?;
-    ensure!(
-        boundary.page.data.len() <= 1,
-        "Invalid saved history boundary."
-    );
-    Ok(boundary)
+    app_server
+        .read_saved_turn_page(
+            id,
+            None,
+            1,
+            SortDirection::Desc,
+            mode,
+            /*omit_errors*/ true,
+        )
+        .await
 }
