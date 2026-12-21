@@ -12012,6 +12012,20 @@ class ThreadListParams(BaseModel):
             description="Optional archived filter; when set to true, only archived threads are returned. If false or null, only non-archived threads are returned."
         ),
     ] = None
+    created_before: Annotated[
+        int | None,
+        Field(
+            alias="createdBefore",
+            description="Include threads created before this Unix timestamp in whole seconds.",
+        ),
+    ] = None
+    created_since: Annotated[
+        int | None,
+        Field(
+            alias="createdSince",
+            description="Include threads created at or after this Unix timestamp in whole seconds.",
+        ),
+    ] = None
     current_account_only: Annotated[
         bool | None,
         Field(
