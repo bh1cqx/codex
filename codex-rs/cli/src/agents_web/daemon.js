@@ -10102,7 +10102,10 @@ export function createAgentClient({
         break;
       } catch (error) {
         current();
-        if (params.turnId && error.code === -32601 && error.message === "Unsupported browser request") {
+        if (params.turnId && (
+          (error.code === -32601 && error.message === "Unsupported browser request") ||
+          ([-32600, -32602].includes(error.code) && /unknown field [`'"]turnId[`'"]/i.test(error.message))
+        )) {
           delete params.turnId;
           continue;
         }
@@ -10121,7 +10124,8 @@ export function createAgentClient({
     }
     current();
     if (turnId) {
-      if ((page?.appliedTurnId != null && page.appliedTurnId !== turnId) || !validMatchPage(page))
+      if (!validMatchPage(page) || (page.appliedTurnId != null &&
+          (page.appliedTurnId !== turnId || page.data.some(hit => hit.turnId !== turnId))))
         throw new Error("Codex returned an invalid turn search page.");
       // Older daemons can ignore the requested turn and return a conversation-wide cursor.
       page = { ...page, data: page.data.filter(hit => hit.turnId === turnId && (!turnCursor || hit.turnCursor === turnCursor)) };
