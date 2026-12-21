@@ -142,6 +142,8 @@ pub enum RefreshStrategy {
     InMemory,
     /// Always fetch from the network, ignoring cache.
     Online,
+    /// Return provider rows only if this online fetch supplies the selected snapshot.
+    OnlineOnly,
     /// Only use cached data, never fetch from the network.
     Offline,
     /// Use cache if available and fresh, otherwise fetch from the network.
@@ -153,6 +155,7 @@ impl RefreshStrategy {
         match self {
             Self::InMemory => "in_memory",
             Self::Online => "online",
+            Self::OnlineOnly => "online_only",
             Self::Offline => "offline",
             Self::OnlineIfUncached => "online_if_uncached",
         }
@@ -667,8 +670,14 @@ impl ModelsManager for OpenAiModelsManager {
             };
             let state = self.remote_models.read().await;
             let selected = self.models_for_entry(&state.entry);
+            let fresh = matches!(resolution, Resolution::Fetched(Some(generation))
+                if generation == state.generation && selected.selection == CatalogSelection::CurrentSnapshot);
             let outcome = resolution.selected(&state, selected.selection);
-            let catalog = state.model_catalog(selected);
+            let catalog = if refresh_strategy == RefreshStrategy::OnlineOnly && !fresh {
+                Vec::new()
+            } else {
+                state.model_catalog(selected)
+            };
             drop(state);
             outcome.record();
             catalog
@@ -1012,7 +1021,7 @@ impl OpenAiModelsManager {
                 self.fetch_and_update_models(http_client_factory, mode)
                     .await
             }
-            CatalogLoadMode::Refresh(RefreshStrategy::Online) => {
+            CatalogLoadMode::Refresh(RefreshStrategy::Online | RefreshStrategy::OnlineOnly) => {
                 self.fetch_and_update_models(http_client_factory, mode)
                     .await
             }
