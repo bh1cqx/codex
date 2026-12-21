@@ -570,6 +570,7 @@ function itemChange(change, cwd, itemId) {
   const kind = move ? "rename" : change.kind?.type || "update";
   return {
     itemId,
+    appliedOrder: change.appliedOrder,
     oldPath: kind === "add" ? null : path,
     newPath: kind === "delete" ? null : move || path,
     kind,
@@ -715,7 +716,7 @@ export function sessionDiff(turns, cwd = "") {
     other = [],
     current = new Map(),
     turnOrder = new Map(turns.map((turn, index) => [turn.id, index]));
-  function record(change, turnId) {
+  function record(change, turnId, sourceFile, priorFile) {
     const { oldPath, newPath, kind, text, itemId } = change;
     const path = newPath || oldPath;
     if (!path) {
@@ -725,8 +726,9 @@ export function sessionDiff(turns, cwd = "") {
     const oldKey = oldPath && pathKey(oldPath, cwd),
       key = pathKey(path, cwd);
     // If an old name is reused after a rename it denotes another file. Both retain the alias.
-    let file = current.get(oldKey || key);
-    const priorDestination = current.get(key);
+    const initial = sourceFile === undefined ? current.get(oldKey || key) : sourceFile;
+    let file = initial;
+    const priorDestination = priorFile === undefined ? current.get(key) : priorFile;
     if (!file) {
       file = { path, aliases: [], patches: [] };
       files.push(file);
@@ -742,7 +744,7 @@ export function sessionDiff(turns, cwd = "") {
       );
       files.splice(files.indexOf(priorDestination), 1);
     }
-    if (oldKey && oldKey !== key) current.delete(oldKey);
+    if (oldKey && oldKey !== key && current.get(oldKey) === initial) current.delete(oldKey);
     file.path = path;
     if (change.canPreview === false) file.canPreview = false;
     else delete file.canPreview;
@@ -753,6 +755,28 @@ export function sessionDiff(turns, cwd = "") {
       turnId, text, kind, oldPath, newPath, ...(itemId && { itemId }),
     });
     current.set(key, file);
+  }
+  function recordItem(changes, turnId, ordered) {
+    if (changes.length < 2 || !changes.some(c => c.kind === "rename")) {
+      for (const c of changes) record(c, turnId);
+      return;
+    }
+    if (ordered) {
+      for (const c of changes.sort((a, b) => a.appliedOrder - b.appliedOrder)) record(c, turnId);
+      return;
+    }
+
+    // Source-path order cannot tell whether a move consumed the preceding destination or another file.
+    const sources = new Map();
+    for (const c of changes) if (c.kind === "rename" && c.oldPath) {
+      const key = pathKey(c.oldPath, cwd);
+      sources.set(key, current.get(key) ?? null);
+    }
+    for (const c of changes) {
+      if (c.kind === "rename" && c.oldPath && c.newPath)
+        record(c, turnId, sources.get(pathKey(c.oldPath, cwd)), sources.has(pathKey(c.newPath, cwd)) ? null : undefined);
+      else record(c, turnId);
+    }
   }
   for (const turn of turns) {
     const raw = rawBlocks(turn.diff).map((block) => rawChange(block, cwd));
@@ -794,14 +818,14 @@ export function sessionDiff(turns, cwd = "") {
         .map((path) => pathKey(path, cwd)),
     );
     for (const change of raw) record(change, turn.id);
-    for (const change of items) {
-      if (
+    for (const changes of changesByItem) {
+      const ordered = changes.every(c => Number.isInteger(c.appliedOrder) && c.appliedOrder >= 0 && c.appliedOrder < changes.length) &&
+        new Set(changes.map(c => c.appliedOrder)).size === changes.length;
+      const uncovered = raw.length ? changes.filter(change =>
         !renamedItems?.has(change) &&
-        ![change.oldPath, change.newPath].some(
-          (path) => path && covered.has(pathKey(path, cwd)),
-        )
-      )
-        record(change, turn.id);
+        ![change.oldPath, change.newPath].some(path => path && covered.has(pathKey(path, cwd))),
+      ) : changes;
+      recordItem(uncovered, turn.id, ordered);
     }
   }
   return { files, other };

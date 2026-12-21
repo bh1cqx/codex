@@ -24,18 +24,21 @@ fn completed_patch_restores_rich_diff_and_styles() {
     let cwd = test_path_buf("/workspace").abs();
     let mut changes = vec![
         FileUpdateChange {
+            applied_order: None,
             path: "new.rs".to_string(),
             path_uri: None,
             kind: PatchChangeKind::Add,
             diff: "fn greet() {\n    println!(\"hello\");\n}\n".to_string(),
         },
         FileUpdateChange {
+            applied_order: None,
             path: "old.txt".to_string(),
             path_uri: None,
             kind: PatchChangeKind::Delete,
             diff: "outdated\n".to_string(),
         },
         FileUpdateChange {
+            applied_order: None,
             path: "src/before.rs".to_string(),
             path_uri: None,
             kind: PatchChangeKind::Update {
@@ -77,6 +80,7 @@ fn unfinished_and_rejected_patches_keep_their_outcome() {
             ThreadItemPayload::FileChange {
                 id: "patch-1".to_string(),
                 changes: vec![FileUpdateChange {
+                    applied_order: None,
                     path: "main.rs".to_string(),
                     path_uri: None,
                     kind: PatchChangeKind::Add,
