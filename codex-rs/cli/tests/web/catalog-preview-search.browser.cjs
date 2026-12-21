@@ -8,7 +8,7 @@ async function verify(browser, phone) {
     isMobile: phone, hasTouch: phone,
   });
   page.setDefaultTimeout(6000);
-  const ids = [1, 2].map((n) => `10000000-0000-4000-8000-00000000000${n}`);
+  const ids = [1, 2, 3].map((n) => `10000000-0000-4000-8000-00000000000${n}`);
   const term = "[A+]", title = "Sign review";
   // The last cached word continues beyond the excerpt.
   const reply = ("Line for " + term + ". ").padEnd(235, "r") + " cafÉclair checks are complete.";
@@ -17,7 +17,15 @@ async function verify(browser, phone) {
   const draft = "Review these notes.\n\nFinal [a+] is marked.";
   const filenames = ["été[1]-[A+].png", "Autre Été[1].jpg", "overview.png"];
   const rpc = [];
-  let peer;
+  const searches = [];
+  function history(id) {
+    const prompt = id === ids[0] ? "Review [A+] at the entrance." : "Review [A+] at the Café entrance in İzmir.";
+    return { id: "done", status: "completed", items: [
+      { id: "p", type: "userMessage", content: id === ids[2] ? [{ type: "localImage", path: "/scan.png" }] : [{ type: "text", text: prompt }] },
+      { id: "r", type: "agentMessage", text: id === ids[0] ? reply : "Confirm [a+] on the label." },
+    ] };
+  }
+  let peer, offline = false;
   try {
     await page.addInitScript(({ id, text, filenames }) => {
       sessionStorage.setItem(`codex-draft:${id}`, text);
@@ -27,6 +35,7 @@ async function verify(browser, phone) {
     await fixture(ids, (request) => {
       const { method, id, params } = request;
       peer = request.peer;
+      if (offline && method === "initialize") { peer.close(); return true; }
       if (method === "thread/resume" || method.endsWith("readState/update") ||
           method === "turn/start" || method === "thread/turns/list" || method === "thread/items/list") rpc.push(method);
       let result;
@@ -36,11 +45,18 @@ async function verify(browser, phone) {
         { thread: data[1], snippet: "An earlier note about the ENTRANCE." },
       ], nextCursor: null };
       else if (method === "thread/turns/list") result = { data: [{ id: "done", status: "completed", items: [] }], nextCursor: null };
-      else if (method === "thread/items/list") result = { data: [
-        { item: { id: "r", type: "agentMessage", text: params.threadId === ids[0] ? reply : "Confirm [a+] on the label." } },
-        { item: { id: "p", type: "userMessage", content: [{ type: "text", text: params.threadId === ids[0]
-          ? "Review [A+] at the entrance." : "Review [A+] at the Café entrance in İzmir." }] } },
-      ], nextCursor: null };
+      else if (method === "thread/items/list") result = { data: history(params.threadId).items.reverse().map(item => ({ item })), nextCursor: null };
+      else if (method === "thread/resume" || method === "thread/read") result = {
+        thread: data.find(thread => thread.id === params.threadId),
+        initialTurnsPage: { data: [history(params.threadId)], nextCursor: null },
+      };
+      else if (method === "thread/searchOccurrences") {
+        searches.push(params);
+        const snippet = history(params.threadId).items[0].content[0].text;
+        const start = snippet.indexOf(params.searchTerm);
+        result = { data: [{ turnId: "done", itemId: "p", role: "user", snippet,
+          snippetMatchRange: { start, end: start + params.searchTerm.length } }], nextCursor: null };
+      }
       else return false;
       peer.send(JSON.stringify({ id, result }));
       return true;
@@ -68,8 +84,9 @@ async function verify(browser, phone) {
     if (phone) await page.locator("#catalog-search-options").tap();
     await page.locator("#search-all-sessions").click();
     const finder = page.locator("#navigator[open]");
-    const finderInput = finder.getByRole("combobox");
+    const finderInput = finder.locator("#navigator-search");
     const result = (id) => finder.locator(`#navigator-session-${id}`);
+    const findMatches = (id) => finder.locator(`.find-in-result[data-session="${id}"]`);
     for (const [id, label, spelling] of [[ids[0], "Latest reply", "cafÉ"], [ids[1], "Latest prompt", "Café"]]) {
       const option = result(id);
       await option.waitFor();
@@ -77,6 +94,7 @@ async function verify(browser, phone) {
         `The finder should highlight the ${label.toLowerCase()} match`);
       assert((await option.innerText()).includes(label));
       assert(await option.getByText("/gallery", { exact: true }).isVisible());
+      assert(await findMatches(id).isVisible());
     }
     await finderInput.fill("i\u0307zmir");
     await result(ids[1]).locator("mark").getByText("İzmir", { exact: true }).waitFor();
@@ -85,6 +103,18 @@ async function verify(browser, phone) {
     assert(!(await result(ids[1]).innerText()).includes("Latest prompt"));
     assert((await result(ids[0]).innerText()).includes("Latest prompt"));
     assert.equal(await result(ids[0]).locator("small mark").innerText(), "entrance");
+    assert(await findMatches(ids[0]).isVisible());
+    await finderInput.fill("1 image attached");
+    await result(ids[2]).locator("mark").waitFor();
+    assert.equal(await findMatches(ids[2]).count(), 0);
+    await finderInput.fill("sign review");
+    await result(ids[0]).locator("mark").waitFor();
+    assert.equal(await finder.locator(".find-in-result").count(), 0);
+    await finderInput.fill("review");
+    await findMatches(ids[1]).waitFor();
+    assert(await findMatches(ids[0]).isVisible());
+    assert.equal(await findMatches(ids[2]).count(), 0);
+    assert(!(await result(ids[1]).innerText()).includes("Latest prompt"));
     await finder.locator("#close-navigator").click();
     await open(ids[0]);
     const text = preview.locator("#catalog-preview-reply");
@@ -144,6 +174,33 @@ async function verify(browser, phone) {
     assert.deepEqual(await files.allTextContents(), filenames);
     assert.deepEqual(await files.locator("mark").allTextContents(), [term]);
     assert.deepEqual(rpc, expectedReads);
+    await preview.getByRole("button", { name: "Close" }).click();
+    await page.locator("#switch-session").click();
+    await finderInput.fill("Café");
+    await findMatches(ids[1]).click();
+    await finder.locator(".navigator-option mark").getByText("Café", { exact: true }).waitFor();
+    assert.equal(await finderInput.inputValue(), "Café");
+    assert.deepEqual(searches.map(s => [s.threadId, s.searchTerm]), [[ids[1], "Café"]]);
+    await finderInput.press("Escape");
+
+    if (!phone) {
+      await page.locator("#switch-session").click();
+      await finderInput.fill("Café");
+      await findMatches(ids[0]).waitFor();
+    }
+    offline = true;
+    await peer.close();
+    await page.waitForFunction(() => document.querySelector("#connection").dataset.state === "disconnected");
+    if (phone) {
+      await page.locator("#switch-session").click();
+      await finderInput.fill("Café");
+    }
+    await result(ids[0]).waitFor();
+    assert.equal(await findMatches(ids[0]).count(), 0);
+    await findMatches(ids[1]).click();
+    await finder.locator(".navigator-option mark").getByText("Café", { exact: true }).waitFor();
+    assert.equal(await finderInput.inputValue(), "Café");
+    assert.equal(searches.length, 1);
   } finally { await page.close(); }
 }
 
