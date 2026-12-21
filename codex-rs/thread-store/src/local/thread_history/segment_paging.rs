@@ -1,3 +1,4 @@
+use codex_app_server_protocol::TurnStatus;
 use codex_protocol::ThreadId;
 use futures::TryStreamExt;
 use sqlx::FromRow;
@@ -7,6 +8,7 @@ use sqlx::Sqlite;
 
 use super::super::rollout_lineage::LineageWalk;
 use super::super::rollout_lineage::RolloutLineageSegment;
+use super::TurnErrorProjection;
 use super::TurnReadOptions;
 use super::page_segments::PageSegments;
 use super::read::CursorScope;
@@ -167,6 +169,46 @@ pub(super) async fn read_history_head_from_segments(
     Ok(history_head)
 }
 
+fn push_turn_error_projection(query: &mut QueryBuilder<Sqlite>, errors: TurnErrorProjection<'_>) {
+    match errors {
+        TurnErrorProjection::All => {
+            query.push("error_json,");
+        }
+        TurnErrorProjection::Omit => {
+            query.push("NULL AS error_json,");
+        }
+        TurnErrorProjection::Matching(filter) => {
+            query.push("CASE WHEN TRUE");
+            if let Some(since) = filter.started_since {
+                query.push(" AND started_at >= ").push_bind(since);
+            }
+            if let Some(before) = filter.started_before {
+                query.push(" AND started_at < ").push_bind(before);
+            }
+            if !filter.statuses.is_empty() {
+                query.push(" AND status IN (");
+                let mut statuses = query.separated(", ");
+                // An unloaded in-progress turn can be reported as interrupted by the daemon.
+                for status in [
+                    TurnStatus::Completed,
+                    TurnStatus::Failed,
+                    TurnStatus::Interrupted,
+                    TurnStatus::InProgress,
+                ] {
+                    if filter.statuses.contains(&status)
+                        || (status == TurnStatus::InProgress
+                            && filter.statuses.contains(&TurnStatus::Interrupted))
+                    {
+                        statuses.push_bind(super::turn_status(&status));
+                    }
+                }
+                query.push(")");
+            }
+            query.push(" THEN error_json END AS error_json,");
+        }
+    }
+}
+
 pub(super) async fn page_turn_rows(
     pool: &sqlx::SqlitePool,
     lineage: &mut LineageWalk<'_>,
@@ -176,7 +218,7 @@ pub(super) async fn page_turn_rows(
     let TurnReadOptions {
         include_sources: include_metadata,
         mut header_budget,
-        omit_errors,
+        errors,
         turn_id,
         ..
     } = options;
@@ -219,11 +261,7 @@ pub(super) async fn page_turn_rows(
     status,
 "#,
         );
-        query.push(if omit_errors {
-            "NULL AS error_json,"
-        } else {
-            "error_json,"
-        });
+        push_turn_error_projection(&mut query, errors);
         query.push(
             r#"
     started_at,
