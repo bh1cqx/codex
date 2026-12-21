@@ -7,7 +7,7 @@ import {
 } from "./patch-view.js";
 import { resolveLocalLink, worktreeComparisons, worktreeDiff } from "./diff.js";
 import { previewEncodingLabel, previewLineHash, previewSourceRange } from "./file-preview.js";
-import { compileLiteralSearch, downloadTextFile, isCompositionKey } from "./navigation.js";
+import { compileLiteralSearch, downloadTextFile, isCompositionKey, relatedSearchQueries } from "./navigation.js";
 import { installFindSelection, installViewerDisplay, revealViewerRange } from "./viewer-display.js";
 
 const $ = (id) => document.getElementById(id);
@@ -1296,6 +1296,8 @@ export function installDiffPanel({
   const readFindSelection = installFindSelection(content, find, $("diff-options-toggle"));
   let findHits = [],
     findIndex = -1,
+    findTerm = "",
+    findAnchor,
     findDiff, findPath = null,
     painted,
     incompleteFind = false,
@@ -1319,6 +1321,8 @@ export function installDiffPanel({
     findCurrent.checked = findFiles.checked = false;
     findHits = [];
     findIndex = -1;
+    findTerm = "";
+    findAnchor = undefined;
     findDiff = painted = undefined;
     CSS.highlights?.delete("diff-find");
   }
@@ -1356,13 +1360,17 @@ export function installDiffPanel({
     });
   }
   function collectFind() {
-    const old = findHits[findIndex];
+    const term = findQuery.value;
+    const old = relatedSearchQueries(findTerm, term)
+      ? findHits[findIndex] ?? findAnchor
+      : undefined;
+    findTerm = term;
     findDiff = diff;
     findHits = [];
     incompleteFind = skippedRaw = limitedFind = false;
     const lineTypes = findLineTypes[findLines.value];
-    if (findQuery.value && diff) {
-      const visitMatches = compileLiteralSearch(findQuery.value, {
+    if (term && diff) {
+      const visitMatches = compileLiteralSearch(term, {
         caseSensitive: findCase.checked,
         wholeWords: findWords.checked,
       });
@@ -1415,11 +1423,17 @@ export function installDiffPanel({
         }
       }
     }
-    const previousLine = old?.model.patch.lines?.[old.lineIndex];
+    findAnchor = findHits.length ? undefined : old;
+    findIndex = 0;
+    if (!old) return;
+    const previousLine = old.model.patch.lines?.[old.lineIndex];
+    const oldEnd = old.offset + old.length;
     findIndex = Math.max(0, findHits.findIndex((item) => {
-      if (!old) return false;
       if (findFiles.checked) return item.path === old.path;
-      if (item.offset !== old.offset) return false;
+      const end = item.offset + item.length;
+      const containsOld = item.offset <= old.offset && end >= oldEnd;
+      const insideOld = item.offset >= old.offset && end <= oldEnd;
+      if (!containsOld && !insideOld) return false;
       if (item.model === old.model) return item.lineIndex === old.lineIndex;
       if (!previousLine || item.path !== old.path || item.model.key !== old.model.key ||
           item.model.itemId !== old.model.itemId) return false;
@@ -1507,17 +1521,15 @@ export function installDiffPanel({
     findIndex = (findIndex + delta + findHits.length) % findHits.length;
     paintFind(true);
   }
+  function refreshFind() {
+    collectFind();
+    paintFind(true);
+  }
   find.onclick = (event) => (findForm.hidden ? openFind(event.detail > 0) : closeFind());
   $("diff-find-close").onclick = closeFind;
-  findQuery.oninput = () => {
-    findIndex = -1;
-    collectFind();
-    paintFind(true);
-  };
-  findFiles.onchange = findWords.onchange = findCase.onchange = findLines.onchange = findCurrent.onchange = () => {
-    collectFind();
-    paintFind(true);
-  };
+  findQuery.oninput = refreshFind;
+  findFiles.onchange = findWords.onchange = findCase.onchange =
+    findLines.onchange = findCurrent.onchange = refreshFind;
   findForm.onkeydown = (event) => {
     if (event.key !== "Enter" || event.target.tagName !== "INPUT" || isCompositionKey(event))
       return;
