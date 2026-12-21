@@ -230,6 +230,7 @@ FROM threads
             ThreadFilterOptions {
                 git_branch: None,
                 update_window: Default::default(),
+                creation_window: Default::default(),
                 included_thread_ids: None,
                 archived_only: false,
                 allowed_sources,
