@@ -216,6 +216,7 @@ mod tests {
             ListThreadsParams {
                 git_branch: None,
                 update_window: Default::default(),
+                creation_window: Default::default(),
                 included_thread_ids: None,
                 page_size: 10,
                 cursor: None,
@@ -248,6 +249,7 @@ mod tests {
             ListThreadsParams {
                 git_branch: None,
                 update_window: Default::default(),
+                creation_window: Default::default(),
                 included_thread_ids: None,
                 page_size: 10,
                 cursor: None,
@@ -280,6 +282,7 @@ mod tests {
             ListThreadsParams {
                 git_branch: None,
                 update_window: Default::default(),
+                creation_window: Default::default(),
                 included_thread_ids: None,
                 page_size: 10,
                 cursor: None,
@@ -312,6 +315,7 @@ mod tests {
             ListThreadsParams {
                 git_branch: None,
                 update_window: Default::default(),
+                creation_window: Default::default(),
                 included_thread_ids: None,
                 page_size: 10,
                 cursor: None,
@@ -1056,8 +1060,6 @@ impl ThreadStore for InMemoryThreadStore {
     fn list_threads(&self, params: ListThreadsParams) -> ThreadStoreFuture<'_, ThreadPage> {
         Box::pin(async move {
             let mut page = InMemoryThreadStore::list_threads(self).await?;
-            page.items
-                .retain(|thread| params.update_window.contains(thread.updated_at.timestamp()));
             match params.relation_filter {
                 Some(ThreadRelationFilter::DirectChildrenOf(parent_thread_id)) => {
                     page.items
@@ -1093,6 +1095,12 @@ impl ThreadStore for InMemoryThreadStore {
                     .items
                     .retain(|thread| thread.attached_to_thread_id.is_none()),
             }
+            page.items.retain(|thread| {
+                params.update_window.contains(thread.updated_at.timestamp())
+                    && params
+                        .creation_window
+                        .contains(thread.created_at.timestamp())
+            });
             if let Some(branch) = params.git_branch.as_deref() {
                 page.items.retain(|thread| {
                     thread
