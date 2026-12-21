@@ -35,22 +35,53 @@ use serde::Deserialize;
 use sha2::Digest;
 use sha2::Sha256;
 
+/// Restrict saved message matches to an author, a turn, or both.
+#[derive(Clone, Copy, Default)]
+pub struct SavedOccurrenceFilter<'a> {
+    pub role: Option<ThreadSearchRole>,
+    pub turn_id: Option<&'a str>,
+}
+
+impl SavedOccurrenceFilter<'_> {
+    fn confirmed(self, applied: Option<&str>) -> Result<bool> {
+        ensure!(
+            applied.is_none() || self.turn_id == applied,
+            "The server applied a different turn filter."
+        );
+        Ok(self.turn_id == applied)
+    }
+
+    fn matches_turn(self, hit: &ThreadSearchOccurrence) -> bool {
+        self.turn_id.is_none_or(|wanted| wanted == hit.turn_id)
+    }
+}
+
+impl From<Option<ThreadSearchRole>> for SavedOccurrenceFilter<'_> {
+    fn from(role: Option<ThreadSearchRole>) -> Self {
+        Self {
+            role,
+            turn_id: None,
+        }
+    }
+}
+
 /// Visit visible message occurrences in the requested order. The limit counts matching authors.
-pub async fn visit_saved_occurrences(
+pub async fn visit_saved_occurrences<'a>(
     target: &str,
     search_term: &str,
-    role: Option<ThreadSearchRole>,
+    filter: impl Into<SavedOccurrenceFilter<'a>>,
     direction: SortDirection,
     limit: Option<usize>,
     options: SessionArchiveCommandOptions,
     visit: impl FnMut(ThreadSearchOccurrence) -> io::Result<ControlFlow<()>>,
 ) -> Result<()> {
-    let (mut server, thread) = open_search(target, search_term, options).await?;
+    let filter = filter.into();
+    let (mut server, thread) = open_search(target, search_term, filter, options).await?;
     ordered_pages(
         &mut server,
         &thread.id,
         search_term,
-        role,
+        filter,
         direction,
         limit.unwrap_or(usize::MAX),
         thread.history_mode,
@@ -61,19 +92,20 @@ pub async fn visit_saved_occurrences(
 }
 
 /// Count visible message occurrences without requesting their excerpts on supporting servers.
-pub async fn count_saved_occurrences(
+pub async fn count_saved_occurrences<'a>(
     target: &str,
     search_term: &str,
-    role: Option<ThreadSearchRole>,
+    filter: impl Into<SavedOccurrenceFilter<'a>>,
     limit: Option<usize>,
     options: SessionArchiveCommandOptions,
 ) -> Result<usize> {
-    let (mut server, thread) = open_search(target, search_term, options).await?;
+    let filter = filter.into();
+    let (mut server, thread) = open_search(target, search_term, filter, options).await?;
     count_pages(
         &mut server,
         &thread.id,
         search_term,
-        role,
+        filter,
         limit.unwrap_or(usize::MAX),
         thread.history_mode,
     )
@@ -81,20 +113,21 @@ pub async fn count_saved_occurrences(
 }
 
 /// Export the turn containing the one-based occurrence in the same order as the search listing.
-pub async fn export_saved_occurrence(
+pub async fn export_saved_occurrence<'a>(
     target: &str,
     search_term: &str,
-    role: Option<ThreadSearchRole>,
+    filter: impl Into<SavedOccurrenceFilter<'a>>,
     direction: SortDirection,
     ordinal: NonZeroUsize,
     options: SessionArchiveCommandOptions,
 ) -> Result<String> {
-    let (mut server, thread) = open_search(target, search_term, options).await?;
+    let filter = filter.into();
+    let (mut server, thread) = open_search(target, search_term, filter, options).await?;
     crate::session_export_command::export_occurrence(
         &mut server,
         &thread,
         search_term,
-        role,
+        filter,
         direction,
         ordinal,
     )
@@ -104,11 +137,16 @@ pub async fn export_saved_occurrence(
 async fn open_search(
     target: &str,
     search_term: &str,
+    filter: SavedOccurrenceFilter<'_>,
     options: SessionArchiveCommandOptions,
 ) -> Result<(AppServerSession, Thread)> {
     ensure!(
         !search_term.trim().is_empty(),
         "Provide text to search in the saved conversation."
+    );
+    ensure!(
+        filter.turn_id.is_none_or(|id| !id.trim().is_empty()),
+        "Provide a non-empty turn ID."
     );
     let home = find_codex_home().wrap_err("failed to find Codex home")?;
     let mut server =
@@ -122,7 +160,7 @@ pub(super) async fn nth_occurrence(
     server: &mut AppServerSession,
     thread: &Thread,
     search_term: &str,
-    role: Option<ThreadSearchRole>,
+    filter: SavedOccurrenceFilter<'_>,
     direction: SortDirection,
     ordinal: NonZeroUsize,
 ) -> Result<ThreadSearchOccurrence> {
@@ -130,7 +168,7 @@ pub(super) async fn nth_occurrence(
     if ordinal.get() > OCCURRENCE_PAGE_LIMIT as usize {
         let skip = ordinal.get() - 1;
         if let Some((skipped, cursor)) =
-            compact_pages(server, &thread.id, search_term, role, direction, skip).await?
+            compact_pages(server, &thread.id, search_term, filter, direction, skip).await?
         {
             let Some(cursor) = cursor else {
                 bail!("Search match {ordinal} is out of range (found {skipped}).");
@@ -139,7 +177,7 @@ pub(super) async fn nth_occurrence(
                 server,
                 &thread.id,
                 search_term,
-                role,
+                filter,
                 direction,
                 Some(cursor.clone()),
                 1,
@@ -147,20 +185,27 @@ pub(super) async fn nth_occurrence(
             .await;
             match page {
                 Ok(mut page) => {
+                    let confirmed = filter.confirmed(page.applied_turn_id.as_deref())?;
                     let mut seen = HashSet::from([cursor]);
                     validate_page(page.data.len(), 1, page.next_cursor.as_deref(), &mut seen)?;
-                    let hit = page.data.pop().ok_or_else(|| {
-                        color_eyre::eyre::eyre!(
-                            "The saved search match changed during export. Search again."
-                        )
-                    })?;
-                    validate_occurrence(&hit)?;
-                    if role.is_none() || hit.role == role {
-                        return Ok(hit);
+                    if confirmed {
+                        let hit = page.data.pop().ok_or_else(|| {
+                            color_eyre::eyre::eyre!(
+                                "The saved search match changed during export. Search again."
+                            )
+                        })?;
+                        validate_occurrence(&hit)?;
+                        ensure!(
+                            filter.matches_turn(&hit),
+                            "The server returned a message from a different turn."
+                        );
+                        if filter.role.is_none() || hit.role == filter.role {
+                            return Ok(hit);
+                        }
                     }
-                    // A peer that omitted or ignored the role must replay with author checks.
+                    // Replay if the peer did not confirm the scope of the selected match.
                 }
-                Err(error) if search_unavailable(&error, role) => {}
+                Err(error) if search_unavailable(&error, filter) => {}
                 Err(error) => {
                     return Err(error).wrap_err("Could not read the selected message match.");
                 }
@@ -173,7 +218,7 @@ pub(super) async fn nth_occurrence(
         server,
         &thread.id,
         search_term,
-        role,
+        filter,
         direction,
         ordinal.get(),
         thread.history_mode,
@@ -195,7 +240,7 @@ async fn ordered_pages(
     server: &mut AppServerSession,
     thread_id: &str,
     search_term: &str,
-    role: Option<ThreadSearchRole>,
+    filter: SavedOccurrenceFilter<'_>,
     direction: SortDirection,
     maximum: usize,
     mode: ThreadHistoryMode,
@@ -206,7 +251,7 @@ async fn ordered_pages(
             server,
             thread_id,
             search_term,
-            role,
+            filter,
             direction,
             maximum,
             mode,
@@ -221,7 +266,7 @@ async fn ordered_pages(
         server,
         thread_id,
         search_term,
-        role,
+        filter,
         direction,
         maximum,
         mode,
@@ -238,7 +283,7 @@ async fn ordered_pages(
                 error.downcast_ref::<TypedRequestError>(),
                 Some(error @ TypedRequestError::Server { method, .. })
                     if method == "thread/searchOccurrences/reverse"
-                        && (is_method_not_found(error) || (role.is_some() && rejects_field(error, "role")))
+                        && (is_method_not_found(error) || (filter.role.is_some() && rejects_field(error, "role")))
             ) => {}
         result => return result,
     }
@@ -249,7 +294,7 @@ async fn ordered_pages(
         server,
         thread_id,
         search_term,
-        role,
+        filter,
         SortDirection::Asc,
         usize::MAX,
         mode,
@@ -287,16 +332,16 @@ async fn occurrence_page(
     server: &mut AppServerSession,
     thread_id: &str,
     search_term: &str,
-    role: Option<ThreadSearchRole>,
+    filter: SavedOccurrenceFilter<'_>,
     direction: SortDirection,
     cursor: Option<String>,
     limit: u32,
 ) -> std::result::Result<ThreadSearchOccurrencesResponse, TypedRequestError> {
     let params = ThreadSearchOccurrencesParams {
         thread_id: thread_id.to_owned(),
-        turn_id: None,
         search_term: search_term.to_owned(),
-        role,
+        role: filter.role,
+        turn_id: filter.turn_id.map(str::to_owned),
         cursor,
         limit: Some(limit),
     };
@@ -312,14 +357,15 @@ async fn stream_pages(
     server: &mut AppServerSession,
     thread_id: &str,
     search_term: &str,
-    role: Option<ThreadSearchRole>,
+    filter: SavedOccurrenceFilter<'_>,
     direction: SortDirection,
     maximum: usize,
     mode: ThreadHistoryMode,
     mut visit: impl FnMut(ThreadSearchOccurrence) -> io::Result<ControlFlow<()>>,
 ) -> Result<usize> {
     let mut remaining = maximum;
-    let mut request_role = role;
+    let mut request_filter = filter;
+    let mut checked_turn = None;
     let mut filter_locally = false;
     let mut defer_images = true;
     let mut cursor = None;
@@ -334,7 +380,7 @@ async fn stream_pages(
             server,
             thread_id,
             search_term,
-            request_role,
+            request_filter,
             direction,
             cursor.clone(),
             limit,
@@ -342,9 +388,20 @@ async fn stream_pages(
         .await;
         let mut page = match response {
             Err(error)
-                if cursor.is_none() && request_role.is_some() && rejects_field(&error, "role") =>
+                if cursor.is_none()
+                    && request_filter.role.is_some()
+                    && rejects_field(&error, "role") =>
             {
-                request_role = None;
+                request_filter.role = None;
+                filter_locally = true;
+                continue;
+            }
+            Err(error)
+                if cursor.is_none()
+                    && request_filter.turn_id.is_some()
+                    && rejects_field(&error, "turnId") =>
+            {
+                request_filter.turn_id = None;
                 filter_locally = true;
                 continue;
             }
@@ -364,7 +421,26 @@ async fn stream_pages(
         for hit in &page.data {
             validate_occurrence(hit)?;
         }
-        if let Some(role) = role {
+        let confirmed = request_filter.confirmed(page.applied_turn_id.as_deref())?
+            && request_filter.turn_id == filter.turn_id;
+        if filter.turn_id.is_some() {
+            ensure!(
+                checked_turn.is_none_or(|previous| previous == confirmed),
+                "Turn filtering changed during pagination. Search again."
+            );
+            checked_turn = Some(confirmed);
+            if confirmed {
+                ensure!(
+                    page.data.iter().all(|hit| filter.matches_turn(hit)),
+                    "The server returned a message from a different turn."
+                );
+            } else {
+                // Older peers can ignore turnId. Their cursors advance over the whole conversation.
+                filter_locally = true;
+                page.data.retain(|hit| filter.matches_turn(hit));
+            }
+        }
+        if let Some(role) = filter.role {
             if page.data.iter().any(|hit| hit.role != Some(role)) {
                 // Keep requesting full pages when an older server filters only on the client.
                 filter_locally = true;
@@ -379,7 +455,7 @@ async fn stream_pages(
             }
         }
         for hit in page.data {
-            if role.is_some() && hit.role != role {
+            if filter.role.is_some() && hit.role != filter.role {
                 continue;
             }
             remaining -= 1;
@@ -399,7 +475,7 @@ async fn count_pages(
     server: &mut AppServerSession,
     thread_id: &str,
     search_term: &str,
-    role: Option<ThreadSearchRole>,
+    filter: SavedOccurrenceFilter<'_>,
     maximum: usize,
     mode: ThreadHistoryMode,
 ) -> Result<usize> {
@@ -407,7 +483,7 @@ async fn count_pages(
         server,
         thread_id,
         search_term,
-        role,
+        filter,
         SortDirection::Asc,
         maximum,
     )
@@ -419,7 +495,7 @@ async fn count_pages(
         server,
         thread_id,
         search_term,
-        role,
+        filter,
         SortDirection::Asc,
         maximum,
         mode,
@@ -432,7 +508,7 @@ async fn compact_pages(
     server: &mut AppServerSession,
     thread_id: &str,
     search_term: &str,
-    role: Option<ThreadSearchRole>,
+    filter: SavedOccurrenceFilter<'_>,
     direction: SortDirection,
     maximum: usize,
 ) -> Result<Option<(usize, Option<String>)>> {
@@ -443,9 +519,9 @@ async fn compact_pages(
         let limit = (maximum - count).min(250) as u32;
         let params = ThreadSearchOccurrencesParams {
             thread_id: thread_id.to_owned(),
-            turn_id: None,
             search_term: search_term.to_owned(),
-            role,
+            role: filter.role,
+            turn_id: filter.turn_id.map(str::to_owned),
             cursor,
             limit: Some(limit),
         };
@@ -463,11 +539,15 @@ async fn compact_pages(
             .request_typed::<ThreadSearchOccurrencesCountResponse>(request)
             .await
         {
-            Err(error) if search_unavailable(&error, role) => return Ok(None),
+            Err(error) if search_unavailable(&error, filter) => return Ok(None),
             result => {
                 result.wrap_err("Could not count message matches in the saved conversation.")?
             }
         };
+        if !filter.confirmed(page.applied_turn_id.as_deref())? {
+            // A count without a turn receipt can include other turns. Restart with identifiable rows.
+            return Ok(None);
+        }
         validate_page(
             page.count as usize,
             limit,
@@ -483,8 +563,10 @@ async fn compact_pages(
     Ok(Some((count, cursor)))
 }
 
-fn search_unavailable(error: &TypedRequestError, role: Option<ThreadSearchRole>) -> bool {
-    is_method_not_found(error) || (role.is_some() && rejects_field(error, "role"))
+fn search_unavailable(error: &TypedRequestError, filter: SavedOccurrenceFilter<'_>) -> bool {
+    is_method_not_found(error)
+        || (filter.role.is_some() && rejects_field(error, "role"))
+        || (filter.turn_id.is_some() && rejects_field(error, "turnId"))
 }
 
 fn validate_occurrence(hit: &ThreadSearchOccurrence) -> Result<()> {
@@ -518,9 +600,15 @@ fn validate_page(
 }
 
 fn rejects_field(error: &TypedRequestError, field: &str) -> bool {
-    matches!(error, TypedRequestError::Server { source, .. }
-        if matches!(source.code, -32600 | -32602)
-            && source.message.contains(&format!("unknown field `{field}`")))
+    let TypedRequestError::Server { source, .. } = error else {
+        return false;
+    };
+    let reason = source
+        .message
+        .split(", expected")
+        .next()
+        .unwrap_or_default();
+    matches!(source.code, -32600 | -32602) && reason.contains(&format!("unknown field `{field}`"))
 }
 
 /// Return the original UTF-8 byte range for the reported UTF-16 match offsets.
