@@ -364,7 +364,26 @@ ON CONFLICT(child_thread_id) DO NOTHING
         git_branch: Option<&str>,
         limit: usize,
     ) -> anyhow::Result<Option<Vec<PathBuf>>> {
-        if cwds.is_none() && git_branch.is_none() {
+        self.rollout_paths_for_search_with_window(
+            archived,
+            cwds,
+            git_branch,
+            Default::default(),
+            limit,
+        )
+        .await
+    }
+
+    /// Return a complete small catalog inventory within the requested update window.
+    pub async fn rollout_paths_for_search_with_window(
+        &self,
+        archived: bool,
+        cwds: Option<&[PathBuf]>,
+        git_branch: Option<&str>,
+        window: crate::ThreadUpdateWindow,
+        limit: usize,
+    ) -> anyhow::Result<Option<Vec<PathBuf>>> {
+        if cwds.is_none() && git_branch.is_none() && window.is_unbounded() {
             return Ok(None);
         }
         let mut query =
@@ -383,6 +402,9 @@ ON CONFLICT(child_thread_id) DO NOTHING
         }
         if let Some(branch) = git_branch {
             query.push(" AND git_branch = ").push_bind(branch);
+        }
+        if !window.is_unbounded() {
+            push_updated_filter(&mut query, window);
         }
         query
             .push(" LIMIT ")
@@ -3067,9 +3089,11 @@ mod tests {
         let ids: Vec<_> = (1..=times.len())
             .map(|n| ThreadId::from_u128(n as u128))
             .collect();
+        let mut paths = Vec::new();
         for (id, raw) in ids.iter().zip(times) {
             let meta = test_thread_metadata(&home, *id, home.clone());
             db.upsert_thread(&meta).await?;
+            paths.push(meta.rollout_path);
             sqlx::query("UPDATE threads SET updated_at_ms = ? WHERE id = ?")
                 .bind(raw)
                 .bind(id.to_string())
@@ -3086,6 +3110,18 @@ mod tests {
             (None, Some(i64::MIN), vec![]),
             (Some(t), Some(t), vec![]),
         ] {
+            let window = crate::ThreadUpdateWindow { since, before };
+            if !window.is_unbounded() {
+                let actual = db
+                    .rollout_paths_for_search_with_window(false, None, None, window, indices.len())
+                    .await?
+                    .expect("bounded inventory fits");
+                let expected = indices.iter().map(|&i| paths[i].clone());
+                assert_eq!(
+                    std::collections::BTreeSet::from_iter(actual),
+                    expected.collect(),
+                );
+            }
             for direction in [SortDirection::Asc, SortDirection::Desc] {
                 if direction == SortDirection::Desc {
                     indices.reverse();
@@ -3098,7 +3134,7 @@ mod tests {
                             1,
                             ThreadFilterOptions {
                                 git_branch: None,
-                                update_window: crate::ThreadUpdateWindow { since, before },
+                                update_window: window,
                                 included_thread_ids: None,
                                 archived_only: false,
                                 allowed_sources: &[],
