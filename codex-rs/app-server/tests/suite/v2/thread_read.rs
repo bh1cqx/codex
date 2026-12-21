@@ -816,6 +816,8 @@ async fn thread_search_occurrences_reads_paginated_projection() -> Result<()> {
     let request_id = mcp
         .send_thread_search_occurrences_request(ThreadSearchOccurrencesParams {
             thread_id: thread_id.to_string(),
+            case_sensitive: None,
+            whole_word: None,
             turn_id: None,
             search_term: "needle".to_string(),
             role: None,
@@ -856,6 +858,8 @@ async fn thread_search_occurrences_reads_paginated_projection() -> Result<()> {
     );
     let count_params = ThreadSearchOccurrencesParams {
         thread_id: thread_id.to_string(),
+        case_sensitive: None,
+        whole_word: None,
         turn_id: None,
         search_term: "needle".into(),
         role: None,
@@ -895,6 +899,8 @@ async fn thread_search_occurrences_reads_paginated_projection() -> Result<()> {
     let request_id = mcp
         .send_thread_search_occurrences_request(ThreadSearchOccurrencesParams {
             thread_id: thread_id.to_string(),
+            case_sensitive: None,
+            whole_word: None,
             turn_id: None,
             search_term: "needle".to_string(),
             role: None,
@@ -912,6 +918,8 @@ async fn thread_search_occurrences_reads_paginated_projection() -> Result<()> {
     let request_id = mcp
         .send_thread_search_occurrences_request(ThreadSearchOccurrencesParams {
             thread_id: thread_id.to_string(),
+            case_sensitive: None,
+            whole_word: None,
             turn_id: None,
             search_term: "needle".to_string(),
             role: None,
@@ -956,6 +964,8 @@ async fn thread_search_occurrences_reads_paginated_projection() -> Result<()> {
     let request_id = mcp
         .send_thread_search_occurrences_request(ThreadSearchOccurrencesParams {
             thread_id: thread_id.to_string(),
+            case_sensitive: None,
+            whole_word: None,
             turn_id: None,
             search_term: "needle".to_string(),
             role: Some(ThreadSearchRole::Assistant),
@@ -1062,6 +1072,58 @@ async fn thread_search_occurrences_reads_paginated_projection() -> Result<()> {
         }
     }
 
+    let exact_words = ThreadSearchOccurrencesParams {
+        case_sensitive: Some(true),
+        whole_word: Some(true),
+        search_term: "Needle".into(),
+        limit: Some(20),
+        ..reverse_params.clone()
+    };
+    for reverse in [false, true] {
+        let page: ThreadSearchOccurrencesResponse = mcp
+            .request(|request_id| {
+                if reverse {
+                    ClientRequest::ThreadSearchOccurrencesReverse {
+                        request_id,
+                        params: exact_words.clone(),
+                    }
+                } else {
+                    ClientRequest::ThreadSearchOccurrences {
+                        request_id,
+                        params: exact_words.clone(),
+                    }
+                }
+            })
+            .await?;
+        let count: ThreadSearchOccurrencesCountResponse = mcp
+            .request(|request_id| {
+                if reverse {
+                    ClientRequest::ThreadSearchOccurrencesReverseCount {
+                        request_id,
+                        params: exact_words.clone(),
+                    }
+                } else {
+                    ClientRequest::ThreadSearchOccurrencesCount {
+                        request_id,
+                        params: exact_words.clone(),
+                    }
+                }
+            })
+            .await?;
+        assert_eq!(
+            (page.applied_case_sensitive, page.applied_whole_word),
+            (Some(true), Some(true))
+        );
+        assert_eq!(
+            (count.applied_case_sensitive, count.applied_whole_word),
+            (Some(true), Some(true))
+        );
+        assert_eq!(count.count, 1);
+        assert_eq!(page.data.len(), 1);
+        assert_eq!(page.data[0].snippet_match_range.start, 0);
+        assert_eq!(page.next_cursor, count.next_cursor);
+    }
+
     for (term, expected_range) in [
         ("partial", 8..15),
         ("Σ", 4..5),
@@ -1074,6 +1136,8 @@ async fn thread_search_occurrences_reads_paginated_projection() -> Result<()> {
         let request_id = mcp
             .send_thread_search_occurrences_request(ThreadSearchOccurrencesParams {
                 thread_id: thread_id.to_string(),
+                case_sensitive: None,
+                whole_word: None,
                 turn_id: None,
                 search_term: term.to_string(),
                 role: (term == "partial").then_some(ThreadSearchRole::Assistant),
@@ -1136,6 +1200,8 @@ async fn thread_search_occurrences_reads_paginated_projection() -> Result<()> {
     let request_id = mcp
         .send_thread_search_occurrences_request(ThreadSearchOccurrencesParams {
             thread_id: forked_thread_id.clone(),
+            case_sensitive: None,
+            whole_word: None,
             turn_id: None,
             search_term: "needle".to_string(),
             role: None,
@@ -1155,6 +1221,8 @@ async fn thread_search_occurrences_reads_paginated_projection() -> Result<()> {
     let request_id = mcp
         .send_thread_search_occurrences_request(ThreadSearchOccurrencesParams {
             thread_id: forked_thread_id,
+            case_sensitive: None,
+            whole_word: None,
             turn_id: None,
             search_term: "needle".to_string(),
             role: None,

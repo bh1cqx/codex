@@ -339,6 +339,8 @@ async fn occurrence_page(
 ) -> std::result::Result<ThreadSearchOccurrencesResponse, TypedRequestError> {
     let params = ThreadSearchOccurrencesParams {
         thread_id: thread_id.to_owned(),
+        case_sensitive: None,
+        whole_word: None,
         search_term: search_term.to_owned(),
         role: filter.role,
         turn_id: filter.turn_id.map(str::to_owned),
@@ -519,6 +521,8 @@ async fn compact_pages(
         let limit = (maximum - count).min(250) as u32;
         let params = ThreadSearchOccurrencesParams {
             thread_id: thread_id.to_owned(),
+            case_sensitive: None,
+            whole_word: None,
             search_term: search_term.to_owned(),
             role: filter.role,
             turn_id: filter.turn_id.map(str::to_owned),
