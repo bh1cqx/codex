@@ -16,7 +16,7 @@ import {
   SESSION_COLORS,
   spawnedSessionParent,
   turnViewId,
-  withinUpdateRange,
+  withinSessionDateRange,
 } from "./daemon.js";
 
 const byId = (id) => document.getElementById(id);
@@ -3055,7 +3055,8 @@ export function installNavigator({
   const sortButton = byId("navigator-sort");
   const dateFilter = byId("navigator-date-filter"), dates = byId("navigator-dates");
   const since = byId("navigator-since"), before = byId("navigator-before");
-  const clearDates = byId("navigator-clear-dates");
+  const dateKind = byId("navigator-date-kind"), clearDates = byId("navigator-clear-dates");
+  const sinceLabel = byId("navigator-since-label"), beforeLabel = byId("navigator-before-label");
   let dateRange;
   const groupNeedsYou = byId("group-needs-you");
   const more = byId("navigator-more");
@@ -3452,7 +3453,7 @@ export function installNavigator({
         Boolean(destinationTab),
       );
       if (!valid()) return;
-      if (!thread || !withinUpdateRange(thread, dateRange) || (searchDirectory && thread.cwd !== searchDirectory) ||
+      if (!thread || !withinSessionDateRange(thread, dateRange) || (searchDirectory && thread.cwd !== searchDirectory) ||
           (searchBranch && recordedGitBranch(thread.gitInfo) !== searchBranch)) {
         const retry = status === "retry" || status === "unsupported";
         draw(
@@ -5028,7 +5029,7 @@ export function installNavigator({
   function linkInScope(link, thread) {
     if (!dateRange && !scope && !catalogLinkScope) return true;
     const parent = thread ?? client.catalogSessionById(link.main);
-    if (parent && !withinUpdateRange(parent, dateRange)) return false;
+    if (parent && !withinSessionDateRange(parent, dateRange)) return false;
     if (!scope && !catalogLinkScope) return true;
     return Boolean(
       parent &&
@@ -5211,7 +5212,7 @@ export function installNavigator({
     const search = { query, match, exactId };
     for (const thread of client.state.threads) {
       if (searchBranch && recordedGitBranch(thread.gitInfo) !== searchBranch) continue;
-      if (!withinUpdateRange(thread, dateRange)) continue;
+      if (!withinSessionDateRange(thread, dateRange)) continue;
       if ((thread.id === exactId && !confirmed) || (scope && sessionGroup(thread) !== scope)) continue;
       const metadata = match ? searchMetadata(thread, agentState) : undefined;
       if (query && !sessionQuestion(thread, match, client.state)) {
@@ -5263,7 +5264,7 @@ export function installNavigator({
         metadata.agentPath = finderAgentPath(thread, spawnedSessionParent(membership));
       }
     }
-    if (!withinUpdateRange(merged, dateRange) || (searchBranch && recordedGitBranch(merged.gitInfo) !== searchBranch)) return;
+    if (!withinSessionDateRange(merged, dateRange) || (searchBranch && recordedGitBranch(merged.gitInfo) !== searchBranch)) return;
     return sessionEntry(merged, search, metadata);
   }
 
@@ -5324,7 +5325,7 @@ export function installNavigator({
         );
         if (!activeSessionSearch(search)) return;
         search.checkedId = true;
-        if (lookup.thread && withinUpdateRange(lookup.thread, dateRange)) {
+        if (lookup.thread && withinSessionDateRange(lookup.thread, dateRange)) {
           const target = sessionEntry(lookup.thread, search);
           search.remoteExact = target;
           const rows = [
@@ -5515,12 +5516,11 @@ export function installNavigator({
     sortButton.hidden =
       mode !== "archived" &&
       (mode !== "sessions" || Boolean(scope || link) || (!query && !dateRange && !searchBranch));
-    if (dateRange?.updatedSince != null && dateRange.updatedBefore != null &&
-        dateRange.updatedSince >= dateRange.updatedBefore) {
+    if (dateRange && since.valueAsNumber >= before.valueAsNumber) {
       client.closeArchived();
       archiveOnline = client.state.connection === "connected";
       more.hidden = true;
-      draw([], dateRange.updatedSince === dateRange.updatedBefore
+      draw([], since.valueAsNumber === before.valueAsNumber
         ? "No sessions in this date range."
         : "Choose a start date on or before the end date.");
       return;
@@ -5887,7 +5887,7 @@ export function installNavigator({
   }
 
   function archiveSearchResult(thread, match, requestedId, byCreation) {
-    if (!withinUpdateRange(thread, dateRange)) return;
+    if (!withinSessionDateRange(thread, dateRange)) return;
     const title = threadTitle(thread);
     const row = {
       id: thread.id,
@@ -6090,6 +6090,7 @@ export function installNavigator({
     dateFilter.hidden = archive.hidden;
     dates.hidden = true;
     dateFilter.setAttribute("aria-expanded", "false");
+    dateKind.value = "updated";
     since.value = before.value = "";
     readDates();
     createInProject.hidden = mode !== "project";
@@ -6277,15 +6278,18 @@ export function installNavigator({
     dateFilter.setAttribute("aria-expanded", String(!dates.hidden));
   };
   function readDates() {
+    const created = dateKind.value === "created", label = created ? "Created" : "Updated";
     const start = since.valueAsNumber / 1000, end = before.valueAsNumber / 1000;
+    sinceLabel.textContent = label + " since (UTC)";
+    beforeLabel.textContent = label + " before (UTC)";
     dateRange = Number.isFinite(start) || Number.isFinite(end) ? {
-      ...(Number.isFinite(start) && { updatedSince: start }),
-      ...(Number.isFinite(end) && { updatedBefore: end }),
+      ...(Number.isFinite(start) && { [created ? "createdSince" : "updatedSince"]: start }),
+      ...(Number.isFinite(end) && { [created ? "createdBefore" : "updatedBefore"]: end }),
     } : undefined;
     dateFilter.toggleAttribute("data-active", Boolean(dateRange));
     dateFilter.textContent = dateRange ? "Dates set" : "Dates";
-    dateFilter.title = !dateRange ? "Filter by update date"
-      : [since.value && `Since ${since.value}`, before.value && `Before ${before.value}`]
+    dateFilter.title = !dateRange ? "Filter sessions by date"
+      : label + " " + [since.value && `since ${since.value}`, before.value && `before ${before.value}`]
           .filter(Boolean).join(" · ") + " (UTC)";
     before.setAttribute("aria-invalid", String(start > end));
   }
@@ -6293,7 +6297,7 @@ export function installNavigator({
     readDates();
     update();
   }
-  since.onchange = before.onchange = applyDates;
+  dateKind.onchange = since.onchange = before.onchange = applyDates;
   clearDates.onclick = () => {
     since.value = before.value = "";
     applyDates();
