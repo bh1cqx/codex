@@ -91,6 +91,85 @@ async fn model_picker_only_saves_new_thread_defaults_on_d() -> Result<()> {
 }
 
 #[tokio::test]
+async fn model_default_save_uses_explicit_unprofiled_multiline_file() -> Result<()> {
+    let (mut app, _events, _ops) = make_test_app_with_channels().await;
+    let base = app.config.codex_home.join("config.toml");
+    let selected = app.config.codex_home.join("multiline.config.toml");
+    let base_contents = "model = 'gpt-5.5'\n";
+    std::fs::write(&base, base_contents)?;
+    std::fs::write(&selected, "model_reasoning_effort = 'low'\n")?;
+    let overrides = LoaderOverrides {
+        user_config_path: Some(AbsolutePathBuf::from_absolute_path(&selected)?),
+        ..LoaderOverrides::without_managed_config_for_tests()
+    };
+    let server = Box::pin(crate::start_app_server_for_picker(
+        crate::backend_id::BackendId::new(),
+        &app.config,
+        &crate::AppServerTarget::Embedded,
+        Vec::new(),
+        overrides,
+        Arc::clone(&app.environment_manager),
+    ))
+    .await?;
+    let handle = server.request_handle();
+    let before = crate::config_update::read_effective_config_with_optional_layers(
+        &handle, /*cwd*/ None, /*include_layers*/ true,
+    )
+    .await?;
+    app.persist_default_model_selection(
+        handle.clone(),
+        "gpt-5.6-terra".into(),
+        Some(ReasoningEffortConfig::High),
+    )
+    .await;
+    let saved = std::fs::read_to_string(&selected)?;
+    let parsed: toml::Value = toml::from_str(&saved)?;
+    assert_eq!(parsed["model"].as_str(), Some("gpt-5.6-terra"));
+    assert_eq!(parsed["model_reasoning_effort"].as_str(), Some("high"));
+
+    let stale = crate::config_update::write_config_batch_to_user_layer(
+        &handle,
+        &crate::config_update::build_model_selection_edits(
+            "gpt-5.5",
+            Some(ReasoningEffortConfig::Low),
+        ),
+        &before,
+    )
+    .await?;
+    assert!(stale.is_none());
+    assert_eq!(std::fs::read_to_string(&selected)?, saved);
+    assert_eq!(std::fs::read_to_string(&base)?, base_contents);
+    server.shutdown().await?;
+    Ok(())
+}
+
+#[tokio::test]
+#[cfg(unix)]
+async fn model_default_save_preserves_a_linked_layout_file() -> Result<()> {
+    let (mut app, _events, _ops) = make_test_app_with_channels().await;
+    let base = app.config.codex_home.join("config.toml");
+    let layout = app.config.codex_home.join("multiline.config.toml");
+    std::fs::write(
+        &base,
+        "model = 'gpt-5.5'\n[tui]\nstatus_header = ['model']\n",
+    )?;
+    std::os::unix::fs::symlink(&base, &layout)?;
+    let server = Box::pin(crate::start_embedded_app_server_for_picker(&app.config)).await?;
+    app.persist_default_model_selection(
+        server.request_handle(),
+        "gpt-5.6-terra".into(),
+        Some(ReasoningEffortConfig::High),
+    )
+    .await;
+    let saved: toml::Value = toml::from_str(&std::fs::read_to_string(&base)?)?;
+    assert_eq!(saved["model"].as_str(), Some("gpt-5.6-terra"));
+    assert_eq!(saved["tui"]["status_header"][0].as_str(), Some("model"));
+    assert_eq!(std::fs::read_link(&layout)?.as_path(), base.as_path());
+    server.shutdown().await?;
+    Ok(())
+}
+
+#[tokio::test]
 async fn session_model_selection_preserves_defaults_and_updates_active_thread() -> Result<()> {
     for mode in [ModeKind::Default, ModeKind::Plan] {
         let (mut app, mut events, _ops) = make_test_app_with_channels().await;
@@ -934,7 +1013,7 @@ async fn model_default_saves_report_server_outcomes_and_target_server_profile() 
         let local_config_before = std::fs::read(&local_config_path).ok();
         let server_home = tempfile::tempdir()?;
         let base_path = server_home.path().join("config.toml");
-        let profile_path = server_home.path().join("work.config.toml");
+        let profile_path = server_home.path().join("multiline.config.toml");
         let endpoint = "https://server.example.test/v1";
         let base = format!("openai_base_url = '{endpoint}'\n");
         std::fs::write(&base_path, &base)?;
@@ -942,7 +1021,7 @@ async fn model_default_saves_report_server_outcomes_and_target_server_profile() 
         let mut loader_overrides = LoaderOverrides::without_managed_config_for_tests();
         loader_overrides.user_config_path =
             Some(AbsolutePathBuf::from_absolute_path(&profile_path)?);
-        loader_overrides.user_config_profile = Some("work".parse()?);
+        loader_overrides.user_config_profile = Some("multiline".parse()?);
         let overrides = if outcome == "overridden" {
             vec![
                 (
@@ -1572,5 +1651,108 @@ async fn cloud_environment_preference_falls_back_when_catalog_is_unavailable() -
 
     backends.shutdown().await?;
     worker.await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn guarded_model_save_rechecks_provider_and_versions_before_retry() -> Result<()> {
+    use codex_app_server_client::CloudClient;
+    use codex_app_server_protocol::ClientRequest;
+    use codex_app_server_protocol::JSONRPCErrorError;
+    use serde_json::json;
+
+    for change in ["none", "endpoint", "base-version", "layout-version"] {
+        let (client, mut commands, _events) = CloudClient::channel(4);
+        let server = AppServerSession::new(
+            crate::backend_id::BackendId::new(),
+            AppServerClient::Cloud(client),
+            crate::app_server_session::ThreadParamsMode::Remote,
+        );
+        let base = std::env::temp_dir()
+            .join("config.toml")
+            .display()
+            .to_string();
+        let layout = std::env::temp_dir()
+            .join("multiline.config.toml")
+            .display()
+            .to_string();
+        let original = json!({
+            "config": {
+                "model_provider": "example",
+                "model_providers": {
+                    "example": {"base_url": "https://one.example.test/v1"}
+                }
+            },
+            "layers": [
+                {"name": {"type": "user", "file": layout}, "version": "layout-v1"},
+                {"name": {"type": "user", "file": base}, "version": "base-v1"}
+            ]
+        });
+        let handle = server.request_handle();
+        let source = serde_json::from_value(original.clone())?;
+        let edits = crate::config_update::build_model_selection_edits(
+            "shared",
+            Some(ReasoningEffortConfig::High),
+        );
+        let write =
+            crate::config_update::write_config_batch_to_user_layer(&handle, &edits, &source);
+        let peer = async {
+            let first = commands.recv().await.unwrap();
+            let CloudOperation::Request(request) = first.operation else {
+                panic!("expected batch write")
+            };
+            let ClientRequest::ConfigBatchWrite { params, .. } = *request else {
+                panic!("expected batch write")
+            };
+            assert_eq!(params.file_path.as_deref(), Some(base.as_str()));
+            assert_eq!(params.expected_version.as_deref(), Some("base-v1"));
+            first
+                .response
+                .send(Ok(Err(JSONRPCErrorError {
+                    code: -32600,
+                    message: "Only writes to the user config are allowed".into(),
+                    data: Some(json!({"config_write_error_code": "configLayerReadonly"})),
+                })))
+                .unwrap();
+            let reread = commands.recv().await.unwrap();
+            let CloudOperation::Request(request) = reread.operation else {
+                panic!("expected config read")
+            };
+            let ClientRequest::ConfigRead { params, .. } = *request else {
+                panic!("expected config read")
+            };
+            assert!(params.cwd.is_none() && params.include_layers);
+            let mut current = original;
+            match change {
+                "endpoint" => {
+                    current["config"]["model_providers"]["example"]["base_url"] =
+                        "https://two.example.test/v1".into()
+                }
+                "base-version" => current["layers"][1]["version"] = "base-v2".into(),
+                "layout-version" => current["layers"][0]["version"] = "layout-v2".into(),
+                _ => {}
+            }
+            reread.response.send(Ok(Ok(current))).unwrap();
+            if change == "none" {
+                let second = commands.recv().await.unwrap();
+                let CloudOperation::Request(request) = second.operation else {
+                    panic!("expected batch write")
+                };
+                let ClientRequest::ConfigBatchWrite { params, .. } = *request else {
+                    panic!("expected batch write")
+                };
+                assert_eq!(params.file_path.as_deref(), Some(layout.as_str()));
+                assert_eq!(params.expected_version.as_deref(), Some("layout-v1"));
+                let result = json!({"status": "ok", "version": "layout-v2", "filePath": layout});
+                second.response.send(Ok(Ok(result))).unwrap();
+            }
+        };
+        let (reply, ()) = tokio::time::timeout(std::time::Duration::from_secs(10), async {
+            tokio::join!(write, peer)
+        })
+        .await?;
+        assert_eq!(reply?.is_some(), change == "none");
+        assert!(commands.try_recv().is_err());
+    }
     Ok(())
 }
