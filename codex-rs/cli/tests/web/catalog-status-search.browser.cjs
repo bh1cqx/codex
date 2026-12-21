@@ -70,7 +70,7 @@ async function verify(browser, phone) {
     await fixture([], ({ id, method, params, peer }) => {
       socket = peer;
       const send = (result) => peer.send(JSON.stringify({ id, result }));
-      if (method === "initialize") send({ userAgent: "codex/0.174.0" });
+      if (method === "initialize") send({ webCatalogOccurrenceSearch: true, userAgent: "codex/0.174.0" });
       else if (method === "thread/list") {
         if (params.searchTerm) searches.push(params.searchTerm);
         const data =
