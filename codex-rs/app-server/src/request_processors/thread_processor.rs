@@ -7225,7 +7225,9 @@ fn project_turn_error(turn: &mut Turn, projection: TurnErrorProjection<'_>) {
     let keep = match projection {
         TurnErrorProjection::All => true,
         TurnErrorProjection::Omit => false,
-        TurnErrorProjection::Matching(filter) => filter.matches(&turn.status, turn.started_at),
+        TurnErrorProjection::Matching(filter) => {
+            filter.matches(&turn.status, turn.started_at, turn.duration_ms)
+        }
     };
     if !keep {
         turn.error = None;
