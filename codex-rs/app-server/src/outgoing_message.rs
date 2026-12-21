@@ -108,7 +108,9 @@ impl RequestContext {
                 | "userVerification/delete"
                 | "userVerification/verify" => RequestCancellationScope::UserVerification,
                 "thread/sample" => RequestCancellationScope::ThreadSample,
-                "thread/search" => RequestCancellationScope::ThreadSearch,
+                "thread/search" | "thread/search/savedIds" => {
+                    RequestCancellationScope::ThreadSearch
+                }
                 "thread/search/stream" => RequestCancellationScope::ThreadSearchStream,
                 _ => RequestCancellationScope::Unavailable,
             },
