@@ -27,6 +27,7 @@ use codex_app_server_protocol::Turn;
 use codex_app_server_protocol::TurnItemsView;
 use codex_app_server_protocol::TurnStatus;
 use codex_protocol::ThreadId;
+use codex_thread_store::TurnErrorProjection;
 use codex_utils_home_dir::find_codex_home;
 use color_eyre::eyre::Result;
 use color_eyre::eyre::WrapErr;
@@ -268,7 +269,7 @@ async fn selected_cursor(
     revision: Option<&str>,
 ) -> Result<String> {
     let selected: ThreadTurnsListPage<Vec<Turn>> = server
-        .read_saved_turn_page(id, start, 1, direction, mode, /*omit_errors*/ true)
+        .read_saved_turn_page(id, start, 1, direction, mode, TurnErrorProjection::Omit)
         .await?;
     let [turn] = <[_; 1]>::try_from(selected.data).map_err(|_| eyre!(CHANGED))?;
     ensure!(
