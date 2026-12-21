@@ -457,9 +457,16 @@ const client = createAgentClient({
   },
   pinnedSectionId: document.querySelector('meta[name="codex-pinned-section"]')
     .content,
-  canRestart: () => !accountResetting && !draftScope.pending && !sending.size && !catalogPreview &&
-    !pendingLinkedTab && !composerEdit && !filePicker && !client.recentArchive &&
-    !document.querySelector("dialog[open], form[data-unsent-response]"),
+  restartUiBlocker() {
+    if (document.querySelector("dialog[open]")) return "dialog";
+    if (document.querySelector("form[data-unsent-response]")) return "answer";
+    if (filePicker) return "file";
+    if (composerEdit) return "edit";
+    if (client.recentArchive) return "archive";
+    if (accountResetting || draftScope.pending || sending.size || catalogPreview || pendingLinkedTab)
+      return "session";
+    return "";
+  },
   beforeDisconnect(current) {
     filePreview.disconnect();
     decisionInbox.clearDrafts();
@@ -6098,6 +6105,7 @@ function reserveLinkedSessionTab(restoreResultFocus) {
     finish(url) {
       if (pendingLinkedTab !== this) return;
       pendingLinkedTab = null;
+      recheckRestart();
       if (!stillWaiting()) return;
       if (!url) {
         tab.close();
@@ -14700,6 +14708,7 @@ function recallWritable(id) {
 }
 function clearComposerEdit() {
   composerEdit = null;
+  recheckRestart();
   undoComposerEdit.hidden = true;
 }
 function applyComposerEdit(edit, undo) {
@@ -15214,6 +15223,7 @@ async function chooseOption(completeOnly) {
       .catch(showError)
       .finally(() => {
         sending.delete(id);
+        recheckRestart();
         composerState();
       });
   } else if (context.manual) {
@@ -17265,12 +17275,14 @@ function chooseImages(replacementId) {
 $("attach-image").onclick = () => chooseImages();
 $("image-files").oncancel = () => {
   filePicker = null;
+  recheckRestart();
 };
 $("image-files").onchange = (event) => {
   const files = Array.from(event.target.files);
   event.target.value = "";
   const target = filePicker;
   filePicker = null;
+  recheckRestart();
   if (!target || (target.threadId === selected && target.account === state.catalogAccount))
     addImages(files, target?.replacementId);
   else
@@ -17695,6 +17707,7 @@ $("composer").onsubmit = async (event) => {
     showError(error);
   } finally {
     sending.delete(id);
+    recheckRestart();
     composerState();
   }
 };
@@ -22698,12 +22711,58 @@ function showWindowStatus(message) {
   $("navigator").close();
 }
 
+const restartMessages = {
+  turn: "Web update pending. This tab stays connected while the turn may need your approval.",
+  request: "Web update pending. This tab stays connected for the pending request.",
+  queue: "Web update pending. This tab stays connected while messages are queued.",
+  dialog: "Web update pending. Finish here and close this dialog to continue.",
+  answer: "Web update pending. This tab is keeping your unsubmitted answer.",
+  file: "Web update pending. Finish choosing files to continue.",
+  edit: "Web update pending. Finish editing your message to continue.",
+  archive: "Web update pending. Undo is still available for the archived session.",
+  session: "Web update pending. Waiting for this tab to finish its work.",
+};
+const restartNotice = $("web-restart-waiting");
+const restartNoticeHome = restartNotice.previousElementSibling;
+function recheckRestart() {
+  if (!state?.restartWaiting) return;
+  queueMicrotask(() => {
+    client.recheckRestart();
+    schedule();
+  });
+}
+function showRestartStatus() {
+  if (!state.restartWaiting) {
+    restartNotice.hidden = true;
+    if (restartNotice.previousElementSibling !== restartNoticeHome) restartNoticeHome.after(restartNotice);
+    return;
+  }
+  const dialog = document.activeElement?.closest("dialog[open]") ??
+    [...document.querySelectorAll("dialog:modal")].at(-1) ?? document.querySelector("dialog[open]");
+  const message = restartMessages[dialog ? "dialog" : state.restartWaiting];
+  if (dialog) {
+    if (restartNotice.parentElement !== dialog) {
+      dialog.prepend(restartNotice);
+      dialog.addEventListener("close", recheckRestart, { once: true });
+    }
+  } else if (!state.selectedId) {
+    if (restartNotice.nextElementSibling !== $("workspace")) $("workspace").before(restartNotice);
+  } else if (restartNotice.previousElementSibling !== restartNoticeHome) {
+    restartNoticeHome.after(restartNotice);
+  }
+  if (restartNotice.textContent !== message) restartNotice.textContent = message;
+  restartNotice.hidden = false;
+}
+for (const type of ["toggle", "input", "change", "cancel"])
+  document.addEventListener(type, recheckRestart, true);
+
 function render() {
   browserStatusLine.sync();
   frame = 0;
   scheduleSlackPicker();
   if (!state || accountResetting) return;
-  $("web-restart-waiting").hidden = !state.restartWaiting;
+  client.recheckRestart();
+  showRestartStatus();
   if (draftScope.pending) {
     $("connection").dataset.state = state.connection;
     return;
