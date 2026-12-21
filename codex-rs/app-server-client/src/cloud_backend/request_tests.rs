@@ -39,7 +39,7 @@ async fn cloud_turn_headers_omit_recorded_errors_only_on_request() -> Result<()>
             .insert_header("grpc-status", "0")
             .set_body_raw(frame, "application/grpc"),
     )
-    .expect(9)
+    .expect(11)
     .mount(&server)
     .await;
     let native = cloud::Client::new(
@@ -80,6 +80,12 @@ async fn cloud_turn_headers_omit_recorded_errors_only_on_request() -> Result<()>
         (json!({"minDurationMs":10}), false, [true, true, false]),
         (json!({"minDurationMs":11}), false, [false, true, false]),
         (json!({"minDurationMs":12}), false, [false, false, false]),
+        (json!({"maxDurationMs":10}), false, [true, false, false]),
+        (
+            json!({"minDurationMs":11, "maxDurationMs":11}),
+            false,
+            [false, true, false],
+        ),
         (
             json!({"statuses":["failed"], "minDurationMs":10}),
             true,
