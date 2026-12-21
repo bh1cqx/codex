@@ -7,6 +7,7 @@ use super::show_raw_reasoning;
 use super::turn_at_cursor;
 use crate::app::transcript_export::render_saved_transcript_range;
 use crate::app_server_session::AppServerSession;
+use crate::app_server_session::TurnPageQuery;
 use crate::app_server_session::is_method_not_found;
 use crate::named_session_lookup::read_saved_session;
 use crate::session_archive_commands::SessionArchiveCommandOptions;
@@ -33,6 +34,7 @@ use color_eyre::eyre::Result;
 use color_eyre::eyre::WrapErr;
 use color_eyre::eyre::ensure;
 use color_eyre::eyre::eyre;
+use std::collections::HashSet;
 use std::num::NonZeroUsize;
 use std::ops::ControlFlow;
 
@@ -186,13 +188,13 @@ async fn numbered_header(
         &mut output,
     )
     .await?;
-    let (cursor, offset, anchor, revision) = match result {
+    let (cursor, prefix, anchor, revision) = match result {
         TurnRead::Stopped {
             page_cursor,
-            index,
+            prefix,
             anchor,
             revision,
-        } => (page_cursor, index, anchor, revision),
+        } => (page_cursor, prefix, anchor, revision),
         TurnRead::Complete { revision } => {
             ensure!(revision.as_deref() == expected_revision, CHANGED);
             return Ok(None);
@@ -207,26 +209,11 @@ async fn numbered_header(
             anchor
         }
         None => {
-            let start = cursor_after_headers(
-                server,
-                id,
-                mode,
-                direction,
-                cursor,
-                offset,
-                revision.as_deref(),
-            )
-            .await?;
-            selected_cursor(
-                server,
-                id,
-                direction,
-                mode,
-                start,
-                &row,
-                revision.as_deref(),
-            )
-            .await?
+            let query = filter.page_query(direction);
+            let start =
+                cursor_after_headers(server, id, mode, query, cursor, prefix, revision.as_deref())
+                    .await?;
+            selected_cursor(server, id, query, mode, start, &row, revision.as_deref()).await?
         }
     };
     Ok(Some((row, anchor)))
@@ -262,37 +249,51 @@ impl SavedTurnRow {
 async fn selected_cursor(
     server: &mut AppServerSession,
     id: ThreadId,
-    direction: SortDirection,
+    query: TurnPageQuery,
     mode: ThreadHistoryMode,
-    start: Option<String>,
+    mut start: Option<String>,
     row: &SavedTurnRow,
     revision: Option<&str>,
 ) -> Result<String> {
-    let selected: ThreadTurnsListPage<Vec<Turn>> = server
-        .read_saved_turn_page(id, start, 1, direction, mode, TurnErrorProjection::Omit)
-        .await?;
-    let [turn] = <[_; 1]>::try_from(selected.data).map_err(|_| eyre!(CHANGED))?;
-    ensure!(
-        selected.items_revision.as_deref() == revision && row.matches(&turn),
-        CHANGED
-    );
-    selected
-        .backwards_cursor
-        .filter(|s| !s.is_empty())
-        .ok_or_else(|| eyre!("The server did not return a saved turn cursor."))
+    let mut seen: HashSet<_> = start.iter().cloned().collect();
+    loop {
+        let selected: ThreadTurnsListPage<Vec<Turn>> = server
+            .read_saved_turn_page(id, start, 1, query, mode, TurnErrorProjection::Omit)
+            .await?;
+        let [turn] = <[_; 1]>::try_from(selected.data).map_err(|_| eyre!(CHANGED))?;
+        ensure!(selected.items_revision.as_deref() == revision, CHANGED);
+        if query.matches_start(turn.started_at) {
+            ensure!(row.matches(&turn), CHANGED);
+            return selected
+                .backwards_cursor
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| eyre!("The server did not return a saved turn cursor."));
+        }
+        let next = selected
+            .next_cursor
+            .filter(|s| !s.is_empty() && seen.insert(s.clone()))
+            .ok_or_else(|| eyre!(CHANGED))?;
+        start = Some(next);
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::app_server_session::ThreadParamsMode;
-    use codex_app_server_client::{AppServerClient, CloudClient, CloudOperation};
+    use codex_app_server_client::AppServerClient;
+    use codex_app_server_client::CloudClient;
+    use codex_app_server_client::CloudOperation;
     use codex_app_server_protocol::ClientRequest;
-    use serde_json::{Value, json};
+    use serde_json::Value;
+    use serde_json::json;
 
     #[derive(Clone, Copy, PartialEq)]
     enum Change {
         None,
+        IgnoresWindow,
+        WideWindowsOnly,
+        NarrowWindowsOnly,
         BoundaryRevision,
         BodyRevision,
         FilteredOrder,
@@ -331,6 +332,24 @@ mod tests {
         for (direction, same_build, change, expected) in [
             (SortDirection::Asc, true, Change::None, "Second reply."),
             (SortDirection::Desc, true, Change::None, "First reply."),
+            (
+                SortDirection::Asc,
+                true,
+                Change::IgnoresWindow,
+                "Second reply.",
+            ),
+            (
+                SortDirection::Asc,
+                true,
+                Change::WideWindowsOnly,
+                "Second reply.",
+            ),
+            (
+                SortDirection::Desc,
+                true,
+                Change::NarrowWindowsOnly,
+                "First reply.",
+            ),
             (SortDirection::Desc, false, Change::None, "First reply."),
             (SortDirection::Asc, true, Change::BoundaryRevision, ""),
             (SortDirection::Asc, true, Change::BodyRevision, ""),
@@ -380,6 +399,20 @@ mod tests {
                 row["startedAt"] = json!(1);
                 row["durationMs"] = json!(1000);
             }
+            rows.insert(3, row("undated", "completed", json!([])));
+            if change == Change::IgnoresWindow {
+                rows.splice(
+                    2..2,
+                    (0..80).map(|_| row("undated", "completed", json!([]))),
+                );
+            }
+            let unchanged = matches!(
+                change,
+                Change::None
+                    | Change::IgnoresWindow
+                    | Change::WideWindowsOnly
+                    | Change::NarrowWindowsOnly
+            );
             let (client, mut requests, _events) = CloudClient::channel(1);
             let mut server = AppServerSession::new(
                 crate::backend_id::BackendId::new(),
@@ -387,6 +420,8 @@ mod tests {
                 ThreadParamsMode::Remote,
             );
             let worker = tokio::spawn(async move {
+                let mut saw_window = false;
+                let mut header_reads = 0;
                 let mut full_read = false;
                 let mut boundary_reads = 0;
                 let mut read_contents = false;
@@ -411,22 +446,43 @@ mod tests {
                                 .as_deref()
                                 .map(|s| s.split_once('-').unwrap().1.parse::<usize>().unwrap())
                                 .unwrap_or(if asc { 0 } else { rows.len() - 1 });
-                            let ordered: Vec<_> = if asc {
+                            let mut ordered: Vec<_> = if asc {
                                 (start..rows.len()).collect()
                             } else {
                                 (0..=start).rev().collect()
                             };
-                            let mut len = ordered.len().min(params.limit.unwrap() as usize);
-                            // Replaying the header prefix can require several shorter pages.
-                            if change == Change::None
-                                && params.items_view == Some(TurnItemsView::NotLoaded)
-                                && params.limit == Some(3)
-                            {
-                                len = 1;
-                            }
-                            assert!(len > 0);
                             let view = params.items_view.unwrap();
-                            let latest = !asc && params.cursor.is_none() && params.limit == Some(1);
+                            if view == TurnItemsView::NotLoaded {
+                                header_reads += 1;
+                            }
+                            let latest = !asc
+                                && params.cursor.is_none()
+                                && params.limit == Some(1)
+                                && params.started_at_range.is_none();
+                            if let Some(range) = params.started_at_range {
+                                assert_eq!(view, TurnItemsView::NotLoaded);
+                                assert_eq!((range.since, range.before), (Some(1), Some(2)));
+                                saw_window = true;
+                                let apply_window = match change {
+                                    Change::IgnoresWindow => false,
+                                    Change::WideWindowsOnly => params.limit.unwrap() > 2,
+                                    Change::NarrowWindowsOnly => params.limit.unwrap() <= 2,
+                                    _ => true,
+                                };
+                                if apply_window {
+                                    ordered
+                                        .retain(|&i| range.matches(rows[i]["startedAt"].as_i64()));
+                                }
+                            }
+                            let mut len = ordered.len().min(params.limit.unwrap() as usize);
+                            // Replaying the prefix from its physical anchor takes two shorter pages.
+                            if change == Change::None
+                                && view == TurnItemsView::NotLoaded
+                                && params.cursor.is_some()
+                                && params.limit == Some(2)
+                            {
+                                len = len.min(1);
+                            }
                             let data: Vec<_> = ordered[..len]
                                 .iter()
                                 .map(|&i| {
@@ -468,16 +524,29 @@ mod tests {
                                 | Change::LiveOutcome
                                 | Change::LatestOutcome
                                 | Change::EmptyScanRevision => Some("one"),
-                                Change::None | Change::FilteredOrder => None,
+                                Change::None
+                                | Change::IgnoresWindow
+                                | Change::WideWindowsOnly
+                                | Change::NarrowWindowsOnly
+                                | Change::FilteredOrder => None,
                             };
+                            let next = (len < ordered.len()).then(|| {
+                                let last = ordered[len - 1];
+                                format!("next-{}", if asc { last + 1 } else { last - 1 })
+                            });
                             json!({"data":data,"hasReviewHistory":null,"itemsRevision":revision,
-                                "backwardsCursor":format!("at-{start}"),"nextCursor":ordered.get(len).map(|i|format!("next-{i}"))})
+                                "backwardsCursor":ordered.first().map(|i|format!("at-{i}")),"nextCursor":next})
                         }
                         _ => panic!("unexpected export RPC"),
                     };
                     req.response.send(Ok(Ok(result))).unwrap();
                 }
                 assert_eq!(full_read, !same_build);
+                assert_eq!(saw_window, same_build);
+                if change == Change::IgnoresWindow {
+                    // Two ordinal scans take three header reads each, plus two boundaries and a body anchor.
+                    assert_eq!(header_reads, 9);
+                }
             });
             let result = export_numbered(
                 &mut server,
@@ -501,7 +570,7 @@ mod tests {
             )
             .await;
             drop(server);
-            if change != Change::None {
+            if !unchanged {
                 assert!(result.unwrap_err().to_string().contains("changed"));
             } else {
                 let markdown = result?;
@@ -559,9 +628,12 @@ mod tests {
                 &mut server,
                 id,
                 ThreadHistoryMode::Paginated,
-                SortDirection::Asc,
+                SortDirection::Asc.into(),
                 Some("first".into()),
-                2,
+                crate::session_turn_command::TurnPagePrefix {
+                    raw: 2,
+                    in_range: 2,
+                },
                 Some("stable"),
             )
             .await;
