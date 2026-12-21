@@ -1369,6 +1369,7 @@ export function installDiffPanel({
     findHits = [];
     incompleteFind = skippedRaw = limitedFind = false;
     const lineTypes = findLineTypes[findLines.value];
+    let oldPatchStart = -1;
     if (term && diff) {
       const visitMatches = compileLiteralSearch(term, {
         caseSensitive: findCase.checked,
@@ -1382,6 +1383,8 @@ export function installDiffPanel({
       const perFile = findFiles.checked;
       search: for (const path of paths) {
         for (const model of filesByPath.get(path)?.models ?? []) {
+          // Keep the patch's position even if the filter skips all its lines.
+          if (model === old?.model) oldPatchStart = findHits.length;
           const { text, lines } = model.patch;
           if (
             !text ||
@@ -1428,7 +1431,7 @@ export function installDiffPanel({
     if (!old) return;
     const previousLine = old.model.patch.lines?.[old.lineIndex];
     const oldEnd = old.offset + old.length;
-    findIndex = Math.max(0, findHits.findIndex((item) => {
+    const retained = findHits.findIndex((item) => {
       if (findFiles.checked) return item.path === old.path;
       const end = item.offset + item.length;
       const containsOld = item.offset <= old.offset && end >= oldEnd;
@@ -1441,7 +1444,20 @@ export function installDiffPanel({
       return (previousLine.oldLine != null || previousLine.newLine != null) &&
         line?.text === previousLine.text && line.type === previousLine.type &&
         line.oldLine === previousLine.oldLine && line.newLine === previousLine.newLine;
-    }));
+    });
+    if (retained >= 0) {
+      findIndex = retained;
+      return;
+    }
+    if (oldPatchStart < 0) return;
+    for (let i = oldPatchStart; i < findHits.length; i++) {
+      const hit = findHits[i];
+      if (hit.model !== old.model || hit.lineIndex > old.lineIndex ||
+          (hit.lineIndex === old.lineIndex && hit.offset >= old.offset)) {
+        findIndex = i;
+        return;
+      }
+    }
   }
   function paintFind(reveal) {
     if (findForm.hidden) return;
