@@ -163,13 +163,13 @@ async fn numbered_header(
     let mut output = TurnOutput {
         filter,
         remaining: ordinal.get(),
-        visit: |row| {
+        visit: |row, _| {
             selected = Some(row);
             Ok(ControlFlow::Continue(()))
         },
     };
     // Earlier legacy builds use a single snapshot before this paged path is entered.
-    let result = read_pages(
+    let result = read_pages::<serde::de::IgnoredAny>(
         server,
         id,
         direction,
