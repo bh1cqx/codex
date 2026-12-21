@@ -20,6 +20,7 @@ use codex_app_server_protocol::ThreadItemEntry;
 use codex_app_server_protocol::ThreadItemsReadParams;
 use codex_app_server_protocol::ThreadItemsReadResponse;
 use codex_app_server_protocol::ThreadSearchOccurrence;
+use codex_app_server_protocol::ThreadSearchOccurrencesCountResponse;
 use codex_app_server_protocol::ThreadSearchOccurrencesParams;
 use codex_app_server_protocol::ThreadSearchOccurrencesResponse;
 use codex_app_server_protocol::ThreadSearchRole;
@@ -48,6 +49,27 @@ pub async fn visit_saved_occurrences(
         limit.unwrap_or(usize::MAX),
         thread.history_mode,
         visit,
+    )
+    .await
+    .map(|_| ())
+}
+
+/// Count visible message occurrences without requesting their excerpts on supporting servers.
+pub async fn count_saved_occurrences(
+    target: &str,
+    search_term: &str,
+    role: Option<ThreadSearchRole>,
+    limit: Option<usize>,
+    options: SessionArchiveCommandOptions,
+) -> Result<usize> {
+    let (mut server, thread) = open_search(target, search_term, options).await?;
+    count_pages(
+        &mut server,
+        &thread.id,
+        search_term,
+        role,
+        limit.unwrap_or(usize::MAX),
+        thread.history_mode,
     )
     .await
 }
@@ -123,10 +145,11 @@ async fn read_pages(
     thread_id: &str,
     search_term: &str,
     role: Option<ThreadSearchRole>,
-    mut remaining: usize,
+    maximum: usize,
     mode: ThreadHistoryMode,
     mut visit: impl FnMut(ThreadSearchOccurrence) -> io::Result<ControlFlow<()>>,
-) -> Result<()> {
+) -> Result<usize> {
+    let mut remaining = maximum;
     let mut request_role = role;
     let mut filter_locally = false;
     let mut defer_images = true;
@@ -168,16 +191,12 @@ async fn read_pages(
             }
             result => result.wrap_err("Could not search the saved conversation.")?,
         };
-        ensure!(
-            page.data.len() <= limit as usize,
-            "The server returned more message matches than requested."
-        );
-        if let Some(next) = &page.next_cursor {
-            ensure!(
-                !next.is_empty() && !page.data.is_empty() && seen.insert(next.clone()),
-                "The server returned an invalid or repeated message search cursor."
-            );
-        }
+        validate_page(
+            page.data.len(),
+            limit,
+            page.next_cursor.as_deref(),
+            &mut seen,
+        )?;
         for hit in &page.data {
             ensure!(
                 !hit.turn_id.is_empty()
@@ -207,13 +226,90 @@ async fn read_pages(
             }
             remaining -= 1;
             if visit(hit)?.is_break() || remaining == 0 {
-                return Ok(());
+                return Ok(maximum - remaining);
             }
         }
         cursor = page.next_cursor;
         if cursor.is_none() {
             break;
         }
+    }
+    Ok(maximum - remaining)
+}
+
+async fn count_pages(
+    server: &mut AppServerSession,
+    thread_id: &str,
+    search_term: &str,
+    role: Option<ThreadSearchRole>,
+    maximum: usize,
+    mode: ThreadHistoryMode,
+) -> Result<usize> {
+    let mut count = 0;
+    let mut cursor = None;
+    let mut seen = HashSet::new();
+    while count < maximum {
+        let limit = (maximum - count).min(250) as u32;
+        let response = server
+            .request_handle()
+            .request_typed::<ThreadSearchOccurrencesCountResponse>(
+                ClientRequest::ThreadSearchOccurrencesCount {
+                    request_id: server.next_request_id(),
+                    params: ThreadSearchOccurrencesParams {
+                        thread_id: thread_id.to_owned(),
+                        search_term: search_term.to_owned(),
+                        role,
+                        cursor: cursor.clone(),
+                        limit: Some(limit),
+                    },
+                },
+            )
+            .await;
+        let page = match response {
+            Err(error)
+                if is_method_not_found(&error)
+                    || (role.is_some() && rejects_field(&error, "role")) =>
+            {
+                // Replay with the listing method's own cursor and author checks.
+                return read_pages(server, thread_id, search_term, role, maximum, mode, |_| {
+                    Ok(ControlFlow::Continue(()))
+                })
+                .await;
+            }
+            result => {
+                result.wrap_err("Could not count message matches in the saved conversation.")?
+            }
+        };
+        validate_page(
+            page.count as usize,
+            limit,
+            page.next_cursor.as_deref(),
+            &mut seen,
+        )?;
+        count += page.count as usize;
+        cursor = page.next_cursor;
+        if cursor.is_none() {
+            break;
+        }
+    }
+    Ok(count)
+}
+
+fn validate_page(
+    matches: usize,
+    limit: u32,
+    next_cursor: Option<&str>,
+    seen: &mut HashSet<String>,
+) -> Result<()> {
+    ensure!(
+        matches <= limit as usize,
+        "The server returned more message matches than requested."
+    );
+    if let Some(next) = next_cursor {
+        ensure!(
+            matches > 0 && !next.is_empty() && seen.insert(next.to_owned()),
+            "The server returned an invalid or repeated message search cursor."
+        );
     }
     Ok(())
 }
