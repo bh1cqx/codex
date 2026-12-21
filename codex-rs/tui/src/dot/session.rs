@@ -65,6 +65,7 @@ pub(crate) async fn resolve(server: &AppServerRequestHandle, id: ThreadId) -> Li
                         thread_id: id.to_string(),
                         defer_images: false,
                         omit_audio_data: false,
+                        omit_errors: false,
                         limit: Some(1),
                         cursor: None,
                         sort_direction: None,
