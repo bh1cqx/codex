@@ -766,6 +766,7 @@ async fn turn_ids_from_cursor(
                 omit_audio_data: false,
                 omit_errors: false,
                 error_filter: None,
+                started_at_range: None,
                 cursor,
                 limit: None,
                 sort_direction,
