@@ -1317,13 +1317,21 @@ pub(crate) async fn apply_bespoke_event_handling(
             }
         }
         EventMsg::TurnDiff(turn_diff_event) => {
-            handle_turn_diff(conversation_id, &event_turn_id, turn_diff_event, &outgoing).await;
+            handle_turn_diff(
+                conversation_id,
+                &event_turn_id,
+                turn_diff_event,
+                &thread_state,
+                &outgoing,
+            )
+            .await;
         }
         EventMsg::PlanUpdate(plan_update_event) => {
             handle_turn_plan_update(
                 conversation_id,
                 &event_turn_id,
                 plan_update_event,
+                &thread_state,
                 &outgoing,
             )
             .await;
@@ -1381,6 +1389,7 @@ async fn handle_turn_diff(
     conversation_id: ThreadId,
     event_turn_id: &str,
     turn_diff_event: TurnDiffEvent,
+    thread_state: &Arc<Mutex<ThreadState>>,
     outgoing: &ThreadScopedOutgoingMessageSender,
 ) {
     let notification = TurnDiffUpdatedNotification {
@@ -1388,15 +1397,19 @@ async fn handle_turn_diff(
         turn_id: event_turn_id.to_string(),
         diff: turn_diff_event.unified_diff,
     };
-    outgoing
-        .send_server_notification(ServerNotification::TurnDiffUpdated(notification))
-        .await;
+    track_and_send_thread_notification(
+        thread_state,
+        outgoing,
+        ServerNotification::TurnDiffUpdated(notification),
+    )
+    .await;
 }
 
 async fn handle_turn_plan_update(
     conversation_id: ThreadId,
     event_turn_id: &str,
     plan_update_event: UpdatePlanArgs,
+    thread_state: &Arc<Mutex<ThreadState>>,
     outgoing: &ThreadScopedOutgoingMessageSender,
 ) {
     // `update_plan` is a todo/checklist tool; it is not related to plan-mode updates
@@ -1410,9 +1423,12 @@ async fn handle_turn_plan_update(
             .map(TurnPlanStep::from)
             .collect(),
     };
-    outgoing
-        .send_server_notification(ServerNotification::TurnPlanUpdated(notification))
-        .await;
+    track_and_send_thread_notification(
+        thread_state,
+        outgoing,
+        ServerNotification::TurnPlanUpdated(notification),
+    )
+    .await;
 }
 
 struct TurnCompletionMetadata {
@@ -3823,7 +3839,14 @@ mod tests {
 
         let conversation_id = ThreadId::new();
 
-        handle_turn_plan_update(conversation_id, "turn-123", update, &outgoing).await;
+        handle_turn_plan_update(
+            conversation_id,
+            "turn-123",
+            update,
+            &Default::default(),
+            &outgoing,
+        )
+        .await;
 
         let msg = recv_broadcast_notification(&mut rx).await?;
         match msg {
@@ -4120,6 +4143,7 @@ mod tests {
             TurnDiffEvent {
                 unified_diff: unified_diff.clone(),
             },
+            &Default::default(),
             &outgoing,
         )
         .await;

@@ -18,6 +18,7 @@ use app_test_support::rollout_path;
 use app_test_support::test_absolute_path;
 use app_test_support::to_response;
 use app_test_support::write_chatgpt_auth;
+use app_test_support::write_models_cache_with_models;
 use chrono::Utc;
 use codex_app_server_protocol::ActivePermissionProfile;
 use codex_app_server_protocol::AgentMessageDeltaNotification;
@@ -36,6 +37,7 @@ use codex_app_server_protocol::ItemCompletedNotification;
 use codex_app_server_protocol::ItemStartedNotification;
 use codex_app_server_protocol::JSONRPCError;
 use codex_app_server_protocol::JSONRPCErrorError;
+use codex_app_server_protocol::JSONRPCMessage;
 use codex_app_server_protocol::JSONRPCResponse;
 use codex_app_server_protocol::McpToolCallAppContext;
 use codex_app_server_protocol::PatchApplyStatus;
@@ -80,10 +82,12 @@ use codex_app_server_protocol::ThreadTurnsListParams;
 use codex_app_server_protocol::ThreadUnsubscribeParams;
 use codex_app_server_protocol::Turn;
 use codex_app_server_protocol::TurnCompletedNotification;
+use codex_app_server_protocol::TurnDiffUpdatedNotification;
 use codex_app_server_protocol::TurnEnvironmentParams;
 use codex_app_server_protocol::TurnInterruptParams;
 use codex_app_server_protocol::TurnInterruptResponse;
 use codex_app_server_protocol::TurnItemsView;
+use codex_app_server_protocol::TurnPlanUpdatedNotification;
 use codex_app_server_protocol::TurnStartParams;
 use codex_app_server_protocol::TurnStartResponse;
 use codex_app_server_protocol::TurnStartedNotification;
@@ -98,6 +102,7 @@ use codex_features::Feature;
 use codex_login::AuthKeyringBackendKind;
 use codex_login::REFRESH_TOKEN_URL_OVERRIDE_ENV_VAR;
 use codex_login::login_with_api_key;
+use codex_models_manager::model_info::model_info_from_slug;
 use codex_protocol::ThreadId;
 use codex_protocol::config_types::CollaborationMode;
 use codex_protocol::config_types::ModeKind;
@@ -110,6 +115,7 @@ use codex_protocol::models::BUILT_IN_PERMISSION_PROFILE_WORKSPACE;
 use codex_protocol::models::ContentItem;
 use codex_protocol::models::PermissionProfile;
 use codex_protocol::models::ResponseItem;
+use codex_protocol::openai_models::ApplyPatchToolType;
 use codex_protocol::openai_models::ModelAccessPrograms;
 use codex_protocol::openai_models::ReasoningEffort;
 use codex_protocol::protocol::AgentMessageEvent;
@@ -178,6 +184,7 @@ use super::analytics::thread_initialized_event;
 use super::analytics::wait_for_analytics_payload;
 use super::analytics::wait_for_goal_event;
 use super::analytics::wait_for_matching_analytics_event;
+use super::connection_handling_websocket as ws;
 
 #[path = "thread_resume_account_tests.rs"]
 mod account_tests;
@@ -5877,6 +5884,175 @@ async fn thread_resume_keeps_in_flight_turn_streaming() -> Result<()> {
     )
     .await?;
     running.server.shutdown().await;
+    Ok(())
+}
+
+async fn read_turn_plan_and_diff(
+    client: &mut ws::WsClient,
+) -> Result<(TurnPlanUpdatedNotification, TurnDiffUpdatedNotification)> {
+    let mut plan = None;
+    let mut diff = None;
+    while plan.is_none() || diff.is_none() {
+        let JSONRPCMessage::Notification(event) = ws::read_jsonrpc_message(client).await? else {
+            continue;
+        };
+        match event.method.as_str() {
+            "turn/plan/updated" => {
+                assert!(plan.is_none(), "received a second plan before the diff");
+                plan = Some(serde_json::from_value(event.params.expect("turn plan"))?);
+            }
+            "turn/diff/updated" => {
+                assert!(diff.is_none(), "received a second diff before the plan");
+                diff = Some(serde_json::from_value(event.params.expect("turn diff"))?);
+            }
+            _ => {}
+        }
+    }
+    Ok((plan.expect("turn plan"), diff.expect("turn diff")))
+}
+
+#[tokio::test]
+async fn thread_resume_replays_latest_turn_plan_and_diff_to_resuming_client() -> Result<()> {
+    let (start, first_edit) = oneshot::channel();
+    let (release, gate) = oneshot::channel();
+    let edit = |name: &str, gate| {
+        let plan = json!({"explanation": name, "plan": [{"step": name, "status": "in_progress"}]});
+        let patch = format!("*** Begin Patch\n*** Add File: {name}.txt\n+{name}\n*** End Patch");
+        vec![StreamingSseChunk {
+            gate,
+            body: responses::sse(vec![
+                responses::ev_response_created(name),
+                responses::ev_function_call(
+                    &format!("plan-{name}"),
+                    "update_plan",
+                    &plan.to_string(),
+                ),
+                responses::ev_apply_patch_custom_tool_call(&format!("patch-{name}"), &patch),
+                responses::ev_completed(name),
+            ]),
+        }]
+    };
+    let (server, _) = start_streaming_sse_server(vec![
+        edit("first", Some(first_edit)),
+        edit("second", None),
+        edit("third", Some(gate)),
+        vec![StreamingSseChunk {
+            gate: None,
+            body: create_final_assistant_message_sse_response("Done")?,
+        }],
+    ])
+    .await;
+    let home = TempDir::new()?;
+    let workspace = TempDir::new()?;
+    MockResponsesConfig::new(server.uri())
+        .with_root_config("tools.update_plan.enabled = true")
+        .with_sandbox_mode("danger-full-access")
+        .write(home.path())?;
+    let mut model = model_info_from_slug("mock-model");
+    model.apply_patch_tool_type = Some(ApplyPatchToolType::Freeform);
+    write_models_cache_with_models(home.path(), vec![model]).await?;
+    let (mut process, address) = ws::spawn_websocket_server(home.path()).await?;
+    let connect = || async {
+        let mut client = ws::connect_websocket(address).await?;
+        ws::send_request(
+            &mut client,
+            "initialize",
+            /*id*/ 1,
+            Some(json!({
+                "clientInfo": {"name": "turn-resume-test", "version": "1"},
+                "capabilities": {"experimentalApi": true}
+            })),
+        )
+        .await?;
+        ws::read_response_for_id(&mut client, /*id*/ 1).await?;
+        anyhow::Ok(client)
+    };
+    let mut owner = connect().await?;
+    ws::send_request(
+        &mut owner,
+        "thread/start",
+        /*id*/ 2,
+        Some(json!({
+            "cwd": workspace.path(),
+            "historyMode": "paginated",
+            "environments": [{"environmentId": "local", "cwd": workspace.path()}]
+        })),
+    )
+    .await?;
+    let thread =
+        to_response::<ThreadStartResponse>(ws::read_response_for_id(&mut owner, /*id*/ 2).await?)?
+            .thread;
+    ws::send_request(
+        &mut owner,
+        "turn/start",
+        /*id*/ 3,
+        Some(json!({
+            "threadId": thread.id, "input": [{"type": "text", "text": "Update the notes."}]
+        })),
+    )
+    .await?;
+    let turn =
+        to_response::<TurnStartResponse>(ws::read_response_for_id(&mut owner, /*id*/ 3).await?)?
+            .turn;
+    start.send(()).expect("release first edit");
+    read_turn_plan_and_diff(&mut owner).await?;
+    let (plan, diff) = read_turn_plan_and_diff(&mut owner).await?;
+    assert_eq!((&plan.thread_id, &plan.turn_id), (&thread.id, &turn.id));
+    assert_eq!((&diff.thread_id, &diff.turn_id), (&thread.id, &turn.id));
+    assert_eq!(plan.explanation.as_deref(), Some("second"));
+    assert!(diff.diff.contains("+first\n"));
+    assert!(diff.diff.contains("+second\n"));
+
+    let mut rejoining = connect().await?;
+    ws::send_request(
+        &mut rejoining,
+        "thread/resume",
+        /*id*/ 2,
+        Some(json!({
+            "threadId": thread.id, "excludeTurns": true,
+            "initialTurnsPage": {"limit": 1, "sortDirection": "desc", "itemsView": "full"}
+        })),
+    )
+    .await?;
+    let resumed = loop {
+        match ws::read_jsonrpc_message(&mut rejoining).await? {
+            JSONRPCMessage::Response(response) => {
+                assert_eq!(response.id, RequestId::Integer(2));
+                break to_response::<ThreadResumeResponse>(response)?;
+            }
+            JSONRPCMessage::Notification(event) => {
+                assert!(
+                    !matches!(
+                        event.method.as_str(),
+                        "turn/plan/updated" | "turn/diff/updated"
+                    ),
+                    "turn progress arrived before thread/resume responded"
+                );
+            }
+            message => anyhow::bail!("unexpected message during thread/resume: {message:?}"),
+        }
+    };
+    let page = resumed.initial_turns_page.expect("requested turns page");
+    let [active] = page.data.as_slice() else {
+        anyhow::bail!("expected the active turn in the resume page");
+    };
+    assert_eq!(active.id, turn.id);
+    assert_eq!(active.items_view, TurnItemsView::Full);
+    assert_eq!(active.status, TurnStatus::InProgress);
+    assert_eq!(read_turn_plan_and_diff(&mut rejoining).await?, (plan, diff));
+
+    release.send(()).expect("release third edit");
+    let live = read_turn_plan_and_diff(&mut rejoining).await?;
+    assert_eq!(live.0.explanation.as_deref(), Some("third"));
+    assert!(live.1.diff.contains("+third\n"));
+    assert_eq!(read_turn_plan_and_diff(&mut owner).await?, live);
+    let completed = ws::read_notification_for_method(&mut rejoining, "turn/completed").await?;
+    let completed: TurnCompletedNotification =
+        serde_json::from_value(completed.params.expect("turn completion"))?;
+    assert_eq!(completed.turn.id, turn.id);
+    assert_eq!(completed.turn.status, TurnStatus::Completed);
+    process.kill().await?;
+    server.shutdown().await;
     Ok(())
 }
 
