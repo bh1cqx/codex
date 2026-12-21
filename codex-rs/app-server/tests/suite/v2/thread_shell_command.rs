@@ -145,6 +145,7 @@ async fn thread_shell_command_history_responses_exclude_persisted_command_execut
                 thread_id: thread.id.clone(),
                 defer_images: false,
                 omit_audio_data: false,
+                omit_errors: false,
                 cursor: None,
                 limit: None,
                 sort_direction: Some(SortDirection::Asc),

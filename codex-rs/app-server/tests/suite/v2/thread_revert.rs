@@ -764,6 +764,7 @@ async fn turn_ids_from_cursor(
                 thread_id: thread_id.to_string(),
                 defer_images: false,
                 omit_audio_data: false,
+                omit_errors: false,
                 cursor,
                 limit: None,
                 sort_direction,
