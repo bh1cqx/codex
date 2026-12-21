@@ -1381,7 +1381,7 @@ fn transcript_search_and_item_reads_require_the_selected_thread() -> anyhow::Res
         ),
         (
             "thread/searchOccurrences",
-            json!({"threadId":"selected", "searchTerm":"result", "turnId":" Turn/α ", "role":"user"}),
+            json!({"threadId":"selected", "searchTerm":"result", "turnId":" Turn/α ", "role":"user", "caseSensitive":true, "wholeWord":true}),
         ),
         (
             "thread/items/read",
@@ -1413,6 +1413,11 @@ fn transcript_search_and_item_reads_require_the_selected_thread() -> anyhow::Res
         "params": {"threadId":"selected", "searchTerm":"result", "turnId":42}
     });
     assert!(client_message(&bad_turn.to_string(), &mut tab, "/fixture").is_err());
+    for option in ["caseSensitive", "wholeWord"] {
+        let request = json!({"id":2,"method":"thread/searchOccurrences",
+            "params":{"threadId":"selected","searchTerm":"result",option:"yes"}});
+        assert!(client_message(&request.to_string(), &mut tab, "/fixture").is_err());
+    }
     let bad_image_option = json!({
         "id": 2, "method": "thread/items/read",
         "params": {"threadId":"selected", "turnId":"turn", "itemIds":["item"], "deferImages":"yes"}
