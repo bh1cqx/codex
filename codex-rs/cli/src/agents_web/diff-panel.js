@@ -6,7 +6,7 @@ import {
   patchSourceRange,
 } from "./patch-view.js";
 import { resolveLocalLink, worktreeComparisons, worktreeDiff } from "./diff.js";
-import { previewEncodingLabel, previewLineHash, previewSourceRange } from "./file-preview.js";
+import { previewEncodingLabel, previewLineHash, previewSourceRange, updatedTextOffset } from "./file-preview.js";
 import { compileLiteralSearch, downloadTextFile, isCompositionKey, relatedSearchQueries } from "./navigation.js";
 import { installFindSelection, installViewerDisplay, revealViewerRange } from "./viewer-display.js";
 
@@ -139,15 +139,79 @@ function restoreAnchor(pane, anchor) {
   if (Math.abs(delta) >= 1) pane.scrollTop += delta;
 }
 
-function samePatch(model, change, text) {
+function samePatchSource(model, change) {
   return (
     model.turnId === change.turnId &&
     model.itemId === change.itemId &&
     model.kind === change.kind &&
     model.oldPath === change.oldPath &&
-    model.newPath === change.newPath &&
-    model.patch.text === text
+    model.newPath === change.newPath
   );
+}
+
+function samePatch(model, change, text) {
+  return samePatchSource(model, change) && model.patch.text === text;
+}
+
+function refreshedFindModel(file, original) {
+  if (!file) return;
+  const atKey = file.byKey.get(original.key);
+  if (atKey === original) return original;
+  // Another edit can insert a patch before the previously selected one.
+  const candidates = file.models.filter(model => samePatchSource(model, original));
+  if (original.itemId && candidates.length === 1) return candidates[0];
+  const exact = candidates.filter(model => model.patch.text === original.patch.text);
+  if (exact.length === 1) return exact[0];
+  return candidates.includes(atKey) ? atKey : undefined;
+}
+
+function refreshedFindLine(lines, index, next) {
+  const sameText = (a, b) => a?.type === b?.type && a?.text === b?.text;
+  const selected = lines[index];
+  if (selected.oldLine == null && selected.newLine == null) return -1;
+  const sameLine = line => sameText(line, selected);
+  const address = next.findIndex(line => line.type === selected.type &&
+    line.oldLine === selected.oldLine && line.newLine === selected.newLine);
+  const unique = (rows, matches) => {
+    const first = rows.findIndex(matches);
+    return first >= 0 && first === rows.findLastIndex(matches) ? first : -1;
+  };
+  const moved = unique(next, sameLine);
+  if (moved >= 0 && (moved === address || unique(lines, sameLine) === index)) return moved;
+  // Repeated lines can move together. Keep the occurrence with the same neighboring lines.
+  if (moved < 0 && next.some(sameLine)) {
+    const passage = (line, i, rows) => sameLine(line) &&
+      sameText(lines[index - 1], rows[i - 1]) && sameText(lines[index + 1], rows[i + 1]);
+    const located = unique(next, passage);
+    if (located >= 0 && unique(lines, passage) === index) return located;
+  }
+  if (address >= 0) return address;
+  // When a source line disappears, resume at the next line on the same side.
+  const side = selected.newLine == null ? "oldLine" : "newLine";
+  const following = next.findIndex(line => line[side] != null && line[side] >= selected[side]);
+  return following < 0 ? next.length : following;
+}
+
+function refreshedFindPosition(hit, model) {
+  if (!model) return;
+  const original = hit.model;
+  if (original === model) return hit;
+  const oldLines = original.patch.lines, lines = model.patch.lines;
+  if (!lines || !oldLines) {
+    if (oldLines || lines) return;
+    const offset = updatedTextOffset(original.patch.text, model.patch.text, hit.offset);
+    return offset === undefined ? undefined : { lineIndex: 0, offset };
+  }
+  const oldLine = oldLines[hit.lineIndex];
+  const lineIndex = refreshedFindLine(oldLines, hit.lineIndex, lines);
+  if (lineIndex < 0) return;
+  const line = lines[lineIndex];
+  if (!line) return { lineIndex, offset: 0 };
+  if (line.type === oldLine.type && line.text === oldLine.text) return { lineIndex, offset: hit.offset };
+  if (line.type !== oldLine.type || line.oldLine !== oldLine.oldLine || line.newLine !== oldLine.newLine)
+    return { lineIndex, offset: 0 };
+  const offset = updatedTextOffset(oldLine.text, line.text, hit.offset);
+  return { lineIndex, offset: offset ?? hit.offset };
 }
 
 function identifiablePatch({ patch, kind }) {
@@ -1369,6 +1433,8 @@ export function installDiffPanel({
     findHits = [];
     incompleteFind = skippedRaw = limitedFind = false;
     const lineTypes = findLineTypes[findLines.value];
+    const anchorModel = old && refreshedFindModel(filesByPath.get(old.path), old.model);
+    const position = old && refreshedFindPosition(old, anchorModel);
     let oldPatchStart = -1;
     if (term && diff) {
       const visitMatches = compileLiteralSearch(term, {
@@ -1384,7 +1450,7 @@ export function installDiffPanel({
       search: for (const path of paths) {
         for (const model of filesByPath.get(path)?.models ?? []) {
           // Keep the patch's position even if the filter skips all its lines.
-          if (model === old?.model) oldPatchStart = findHits.length;
+          if (model === anchorModel) oldPatchStart = findHits.length;
           const { text, lines } = model.patch;
           if (
             !text ||
@@ -1429,31 +1495,23 @@ export function installDiffPanel({
     findAnchor = findHits.length ? undefined : old;
     findIndex = 0;
     if (!old) return;
-    const previousLine = old.model.patch.lines?.[old.lineIndex];
-    const oldEnd = old.offset + old.length;
     const retained = findHits.findIndex((item) => {
       if (findFiles.checked) return item.path === old.path;
+      if (!position || item.model !== anchorModel || item.lineIndex !== position.lineIndex) return false;
+      const oldEnd = position.offset + old.length;
       const end = item.offset + item.length;
-      const containsOld = item.offset <= old.offset && end >= oldEnd;
-      const insideOld = item.offset >= old.offset && end <= oldEnd;
-      if (!containsOld && !insideOld) return false;
-      if (item.model === old.model) return item.lineIndex === old.lineIndex;
-      if (!previousLine || item.path !== old.path || item.model.key !== old.model.key ||
-          item.model.itemId !== old.model.itemId) return false;
-      const line = item.model.patch.lines?.[item.lineIndex];
-      return (previousLine.oldLine != null || previousLine.newLine != null) &&
-        line?.text === previousLine.text && line.type === previousLine.type &&
-        line.oldLine === previousLine.oldLine && line.newLine === previousLine.newLine;
+      return (item.offset <= position.offset && end >= oldEnd) ||
+        (item.offset >= position.offset && end <= oldEnd);
     });
     if (retained >= 0) {
       findIndex = retained;
       return;
     }
-    if (oldPatchStart < 0) return;
+    if (oldPatchStart < 0 || !position) return;
     for (let i = oldPatchStart; i < findHits.length; i++) {
       const hit = findHits[i];
-      if (hit.model !== old.model || hit.lineIndex > old.lineIndex ||
-          (hit.lineIndex === old.lineIndex && hit.offset >= old.offset)) {
+      if (hit.model !== anchorModel || hit.lineIndex > position.lineIndex ||
+          (hit.lineIndex === position.lineIndex && hit.offset >= position.offset)) {
         findIndex = i;
         return;
       }

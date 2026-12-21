@@ -729,7 +729,7 @@ export function wrapReadingPlace(pane, match, scrolledBlock) {
 }
 
 // Locate a saved offset after edits using unchanged text or a unique surrounding passage.
-function updatedTextOffset(text, next, index) {
+export function updatedTextOffset(text, next, index) {
   if (next.startsWith(text)) return index;
   if (next.endsWith(text) || (index < text.length && next.endsWith(text.slice(index))))
     return index + next.length - text.length;
