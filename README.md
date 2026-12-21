@@ -371,7 +371,9 @@ To see why attempts ended, run `ccx turns "Session name" --status failed --statu
 
 Use `ccx turns "Session name" --since 2025-04-01 --before 2025-04-02` to list turns started on April 1 UTC. Each bound also accepts an RFC 3339 timestamp with an offset. The start is inclusive and the end is exclusive. Turns with unknown start times appear only when you omit both bounds.
 
-In a terminal, the first column numbers the matching turns. Run `ccx turns "Session name" --status failed --export 2 > turn.md` to save the second most recent failed turn as Markdown. Use the same status filters, time bounds, and sort order as your list. Each saved attempt counts separately, even when several share a turn ID. Export uses the current list, so new turns or status changes can shift the numbers.
+Use `ccx turns "Session name" --min-duration-ms 30000` to list turns with a recorded duration of at least 30 seconds. A minimum of zero includes recorded zero-length turns and excludes turns with unknown duration.
+
+In a terminal, the first column numbers the matching turns. Run `ccx turns "Session name" --status failed --export 2 > turn.md` to save the second most recent failed turn as Markdown. Use the same filters and sort order as your list. Each saved attempt counts separately, even when several share a turn ID. Export uses the current list, so new turns or status changes can shift the numbers.
 
 Run `ccx export "Session name" > conversation.md` to save the same Markdown. Add `--last-turns 3` to export the three most recent saved turns in chronological order. Use `--turn TURN_ID` to export one specific turn. A copied turn link contains its ID in `focusTurn`. You can use a session UUID or an exact name, including for archived sessions. Use the UUID when several sessions share a name. Both `ccx sessions` and `ccx export` accept `--remote` to read from the selected server.
 
