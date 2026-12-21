@@ -10083,7 +10083,7 @@ export function createAgentClient({
       !state.thread.ephemeral && activeSideStorage !== "temporary" && !legacySearchUnavailable);
   }
 
-  async function searchMessages(threadId, searchTerm, cursor, role = "all", page, turnId, turnCursor) {
+  async function searchMessages(threadId, searchTerm, cursor, role = "all", page, turnId, turnCursor, options) {
     if (!["all", "agentMessage", "userMessage"].includes(role))
       throw new Error("Unknown message author filter.");
     const current = historyAccess(threadId);
@@ -10093,6 +10093,9 @@ export function createAgentClient({
     const { signal } = savedSearchVisit;
     const read = (method, params) => request(method, params, undefined, signal);
     const params = { threadId, searchTerm, cursor, limit: 25, ...(turnId && { turnId }) };
+    if (options?.caseSensitive) params.caseSensitive = true;
+    if (options?.wholeWord) params.wholeWord = true;
+    const unconfirmedOptions = () => Object.assign(new Error("The daemon did not confirm the matching options."), { unconfirmedMessageOptions: true });
     const requestedRole = { userMessage: "user", agentMessage: "assistant" }[role];
     if (requestedRole && acceptsSearchRole) params.role = requestedRole;
     const legacy = state.thread.historyMode === "legacy";
@@ -10102,6 +10105,10 @@ export function createAgentClient({
         break;
       } catch (error) {
         current();
+        if ((params.caseSensitive || params.wholeWord) && (
+          (error.code === -32601 && error.message === "Unsupported browser request") ||
+          ([-32600, -32602].includes(error.code) && /unknown field [`'"](?:caseSensitive|wholeWord)[`'"]/i.test(error.message))
+        )) throw unconfirmedOptions();
         if (params.turnId && (
           (error.code === -32601 && error.message === "Unsupported browser request") ||
           ([-32600, -32602].includes(error.code) && /unknown field [`'"]turnId[`'"]/i.test(error.message))
@@ -10123,6 +10130,13 @@ export function createAgentClient({
       }
     }
     current();
+    if (turnId && (params.caseSensitive || params.wholeWord) && page?.appliedTurnId !== turnId)
+      throw unconfirmedOptions();
+    if ((params.caseSensitive && page?.appliedCaseSensitive !== true) ||
+        (params.wholeWord && page?.appliedWholeWord !== true)) throw unconfirmedOptions();
+    if ((!params.caseSensitive && page?.appliedCaseSensitive === true) ||
+        (!params.wholeWord && page?.appliedWholeWord === true))
+      throw new Error("Codex returned different matching options.");
     if (turnId) {
       if (!validMatchPage(page) || (page.appliedTurnId != null &&
           (page.appliedTurnId !== turnId || page.data.some(hit => hit.turnId !== turnId))))
