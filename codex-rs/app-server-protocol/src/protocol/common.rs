@@ -1024,6 +1024,13 @@ client_request_definitions! {
         stable_schema: v2::ThreadTurnsListResponse,
         experimental_schema: v2::ThreadTurnsListPage<Vec<v2::ThreadListTurn>>,
     },
+    #[experimental("thread/turns/listIds")]
+    /// List matching saved turn IDs from one page of turn headers.
+    ThreadTurnsListIds => "thread/turns/listIds" {
+        params: v2::ThreadTurnsListIdsParams,
+        serialization: None,
+        response: v2::ThreadTurnsListIdsResponse,
+    },
     #[experimental("thread/turns/messages")]
     ThreadTurnsMessages => "thread/turns/messages" {
         params: v2::ThreadTurnsMessagesParams,
