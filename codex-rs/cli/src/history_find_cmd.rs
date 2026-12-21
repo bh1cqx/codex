@@ -43,6 +43,14 @@ pub(super) struct SearchOptions {
     #[arg(long = "turn", value_name = "TURN_ID", value_parser = clap::builder::NonEmptyStringValueParser::new())]
     turn_id: Option<String>,
 
+    /// Match the exact capitalization of the search text.
+    #[arg(long)]
+    match_case: bool,
+
+    /// Exclude matches next to Unicode identifier characters, including underscores.
+    #[arg(long)]
+    whole_words: bool,
+
     /// List the most recent matching occurrences first.
     #[arg(long)]
     newest_first: bool,
@@ -73,6 +81,8 @@ pub(super) async fn run(
     let filter = SavedOccurrenceFilter {
         role: search.role,
         turn_id: search.turn_id.as_deref(),
+        case_sensitive: search.match_case,
+        whole_word: search.whole_words,
     };
     let direction = if search.newest_first {
         SortDirection::Desc
@@ -193,6 +203,8 @@ mod tests {
             " two words ",
             "--turn",
             " attempt:2 ",
+            "--match-case",
+            "--whole-words",
             "--role",
             "assistant",
             "--newest-first",
@@ -207,6 +219,7 @@ mod tests {
         assert_eq!(cmd.session.target, "Field notes");
         assert_eq!(cmd.search.text, " two words ");
         assert_eq!(cmd.search.turn_id.as_deref(), Some(" attempt:2 "));
+        assert!(cmd.search.match_case && cmd.search.whole_words);
         assert_eq!(cmd.search.role, Some(ThreadSearchRole::Assistant));
         assert!(cmd.search.newest_first);
         assert_eq!(cmd.search.output.limit(), Some(3));
