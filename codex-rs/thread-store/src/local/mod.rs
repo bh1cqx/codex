@@ -37,6 +37,7 @@ pub use thread_history::count_legacy_turn_occurrences;
 pub use thread_history::message_search_text;
 pub use thread_history::search_excerpt_matches;
 pub use thread_history::search_legacy_turn_occurrences;
+pub use thread_history::search_legacy_turn_occurrences_in_order;
 pub use thread_history::turn_sources::TurnChange;
 pub use thread_history::user_search_edits;
 
@@ -757,7 +758,7 @@ impl LocalThreadStore {
         params: SearchThreadOccurrencesParams,
     ) -> ThreadStoreResult<ThreadOccurrenceSearchPage> {
         self.with_history_recovery(|| {
-            thread_history::search_thread_occurrences(self, params.clone())
+            thread_history::search_thread_occurrences(self, params.clone(), crate::SortDirection::Asc)
         })
         .await
     }
@@ -1190,6 +1191,17 @@ impl ThreadStore for LocalThreadStore {
         params: SearchThreadOccurrencesParams,
     ) -> ThreadStoreFuture<'_, ThreadOccurrenceSearchPage> {
         Box::pin(LocalThreadStore::search_thread_occurrences(self, params))
+    }
+
+    fn search_thread_occurrences_reverse(
+        &self,
+        params: SearchThreadOccurrencesParams,
+    ) -> ThreadStoreFuture<'_, ThreadOccurrenceSearchPage> {
+        Box::pin(thread_history::search_thread_occurrences(
+            self,
+            params,
+            crate::SortDirection::Desc,
+        ))
     }
 
     fn count_thread_occurrences(

@@ -96,6 +96,13 @@ pub(crate) enum ThreadSearchDelivery {
     Streaming,
 }
 
+#[derive(Clone, Copy)]
+pub(crate) enum OccurrenceSearch {
+    Forward,
+    Reverse,
+    Count,
+}
+
 enum OccurrencePage {
     Count(codex_thread_store::ThreadOccurrenceCountPage),
     Excerpts(codex_thread_store::ThreadOccurrenceSearchPage),
@@ -4056,7 +4063,7 @@ impl ThreadRequestProcessor {
     pub(crate) async fn thread_search_occurrences(
         &self,
         params: ThreadSearchOccurrencesParams,
-        count_only: bool,
+        search_mode: OccurrenceSearch,
     ) -> Result<Option<ClientResponsePayload>, JSONRPCErrorError> {
         let ThreadSearchOccurrencesParams {
             thread_id,
@@ -4083,16 +4090,22 @@ impl ThreadRequestProcessor {
             cursor,
             page_size,
         };
-        let result = if count_only {
-            self.thread_store
-                .count_thread_occurrences(search.clone())
-                .await
-                .map(OccurrencePage::Count)
-        } else {
-            self.thread_store
+        let result = match search_mode {
+            OccurrenceSearch::Forward => self
+                .thread_store
                 .search_thread_occurrences(search.clone())
                 .await
-                .map(OccurrencePage::Excerpts)
+                .map(OccurrencePage::Excerpts),
+            OccurrenceSearch::Reverse => self
+                .thread_store
+                .search_thread_occurrences_reverse(search.clone())
+                .await
+                .map(OccurrencePage::Excerpts),
+            OccurrenceSearch::Count => self
+                .thread_store
+                .count_thread_occurrences(search.clone())
+                .await
+                .map(OccurrencePage::Count),
         };
         let page = match result {
             Ok(page) => page,
@@ -4122,12 +4135,27 @@ impl ThreadRequestProcessor {
                         },
                     )
                 };
-                if count_only {
-                    codex_thread_store::count_legacy_turn_occurrences(&turns, &search, turn_cursor)
-                        .map(OccurrencePage::Count)
-                } else {
-                    codex_thread_store::search_legacy_turn_occurrences(&turns, &search, turn_cursor)
+                match search_mode {
+                    OccurrenceSearch::Count => codex_thread_store::count_legacy_turn_occurrences(
+                        &turns,
+                        &search,
+                        turn_cursor,
+                    )
+                    .map(OccurrencePage::Count),
+                    OccurrenceSearch::Forward | OccurrenceSearch::Reverse => {
+                        let direction = if matches!(search_mode, OccurrenceSearch::Reverse) {
+                            StoreSortDirection::Desc
+                        } else {
+                            StoreSortDirection::Asc
+                        };
+                        codex_thread_store::search_legacy_turn_occurrences_in_order(
+                            &turns,
+                            &search,
+                            direction,
+                            turn_cursor,
+                        )
                         .map(OccurrencePage::Excerpts)
+                    }
                 }
                 .map_err(occurrence_store_error)?
             }
@@ -4140,25 +4168,31 @@ impl ThreadRequestProcessor {
                 next_cursor: page.next_cursor,
             }
             .into(),
-            OccurrencePage::Excerpts(page) => ThreadSearchOccurrencesResponse {
-                data: page
-                    .items
-                    .into_iter()
-                    .map(|item| ThreadSearchOccurrence {
-                        turn_id: item.turn_id,
-                        item_id: item.item_id,
-                        role: item.role,
-                        snippet: item.snippet,
-                        snippet_match_range: ThreadSearchTextRange {
-                            start: item.snippet_match_range.start,
-                            end: item.snippet_match_range.end,
-                        },
-                        turn_cursor: item.turn_cursor,
-                    })
-                    .collect(),
-                next_cursor: page.next_cursor,
+            OccurrencePage::Excerpts(page) => {
+                let response = ThreadSearchOccurrencesResponse {
+                    data: page
+                        .items
+                        .into_iter()
+                        .map(|item| ThreadSearchOccurrence {
+                            turn_id: item.turn_id,
+                            item_id: item.item_id,
+                            role: item.role,
+                            snippet: item.snippet,
+                            snippet_match_range: ThreadSearchTextRange {
+                                start: item.snippet_match_range.start,
+                                end: item.snippet_match_range.end,
+                            },
+                            turn_cursor: item.turn_cursor,
+                        })
+                        .collect(),
+                    next_cursor: page.next_cursor,
+                };
+                if matches!(search_mode, OccurrenceSearch::Reverse) {
+                    ClientResponsePayload::ThreadSearchOccurrencesReverse(response)
+                } else {
+                    response.into()
+                }
             }
-            .into(),
         };
         Ok(Some(response))
     }
