@@ -110,6 +110,13 @@ async fn filter_before_limit_and_stream_metadata_in_requested_order() -> Result<
                 assert_eq!(params.thread_id, id.to_string());
                 assert_eq!(params.limit, Some(limit));
                 assert_eq!(params.items_view, Some(TurnItemsView::NotLoaded));
+                assert_eq!(
+                    params.started_at_range,
+                    Some(ThreadTurnStartRange {
+                        since: Some(1),
+                        before: Some(2)
+                    })
+                );
                 assert!(params.omit_errors);
                 assert_eq!(params.cursor.as_deref(), cursor);
                 assert_eq!(params.sort_direction, Some(direction));
@@ -184,6 +191,30 @@ async fn compact_headers_retry_only_an_unsupported_projection() -> Result<()> {
         ),
         ("errorFilter", -32603, "unknown field `errorFilter`", false),
         (
+            "startedAtRange",
+            -32602,
+            "unknown field `startedAtRange`",
+            true,
+        ),
+        (
+            "startedAtRange",
+            -32600,
+            "unknown field `startedAtRange`, expected `limit`",
+            true,
+        ),
+        (
+            "startedAtRange",
+            -32603,
+            "unknown field `startedAtRange`",
+            false,
+        ),
+        (
+            "startedAtRange",
+            -32602,
+            "unknown field `cursor`, expected `startedAtRange`",
+            false,
+        ),
+        (
             "minDurationMs",
             -32602,
             "unknown field `minDurationMs`",
@@ -209,6 +240,10 @@ async fn compact_headers_retry_only_an_unsupported_projection() -> Result<()> {
             ThreadParamsMode::Remote,
         );
         let id = ThreadId::new();
+        let range = ThreadTurnStartRange {
+            since: None,
+            before: Some(30),
+        };
         let peer = tokio::spawn(async move {
             for projected in [true, false] {
                 let req = requests.recv().await.unwrap();
@@ -224,8 +259,13 @@ async fn compact_headers_retry_only_an_unsupported_projection() -> Result<()> {
                 assert_eq!(params.sort_direction, Some(SortDirection::Asc));
                 assert_eq!(params.omit_errors, projected && field == "omitErrors");
                 assert_eq!(
+                    params.started_at_range,
+                    (field != "startedAtRange" || projected).then_some(range)
+                );
+                assert_eq!(
                     params.error_filter.is_some(),
-                    (projected && field == "errorFilter") || field == "minDurationMs"
+                    (projected && field == "errorFilter")
+                        || matches!(field, "minDurationMs" | "startedAtRange")
                 );
                 if field == "minDurationMs" {
                     let filter = params.error_filter.unwrap();
@@ -266,7 +306,10 @@ async fn compact_headers_retry_only_an_unsupported_projection() -> Result<()> {
                 id,
                 Some("continued".into()),
                 5,
-                SortDirection::Asc,
+                TurnPageQuery {
+                    direction: SortDirection::Asc,
+                    started_at_range: Some(range),
+                },
                 ThreadHistoryMode::Paginated,
                 errors,
             )
@@ -336,6 +379,15 @@ async fn annotated_listing_requests_only_errors_eligible_for_display() -> Result
             let ClientRequest::ThreadTurnsList { params, .. } = *call else {
                 panic!("expected headers")
             };
+            assert_eq!(
+                params.started_at_range,
+                (started.since.is_some() || started.before.is_some()).then_some(
+                    ThreadTurnStartRange {
+                        since: started.since,
+                        before: started.before
+                    }
+                )
+            );
             assert_eq!(serde_json::to_value(params.error_filter)?, expected_filter);
             assert_eq!(params.omit_errors, omit_errors);
             request.response.send(Ok(Ok(json!({"data":[]})))).unwrap();
