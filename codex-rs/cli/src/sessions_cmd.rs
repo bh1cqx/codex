@@ -277,7 +277,10 @@ pub(super) fn message_query(text: &str) -> Result<String, String> {
 }
 
 pub(super) fn single_line(text: &str) -> Cow<'_, str> {
-    let text = sanitize_terminal_text(text.into());
+    flatten_line(sanitize_terminal_text(text.into()))
+}
+
+pub(super) fn flatten_line(text: Cow<'_, str>) -> Cow<'_, str> {
     let breaks = ['\n', '\t', '\u{2028}', '\u{2029}'];
     let Some((first, rest)) = text.split_once(breaks) else {
         return text;
