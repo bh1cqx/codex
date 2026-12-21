@@ -89,6 +89,7 @@ impl SearchProgressContext<'_, '_> {
                 /*project_id*/ None,
                 /*search_term*/ None,
                 self.params.update_window,
+                self.params.creation_window,
                 self.params.git_branch.as_deref(),
             )
             .await
