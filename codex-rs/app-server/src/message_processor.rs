@@ -38,6 +38,7 @@ use crate::request_processors::MarketplaceRequestProcessor;
 use crate::request_processors::McpEventStreamReady;
 use crate::request_processors::McpEventStreams;
 use crate::request_processors::McpRequestProcessor;
+use crate::request_processors::OccurrenceSearch;
 use crate::request_processors::PluginRequestProcessor;
 use crate::request_processors::ProcessExecRequestProcessor;
 use crate::request_processors::ProjectRequestProcessor;
@@ -1765,12 +1766,17 @@ impl MessageProcessor {
             }
             ClientRequest::ThreadSearchOccurrences { params, .. } => {
                 self.thread_processor
-                    .thread_search_occurrences(params, /*count_only*/ false)
+                    .thread_search_occurrences(params, OccurrenceSearch::Forward)
+                    .await
+            }
+            ClientRequest::ThreadSearchOccurrencesReverse { params, .. } => {
+                self.thread_processor
+                    .thread_search_occurrences(params, OccurrenceSearch::Reverse)
                     .await
             }
             ClientRequest::ThreadSearchOccurrencesCount { params, .. } => {
                 self.thread_processor
-                    .thread_search_occurrences(params, /*count_only*/ true)
+                    .thread_search_occurrences(params, OccurrenceSearch::Count)
                     .await
             }
             ClientRequest::ThreadLoadedList { params, .. } => {
