@@ -1761,7 +1761,12 @@ impl MessageProcessor {
             }
             ClientRequest::ThreadSearchOccurrences { params, .. } => {
                 self.thread_processor
-                    .thread_search_occurrences(params)
+                    .thread_search_occurrences(params, /*count_only*/ false)
+                    .await
+            }
+            ClientRequest::ThreadSearchOccurrencesCount { params, .. } => {
+                self.thread_processor
+                    .thread_search_occurrences(params, /*count_only*/ true)
                     .await
             }
             ClientRequest::ThreadLoadedList { params, .. } => {
