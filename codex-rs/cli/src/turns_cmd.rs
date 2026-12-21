@@ -15,6 +15,7 @@ use codex_app_server_protocol::TurnStatus;
 use codex_tui::SavedTurnFilter;
 use codex_tui::SavedTurnRow;
 use codex_tui::SessionArchiveCommandOptions;
+use serde::Serialize;
 use std::io;
 use std::io::IsTerminal;
 use std::io::Write;
@@ -40,6 +41,10 @@ pub(super) struct ListOptions {
     #[arg(long, value_name = "STATUS", value_parser = status_parser())]
     status: Vec<TurnStatus>,
 
+    /// Show recorded error messages on failed and interrupted attempts.
+    #[arg(long, conflicts_with = "export")]
+    show_errors: bool,
+
     /// Include turns started at or after a UTC date or an RFC 3339 timestamp.
     #[arg(long, value_name = "WHEN", value_parser = parse_time_bound)]
     since: Option<TimeBound>,
@@ -63,6 +68,14 @@ fn status_name(status: &TurnStatus) -> &'static str {
         TurnStatus::Interrupted => "interrupted",
         TurnStatus::InProgress => "in-progress",
     }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct TurnWithError {
+    #[serde(flatten)]
+    turn: SavedTurnRow,
+    error_message: Option<String>,
 }
 
 fn status_parser() -> impl clap::builder::TypedValueParser<Value = TurnStatus> {
@@ -106,15 +119,46 @@ pub(super) async fn run(
     }
     let numbered = io::stdout().is_terminal();
     let limit = list.output.limit();
-    let mut output = HistoryOutput::new(list.output);
-    codex_tui::visit_filtered_saved_turns(target, direction, filter, limit, options, |row| {
-        output.write(row, |out, row, number| {
-            write_table_row(out, row, number, numbered)
+    if list.show_errors {
+        let mut output = HistoryOutput::new(list.output);
+        codex_tui::visit_saved_turns_with_errors(
+            target,
+            direction,
+            filter,
+            limit,
+            options,
+            |turn, error_message| {
+                output.write(
+                    TurnWithError {
+                        turn,
+                        error_message,
+                    },
+                    |out, row, number| {
+                        write_table_row(
+                            out,
+                            &row.turn,
+                            number,
+                            numbered,
+                            Some(row.error_message.as_deref().unwrap_or("-")),
+                        )
+                    },
+                )
+            },
+        )
+        .await
+        .map_err(|err| anyhow::anyhow!("{err:#}"))?;
+        Ok(output.finish("No matching turns.")?)
+    } else {
+        let mut output = HistoryOutput::new(list.output);
+        codex_tui::visit_filtered_saved_turns(target, direction, filter, limit, options, |row| {
+            output.write(row, |out, row, number| {
+                write_table_row(out, row, number, numbered, None)
+            })
         })
-    })
-    .await
-    .map_err(|err| anyhow::anyhow!("{err:#}"))?;
-    Ok(output.finish("No matching turns.")?)
+        .await
+        .map_err(|err| anyhow::anyhow!("{err:#}"))?;
+        Ok(output.finish("No matching turns.")?)
+    }
 }
 
 fn write_table_row(
@@ -122,12 +166,17 @@ fn write_table_row(
     row: &SavedTurnRow,
     number: usize,
     numbered: bool,
+    error: Option<&str>,
 ) -> io::Result<()> {
     if number == 1 {
         if numbered {
             write!(out, "#\t")?;
         }
-        writeln!(out, "ID\tSTATUS\tSTARTED (UTC)\tDURATION (ms)")?;
+        let error_column = if error.is_some() { "\tERROR" } else { "" };
+        writeln!(
+            out,
+            "ID\tSTATUS\tSTARTED (UTC)\tDURATION (ms){error_column}"
+        )?;
     }
     if numbered {
         write!(out, "{number}\t")?;
@@ -141,11 +190,15 @@ fn write_table_row(
         .duration_ms
         .map(|ms| ms.to_string())
         .unwrap_or_else(|| "-".into());
-    writeln!(
+    write!(
         out,
         "{}\t{status}\t{start}\t{duration}",
         single_line(&row.id)
     )?;
+    if let Some(error) = error {
+        write!(out, "\t{}", single_line(error))?;
+    }
+    writeln!(out)?;
     out.flush()
 }
 
@@ -191,6 +244,7 @@ mod tests {
             &["--export", "2", "--limit", "5"],
             &["--export", "2", "--json"],
             &["--export", "2", "--jsonl"],
+            &["--export", "2", "--show-errors"],
         ] {
             assert!(
                 MultitoolCli::try_parse_from(
@@ -251,8 +305,8 @@ mod tests {
         let mut table = Vec::new();
         let mut terminal = Vec::new();
         for (index, row) in rows.iter().enumerate() {
-            write_table_row(&mut table, row, index + 1, false)?;
-            write_table_row(&mut terminal, row, index + 1, true)?;
+            write_table_row(&mut table, row, index + 1, false, None)?;
+            write_table_row(&mut terminal, row, index + 1, true, None)?;
         }
         assert_eq!(
             String::from_utf8(table).unwrap(),
@@ -276,6 +330,37 @@ mod tests {
             serde_json::from_slice::<serde_json::Value>(&line)?,
             records[1]
         );
+        let raw = "First line\nsecond\t\x1b[31mline\x1b[0m 🌊";
+        let [failed, running] = rows;
+        let detailed = [
+            TurnWithError {
+                turn: failed,
+                error_message: Some(raw.into()),
+            },
+            TurnWithError {
+                turn: running,
+                error_message: None,
+            },
+        ];
+        let mut table = Vec::new();
+        for (i, row) in detailed.iter().enumerate() {
+            write_table_row(
+                &mut table,
+                &row.turn,
+                i + 1,
+                false,
+                Some(row.error_message.as_deref().unwrap_or("-")),
+            )?;
+        }
+        let table = String::from_utf8(table).unwrap();
+        assert!(table.starts_with("ID\tSTATUS\tSTARTED (UTC)\tDURATION (ms)\tERROR\n"));
+        assert!(table.contains("\tFirst line second line 🌊\n"));
+        assert!(table.ends_with("\t-\n"));
+        let mut json = Vec::new();
+        write_json_line(&mut json, &detailed)?;
+        let rows: Vec<serde_json::Value> = serde_json::from_slice(&json)?;
+        assert_eq!(rows[0]["errorMessage"], raw);
+        assert_eq!(rows[1].get("errorMessage"), Some(&serde_json::Value::Null));
         Ok(())
     }
 }
