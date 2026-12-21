@@ -406,6 +406,7 @@ async fn full_turn_page(
                     omit_audio_data: *compact,
                     omit_errors: false,
                     error_filter: None,
+                    started_at_range: None,
                 },
             })
             .await;
