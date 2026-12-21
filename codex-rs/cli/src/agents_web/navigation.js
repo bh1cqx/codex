@@ -14,6 +14,7 @@ import {
   recency,
   sessionTime,
   SESSION_COLORS,
+  THREAD_LIST_ID_LIMIT,
   spawnedSessionParent,
   turnViewId,
   withinSessionDateRange,
@@ -2329,7 +2330,18 @@ function copiedMarkdownUrls(text) {
 }
 
 export function pastedSessionLink(text, page = location) {
-  if (!sessionLinkStart.test(text)) return null;
+  if (!sessionLinkStart.test(text)) {
+    // A single ID uses the existing lookup, which also searches for mentions.
+    const parts = text.trim().split(/\s+/);
+    if (parts.length < 2) return null;
+    const ids = new Set();
+    for (const part of parts) {
+      const id = exactSessionId(part);
+      if (!id) return null;
+      ids.add(id);
+    }
+    return { idsOnly: true, links: Array.from(ids, main => ({ main, side: null })) };
+  }
   const invalid = {
     error:
       "Paste only session, turn or recorded diff links. To copy a list, choose Copy session links or Copy links as Markdown.",
@@ -5079,7 +5091,7 @@ export function installNavigator({
     }
     const noun = links.some((link) => link.turn || link.review) ? "destination" : "session";
     const note = [
-      `${rows.length} of ${links.length} linked ${noun}${links.length === 1 ? "" : "s"} found.`,
+      `${rows.length} of ${links.length} ${search.link.idsOnly ? "" : "linked "}${noun}${links.length === 1 ? "" : "s"} found.`,
       pending && `Checking ${pending} more…`,
       missing && `${missing} not found.`,
       filtered && `${filtered} outside the current filters.`,
@@ -5090,7 +5102,7 @@ export function installNavigator({
       .join(" ");
     more.hidden = !retry;
     more.disabled = search.loading;
-    more.textContent = "Retry link lookup";
+    more.textContent = search.link.idsOnly ? "Retry ID lookup" : "Retry link lookup";
     draw(rows, note);
   }
 
@@ -5122,9 +5134,20 @@ export function installNavigator({
       }
     }
     try {
-      await Promise.all(
-        Array.from({ length: Math.min(3, links.length) }, checkLinks),
-      );
+      if (search.link.idsOnly) {
+        const indices = [...pending].filter(i => !search.results[i] || search.results[i].status === "retry");
+        for (let offset = 0; offset < indices.length && active(); offset += THREAD_LIST_ID_LIMIT) {
+          const page = indices.slice(offset, offset + THREAD_LIST_ID_LIMIT);
+          const results = await client.findSessionIdPage(page.map(i => links[i].main), active);
+          if (!active()) return;
+          for (const i of page) search.results[i] = results.get(links[i].main);
+          drawBundle(search);
+        }
+      } else {
+        await Promise.all(
+          Array.from({ length: Math.min(3, links.length) }, checkLinks),
+        );
+      }
     } finally {
       cancelAnimationFrame(frame);
       search.loading = false;
@@ -5676,7 +5699,7 @@ export function installNavigator({
       if (link.error) return draw([], link.error);
       if (link.links) {
         if (client.state.connection !== "connected")
-          return draw([], "Reconnect to look up these links.");
+          return draw([], link.idsOnly ? "Reconnect to look up these session IDs." : "Reconnect to look up these links.");
         const results = link.links.map(({ main, side }) => {
           const thread = !side && client.catalogSessionById(main);
           return thread ? { status: "done", thread } : null;
@@ -6104,7 +6127,7 @@ export function installNavigator({
       dialog.setAttribute("aria-describedby", "navigator-project");
     else dialog.removeAttribute("aria-describedby");
     byId("navigator-title").textContent = choosingLink
-      ? "Choose a linked session"
+      ? (pastedSessionLink(query)?.idsOnly ? "Choose a session by ID" : "Choose a linked session")
       : searchDirectory
         ? "Search messages"
         : titles[sessions && scope ? scope : mode];
