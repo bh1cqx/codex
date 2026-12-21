@@ -11,7 +11,7 @@ use super::shared::v2_enum_from_core;
 use crate::JsonSchema;
 use crate::TS;
 use crate::protocol::item_builders::CommandExecutionPresentation;
-use crate::protocol::item_builders::convert_patch_changes;
+use crate::protocol::item_builders::completed_patch_changes;
 use crate::protocol::item_builders::review_output_text;
 use codex_experimental_api_macros::ExperimentalApi;
 use codex_extension_items::ExtensionItem;
@@ -1182,9 +1182,13 @@ impl From<CoreTurnItem> for ThreadItemPayload {
             },
             CoreTurnItem::FileChange(file_change) => Self::FileChange {
                 id: file_change.id,
-                changes: convert_patch_changes(
+                changes: completed_patch_changes(
                     &file_change.changes,
                     file_change.environment_cwd.as_ref(),
+                    file_change
+                        .stdout
+                        .as_deref()
+                        .filter(|_| file_change.status == Some(CorePatchApplyStatus::Completed)),
                 ),
                 status: file_change
                     .status
@@ -1303,6 +1307,10 @@ pub enum CollabAgentTool {
 #[serde(rename_all = "camelCase")]
 #[ts(export_to = "v2/")]
 pub struct FileUpdateChange {
+    /// Zero-based position in the patch when the completed item's execution order is known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub applied_order: Option<u32>,
     pub path: String,
     /// Older servers omit this field.
     #[ts(optional, as = "Option<Option<EnvironmentPathUri>>")]
