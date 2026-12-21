@@ -44,6 +44,18 @@ struct SavedTurnError {
     message: Option<String>,
 }
 
+pub(super) trait HeaderError: DeserializeOwned {
+    const OMIT_ERRORS: bool;
+}
+
+impl HeaderError for IgnoredAny {
+    const OMIT_ERRORS: bool = true;
+}
+
+impl HeaderError for SavedTurnError {
+    const OMIT_ERRORS: bool = false;
+}
+
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct TurnHeader<E> {
@@ -151,7 +163,7 @@ pub async fn visit_saved_turns_with_errors(
     .await
 }
 
-async fn visit_turn_headers<E: DeserializeOwned>(
+async fn visit_turn_headers<E: HeaderError>(
     target: &str,
     direction: SortDirection,
     filter: SavedTurnFilter<'_>,
@@ -285,7 +297,7 @@ impl<F> TurnOutput<'_, F> {
 }
 
 // Request a complete legacy snapshot before delivering any rows if its cursors are ambiguous.
-pub(super) async fn read_pages<E: DeserializeOwned>(
+pub(super) async fn read_pages<E: HeaderError>(
     server: &mut AppServerSession,
     id: ThreadId,
     direction: SortDirection,
@@ -306,7 +318,14 @@ pub(super) async fn read_pages<E: DeserializeOwned>(
             100
         };
         let response = server
-            .read_saved_turn_page::<TurnHeader<E>>(id, cursor.clone(), limit, direction, mode)
+            .read_saved_turn_page::<TurnHeader<E>>(
+                id,
+                cursor.clone(),
+                limit,
+                direction,
+                mode,
+                E::OMIT_ERRORS,
+            )
             .await;
         let page = match response {
             Err(error)
