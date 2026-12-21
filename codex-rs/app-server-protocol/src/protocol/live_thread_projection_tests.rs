@@ -16,6 +16,7 @@ use crate::protocol::v2::ReasoningSummaryPartAddedNotification;
 use crate::protocol::v2::ReasoningSummaryTextDeltaNotification;
 use crate::protocol::v2::ReasoningTextDeltaNotification;
 use crate::protocol::v2::TurnCompletedNotification;
+use crate::protocol::v2::TurnDiffUpdatedNotification;
 use crate::protocol::v2::TurnStartedNotification;
 use crate::protocol::v2::TurnStatus;
 use codex_protocol::models::FunctionCallOutputBody;
@@ -173,6 +174,65 @@ fn replay_only_includes_the_current_turn() {
     state.observe(&turn_completed(TurnStatus::Interrupted));
     state.observe(&ServerNotification::ItemStarted(previous));
     assert_eq!(state.in_progress_items(), [current]);
+}
+
+#[test]
+fn replayed_diff_requires_the_full_running_turn_and_preserves_clears() {
+    let mut state = started_state();
+    let update = |id: &str, diff: &str| {
+        ServerNotification::TurnDiffUpdated(TurnDiffUpdatedNotification {
+            thread_id: "thread-1".into(),
+            turn_id: id.into(),
+            diff: diff.into(),
+        })
+    };
+    state.observe(&update("turn-1", "first patch"));
+    state.observe(&update("turn-1", ""));
+    state.observe(&update("another-turn", "unrelated patch"));
+    let full = turn("turn-1", TurnStatus::InProgress);
+    let updates = state.updates_for_resume([&full].into_iter());
+    assert!(
+        matches!(updates.as_slice(), [ServerNotification::TurnDiffUpdated(n)] if n.diff.is_empty())
+    );
+
+    for omitted in [
+        Turn {
+            items_view: TurnItemsView::Summary,
+            ..full.clone()
+        },
+        Turn {
+            items_view: TurnItemsView::NotLoaded,
+            ..full.clone()
+        },
+        turn("other", TurnStatus::InProgress),
+        turn("turn-1", TurnStatus::Completed),
+    ] {
+        assert!(state.updates_for_resume([&omitted].into_iter()).is_empty());
+    }
+    state.observe(&turn_completed(TurnStatus::Completed));
+    assert!(state.updates_for_resume([&full].into_iter()).is_empty());
+}
+
+#[test]
+fn inline_review_skips_diff_replay_when_the_event_names_the_parent_turn() {
+    let mut state = LiveThreadProjection::all_items();
+    let parent = turn("parent", TurnStatus::InProgress);
+    let review = TurnStartedNotification {
+        thread_id: "thread-1".into(),
+        turn: turn("review", TurnStatus::InProgress),
+    };
+    state.start_turn(&review, &parent.id);
+    state.observe(&ServerNotification::TurnDiffUpdated(
+        TurnDiffUpdatedNotification {
+            thread_id: review.thread_id.clone(),
+            turn_id: parent.id.clone(),
+            diff: "review patch".into(),
+        },
+    ));
+
+    for returned in [&review.turn, &parent] {
+        assert!(state.updates_for_resume([returned].into_iter()).is_empty());
+    }
 }
 
 #[test]
