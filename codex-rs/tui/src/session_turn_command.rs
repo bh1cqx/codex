@@ -28,6 +28,8 @@ use color_eyre::eyre::WrapErr;
 use color_eyre::eyre::ensure;
 use serde::Deserialize;
 use serde::Serialize;
+use serde::de::DeserializeOwned;
+use serde::de::IgnoredAny;
 
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -37,6 +39,44 @@ pub struct SavedTurnRow {
     pub started_at: Option<i64>,
     pub completed_at: Option<i64>,
     pub duration_ms: Option<i64>,
+}
+
+#[derive(Deserialize)]
+struct SavedTurnError {
+    message: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct TurnHeader<E> {
+    id: String,
+    status: TurnStatus,
+    started_at: Option<i64>,
+    completed_at: Option<i64>,
+    duration_ms: Option<i64>,
+    error: Option<E>,
+}
+
+impl<E> TurnHeader<E> {
+    fn into_parts(self) -> (SavedTurnRow, Option<E>) {
+        let row = SavedTurnRow {
+            id: self.id,
+            status: self.status,
+            started_at: self.started_at,
+            completed_at: self.completed_at,
+            duration_ms: self.duration_ms,
+        };
+        (row, self.error)
+    }
+}
+
+fn recorded_error(status: &TurnStatus, error: Option<SavedTurnError>) -> Option<String> {
+    match status {
+        TurnStatus::Failed | TurnStatus::Interrupted => error
+            .and_then(|e| e.message)
+            .filter(|s| !s.trim().is_empty()),
+        _ => None,
+    }
 }
 
 #[derive(Clone, Copy, Default)]
@@ -89,7 +129,37 @@ pub async fn visit_filtered_saved_turns(
     filter: SavedTurnFilter<'_>,
     limit: Option<usize>,
     options: SessionArchiveCommandOptions,
-    visit: impl FnMut(SavedTurnRow) -> io::Result<ControlFlow<()>>,
+    mut visit: impl FnMut(SavedTurnRow) -> io::Result<ControlFlow<()>>,
+) -> Result<()> {
+    visit_turn_headers::<IgnoredAny>(target, direction, filter, limit, options, |row, _| {
+        visit(row)
+    })
+    .await
+}
+
+/// Include the recorded error on failed and interrupted attempts.
+pub async fn visit_saved_turns_with_errors(
+    target: &str,
+    direction: SortDirection,
+    filter: SavedTurnFilter<'_>,
+    limit: Option<usize>,
+    options: SessionArchiveCommandOptions,
+    mut visit: impl FnMut(SavedTurnRow, Option<String>) -> io::Result<ControlFlow<()>>,
+) -> Result<()> {
+    visit_turn_headers(target, direction, filter, limit, options, |row, error| {
+        let message = recorded_error(&row.status, error);
+        visit(row, message)
+    })
+    .await
+}
+
+async fn visit_turn_headers<E: DeserializeOwned>(
+    target: &str,
+    direction: SortDirection,
+    filter: SavedTurnFilter<'_>,
+    limit: Option<usize>,
+    options: SessionArchiveCommandOptions,
+    visit: impl FnMut(SavedTurnRow, Option<E>) -> io::Result<ControlFlow<()>>,
 ) -> Result<()> {
     if filter.started.is_empty() {
         return Ok(());
@@ -130,25 +200,25 @@ pub async fn visit_filtered_saved_turns(
     Ok(())
 }
 
-async fn read_legacy_headers(
+async fn read_legacy_headers<E: DeserializeOwned>(
     server: &mut AppServerSession,
     id: ThreadId,
-) -> Result<Vec<SavedTurnRow>> {
+) -> Result<Vec<TurnHeader<E>>> {
     #[derive(Deserialize)]
-    struct LegacyRead {
-        thread: LegacyThread,
+    struct LegacyRead<H> {
+        thread: LegacyThread<H>,
     }
     #[derive(Deserialize)]
     #[serde(rename_all = "camelCase")]
-    struct LegacyThread {
+    struct LegacyThread<H> {
         id: ThreadId,
         ephemeral: bool,
         #[serde(default)]
         history_mode: ThreadHistoryMode,
-        turns: Vec<SavedTurnRow>,
+        turns: Vec<H>,
     }
     // Some legacy servers only expose complete history. Decode the headers and ignore the item bodies.
-    let reply: LegacyRead = server
+    let reply: LegacyRead<TurnHeader<E>> = server
         .request_handle()
         .request_typed(ClientRequest::ThreadRead {
             request_id: server.next_request_id(),
@@ -190,13 +260,17 @@ pub(super) struct TurnOutput<'a, F> {
     pub(super) visit: F,
 }
 
-impl<F: FnMut(SavedTurnRow) -> io::Result<ControlFlow<()>>> TurnOutput<'_, F> {
-    fn write(&mut self, row: SavedTurnRow) -> Result<ControlFlow<()>> {
-        if !self.filter.matches(&row.status, row.started_at) {
+impl<F> TurnOutput<'_, F> {
+    fn write<E>(&mut self, header: TurnHeader<E>) -> Result<ControlFlow<()>>
+    where
+        F: FnMut(SavedTurnRow, Option<E>) -> io::Result<ControlFlow<()>>,
+    {
+        if !self.filter.matches(&header.status, header.started_at) {
             return Ok(ControlFlow::Continue(()));
         }
         self.remaining -= 1;
-        let flow = (self.visit)(row)?;
+        let (row, error) = header.into_parts();
+        let flow = (self.visit)(row, error)?;
         Ok(if self.remaining == 0 {
             ControlFlow::Break(())
         } else {
@@ -206,13 +280,13 @@ impl<F: FnMut(SavedTurnRow) -> io::Result<ControlFlow<()>>> TurnOutput<'_, F> {
 }
 
 // Request a complete legacy snapshot before delivering any rows if its cursors are ambiguous.
-pub(super) async fn read_pages(
+pub(super) async fn read_pages<E: DeserializeOwned>(
     server: &mut AppServerSession,
     id: ThreadId,
     direction: SortDirection,
     legacy: bool,
     same_build: bool,
-    output: &mut TurnOutput<'_, impl FnMut(SavedTurnRow) -> io::Result<ControlFlow<()>>>,
+    output: &mut TurnOutput<'_, impl FnMut(SavedTurnRow, Option<E>) -> io::Result<ControlFlow<()>>>,
 ) -> Result<TurnRead> {
     let mut cursor = None;
     let mut revision = None;
@@ -226,7 +300,7 @@ pub(super) async fn read_pages(
         };
         let response = server
             .request_handle()
-            .request_typed::<ThreadTurnsListPage<Vec<SavedTurnRow>>>(
+            .request_typed::<ThreadTurnsListPage<Vec<TurnHeader<E>>>>(
                 ClientRequest::ThreadTurnsList {
                     request_id: server.next_request_id(),
                     params: ThreadTurnsListParams {
@@ -269,7 +343,7 @@ pub(super) async fn read_pages(
                     || page
                         .data
                         .iter()
-                        .any(|row| row.status == TurnStatus::InProgress)
+                        .any(|turn| turn.status == TurnStatus::InProgress)
                 {
                     return Ok(TurnRead::LegacySnapshot);
                 }
@@ -282,12 +356,14 @@ pub(super) async fn read_pages(
             );
         }
         ensure!(
-            page.data.iter().all(|row| !row.id.is_empty()),
+            page.data.iter().all(|turn| !turn.id.is_empty()),
             "The server returned an empty saved turn ID."
         );
         if !legacy {
             ensure!(
-                page.data.iter().all(|row| seen_ids.insert(row.id.clone())),
+                page.data
+                    .iter()
+                    .all(|turn| seen_ids.insert(turn.id.clone())),
                 "The server returned a repeated saved turn ID."
             );
         }
