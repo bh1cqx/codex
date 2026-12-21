@@ -170,6 +170,56 @@ async fn a_tab_that_stays_after_a_close_request_can_retry_its_round() -> anyhow:
     .await?;
     let _initialized = tab.next().await.context("tab failed to initialize")??;
 
+    // A daemon reply during a ballot invalidates the vote, but its tab can still request a new check.
+    for initially_ready in [false, true] {
+        let service = Arc::clone(&state);
+        let interrupted = tokio::spawn(async move { service.restart_if_idle(true).await });
+        let check: Value = serde_json::from_str(
+            &tab.next()
+                .await
+                .context("missing first restart check")??
+                .into_text()?,
+        )?;
+        let old_round = check["params"]["round"]
+            .as_u64()
+            .context("first restart round")?;
+        tab.send(DaemonMessage::text(
+            json!({"id":2,"method":"thread/list","params":{"limit":1}}).to_string(),
+        ))
+        .await?;
+        let list: Value = serde_json::from_str(
+            &peer
+                .next()
+                .await
+                .context("missing list request")??
+                .into_text()?,
+        )?;
+        assert_eq!(list["id"], 2);
+        peer.send(DaemonMessage::text(
+            json!({"id":2,"result":{"data":[],"nextCursor":null}}).to_string(),
+        ))
+        .await?;
+        let reply: Value = serde_json::from_str(
+            &tab.next()
+                .await
+                .context("missing list response")??
+                .into_text()?,
+        )?;
+        assert_eq!(reply["id"], 2);
+        assert_eq!(interrupted.await?, Err("the restart check was interrupted"));
+        tab.send(DaemonMessage::text(
+        json!({"method":"web/restart/vote","params":{"round":old_round,"ready":initially_ready}}).to_string(),
+    ))
+    .await?;
+        if !initially_ready {
+            tab.send(DaemonMessage::text(
+                json!({"method":"web/restart/retry","params":{"round":old_round}}).to_string(),
+            ))
+            .await?;
+        }
+        tokio::time::timeout(Duration::from_secs(1), state.restart_retry.notified()).await?;
+    }
+
     let service = Arc::clone(&state);
     let attempt = tokio::spawn(async move { service.restart_if_idle(true).await });
     let check: Value = serde_json::from_str(
