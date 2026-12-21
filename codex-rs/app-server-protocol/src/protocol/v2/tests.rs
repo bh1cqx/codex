@@ -297,19 +297,28 @@ fn turn_error_filters_round_trip_and_require_experimental_access() {
     });
     let filter = serde_json::from_value::<ThreadTurnErrorFilter>(wire.clone()).unwrap();
     assert_eq!(serde_json::to_value(&filter).unwrap(), wire);
-    assert!(filter.matches(&TurnStatus::Failed, Some(-2)));
-    assert!(filter.matches(&TurnStatus::Interrupted, Some(2)));
-    assert!(!filter.matches(&TurnStatus::Completed, Some(0)));
-    assert!(!filter.matches(&TurnStatus::Interrupted, Some(3)));
-    assert!(!filter.matches(&TurnStatus::Failed, Some(-3)));
-    assert!(!filter.matches(&TurnStatus::Failed, None));
+    assert!(filter.matches(&TurnStatus::Failed, Some(-2), None));
+    assert!(filter.matches(&TurnStatus::Interrupted, Some(2), None));
+    assert!(!filter.matches(&TurnStatus::Completed, Some(0), None));
+    assert!(!filter.matches(&TurnStatus::Interrupted, Some(3), None));
+    assert!(!filter.matches(&TurnStatus::Failed, Some(-3), None));
+    assert!(!filter.matches(&TurnStatus::Failed, None, None));
 
     let any = ThreadTurnErrorFilter::default();
-    assert!(any.matches(&TurnStatus::InProgress, None));
+    assert!(any.matches(&TurnStatus::InProgress, None, None));
+    let minimum: ThreadTurnErrorFilter =
+        serde_json::from_value(json!({"minDurationMs":0})).unwrap();
+    assert_eq!(
+        serde_json::to_value(&minimum).unwrap(),
+        json!({"statuses":[], "minDurationMs":0})
+    );
+    assert!(minimum.matches(&TurnStatus::Failed, None, Some(0)));
+    assert!(!minimum.matches(&TurnStatus::Failed, None, None));
+    assert!(!minimum.matches(&TurnStatus::Failed, None, Some(-1)));
     for bound in [json!({"startedSince":0}), json!({"startedBefore":1})] {
         let filter = serde_json::from_value::<ThreadTurnErrorFilter>(bound).unwrap();
-        assert!(filter.matches(&TurnStatus::Completed, Some(0)));
-        assert!(!filter.matches(&TurnStatus::Interrupted, None));
+        assert!(filter.matches(&TurnStatus::Completed, Some(0), None));
+        assert!(!filter.matches(&TurnStatus::Interrupted, None, None));
     }
 }
 
