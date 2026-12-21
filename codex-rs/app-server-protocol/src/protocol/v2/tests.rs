@@ -79,6 +79,39 @@ fn test_absolute_path() -> AbsolutePathBuf {
 }
 
 #[test]
+fn saved_turn_start_range_is_optional_and_half_open() {
+    let mut params: ThreadTurnsListParams =
+        serde_json::from_value(json!({"threadId": "t"})).unwrap();
+    assert!(
+        serde_json::to_value(&params)
+            .unwrap()
+            .get("startedAtRange")
+            .is_none()
+    );
+    assert!(ThreadTurnStartRange::default().is_unbounded());
+    assert!(ThreadTurnStartRange::default().matches(None));
+
+    let range = ThreadTurnStartRange {
+        since: Some(-1),
+        before: Some(1),
+    };
+    assert!(!range.matches(None));
+    assert!(!range.matches(Some(-2)));
+    assert!(range.matches(Some(-1)));
+    assert!(range.matches(Some(0)));
+    assert!(!range.matches(Some(1)));
+    params.started_at_range = Some(range);
+    assert_eq!(
+        serde_json::to_value(&params).unwrap()["startedAtRange"],
+        json!({"since":-1, "before":1})
+    );
+    assert_eq!(
+        crate::experimental_api::ExperimentalApi::experimental_reason(&params),
+        Some("thread/turns/list.startedAtRange")
+    );
+}
+
+#[test]
 fn managed_hooks_requirements_default_interrupt_to_empty() {
     let value = json!({
         "managedDir": null,
