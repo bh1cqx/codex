@@ -2082,6 +2082,8 @@ async fn lineage_reads_page_across_parent_and_child_segments() {
     let first_occurrences = store
         .search_thread_occurrences(SearchThreadOccurrencesParams {
             thread_id: child_id,
+            case_sensitive: false,
+            whole_word: false,
             turn_id: None,
             search_term: "item".to_string(),
             role: None,
@@ -2118,6 +2120,8 @@ async fn lineage_reads_page_across_parent_and_child_segments() {
     ] {
         let params = SearchThreadOccurrencesParams {
             thread_id: child_id,
+            case_sensitive: false,
+            whole_word: false,
             turn_id: Some(turn_id.into()),
             search_term: "item".into(),
             role: None,
@@ -2148,6 +2152,8 @@ async fn lineage_reads_page_across_parent_and_child_segments() {
     let child_occurrences = store
         .search_thread_occurrences(SearchThreadOccurrencesParams {
             thread_id: child_id,
+            case_sensitive: false,
+            whole_word: false,
             turn_id: None,
             search_term: "item".to_string(),
             role: None,
@@ -2161,12 +2167,43 @@ async fn lineage_reads_page_across_parent_and_child_segments() {
 
     let user_search = SearchThreadOccurrencesParams {
         thread_id: child_id,
+        case_sensitive: false,
+        whole_word: false,
         turn_id: None,
         search_term: "item".into(),
         role: Some(ThreadSearchRole::User),
         cursor: None,
         page_size: 1,
     };
+    let scoped_words = SearchThreadOccurrencesParams {
+        case_sensitive: true,
+        whole_word: true,
+        role: None,
+        page_size: 10,
+        ..user_search.clone()
+    };
+    let word_page = store
+        .search_thread_occurrences(scoped_words.clone())
+        .await
+        .unwrap();
+    assert!(word_page.applied_case_sensitive && word_page.applied_whole_word);
+    assert_eq!(
+        word_page
+            .items
+            .iter()
+            .map(|r| r.item_id.as_str())
+            .collect::<Vec<_>>(),
+        ["root-agent", "root-2-item", "child-item"]
+    );
+    assert_eq!(
+        store
+            .count_thread_occurrences_reverse(scoped_words)
+            .await
+            .unwrap()
+            .count,
+        3
+    );
+
     let user_page = store
         .search_thread_occurrences(user_search.clone())
         .await
@@ -2307,6 +2344,8 @@ async fn scoped_occurrence_pages_bind_the_turn_and_keep_full_history_offsets()
     }
     let query = SearchThreadOccurrencesParams {
         thread_id,
+        case_sensitive: false,
+        whole_word: false,
         turn_id: None,
         search_term: "ss".into(),
         role: Some(ThreadSearchRole::User),
@@ -2351,6 +2390,40 @@ async fn scoped_occurrence_pages_bind_the_turn_and_keep_full_history_offsets()
         assert_eq!(counted.count, 1);
         assert_eq!(counted.next_cursor, first.next_cursor);
         let cursor = first.next_cursor.unwrap();
+        for (case_sensitive, whole_word) in [(true, false), (false, true)] {
+            let changed = SearchThreadOccurrencesParams {
+                case_sensitive,
+                whole_word,
+                cursor: Some(cursor.clone()),
+                ..scoped.clone()
+            };
+            assert!(matches!(
+                list(changed.clone()).await,
+                Err(ThreadStoreError::InvalidRequest { .. })
+            ));
+            assert!(matches!(
+                count(changed).await,
+                Err(ThreadStoreError::InvalidRequest { .. })
+            ));
+        }
+        let words = SearchThreadOccurrencesParams {
+            whole_word: true,
+            ..scoped.clone()
+        };
+        let word_page = list(words.clone()).await?;
+        let word_count = count(words.clone()).await?;
+        assert_eq!(word_count.next_cursor, word_page.next_cursor);
+        assert!(word_count.applied_whole_word && !word_count.applied_case_sensitive);
+        let words_cursor = word_count.next_cursor.unwrap();
+        assert!(matches!(
+            list(SearchThreadOccurrencesParams {
+                cursor: Some(words_cursor),
+                ..scoped.clone()
+            })
+            .await,
+            Err(ThreadStoreError::InvalidRequest { .. })
+        ));
+
         let last = list(SearchThreadOccurrencesParams {
             cursor: Some(cursor.clone()),
             ..scoped.clone()
@@ -2407,6 +2480,8 @@ async fn occurrence_pages_resume_after_item_edits() -> Result<(), Box<dyn std::e
     insert_item(db, thread_id, "t", "sßsß", 2).await;
     let params = SearchThreadOccurrencesParams {
         thread_id,
+        case_sensitive: false,
+        whole_word: false,
         turn_id: None,
         search_term: "ss".to_string(),
         role: Some(ThreadSearchRole::User),
@@ -2541,6 +2616,8 @@ async fn inherited_search_excludes_turns_created_after_the_fork() {
     let occurrences = store
         .search_thread_occurrences(SearchThreadOccurrencesParams {
             thread_id: child_id,
+            case_sensitive: false,
+            whole_word: false,
             turn_id: None,
             search_term: "hidden".to_string(),
             role: None,
@@ -2748,6 +2825,8 @@ async fn lineage_reads_nested_forks() -> Result<(), Box<dyn std::error::Error>> 
         Duration::from_secs(5),
         store.search_thread_occurrences(SearchThreadOccurrencesParams {
             thread_id: child_id,
+            case_sensitive: false,
+            whole_word: false,
             turn_id: None,
             search_term: "o".to_string(),
             role: None,
