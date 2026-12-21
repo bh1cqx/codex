@@ -1152,7 +1152,10 @@ impl ThreadRequestProcessor {
                 params.limit,
                 params.sort_direction,
                 view,
-                None,
+                TurnPageProjection {
+                    images: None,
+                    omit_errors: true,
+                },
             )
             .await?;
         let mut data: Vec<ThreadMessageTurn> =
@@ -3931,12 +3934,15 @@ impl ThreadRequestProcessor {
             thread_id,
             defer_images,
             omit_audio_data,
+            omit_errors,
             cursor,
             limit,
             sort_direction,
             items_view,
         } = params;
         let items_view = items_view.unwrap_or(TurnItemsView::Summary);
+        let omit_errors =
+            experimental_api_enabled && omit_errors && items_view == TurnItemsView::NotLoaded;
         let thread_uuid = ThreadId::from_string(&thread_id)
             .map_err(|err| invalid_request(format!("invalid thread id: {err}")))?;
         match self.turns_history_mode(thread_uuid).await? {
@@ -3961,7 +3967,10 @@ impl ThreadRequestProcessor {
                         limit,
                         sort_direction,
                         items_view,
-                        images,
+                        TurnPageProjection {
+                            images,
+                            omit_errors,
+                        },
                     )
                     .await?;
                 return images::project_turns(
@@ -3985,6 +3994,7 @@ impl ThreadRequestProcessor {
                 limit,
                 sort_direction: sort_direction.unwrap_or(SortDirection::Desc),
                 items_view,
+                omit_errors,
             },
         )?;
         images::project_turns(
@@ -4122,8 +4132,12 @@ impl ThreadRequestProcessor {
         limit: Option<u32>,
         sort_direction: Option<SortDirection>,
         items_view: TurnItemsView,
-        images: Option<ImageHydration>,
+        projection: TurnPageProjection,
     ) -> Result<ThreadTurnsListResponse, JSONRPCErrorError> {
+        let TurnPageProjection {
+            images,
+            omit_errors,
+        } = projection;
         let page_size = thread_turns_page_size(limit);
         let sort_direction = match sort_direction.unwrap_or(SortDirection::Desc) {
             SortDirection::Asc => StoreSortDirection::Asc,
@@ -4151,7 +4165,11 @@ impl ThreadRequestProcessor {
         let page = if items_view == TurnItemsView::NotLoaded
             && let Some(store) = self.local_store()
         {
-            store.list_turn_headers(params).await
+            if omit_errors {
+                store.list_turn_headers_without_errors(params).await
+            } else {
+                store.list_turn_headers(params).await
+            }
         } else if let Some((images, store)) = metadata_store {
             store
                 .list_turns_with_sources(params, /*turn_id*/ None, images)
@@ -4172,6 +4190,9 @@ impl ThreadRequestProcessor {
             )
             .await;
             let mut turn = stored_turn_to_api_turn(turn, items_view);
+            if omit_errors {
+                turn.error = None;
+            }
             if matches!(items_view, TurnItemsView::Full) {
                 let images = if turn.status == TurnStatus::InProgress {
                     ImageHydration::Eager
@@ -4200,12 +4221,11 @@ impl ThreadRequestProcessor {
             if loaded.is_none()
                 && !from_start
                 && sort_direction == StoreSortDirection::Desc
-                && self.local_store().is_some()
+                && let Some(store) = self.local_store()
                 && let Some(turn) = newest.filter(|turn| turn.status == TurnStatus::InProgress)
             {
-                let head = self
-                    .thread_store
-                    .list_turns(StoreListTurnsParams {
+                let head = store
+                    .list_turn_headers_without_errors(StoreListTurnsParams {
                         thread_id,
                         include_archived: true,
                         cursor: None,
@@ -4297,7 +4317,7 @@ impl ThreadRequestProcessor {
                     Some(THREAD_TURNS_MAX_LIMIT as u32),
                     Some(SortDirection::Asc),
                     TurnItemsView::Full,
-                    /*images*/ None,
+                    TurnPageProjection::default(),
                 )
                 .await?;
             turns.extend(page.data.into_iter().map(|entry| entry.turn));
@@ -4330,7 +4350,10 @@ impl ThreadRequestProcessor {
             params.limit,
             params.sort_direction,
             params.items_view.unwrap_or(TurnItemsView::Summary),
-            (images == ImageHydration::DeferDisplay).then_some(images),
+            TurnPageProjection {
+                images: (images == ImageHydration::DeferDisplay).then_some(images),
+                omit_errors: false,
+            },
         )
         .await
         .map(Into::into)
@@ -7150,7 +7173,14 @@ fn parse_thread_turns_cursor(cursor: &str) -> Result<ThreadTurnsCursor, JSONRPCE
     serde_json::from_str(cursor).map_err(|_| invalid_request(format!("invalid cursor: {cursor}")))
 }
 
+#[derive(Default)]
+struct TurnPageProjection {
+    images: Option<ImageHydration>,
+    omit_errors: bool,
+}
+
 struct ThreadTurnsPageOptions<'a> {
+    omit_errors: bool,
     cursor: Option<&'a str>,
     limit: Option<u32>,
     sort_direction: SortDirection,
@@ -7191,9 +7221,14 @@ fn legacy_review_history(turns: &[Turn]) -> Option<bool> {
 }
 
 fn build_thread_turns_page_response(
-    turns: Vec<Turn>,
+    mut turns: Vec<Turn>,
     options: ThreadTurnsPageOptions<'_>,
 ) -> Result<ThreadTurnsListResponse, JSONRPCErrorError> {
+    if options.omit_errors && options.items_view == TurnItemsView::NotLoaded {
+        for turn in &mut turns {
+            turn.error = None;
+        }
+    }
     let has_review_history = if options.cursor.is_none()
         && options.limit == Some(1)
         && options.sort_direction == SortDirection::Desc
@@ -7231,6 +7266,7 @@ pub(super) fn build_thread_resume_initial_turns_page(
     build_thread_turns_page_response(
         turns,
         ThreadTurnsPageOptions {
+            omit_errors: false,
             cursor: None,
             limit: params.limit,
             sort_direction: params.sort_direction.unwrap_or(SortDirection::Desc),

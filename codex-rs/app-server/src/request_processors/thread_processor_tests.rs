@@ -711,6 +711,7 @@ mod thread_processor_behavior_tests {
         let page = build_thread_turns_page_response(
             turns,
             ThreadTurnsPageOptions {
+                omit_errors: false,
                 cursor: None,
                 limit: Some(1),
                 sort_direction: SortDirection::Desc,
@@ -846,6 +847,7 @@ mod thread_processor_behavior_tests {
                 let page = build_thread_turns_page_response(
                     turns.clone(),
                     ThreadTurnsPageOptions {
+                        omit_errors: false,
                         cursor: cursor.as_deref(),
                         limit: Some(5),
                         sort_direction: direction,
@@ -883,6 +885,33 @@ mod thread_processor_behavior_tests {
                 expected.reverse();
             }
             assert_eq!(starts, expected);
+            let mut cursor = None;
+            let mut projected_starts = Vec::new();
+            let mut projected_sizes = Vec::new();
+            loop {
+                let page = build_thread_turns_page_response(
+                    turns.clone(),
+                    ThreadTurnsPageOptions {
+                        omit_errors: true,
+                        cursor: cursor.as_deref(),
+                        limit: Some(3),
+                        sort_direction: direction,
+                        items_view: TurnItemsView::NotLoaded,
+                    },
+                )
+                .expect("page repeated attempts without their diagnostics");
+                projected_sizes.push(page.data.len());
+                for row in page.data {
+                    assert!(row.turn.error.is_none() && row.turn.status == TurnStatus::Failed);
+                    projected_starts.push(row.turn.started_at.expect("fixture start"));
+                }
+                cursor = page.next_cursor;
+                if cursor.is_none() {
+                    break;
+                }
+            }
+            assert_eq!(projected_sizes, [3, 2]);
+            assert_eq!(projected_starts, expected);
         }
         Ok(())
     }
@@ -902,6 +931,7 @@ mod thread_processor_behavior_tests {
             let page = build_thread_turns_page_response(
                 turns.clone(),
                 ThreadTurnsPageOptions {
+                    omit_errors: false,
                     cursor: None,
                     limit: Some(2),
                     sort_direction: SortDirection::Asc,
@@ -918,6 +948,32 @@ mod thread_processor_behavior_tests {
                     .is_some_and(|e| e.message == message)
             );
             assert_eq!(page.next_cursor.is_some(), expected_rows == 1);
+        }
+        let mut turns = turns;
+        turns[0].id = turns[1].id.clone();
+        for view in [
+            TurnItemsView::NotLoaded,
+            TurnItemsView::Summary,
+            TurnItemsView::Full,
+        ] {
+            let page = build_thread_turns_page_response(
+                turns.clone(),
+                ThreadTurnsPageOptions {
+                    cursor: None,
+                    limit: Some(2),
+                    sort_direction: SortDirection::Asc,
+                    items_view: view,
+                    omit_errors: true,
+                },
+            )
+            .expect("list the saved attempts");
+            assert_eq!(page.data.len(), 2);
+            assert_eq!(page.data[0].turn.status, TurnStatus::Failed);
+            assert_eq!(
+                page.data[0].turn.error.is_none(),
+                view == TurnItemsView::NotLoaded
+            );
+            assert!(page.next_cursor.is_none());
         }
         Ok(())
     }

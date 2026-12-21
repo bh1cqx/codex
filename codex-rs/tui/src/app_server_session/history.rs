@@ -776,6 +776,7 @@ impl AppServerSession {
                         thread_id: thread_id.to_string(),
                         defer_images: false,
                         omit_audio_data: false,
+                        omit_errors: false,
                         cursor,
                         limit: Some(limit),
                         sort_direction: Some(direction),
