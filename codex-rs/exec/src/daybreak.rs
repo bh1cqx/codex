@@ -57,6 +57,7 @@ pub(crate) async fn program_for_turn(
                     limit: None,
                     include_hidden: Some(true),
                     model_provider: None,
+                    refresh: false,
                 },
             })
             .await;
