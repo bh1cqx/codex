@@ -1885,6 +1885,17 @@ pub struct ThreadListResponse {
     pub backwards_cursor: Option<String>,
 }
 
+/// A forward catalog page containing only persisted, unattached root session IDs.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, JsonSchema, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export_to = "v2/")]
+pub struct ThreadSavedIdsResponse {
+    /// IDs in catalog order. A page of excluded children or sources can have no IDs.
+    pub ids: Vec<String>,
+    /// Continue after the underlying catalog page, even if `ids` is empty.
+    pub next_cursor: Option<String>,
+}
+
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, JsonSchema, TS)]
 #[serde(rename_all = "camelCase")]
 #[ts(export_to = "v2/")]
@@ -1926,7 +1937,8 @@ pub struct ThreadSearchPartialNotification {
 }
 
 /// Request cancellation on the same connection. `thread/search/cancel` targets only
-/// `thread/search`; `thread/search/stream/cancel` targets only `thread/search/stream`.
+/// `thread/search` and `thread/search/savedIds`; `thread/search/stream/cancel` targets only
+/// `thread/search/stream`.
 /// Cancellation is idempotent: the cancel response acknowledges the request, and an interrupted
 /// search completes with an error after its subprocess is stopped and reaped. If completion races
 /// cancellation, the original search may still succeed. An already-completed search is unaffected.
