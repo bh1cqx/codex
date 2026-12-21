@@ -4228,24 +4228,22 @@ export function installNavigator({
         field.dir = "auto";
         field.title = text;
         field.append(`${label} · `);
-        if (label === "Failure reason") {
-          field.classList.add("failure-match");
-          const reason = document.createElement("bdi");
-          appendSavedExcerpt(reason, text, row.matchedField);
-          field.append(reason);
+        if (label === "Failure reason" || row.matchedField.excerpt) {
+          if (label === "Failure reason") field.classList.add("failure-match");
+          const passage = document.createElement("bdi");
+          appendSavedExcerpt(passage, text, row.matchedField.excerpt ?? row.matchedField);
+          field.append(passage);
         } else if (label === "Directory") {
           const path = document.createElement("bdi");
           appendFinderMatch(path, parts);
           field.append(path);
-        } else if (row.matchedField.excerpt)
-          appendSavedExcerpt(field, text, row.matchedField.excerpt);
-        else if (parts) appendSearchMatch(field, parts);
+        } else if (parts) appendSearchMatch(field, parts);
         else field.append(text);
         name.append(field);
       }
       if (
         row.detail &&
-        (!row.matchedField || mode === "archived" || mode === "project")
+        (!row.matchedField || row.matchedField.excerpt || archived || mode === "project")
       ) {
         const detail = document.createElement("small");
         detail.dir = "auto";
@@ -4844,16 +4842,16 @@ export function installNavigator({
     return parent && (requiredParent === undefined || parent === requiredParent) ? path : "";
   }
 
-  function sessionEntry(thread, match, exactId, snippetPattern, metadata = {}) {
+  function sessionEntry(thread, { query, match, exactId, snippetPattern }, metadata = {}) {
     const { status, reason, outcome } = metadata;
     const exact = thread.id === exactId;
     const statusMatch = !exact && status && match?.test(status) ? match : undefined;
     const title = threadTitle(thread);
     const reportedPath = metadata.agentPath ?? finderAgentPath(thread);
     const agentPath = reportedPath === title ? "" : reportedPath;
-    const snippet =
-      typeof thread.searchSnippet === "string" ? thread.searchSnippet : "";
-    return {
+    const snippet = typeof thread.searchSnippet === "string" && thread.searchSnippet.trim()
+      ? thread.searchSnippet : "";
+    const row = {
       id: thread.id,
       exact,
       title,
@@ -4875,6 +4873,25 @@ export function installNavigator({
       snippetMatch: !exact && catalogMatch(snippet, snippetPattern, "compact-words"),
       thread,
     };
+    if (query && !exact && !snippet && !row.matchedField &&
+        !row.titleMatch && !row.agentPathMatch && !statusMatch) {
+      const lowerQuery = query.toLowerCase();
+      for (const [label, text] of [
+        ["Latest prompt", thread.latestPromptAttachment || thread.latestPrompt],
+        ["Latest reply", thread.lastMessage],
+      ]) {
+        if (typeof text !== "string" || !text) continue;
+        // The local finder compares locale-independent lowercase strings.
+        const hit = loadedMessageMatch(text, lowerQuery, "und");
+        if (hit) {
+          row.matchedField = {
+            label, text, excerpt: matchAt(text, hit.start, hit.end, "compact-words"),
+          };
+          break;
+        }
+      }
+    }
+    return row;
   }
 
   function sessionTimestamp(thread, byCreation) {
@@ -5111,6 +5128,7 @@ export function installNavigator({
   function localSessionMatches(query, match, exactId, confirmed, agentState = agentOutcomes()) {
     if (searchDirectory) return [];
     const rows = [];
+    const search = { query, match, exactId };
     for (const thread of client.state.threads) {
       if (searchBranch && recordedGitBranch(thread.gitInfo) !== searchBranch) continue;
       if (!withinUpdateRange(thread, dateRange)) continue;
@@ -5125,7 +5143,7 @@ export function installNavigator({
           thread.latestPromptAttachment || thread.latestPrompt, thread.lastMessage];
         if (!matchesField && !text.some(value => value?.toLowerCase().includes(query))) continue;
       }
-      rows.push(sessionEntry(thread, match, exactId, undefined, metadata));
+      rows.push(sessionEntry(thread, search, metadata));
     }
     return rows;
   }
@@ -5167,13 +5185,7 @@ export function installNavigator({
     }
     if (!withinUpdateRange(merged, dateRange) || (searchBranch && recordedGitBranch(merged.gitInfo) !== searchBranch)) return;
     return {
-      ...sessionEntry(
-        merged,
-        search.match,
-        null,
-        search.snippetPattern,
-        metadata,
-      ),
+      ...sessionEntry(merged, search, metadata),
       findInSession:
         typeof thread.searchSnippet === "string" &&
         Boolean(thread.searchSnippet.trim()),
@@ -5238,11 +5250,7 @@ export function installNavigator({
         if (!activeSessionSearch(search)) return;
         search.checkedId = true;
         if (lookup.thread && withinUpdateRange(lookup.thread, dateRange)) {
-          const target = sessionEntry(
-            lookup.thread,
-            search.match,
-            search.exactId,
-          );
+          const target = sessionEntry(lookup.thread, search);
           search.remoteExact = target;
           const rows = [
             target,

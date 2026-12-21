@@ -245,6 +245,8 @@ Choose **Preview** beside a session to read its saved prompts and replies while 
 
 To find a conversation by something you or Codex wrote, enter a phrase and choose **Search saved messages**. Each matching session shows a message excerpt. Click a result or select it with the arrow keys and press Enter to open its first matching passage. Use **Previous match** and **Next match** to read other occurrences while the session stays archived. If a passage changes or a later page fails to load, choose **Search again** to rerun the same query from the first match. **Browse turns** opens the newest turns, and **Back to matches** returns to the selected passage. Older daemons open the newest turns directly. In the result list, **More matches** searches the next page of sessions. Choose **Restore** to reopen a session, or **Session details** to return to title and directory matches for the same phrase.
 
+When a loaded session matches only on text in its latest prompt or reply, **Find a session** shows the passage above the directory and labels it **Latest prompt** or **Latest reply**.
+
 When a saved conversation matches, **Find a session** highlights the matching words in the excerpt. Hover over the highlight to read the full excerpt. Choose **Find matches** beside a saved result to open that session and choose a matching message.
 
 Paste a full session ID and choose **Find by ID** to find an older session. Your filters still apply. The session marked **Exact ID** appears first. In the session switcher, conversations that mention the ID appear below it. Older daemons support ID matching for sessions already loaded in the list.
