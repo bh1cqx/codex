@@ -19,6 +19,7 @@ use codex_app_server_protocol::ThreadHistoryMode;
 use codex_app_server_protocol::ThreadReadParams;
 use codex_app_server_protocol::ThreadStatus;
 use codex_app_server_protocol::ThreadTurnErrorFilter;
+use codex_app_server_protocol::ThreadTurnsListPage;
 use codex_app_server_protocol::TurnStatus;
 use codex_protocol::ThreadId;
 use codex_thread_store::TurnErrorProjection;
@@ -364,8 +365,8 @@ pub(super) async fn read_pages<E: HeaderError>(
                 errors,
             )
             .await;
-        let page = match response {
-            Err(error)
+        let page = match (response, errors) {
+            (Err(error), _)
                 if legacy
                     && cursor.is_none()
                     && error
@@ -374,8 +375,24 @@ pub(super) async fn read_pages<E: HeaderError>(
             {
                 return Ok(TurnRead::LegacySnapshot);
             }
-            result => result.wrap_err("Could not list saved turns.")?,
-        };
+            (Err(error), TurnErrorProjection::Matching(filter))
+                if matches!(
+                    error.downcast_ref::<TypedRequestError>(),
+                    Some(request @ TypedRequestError::Transport { method, .. })
+                        if method == "thread/turns/list" && request.is_response_too_large()
+                ) =>
+            {
+                // Older servers can include an error that the client would discard.
+                let probe = server
+                    .probe_oversized_turn(id, cursor.clone(), direction, mode)
+                    .await?;
+                probe
+                    .filter(|page| excludes_probed_error(page, filter))
+                    .ok_or(error)
+            }
+            (result, _) => result,
+        }
+        .wrap_err("Could not list saved turns.")?;
         if cursor.is_some() {
             ensure!(
                 page.items_revision == revision,
@@ -434,6 +451,13 @@ pub(super) async fn read_pages<E: HeaderError>(
             return Ok(TurnRead::Complete { revision });
         }
     }
+}
+
+fn excludes_probed_error<E>(
+    page: &ThreadTurnsListPage<Vec<TurnHeader<E>>>,
+    filter: &ThreadTurnErrorFilter,
+) -> bool {
+    matches!(page.data.as_slice(), [row] if !filter.matches(&row.status, row.started_at, row.duration_ms))
 }
 
 #[cfg(test)]
