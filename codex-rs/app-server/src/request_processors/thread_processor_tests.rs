@@ -652,6 +652,7 @@ mod thread_processor_behavior_tests {
                     Some(1),
                     dir,
                     TurnItemsView::Full,
+                    ThreadTurnStartRange::default(),
                 )
                 .unwrap();
                 assert_eq!(
@@ -711,6 +712,7 @@ mod thread_processor_behavior_tests {
         let page = build_thread_turns_page_response(
             turns,
             ThreadTurnsPageOptions {
+                started_at_range: ThreadTurnStartRange::default(),
                 errors: TurnErrorProjection::All,
                 cursor: None,
                 limit: Some(1),
@@ -807,6 +809,7 @@ mod thread_processor_behavior_tests {
                     Some(1),
                     direction,
                     TurnItemsView::NotLoaded,
+                    ThreadTurnStartRange::default(),
                 )
                 .expect("return next turn");
                 assert_eq!(page.turns[0].started_at, Some(timestamp));
@@ -816,6 +819,7 @@ mod thread_processor_behavior_tests {
                     Some(1),
                     opposite,
                     TurnItemsView::NotLoaded,
+                    ThreadTurnStartRange::default(),
                 )
                 .expect("reverse from the same turn");
                 assert_eq!(backwards.turns, page.turns);
@@ -823,6 +827,89 @@ mod thread_processor_behavior_tests {
                 assert_eq!(cursor.is_none(), step == 3);
             }
         }
+    }
+
+    #[test]
+    fn legacy_header_window_preserves_attempt_cursors_and_review_history() -> Result<()> {
+        let turns: Vec<Turn> = serde_json::from_value(json!([
+            {"id":"repeat","startedAt":15,"status":"completed","items":[{"type":"enteredReviewMode","id":"review","review":"check"}]},
+            {"id":"repeat","startedAt":-2,"status":"failed","error":{"message":"first"},"items":[]},
+            {"id":"repeat","status":"failed","error":{"message":"x".repeat(8 * 1024 * 1024)},"items":[]},
+            {"id":"repeat","startedAt":1,"status":"completed","items":[]},
+            {"id":"repeat","startedAt":0,"status":"interrupted","items":[]},
+            {"id":"repeat","startedAt":2,"status":"completed","items":[]}
+        ]))?;
+        let window = ThreadTurnStartRange {
+            since: Some(-2),
+            before: Some(2),
+        };
+        for (direction, reverse, expected) in [
+            (SortDirection::Asc, SortDirection::Desc, [-2, 1, 0]),
+            (SortDirection::Desc, SortDirection::Asc, [0, 1, -2]),
+        ] {
+            let page = paginate_thread_turns(
+                turns.clone(),
+                None,
+                Some(2),
+                direction,
+                TurnItemsView::NotLoaded,
+                window,
+            )
+            .unwrap();
+            assert_eq!(
+                page.turns
+                    .iter()
+                    .map(|t| t.started_at.unwrap())
+                    .collect::<Vec<_>>(),
+                expected[..2]
+            );
+            let next = paginate_thread_turns(
+                turns.clone(),
+                page.next_cursor.as_deref(),
+                Some(2),
+                direction,
+                TurnItemsView::NotLoaded,
+                window,
+            )
+            .unwrap();
+            assert_eq!(next.turns.len(), 1);
+            assert_eq!(next.turns[0].started_at, Some(expected[2]));
+            assert!(next.next_cursor.is_none());
+            for anchored in [page, next] {
+                let raw = paginate_thread_turns(
+                    turns.clone(),
+                    anchored.backwards_cursor.as_deref(),
+                    Some(1),
+                    reverse,
+                    TurnItemsView::Full,
+                    ThreadTurnStartRange::default(),
+                )
+                .unwrap();
+                assert_eq!(raw.turns, anchored.turns[..1]);
+            }
+        }
+        let empty = build_thread_turns_page_response(
+            turns,
+            ThreadTurnsPageOptions {
+                errors: TurnErrorProjection::All,
+                started_at_range: ThreadTurnStartRange {
+                    since: Some(99),
+                    before: None,
+                },
+                cursor: None,
+                limit: Some(1),
+                sort_direction: SortDirection::Desc,
+                items_view: TurnItemsView::NotLoaded,
+            },
+        )
+        .unwrap();
+        assert!(
+            empty.data.is_empty()
+                && empty.next_cursor.is_none()
+                && empty.backwards_cursor.is_none()
+        );
+        assert_eq!(empty.has_review_history, Some(true));
+        Ok(())
     }
 
     #[test]
@@ -847,6 +934,7 @@ mod thread_processor_behavior_tests {
                 let page = build_thread_turns_page_response(
                     turns.clone(),
                     ThreadTurnsPageOptions {
+                        started_at_range: ThreadTurnStartRange::default(),
                         errors: TurnErrorProjection::All,
                         cursor: cursor.as_deref(),
                         limit: Some(5),
@@ -863,6 +951,7 @@ mod thread_processor_behavior_tests {
                     Some(1),
                     opposite,
                     TurnItemsView::NotLoaded,
+                    ThreadTurnStartRange::default(),
                 )
                 .expect("reverse at the first returned occurrence");
                 assert_eq!(reverse.turns[0].started_at, page.data[0].turn.started_at);
@@ -892,6 +981,7 @@ mod thread_processor_behavior_tests {
                 let page = build_thread_turns_page_response(
                     turns.clone(),
                     ThreadTurnsPageOptions {
+                        started_at_range: ThreadTurnStartRange::default(),
                         errors: TurnErrorProjection::Omit,
                         cursor: cursor.as_deref(),
                         limit: Some(3),
@@ -931,6 +1021,7 @@ mod thread_processor_behavior_tests {
             let page = build_thread_turns_page_response(
                 turns.clone(),
                 ThreadTurnsPageOptions {
+                    started_at_range: ThreadTurnStartRange::default(),
                     errors: TurnErrorProjection::All,
                     cursor: None,
                     limit: Some(2),
@@ -959,6 +1050,7 @@ mod thread_processor_behavior_tests {
             let page = build_thread_turns_page_response(
                 turns.clone(),
                 ThreadTurnsPageOptions {
+                    started_at_range: ThreadTurnStartRange::default(),
                     cursor: None,
                     limit: Some(2),
                     sort_direction: SortDirection::Asc,
@@ -1002,6 +1094,7 @@ mod thread_processor_behavior_tests {
                 let page = build_thread_turns_page_response(
                     turns.clone(),
                     ThreadTurnsPageOptions {
+                        started_at_range: ThreadTurnStartRange::default(),
                         errors: TurnErrorProjection::Matching(&filter),
                         cursor: cursor.as_deref(),
                         limit: Some(2),
