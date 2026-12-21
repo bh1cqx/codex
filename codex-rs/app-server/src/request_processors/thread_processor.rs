@@ -55,6 +55,7 @@ use codex_app_server_protocol::ThreadSectionAppearance;
 use codex_app_server_protocol::ThreadSectionChangedNotification;
 use codex_app_server_protocol::ThreadSectionMoveParams;
 use codex_app_server_protocol::ThreadSectionMoveResponse;
+use codex_app_server_protocol::ThreadTurnStartRange;
 use codex_app_server_protocol::ThreadTurnsListTurn;
 use codex_config::types::WindowsSandboxModeToml;
 use codex_core::ExplicitSessionInstructions;
@@ -1121,6 +1122,7 @@ impl ThreadRequestProcessor {
                 params.limit,
                 params.sort_direction.unwrap_or(SortDirection::Desc),
                 TurnItemsView::Full,
+                ThreadTurnStartRange::default(),
             )?;
             ThreadTurnsMessagesResponse {
                 data: page
@@ -1154,8 +1156,8 @@ impl ThreadRequestProcessor {
                 params.sort_direction,
                 view,
                 TurnPageProjection {
-                    images: None,
                     errors: TurnErrorProjection::Omit,
+                    ..Default::default()
                 },
             )
             .await?;
@@ -3937,13 +3939,16 @@ impl ThreadRequestProcessor {
             omit_audio_data,
             omit_errors,
             error_filter,
-            started_at_range: _,
+            started_at_range,
             cursor,
             limit,
             sort_direction,
             items_view,
         } = params;
         let items_view = items_view.unwrap_or(TurnItemsView::Summary);
+        let started_at_range = started_at_range
+            .filter(|_| experimental_api_enabled && items_view == TurnItemsView::NotLoaded)
+            .unwrap_or_default();
         let errors = if !experimental_api_enabled || items_view != TurnItemsView::NotLoaded {
             TurnErrorProjection::All
         } else if omit_errors {
@@ -3977,7 +3982,11 @@ impl ThreadRequestProcessor {
                         limit,
                         sort_direction,
                         items_view,
-                        TurnPageProjection { images, errors },
+                        TurnPageProjection {
+                            images,
+                            errors,
+                            started_at_range,
+                        },
                     )
                     .await?;
                 return images::project_turns(
@@ -4002,6 +4011,7 @@ impl ThreadRequestProcessor {
                 sort_direction: sort_direction.unwrap_or(SortDirection::Desc),
                 items_view,
                 errors,
+                started_at_range,
             },
         )?;
         images::project_turns(
@@ -4141,7 +4151,11 @@ impl ThreadRequestProcessor {
         items_view: TurnItemsView,
         projection: TurnPageProjection<'_>,
     ) -> Result<ThreadTurnsListResponse, JSONRPCErrorError> {
-        let TurnPageProjection { images, errors } = projection;
+        let TurnPageProjection {
+            images,
+            errors,
+            started_at_range,
+        } = projection;
         let page_size = thread_turns_page_size(limit);
         let sort_direction = match sort_direction.unwrap_or(SortDirection::Desc) {
             SortDirection::Asc => StoreSortDirection::Asc,
@@ -4169,7 +4183,9 @@ impl ThreadRequestProcessor {
         let page = if items_view == TurnItemsView::NotLoaded
             && let Some(store) = self.local_store()
         {
-            store.read_turn_headers(params, errors).await
+            store
+                .read_turn_headers_in_range(params, errors, started_at_range)
+                .await
         } else if let Some((images, store)) = metadata_store {
             store
                 .list_turns_with_sources(params, /*turn_id*/ None, images)
@@ -4208,20 +4224,21 @@ impl ThreadRequestProcessor {
             .any(|entry| entry.turn.status == TurnStatus::InProgress)
         {
             let loaded = self.thread_manager.get_thread(thread_id).await.ok();
-            let mut newest = match sort_direction {
+            let page_newest = match sort_direction {
                 StoreSortDirection::Asc if page.next_cursor.is_none() => turns.last(),
                 StoreSortDirection::Desc => turns.first(),
                 _ => None,
             }
             .map(|entry| &entry.turn);
-            // An inclusive backwards cursor can point to any turn, including the newest.
-            if loaded.is_none()
-                && !from_start
-                && sort_direction == StoreSortDirection::Desc
-                && let Some(store) = self.local_store()
-                && let Some(turn) = newest.filter(|turn| turn.status == TurnStatus::InProgress)
-            {
-                let head = store
+            // A window or inclusive backwards cursor can start below the true head.
+            let read_head = !started_at_range.is_unbounded()
+                || (loaded.is_none()
+                    && !from_start
+                    && sort_direction == StoreSortDirection::Desc
+                    && page_newest.is_some_and(|turn| turn.status == TurnStatus::InProgress));
+            let head;
+            let newest = if read_head && let Some(store) = self.local_store() {
+                head = store
                     .list_turn_headers_without_errors(StoreListTurnsParams {
                         thread_id,
                         include_archived: true,
@@ -4231,13 +4248,15 @@ impl ThreadRequestProcessor {
                         items_view: StoredTurnItemsView::NotLoaded,
                     })
                     .await
-                    .map_err(paginated_history_list_error)?;
-                newest = newest.filter(|_| {
-                    head.turns
-                        .first()
-                        .is_some_and(|head| head.turn_id == turn.id)
-                });
-            }
+                    .map_err(paginated_history_list_error)?
+                    .turns
+                    .into_iter()
+                    .next()
+                    .map(|turn| stored_turn_to_api_turn(turn, TurnItemsView::NotLoaded));
+                head.as_ref()
+            } else {
+                page_newest
+            };
             let running = self
                 .running_turn_for_read(thread_id, loaded.as_deref(), newest)
                 .await;
@@ -4354,7 +4373,7 @@ impl ThreadRequestProcessor {
             params.items_view.unwrap_or(TurnItemsView::Summary),
             TurnPageProjection {
                 images: (images == ImageHydration::DeferDisplay).then_some(images),
-                errors: TurnErrorProjection::All,
+                ..Default::default()
             },
         )
         .await
@@ -7055,6 +7074,7 @@ fn paginate_thread_turns(
     limit: Option<u32>,
     sort_direction: SortDirection,
     items_view: TurnItemsView,
+    started_at_range: ThreadTurnStartRange,
 ) -> Result<ThreadTurnsPage, JSONRPCErrorError> {
     if turns.is_empty() {
         return Ok(ThreadTurnsPage::default());
@@ -7073,29 +7093,36 @@ fn paginate_thread_turns(
         })
         .transpose()?;
 
-    let (mut start, mut end, mut more) = match sort_direction {
-        SortDirection::Asc => {
-            let start = position.map_or(0, |(index, include)| index + usize::from(!include));
-            let end = start.saturating_add(page_size).min(turns.len());
-            (start, end, end < turns.len())
-        }
-        SortDirection::Desc => {
-            let end = position.map_or(turns.len(), |(index, include)| index + usize::from(include));
-            let start = end.saturating_sub(page_size);
-            (start, end, start > 0)
-        }
+    let (start, end) = match sort_direction {
+        SortDirection::Asc => (
+            position.map_or(0, |(index, include)| index + usize::from(!include)),
+            turns.len(),
+        ),
+        SortDirection::Desc => (
+            0,
+            position.map_or(turns.len(), |(index, include)| index + usize::from(include)),
+        ),
     };
-    if start == end {
+    let mut indices = (0..end - start)
+        .map(|offset| match sort_direction {
+            SortDirection::Asc => start + offset,
+            SortDirection::Desc => end - 1 - offset,
+        })
+        .filter(|&index| started_at_range.matches(turns[index].started_at))
+        .peekable();
+    let Some(&first) = indices.peek() else {
         return Ok(ThreadTurnsPage::default());
-    }
-    if items_view == TurnItemsView::NotLoaded && end - start > 1 {
-        let mut budget = codex_thread_store::TurnHeaderPageBudget::default();
-        for offset in 0..end - start {
-            let index = match sort_direction {
-                SortDirection::Asc => start + offset,
-                SortDirection::Desc => end - 1 - offset,
-            };
-            let turn = &turns[index];
+    };
+    let mut last = first;
+    let mut more = false;
+    let mut budget = codex_thread_store::TurnHeaderPageBudget::default();
+    for (offset, index) in indices.enumerate() {
+        if offset == page_size {
+            more = true;
+            break;
+        }
+        let turn = &turns[index];
+        if items_view == TurnItemsView::NotLoaded && page_size > 1 {
             let error_bytes = match &turn.error {
                 Some(error) => codex_utils_string::serialized_json_bytes(error).map_err(|err| {
                     internal_error(format!("failed to size saved turn error: {err}"))
@@ -7108,27 +7135,27 @@ fn paginate_thread_turns(
                 turn.root_turn_id.as_deref(),
                 error_bytes,
             ) {
-                match sort_direction {
-                    SortDirection::Asc => end = index,
-                    SortDirection::Desc => start = index + 1,
-                }
                 more = true;
                 break;
             }
         }
+        last = index;
     }
-    let (first, last) = match sort_direction {
-        SortDirection::Asc => (start, end - 1),
-        SortDirection::Desc => (end - 1, start),
-    };
     let backwards_cursor = Some(serialize_thread_turns_cursor(
         &turns, first, /*include_anchor*/ true,
     )?);
     let next_cursor = more
         .then(|| serialize_thread_turns_cursor(&turns, last, /*include_anchor*/ false))
         .transpose()?;
-    let mut page_turns = Vec::with_capacity(end - start);
-    page_turns.extend(turns.into_iter().skip(start).take(end - start));
+    let span = first.abs_diff(last) + 1;
+    let mut page_turns = Vec::with_capacity(page_size.min(span));
+    page_turns.extend(
+        turns
+            .into_iter()
+            .skip(first.min(last))
+            .take(span)
+            .filter(|turn| started_at_range.matches(turn.started_at)),
+    );
     if sort_direction == SortDirection::Desc {
         page_turns.reverse();
     }
@@ -7177,11 +7204,13 @@ fn parse_thread_turns_cursor(cursor: &str) -> Result<ThreadTurnsCursor, JSONRPCE
 
 #[derive(Default)]
 struct TurnPageProjection<'a> {
+    started_at_range: ThreadTurnStartRange,
     images: Option<ImageHydration>,
     errors: TurnErrorProjection<'a>,
 }
 
 struct ThreadTurnsPageOptions<'a> {
+    started_at_range: ThreadTurnStartRange,
     errors: TurnErrorProjection<'a>,
     cursor: Option<&'a str>,
     limit: Option<u32>,
@@ -7261,6 +7290,7 @@ fn build_thread_turns_page_response(
         options.limit,
         options.sort_direction,
         options.items_view,
+        options.started_at_range,
     )?;
     apply_thread_turns_items_view(&mut page.turns, options.items_view);
     Ok(ThreadTurnsListResponse {
@@ -7284,6 +7314,7 @@ pub(super) fn build_thread_resume_initial_turns_page(
         turns,
         ThreadTurnsPageOptions {
             errors: TurnErrorProjection::All,
+            started_at_range: ThreadTurnStartRange::default(),
             cursor: None,
             limit: params.limit,
             sort_direction: params.sort_direction.unwrap_or(SortDirection::Desc),
