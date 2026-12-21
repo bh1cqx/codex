@@ -61,6 +61,10 @@ impl HistoryTimeRange {
         matches!((self.since, self.before), (Some(start), Some(end)) if start >= end)
     }
 
+    fn is_unbounded(self) -> bool {
+        self.since.is_none() && self.before.is_none()
+    }
+
     pub(super) fn contains(self, seconds: i64) -> bool {
         self.since.is_none_or(|since| seconds >= since)
             && self.before.is_none_or(|before| seconds < before)
@@ -229,6 +233,7 @@ pub struct SavedSessionScope<'a> {
     pub cwd: Option<&'a str>,
     pub git_branch: Option<&'a str>,
     pub range: SessionUpdateRange,
+    pub created: HistoryTimeRange,
     pub sort: SavedSessionSort,
     pub sort_direction: SortDirection,
     pub sources: &'a [SavedSessionSource],
@@ -249,6 +254,7 @@ pub async fn run_saved_session_query(
         cwd: cwd.as_deref(),
         git_branch: None,
         range,
+        created: HistoryTimeRange::default(),
         sort: SavedSessionSort::Updated,
         sort_direction,
         sources: &[],
@@ -275,6 +281,7 @@ pub async fn visit_saved_sessions(
         cwd: cwd.as_deref(),
         git_branch: None,
         range,
+        created: HistoryTimeRange::default(),
         sort: SavedSessionSort::Updated,
         sort_direction,
         sources: &[],
@@ -284,6 +291,10 @@ pub async fn visit_saved_sessions(
 }
 
 impl SavedSessionScope<'_> {
+    fn matches_times(&self, thread: &Thread) -> bool {
+        self.range.contains(thread.updated_at) && self.created.contains(thread.created_at)
+    }
+
     pub async fn count(
         self,
         query: SavedSessionQuery,
@@ -401,14 +412,16 @@ async fn read_saved_sessions(
             "Provide text to search in saved conversations."
         );
     }
-    if let (Some(since), Some(before)) = (scope.range.since, scope.range.before) {
-        ensure!(
-            since <= before,
-            "The start of the update range is after its end."
-        );
-        if since == before {
-            return Ok(());
+    for (kind, range) in [("update", scope.range), ("creation", scope.created)] {
+        if let (Some(since), Some(before)) = (range.since, range.before) {
+            ensure!(
+                since <= before,
+                "The start of the {kind} range is after its end."
+            );
         }
+    }
+    if scope.range.is_empty() || scope.created.is_empty() {
+        return Ok(());
     }
     let local_dir;
     let cwd = match scope.cwd {
@@ -451,7 +464,7 @@ async fn read_session_pages(
         scope.sources.iter().map(|source| source.kind()).collect()
     };
     let interactive = kinds.contains(&ThreadSourceKind::Interactive);
-    let mut source = SourcePages::new(kinds, scope.range);
+    let mut source = SourcePages::new(kinds, scope);
     let result = visit_sources(
         server,
         scope,
@@ -468,12 +481,12 @@ async fn read_session_pages(
         && (seen.is_empty() || output.restart_for_retry())
     {
         // An empty source list requests the legacy server's interactive group.
-        let mut sources = vec![SourcePages::new(Vec::new(), scope.range)];
+        let mut sources = vec![SourcePages::new(Vec::new(), scope)];
         source
             .kinds
             .retain(|kind| matches!(kind, ThreadSourceKind::Exec | ThreadSourceKind::AppServer));
         if !source.kinds.is_empty() {
-            sources.push(SourcePages::new(source.kinds, scope.range));
+            sources.push(SourcePages::new(source.kinds, scope));
         }
         seen.clear();
         return visit_sources(
@@ -518,6 +531,8 @@ fn list_params(
         originators: None,
         cursor,
         limit: Some(limit),
+        created_since: scope.created.since,
+        created_before: scope.created.before,
         updated_since: scope.range.since,
         updated_before: scope.range.before,
         git_branch: scope.git_branch.map(str::to_owned),
@@ -546,6 +561,20 @@ fn rejects_range(error: &color_eyre::Report, since: Option<i64>, before: Option<
         || (before.is_some() && rejects_field(error, "updatedBefore"))
 }
 
+fn drop_rejected_creation_bound(
+    error: &color_eyre::Report,
+    since: &mut Option<i64>,
+    before: &mut Option<i64>,
+) -> bool {
+    for (bound, field) in [(since, "createdSince"), (before, "createdBefore")] {
+        if bound.is_some() && rejects_field(error, field) {
+            *bound = None;
+            return true;
+        }
+    }
+    false
+}
+
 struct SourcePages {
     kinds: Vec<ThreadSourceKind>,
     cursor: Option<String>,
@@ -554,6 +583,7 @@ struct SourcePages {
     seen_cursors: HashSet<String>,
     exhausted: bool,
     request_range: SessionUpdateRange,
+    request_created: HistoryTimeRange,
     scan_full_pages: bool,
     skipped_since_match: usize,
     unscoped_search: bool,
@@ -563,7 +593,7 @@ struct SourcePages {
 }
 
 impl SourcePages {
-    fn new(kinds: Vec<ThreadSourceKind>, request_range: SessionUpdateRange) -> Self {
+    fn new(kinds: Vec<ThreadSourceKind>, scope: &SavedSessionScope<'_>) -> Self {
         Self {
             kinds,
             cursor: None,
@@ -571,7 +601,8 @@ impl SourcePages {
             creation_times_ms: HashMap::new(),
             seen_cursors: HashSet::new(),
             exhausted: false,
-            request_range,
+            request_range: scope.range,
+            request_created: scope.created,
             scan_full_pages: false,
             skipped_since_match: 0,
             unscoped_search: false,
@@ -590,7 +621,11 @@ impl SourcePages {
             self.branch_rejected = true;
         } else if rejects_range(error, self.request_range.since, self.request_range.before) {
             self.request_range = SessionUpdateRange::default();
-        } else {
+        } else if !drop_rejected_creation_bound(
+            error,
+            &mut self.request_created.since,
+            &mut self.request_created.before,
+        ) {
             return false;
         }
         self.scan_full_pages = true;
@@ -619,6 +654,7 @@ impl SourcePages {
                     let params = list_params(
                         &SavedSessionScope {
                             range: self.request_range,
+                            created: self.request_created,
                             git_branch,
                             ..*scope
                         },
@@ -642,6 +678,8 @@ impl SourcePages {
                         current_account_only: false,
                         cursor: self.cursor.clone(),
                         limit: Some(limit),
+                        created_since: self.request_created.since,
+                        created_before: self.request_created.before,
                         updated_since: self.request_range.since,
                         updated_before: self.request_range.before,
                         git_branch: git_branch.map(str::to_owned),
@@ -686,11 +724,10 @@ impl SourcePages {
                     "The server returned a repeated or empty session cursor."
                 );
             }
-            if scope.range.since.is_some() || scope.range.before.is_some() {
+            if !scope.range.is_unbounded() || !scope.created.is_unbounded() {
                 // Older catalogs mix second and millisecond storage. A later page can return to the range.
                 let count = self.rows.len();
-                self.rows
-                    .retain(|(thread, _)| scope.range.contains(thread.updated_at));
+                self.rows.retain(|(thread, _)| scope.matches_times(thread));
                 self.scan_full_pages |= self.rows.len() < count;
             }
             if let Some(branch) = scope.git_branch {
@@ -784,6 +821,15 @@ impl SourcePages {
                     continue;
                 }
                 Err(error)
+                    if drop_rejected_creation_bound(
+                        &error,
+                        &mut params.created_since,
+                        &mut params.created_before,
+                    ) =>
+                {
+                    continue;
+                }
+                Err(error)
                     if params.included_thread_ids.is_some()
                         && rejects_field(&error, "includedThreadIds") =>
                 {
@@ -805,7 +851,7 @@ impl SourcePages {
             for thread in page.data {
                 // Older daemons can ignore includedThreadIds and return the whole directory.
                 inventory |= !ids.contains(&thread.id);
-                if scope.range.contains(thread.updated_at) {
+                if scope.matches_times(&thread) {
                     found.insert(thread.id);
                 }
             }
