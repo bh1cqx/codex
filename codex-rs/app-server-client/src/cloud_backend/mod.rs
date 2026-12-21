@@ -922,6 +922,7 @@ async fn run_worker_with_prepared(
                     omit_audio_data: false,
                     omit_errors: false,
                     error_filter: None,
+                    started_at_range: None,
                     cursor,
                     limit: Some(5),
                     sort_direction: Some(protocol::SortDirection::Desc),
