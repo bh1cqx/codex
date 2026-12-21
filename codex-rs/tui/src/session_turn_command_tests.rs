@@ -7,6 +7,36 @@ use codex_app_server_protocol::JSONRPCErrorError;
 use serde_json::Value;
 use serde_json::json;
 
+#[test]
+fn saved_turn_errors_only_report_recorded_terminal_messages() -> Result<()> {
+    let raw = " first line\nsecond line ";
+    for (status, error, expected) in [
+        (
+            "failed",
+            json!({"message":raw,"codexErrorInfo":{"futureError":{}}}),
+            Some(raw),
+        ),
+        ("interrupted", json!({"message":raw}), Some(raw)),
+        ("failed", Value::Null, None),
+        ("failed", json!({}), None),
+        ("interrupted", json!({"message": null}), None),
+        ("failed", json!({"message":" \t"}), None),
+        ("completed", json!({"message":raw}), None),
+        ("inProgress", json!({"message":raw}), None),
+    ] {
+        let turn: TurnHeader<SavedTurnError> =
+            serde_json::from_value(json!({"id":"attempt","status":status,"error":error}))?;
+        assert_eq!(
+            recorded_error(&turn.status, turn.error).as_deref(),
+            expected
+        );
+    }
+    let older: TurnHeader<SavedTurnError> =
+        serde_json::from_value(json!({"id":"attempt","status":"failed"}))?;
+    assert!(recorded_error(&older.status, older.error).is_none());
+    Ok(())
+}
+
 #[tokio::test]
 async fn filter_before_limit_and_stream_metadata_in_requested_order() -> Result<()> {
     for direction in [SortDirection::Asc, SortDirection::Desc] {
@@ -60,13 +90,13 @@ async fn filter_before_limit_and_stream_metadata_in_requested_order() -> Result<
                     before: Some(2),
                 },
             },
-            visit: |r| {
+            visit: |r: SavedTurnRow, _| {
                 rows.push(r);
                 Ok(ControlFlow::Continue(()))
             },
         };
         assert!(matches!(
-            read_pages(&mut server, id, direction, false, false, &mut output).await?,
+            read_pages::<IgnoredAny>(&mut server, id, direction, false, false, &mut output).await?,
             TurnRead::Stopped { .. }
         ));
         replies.await?;
@@ -106,13 +136,13 @@ async fn a_broken_page_writes_only_previous_complete_pages() -> Result<()> {
         let mut output = TurnOutput {
             remaining: usize::MAX,
             filter: SavedTurnFilter::default(),
-            visit: |r: SavedTurnRow| {
+            visit: |r: SavedTurnRow, _| {
                 ids.push(r.id);
                 Ok(ControlFlow::Continue(()))
             },
         };
         assert!(
-            read_pages(
+            read_pages::<IgnoredAny>(
                 &mut server,
                 ThreadId::new(),
                 SortDirection::Desc,
@@ -156,12 +186,12 @@ async fn mixed_legacy_listing_uses_the_first_page_only_when_it_satisfies_the_lim
                     before: Some(3),
                 },
             },
-            visit: |row: SavedTurnRow| {
+            visit: |row: SavedTurnRow, _| {
                 rows.push(row.started_at);
                 Ok(ControlFlow::Continue(()))
             },
         };
-        let result = read_pages(
+        let result = read_pages::<IgnoredAny>(
             &mut server,
             ThreadId::new(),
             SortDirection::Asc,
@@ -219,14 +249,14 @@ async fn legacy_list_preserves_attempts_and_falls_back_only_before_output() -> R
         let mut output = TurnOutput {
             remaining: usize::MAX,
             filter: SavedTurnFilter::default(),
-            visit: |r: SavedTurnRow| {
+            visit: |r: SavedTurnRow, _| {
                 statuses.push(r.status);
                 Ok(ControlFlow::Continue(()))
             },
         };
         assert_eq!(
             !matches!(
-                read_pages(
+                read_pages::<IgnoredAny>(
                     &mut server,
                     id,
                     SortDirection::Desc,
@@ -270,13 +300,13 @@ async fn stopping_the_consumer_avoids_later_requests() -> Result<()> {
     let mut output = TurnOutput {
         remaining: usize::MAX,
         filter: SavedTurnFilter::default(),
-        visit: |r| {
+        visit: |r: SavedTurnRow, _| {
             rows.push(r);
             Ok(ControlFlow::Break(()))
         },
     };
     assert!(matches!(
-        read_pages(
+        read_pages::<IgnoredAny>(
             &mut server,
             ThreadId::new(),
             SortDirection::Desc,
@@ -323,7 +353,7 @@ async fn legacy_fallback_reads_only_headers_from_the_requested_saved_thread() ->
             request.response.send(Ok(Ok(json!({"thread":{"id":reply_id,"ephemeral":ephemeral,"historyMode":mode,
                 "turns":[{"id":"same","status":"interrupted","items":[{"type":"futureItem","value":"unneeded"}]},{"id":"same","status":"completed","durationMs":0}]}})))).unwrap();
         });
-        let result = read_legacy_headers(&mut server, id).await;
+        let result = read_legacy_headers::<IgnoredAny>(&mut server, id).await;
         if valid {
             let rows = result?;
             assert_eq!(rows.len(), 2);
