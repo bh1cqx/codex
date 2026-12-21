@@ -323,6 +323,18 @@ mod tests {
             numbered_index(&turns, SortDirection::Desc, filter, second),
             Some(2)
         );
+        let short = SavedTurnFilter {
+            max_duration_ms: Some(1000),
+            ..Default::default()
+        };
+        assert_eq!(
+            numbered_index(&turns, SortDirection::Asc, short, second),
+            Some(2)
+        );
+        assert_eq!(
+            numbered_index(&turns, SortDirection::Desc, short, second),
+            Some(1)
+        );
         Ok(())
     }
 
@@ -559,6 +571,7 @@ mod tests {
                         before: Some(2),
                     },
                     min_duration_ms: Some(1000),
+                    max_duration_ms: Some(1000),
                 },
                 NonZeroUsize::new(if change == Change::EmptyScanRevision {
                     5
