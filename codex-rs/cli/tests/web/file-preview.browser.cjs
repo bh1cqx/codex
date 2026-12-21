@@ -25,7 +25,7 @@ function longReport(intro, excerptEnd, remainder) {
 const texts = new Map([
   [
     guide,
-    "# Report guide\n\nCoast\n-----\n\n  ### Checklist\n\n```md\n### Not a heading\n```\n\n" +
+    "# Report guide\n\nCoast café\n----------\n\n  ### Checklist\n\n```md\n### Not a heading\n```\n\n" +
       "Review each region before comparing the figures. The second column gives this week's total for the region.\n\n".repeat(
         12,
       ) +
@@ -506,20 +506,29 @@ async function verify(browser, width, capture = async () => {}) {
     await filter.fill("oReSt");
     assert.equal(await picker.locator("option").count(), 3);
     assert.equal(await picker.inputValue(), "forest");
-    await filter.fill("no such section");
+    for (const [query, anchor] of [
+      ["  GuiDe   fore   CHECK  ", "checklist-1"],
+      ["check CAFE\u0301", "checklist"],
+    ]) {
+      await filter.fill(query);
+      assert.equal(await picker.locator("option").count(), 2);
+      assert.equal(await picker.inputValue(), anchor);
+    }
+    await filter.fill("coast forest");
     assert.equal(await picker.locator("option").textContent(), "No matching headings");
     assert(await dialog.getByRole("button", { name: "Go", exact: true }).isDisabled());
-    await filter.fill("");
+    await filter.fill("   ");
+    assert.deepEqual(await picker.locator("option").allTextContents(), choices);
     await picker.selectOption({ label: forest });
     await capture(page, "headings");
     await open(dialog.getByRole("button", { name: "Cancel", exact: true }));
     assert.equal(page.url(), originalUrl);
     assert(await goTo.evaluate((node) => node === document.activeElement));
     await openGo();
-    await picker.selectOption({ label: forest });
+    await filter.fill("check forest");
     const go = dialog.getByRole("button", { name: "Go", exact: true });
     if (mobile) await go.tap();
-    else await go.press("Enter");
+    else await filter.press("Enter");
     await page.waitForURL(
       (url) => url.searchParams.get("anchor") === "checklist-1",
     );
