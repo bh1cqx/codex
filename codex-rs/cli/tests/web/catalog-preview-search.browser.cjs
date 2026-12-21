@@ -52,7 +52,8 @@ async function verify(browser, phone) {
       if (method === "thread/resume" || method.endsWith("readState/update") ||
           method === "turn/start" || method === "thread/turns/list" || method === "thread/items/list") rpc.push(method);
       let result;
-      if (method === "thread/list") result = { data: params.sectionId || params.sourceKinds?.length ? [] : data, nextCursor: null };
+      if (method === "initialize") result = { webCatalogOccurrenceSearch: true };
+      else if (method === "thread/list") result = { data: params.sectionId || params.sourceKinds?.length ? [] : data, nextCursor: null };
       else if (method === "thread/search" && params.searchTerm === "entrance") result = { data: [
         { thread: data[0], snippet: "" },
         { thread: data[1], snippet: "An earlier note about the ENTRANCE." },
@@ -63,17 +64,17 @@ async function verify(browser, phone) {
         thread: data.find(thread => thread.id === params.threadId),
         initialTurnsPage: { data: [history(params.threadId)], nextCursor: null },
       };
-      else if (method === "thread/searchOccurrences") {
+      else if (method === "thread/searchOccurrences" || method === "web/catalog/searchOccurrences") {
         searches.push(params);
         const boundary = params.searchTerm === "boundary-marker";
         const snippet = boundary ? (params.threadId === ids[2] ? linkPrefix : "Confirm [a+] on the label. Read the inlet")
           : history(params.threadId).items[0].content[0].text.replace("[the map](https://example.org/garden-marker)", "the map");
         const start = snippet.indexOf(params.searchTerm);
-        result = { data: start < 0 ? [] : [{ turnId: "done", itemId: boundary ? "r" : "p", role: boundary ? "assistant" : "user", snippet,
+        result = { data: start < 0 ? [] : [{ turnId: "done", turnCursor: "done-anchor", itemId: boundary ? "r" : "p", role: boundary ? "assistant" : "user", snippet,
           snippetMatchRange: { start, end: start + params.searchTerm.length } }], nextCursor: null };
       }
       else return false;
-      if (method === "thread/searchOccurrences" && params.searchTerm === "garden-marker") {
+      if (method === "web/catalog/searchOccurrences" && params.searchTerm === "garden-marker") {
         occurrenceRequest.resolve(() => request.peer.send(JSON.stringify({ id, result })));
         return true;
       }
@@ -198,6 +199,7 @@ async function verify(browser, phone) {
     await finderInput.fill("garden-marker");
     await finder.locator("#navigator-sort").click();
     const reject = await creationRequest.promise;
+    const beforeCheck = [...rpc];
     await finder.getByRole("button", { name: `Check messages in ${title}` }).click();
     const finish = await occurrenceRequest.promise;
     reject();
@@ -205,6 +207,8 @@ async function verify(browser, phone) {
     finish();
     await finder.getByText("The session matched the catalog search. No visible message contains these words.").waitFor();
     assert.equal(await finderInput.inputValue(), "garden-marker");
+    assert.equal(new URL(page.url()).searchParams.get("thread"), null);
+    assert.deepEqual(rpc, beforeCheck);
     assert(await finderInput.isEditable());
     assert.equal(await finder.getAttribute("aria-busy"), null);
     assert((await finder.getByRole("status").innerText()).includes("Showing last active first."));
@@ -215,6 +219,8 @@ async function verify(browser, phone) {
     await findMatches(ids[1]).click();
     await finder.getByText("The session matched the catalog search. No visible message contains these words.").waitFor();
     await findMatches(ids[2]).click();
+    await finder.getByRole("heading", { name: "Search this conversation" }).waitFor();
+    assert.equal(new URL(page.url()).searchParams.get("thread"), ids[2]);
     await finder.locator(".navigator-option mark").getByText("boundary-marker", { exact: true }).waitFor();
     await finderInput.press("Escape");
     await page.locator("#switch-session").click();
