@@ -2201,6 +2201,13 @@ pub struct ThreadTurnsListParams {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional = nullable)]
     pub error_filter: Option<ThreadTurnErrorFilter>,
+    /// On `notLoaded` pages, allow the server to skip turns outside this recorded start-time range.
+    /// Stores may return unfiltered pages. Check each turn's start time when applying the range.
+    /// Cursors still refer to positions in the original history.
+    #[experimental("thread/turns/list.startedAtRange")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub started_at_range: Option<ThreadTurnStartRange>,
     /// Opaque cursor to pass to the next call to continue after the last turn.
     #[ts(optional = nullable)]
     pub cursor: Option<String>,
@@ -2214,6 +2221,34 @@ pub struct ThreadTurnsListParams {
     /// With experimental API enabled, summary turns can also carry saved metadata.
     #[ts(optional = nullable)]
     pub items_view: Option<TurnItemsView>,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, Default, PartialEq, Eq, JsonSchema, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export_to = "v2/")]
+pub struct ThreadTurnStartRange {
+    /// Include turns started at or after this Unix timestamp in seconds.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable, type = "number | null")]
+    pub since: Option<i64>,
+    /// Include turns started before this Unix timestamp in seconds.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable, type = "number | null")]
+    pub before: Option<i64>,
+}
+
+impl ThreadTurnStartRange {
+    pub fn is_unbounded(&self) -> bool {
+        self.since.is_none() && self.before.is_none()
+    }
+
+    pub fn matches(&self, started_at: Option<i64>) -> bool {
+        self.since
+            .is_none_or(|since| started_at.is_some_and(|at| at >= since))
+            && self
+                .before
+                .is_none_or(|before| started_at.is_some_and(|at| at < before))
+    }
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, Default, PartialEq, JsonSchema, TS)]
@@ -2266,13 +2301,12 @@ impl ThreadTurnErrorFilter {
         started_at: Option<i64>,
         duration_ms: Option<i64>,
     ) -> bool {
+        let started = ThreadTurnStartRange {
+            since: self.started_since,
+            before: self.started_before,
+        };
         (self.statuses.is_empty() || self.statuses.contains(status))
-            && self
-                .started_since
-                .is_none_or(|since| started_at.is_some_and(|t| t >= since))
-            && self
-                .started_before
-                .is_none_or(|before| started_at.is_some_and(|t| t < before))
+            && started.matches(started_at)
             && self
                 .min_duration_ms
                 .is_none_or(|minimum| duration_ms.is_some_and(|duration| duration >= minimum))
