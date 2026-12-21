@@ -48,15 +48,18 @@ async fn filter_before_limit_and_stream_metadata_in_requested_order() -> Result<
             ThreadParamsMode::Remote,
         );
         let replies = tokio::spawn(async move {
-            for (cursor, data, next) in [
+            for (cursor, limit, data, next) in [
                 (
                     None,
-                    json!([{"id":"other","status":"completed","startedAt":1},{"id":"unknown","status":"failed"},{"id":"before","status":"failed","startedAt":0},{"id":"end","status":"failed","startedAt":2}]),
+                    1,
+                    json!([{"id":"other","status":"completed","startedAt":1}]),
                     "next",
                 ),
                 (
                     Some("next"),
-                    json!([{"id":"result","status":"failed","startedAt":1,"completedAt":2,"durationMs":987},
+                    100,
+                    json!([{"id":"unknown","status":"failed"},{"id":"before","status":"failed","startedAt":0},{"id":"end","status":"failed","startedAt":2},
+                                        {"id":"result","status":"failed","startedAt":1,"completedAt":2,"durationMs":987},
                                         {"id":"later","status":"failed"}]),
                     "unneeded",
                 ),
@@ -69,6 +72,7 @@ async fn filter_before_limit_and_stream_metadata_in_requested_order() -> Result<
                     panic!("expected turn headers")
                 };
                 assert_eq!(params.thread_id, id.to_string());
+                assert_eq!(params.limit, Some(limit));
                 assert_eq!(params.items_view, Some(TurnItemsView::NotLoaded));
                 assert_eq!(params.cursor.as_deref(), cursor);
                 assert_eq!(params.sort_direction, Some(direction));
