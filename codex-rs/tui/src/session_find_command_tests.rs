@@ -21,6 +21,14 @@ fn server() -> (AppServerSession, mpsc::Receiver<CloudCommand>) {
     )
 }
 
+fn saved_thread(id: codex_protocol::ThreadId) -> Result<Thread> {
+    Ok(serde_json::from_value(json!({
+        "id":id,"sessionId":id,"preview":"","ephemeral":false,"modelProvider":"example",
+        "createdAt":1,"updatedAt":2,"status":{"type":"idle"},"cwd":"/notes","cliVersion":"test",
+        "source":"cli","historyMode":"legacy","turns":[]
+    }))?)
+}
+
 fn occurrence(id: &str, role: Option<ThreadSearchRole>) -> Value {
     json!({
         "turnId": "opaque turn", "itemId": id, "role": role, "snippet": "🌊tide",
@@ -75,6 +83,77 @@ async fn count_requests_only_the_remaining_matches_and_keeps_the_author() -> Res
     assert_eq!(count, 250);
     drop(server);
     worker.await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn deep_export_skips_only_preceding_occurrences_in_the_requested_order() -> Result<()> {
+    for direction in [SortDirection::Asc, SortDirection::Desc] {
+        let (mut server, mut requests) = server();
+        let thread = saved_thread(codex_protocol::ThreadId::new())?;
+        let role = Some(ThreadSearchRole::Assistant);
+        let worker = tokio::spawn(async move {
+            for (cursor, limit, count, next) in [
+                (None, 250, 240, "second"),
+                (Some("second"), 11, 11, "selected"),
+            ] {
+                let request = requests.recv().await.unwrap();
+                let CloudOperation::Request(call) = request.operation else {
+                    panic!("expected count request");
+                };
+                let params = match (direction, *call) {
+                    (
+                        SortDirection::Asc,
+                        ClientRequest::ThreadSearchOccurrencesCount { params, .. },
+                    )
+                    | (
+                        SortDirection::Desc,
+                        ClientRequest::ThreadSearchOccurrencesReverseCount { params, .. },
+                    ) => params,
+                    _ => panic!("unexpected count direction"),
+                };
+                assert_eq!(params.limit, Some(limit));
+                assert_eq!(params.cursor.as_deref(), cursor);
+                assert_eq!(params.role, role);
+                request
+                    .response
+                    .send(Ok(Ok(json!({"count":count,"nextCursor":next}))))
+                    .unwrap();
+            }
+            let request = requests.recv().await.unwrap();
+            let CloudOperation::Request(call) = request.operation else {
+                panic!("expected selected occurrence");
+            };
+            let params = match (direction, *call) {
+                (SortDirection::Asc, ClientRequest::ThreadSearchOccurrences { params, .. })
+                | (
+                    SortDirection::Desc,
+                    ClientRequest::ThreadSearchOccurrencesReverse { params, .. },
+                ) => params,
+                _ => panic!("unexpected listing direction"),
+            };
+            assert_eq!(params.cursor.as_deref(), Some("selected"));
+            assert_eq!(params.limit, Some(1));
+            assert_eq!(params.role, role);
+            request
+                .response
+                .send(Ok(Ok(
+                    json!({"data":[occurrence("chosen", role)],"nextCursor":null}),
+                )))
+                .unwrap();
+        });
+        let hit = nth_occurrence(
+            &mut server,
+            &thread,
+            "tide",
+            role,
+            direction,
+            NonZeroUsize::new(252).unwrap(),
+        )
+        .await?;
+        assert_eq!(hit.item_id, "chosen");
+        worker.await?;
+    }
     Ok(())
 }
 
@@ -662,11 +741,7 @@ async fn exporting_a_repeated_attempt_preserves_review_visibility() -> Result<()
 
     let (mut server, mut requests) = server();
     let id = ThreadId::new();
-    let thread: Thread = serde_json::from_value(json!({
-        "id":id,"sessionId":id,"preview":"","ephemeral":false,"modelProvider":"example",
-        "createdAt":1,"updatedAt":2,"status":{"type":"idle"},"cwd":"/notes","cliVersion":"test",
-        "source":"cli","historyMode":"legacy","turns":[]
-    }))?;
+    let thread = saved_thread(id)?;
     let worker = tokio::spawn(async move {
         let mut full_pages = 0;
         let mut boundaries = 0;
