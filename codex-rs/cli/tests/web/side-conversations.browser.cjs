@@ -831,6 +831,7 @@ async function temporary(browser) {
     await send(p, "/btw Temporary note");
     await route(p, other, temp);
     await body(p, "Reply to Temporary note");
+    assert.equal(await p.getByRole("button", { name: "Copy turn ID" }).count(), 0);
     await p.locator("#find-prompt").click();
     await p.locator("#navigator-search").fill("Temporary note");
     const reader = p.locator("#navigator");

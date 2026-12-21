@@ -179,6 +179,17 @@ async function verify(browser, phone) {
     assert.equal(await selected.locator(".session-color-swatch").count(), 0);
     await preview.getByText(response, { exact: true }).waitFor();
     await preview.getByText(prompt, { exact: true }).waitFor();
+    const copyId = preview.getByRole("button", { name: "Copy turn ID", exact: true });
+    await use(copyId);
+    if (nativeClipboard) {
+      await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe("latest");
+    } else {
+      const manual = page.getByRole("dialog", { name: "Clipboard unavailable" });
+      const idField = manual.getByRole("textbox", { name: "Copy this turn ID" });
+      await expect(idField).toHaveValue("latest");
+      assert.deepEqual(await idField.evaluate(field => [field.selectionStart, field.selectionEnd]), [0, 6]);
+      await use(manual.getByRole("button", { name: "Close" }));
+    }
     const exportAction = preview.getByRole("button", { name: "Export conversation", exact: true });
     const exportDialog = page.getByRole("dialog", { name: "Export conversation", exact: true });
     const turnAction = preview.getByRole("button", { name: "Export this turn", exact: true });
