@@ -19,7 +19,11 @@ async fn filter_before_limit_and_stream_metadata_in_requested_order() -> Result<
         );
         let replies = tokio::spawn(async move {
             for (cursor, data, next) in [
-                (None, json!([{"id":"other","status":"completed"}]), "next"),
+                (
+                    None,
+                    json!([{"id":"other","status":"completed","startedAt":1},{"id":"unknown","status":"failed"},{"id":"before","status":"failed","startedAt":0},{"id":"end","status":"failed","startedAt":2}]),
+                    "next",
+                ),
                 (
                     Some("next"),
                     json!([{"id":"result","status":"failed","startedAt":1,"completedAt":2,"durationMs":987},
@@ -49,7 +53,13 @@ async fn filter_before_limit_and_stream_metadata_in_requested_order() -> Result<
         let mut rows = Vec::new();
         let mut output = TurnOutput {
             remaining: 1,
-            statuses: &[TurnStatus::Failed],
+            filter: SavedTurnFilter {
+                statuses: &[TurnStatus::Failed],
+                started: HistoryTimeRange {
+                    since: Some(1),
+                    before: Some(2),
+                },
+            },
             visit: |r| {
                 rows.push(r);
                 Ok(ControlFlow::Continue(()))
@@ -95,7 +105,7 @@ async fn a_broken_page_writes_only_previous_complete_pages() -> Result<()> {
         let mut ids = Vec::new();
         let mut output = TurnOutput {
             remaining: usize::MAX,
-            statuses: &[],
+            filter: SavedTurnFilter::default(),
             visit: |r: SavedTurnRow| {
                 ids.push(r.id);
                 Ok(ControlFlow::Continue(()))
@@ -157,7 +167,7 @@ async fn legacy_list_preserves_attempts_and_falls_back_only_before_output() -> R
         let mut statuses = Vec::new();
         let mut output = TurnOutput {
             remaining: usize::MAX,
-            statuses: &[],
+            filter: SavedTurnFilter::default(),
             visit: |r: SavedTurnRow| {
                 statuses.push(r.status);
                 Ok(ControlFlow::Continue(()))
@@ -208,7 +218,7 @@ async fn stopping_the_consumer_avoids_later_requests() -> Result<()> {
     let mut rows = Vec::new();
     let mut output = TurnOutput {
         remaining: usize::MAX,
-        statuses: &[],
+        filter: SavedTurnFilter::default(),
         visit: |r| {
             rows.push(r);
             Ok(ControlFlow::Break(()))
