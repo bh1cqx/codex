@@ -1382,6 +1382,17 @@ async fn handle_pending_thread_resume_request(
         items_backwards_cursor: history_head.items_backwards_cursor,
         items_revision: history_head.items_revision,
     };
+    let returned_turns = response.thread.turns.iter().chain(
+        response
+            .initial_turns_page
+            .iter()
+            .flat_map(|page| &page.data),
+    );
+    let turn_updates = thread_state
+        .lock()
+        .await
+        .live_thread_projection()
+        .updates_for_resume(returned_turns);
     let response = match crate::thread_image_references::project_resume(
         response,
         pending.defer_images,
@@ -1404,7 +1415,7 @@ async fn handle_pending_thread_resume_request(
     outgoing
         .send_response_with_thread_originator(request_id, response, originator)
         .await;
-    for notification in in_progress_notifications {
+    for notification in in_progress_notifications.chain(turn_updates) {
         outgoing
             .send_server_notification_to_connections(&[connection_id], notification)
             .await;
