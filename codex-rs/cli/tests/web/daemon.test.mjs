@@ -17,7 +17,7 @@ import {
   repeatedTurn,
   savedUserTextPart,
   turnViewId,
-  withinUpdateRange,
+  withinSessionDateRange,
 } from "../../src/agents_web/daemon.js";
 
 const row = (id, updatedAt = 1, extra = {}) => ({
@@ -1323,13 +1323,17 @@ test("saved finder bounds use the reported update second", () => {
     [-1, false], [0, true], [4, true], [5, false], [8, false],
     [null, false], [undefined, false], ["0", false], [NaN, false], [0.5, false],
   ]) {
-    assert.equal(withinUpdateRange({ updatedAt, createdAt: 2, recencyAt: 3 }, range), expected);
+    assert.equal(withinSessionDateRange({ updatedAt, createdAt: 2, recencyAt: 3 }, range), expected);
   }
-  assert(withinUpdateRange({}, { updatedSince: null }));
-  assert(withinUpdateRange(undefined));
-  assert(withinUpdateRange({ updatedAt: -1 }, { updatedBefore: 0 }));
-  assert(!withinUpdateRange({ updatedAt: 0 }, { updatedBefore: 0 }));
-  assert(withinUpdateRange({ updatedAt: 0 }, { updatedSince: 0 }));
+  assert(withinSessionDateRange({}, { updatedSince: null }));
+  assert(withinSessionDateRange(undefined));
+  assert(withinSessionDateRange({ updatedAt: -1 }, { updatedBefore: 0 }));
+  assert(!withinSessionDateRange({ updatedAt: 0 }, { updatedBefore: 0 }));
+  assert(withinSessionDateRange({ updatedAt: 0 }, { updatedSince: 0 }));
+  assert(withinSessionDateRange({ createdAt: 0, updatedAt: 9 }, { createdSince: 0, createdBefore: 1 }));
+  assert(!withinSessionDateRange({ createdAt: 1, updatedAt: 0 }, { createdBefore: 1 }));
+  assert(!withinSessionDateRange({ updatedAt: 0 }, { createdSince: 0 }));
+  assert(!withinSessionDateRange({ createdAt: "0" }, { createdBefore: 1 }));
 });
 
 const finderRange = { updatedSince: 5, updatedBefore: 10 };
@@ -1659,6 +1663,9 @@ test("an empty update range reads no sessions and an unbounded query omits the w
   for (const mode of finderModes) {
     const rows = await readFinderRange(client, mode, null, "", { updatedSince: 0, updatedBefore: 0 });
     assert.deepEqual(rows, page());
+    assert.deepEqual(await readFinderRange(client, mode, null, "", { createdSince: 2, createdBefore: 2 }), page());
+    for (const range of [{ createdSince: 2, createdBefore: 1 }, { createdBefore: NaN }, { createdSince: "0" }])
+      await assert.rejects(readFinderRange(client, mode, null, "", range), /creation date range/);
     for (const range of [{ updatedSince: 2, updatedBefore: 1 }, { updatedBefore: NaN }, { updatedSince: "0" }, "yesterday"])
       await assert.rejects(readFinderRange(client, mode, null, "", range), /update date range/);
   }

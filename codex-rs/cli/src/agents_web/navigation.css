@@ -232,13 +232,13 @@
   flex: 1 1 10rem;
   min-inline-size: 0;
 }
-#navigator-dates input {
+#navigator-dates :is(input, select) {
   display: block;
   width: 100%;
   min-width: 0;
 }
 @media (pointer: coarse) {
-  :is(#navigator-dates input, #navigator-date-filter, #navigator-clear-dates) {
+  :is(#navigator-dates input, #navigator-dates select, #navigator-date-filter, #navigator-clear-dates) {
     min-height: 44px;
   }
 }
