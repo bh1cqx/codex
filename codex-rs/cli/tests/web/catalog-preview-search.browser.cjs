@@ -18,11 +18,12 @@ async function verify(browser, phone) {
   const filenames = ["été[1]-[A+].png", "Autre Été[1].jpg", "overview.png"];
   const rpc = [];
   const searches = [];
+  const linkPrefix = "Confirm [a+] on the label. Read [the inlet](https://example.org/boundary-marker/" + "x".repeat(280);
   function history(id) {
-    const prompt = id === ids[0] ? "Review [A+] at the entrance." : "Review [A+] at the Café entrance in İzmir.";
+    const prompt = id === ids[0] ? "Review [A+] at the entrance. Follow [the map](https://example.org/garden-marker)." : "Review [A+] at the Café entrance in İzmir.";
     return { id: "done", status: "completed", items: [
       { id: "p", type: "userMessage", content: id === ids[2] ? [{ type: "localImage", path: "/scan.png" }] : [{ type: "text", text: prompt }] },
-      { id: "r", type: "agentMessage", text: id === ids[0] ? reply : "Confirm [a+] on the label." },
+      { id: "r", type: "agentMessage", text: id === ids[0] ? reply : linkPrefix + (id === ids[1] ? ")" : "") },
     ] };
   }
   let peer, offline = false;
@@ -52,9 +53,11 @@ async function verify(browser, phone) {
       };
       else if (method === "thread/searchOccurrences") {
         searches.push(params);
-        const snippet = history(params.threadId).items[0].content[0].text;
+        const boundary = params.searchTerm === "boundary-marker";
+        const snippet = boundary ? (params.threadId === ids[2] ? linkPrefix : "Confirm [a+] on the label. Read the inlet")
+          : history(params.threadId).items[0].content[0].text.replace("[the map](https://example.org/garden-marker)", "the map");
         const start = snippet.indexOf(params.searchTerm);
-        result = { data: [{ turnId: "done", itemId: "p", role: "user", snippet,
+        result = { data: start < 0 ? [] : [{ turnId: "done", itemId: boundary ? "r" : "p", role: boundary ? "assistant" : "user", snippet,
           snippetMatchRange: { start, end: start + params.searchTerm.length } }], nextCursor: null };
       }
       else return false;
@@ -176,11 +179,27 @@ async function verify(browser, phone) {
     assert.deepEqual(rpc, expectedReads);
     await preview.getByRole("button", { name: "Close" }).click();
     await page.locator("#switch-session").click();
+    await finderInput.fill("garden-marker");
+    await finder.getByRole("button", { name: `Check messages in ${title}` }).click();
+    await finder.getByText("The session matched the catalog search. No visible message contains these words.").waitFor();
+    assert.equal(await finderInput.inputValue(), "garden-marker");
+    assert(await result(ids[0]).isVisible());
+    await finderInput.fill("boundary-marker");
+    assert.equal(await findMatches(ids[1]).innerText(), "Check messages");
+    assert.equal(await findMatches(ids[2]).innerText(), "Check messages");
+    await findMatches(ids[1]).click();
+    await finder.getByText("The session matched the catalog search. No visible message contains these words.").waitFor();
+    await findMatches(ids[2]).click();
+    await finder.locator(".navigator-option mark").getByText("boundary-marker", { exact: true }).waitFor();
+    await finderInput.press("Escape");
+    await page.locator("#switch-session").click();
     await finderInput.fill("Café");
     await findMatches(ids[1]).click();
     await finder.locator(".navigator-option mark").getByText("Café", { exact: true }).waitFor();
     assert.equal(await finderInput.inputValue(), "Café");
-    assert.deepEqual(searches.map(s => [s.threadId, s.searchTerm]), [[ids[1], "Café"]]);
+    assert.deepEqual(searches.map(s => [s.threadId, s.searchTerm]), [
+      [ids[0], "garden-marker"], [ids[1], "boundary-marker"], [ids[2], "boundary-marker"], [ids[1], "Café"],
+    ]);
     await finderInput.press("Escape");
 
     if (!phone) {
@@ -200,7 +219,7 @@ async function verify(browser, phone) {
     await findMatches(ids[1]).click();
     await finder.locator(".navigator-option mark").getByText("Café", { exact: true }).waitFor();
     assert.equal(await finderInput.inputValue(), "Café");
-    assert.equal(searches.length, 1);
+    assert.equal(searches.length, 4);
   } finally { await page.close(); }
 }
 
