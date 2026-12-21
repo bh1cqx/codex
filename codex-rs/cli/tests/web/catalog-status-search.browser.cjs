@@ -101,6 +101,13 @@ async function verify(browser, phone) {
           ],
           nextCursor: null,
         });
+      } else if (method === "web/catalog/searchOccurrences") {
+        assert.equal(params.threadId, other.id);
+        assert.equal(params.searchTerm, "Approval");
+        send({ data: [{
+          turnId: "earlier", itemId: "note", turnCursor: "earlier-anchor", role: "assistant",
+          snippet: "An earlier Approval note.", snippetMatchRange: { start: 11, end: 19 },
+        }], nextCursor: null });
       } else {
         if (method === "thread/resume") attached.push(params.threadId);
         return false;
