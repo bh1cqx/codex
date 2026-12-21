@@ -1329,9 +1329,12 @@ export function installFilePreview({
     const options = document.createDocumentFragment();
     const prompt = new Option("Choose a heading", "");
     options.append(prompt);
-    const query = headingFilter.value.trim().toLowerCase();
+    const terms = headingFilter.value.normalize("NFC").toLowerCase().match(/\S+/gu);
     for (const item of headings) {
-      if (query && !item.label.toLowerCase().includes(query)) continue;
+      if (terms) {
+        item.searchLabel ??= item.label.normalize("NFC").toLowerCase();
+        if (!terms.every(term => item.searchLabel.includes(term))) continue;
+      }
       const optionText =
         item.count > 1
           ? `${item.title} (${item.occurrence} of ${item.count})${item.context}`
@@ -1341,7 +1344,7 @@ export function installFilePreview({
     if (options.childElementCount === 1) prompt.textContent = "No matching headings";
     headingSelect.replaceChildren(options);
     headingSelect.value = selected?.anchor ?? "";
-    if (query && pickFirst && !headingSelect.value && headingSelect.options.length > 1)
+    if (terms && pickFirst && !headingSelect.value && headingSelect.options.length > 1)
       headingSelect.selectedIndex = 1;
     $("line-submit").disabled = !headingSelect.hidden && !headingSelect.value;
   }
