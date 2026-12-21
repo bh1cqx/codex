@@ -7,7 +7,13 @@ import {
 } from "./patch-view.js";
 import { resolveLocalLink, worktreeComparisons, worktreeDiff } from "./diff.js";
 import { previewEncodingLabel, previewLineHash, previewSourceRange, updatedTextOffset } from "./file-preview.js";
-import { compileLiteralSearch, downloadTextFile, isCompositionKey, relatedSearchQueries } from "./navigation.js";
+import {
+  compileLiteralSearch,
+  downloadTextFile,
+  foldIndexedText,
+  isCompositionKey,
+  relatedSearchQueries,
+} from "./navigation.js";
 import { installFindSelection, installViewerDisplay, revealViewerRange } from "./viewer-display.js";
 
 const $ = (id) => document.getElementById(id);
@@ -47,6 +53,10 @@ function pathLabel(path) {
     label.append(element("span", "diff-directory", path.slice(0, split)));
   label.append(element("span", "diff-basename", path.slice(split)));
   return label;
+}
+function foldPathText(text) {
+  // Case folding can introduce combining marks.
+  return foldIndexedText(text.normalize("NFD")).normalize("NFD");
 }
 function stats(node, counts) {
   node.hidden = !counts;
@@ -536,7 +546,7 @@ export function installDiffPanel({
     failure = "",
     pendingJump;
   let lastTurns, lastCwd, diff, lastSelection;
-  const buttons = new Map(),
+  const fileRows = new Map(),
     groups = new Map(),
     remainingPaths = new Set();
   const reviewScopes = new Map();
@@ -1829,7 +1839,7 @@ export function installDiffPanel({
     remainingList.replaceChildren();
     viewedList.replaceChildren();
     content.replaceChildren();
-    buttons.clear();
+    fileRows.clear();
     remainingPaths.clear();
     groups.clear();
     observer?.disconnect();
@@ -2053,22 +2063,22 @@ export function installDiffPanel({
     }
   }
   function filterFiles() {
-    const query = filter.value.trim().toLowerCase();
+    const terms = foldPathText(filter.value).match(/\S+/gu) ?? [];
     remainingPaths.clear();
     let seen = 0;
-    for (const [path, li] of buttons) {
-      li.hidden = !path.toLowerCase().includes(query);
-      if (!li.hidden) {
-        if (viewed.has(path)) seen++;
-        else remainingPaths.add(path);
-      }
+    for (const [path, { li, searchPath }] of fileRows) {
+      const matches = terms.every((term) => searchPath.includes(term));
+      li.toggleAttribute("hidden", !matches);
+      if (!matches) continue;
+      if (viewed.has(path)) seen++;
+      else remainingPaths.add(path);
     }
     setText($("diff-remaining-count"), String(remainingPaths.size));
     setText($("diff-viewed-count"), String(seen));
     remainingList.parentElement.hidden = !remainingPaths.size;
     viewedList.parentElement.hidden = !seen;
     const status = $("diff-filter-empty");
-    status.hidden = !query || remainingPaths.size > 0;
+    status.hidden = !terms.length || remainingPaths.size > 0;
     if (!status.hidden)
       setText(
         status,
@@ -2082,7 +2092,7 @@ export function installDiffPanel({
       seen = [];
     for (const { path } of files) {
       wanted.add(path);
-      if (!buttons.has(path)) {
+      if (!fileRows.has(path)) {
         const li = element("li");
         const button = element("button");
         button.type = "button";
@@ -2091,9 +2101,9 @@ export function installDiffPanel({
         button.setAttribute("aria-label", path);
         button.append(pathLabel(path), element("span", "diff-stats"));
         li.append(button);
-        buttons.set(path, li);
+        fileRows.set(path, { li, searchPath: foldPathText(path) });
       }
-      const li = buttons.get(path);
+      const { li } = fileRows.get(path);
       const button = li.firstElementChild;
       button.setAttribute("aria-pressed", String(selected === path));
       button.toggleAttribute("data-viewed", viewed.has(path));
@@ -2109,8 +2119,8 @@ export function installDiffPanel({
       );
       (viewed.has(path) ? seen : remaining).push(li);
     }
-    for (const path of buttons.keys())
-      if (!wanted.has(path)) buttons.delete(path);
+    for (const path of fileRows.keys())
+      if (!wanted.has(path)) fileRows.delete(path);
     const focused =
       list.contains(document.activeElement) && document.activeElement;
     order(remainingList, remaining);

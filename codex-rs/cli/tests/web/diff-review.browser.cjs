@@ -36,11 +36,11 @@ const turn = (id, changes) => ({
     { type: "fileChange", status: "completed", id: id + "-file", changes },
   ],
 });
-function mock() {
+function mock(changes = [file(source, original), file(config, settings)]) {
   const store = mockPreferences(),
     peers = new Set(),
     writes = [];
-  const main = turn("patch", [file(source, original), file(config, settings)]);
+  const main = turn("patch", changes);
   main.diff = binary;
   const large = turn("large", [
     file("generated/all.txt", excessive),
@@ -849,9 +849,11 @@ async function filterFilesByKeyboard(browser, mobile) {
     });
   }
   try {
-    await mock().setup(page);
+    const composed = "config/κόσμος/Μαΐου.conf",
+      decomposed = composed.normalize("NFD");
+    await mock([file(composed, settings), file(decomposed, settings)]).setup(page);
     await page.goto(`${origin}/?thread=${id}&diff=#token=test`);
-    await group(page, source).waitFor();
+    await group(page, composed).waitFor();
     const field = filter(page),
       details = page.locator("#diff-details");
     const currentFile = () => new URL(page.url()).searchParams.get("diff");
@@ -868,23 +870,28 @@ async function filterFilesByKeyboard(browser, mobile) {
       );
     await field.press("Enter");
     assert.equal(currentFile(), "");
-    await field.fill("not-a-changed-file");
+    await field.fill("assets .conf");
+    await page.getByText("No matching files", { exact: true }).waitFor();
     await field.press("Enter");
     assert.equal(currentFile(), "");
-    await field.fill("config");
+    await field.fill("Μαΐου".toUpperCase());
+    assert.equal(await page.locator("#diff-remaining-count").textContent(), "2");
+    const query = "  .CONF\t  ΚΌΣ config";
+    await field.fill(query);
     await field.press("/");
-    assert.equal(await field.inputValue(), "config/");
+    assert.equal(await field.inputValue(), query + "/");
+    assert.equal(await page.locator("#diff-remaining-count").textContent(), "2");
     await field.press("ArrowDown");
     assert(
-      await nav(page, config).evaluate((node) => node === document.activeElement),
+      await nav(page, composed).evaluate((node) => node === document.activeElement),
     );
     await page.keyboard.press("/");
     await page.locator("#diff-filter:focus").waitFor();
     await page.keyboard.down("Enter");
-    await group(page, source).waitFor({ state: "hidden" });
+    await group(page, decomposed).waitFor({ state: "hidden" });
     await page.keyboard.down("Enter");
     await page.keyboard.up("Enter");
-    assert.equal(currentFile(), config);
+    assert.equal(currentFile(), composed);
     if (mobile) {
       assert.equal(
         await page.locator("#diff-files-toggle").getAttribute("aria-expanded"),
@@ -912,7 +919,7 @@ async function filterFilesByKeyboard(browser, mobile) {
         await page.evaluate(() => document.activeElement.id),
         "diff-filter",
       );
-      assert.equal(await field.inputValue(), "config/");
+      assert.equal(await field.inputValue(), query + "/");
 
       const popout = page.locator("#diff-popout");
       await page.setViewportSize({ width: 843, height: 390 });
@@ -947,6 +954,23 @@ async function filterFilesByKeyboard(browser, mobile) {
       await page.locator("#diff-review-progress").textContent(),
       "0/3 viewed",
     );
+    await group(page, composed)
+      .getByRole("button", { name: "Mark viewed & next", exact: true })
+      .click();
+    await group(page, decomposed).waitFor();
+    assert.equal(currentFile(), decomposed);
+    await openDiffControl(page, "files");
+    await field.fill(query.normalize("NFD"));
+    const remaining = page.locator("#diff-remaining-files"),
+      seen = page.locator("#diff-viewed-files");
+    await remaining.getByRole("button", { name: decomposed, exact: true }).waitFor();
+    await seen.getByRole("button", { name: composed, exact: true }).waitFor();
+    assert(await nav(page, image).isHidden());
+    assert.equal(await page.locator("#diff-remaining-count").innerText(), "1");
+    assert.equal(await page.locator("#diff-viewed-count").innerText(), "1");
+    await field.fill(" \t ");
+    await nav(page, image).waitFor();
+    assert.equal(await page.locator("#diff-remaining-count").innerText(), "2");
   } finally {
     await page.close();
   }
