@@ -7,6 +7,7 @@ const TURN_HEADER_PAGE_BYTES: usize = 8 * 1024 * 1024;
 const HEADER_OVERHEAD: usize = 1024;
 
 /// Accounts for empty-item turn rows and the two page cursors in compact JSON.
+#[derive(Clone, Copy)]
 pub struct TurnHeaderPageBudget {
     remaining: usize,
     first: bool,
