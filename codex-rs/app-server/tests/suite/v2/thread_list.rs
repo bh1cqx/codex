@@ -1342,6 +1342,67 @@ async fn thread_search_matches_json_escaped_content() -> Result<()> {
 }
 
 #[tokio::test]
+async fn saved_ids_pages_preserve_catalog_cursors_after_filtered_rows() -> Result<()> {
+    let home = TempDir::new()?;
+    create_minimal_config(home.path())?;
+    let mut roots = Vec::new();
+    for (hour, source) in [
+        (10, CoreSessionSource::Cli),
+        (11, CoreSessionSource::SubAgent(SubAgentSource::Review)),
+        (12, CoreSessionSource::Exec),
+    ] {
+        let id = create_fake_rollout_with_source(
+            home.path(),
+            &format!("2025-01-02T{hour:02}-00-00"),
+            &format!("2025-01-02T{hour:02}:00:00Z"),
+            "shared needle",
+            None,
+            None,
+            source,
+        )?;
+        if hour != 11 {
+            roots.push(id);
+        }
+    }
+
+    let mut server = init_mcp(home.path()).await?;
+    for (method, projected) in [
+        ("thread/list", "thread/list/savedIds"),
+        ("thread/search", "thread/search/savedIds"),
+    ] {
+        let mut seen = Vec::new();
+        let mut cursor = None;
+        for expected in [Some(&roots[1]), None, Some(&roots[0])] {
+            let mut params = json!({
+                "sourceKinds": ["cli", "exec", "subAgent"],
+                "sortKey": "created_at", "sortDirection": "desc", "limit": 1,
+                "cursor": cursor,
+            });
+            if method == "thread/search" {
+                params["searchTerm"] = json!("needle");
+            }
+            let full = server
+                .send_raw_request(method, Some(params.clone()))
+                .await?;
+            let full: Value = server.read_response(full).await?;
+            assert_eq!(full["data"].as_array().map(Vec::len), Some(1));
+            let id = server.send_raw_request(projected, Some(params)).await?;
+            let page: Value = server.read_response(id).await?;
+            let ids: Vec<_> = expected.into_iter().collect();
+            assert_eq!(page, json!({"ids":ids,"nextCursor":full["nextCursor"]}));
+            seen.extend(ids);
+            cursor = full["nextCursor"].as_str().map(str::to_owned);
+            if expected.is_none() {
+                assert!(cursor.is_some());
+            }
+        }
+        assert_eq!(seen, [&roots[1], &roots[0]]);
+        assert!(cursor.is_none());
+    }
+    Ok(())
+}
+
+#[tokio::test]
 async fn thread_search_filters_by_source_kind() -> Result<()> {
     let codex_home = TempDir::new()?;
     create_minimal_config(codex_home.path())?;
