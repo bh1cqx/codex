@@ -48,6 +48,7 @@ pub use local::RolloutMigrationProgress;
 pub use local::RolloutMigrationReport;
 pub use local::RolloutMigrationStatus;
 pub use local::TurnChange;
+pub use local::TurnErrorProjection;
 pub use local::UserSearchEdit;
 pub use local::message_search_text;
 pub use local::search_excerpt_matches;
