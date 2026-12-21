@@ -18,6 +18,7 @@ use codex_app_server_protocol::SortDirection;
 use codex_app_server_protocol::Thread;
 use codex_app_server_protocol::ThreadListCwdFilter;
 use codex_app_server_protocol::ThreadListParams;
+use codex_app_server_protocol::ThreadSavedIdsResponse;
 use codex_app_server_protocol::ThreadSearchParams;
 use codex_app_server_protocol::ThreadSearchResponse;
 use codex_app_server_protocol::ThreadSearchSortKey;
@@ -30,6 +31,7 @@ use color_eyre::eyre::WrapErr;
 use color_eyre::eyre::ensure;
 use color_eyre::eyre::eyre;
 use serde::Serialize;
+use uuid::Uuid;
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -295,6 +297,23 @@ impl SavedSessionScope<'_> {
         self.range.contains(thread.updated_at) && self.created.contains(thread.created_at)
     }
 
+    /// Visit each distinct saved session ID in listing order.
+    pub async fn visit_ids(
+        self,
+        query: SavedSessionQuery,
+        limit: Option<usize>,
+        options: SessionArchiveCommandOptions,
+        visit: impl FnMut(Uuid) -> io::Result<ControlFlow<()>>,
+    ) -> Result<()> {
+        let mut output = SessionIds {
+            visit,
+            emitted: Vec::new(),
+            position: 0,
+        };
+        read_saved_sessions(self, query, limit, options, &mut output).await?;
+        output.finish()
+    }
+
     pub async fn count(
         self,
         query: SavedSessionQuery,
@@ -344,8 +363,71 @@ impl SavedSessionScope<'_> {
 trait SessionOutput {
     fn write_row(&mut self, row: SavedSessionRow) -> io::Result<ControlFlow<()>>;
 
+    fn compact_id_writer(&mut self) -> Option<&mut dyn SessionIdOutput> {
+        None
+    }
+
     fn restart_for_retry(&mut self) -> bool {
         false
+    }
+}
+
+trait SessionIdOutput {
+    fn write_id(&mut self, id: Uuid) -> io::Result<ControlFlow<()>>;
+}
+
+const CHANGED_IDS: &str =
+    "The saved session IDs changed during pagination. List the sessions again.";
+
+struct SessionIds<F> {
+    visit: F,
+    emitted: Vec<Uuid>,
+    position: usize,
+}
+
+impl<F> SessionIds<F> {
+    fn finish(&self) -> Result<()> {
+        ensure!(self.position == self.emitted.len(), "{CHANGED_IDS}");
+        Ok(())
+    }
+}
+
+impl<F: FnMut(Uuid) -> io::Result<ControlFlow<()>>> SessionIdOutput for SessionIds<F> {
+    fn write_id(&mut self, id: Uuid) -> io::Result<ControlFlow<()>> {
+        if let Some(previous) = self.emitted.get(self.position) {
+            if *previous != id {
+                return Err(io::Error::other(CHANGED_IDS));
+            }
+            self.position += 1;
+            return Ok(ControlFlow::Continue(()));
+        }
+        let flow = (self.visit)(id)?;
+        self.emitted.push(id);
+        self.position += 1;
+        Ok(flow)
+    }
+}
+
+impl<F: FnMut(Uuid) -> io::Result<ControlFlow<()>>> SessionOutput for SessionIds<F> {
+    fn write_row(&mut self, row: SavedSessionRow) -> io::Result<ControlFlow<()>> {
+        let id = Uuid::parse_str(&row.id).map_err(io::Error::other)?;
+        self.write_id(id)
+    }
+
+    fn compact_id_writer(&mut self) -> Option<&mut dyn SessionIdOutput> {
+        Some(self)
+    }
+
+    fn restart_for_retry(&mut self) -> bool {
+        self.position = 0;
+        true
+    }
+}
+
+impl SessionIdOutput for usize {
+    fn write_id(&mut self, _: Uuid) -> io::Result<ControlFlow<()>> {
+        *self += 1;
+        Ok(ControlFlow::Continue(()))
     }
 }
 
@@ -382,6 +464,10 @@ impl SessionOutput for Vec<SavedSessionRow> {
 }
 
 impl SessionOutput for usize {
+    fn compact_id_writer(&mut self) -> Option<&mut dyn SessionIdOutput> {
+        Some(self)
+    }
+
     fn write_row(&mut self, _: SavedSessionRow) -> io::Result<ControlFlow<()>> {
         *self += 1;
         Ok(ControlFlow::Continue(()))
@@ -463,6 +549,13 @@ async fn read_session_pages(
     } else {
         scope.sources.iter().map(|source| source.kind()).collect()
     };
+    if let Some(ids) = output.compact_id_writer() {
+        if visit_id_pages(server, scope, query, &kinds, maximum, ids).await? {
+            return Ok(());
+        }
+        // A previous daemon may need to apply missing filters or merge sources locally.
+        output.restart_for_retry();
+    }
     let interactive = kinds.contains(&ThreadSourceKind::Interactive);
     let mut source = SourcePages::new(kinds, scope);
     let result = visit_sources(
@@ -501,6 +594,99 @@ async fn read_session_pages(
         .await;
     }
     result
+}
+
+fn compact_method_unavailable(error: &TypedRequestError) -> bool {
+    let TypedRequestError::Server { method, source } = error else {
+        return false;
+    };
+    if source.code == -32601 {
+        return true;
+    }
+    let reason = source
+        .message
+        .split(", expected")
+        .next()
+        .unwrap_or_default();
+    matches!(source.code, -32600 | -32602)
+        && (reason.contains(&format!("unknown variant `{method}`"))
+            || (reason.contains("unknown method") && reason.contains(method.as_str())))
+}
+
+/// Returns false when full rows are needed to apply the request on this peer.
+async fn visit_id_pages(
+    server: &mut AppServerSession,
+    scope: &SavedSessionScope<'_>,
+    query: &SavedSessionQuery,
+    kinds: &[ThreadSourceKind],
+    maximum: usize,
+    output: &mut dyn SessionIdOutput,
+) -> Result<bool> {
+    let mut ids = HashSet::new();
+    let mut cursors = HashSet::new();
+    let mut cursor = None;
+    while ids.len() < maximum {
+        let limit = (maximum - ids.len()).min(100) as u32;
+        let request_id = server.next_request_id();
+        let request = match query {
+            SavedSessionQuery::Titles(title) => ClientRequest::ThreadListSavedIds {
+                request_id,
+                params: list_params(scope, kinds, title.clone(), cursor, limit),
+            },
+            SavedSessionQuery::Content(term) => ClientRequest::ThreadSearchSavedIds {
+                request_id,
+                params: search_params(scope, kinds, term, cursor, limit),
+            },
+        };
+        let page = match server
+            .request_handle()
+            .request_typed::<ThreadSavedIdsResponse>(request)
+            .await
+        {
+            Ok(page) => page,
+            Err(error) if compact_method_unavailable(&error) => return Ok(false),
+            Err(error) => {
+                let error = color_eyre::Report::new(error);
+                if (kinds.contains(&ThreadSourceKind::Interactive)
+                    && rejects_interactive_source(&error))
+                    || rejects_range(&error, scope.range.since, scope.range.before)
+                    || (scope.created.since.is_some() && rejects_field(&error, "createdSince"))
+                    || (scope.created.before.is_some() && rejects_field(&error, "createdBefore"))
+                    || (scope.git_branch.is_some() && rejects_field(&error, "gitBranch"))
+                    || (scope.cwd.is_some() && rejects_field(&error, "cwd"))
+                {
+                    return Ok(false);
+                }
+                return Err(error).wrap_err("Could not read saved session IDs.");
+            }
+        };
+        ensure!(
+            page.ids.len() <= limit as usize,
+            "The server returned more saved session IDs than requested."
+        );
+        if let Some(next) = &page.next_cursor {
+            ensure!(
+                !next.is_empty() && cursors.insert(next.clone()),
+                "The server returned a repeated or empty session cursor."
+            );
+        }
+        let page_ids = page
+            .ids
+            .iter()
+            .map(|id| Uuid::parse_str(id))
+            .collect::<Result<Vec<_>, _>>()
+            .wrap_err("The server returned an invalid saved session ID.")?;
+        for id in page_ids {
+            if ids.insert(id) && output.write_id(id)?.is_break() {
+                return Ok(true);
+            }
+        }
+        cursor = page.next_cursor;
+        if cursor.is_none() {
+            break;
+        }
+    }
+    Ok(true)
 }
 
 fn rejects_interactive_source(error: &color_eyre::Report) -> bool {
@@ -553,6 +739,37 @@ fn list_params(
             .map(|path| ThreadListCwdFilter::One(path.to_owned())),
         use_state_db_only: true,
         search_term,
+    }
+}
+
+fn search_params(
+    scope: &SavedSessionScope<'_>,
+    kinds: &[ThreadSourceKind],
+    term: &str,
+    cursor: Option<String>,
+    limit: u32,
+) -> ThreadSearchParams {
+    ThreadSearchParams {
+        include_attached_threads: false,
+        current_account_only: false,
+        cursor,
+        limit: Some(limit),
+        created_since: scope.created.since,
+        created_before: scope.created.before,
+        updated_since: scope.range.since,
+        updated_before: scope.range.before,
+        git_branch: scope.git_branch.map(str::to_owned),
+        sort_key: Some(match scope.sort {
+            SavedSessionSort::Updated => ThreadSearchSortKey::UpdatedAt,
+            SavedSessionSort::Created => ThreadSearchSortKey::CreatedAt,
+        }),
+        sort_direction: Some(scope.sort_direction),
+        source_kinds: Some(kinds.to_vec()),
+        archived: Some(scope.archived),
+        cwd: scope
+            .cwd
+            .map(|path| ThreadListCwdFilter::One(path.to_owned())),
+        search_term: term.to_owned(),
     }
 }
 
@@ -673,29 +890,19 @@ impl SourcePages {
                     page.next_cursor
                 }
                 SavedSessionQuery::Content(term) => {
-                    let params = ThreadSearchParams {
-                        include_attached_threads: false,
-                        current_account_only: false,
-                        cursor: self.cursor.clone(),
-                        limit: Some(limit),
-                        created_since: self.request_created.since,
-                        created_before: self.request_created.before,
-                        updated_since: self.request_range.since,
-                        updated_before: self.request_range.before,
-                        git_branch: git_branch.map(str::to_owned),
-                        sort_key: Some(match scope.sort {
-                            SavedSessionSort::Updated => ThreadSearchSortKey::UpdatedAt,
-                            SavedSessionSort::Created => ThreadSearchSortKey::CreatedAt,
-                        }),
-                        sort_direction: Some(scope.sort_direction),
-                        source_kinds: Some(self.kinds.clone()),
-                        archived: Some(scope.archived),
-                        cwd: scope
-                            .cwd
-                            .filter(|_| !self.unscoped_search)
-                            .map(|path| ThreadListCwdFilter::One(path.to_owned())),
-                        search_term: term.clone(),
-                    };
+                    let params = search_params(
+                        &SavedSessionScope {
+                            range: self.request_range,
+                            created: self.request_created,
+                            git_branch,
+                            cwd: scope.cwd.filter(|_| !self.unscoped_search),
+                            ..*scope
+                        },
+                        &self.kinds,
+                        term,
+                        self.cursor.clone(),
+                        limit,
+                    );
                     let page = match search_page(server, params).await {
                         Err(error) if self.retry_without_filter(&error, git_branch) => continue,
                         Err(error)
