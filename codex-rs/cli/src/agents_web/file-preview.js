@@ -4,6 +4,7 @@ import { installFindSelection, installImageSize, installViewerDisplay, revealVie
 import {
   isCompositionKey,
   literalSearchRanges,
+  lowerBound,
   placeContextMenu,
 } from "./navigation.js";
 
@@ -1211,21 +1212,25 @@ export function installFilePreview({
     if (reveal) revealViewerRange(range, pane);
   }
 
-  function searchPreview(reveal, previousText, previousOffset) {
-    const limit = query.value && !currentTable()?.limited && nextTextLimit(source, maxTextBytes);
+  function searchPreview(reveal, anchor, previousText) {
+    const term = query.value;
+    const limit = term && !currentTable()?.limited && nextTextLimit(source, maxTextBytes);
     findMore.hidden = !limit;
     if (limit) findMore.title = `Search up to ${byteSize(limit)}`;
-    if (query.value) searchBody ??= previewSearchText(pane);
-    matches = literalSearchRanges(searchBody?.text ?? "", query.value, {
+    if (term) searchBody ??= previewSearchText(pane);
+    const { starts, ends } = literalSearchRanges(searchBody?.text ?? "", term, {
       caseSensitive: matchCase.checked,
       wholeWords: wholeWords.checked,
     });
-    if (previousOffset !== undefined && matches.starts.length) {
-      const offset = updatedTextOffset(previousText, searchBody.text, previousOffset);
-      const index = matches.starts.indexOf(offset);
-      if (index >= 0) matchIndex = index;
+    if (anchor !== undefined && previousText !== undefined)
+      anchor = updatedTextOffset(previousText, searchBody.text, anchor);
+    matches = { starts, ends, query: term, anchor };
+    if (anchor !== undefined) {
+      // A longer query can start before the old match and still contain it.
+      const index = lowerBound(ends, anchor + 1);
+      matchIndex = index < ends.length ? index : 0;
     }
-    matchIndex = Math.max(0, Math.min(matchIndex, matches.starts.length - 1));
+    matchIndex = Math.max(0, Math.min(matchIndex, starts.length - 1));
     paintFind(reveal);
   }
 
@@ -1243,7 +1248,7 @@ export function installFilePreview({
         if (at !== undefined && searchBody.text.startsWith(text, at)) {
           query.value = text;
           matchIndex = 0;
-          searchPreview(false, searchBody.text, at);
+          searchPreview(false, at);
         }
       }
       query.focus();
@@ -1285,14 +1290,12 @@ export function installFilePreview({
     readMoreText(nextTextLimit(source, maxTextBytes));
   };
   $("find-close").onclick = () => setFind(false, true);
-  query.oninput = () => {
+  query.oninput = wholeWords.onchange = matchCase.onchange = () => {
+    const term = query.value;
+    const related = term && matches.query && (term.includes(matches.query) || matches.query.includes(term));
+    const anchor = related ? matches.starts[matchIndex] ?? matches.anchor : undefined;
     matchIndex = 0;
-    searchPreview(true);
-  };
-  wholeWords.onchange = matchCase.onchange = () => {
-    const previousOffset = matches.starts[matchIndex];
-    matchIndex = 0;
-    searchPreview(true, searchBody?.text, previousOffset);
+    searchPreview(true, anchor);
   };
   wholeWords.onkeydown = matchCase.onkeydown = query.onkeydown = (event) => {
     if (event.key !== "Enter" || isCompositionKey(event)) return;
@@ -2122,9 +2125,9 @@ export function installFilePreview({
     if (revealTarget) destination?.scrollIntoView({ block: "center", inline: "nearest" });
     const refreshFind = () => {
       const previousText = searchBody?.text;
-      const previousOffset = !revealMatch ? matches.starts[matchIndex] : undefined;
+      const previousOffset = !revealMatch ? matches.starts[matchIndex] ?? matches.anchor : undefined;
       searchBody = null;
-      if (!findForm.hidden) searchPreview(revealMatch, previousText, previousOffset);
+      if (!findForm.hidden) searchPreview(revealMatch, previousOffset, previousText);
     };
     if (!requested && position.lineHash !== undefined) {
       const shown = pane.firstElementChild;

@@ -1,5 +1,5 @@
 import { MAX_TERMINAL_FILE_REFERENCE_LENGTH, resolveLocalLink, terminalFileAt, terminalFileReference, terminalReportedDirectory } from "./diff.js";
-import { downloadTextFile, exactTerminalNumber, installDialogMenu, isCompositionKey, literalSearchRanges, placeContextMenu, scrollByPage } from "./navigation.js";
+import { downloadTextFile, exactTerminalNumber, installDialogMenu, isCompositionKey, literalSearchRanges, lowerBound, placeContextMenu, scrollByPage } from "./navigation.js";
 
 // xterm generates per-instance palette and cell rules. Constructed stylesheets
 // let it apply those rules under the console's existing content security policy.
@@ -873,16 +873,6 @@ function installFindOption(button, owner, refresh) {
     button.setAttribute("aria-pressed", String(button.getAttribute("aria-pressed") !== "true"));
     refresh();
   }, owner);
-}
-
-function lowerBound(offsets, target) {
-  let low = 0, high = offsets.length;
-  while (low < high) {
-    const middle = Math.floor((low + high) / 2);
-    if (offsets[middle] < target) low = middle + 1;
-    else high = middle;
-  }
-  return low;
 }
 
 function installOutputFind(dialog, field, { current, prepare, reveal, changed, matchesChanged }) {
