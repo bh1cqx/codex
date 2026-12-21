@@ -279,15 +279,24 @@ mod tests {
     use codex_app_server_protocol::ClientRequest;
     use serde_json::{Value, json};
 
+    #[derive(Clone, Copy, PartialEq)]
+    enum Change {
+        None,
+        BoundaryRevision,
+        BodyRevision,
+        FilteredOrder,
+    }
+
     #[tokio::test]
     async fn numbered_turn_selects_repeated_attempt_inside_review_and_checks_revision() -> Result<()>
     {
-        for (direction, same_build, mutate_revision, move_ordinal, expected) in [
-            (SortDirection::Asc, true, false, false, "Second reply."),
-            (SortDirection::Desc, true, false, false, "First reply."),
-            (SortDirection::Desc, false, false, false, "First reply."),
-            (SortDirection::Asc, true, true, false, ""),
-            (SortDirection::Asc, true, false, true, ""),
+        for (direction, same_build, change, expected) in [
+            (SortDirection::Asc, true, Change::None, "Second reply."),
+            (SortDirection::Desc, true, Change::None, "First reply."),
+            (SortDirection::Desc, false, Change::None, "First reply."),
+            (SortDirection::Asc, true, Change::BoundaryRevision, ""),
+            (SortDirection::Asc, true, Change::BodyRevision, ""),
+            (SortDirection::Asc, true, Change::FilteredOrder, ""),
         ] {
             let id = ThreadId::new();
             let metadata = json!({"id":id,"sessionId":id,"preview":"","ephemeral":false,"modelProvider":"test",
@@ -360,7 +369,10 @@ mod tests {
                                 .iter()
                                 .map(|&i| {
                                     let mut row = rows[i].clone();
-                                    if move_ordinal && boundary_reads > 1 && i == 1 {
+                                    if change == Change::FilteredOrder
+                                        && boundary_reads > 1
+                                        && i == 1
+                                    {
                                         row["status"] = json!("failed");
                                     }
                                     if view == TurnItemsView::NotLoaded {
@@ -375,7 +387,15 @@ mod tests {
                             } else if !asc && params.cursor.is_none() && params.limit == Some(1) {
                                 boundary_reads += 1;
                             }
-                            json!({"data":data,"hasReviewHistory":null,"itemsRevision": if mutate_revision {Some(if boundary_reads>1 {"changed"} else {"one"})} else {None},
+                            let revision = match change {
+                                Change::BoundaryRevision if boundary_reads > 1 => Some("changed"),
+                                Change::BodyRevision if view == TurnItemsView::Full => {
+                                    Some("changed")
+                                }
+                                Change::BoundaryRevision | Change::BodyRevision => Some("one"),
+                                Change::None | Change::FilteredOrder => None,
+                            };
+                            json!({"data":data,"hasReviewHistory":null,"itemsRevision":revision,
                                 "backwardsCursor":format!("at-{start}"),"nextCursor":ordered.get(len).map(|i|format!("next-{i}"))})
                         }
                         _ => panic!("unexpected export RPC"),
@@ -394,7 +414,7 @@ mod tests {
             )
             .await;
             drop(server);
-            if mutate_revision || move_ordinal {
+            if change != Change::None {
                 assert!(result.unwrap_err().to_string().contains("changed"));
             } else {
                 let markdown = result?;
