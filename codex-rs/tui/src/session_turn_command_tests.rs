@@ -59,7 +59,9 @@ async fn filter_before_limit_and_stream_metadata_in_requested_order() -> Result<
                 (
                     Some("next"),
                     100,
-                    json!([{"id":"unknown","status":"failed"},{"id":"before","status":"failed","startedAt":0},{"id":"end","status":"failed","startedAt":2},
+                    json!([{"id":"unknown","status":"failed"},{"id":"before","status":"failed","startedAt":0,"durationMs":988},{"id":"end","status":"failed","startedAt":2,"durationMs":987},
+                                        {"id":"missing-duration","status":"failed","startedAt":1,"completedAt":6},
+                                        {"id":"short","status":"failed","startedAt":1,"durationMs":986},
                                         {"id":"result","status":"failed","startedAt":1,"completedAt":2,"durationMs":987},
                                         {"id":"later","status":"failed"}]),
                     "unneeded",
@@ -95,6 +97,7 @@ async fn filter_before_limit_and_stream_metadata_in_requested_order() -> Result<
                     since: Some(1),
                     before: Some(2),
                 },
+                min_duration_ms: Some(987),
             },
             visit: |r: SavedTurnRow, _| {
                 rows.push(r);
@@ -147,6 +150,24 @@ async fn compact_headers_retry_only_an_unsupported_projection() -> Result<()> {
             false,
         ),
         ("errorFilter", -32603, "unknown field `errorFilter`", false),
+        (
+            "minDurationMs",
+            -32602,
+            "unknown field `minDurationMs`",
+            true,
+        ),
+        (
+            "minDurationMs",
+            -32603,
+            "unknown field `minDurationMs`",
+            false,
+        ),
+        (
+            "errorFilter",
+            -32602,
+            "unknown field `minDurationMs`",
+            false,
+        ),
     ] {
         let (client, mut requests, _events) = CloudClient::channel(1);
         let mut server = AppServerSession::new(
@@ -171,8 +192,14 @@ async fn compact_headers_retry_only_an_unsupported_projection() -> Result<()> {
                 assert_eq!(params.omit_errors, projected && field == "omitErrors");
                 assert_eq!(
                     params.error_filter.is_some(),
-                    projected && field == "errorFilter"
+                    (projected && field == "errorFilter") || field == "minDurationMs"
                 );
+                if field == "minDurationMs" {
+                    let filter = params.error_filter.unwrap();
+                    assert_eq!(filter.min_duration_ms, projected.then_some(1000));
+                    assert_eq!(filter.statuses, [TurnStatus::Failed]);
+                    assert_eq!(filter.started_since, Some(-1));
+                }
                 let result = if projected {
                     Err(JSONRPCErrorError {
                         code,
@@ -192,6 +219,8 @@ async fn compact_headers_retry_only_an_unsupported_projection() -> Result<()> {
         });
         let filter = ThreadTurnErrorFilter {
             statuses: vec![TurnStatus::Failed],
+            started_since: Some(-1),
+            min_duration_ms: (field == "minDurationMs").then_some(1000),
             ..Default::default()
         };
         let errors = if field == "omitErrors" {
@@ -223,11 +252,25 @@ async fn compact_headers_retry_only_an_unsupported_projection() -> Result<()> {
 
 #[tokio::test]
 async fn annotated_listing_requests_only_errors_eligible_for_display() -> Result<()> {
-    for (statuses, started, expected_filter, omit_errors) in [
-        (vec![], HistoryTimeRange::default(), Value::Null, false),
+    for (statuses, started, min_duration_ms, expected_filter, omit_errors) in [
+        (
+            vec![],
+            HistoryTimeRange::default(),
+            None,
+            Value::Null,
+            false,
+        ),
+        (
+            vec![],
+            HistoryTimeRange::default(),
+            Some(0),
+            json!({"statuses":["failed","interrupted"],"minDurationMs":0}),
+            false,
+        ),
         (
             vec![TurnStatus::Completed],
             HistoryTimeRange::default(),
+            Some(45),
             Value::Null,
             true,
         ),
@@ -241,7 +284,8 @@ async fn annotated_listing_requests_only_errors_eligible_for_display() -> Result
                 since: Some(-2),
                 before: Some(5),
             },
-            json!({"statuses":["failed"],"startedSince":-2,"startedBefore":5}),
+            Some(987),
+            json!({"statuses":["failed"],"startedSince":-2,"startedBefore":5,"minDurationMs":987}),
             false,
         ),
     ] {
@@ -268,6 +312,7 @@ async fn annotated_listing_requests_only_errors_eligible_for_display() -> Result
             filter: SavedTurnFilter {
                 statuses: &statuses,
                 started,
+                min_duration_ms,
             },
             remaining: 10,
             visit: |_, _| panic!("empty page"),
@@ -350,7 +395,7 @@ async fn mixed_legacy_listing_uses_the_first_page_only_when_it_satisfies_the_lim
             let status = if running { "inProgress" } else { "completed" };
             let request = requests.recv().await.unwrap();
             request.response.send(Ok(Ok(json!({
-                "data": [{"id":"a","status":status}, {"id":"b","status":"failed","startedAt":1}, {"id":"b","status":"failed","startedAt":2}],
+                "data": [{"id":"a","status":status}, {"id":"b","status":"failed","startedAt":1}, {"id":"b","status":"failed","startedAt":1,"durationMs":0}, {"id":"b","status":"failed","startedAt":2,"durationMs":1}],
                 "nextCursor":"older"
             })))).unwrap();
         });
@@ -363,6 +408,7 @@ async fn mixed_legacy_listing_uses_the_first_page_only_when_it_satisfies_the_lim
                     since: Some(1),
                     before: Some(3),
                 },
+                min_duration_ms: Some(0),
             },
             visit: |row: SavedTurnRow, _| {
                 rows.push(row.started_at);
