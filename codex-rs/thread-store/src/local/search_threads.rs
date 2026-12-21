@@ -118,7 +118,9 @@ pub(super) async fn search_threads_observed(
     }
     let rg_command = InstallContext::current().rg_command();
     let selected = if let Some(db) = state_db.as_deref()
-        && (params.cwd_filters.is_some() || params.git_branch.is_some())
+        && (params.cwd_filters.is_some()
+            || params.git_branch.is_some()
+            || !params.update_window.is_unbounded())
     {
         tokio::select! {
             biased;
@@ -215,10 +217,11 @@ async fn small_scoped_rollouts(
             .map(|p| codex_rollout::state_db::normalize_cwd_for_state_db(p))
             .collect::<Vec<_>>()
     });
-    db.rollout_paths_for_search(
+    db.rollout_paths_for_search_with_window(
         params.archived,
         cwds.as_deref(),
         params.git_branch.as_deref(),
+        params.update_window,
         FILE_LIMIT,
     )
     .await
