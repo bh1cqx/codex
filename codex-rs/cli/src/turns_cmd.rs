@@ -5,6 +5,7 @@ use crate::history_output::HistoryOutput;
 use crate::history_output::HistoryOutputOptions;
 use crate::history_output::write_markdown;
 use crate::sessions_cmd::TimeBound;
+use crate::sessions_cmd::parse_duration;
 use crate::sessions_cmd::parse_time_bound;
 use crate::sessions_cmd::single_line;
 use crate::sessions_cmd::time_range;
@@ -58,6 +59,10 @@ pub(super) struct ListOptions {
     #[arg(long, value_name = "MS", value_parser = clap::value_parser!(i64).range(0..))]
     min_duration_ms: Option<i64>,
 
+    /// Include turns with a recorded duration of at least this long (e.g. 250ms or 1m30s).
+    #[arg(long, value_name = "DURATION", value_parser = parse_duration, conflicts_with = "min_duration_ms")]
+    min_duration: Option<chrono::TimeDelta>,
+
     /// Write the Nth matching turn as Markdown, counting from 1 in list order.
     #[arg(long, value_name = "N", conflicts_with_all = ["limit", "all", "json", "jsonl", "count"])]
     export: Option<NonZeroUsize>,
@@ -108,7 +113,10 @@ pub(super) async fn run(
     let filter = SavedTurnFilter {
         statuses: &list.status,
         started: time_range(list.since, list.before, SystemTime::now())?,
-        min_duration_ms: list.min_duration_ms,
+        min_duration_ms: list
+            .min_duration
+            .map(|d| d.num_milliseconds())
+            .or(list.min_duration_ms),
     };
     let direction = if list.oldest_first {
         SortDirection::Asc
@@ -247,6 +255,10 @@ mod tests {
             &["--min-duration-ms", "-1"],
             &["--min-duration-ms", "1.5"],
             &["--min-duration-ms", "9223372036854775808"],
+            &["--min-duration", "250ms", "--min-duration-ms", "250"],
+            &["--min-duration", "200"],
+            &["--min-duration", "1.5s"],
+            &["--min-duration", "1µs"],
             &["--export", "0"],
             &["--export", "-1"],
             &["--export", "2", "--all"],
@@ -264,6 +276,31 @@ mod tests {
                 )
                 .is_err()
             );
+        }
+    }
+
+    #[test]
+    fn minimum_duration_uses_exact_milliseconds_and_checks_overflow() {
+        for (text, ms) in [
+            ("0ms", 0),
+            ("250ms", 250),
+            ("1s500ms", 1500),
+            ("1m30s", 90_000),
+            ("1w2d3h4m5s6ms", 788_645_006),
+            ("9223372036854775s807ms", i64::MAX),
+        ] {
+            assert_eq!(parse_duration(text).map(|d| d.num_milliseconds()), Ok(ms));
+        }
+        for text in [
+            "",
+            "1ms2",
+            "1ms0.5s",
+            "-1s",
+            "9223372036854775s808ms",
+            "9223372036854776s",
+            "9223372036854775808ms",
+        ] {
+            assert!(parse_duration(text).is_err(), "{text}");
         }
     }
 
