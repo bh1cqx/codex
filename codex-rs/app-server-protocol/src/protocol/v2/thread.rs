@@ -2282,6 +2282,10 @@ pub struct ThreadTurnErrorFilter {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[ts(optional = nullable, type = "number | null")]
     pub min_duration_ms: Option<i64>,
+    /// Include errors only when the turn's recorded duration in milliseconds is at most this value.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable, type = "number | null")]
+    pub max_duration_ms: Option<i64>,
 }
 
 // Keep the status enum inside this experimental request field's schema.
@@ -2321,6 +2325,9 @@ impl ThreadTurnErrorFilter {
             && self
                 .min_duration_ms
                 .is_none_or(|minimum| duration_ms.is_some_and(|duration| duration >= minimum))
+            && self
+                .max_duration_ms
+                .is_none_or(|maximum| duration_ms.is_some_and(|duration| duration <= maximum))
     }
 }
 
