@@ -20,6 +20,7 @@ use std::io;
 use std::io::IsTerminal;
 use std::io::Write;
 use std::num::NonZeroUsize;
+use std::time::SystemTime;
 
 #[derive(Debug, Args)]
 #[command(mut_arg("worktree", |arg| arg.hide(true)))]
@@ -45,11 +46,11 @@ pub(super) struct ListOptions {
     #[arg(long, conflicts_with = "export")]
     show_errors: bool,
 
-    /// Include turns started at or after a UTC date or an RFC 3339 timestamp.
+    /// Include turns started at or after a UTC date, RFC 3339 timestamp, or lookback (e.g. 1h).
     #[arg(long, value_name = "WHEN", value_parser = parse_time_bound)]
     since: Option<TimeBound>,
 
-    /// Include turns started before a UTC date or an RFC 3339 timestamp.
+    /// Include turns started before a UTC date, RFC 3339 timestamp, or lookback (e.g. 15m).
     #[arg(long, value_name = "WHEN", value_parser = parse_time_bound)]
     before: Option<TimeBound>,
 
@@ -106,7 +107,7 @@ pub(super) async fn run(
 ) -> anyhow::Result<()> {
     let filter = SavedTurnFilter {
         statuses: &list.status,
-        started: time_range(list.since, list.before)?,
+        started: time_range(list.since, list.before, SystemTime::now())?,
         min_duration_ms: list.min_duration_ms,
     };
     let direction = if list.oldest_first {
@@ -289,7 +290,7 @@ mod tests {
         };
         assert_eq!(cmd.list.export.map(NonZeroUsize::get), Some(26));
         assert_eq!(cmd.list.min_duration_ms, Some(0));
-        let started = time_range(cmd.list.since, cmd.list.before).unwrap();
+        let started = time_range(cmd.list.since, cmd.list.before, SystemTime::UNIX_EPOCH).unwrap();
         assert_eq!((started.since, started.before), (Some(1), Some(86_400)));
         assert_eq!(cmd.list.status, [TurnStatus::Failed]);
         assert!(cmd.list.oldest_first);

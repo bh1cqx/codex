@@ -371,6 +371,8 @@ To see why attempts ended, run `ccx turns "Session name" --status failed --statu
 
 Use `ccx turns "Session name" --since 2025-04-01 --before 2025-04-02` to list turns started on April 1 UTC. Each bound also accepts an RFC 3339 timestamp with an offset. The start is inclusive and the end is exclusive. Turns with unknown start times appear only when you omit both bounds.
 
+For a rolling window, use `ccx turns "Session name" --since 1h30m --before 15m` to list turns started between 90 and 15 minutes ago. Both bounds use one clock reading from the machine running the CLI, including with `--remote`. Use `now` or combine whole seconds (`s`), minutes (`m`), hours (`h`), 24-hour days (`d`), and seven-day weeks (`w`).
+
 Use `ccx turns "Session name" --min-duration-ms 30000` to list turns with a recorded duration of at least 30 seconds. A minimum of zero includes recorded zero-length turns and excludes turns with unknown duration.
 
 In a terminal, the first column numbers the matching turns. Run `ccx turns "Session name" --status failed --export 2 > turn.md` to save the second most recent failed turn as Markdown. Use the same filters and sort order as your list. Each saved attempt counts separately, even when several share a turn ID. Export uses the current list, so new turns or status changes can shift the numbers.
@@ -385,7 +387,7 @@ In a terminal, the first column numbers matches starting at 1. Run `ccx find "Se
 
 Use `ccx sessions --cwd .` to list sessions saved in your current directory. The filter matches the directory itself and works with title and message searches. For example, `ccx sessions --cwd . --contains "retry limit"` searches saved conversations in that directory. With `--remote`, use a directory on the selected server.
 
-To find sessions updated during a UTC day, run `ccx sessions --since 2025-04-01 --before 2025-04-02`. Dates start at midnight UTC. Both options also accept timestamps with an offset, such as `2025-04-01T09:00:00-04:00`. The range includes its start and excludes its end. You can use either bound alone or combine it with a directory, title, or message search.
+To find sessions updated during a UTC day, run `ccx sessions --since 2025-04-01 --before 2025-04-02`. Dates start at midnight UTC. Both options also accept timestamps with an offset, such as `2025-04-01T09:00:00-04:00`, or lookbacks, such as `ccx sessions --since 1h`. The range includes its start and excludes its end. You can use either bound alone or combine it with a directory, title, or message search.
 
 The current tool opens as it runs. Commands show highlighted shell input and live output. The running command’s output follows its newest line. Scroll up to read earlier lines and scroll back to the bottom to resume following. When the call ends, its details fold into a row with the outcome. Open or close a row yourself to keep that choice while updates arrive. Reasoning summaries, commands and file changes stay in conversation order. Consecutive activities share a summary with counts by kind, any failures and the latest activity.
 
