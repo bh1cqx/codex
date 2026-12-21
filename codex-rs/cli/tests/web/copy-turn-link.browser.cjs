@@ -44,6 +44,7 @@ function backend({ holdHeaders, temporary, longReplies = false } = {}) {
     return {
       data: chosen.map((id) => ({
         id,
+        nativeTurnId: "unrelated extension field",
         status: "completed",
         itemsView: params.itemsView,
         durationMs: 2000,
@@ -191,9 +192,10 @@ async function focused(page, id, turn) {
     .waitFor();
 }
 async function copyFromTurn(page, threadId, turn, phone) {
-  const button = page
-    .locator(`.turn-recap[data-turn-id=${JSON.stringify(turn)}]`)
-    .getByRole("button", { name: copyLabel, exact: true });
+  const recap = page.locator(`.turn-recap[data-turn-id=${JSON.stringify(turn)}]`);
+  await act(recap.getByRole("button", { name: "Copy turn ID", exact: true }), phone);
+  await page.waitForFunction(id => window.copiedTurnUrl === id, turn);
+  const button = recap.getByRole("button", { name: copyLabel, exact: true });
   await assert.doesNotReject(
     button.waitFor(),
     "A saved turn should offer Copy link to this turn",
