@@ -1556,6 +1556,7 @@ async fn live_app_server_file_change_item_started_preserves_changes() {
     let item = AppServerThreadItemPayload::FileChange {
         id: "patch-1".to_string(),
         changes: vec![FileUpdateChange {
+            applied_order: None,
             path: "foo.txt".to_string(),
             path_uri: None,
             kind: PatchChangeKind::Add,
