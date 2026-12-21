@@ -10083,7 +10083,7 @@ export function createAgentClient({
       !state.thread.ephemeral && activeSideStorage !== "temporary" && !legacySearchUnavailable);
   }
 
-  async function searchMessages(threadId, searchTerm, cursor, role = "all", page) {
+  async function searchMessages(threadId, searchTerm, cursor, role = "all", page, turnId, turnCursor) {
     if (!["all", "agentMessage", "userMessage"].includes(role))
       throw new Error("Unknown message author filter.");
     const current = historyAccess(threadId);
@@ -10092,7 +10092,7 @@ export function createAgentClient({
     savedSearchVisit ??= new AbortController();
     const { signal } = savedSearchVisit;
     const read = (method, params) => request(method, params, undefined, signal);
-    const params = { threadId, searchTerm, cursor, limit: 25 };
+    const params = { threadId, searchTerm, cursor, limit: 25, ...(turnId && { turnId }) };
     const requestedRole = { userMessage: "user", agentMessage: "assistant" }[role];
     if (requestedRole && acceptsSearchRole) params.role = requestedRole;
     const legacy = state.thread.historyMode === "legacy";
@@ -10102,6 +10102,10 @@ export function createAgentClient({
         break;
       } catch (error) {
         current();
+        if (params.turnId && error.code === -32601 && error.message === "Unsupported browser request") {
+          delete params.turnId;
+          continue;
+        }
         if (params.role && error.code === -32601 && error.message === "Unsupported browser request") {
           acceptsSearchRole = false;
           delete params.role;
@@ -10116,6 +10120,12 @@ export function createAgentClient({
       }
     }
     current();
+    if (turnId) {
+      if ((page?.appliedTurnId != null && page.appliedTurnId !== turnId) || !validMatchPage(page))
+        throw new Error("Codex returned an invalid turn search page.");
+      // Older daemons can ignore the requested turn and return a conversation-wide cursor.
+      page = { ...page, data: page.data.filter(hit => hit.turnId === turnId && (!turnCursor || hit.turnCursor === turnCursor)) };
+    }
     if (legacy && (!Array.isArray(page?.data) || page.data.some(hit => !hit ||
         [hit.turnId, hit.itemId, hit.turnCursor].some(id => typeof id !== "string" || !id.length))))
       throw new Error("The daemon returned a saved match without its turn or message location.");
