@@ -241,7 +241,7 @@ fn numbered_index(
     let mut indexed = turns
         .iter()
         .enumerate()
-        .filter(|(_, t)| filter.matches(&t.status, t.started_at));
+        .filter(|(_, t)| filter.matches(&t.status, t.started_at, t.duration_ms));
     match direction {
         SortDirection::Asc => indexed.nth(ordinal.get() - 1),
         SortDirection::Desc => indexed.rev().nth(ordinal.get() - 1),
@@ -301,6 +301,30 @@ mod tests {
         EmptyScanRevision,
     }
 
+    #[test]
+    fn numbered_duration_filter_counts_each_recorded_attempt() -> Result<()> {
+        let turns: Vec<Turn> = serde_json::from_value(json!([
+            {"id":"retry","status":"failed","items":[],"startedAt":0,"completedAt":5},
+            {"id":"retry","status":"failed","items":[],"durationMs":999},
+            {"id":"retry","status":"failed","items":[],"durationMs":1000},
+            {"id":"long","status":"completed","items":[],"durationMs":i64::MAX}
+        ]))?;
+        let filter = SavedTurnFilter {
+            min_duration_ms: Some(1000),
+            ..Default::default()
+        };
+        let second = NonZeroUsize::new(2).unwrap();
+        assert_eq!(
+            numbered_index(&turns, SortDirection::Asc, filter, second),
+            Some(3)
+        );
+        assert_eq!(
+            numbered_index(&turns, SortDirection::Desc, filter, second),
+            Some(2)
+        );
+        Ok(())
+    }
+
     #[tokio::test]
     async fn numbered_turn_selects_repeated_attempt_inside_review_and_checks_revision() -> Result<()>
     {
@@ -354,6 +378,7 @@ mod tests {
             ];
             for row in &mut rows[1..=4] {
                 row["startedAt"] = json!(1);
+                row["durationMs"] = json!(1000);
             }
             let (client, mut requests, _events) = CloudClient::channel(1);
             let mut server = AppServerSession::new(
@@ -464,6 +489,7 @@ mod tests {
                         since: Some(1),
                         before: Some(2),
                     },
+                    min_duration_ms: Some(1000),
                 },
                 NonZeroUsize::new(if change == Change::EmptyScanRevision {
                     5
