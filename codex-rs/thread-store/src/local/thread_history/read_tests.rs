@@ -2133,7 +2133,13 @@ async fn lineage_reads_page_across_parent_and_child_segments() {
         .await
         .expect("user page");
     assert_eq!(user_page.items[0].item_id, "root-2-item");
-    let after_user = user_page.next_cursor.expect("remaining child prompt");
+    let page_count = store
+        .count_thread_occurrences(user_search.clone())
+        .await
+        .expect("count inherited matches");
+    assert_eq!(page_count.count, user_page.items.len());
+    assert_eq!(page_count.next_cursor, user_page.next_cursor);
+    let after_user = page_count.next_cursor.expect("remaining child prompt");
     let next_user = store
         .search_thread_occurrences(SearchThreadOccurrencesParams {
             cursor: Some(after_user.clone()),
@@ -2224,7 +2230,10 @@ async fn occurrence_pages_resume_after_item_edits() -> Result<(), Box<dyn std::e
     assert!(!first.items[0].turn_cursor.is_empty());
     assert_eq!(both.items[0], first.items[0]);
     assert_eq!(both.items[1].turn_cursor, first.items[0].turn_cursor);
-    let cursor = first.next_cursor.expect("two nonoverlapping matches");
+    let counted = store.count_thread_occurrences(params.clone()).await?;
+    assert_eq!(counted.count, 1);
+    assert_eq!(counted.next_cursor, first.next_cursor);
+    let cursor = counted.next_cursor.expect("two nonoverlapping matches");
     let mut legacy: serde_json::Value = serde_json::from_str(&cursor)?;
     assert!(
         legacy

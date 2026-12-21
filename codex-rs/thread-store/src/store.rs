@@ -61,6 +61,7 @@ use crate::ThreadAttachmentOwnerPage;
 use crate::ThreadAttachmentPage;
 use crate::ThreadHistoryHead;
 use crate::ThreadMetadataPatch;
+use crate::ThreadOccurrenceCountPage;
 use crate::ThreadOccurrenceSearchPage;
 use crate::ThreadPage;
 use crate::ThreadSearchPage;
@@ -825,6 +826,18 @@ pub trait ThreadStore: Any + Send + Sync {
         Box::pin(async {
             Err(ThreadStoreError::Unsupported {
                 operation: "thread/searchOccurrences",
+            })
+        })
+    }
+
+    /// Counts one page of visible message matches without projecting excerpts.
+    fn count_thread_occurrences(
+        &self,
+        _params: SearchThreadOccurrencesParams,
+    ) -> ThreadStoreFuture<'_, ThreadOccurrenceCountPage> {
+        Box::pin(async {
+            Err(ThreadStoreError::Unsupported {
+                operation: "thread/searchOccurrences/count",
             })
         })
     }
