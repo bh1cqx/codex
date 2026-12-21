@@ -220,6 +220,7 @@ struct WebState {
     socket: PathBuf,
     requests: std::sync::Mutex<TaskTracker>,
     restarts: tokio::sync::broadcast::Sender<Restart>,
+    restart_retry: tokio::sync::Notify,
     statusline_changes: tokio::sync::watch::Sender<()>,
     cwd: String,
     authority: String,
@@ -345,6 +346,7 @@ impl WebState {
             socket: socket.to_owned(),
             requests: std::sync::Mutex::default(),
             restarts: tokio::sync::broadcast::channel(2).0,
+            restart_retry: tokio::sync::Notify::new(),
             cwd: cwd
                 .to_str()
                 .context("session directory must be UTF-8")?
@@ -432,7 +434,17 @@ pub(crate) async fn run(
     let server = axum::serve(listener, routes(Arc::clone(&state)));
     #[cfg(unix)]
     let server = server.with_graceful_shutdown(async move {
-        while restarts.recv().await.is_some() {
+        let mut requested = false;
+        loop {
+            tokio::select! {
+                signal = restarts.recv() => {
+                    if signal.is_none() {
+                        break;
+                    }
+                    requested = true;
+                }
+                () = state.restart_retry.notified(), if requested => (),
+            }
             if state.restart_if_idle(web_token_stdin).await {
                 return;
             }
@@ -1021,6 +1033,7 @@ async fn relay(
     let mut restarts = state.restarts.subscribe();
     let mut ballot: Option<(u32, tokio::sync::mpsc::UnboundedSender<bool>)> = None;
     let mut approved = None;
+    let mut declined = None;
     loop {
         tokio::select! {
             Ok(step) = restarts.recv() => {
@@ -1028,6 +1041,7 @@ async fn relay(
                 match step {
                     Restart::Check(round, vote) => {
                         approved = None;
+                        declined = None;
                         ballot = None;
                         if eligible {
                             ballot = Some((round, vote));
@@ -1049,7 +1063,15 @@ async fn relay(
                             let ready = ready && tab.restartable() && temporary.is_none();
                             if vote.send(ready).is_ok() && ready {
                                 approved = Some(round);
+                            } else if !ready {
+                                declined = Some(round);
                             }
+                        }
+                    }
+                    Ok(Some(BrowserRequest::RestartRetry(round))) => {
+                        if declined == Some(round) {
+                            declined = None;
+                            state.restart_retry.notify_one();
                         }
                     }
                     Ok(Some(BrowserRequest::WorkspaceTerminal(open))) => {
@@ -1992,6 +2014,7 @@ enum ModelRead {
 
 enum BrowserRequest {
     RestartVote(u32, bool),
+    RestartRetry(u32),
     WorkspaceTerminal(workspace_terminal::Open),
     PrepareTerminal(RequestId, ThreadId),
     QueueEdit(RequestId, queue_edit::Edit),
@@ -3348,6 +3371,14 @@ fn client_message(
                 .take()
                 .and_then(|params| serde_json::from_value::<Vote>(params).ok())
                 .map(|vote| BrowserRequest::RestartVote(vote.round, vote.ready)));
+        }
+        JSONRPCMessage::Notification(note) if note.method == "web/restart/retry" => {
+            return Ok(note
+                .params
+                .as_ref()
+                .and_then(|p| p["round"].as_u64())
+                .and_then(|n| u32::try_from(n).ok())
+                .map(BrowserRequest::RestartRetry));
         }
         JSONRPCMessage::Notification(note) if note.method == "initialized" => (),
         JSONRPCMessage::Notification(_) => return Ok(None),
