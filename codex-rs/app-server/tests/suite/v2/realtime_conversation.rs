@@ -1954,6 +1954,7 @@ async fn realtime_conversation_stop_emits_closed_notification(
                 omit_audio_data: false,
                 omit_errors: false,
                 error_filter: None,
+                started_at_range: None,
                 cursor: None,
                 limit: None,
                 sort_direction: None,

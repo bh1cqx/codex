@@ -104,6 +104,7 @@ impl AppServerSession {
                         omit_audio_data: false,
                         omit_errors: false,
                         error_filter: None,
+                        started_at_range: None,
                         cursor: None,
                         limit: Some(READ_ONLY_HISTORY_TURN_LIMIT),
                         sort_direction: Some(SortDirection::Desc),
