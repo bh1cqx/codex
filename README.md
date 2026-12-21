@@ -257,7 +257,7 @@ Paste a link from **Copy session link** into the list and choose **Find linked s
 
 With a directory selected, choose **Search messages** to find text in its saved prompts and replies. The dialog shows the directory and an excerpt from each matching conversation. Choose a result to open it, or **Find matches** to jump to the text in that conversation.
 
-In the session finder, choose **Dates** to filter by when a conversation was last updated. **Updated since (UTC)** includes the selected day. **Updated before (UTC)** stops at the start of that day. You can browse the filtered list, search its messages, or switch to **Archived** with the same dates. **Clear dates** removes both bounds.
+In the session finder, choose **Dates** and select **Last updated** or **Created**. The start date includes the selected UTC day. The end date stops at the start of that day. Switching the date field keeps the selected dates. You can browse the filtered list, search its messages, or switch to **Archived** with the same dates. **Clear dates** removes both bounds.
 
 Choose **Archived** in that dialog to search the same directory’s archived conversations. Select a message match to preview it, or choose **Session details** to browse by title and other saved fields. Turn **Archived** off to search active conversations again.
 
