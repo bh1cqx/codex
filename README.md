@@ -363,6 +363,8 @@ Use `ccx sessions --git-branch feature/notes` to find sessions recorded on that 
 
 The terminal table displays sessions as pages arrive. If a later page fails, the rows already shown stay on screen and the command exits with an error. If the daemon switches to an older session-list format during a search, the table checks the rows already shown before continuing. A changed result asks you to run the list again.
 
+Use `ccx sessions --ids` to print one session UUID per line. It uses the same listing order, filters and limit as the table. Add `--all` to print every matching UUID. An empty result writes nothing. If a later page fails, the lines already printed stay on stdout and the command exits with an error.
+
 For scripts, `ccx sessions --all --jsonl` writes one JSON object per match as pages arrive. An empty result writes nothing. If a later page fails, the command exits with an error and the lines already written stay on stdout.
 
 Add `--count` to `ccx sessions`, `ccx turns`, or `ccx find` to print the number of matches after the search finishes. For example, `ccx turns "Session name" --status failed --since 1h --count` counts failed attempts started in the last hour. A session search counts each matching session once. A conversation search counts each matching occurrence. An empty result prints `0`. An explicit `--limit` caps the count.
