@@ -5,6 +5,7 @@ use super::Entry;
 use super::FILE_BYTES;
 use super::Git;
 use super::IgnoreConfig;
+use super::Objects;
 use super::contents;
 use super::from_entry;
 use anyhow::Context;
@@ -148,8 +149,7 @@ impl Settings {
 
     pub(super) async fn clean(
         &self,
-        git: &Git,
-        root: &Path,
+        objects: &mut Objects<'_>,
         name: &str,
         bytes: &mut Vec<u8>,
         staged: Option<&Entry>,
@@ -183,7 +183,7 @@ impl Settings {
             command
                 .env_clear()
                 .args(["-f", input_encoding, "-t", "UTF-8"]);
-            *bytes = git.transform(command, bytes, FILE_BYTES).await?;
+            *bytes = objects.git.transform(command, bytes, FILE_BYTES).await?;
         }
         if bytes.windows(2).any(|pair| pair == b"\r\n") {
             let digest = self.eol(text, crlf, eol);
@@ -193,7 +193,7 @@ impl Settings {
                     if base == Some(staged) {
                         Some(base_bytes.context("The staged file exceeds the preview limit.")?)
                     } else {
-                        cached = contents(git, root, &from_entry(staged))
+                        cached = contents(objects, &from_entry(staged))
                             .await?
                             .context("The staged file exceeds the preview limit.")?;
                         Some(cached.as_slice())
