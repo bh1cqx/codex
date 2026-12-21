@@ -1,0 +1,410 @@
+//! Select one saved turn by its position among the requested outcomes.
+use super::full_legacy_turns;
+use super::history_boundary;
+use super::same_history_build;
+use super::show_raw_reasoning;
+use super::turn_at_cursor;
+use crate::app::transcript_export::render_saved_transcript_range;
+use crate::app_server_session::AppServerSession;
+use crate::app_server_session::is_method_not_found;
+use crate::named_session_lookup::read_saved_session;
+use crate::session_archive_commands::SessionArchiveCommandOptions;
+use crate::session_archive_commands::SessionCommand;
+use crate::session_archive_commands::start_app_server_for_session_command;
+use crate::session_turn_command::SavedTurnRow;
+use crate::session_turn_command::TurnOutput;
+use crate::session_turn_command::TurnRead;
+use crate::session_turn_command::matches_status;
+use crate::session_turn_command::read_pages;
+use codex_app_server_client::TypedRequestError;
+use codex_app_server_protocol::SortDirection;
+use codex_app_server_protocol::Thread;
+use codex_app_server_protocol::ThreadHistoryMode;
+use codex_app_server_protocol::ThreadStatus;
+use codex_app_server_protocol::ThreadTurnsListPage;
+use codex_app_server_protocol::Turn;
+use codex_app_server_protocol::TurnItemsView;
+use codex_app_server_protocol::TurnStatus;
+use codex_protocol::ThreadId;
+use codex_utils_home_dir::find_codex_home;
+use color_eyre::eyre::Result;
+use color_eyre::eyre::WrapErr;
+use color_eyre::eyre::ensure;
+use color_eyre::eyre::eyre;
+use std::num::NonZeroUsize;
+use std::ops::ControlFlow;
+
+const CHANGED: &str = "Saved turns changed during export. List them again and retry.";
+
+pub async fn export_saved_turn_number(
+    target: &str,
+    direction: SortDirection,
+    statuses: &[TurnStatus],
+    ordinal: NonZeroUsize,
+    options: SessionArchiveCommandOptions,
+) -> Result<String> {
+    let home = find_codex_home().wrap_err("failed to find Codex home")?;
+    let mut server =
+        start_app_server_for_session_command(options, home.to_path_buf(), SessionCommand::Export)
+            .await?;
+    let thread = read_saved_session(&mut server, home.as_path(), target).await?;
+    let same_build = same_history_build(&server);
+    export_numbered(
+        &mut server,
+        &thread,
+        direction,
+        statuses,
+        ordinal,
+        same_build,
+    )
+    .await
+}
+
+async fn export_numbered(
+    server: &mut AppServerSession,
+    thread: &Thread,
+    direction: SortDirection,
+    statuses: &[TurnStatus],
+    ordinal: NonZeroUsize,
+    same_build: bool,
+) -> Result<String> {
+    let id = ThreadId::from_string(&thread.id).wrap_err("invalid saved session ID")?;
+    let legacy = thread.history_mode == ThreadHistoryMode::Legacy;
+    let raw = show_raw_reasoning(server, thread).await?;
+    // Old legacy cursors can resolve a duplicate ID to the wrong attempt.
+    // A running revisionless legacy history can replace identical attempts between reads.
+    let boundary =
+        if legacy && (!same_build || matches!(thread.status, ThreadStatus::Active { .. })) {
+            None
+        } else {
+            match history_boundary(server, id).await {
+                Err(e)
+                    if legacy
+                        && e.downcast_ref::<TypedRequestError>()
+                            .is_some_and(is_method_not_found) =>
+                {
+                    None
+                }
+                result => Some(result?),
+            }
+        };
+    let (turns, index) = if let Some(boundary) = boundary {
+        let (row, anchor) = numbered_header(
+            server,
+            id,
+            direction,
+            statuses,
+            ordinal,
+            legacy,
+            boundary.page.items_revision.as_deref(),
+        )
+        .await?
+        .ok_or_else(|| eyre!("No saved turn matches number {ordinal}."))?;
+        let (turns, index) =
+            turn_at_cursor(server, id, thread.history_mode, &anchor, &row.id, &boundary).await?;
+        ensure!(row.matches(&turns[index]), CHANGED);
+        if boundary.has_review_history != Some(false) {
+            // Review/retry context already required the whole sequence. Confirm the ordinal in that sequence.
+            ensure!(
+                numbered_index(&turns, direction, statuses, ordinal) == Some(index),
+                CHANGED
+            );
+        }
+        ensure!(history_boundary(server, id).await? == boundary, CHANGED);
+        if boundary.page.items_revision.is_none() {
+            // An unchanged newest ID cannot prove that earlier outcomes still match the filter.
+            let (current, position) =
+                numbered_header(server, id, direction, statuses, ordinal, legacy, None)
+                    .await?
+                    .ok_or_else(|| eyre!(CHANGED))?;
+            ensure!(
+                current.matches(&turns[index]) && position == anchor,
+                CHANGED
+            );
+        }
+        (turns, index)
+    } else {
+        let turns = full_legacy_turns(server, id).await?;
+        ensure!(
+            turns
+                .iter()
+                .all(|t| !t.id.is_empty() && t.items_view == TurnItemsView::Full),
+            "The server returned incomplete saved turn contents."
+        );
+        let index = numbered_index(&turns, direction, statuses, ordinal)
+            .ok_or_else(|| eyre!("No saved turn matches number {ordinal}."))?;
+        (turns, index)
+    };
+    render_saved_transcript_range(id, thread.cwd.as_path(), turns, raw, index..index + 1)
+        .map_err(|message| eyre!(message))
+}
+
+async fn numbered_header(
+    server: &mut AppServerSession,
+    id: ThreadId,
+    direction: SortDirection,
+    statuses: &[TurnStatus],
+    ordinal: NonZeroUsize,
+    legacy: bool,
+    expected_revision: Option<&str>,
+) -> Result<Option<(SavedTurnRow, String)>> {
+    let mut selected = None;
+    let mut output = TurnOutput {
+        statuses,
+        remaining: ordinal.get(),
+        visit: |row| {
+            selected = Some(row);
+            Ok(ControlFlow::Continue(()))
+        },
+    };
+    // Earlier legacy builds use a single snapshot before this paged path is entered.
+    let result = read_pages(
+        server,
+        id,
+        direction,
+        legacy,
+        /*same_build*/ true,
+        &mut output,
+    )
+    .await?;
+    let TurnRead::Stopped {
+        page_cursor: cursor,
+        index: offset,
+        anchor,
+        revision,
+    } = result
+    else {
+        return Ok(None);
+    };
+    let row = selected.ok_or_else(|| eyre!(CHANGED))?;
+    ensure!(revision.as_deref() == expected_revision, CHANGED);
+    let anchor = match anchor {
+        Some(anchor) => {
+            ensure!(!anchor.is_empty(), CHANGED);
+            anchor
+        }
+        None => {
+            selected_cursor(
+                server,
+                id,
+                direction,
+                cursor,
+                offset,
+                &row,
+                revision.as_deref(),
+            )
+            .await?
+        }
+    };
+    Ok(Some((row, anchor)))
+}
+
+fn numbered_index(
+    turns: &[Turn],
+    direction: SortDirection,
+    statuses: &[TurnStatus],
+    ordinal: NonZeroUsize,
+) -> Option<usize> {
+    let mut indexed = turns
+        .iter()
+        .enumerate()
+        .filter(|(_, t)| matches_status(statuses, &t.status));
+    match direction {
+        SortDirection::Asc => indexed.nth(ordinal.get() - 1),
+        SortDirection::Desc => indexed.rev().nth(ordinal.get() - 1),
+    }
+    .map(|(index, _)| index)
+}
+
+impl SavedTurnRow {
+    fn matches(&self, turn: &Turn) -> bool {
+        self.id == turn.id
+            && self.status == turn.status
+            && self.started_at == turn.started_at
+            && self.completed_at == turn.completed_at
+            && self.duration_ms == turn.duration_ms
+    }
+}
+
+async fn selected_cursor(
+    server: &mut AppServerSession,
+    id: ThreadId,
+    direction: SortDirection,
+    cursor: Option<String>,
+    offset: usize,
+    row: &SavedTurnRow,
+    revision: Option<&str>,
+) -> Result<String> {
+    let start = if offset == 0 {
+        cursor
+    } else {
+        let page: ThreadTurnsListPage<Vec<SavedTurnRow>> = server
+            .read_turns_page_in_order(
+                id,
+                cursor.clone(),
+                u32::try_from(offset)?,
+                TurnItemsView::NotLoaded,
+                direction,
+            )
+            .await?;
+        ensure!(
+            page.data.len() == offset && page.items_revision.as_deref() == revision,
+            CHANGED
+        );
+        Some(
+            page.next_cursor
+                .filter(|next| !next.is_empty() && Some(next) != cursor.as_ref())
+                .ok_or_else(|| eyre!(CHANGED))?,
+        )
+    };
+    let selected: ThreadTurnsListPage<Vec<Turn>> = server
+        .read_turns_page_in_order(id, start, 1, TurnItemsView::NotLoaded, direction)
+        .await?;
+    let [turn] = <[_; 1]>::try_from(selected.data).map_err(|_| eyre!(CHANGED))?;
+    ensure!(
+        selected.items_revision.as_deref() == revision && row.matches(&turn),
+        CHANGED
+    );
+    selected
+        .backwards_cursor
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| eyre!("The server did not return a saved turn cursor."))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::app_server_session::ThreadParamsMode;
+    use codex_app_server_client::{AppServerClient, CloudClient, CloudOperation};
+    use codex_app_server_protocol::ClientRequest;
+    use serde_json::{Value, json};
+
+    #[tokio::test]
+    async fn numbered_turn_selects_repeated_attempt_inside_review_and_checks_revision() -> Result<()>
+    {
+        for (direction, same_build, mutate_revision, move_ordinal, expected) in [
+            (SortDirection::Asc, true, false, false, "Second reply."),
+            (SortDirection::Desc, true, false, false, "First reply."),
+            (SortDirection::Desc, false, false, false, "First reply."),
+            (SortDirection::Asc, true, true, false, ""),
+            (SortDirection::Asc, true, false, true, ""),
+        ] {
+            let id = ThreadId::new();
+            let metadata = json!({"id":id,"sessionId":id,"preview":"","ephemeral":false,"modelProvider":"test",
+                "createdAt":1,"updatedAt":2,"status":{"type":"idle"},"cwd":"/notes","cliVersion":"test","source":"cli","historyMode":"legacy","turns":[]});
+            let thread: Thread = serde_json::from_value(metadata.clone())?;
+            let row = |id: &str, status: &str, items: Value| json!({"id":id,"status":status,"itemsView":"full","items":items});
+            let rows = vec![
+                row("before", "interrupted", json!([])),
+                row(
+                    "open",
+                    "completed",
+                    json!([{"type":"enteredReviewMode","id":"review","review":"notes"}]),
+                ),
+                row(
+                    "attempt",
+                    "completed",
+                    json!([{"type":"userMessage","id":"ask","content":[{"type":"text","text":"Hidden review input."}]},{"type":"agentMessage","id":"answer","text":"First reply."}]),
+                ),
+                row(
+                    "attempt",
+                    "completed",
+                    json!([{"type":"userMessage","id":"ask","content":[{"type":"text","text":"Hidden review input."}]},{"type":"agentMessage","id":"answer","text":"Second reply."}]),
+                ),
+                row(
+                    "done",
+                    "completed",
+                    json!([{"type":"exitedReviewMode","id":"exit","review":"done"}]),
+                ),
+                row("after", "failed", json!([])),
+            ];
+            let (client, mut requests, _events) = CloudClient::channel(1);
+            let mut server = AppServerSession::new(
+                crate::backend_id::BackendId::new(),
+                AppServerClient::Cloud(client),
+                ThreadParamsMode::Remote,
+            );
+            let worker = tokio::spawn(async move {
+                let mut full_read = false;
+                let mut boundary_reads = 0;
+                while let Some(req) = requests.recv().await {
+                    let CloudOperation::Request(call) = req.operation else {
+                        panic!("unexpected operation")
+                    };
+                    let result = match *call {
+                        ClientRequest::ConfigRead { .. } => json!({"config":{}}),
+                        ClientRequest::ThreadRead { params, .. } => {
+                            assert!(!same_build && params.include_turns && !full_read);
+                            full_read = true;
+                            let mut full = metadata.clone();
+                            full["turns"] = json!(rows);
+                            json!({"thread":full})
+                        }
+                        ClientRequest::ThreadTurnsList { params, .. } => {
+                            assert!(same_build);
+                            let asc = params.sort_direction == Some(SortDirection::Asc);
+                            let start = params
+                                .cursor
+                                .as_deref()
+                                .map(|s| s.split_once('-').unwrap().1.parse::<usize>().unwrap())
+                                .unwrap_or(if asc { 0 } else { rows.len() - 1 });
+                            let ordered: Vec<_> = if asc {
+                                (start..rows.len()).collect()
+                            } else {
+                                (0..=start).rev().collect()
+                            };
+                            let len = ordered.len().min(params.limit.unwrap() as usize);
+                            assert!(len > 0);
+                            let view = params.items_view.unwrap();
+                            let data: Vec<_> = ordered[..len]
+                                .iter()
+                                .map(|&i| {
+                                    let mut row = rows[i].clone();
+                                    if move_ordinal && boundary_reads > 1 && i == 1 {
+                                        row["status"] = json!("failed");
+                                    }
+                                    if view == TurnItemsView::NotLoaded {
+                                        row["items"] = json!([]);
+                                        row["itemsView"] = json!("notLoaded");
+                                    }
+                                    row
+                                })
+                                .collect();
+                            if view == TurnItemsView::Full {
+                                assert!(params.omit_audio_data && params.defer_images);
+                            } else if !asc && params.cursor.is_none() && params.limit == Some(1) {
+                                boundary_reads += 1;
+                            }
+                            json!({"data":data,"hasReviewHistory":null,"itemsRevision": if mutate_revision {Some(if boundary_reads>1 {"changed"} else {"one"})} else {None},
+                                "backwardsCursor":format!("at-{start}"),"nextCursor":ordered.get(len).map(|i|format!("next-{i}"))})
+                        }
+                        _ => panic!("unexpected export RPC"),
+                    };
+                    req.response.send(Ok(Ok(result))).unwrap();
+                }
+                assert_eq!(full_read, !same_build);
+            });
+            let result = export_numbered(
+                &mut server,
+                &thread,
+                direction,
+                &[TurnStatus::Completed],
+                NonZeroUsize::new(3).unwrap(),
+                same_build,
+            )
+            .await;
+            drop(server);
+            if mutate_revision || move_ordinal {
+                assert!(result.unwrap_err().to_string().contains("changed"));
+            } else {
+                let markdown = result?;
+                assert_eq!(
+                    markdown,
+                    format!("# Codex conversation\n\n## Assistant\n\n{expected}\n")
+                );
+            }
+            worker.await?;
+        }
+        Ok(())
+    }
+}
