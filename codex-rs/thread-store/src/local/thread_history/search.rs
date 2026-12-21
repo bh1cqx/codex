@@ -800,6 +800,11 @@ impl LiteralMatcher {
                 });
             }
             SortDirection::Desc => {
+                if let (Some(last), Some(end)) = (occurrence, byte_offset)
+                    && let Some(page) = self.reverse_suffix_page(&text[..end], last, limit)
+                {
+                    return page;
+                }
                 // Reversing the forward matches preserves overlap and Unicode fold boundaries.
                 let mut index = 0;
                 self.visit_ranges(&text[..byte_offset.unwrap_or(text.len())], |range| {
@@ -813,6 +818,45 @@ impl LiteralMatcher {
             }
         }
         ranges
+    }
+
+    fn reverse_suffix_page(
+        &self,
+        prefix: &str,
+        last: usize,
+        limit: usize,
+    ) -> Option<VecDeque<(usize, Range<usize>)>> {
+        let needle = self.ascii_needle.as_ref()?.as_bytes();
+        let span = prefix
+            .len()
+            .div_ceil(last.saturating_add(1))
+            .max(needle.len())
+            .saturating_mul(limit);
+        let window = prefix.len().saturating_sub(span);
+        let seek = window.saturating_sub(span);
+        // An ASCII byte absent from the folded query resets the forward matcher.
+        let start = seek
+            + prefix.as_bytes()[seek..window]
+                .iter()
+                .rposition(|b| b.is_ascii() && !needle.contains(&b.to_ascii_lowercase()))?
+            + 1;
+        let mut tail = VecDeque::new();
+        self.visit_ranges(&prefix[start..], |range| {
+            if tail.len() == limit {
+                tail.pop_back();
+            }
+            tail.push_front(start + range.start..start + range.end);
+            true
+        });
+        if tail.len() != limit || limit > last.saturating_add(1) {
+            return None;
+        }
+        Some(
+            tail.into_iter()
+                .enumerate()
+                .map(|(n, range)| (last - n, range))
+                .collect(),
+        )
     }
 
     fn visit_ranges(&self, text: &str, mut visit: impl FnMut(Range<usize>) -> bool) {
@@ -1075,6 +1119,36 @@ mod tests {
             }
             assert_eq!(actual, expected.into_iter().rev().collect::<Vec<_>>());
         }
+    }
+
+    #[test]
+    fn reverse_suffix_restarts_at_a_separator_and_uses_verified_offsets() {
+        use crate::SortDirection;
+        let matcher = LiteralMatcher::new("ss");
+        let text = "ss!sßsßsßsßXsssss";
+        let all = matcher.find_ranges(text, 0, usize::MAX);
+        for limit in [1, 2, 4, all.len()] {
+            for (last, range) in all.iter().enumerate() {
+                let page = matcher.page_ranges(
+                    text,
+                    SortDirection::Desc,
+                    Some(last),
+                    Some(range.end),
+                    limit,
+                );
+                let expected: Vec<_> = all
+                    .iter()
+                    .cloned()
+                    .enumerate()
+                    .take(last + 1)
+                    .rev()
+                    .take(limit)
+                    .collect();
+                assert_eq!(page.into_iter().collect::<Vec<_>>(), expected);
+            }
+        }
+        assert!(matcher.reverse_suffix_page("ssssssssss", 4, 2).is_none());
+        assert!(matcher.reverse_suffix_page("ss ss ss!", 2, 2).is_some());
     }
 
     #[test]
