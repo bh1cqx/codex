@@ -17,12 +17,27 @@ async fn reconnected_turn_reads_verify_server_and_saved_thread() -> color_eyre::
     use tokio_tungstenite::tungstenite::Message;
 
     let id = ThreadId::new();
-    for (home, returned_id, mode, ephemeral, valid) in [
-        ("original", id, "paginated", false, true),
-        ("moved", id, "paginated", false, false),
-        ("original", ThreadId::new(), "paginated", false, false),
-        ("original", id, "legacy", false, false),
-        ("original", id, "paginated", true, false),
+    let query = super::TurnPageQuery {
+        direction: super::SortDirection::Asc,
+        started_at_range: Some(super::ThreadTurnStartRange {
+            since: Some(10),
+            before: None,
+        }),
+    };
+    for (home, returned_id, mode, ephemeral, valid, strict) in [
+        ("original", id, "paginated", false, true, false),
+        ("original", id, "paginated", false, true, true),
+        ("moved", id, "paginated", false, false, false),
+        (
+            "original",
+            ThreadId::new(),
+            "paginated",
+            false,
+            false,
+            false,
+        ),
+        ("original", id, "legacy", false, false, false),
+        ("original", id, "paginated", true, false, false),
     ] {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
         let endpoint = crate::resolve_remote_addr(&format!("ws://{}", listener.local_addr()?))?;
@@ -35,7 +50,7 @@ async fn reconnected_turn_reads_verify_server_and_saved_thread() -> color_eyre::
                         JSONRPCMessage::Request(call) => call,
                         JSONRPCMessage::Notification(n)
                             if n.method == "initialized"
-                                && (attempt == 0 || reported_home != "original") =>
+                                && ((attempt == 0 && !strict) || reported_home != "original") =>
                         {
                             break;
                         }
@@ -65,6 +80,21 @@ async fn reconnected_turn_reads_verify_server_and_saved_thread() -> color_eyre::
                             assert_eq!(params.limit, Some(1));
                             assert_eq!(params.sort_direction, Some(super::SortDirection::Asc));
                             assert_eq!(params.items_view, Some(super::TurnItemsView::NotLoaded));
+                            if strict && params.started_at_range.is_some() {
+                                assert_eq!(attempt, 0);
+                                assert_eq!(params.started_at_range, query.started_at_range);
+                                socket
+                                    .send(Message::Text(
+                                        json!({"id":call.id,"error":{
+                                            "code":-32602,"message":"unknown field `startedAtRange`"
+                                        }})
+                                        .to_string()
+                                        .into(),
+                                    ))
+                                    .await?;
+                                continue;
+                            }
+                            assert!(params.started_at_range.is_none());
                             assert!(params.omit_errors && params.error_filter.is_none());
                             json!({"data":[{"id":"one"}],"itemsRevision":"r",
                                    "nextCursor":"next","backwardsCursor":"anchor"})
@@ -91,11 +121,23 @@ async fn reconnected_turn_reads_verify_server_and_saved_thread() -> color_eyre::
             crate::app_server_session::ThreadParamsMode::Remote,
         )
         .with_saved_turn_target(crate::AppServerTarget::Remote { endpoint });
+        if strict {
+            session
+                .read_saved_turn_page::<serde_json::Value>(
+                    id,
+                    Some("boundary".into()),
+                    1,
+                    query,
+                    ThreadHistoryMode::Paginated,
+                    super::TurnErrorProjection::Omit,
+                )
+                .await?;
+        }
         let result = session
             .probe_oversized_turn::<serde_json::Value>(
                 id,
                 Some("boundary".into()),
-                super::SortDirection::Asc,
+                query.direction,
                 ThreadHistoryMode::Paginated,
             )
             .await;
