@@ -33,6 +33,7 @@ mod update_thread_metadata;
 pub use thread_history::ImageHydration;
 pub use thread_history::TurnErrorProjection;
 pub use thread_history::UserSearchEdit;
+pub use thread_history::count_legacy_turn_occurrences;
 pub use thread_history::message_search_text;
 pub use thread_history::search_excerpt_matches;
 pub use thread_history::search_legacy_turn_occurrences;
@@ -135,6 +136,7 @@ use crate::ThreadAttachmentOwnerPage;
 use crate::ThreadAttachmentPage;
 use crate::ThreadHistoryHead;
 use crate::ThreadMetadataPatch;
+use crate::ThreadOccurrenceCountPage;
 use crate::ThreadOccurrenceSearchPage;
 use crate::ThreadPage;
 use crate::ThreadSearchPage;
@@ -1188,6 +1190,13 @@ impl ThreadStore for LocalThreadStore {
         params: SearchThreadOccurrencesParams,
     ) -> ThreadStoreFuture<'_, ThreadOccurrenceSearchPage> {
         Box::pin(LocalThreadStore::search_thread_occurrences(self, params))
+    }
+
+    fn count_thread_occurrences(
+        &self,
+        params: SearchThreadOccurrencesParams,
+    ) -> ThreadStoreFuture<'_, ThreadOccurrenceCountPage> {
+        Box::pin(thread_history::count_thread_occurrences(self, params))
     }
 
     fn update_thread_metadata(

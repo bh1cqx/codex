@@ -35,6 +35,7 @@ use super::turn_lookup::find_visible_turn;
 use crate::SearchTextRange;
 use crate::SearchThreadOccurrencesParams;
 use crate::StoredThreadOccurrence;
+use crate::ThreadOccurrenceCountPage;
 use crate::ThreadOccurrenceSearchPage;
 use crate::ThreadStoreError;
 use crate::ThreadStoreResult;
@@ -76,6 +77,26 @@ pub(in crate::local) async fn search_thread_occurrences(
     store: &LocalThreadStore,
     params: SearchThreadOccurrencesParams,
 ) -> ThreadStoreResult<ThreadOccurrenceSearchPage> {
+    let mut items = Vec::with_capacity(params.page_size);
+    let page = scan_thread_occurrences(store, params, Some(&mut items)).await?;
+    Ok(ThreadOccurrenceSearchPage {
+        items,
+        next_cursor: page.next_cursor,
+    })
+}
+
+pub(in crate::local) async fn count_thread_occurrences(
+    store: &LocalThreadStore,
+    params: SearchThreadOccurrencesParams,
+) -> ThreadStoreResult<ThreadOccurrenceCountPage> {
+    scan_thread_occurrences(store, params, None).await
+}
+
+async fn scan_thread_occurrences(
+    store: &LocalThreadStore,
+    params: SearchThreadOccurrencesParams,
+    mut excerpts: Option<&mut Vec<StoredThreadOccurrence>>,
+) -> ThreadStoreResult<ThreadOccurrenceCountPage> {
     validate_search(&params)?;
     validate_thread_for_paginated_reads(
         store,
@@ -109,7 +130,7 @@ pub(in crate::local) async fn search_thread_occurrences(
         super::super::thread_history_materialization::materialize_missing(store, segment).await?;
     }
     let pool = store.thread_history_db().await?;
-    let mut items = Vec::with_capacity(params.page_size);
+    let mut count = 0;
     let mut effective_turn_ordinals = HashMap::new();
     for (segment_index, segment) in lineage
         .segments()
@@ -200,75 +221,80 @@ ORDER BY items.rollout_ordinal ASC
             let (start, skip) = position.map_or((0, first_occurrence_index), |position| {
                 (position.byte_offset, 0)
             });
-            let remaining = params.page_size - items.len();
-            let matches = matcher.find_ranges(&text[start..], skip, remaining.saturating_add(1));
-            if matches.is_empty() {
-                continue;
+            let remaining = params.page_size - count;
+            let mut matches =
+                matcher.find_ranges(&text[start..], skip, remaining.saturating_add(1));
+            if matches.len() > remaining {
+                let next = &matches[remaining];
+                next_cursor = Some(serialize_cursor_for_search(SearchCursor {
+                    thread_id: params.thread_id,
+                    search_term: params.search_term.clone(),
+                    role: params.role,
+                    next_rollout_ordinal: row.rollout_ordinal,
+                    next_visible_occurrence_index: first_occurrence_index.saturating_add(remaining),
+                    position: Some(SearchPosition {
+                        rollout_id: segment.rollout_id(),
+                        updated_at_ordinal: row.updated_at_ordinal,
+                        byte_offset: start + next.start,
+                    }),
+                })?);
+                matches.truncate(remaining);
             }
-            let first = items.len();
-            for (index, matched) in matches.into_iter().enumerate() {
-                let matched = start + matched.start..start + matched.end;
-                if index == remaining {
-                    next_cursor = Some(serialize_cursor_for_search(SearchCursor {
-                        thread_id: params.thread_id,
-                        search_term: params.search_term.clone(),
-                        role: params.role,
-                        next_rollout_ordinal: row.rollout_ordinal,
-                        next_visible_occurrence_index: first_occurrence_index.saturating_add(index),
-                        position: Some(SearchPosition {
-                            rollout_id: segment.rollout_id(),
-                            updated_at_ordinal: row.updated_at_ordinal,
-                            byte_offset: matched.start,
-                        }),
-                    })?);
-                    break;
-                }
-                items.push(occurrence_in_item(
-                    &row.turn_id,
-                    &row.item_id,
-                    role,
-                    &text,
-                    matched,
-                    "",
-                ));
+            count += matches.len();
+            if let Some(items) = excerpts.as_deref_mut()
+                && !matches.is_empty()
+            {
+                let first = items.len();
+                items.extend(matches.into_iter().map(|matched| {
+                    occurrence_in_item(
+                        &row.turn_id,
+                        &row.item_id,
+                        role,
+                        &text,
+                        start + matched.start..start + matched.end,
+                        "",
+                    )
+                }));
+                matching_turns.push((row.turn_id, row.turn_rollout_ordinal, first..items.len()));
             }
-            matching_turns.push((row.turn_id, row.turn_rollout_ordinal, first..items.len()));
             if next_cursor.is_some() {
                 break;
             }
         }
         drop(rows);
 
-        // Inherited turn lookups need the connection held by the SQLite reader.
-        for (turn_id, turn_rollout_ordinal, range) in matching_turns {
-            let turn_rollout_ordinal = if segment_index + 1 == lineage.segments().len() {
-                turn_rollout_ordinal
-            } else if let Some(ordinal) = effective_turn_ordinals.get(&turn_id) {
-                *ordinal
-            } else {
-                let ordinal = find_visible_turn(pool, &lineage, &turn_id)
-                    .await?
-                    .rollout_ordinal;
-                effective_turn_ordinals.insert(turn_id, ordinal);
-                ordinal
-            };
-            let turn_cursor = serialize_cursor(
-                params.thread_id,
-                CursorScope::Turns,
-                turn_rollout_ordinal,
-                /*include_anchor*/ true,
-            )?;
-            for occurrence in &mut items[range] {
-                occurrence.turn_cursor.clone_from(&turn_cursor);
+        if let Some(items) = excerpts.as_deref_mut() {
+            // Inherited turn lookups need the connection held by the SQLite reader.
+            for (turn_id, turn_rollout_ordinal, range) in matching_turns {
+                let turn_rollout_ordinal = if segment_index + 1 == lineage.segments().len() {
+                    turn_rollout_ordinal
+                } else if let Some(ordinal) = effective_turn_ordinals.get(&turn_id) {
+                    *ordinal
+                } else {
+                    let ordinal = find_visible_turn(pool, &lineage, &turn_id)
+                        .await?
+                        .rollout_ordinal;
+                    effective_turn_ordinals.insert(turn_id, ordinal);
+                    ordinal
+                };
+                let turn_cursor = serialize_cursor(
+                    params.thread_id,
+                    CursorScope::Turns,
+                    turn_rollout_ordinal,
+                    /*include_anchor*/ true,
+                )?;
+                for occurrence in &mut items[range] {
+                    occurrence.turn_cursor.clone_from(&turn_cursor);
+                }
             }
         }
         if next_cursor.is_some() {
-            return Ok(ThreadOccurrenceSearchPage { items, next_cursor });
+            return Ok(ThreadOccurrenceCountPage { count, next_cursor });
         }
     }
 
-    Ok(ThreadOccurrenceSearchPage {
-        items,
+    Ok(ThreadOccurrenceCountPage {
+        count,
         next_cursor: None,
     })
 }
@@ -306,6 +332,29 @@ pub fn search_legacy_turn_occurrences(
     params: &SearchThreadOccurrencesParams,
     turn_cursor: impl Fn(usize) -> ThreadStoreResult<String>,
 ) -> ThreadStoreResult<ThreadOccurrenceSearchPage> {
+    let mut items = Vec::new();
+    let page = scan_legacy_turn_occurrences(turns, params, turn_cursor, Some(&mut items))?;
+    Ok(ThreadOccurrenceSearchPage {
+        items,
+        next_cursor: page.next_cursor,
+    })
+}
+
+/// Count visible matches in the reconstructed legacy turns using the occurrence search cursor.
+pub fn count_legacy_turn_occurrences(
+    turns: &[Turn],
+    params: &SearchThreadOccurrencesParams,
+    turn_cursor: impl Fn(usize) -> ThreadStoreResult<String>,
+) -> ThreadStoreResult<ThreadOccurrenceCountPage> {
+    scan_legacy_turn_occurrences(turns, params, turn_cursor, None)
+}
+
+fn scan_legacy_turn_occurrences(
+    turns: &[Turn],
+    params: &SearchThreadOccurrencesParams,
+    turn_cursor: impl Fn(usize) -> ThreadStoreResult<String>,
+    mut excerpts: Option<&mut Vec<StoredThreadOccurrence>>,
+) -> ThreadStoreResult<ThreadOccurrenceCountPage> {
     validate_search(params)?;
     let mut resume: Option<LegacySearchCursor> = params
         .cursor
@@ -339,7 +388,7 @@ pub fn search_legacy_turn_occurrences(
     let matcher = LiteralMatcher::new(&params.search_term);
     let include_users = params.role != Some(ThreadSearchRole::Assistant);
     let include_answers = params.role != Some(ThreadSearchRole::User);
-    let mut items = Vec::new();
+    let mut count = 0;
     for (index, turn) in turns.iter().enumerate().skip(start_turn) {
         let mut anchor = None;
         let final_answer = if include_answers {
@@ -370,53 +419,49 @@ pub fn search_legacy_turn_occurrences(
                 continue;
             };
             let skip = cursor.as_ref().map_or(0, |c| c.occurrence);
-            let ranges = matcher.find_ranges(
-                &text,
-                skip,
-                params.page_size.saturating_add(1) - items.len(),
-            );
+            let remaining = params.page_size - count;
+            let ranges = matcher.find_ranges(&text, skip, remaining.saturating_add(1));
             if ranges.is_empty() {
                 if cursor.is_some() {
                     return Err(invalid_cursor("legacy match changed"));
                 }
                 continue;
             }
-            if anchor.is_none() {
-                anchor = Some(turn_cursor(index)?);
-            }
-            let turn_cursor = anchor.as_deref().expect("matched turn has an anchor");
-            for (ordinal, matched) in ranges.into_iter().enumerate() {
-                if items.len() == params.page_size {
+            let more = ranges.len() > remaining;
+            count += ranges.len().min(remaining);
+            if excerpts.is_some() || more {
+                let anchor = match &anchor {
+                    Some(anchor) => anchor,
+                    None => anchor.insert(turn_cursor(index)?),
+                };
+                if let Some(items) = excerpts.as_deref_mut() {
+                    items.extend(ranges.into_iter().take(remaining).map(|matched| {
+                        occurrence_in_item(&turn.id, item.id(), role, &text, matched, anchor)
+                    }));
+                }
+                if more {
                     let cursor = LegacySearchCursor {
                         thread_id: params.thread_id,
                         search_term: params.search_term.clone(),
                         role: params.role,
                         turn_index: index,
                         item_index,
-                        turn_cursor: turn_cursor.to_owned(),
+                        turn_cursor: anchor.clone(),
                         item_id: item.id().to_string(),
-                        occurrence: skip + ordinal,
+                        occurrence: skip + remaining,
                     };
-                    return Ok(ThreadOccurrenceSearchPage {
-                        items,
+                    return Ok(ThreadOccurrenceCountPage {
+                        count,
                         next_cursor: Some(
                             serde_json::to_string(&cursor).map_err(thread_history_error)?,
                         ),
                     });
                 }
-                items.push(occurrence_in_item(
-                    &turn.id,
-                    item.id(),
-                    role,
-                    &text,
-                    matched,
-                    turn_cursor,
-                ));
             }
         }
     }
-    Ok(ThreadOccurrenceSearchPage {
-        items,
+    Ok(ThreadOccurrenceCountPage {
+        count,
         next_cursor: None,
     })
 }
