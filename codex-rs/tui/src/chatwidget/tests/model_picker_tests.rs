@@ -68,18 +68,24 @@ async fn model_picker_keeps_choices_session_only_until_the_new_source_is_verifie
     let popup = render_bottom_popup(&chat, /*width*/ 80);
     let hint = popup.lines().find(|line| line.contains("Changes apply"));
     insta::assert_snapshot!(hint.unwrap().trim(), @"Changes apply only to this session.");
+    assert!(!popup.contains("save as default"), "{popup}");
     while events.try_recv().is_ok() {}
+    chat.handle_key_event(KeyCode::Char('d').into());
+    assert!(events.try_recv().is_err());
     chat.handle_key_event(KeyCode::Enter.into());
-    let AppEvent::OpenReasoningPopup { model } = events.try_recv().unwrap() else {
-        panic!("expected model selection");
-    };
-    chat.open_reasoning_popup(model);
-    assert_matches!(events.try_recv(), Ok(AppEvent::SelectSessionModel { .. }));
+    assert_matches!(events.try_recv(), Ok(AppEvent::SelectSessionModel {
+        model, effort: Some(ReasoningEffortConfig::Medium), ..
+    }) if model == "old-endpoint-model");
 
     let definition = chat.config.model_providers.get(&id);
     catalogs.insert(Some(id), vec![preset.clone()], definition);
     Arc::make_mut(&mut chat.model_catalog).set_models(vec![preset]);
-    assert!(!chat.model_selection_is_session_only());
+    chat.open_model_popup();
+    while events.try_recv().is_ok() {}
+    chat.handle_key_event(KeyCode::Char('d').into());
+    assert_matches!(events.try_recv(), Ok(AppEvent::ApplyModelSelection {
+        model, effort: Some(ReasoningEffortConfig::Medium),
+    }) if model == "old-endpoint-model");
 }
 
 #[tokio::test]
