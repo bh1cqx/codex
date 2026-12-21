@@ -125,7 +125,9 @@ async fn read_legacy_headers(
 }
 
 pub(super) enum TurnRead {
-    Complete,
+    Complete {
+        revision: Option<String>,
+    },
     LegacySnapshot,
     Stopped {
         page_cursor: Option<String>,
@@ -253,7 +255,7 @@ pub(super) async fn read_pages(
         }
         cursor = page.next_cursor;
         if cursor.is_none() {
-            return Ok(TurnRead::Complete);
+            return Ok(TurnRead::Complete { revision });
         }
     }
 }
