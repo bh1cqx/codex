@@ -565,6 +565,7 @@ async fn creating_a_committed_attached_side_notifies_only_its_parent() -> anyhow
     check_creation(true).await
 }
 
+#[cfg(unix)]
 async fn check_creation(commit_boundary: bool) -> anyhow::Result<()> {
     let dir = tempfile::tempdir()?;
     let socket = dir.path().join("daemon.sock");
