@@ -134,6 +134,7 @@ async fn load_recent_threads(sess: &Session) -> Vec<StoredThread> {
         .list_threads(ListThreadsParams {
             git_branch: None,
             update_window: Default::default(),
+            creation_window: Default::default(),
             included_thread_ids: None,
             page_size: MAX_RECENT_THREADS,
             cursor: None,
