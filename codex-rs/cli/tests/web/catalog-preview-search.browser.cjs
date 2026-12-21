@@ -31,10 +31,15 @@ async function verify(browser, phone) {
           method === "turn/start" || method === "thread/turns/list" || method === "thread/items/list") rpc.push(method);
       let result;
       if (method === "thread/list") result = { data: params.sectionId || params.sourceKinds?.length ? [] : data, nextCursor: null };
+      else if (method === "thread/search" && params.searchTerm === "entrance") result = { data: [
+        { thread: data[0], snippet: "" },
+        { thread: data[1], snippet: "An earlier note about the ENTRANCE." },
+      ], nextCursor: null };
       else if (method === "thread/turns/list") result = { data: [{ id: "done", status: "completed", items: [] }], nextCursor: null };
       else if (method === "thread/items/list") result = { data: [
         { item: { id: "r", type: "agentMessage", text: params.threadId === ids[0] ? reply : "Confirm [a+] on the label." } },
-        { item: { id: "p", type: "userMessage", content: [{ type: "text", text: "Review [A+] at the entrance." }] } },
+        { item: { id: "p", type: "userMessage", content: [{ type: "text", text: params.threadId === ids[0]
+          ? "Review [A+] at the entrance." : "Review [A+] at the Café entrance in İzmir." }] } },
       ], nextCursor: null };
       else return false;
       peer.send(JSON.stringify({ id, result }));
@@ -59,6 +64,28 @@ async function verify(browser, phone) {
     const expectedReads = [...rpc];
     await query.fill("café");
     await row(ids[0]).locator("mark").filter({ hasText: "cafÉ" }).waitFor();
+    await row(ids[1]).locator(".snippet-line.user mark").filter({ hasText: "Café" }).waitFor();
+    if (phone) await page.locator("#catalog-search-options").tap();
+    await page.locator("#search-all-sessions").click();
+    const finder = page.locator("#navigator[open]");
+    const finderInput = finder.getByRole("combobox");
+    const result = (id) => finder.locator(`#navigator-session-${id}`);
+    for (const [id, label, spelling] of [[ids[0], "Latest reply", "cafÉ"], [ids[1], "Latest prompt", "Café"]]) {
+      const option = result(id);
+      await option.waitFor();
+      assert.deepEqual(await option.locator("small mark").allTextContents(), [spelling],
+        `The finder should highlight the ${label.toLowerCase()} match`);
+      assert((await option.innerText()).includes(label));
+      assert(await option.getByText("/gallery", { exact: true }).isVisible());
+    }
+    await finderInput.fill("i\u0307zmir");
+    await result(ids[1]).locator("mark").getByText("İzmir", { exact: true }).waitFor();
+    await finderInput.fill("entrance");
+    await result(ids[1]).locator("small mark").getByText("ENTRANCE", { exact: true }).waitFor();
+    assert(!(await result(ids[1]).innerText()).includes("Latest prompt"));
+    assert((await result(ids[0]).innerText()).includes("Latest prompt"));
+    assert.equal(await result(ids[0]).locator("small mark").innerText(), "entrance");
+    await finder.locator("#close-navigator").click();
     await open(ids[0]);
     const text = preview.locator("#catalog-preview-reply");
     assert((await text.textContent()).endsWith("cafÉ"), "The expanded preview must include the match already shown in the result row");
