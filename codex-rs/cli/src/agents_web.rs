@@ -1070,11 +1070,18 @@ async fn relay(
                             let _ = vote.send(Err(RELAY_BUSY));
                         }
                     }
-                    Restart::Close(round) if eligible && approved.take() == Some(round) => {
+                    Restart::Close(round) if approved == Some(round) && eligible => {
+                        approved = None;
                         retry_round = Some(round);
                         browser.send(BrowserMessage::text(json!({"method":"web/restart/close","params":{"round":round}}).to_string())).await?;
                     }
-                    Restart::Close(_) => (),
+                    Restart::Close(round) => {
+                        if approved == Some(round) || retry_round == Some(round) {
+                            approved = None;
+                            retry_round = None;
+                            state.restart_retry.notify_one();
+                        }
+                    }
                 }
             }
             message = browser.recv() => match message.transpose()? {
@@ -1093,6 +1100,10 @@ async fn relay(
                             } else if reply.is_err() {
                                 retry_round = Some(round);
                             }
+                        } else if ready && retry_round == Some(round) {
+                            // A daemon event invalidated this vote. Ask every tab again.
+                            retry_round = None;
+                            state.restart_retry.notify_one();
                         }
                     }
                     Ok(Some(BrowserRequest::RestartRetry(round))) => {
@@ -1936,8 +1947,9 @@ async fn relay(
             }
             message = daemon.next() => match message.transpose()? {
                 Some(DaemonMessage::Text(text)) => {
-                    ballot = None;
-                    approved = None;
+                    if let Some(round) = ballot.take().map(|(round, _)| round).or(approved.take()) {
+                        retry_round = Some(round);
+                    }
                     if text.contains(session_directory::INTERNAL_ID_PREFIX)
                         && let Ok(reply)=serde_json::from_str::<serde_json::Value>(&text)
                         && session_directory::accept_internal(&reply,&mut directory_reads) {continue;}
