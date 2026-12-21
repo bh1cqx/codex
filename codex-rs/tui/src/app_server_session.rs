@@ -303,6 +303,21 @@ pub(crate) fn is_method_not_found(error: &TypedRequestError) -> bool {
                 || source.message.contains("unknown method")))
 }
 
+pub(crate) fn rejects_field(error: &color_eyre::Report, field: &str) -> bool {
+    let Some(TypedRequestError::Server { source, .. }) = error.downcast_ref() else {
+        return false;
+    };
+    let reason = source
+        .message
+        .split(", expected")
+        .next()
+        .unwrap_or_default();
+    matches!(
+        source.code,
+        JSONRPC_INVALID_REQUEST | JSONRPC_INVALID_PARAMS
+    ) && reason.contains(&format!("unknown field `{field}`"))
+}
+
 pub(crate) fn is_history_pagination_unsupported(source: &JSONRPCErrorError) -> bool {
     if source.code == JSONRPC_METHOD_NOT_FOUND {
         return true;
