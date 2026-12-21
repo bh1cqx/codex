@@ -374,7 +374,7 @@ pub(super) fn write_json_line(
 const CHANGED_SESSION_LIST: &str =
     "The saved session list changed while switching source filters. List the sessions again.";
 
-fn stream_result(result: std::io::Result<()>) -> std::io::Result<ControlFlow<()>> {
+pub(super) fn stream_result(result: std::io::Result<()>) -> std::io::Result<ControlFlow<()>> {
     match result {
         Ok(()) => Ok(ControlFlow::Continue(())),
         Err(error) if error.kind() == std::io::ErrorKind::BrokenPipe => Ok(ControlFlow::Break(())),
