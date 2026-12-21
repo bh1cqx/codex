@@ -197,6 +197,8 @@ test("loaded matches map the first locale-lowercase match back to its original U
   assert.deepEqual(range("İ before later i", "i"), { start: 0, end: 1 });
   assert.deepEqual(range("İ before later i", "i\u0307"), { start: 0, end: 1 });
   assert.deepEqual(range("İstanbul", "\u0307s"), { start: 0, end: 2 });
+  assert.deepEqual(range("İstanbul", "\u0307s", "und"), { start: 0, end: 2 });
+  assert.deepEqual(range("I\u0307", "\u0307", "und"), { start: 1, end: 2 });
   assert.deepEqual(range("Xİ", "xi"), { start: 0, end: 2 });
   assert.deepEqual(range("/ [.*] /", "[.*]"), { start: 2, end: 6 });
   assert.deepEqual(range("ΟΣ Σήμερα", "σ"), { start: 3, end: 4 });
