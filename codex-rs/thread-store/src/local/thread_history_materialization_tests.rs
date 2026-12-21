@@ -253,7 +253,8 @@ async fn bounded_turn_headers_keep_revision_and_both_cursors()
 async fn turn_error_filter_projects_before_the_indexed_header_budget()
 -> Result<(), Box<dyn std::error::Error>> {
     use crate::TurnErrorProjection;
-    use codex_app_server_protocol::{ThreadTurnErrorFilter, TurnStatus};
+    use codex_app_server_protocol::ThreadTurnErrorFilter;
+    use codex_app_server_protocol::TurnStatus;
 
     let home = TempDir::new()?;
     let store = projection_store(home.path()).await;
