@@ -38,6 +38,17 @@ export function hostFolderPath(text, base, root) {
   return parent + (/[\\/]$/.test(parent) ? "" : "\\") + (rooted ? text.slice(1) : text);
 }
 
+const foldedFolderNames = new WeakMap();
+
+function foldedFolderName(folder) {
+  let name = foldedFolderNames.get(folder);
+  if (name === undefined) {
+    name = foldPathText(folder.name);
+    foldedFolderNames.set(folder, name);
+  }
+  return name;
+}
+
 export function matchingFolders(data, query, previous) {
   if (!query) return data.directories;
   let folders = data.directories;
@@ -45,7 +56,7 @@ export function matchingFolders(data, query, previous) {
     if (previous.query === query) return previous.matches;
     if (query.includes(previous.query)) folders = previous.matches;
   }
-  return folders.filter(folder => foldPathText(folder.name).includes(query));
+  return folders.filter(folder => foldedFolderName(folder).includes(query));
 }
 
 export function folderFilterChoice(matches, text) {
@@ -55,7 +66,7 @@ export function folderFilterChoice(matches, text) {
   let exact = -1, shared = false;
   for (const [index, folder] of matches.entries()) {
     if (folder.name === text) return { index, open: true };
-    if (foldPathText(folder.name) === query) {
+    if (foldedFolderName(folder) === query) {
       if (exact < 0) exact = index;
       else shared = true;
     }
