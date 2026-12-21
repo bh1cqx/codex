@@ -45,6 +45,45 @@ const older = turn(
     "Additional detail below the match. ".repeat(45),
   ].join("\n"),
 );
+async function explicitOpen(browser, advertised) {
+  const page = await browser.newPage();
+  const calls = [];
+  try {
+    await fixture([target.id], ({ id, method, peer }) => {
+      calls.push(method);
+      let result;
+      if (method === "initialize") result = { userAgent: "test/0.180.0", webCatalogOccurrenceSearch: advertised };
+      else if (method === "thread/search")
+        result = { data: [{ thread: target, snippet: "A cerulean sample" }], nextCursor: null };
+      else if (method === "web/catalog/searchOccurrences") result = null;
+      else if (method === "thread/resume")
+        result = { thread: target, initialTurnsPage: { data: [latest], nextCursor: null } };
+      else if (method === "thread/searchOccurrences") result = { data: [], nextCursor: null };
+      else return false;
+      peer.send(JSON.stringify({ id, result }));
+      return true;
+    })(page);
+    await page.goto(origin + "/#token=test");
+    await page.locator("#switch-session").click();
+    const dialog = page.locator("#navigator[open]");
+    await dialog.getByRole("combobox").fill("cerulean");
+    if (advertised) {
+      await dialog.getByRole("button", { name: `Find matches in ${target.name}` }).click();
+      await dialog.getByText("This server checks messages after you open the session. Choose Open and search.").waitFor();
+    }
+    const open = dialog.getByRole("button", { name: `Open and search ${target.name}` });
+    await open.waitFor();
+    assert.equal(new URL(page.url()).searchParams.get("thread"), null);
+    assert.equal(calls.includes("thread/resume"), false);
+    assert.equal(calls.filter(m => m === "web/catalog/searchOccurrences").length, Number(advertised));
+    await open.click();
+    await dialog.getByText("The session matched the catalog search. No visible message contains these words.").waitFor();
+    assert.equal(new URL(page.url()).searchParams.get("thread"), target.id);
+    assert.equal(calls.filter(m => m === "thread/searchOccurrences").length, 1);
+  } finally {
+    await page.close();
+  }
+}
 async function check(browser, phone) {
   const p = await browser.newPage({
     viewport: { width: phone ? 320 : 1360, height: 820 },
@@ -56,6 +95,7 @@ async function check(browser, phone) {
   let pending,
     hold = false,
     holdOccurrence = false,
+    firstProbeError = false,
     failThirdPage = true,
     savedPeer;
   try {
@@ -66,7 +106,7 @@ async function check(browser, phone) {
         calls.push({ method, params });
         const send = (result) => peer.send(JSON.stringify({ id, result }));
         if (method === "initialize")
-          send({ userAgent: phone ? "test/0.178.0" : "test/0.174.0", webItemTypes: phone });
+          send({ webCatalogOccurrenceSearch: true, userAgent: phone ? "test/0.178.0" : "test/0.174.0", webItemTypes: phone });
         else if (method === "web/preferences/get" && phone)
           send({
             colorScheme: "light",
@@ -105,9 +145,11 @@ async function check(browser, phone) {
           assert.equal(params.webItemTypes, phone ? true : undefined);
           const item = older.items[0];
           send({ data: [{ turnId: older.id, item: phone ? { id: item.id, type: item.type } : item }] });
-        } else if (method === "thread/searchOccurrences") {
+        } else if (method === "thread/searchOccurrences" || method === "web/catalog/searchOccurrences") {
           if (params.threadId === first.id) {
-            send({ data: [], nextCursor: null });
+            if (firstProbeError && method === "web/catalog/searchOccurrences") {
+              peer.send(JSON.stringify({ id, error: { code: -32000, message: "Search is temporarily unavailable." } }));
+            } else send({ data: [], nextCursor: null });
             return true;
           }
           if (params.role === "assistant" && !params.cursor) {
@@ -194,7 +236,7 @@ async function check(browser, phone) {
         .filter((q) => q.method === "thread/resume")
         .map((q) => q.params.threadId);
     const occurrences = () =>
-      calls.filter((q) => q.method === "thread/searchOccurrences");
+      calls.filter((q) => q.method === "thread/searchOccurrences" || q.method === "web/catalog/searchOccurrences");
     const options = chooser.locator("#navigator-list .navigator-option");
     async function global() {
       await press(p.locator("#switch-session"));
@@ -286,7 +328,8 @@ async function check(browser, phone) {
     await chooser
       .getByText(`Opening ${target.name}…`, { exact: true })
       .waitFor();
-    assert.equal(occurrences().length, 1);
+    assert.equal(occurrences().length, 2);
+    assert.equal(occurrences().at(-1).method, "web/catalog/searchOccurrences");
     for (let i = 0; !pending && i < 80; i++) await p.waitForTimeout(20);
     assert(pending);
     pending();
@@ -461,13 +504,31 @@ async function check(browser, phone) {
       await p.locator("#message").inputValue(),
       "Unsent source draft",
     );
-    for (const cancel of ["escape", "back", "occurrence-back", "account"]) {
+    const draft = p.locator("#message");
+    await draft.evaluate(el => el.setSelectionRange(2, 7));
+    const beforeMiss = calls.length;
+    await global();
+    const source = chooser.locator(`.find-in-result[data-session="${first.id}"]`);
+    await press(source);
+    await chooser.getByText("The session matched the catalog search. No visible message contains these words.").waitFor();
+    firstProbeError = true;
+    await press(source);
+    await chooser.getByText("Could not check messages. Search is temporarily unavailable.").waitFor();
+    firstProbeError = false;
+    assert.equal(new URL(p.url()).searchParams.get("thread"), other.id);
+    assert.equal(await draft.inputValue(), "Unsent source draft");
+    assert.deepEqual(await draft.evaluate(el => [el.selectionStart, el.selectionEnd]), [2, 7]);
+    assert.deepEqual(calls.slice(beforeMiss).filter(q =>
+      q.method === "thread/resume" || q.method.endsWith("readState/update")), []);
+    await search.press("Escape");
+    for (const cancel of ["escape", "back", "occurrence-escape", "account"]) {
       await global();
       const n = occurrences().length;
-      if (cancel === "occurrence-back") holdOccurrence = true;
+      const resumes = resumeIds().length;
+      if (cancel === "occurrence-escape") holdOccurrence = true;
       else hold = true;
       await press(targetButton());
-      if (cancel === "occurrence-back")
+      if (cancel === "occurrence-escape")
         await chooser
           .getByText(`Checking messages in ${target.name}…`, { exact: true })
           .waitFor();
@@ -477,7 +538,7 @@ async function check(browser, phone) {
           .waitFor();
       for (let i = 0; !pending && i < 80; i++) await p.waitForTimeout(20);
       assert(pending);
-      if (cancel === "escape") await search.press("Escape");
+      if (cancel === "escape" || cancel === "occurrence-escape") await search.press("Escape");
       else if (cancel === "account")
         savedPeer.send(
           JSON.stringify({ method: "account/updated", params: {} }),
@@ -487,10 +548,11 @@ async function check(browser, phone) {
       pending();
       pending = null;
       await p.waitForTimeout(260);
-      assert.equal(
-        occurrences().length,
-        n + Number(cancel === "occurrence-back"),
-      );
+      assert.equal(occurrences().length, n + 1);
+      if (cancel === "occurrence-escape") {
+        assert.equal(resumeIds().length, resumes);
+        assert.equal(new URL(p.url()).searchParams.get("thread"), other.id);
+      }
       assert(await chooser.isHidden());
       if (cancel === "escape") {
         await press(p.locator("#back"));
@@ -1103,6 +1165,7 @@ async function selectionFromHeader(browser, phone) {
     process.argv.includes("--webkit") ? webkit : chromium
   ).launch();
   try {
+    for (const advertised of [false, true]) await explicitOpen(browser, advertised);
     await savedLegacyAttempts(browser);
     await repeatedAttempts(browser);
     await reopenOfflineSearch(browser);

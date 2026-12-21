@@ -55,7 +55,7 @@ async function verify(browser, touch, indexed) {
       }
       let result;
       if (method === "initialize")
-        result = { userAgent: indexed ? "codex/0.174.0" : "codex/0.170.0" };
+        result = { webCatalogOccurrenceSearch: true, userAgent: indexed ? "codex/0.174.0" : "codex/0.170.0" };
       else if (method === "web/preferences/get") result = preferences();
       else if (method === "web/preferences/update") {
         assign(params.sessionColors);
