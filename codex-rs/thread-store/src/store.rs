@@ -830,6 +830,18 @@ pub trait ThreadStore: Any + Send + Sync {
         })
     }
 
+    /// Searches visible message occurrences from newest to oldest.
+    fn search_thread_occurrences_reverse(
+        &self,
+        _params: SearchThreadOccurrencesParams,
+    ) -> ThreadStoreFuture<'_, ThreadOccurrenceSearchPage> {
+        Box::pin(async {
+            Err(ThreadStoreError::Unsupported {
+                operation: "thread/searchOccurrences/reverse",
+            })
+        })
+    }
+
     /// Counts one page of visible message matches without projecting excerpts.
     fn count_thread_occurrences(
         &self,

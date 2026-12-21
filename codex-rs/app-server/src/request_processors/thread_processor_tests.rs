@@ -691,6 +691,36 @@ mod thread_processor_behavior_tests {
             ["prompt", "prompt", "p", "latest", "last"]
         );
         assert_eq!(hits[0], ("prompt".into(), "😀 Straße STRASSE".into(), 3, 9));
+        let forward = search(
+            &turns,
+            &StoreSearchThreadOccurrencesParams {
+                page_size: 20,
+                ..params.clone()
+            },
+        )?;
+        let mut reversed = Vec::new();
+        loop {
+            let page = codex_thread_store::search_legacy_turn_occurrences_in_order(
+                &turns,
+                &params,
+                StoreSortDirection::Desc,
+                |i| Ok(serialize_thread_turns_cursor(&turns, i, true).unwrap()),
+            )?;
+            reversed.extend(page.items);
+            params.cursor = page.next_cursor;
+            if params.cursor.is_none() {
+                break;
+            }
+            assert!(matches!(
+                search(&turns, &params),
+                Err(ThreadStoreError::InvalidRequest { .. })
+            ));
+        }
+        assert_eq!(
+            reversed,
+            forward.items.into_iter().rev().collect::<Vec<_>>()
+        );
+
         assert_eq!((hits[1].2, hits[1].3), (10, 17));
 
         params.role = Some(ThreadSearchRole::Assistant);
