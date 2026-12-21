@@ -802,6 +802,13 @@ pub struct ThreadOccurrenceSearchPage {
     pub next_cursor: Option<String>,
 }
 
+/// Number of visible occurrences on one search page and its continuation.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ThreadOccurrenceCountPage {
+    pub count: usize,
+    pub next_cursor: Option<String>,
+}
+
 /// Store-owned thread metadata used by list/read/resume responses.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct StoredThread {
