@@ -5,6 +5,7 @@ use std::io;
 use std::ops::ControlFlow;
 
 use crate::app_server_session::AppServerSession;
+use crate::app_server_session::TurnPageQuery;
 use crate::app_server_session::is_method_not_found;
 use crate::named_session_lookup::read_saved_session;
 use crate::session_archive_commands::SessionArchiveCommandOptions;
@@ -19,6 +20,7 @@ use codex_app_server_protocol::ThreadHistoryMode;
 use codex_app_server_protocol::ThreadReadParams;
 use codex_app_server_protocol::ThreadStatus;
 use codex_app_server_protocol::ThreadTurnErrorFilter;
+use codex_app_server_protocol::ThreadTurnStartRange;
 use codex_app_server_protocol::ThreadTurnsListPage;
 use codex_app_server_protocol::TurnStatus;
 use codex_protocol::ThreadId;
@@ -100,12 +102,25 @@ pub struct SavedTurnFilter<'a> {
 }
 
 impl SavedTurnFilter<'_> {
-    fn has_time_bounds(self) -> bool {
-        self.started.since.is_some() || self.started.before.is_some()
+    fn start_range(self) -> ThreadTurnStartRange {
+        ThreadTurnStartRange {
+            since: self.started.since,
+            before: self.started.before,
+        }
+    }
+
+    pub(super) fn page_query(self, direction: SortDirection) -> TurnPageQuery {
+        let range = self.start_range();
+        TurnPageQuery {
+            direction,
+            started_at_range: (!range.is_unbounded()).then_some(range),
+        }
     }
 
     fn is_unfiltered(self) -> bool {
-        self.statuses.is_empty() && !self.has_time_bounds() && self.min_duration_ms.is_none()
+        self.statuses.is_empty()
+            && self.start_range().is_unbounded()
+            && self.min_duration_ms.is_none()
     }
 
     pub(super) fn matches(
@@ -114,8 +129,8 @@ impl SavedTurnFilter<'_> {
         started_at: Option<i64>,
         duration_ms: Option<i64>,
     ) -> bool {
-        self.includes_status(status)
-            && (!self.has_time_bounds() || started_at.is_some_and(|at| self.started.contains(at)))
+        self.start_range().matches(started_at)
+            && self.includes_status(status)
             && self
                 .min_duration_ms
                 .is_none_or(|min| duration_ms.is_some_and(|ms| ms >= min))
@@ -286,6 +301,11 @@ async fn read_legacy_headers<E: DeserializeOwned>(
     Ok(thread.turns)
 }
 
+pub(super) struct TurnPagePrefix {
+    pub(super) raw: usize,
+    pub(super) in_range: usize,
+}
+
 pub(super) enum TurnRead {
     Complete {
         revision: Option<String>,
@@ -293,7 +313,7 @@ pub(super) enum TurnRead {
     LegacySnapshot,
     Stopped {
         page_cursor: Option<String>,
-        index: usize,
+        prefix: TurnPagePrefix,
         anchor: Option<String>,
         revision: Option<String>,
     },
@@ -341,6 +361,8 @@ pub(super) async fn read_pages<E: HeaderError>(
     let mut revision = None;
     let mut seen_cursors = HashSet::new();
     let mut seen_ids = HashSet::new();
+    let query = output.filter.page_query(direction);
+    let mut page_query = query;
     let error_filter =
         (!E::OMIT_ERRORS && !output.filter.is_unfiltered()).then(|| output.filter.error_filter());
     let errors = match &error_filter {
@@ -360,7 +382,7 @@ pub(super) async fn read_pages<E: HeaderError>(
                 id,
                 cursor.clone(),
                 limit,
-                direction,
+                page_query,
                 mode,
                 errors,
             )
@@ -382,7 +404,8 @@ pub(super) async fn read_pages<E: HeaderError>(
                         if method == "thread/turns/list" && request.is_response_too_large()
                 ) =>
             {
-                // Older servers can include an error that the client would discard.
+                // The annotated page and omit-errors probe can apply the range differently.
+                page_query.started_at_range = None;
                 let probe = server
                     .probe_oversized_turn(id, cursor.clone(), direction, mode)
                     .await?;
@@ -436,15 +459,27 @@ pub(super) async fn read_pages<E: HeaderError>(
                 "The server returned a repeated saved turn ID."
             );
         }
+        let mut preceding_in_range = 0;
         for (index, row) in page.data.into_iter().enumerate() {
+            let in_range = query.matches_start(row.started_at);
             if output.write(row)?.is_break() {
+                let first = page.backwards_cursor.filter(|anchor| !anchor.is_empty());
+                let (page_cursor, anchor) = if index == 0 {
+                    (cursor, first)
+                } else {
+                    (first.or(cursor), None)
+                };
                 return Ok(TurnRead::Stopped {
-                    page_cursor: cursor,
-                    index,
-                    anchor: page.backwards_cursor.filter(|_| index == 0),
+                    page_cursor,
+                    prefix: TurnPagePrefix {
+                        raw: index,
+                        in_range: preceding_in_range,
+                    },
+                    anchor,
                     revision,
                 });
             }
+            preceding_in_range += usize::from(in_range);
         }
         cursor = page.next_cursor;
         if cursor.is_none() {
