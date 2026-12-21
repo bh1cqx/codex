@@ -1432,6 +1432,16 @@ function turnSearchButton(turnId) {
   return search;
 }
 
+function turnIdButton(id, available = canLinkTurn) {
+  const owner = state.selectedId, account = state.catalogAccount;
+  const current = () => action.isConnected && available() &&
+    state.selectedId === owner && state.catalogAccount === account;
+  const action = button("Copy turn ID", "secondary", () => {
+    if (current()) void copyText(id, "Turn ID copied", "Copy this turn ID", false, current);
+  });
+  return action;
+}
+
 function turnLinkButton(turnId) {
   const main = state.mainId,
     owner = state.selectedId,
@@ -5128,6 +5138,7 @@ const {
   openDecisionInbox: (query) => openDecisionInbox(true, query),
   exportArchivedConversation: (id, name, visit, turnId) =>
     openTranscriptExport({ threadId: id, archived: true, turnId }, name, visit),
+  turnIdButton,
   threadTitle,
   reconcile,
   catalogGroupChoices: () => catalogGroupChoices,
@@ -11789,10 +11800,11 @@ function firstUnreadFor(threadId) {
 }
 let projectedHistory;
 const earlierAttemptViews = new WeakMap();
+const recordedTurnId = Symbol("recorded turn ID");
 function transcriptTurn(turn) {
   const id = turnViewId(turn);
   if (id === turn.id) return turn;
-  if (!earlierAttemptViews.has(turn)) earlierAttemptViews.set(turn, { ...turn, id, nativeTurnId: turn.id });
+  if (!earlierAttemptViews.has(turn)) earlierAttemptViews.set(turn, { ...turn, id, [recordedTurnId]: turn.id });
   return earlierAttemptViews.get(turn);
 }
 function historyWithQuestions() {
@@ -13561,8 +13573,10 @@ function renderRecap(
     row.append(fork);
   }
   if (turn.id) row.append(turnSearchButton(turn.id));
-  if (linkAccess) row.append(turnLinkButton(turn.id));
-  if (linkAccess === "connected") {
+  if (linkAccess && turn.id) row.append(turnIdButton(turn[recordedTurnId] ?? turn.id));
+  const canLink = linkAccess && !repeatedTurn(turn) && validTurnLinkId(turn.id);
+  if (canLink) row.append(turnLinkButton(turn.id));
+  if (canLink && linkAccess === "connected") {
     const main = state.mainId, owner = state.selectedId, account = state.catalogAccount;
     const action = button("Export this turn", "", () => {
       if (action.isConnected && state.mainId === main && state.selectedId === owner && state.catalogAccount === account)
@@ -14180,7 +14194,7 @@ function renderHistory(changedThread) {
           firstUnread ? "First unread" : undefined,
         );
         marker.dataset.turnStart = turn.id;
-        if (repeatedTurn(turn)) marker.dataset.nativeTurnId = turn.nativeTurnId ?? turn.id;
+        if (repeatedTurn(turn)) marker.dataset.nativeTurnId = turn[recordedTurnId] ?? turn.id;
         marker.tabIndex = -1;
         return marker;
       },
@@ -14193,7 +14207,7 @@ function renderHistory(changedThread) {
     const liveTool =
       liveTurn === turn.id ? latestExecutingTool(turn)?.id : undefined;
     const mcpProgress =
-      turn.status === "inProgress" && (turn.nativeTurnId ?? turn.id) === state.activeTurnId
+      turn.status === "inProgress" && (turn[recordedTurnId] ?? turn.id) === state.activeTurnId
         ? state.mcpProgress : null;
     const finished = ["completed", "failed", "interrupted"].includes(
       turn.status,
@@ -14426,13 +14440,18 @@ function renderHistory(changedThread) {
         version: turn.id,
         build: () => turnSearchButton(turn.id),
       });
+      if (turnLinkAccess) entries.push({
+        key: `turn-id/${turn.id}`,
+        version: turn.id,
+        build: () => turnIdButton(turn[recordedTurnId] ?? turn.id),
+      });
     }
     if (finished && !retryError && !answersOnly) {
       const recap = turnRecapEntry(
         turn,
         diffForTurn(turn, state.thread?.cwd),
         forkAccess && !repeatedTurn(turn) && turn.status === "completed" && Boolean(turn.id),
-        canLink && turnLinkAccess,
+        turnLinkAccess,
       );
       if (recap) {
         const slot = finalIndex ?? entries.length;
