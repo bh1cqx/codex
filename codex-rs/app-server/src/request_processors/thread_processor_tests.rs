@@ -982,15 +982,18 @@ mod thread_processor_behavior_tests {
     fn filtered_legacy_errors_remain_attached_to_the_matching_attempt() -> Result<()> {
         use codex_app_server_protocol::ThreadTurnErrorFilter;
         let turns: Vec<Turn> = serde_json::from_value(json!([
-            {"id":"repeat","status":"failed","startedAt":7,"items":[],"error":{"message":"first"}},
-            {"id":"repeat","status":"interrupted","startedAt":9,"items":[],"error":{"message":"interrupted"}},
-            {"id":"repeat","status":"failed","startedAt":9,"items":[],"error":{"message":"third"}},
-            {"id":"repeat","status":"failed","startedAt":null,"items":[],"error":{"message":"undated"}}
+            {"id":"repeat","status":"failed","startedAt":7,"durationMs":10,"items":[],"error":{"message":"first"}},
+            {"id":"repeat","status":"interrupted","startedAt":9,"durationMs":10,"items":[],"error":{"message":"interrupted"}},
+            {"id":"repeat","status":"failed","startedAt":9,"durationMs":10,"items":[],"error":{"message":"third"}},
+            {"id":"repeat","status":"failed","startedAt":null,"durationMs":10,"items":[],"error":{"message":"undated"}},
+            {"id":"repeat","status":"failed","startedAt":9,"durationMs":9,"items":[],"error":{"message":"short"}},
+            {"id":"repeat","status":"failed","startedAt":9,"completedAt":25,"items":[],"error":{"message":"unknown"}}
         ]))?;
         let filter = ThreadTurnErrorFilter {
             statuses: vec![TurnStatus::Failed],
             started_since: Some(9),
             started_before: Some(10),
+            min_duration_ms: Some(10),
         };
         for direction in [SortDirection::Asc, SortDirection::Desc] {
             let mut cursor = None;
@@ -1017,7 +1020,7 @@ mod thread_processor_behavior_tests {
                     break;
                 }
             }
-            let mut expected = vec![None, None, Some("third".to_owned()), None];
+            let mut expected = vec![None, None, Some("third".to_owned()), None, None, None];
             if direction == SortDirection::Desc {
                 expected.reverse();
             }
@@ -1038,6 +1041,7 @@ mod thread_processor_behavior_tests {
                 statuses: vec![TurnStatus::Interrupted],
                 started_since: None,
                 started_before: None,
+                min_duration_ms: None,
             };
             project_turn_error(&mut turn, TurnErrorProjection::Matching(&filter));
             assert_eq!(turn.error.is_some(), expected);
