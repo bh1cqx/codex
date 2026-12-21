@@ -18,8 +18,10 @@ use codex_app_server_protocol::SortDirection;
 use codex_app_server_protocol::ThreadHistoryMode;
 use codex_app_server_protocol::ThreadReadParams;
 use codex_app_server_protocol::ThreadStatus;
+use codex_app_server_protocol::ThreadTurnErrorFilter;
 use codex_app_server_protocol::TurnStatus;
 use codex_protocol::ThreadId;
+use codex_thread_store::TurnErrorProjection;
 use codex_utils_home_dir::find_codex_home;
 use color_eyre::eyre::Result;
 use color_eyre::eyre::WrapErr;
@@ -105,8 +107,23 @@ impl SavedTurnFilter<'_> {
     }
 
     pub(super) fn matches(self, status: &TurnStatus, started_at: Option<i64>) -> bool {
-        (self.statuses.is_empty() || self.statuses.contains(status))
+        self.includes_status(status)
             && (!self.has_time_bounds() || started_at.is_some_and(|at| self.started.contains(at)))
+    }
+
+    fn includes_status(self, status: &TurnStatus) -> bool {
+        self.statuses.is_empty() || self.statuses.contains(status)
+    }
+
+    fn error_filter(self) -> ThreadTurnErrorFilter {
+        ThreadTurnErrorFilter {
+            statuses: [TurnStatus::Failed, TurnStatus::Interrupted]
+                .into_iter()
+                .filter(|status| self.includes_status(status))
+                .collect(),
+            started_since: self.started.since,
+            started_before: self.started.before,
+        }
     }
 }
 
@@ -310,6 +327,13 @@ pub(super) async fn read_pages<E: HeaderError>(
     let mut revision = None;
     let mut seen_cursors = HashSet::new();
     let mut seen_ids = HashSet::new();
+    let error_filter =
+        (!E::OMIT_ERRORS && !output.filter.is_unfiltered()).then(|| output.filter.error_filter());
+    let errors = match &error_filter {
+        Some(filter) if !filter.statuses.is_empty() => TurnErrorProjection::Matching(filter),
+        None if !E::OMIT_ERRORS => TurnErrorProjection::All,
+        _ => TurnErrorProjection::Omit,
+    };
     loop {
         // Try the requested count before scanning wider indexed pages for sparse matches.
         let limit = if output.filter.is_unfiltered() || (!legacy && cursor.is_none()) {
@@ -324,7 +348,7 @@ pub(super) async fn read_pages<E: HeaderError>(
                 limit,
                 direction,
                 mode,
-                E::OMIT_ERRORS,
+                errors,
             )
             .await;
         let page = match response {

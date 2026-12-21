@@ -124,15 +124,29 @@ async fn filter_before_limit_and_stream_metadata_in_requested_order() -> Result<
 
 #[tokio::test]
 async fn compact_headers_retry_only_an_unsupported_projection() -> Result<()> {
-    for (code, message, retry) in [
-        (-32602, "unknown field `omitErrors`", true),
-        (-32600, "unknown field `omitErrors`, expected `limit`", true),
+    for (field, code, message, retry) in [
+        ("omitErrors", -32602, "unknown field `omitErrors`", true),
         (
+            "omitErrors",
+            -32600,
+            "unknown field `omitErrors`, expected `limit`",
+            true,
+        ),
+        (
+            "omitErrors",
             -32602,
             "unknown field `sortDirection`, expected `omitErrors`",
             false,
         ),
-        (-32603, "unknown field `omitErrors`", false),
+        ("omitErrors", -32603, "unknown field `omitErrors`", false),
+        ("errorFilter", -32602, "unknown field `errorFilter`", true),
+        (
+            "errorFilter",
+            -32602,
+            "unknown field `omitErrors`, expected `errorFilter`",
+            false,
+        ),
+        ("errorFilter", -32603, "unknown field `errorFilter`", false),
     ] {
         let (client, mut requests, _events) = CloudClient::channel(1);
         let mut server = AppServerSession::new(
@@ -142,7 +156,7 @@ async fn compact_headers_retry_only_an_unsupported_projection() -> Result<()> {
         );
         let id = ThreadId::new();
         let peer = tokio::spawn(async move {
-            for omit_errors in [true, false] {
+            for projected in [true, false] {
                 let req = requests.recv().await.unwrap();
                 let CloudOperation::Request(call) = req.operation else {
                     panic!("expected request")
@@ -154,8 +168,12 @@ async fn compact_headers_retry_only_an_unsupported_projection() -> Result<()> {
                 assert_eq!(params.cursor.as_deref(), Some("continued"));
                 assert_eq!(params.limit, Some(5));
                 assert_eq!(params.sort_direction, Some(SortDirection::Asc));
-                assert_eq!(params.omit_errors, omit_errors);
-                let result = if omit_errors {
+                assert_eq!(params.omit_errors, projected && field == "omitErrors");
+                assert_eq!(
+                    params.error_filter.is_some(),
+                    projected && field == "errorFilter"
+                );
+                let result = if projected {
                     Err(JSONRPCErrorError {
                         code,
                         message: message.to_owned(),
@@ -172,6 +190,15 @@ async fn compact_headers_retry_only_an_unsupported_projection() -> Result<()> {
                 }
             }
         });
+        let filter = ThreadTurnErrorFilter {
+            statuses: vec![TurnStatus::Failed],
+            ..Default::default()
+        };
+        let errors = if field == "omitErrors" {
+            TurnErrorProjection::Omit
+        } else {
+            TurnErrorProjection::Matching(&filter)
+        };
         let result = server
             .read_saved_turn_page::<TurnHeader<IgnoredAny>>(
                 id,
@@ -179,7 +206,7 @@ async fn compact_headers_retry_only_an_unsupported_projection() -> Result<()> {
                 5,
                 SortDirection::Asc,
                 ThreadHistoryMode::Paginated,
-                true,
+                errors,
             )
             .await;
         if retry {
@@ -190,6 +217,71 @@ async fn compact_headers_retry_only_an_unsupported_projection() -> Result<()> {
             assert!(result.is_err());
         }
         peer.await?;
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn annotated_listing_requests_only_errors_eligible_for_display() -> Result<()> {
+    for (statuses, started, expected_filter, omit_errors) in [
+        (vec![], HistoryTimeRange::default(), Value::Null, false),
+        (
+            vec![TurnStatus::Completed],
+            HistoryTimeRange::default(),
+            Value::Null,
+            true,
+        ),
+        (
+            vec![
+                TurnStatus::Completed,
+                TurnStatus::Failed,
+                TurnStatus::Failed,
+            ],
+            HistoryTimeRange {
+                since: Some(-2),
+                before: Some(5),
+            },
+            json!({"statuses":["failed"],"startedSince":-2,"startedBefore":5}),
+            false,
+        ),
+    ] {
+        let (client, mut requests, _events) = CloudClient::channel(1);
+        let mut server = AppServerSession::new(
+            crate::backend_id::BackendId::new(),
+            AppServerClient::Cloud(client),
+            ThreadParamsMode::Remote,
+        );
+        let peer = tokio::spawn(async move {
+            let request = requests.recv().await.unwrap();
+            let CloudOperation::Request(call) = request.operation else {
+                panic!("expected request")
+            };
+            let ClientRequest::ThreadTurnsList { params, .. } = *call else {
+                panic!("expected headers")
+            };
+            assert_eq!(serde_json::to_value(params.error_filter)?, expected_filter);
+            assert_eq!(params.omit_errors, omit_errors);
+            request.response.send(Ok(Ok(json!({"data":[]})))).unwrap();
+            Ok::<_, color_eyre::Report>(())
+        });
+        let mut output = TurnOutput {
+            filter: SavedTurnFilter {
+                statuses: &statuses,
+                started,
+            },
+            remaining: 10,
+            visit: |_, _| panic!("empty page"),
+        };
+        read_pages::<SavedTurnError>(
+            &mut server,
+            ThreadId::new(),
+            SortDirection::Desc,
+            ThreadHistoryMode::Paginated,
+            false,
+            &mut output,
+        )
+        .await?;
+        peer.await??;
     }
     Ok(())
 }
