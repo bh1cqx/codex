@@ -11970,7 +11970,7 @@ function savedFollowupMatch(text, point) {
   if (item?.type !== "agentMessage" || !item.text?.includes(":codex-followup[")) return;
   // The daemon searches the ordinary Markdown, including the directive's stored prompt.
   const plain = messageSearchText(markdown(item.text));
-  const match = nthSearchMatch(savedMarkdownMatches(plain, point.indexedQuery), point.occurrence);
+  const match = nthSearchMatch(savedMarkdownMatches(plain, point.indexedQuery, point.matchOptions), point.occurrence);
   if (!match || !savedExcerptMatches(plain, match.start, match.end, point.title, point.range, true)) return;
   const before = followupLabels(plain.slice(0, match.start));
   const value = plain.slice(match.start, match.end);
@@ -12001,7 +12001,7 @@ function highlightSearchHit(article, point, verifyExcerpt) {
     ({ start, end } = match);
   } else {
     const markdown = point.turnCursor && article.dataset.itemType === "agentMessage";
-    let match = nthSearchMatch(markdown ? savedMarkdownMatches(text, indexedQuery) : indexedMessageMatches(text, indexedQuery), occurrence);
+    let match = nthSearchMatch(markdown ? savedMarkdownMatches(text, indexedQuery, point.matchOptions) : indexedMessageMatches(text, indexedQuery, point.matchOptions), occurrence);
     if (verifyExcerpt && (!match || !savedExcerptMatches(text, match.start, match.end, title, range, markdown, point.localExcerpt)))
       match = savedFollowupMatch(text, point);
     if (!match) return;
