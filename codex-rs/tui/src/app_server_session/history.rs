@@ -7,11 +7,14 @@ use std::collections::HashSet;
 use std::path::Path;
 
 use super::AppServerSession;
+use crate::AppServerTarget;
 use crate::history_cell::HistoryRenderMode;
 use crate::legacy_core::config::Config;
 use crate::terminal_capabilities::resize_reflow_max_rows;
 use crate::thread_transcript::RawReasoningVisibility;
 use crate::thread_transcript::thread_items_to_transcript_cells;
+use codex_app_server_client::AppServerClient;
+use codex_app_server_client::TypedRequestError;
 use codex_app_server_protocol::ClientRequest;
 use codex_app_server_protocol::SortDirection;
 use codex_app_server_protocol::Thread;
@@ -22,6 +25,8 @@ use codex_app_server_protocol::ThreadItemsListParams;
 use codex_app_server_protocol::ThreadItemsListResponse;
 use codex_app_server_protocol::ThreadRevertParams;
 use codex_app_server_protocol::ThreadRevertResponse;
+use codex_app_server_protocol::ThreadStatus;
+use codex_app_server_protocol::ThreadTurnsListPage;
 use codex_app_server_protocol::ThreadTurnsListParams;
 use codex_app_server_protocol::Turn;
 use codex_app_server_protocol::TurnItemsView;
@@ -30,12 +35,18 @@ use codex_app_server_protocol::TurnsPage;
 use codex_protocol::ThreadId;
 use color_eyre::eyre::Result;
 use color_eyre::eyre::WrapErr;
+use color_eyre::eyre::ensure;
 use tokio_util::task::AbortOnDropHandle;
 
 pub(crate) const INITIAL_HISTORY_TURN_LIMIT: u32 = 5;
 const HISTORY_TURN_PAGE_LIMIT: u32 = 100;
 pub(crate) const HISTORY_ITEM_PAGE_LIMIT: u32 = 100;
 pub(crate) const HISTORY_ITEM_SCAN_LIMIT: usize = 4 * HISTORY_ITEM_PAGE_LIMIT as usize;
+
+pub(super) struct SavedTurnPaging {
+    target: AppServerTarget,
+    max_rows: u32,
+}
 
 #[derive(Debug, thiserror::Error)]
 #[error("some messages may be missing. Try /export again.")]
@@ -596,6 +607,99 @@ impl AppServerSession {
         items_view: TurnItemsView,
     ) -> impl Future<Output = Result<TurnsPage>> + use<> {
         self.read_turns_page(thread_id, cursor, limit, items_view)
+    }
+
+    pub(crate) fn with_saved_turn_target(mut self, target: AppServerTarget) -> Self {
+        if matches!(self.connection_owner, Some(AppServerClient::Remote(_))) {
+            self.saved_turn_paging = Some(SavedTurnPaging {
+                target,
+                max_rows: HISTORY_TURN_PAGE_LIMIT,
+            });
+        }
+        self
+    }
+
+    pub(crate) async fn read_saved_turn_page<Row: DeserializeOwned>(
+        &mut self,
+        id: ThreadId,
+        cursor: Option<String>,
+        requested: u32,
+        direction: SortDirection,
+        mode: ThreadHistoryMode,
+    ) -> Result<ThreadTurnsListPage<Vec<Row>>> {
+        let mut limit = self
+            .saved_turn_paging
+            .as_ref()
+            .map_or(requested, |paging| requested.min(paging.max_rows));
+        loop {
+            let error = match self
+                .read_turns_page_in_order::<ThreadTurnsListPage<Vec<Row>>>(
+                    id,
+                    cursor.clone(),
+                    limit,
+                    TurnItemsView::NotLoaded,
+                    direction,
+                )
+                .await
+            {
+                Ok(page) => {
+                    ensure!(
+                        page.data.len() <= limit as usize,
+                        "The server returned too many saved turns."
+                    );
+                    return Ok(page);
+                }
+                Err(error) => error,
+            };
+            if limit <= 1
+                || !error
+                    .downcast_ref::<TypedRequestError>()
+                    .is_some_and(TypedRequestError::is_response_too_large)
+            {
+                return Err(error);
+            }
+            let Some(paging) = self.saved_turn_paging.as_mut() else {
+                return Err(error);
+            };
+            // Remote readers close the socket on an oversized response. Retry the same cursor.
+            limit /= 2;
+            paging.max_rows = limit;
+            let client = crate::app_server_connection::connect(&paging.target)
+                .await
+                .wrap_err(
+                    "Could not reconnect after a saved turn page exceeded the connection limit.",
+                )?;
+            self.resume_saved_turn_read(client, id, mode).await?;
+        }
+    }
+
+    async fn resume_saved_turn_read(
+        &mut self,
+        client: AppServerClient,
+        id: ThreadId,
+        mode: ThreadHistoryMode,
+    ) -> Result<()> {
+        let AppServerClient::Remote(remote) = &client else {
+            color_eyre::eyre::bail!("Could not reconnect to the selected server.");
+        };
+        ensure!(
+            self.server_version() == remote.server_version()
+                && self.server_build_commit() == remote.build_commit()
+                && self.server_codex_home() == remote.codex_home(),
+            "The saved session's server changed while reconnecting. Try again."
+        );
+        self.request_handle = client.request_handle();
+        self.connection_owner = Some(client);
+        let thread = self.thread_read(id, /*include_turns*/ false).await?;
+        ensure!(
+            !thread.ephemeral
+                && thread.history_mode == mode
+                && (mode != ThreadHistoryMode::Legacy
+                    || !matches!(thread.status, ThreadStatus::Active { .. })
+                    || crate::session_export_command::same_history_build(self)),
+            "Saved session changed while reading its turns. Try again."
+        );
+        Ok(())
     }
 
     pub(crate) fn read_turns_page<T: DeserializeOwned>(
