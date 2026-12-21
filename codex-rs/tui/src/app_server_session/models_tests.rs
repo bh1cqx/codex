@@ -292,6 +292,7 @@ async fn later_pages_supply_hidden_model_programs_for_the_requested_provider() {
                         include_hidden: Some(true),
                         model_provider: Some("openai".into()),
                         limit: None,
+                        refresh: false,
                     }
                 );
                 command.response.send(Ok(Ok(page))).unwrap();
@@ -377,6 +378,112 @@ fn only_hosts_with_scoped_discovery_can_verify_a_custom_provider() {
         assert!(!supports_model_provider_selector(version));
     }
     assert!(supports_model_provider_selector(Some("0.169.0")));
+}
+
+#[tokio::test]
+async fn fallback_revalidation_requires_confirmation_from_the_daemon() -> color_eyre::Result<()> {
+    let model = json!({
+        "id":"example", "model":"example", "displayName":"Example", "description":"Example model",
+        "hidden":false, "isDefault":true, "supportedReasoningEfforts":[],
+        "defaultReasoningEffort":"medium", "inputModalities":["text"], "supportsPersonality":false
+    });
+    for (refresh, ack, expected) in [(false, false, 1), (true, false, 0), (true, true, 1)] {
+        let (client, mut commands, _events) = CloudClient::channel(1);
+        let client = AppServerClient::Cloud(client);
+        let read = list(
+            ThreadParamsMode::Remote,
+            client.request_handle(),
+            RequestId::Integer(1),
+            Some("gateway".into()),
+            ModelQuery::Refresh {
+                require_fresh: refresh,
+            },
+            /*timeout*/ None,
+        );
+        let (rows, ()) = tokio::join!(read, async {
+            let command = commands.recv().await.unwrap();
+            let CloudOperation::Request(request) = command.operation else {
+                panic!("expected model/list")
+            };
+            assert_matches!(*request,ClientRequest::ModelList{params,..} if params.model_provider.as_deref()==Some("gateway") && params.refresh==refresh);
+            let mut reply = json!({"data":[model],"nextCursor":null});
+            if ack {
+                reply["refreshed"] = true.into();
+            }
+            command.response.send(Ok(Ok(reply))).unwrap();
+        });
+        assert_eq!(rows?.len(), expected);
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn repeated_new_chats_recheck_after_unconfirmed_or_unavailable_refresh()
+-> color_eyre::Result<()> {
+    let home = tempfile::tempdir()?;
+    let mut config = crate::legacy_core::config::ConfigBuilder::default()
+        .codex_home(home.path().to_path_buf())
+        .build()
+        .await?;
+    config.model = Some("saved-choice".into());
+    config
+        .model_providers
+        .get_mut("openai")
+        .unwrap()
+        .model_catalog_url = Some("https://example.test/models".into());
+    let defaults = serde_json::from_value(json!({"model":"saved-choice"}))?;
+    let (client, mut commands, _events) = CloudClient::channel(1);
+    let mut session = AppServerSession::new(
+        BackendId::new(),
+        AppServerClient::Cloud(client),
+        ThreadParamsMode::Remote,
+    );
+    let mut model = crate::test_support::TEST_MODEL_PRESETS[0].clone();
+    model.model = "available-default".into();
+    model.is_default = true;
+    session.catalogs = crate::model_catalog::ProviderCatalogs::new(
+        Some("openai".into()),
+        vec![model],
+        config.model_providers.get("openai"),
+    );
+    let previously_cached = json!({"id":"available-default","model":"available-default","displayName":"Default","description":"Gateway model","hidden":false,"isDefault":true,"supportedReasoningEfforts":[],"defaultReasoningEffort":"medium","inputModalities":["text"],"supportsPersonality":false});
+    let mut restored = previously_cached.clone();
+    restored["id"] = "saved-choice".into();
+    restored["model"] = "saved-choice".into();
+    restored["isDefault"] = false.into();
+    for (reply, available) in [
+        (json!({"data":[previously_cached],"nextCursor":null}), false),
+        (json!({"data":[],"nextCursor":null,"refreshed":true}), false),
+        (
+            json!({"data":[previously_cached,restored],"nextCursor":null,"refreshed":true}),
+            true,
+        ),
+    ] {
+        let (warning, ()) = tokio::join!(
+            session.ensure_provider_models(&config, Some(&defaults)),
+            async {
+                let cmd = commands.recv().await.expect("requested revalidation");
+                let CloudOperation::Request(req) = cmd.operation else {
+                    panic!("expected request")
+                };
+                assert_matches!(*req,ClientRequest::ModelList{params,..} if params.refresh && params.model_provider.as_deref()==Some("openai"));
+                cmd.response.send(Ok(Ok(reply))).unwrap();
+            }
+        );
+        assert_eq!(warning.is_none(), available);
+        assert!(
+            session
+                .provider_fallback(&config, "openai", &defaults)
+                .is_none()
+        );
+    }
+    assert!(
+        session
+            .ensure_provider_models(&config, Some(&defaults))
+            .await
+            .is_none()
+    );
+    Ok(())
 }
 
 #[tokio::test]
