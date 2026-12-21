@@ -3356,6 +3356,10 @@ enabled = true
         assert!(MultitoolCli::try_parse_from(["codex", "sessions", "--sort", "typo"]).is_err());
         assert!(MultitoolCli::try_parse_from(["codex", "sessions", "--source", "typo"]).is_err());
         assert!(MultitoolCli::try_parse_from(["codex", "sessions", "--all", "--jsonl"]).is_ok());
+        assert!(MultitoolCli::try_parse_from(["codex", "sessions", "--ids", "--all"]).is_ok());
+        for format in ["--json", "--jsonl", "--count"] {
+            assert!(MultitoolCli::try_parse_from(["codex", "sessions", "--ids", format]).is_err());
+        }
         assert!(MultitoolCli::try_parse_from(["codex", "sessions", "--json", "--jsonl"]).is_err());
         assert!(MultitoolCli::try_parse_from(["codex", "sessions", "--cwd", ""]).is_err());
         assert!(MultitoolCli::try_parse_from(["codex", "sessions", "--git-branch", ""]).is_err());

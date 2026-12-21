@@ -1156,6 +1156,162 @@ async fn a_small_update_range_limit_skips_newer_pages_before_checking_directory_
 }
 
 #[tokio::test]
+async fn compact_ids_validate_each_page_and_replay_only_an_identical_prefix()
+-> color_eyre::Result<()> {
+    enum End {
+        Compact,
+        Downgrade,
+        Changed,
+        Shortened,
+        InvalidId,
+        RepeatedCursor,
+        OtherMethod,
+    }
+    for end in [
+        End::Compact,
+        End::Downgrade,
+        End::Changed,
+        End::Shortened,
+        End::InvalidId,
+        End::RepeatedCursor,
+        End::OtherMethod,
+    ] {
+        let (client, mut requests, _events) = CloudClient::channel(1);
+        let mut server = AppServerSession::new(
+            crate::backend_id::BackendId::new(),
+            AppServerClient::Cloud(client),
+            ThreadParamsMode::Remote,
+        );
+        let expected = match end {
+            End::Compact | End::Downgrade => Ok(vec![thread_id(1), thread_id(2)]),
+            End::Changed | End::Shortened => Err(super::CHANGED_IDS),
+            End::InvalidId => Err("invalid saved session ID"),
+            End::RepeatedCursor => Err("repeated or empty session cursor"),
+            End::OtherMethod => Err("unknown method `other`"),
+        };
+        let job = tokio::spawn(async move {
+            for (cursor, next, ids) in [
+                (None, "empty", vec![]),
+                (Some("empty"), "more", vec![thread_id(1), thread_id(1)]),
+            ] {
+                let command = requests.recv().await.unwrap();
+                let CloudOperation::Request(rpc) = command.operation else {
+                    panic!("expected page")
+                };
+                let ClientRequest::ThreadSearchSavedIds { params, .. } = *rpc else {
+                    panic!("expected compact search")
+                };
+                assert_eq!(params.cursor.as_deref(), cursor);
+                assert_eq!(params.limit, Some(2));
+                assert_eq!(params.search_term, "needle");
+                assert_eq!(params.git_branch.as_deref(), Some("field"));
+                assert_eq!(params.created_before, Some(10));
+                command
+                    .response
+                    .send(Ok(Ok(json!({"ids":ids,"nextCursor":next}))))
+                    .unwrap();
+            }
+            let command = requests.recv().await.unwrap();
+            let CloudOperation::Request(rpc) = command.operation else {
+                panic!("expected page")
+            };
+            let ClientRequest::ThreadSearchSavedIds { params, .. } = *rpc else {
+                panic!("expected compact search")
+            };
+            assert_eq!(params.cursor.as_deref(), Some("more"));
+            assert_eq!(params.limit, Some(1));
+            let reply = match end {
+                End::OtherMethod => Err(JSONRPCErrorError {
+                    code: -32600,
+                    message: "unknown method `other`, expected `thread/search/savedIds`".into(),
+                    data: None,
+                }),
+                End::Compact => Ok(json!({"ids":[thread_id(2)],"nextCursor":"unused"})),
+                End::RepeatedCursor => Ok(json!({"ids":[thread_id(2)],"nextCursor":"empty"})),
+                End::InvalidId => Ok(json!({"ids":["broken\nframe"],"nextCursor":null})),
+                _ => Err(JSONRPCErrorError {
+                    code: -32602,
+                    message: "Invalid params: unknown field `createdBefore`".into(),
+                    data: None,
+                }),
+            };
+            command.response.send(Ok(reply)).unwrap();
+            if matches!(end, End::Downgrade | End::Changed | End::Shortened) {
+                let command = requests.recv().await.unwrap();
+                let CloudOperation::Request(rpc) = command.operation else {
+                    panic!("expected page")
+                };
+                let ClientRequest::ThreadSearch { params, .. } = *rpc else {
+                    panic!("expected ordinary search")
+                };
+                assert_eq!(params.cursor, None);
+                assert_eq!(params.created_before, Some(10));
+                let data = match end {
+                    End::Downgrade => vec![1, 2],
+                    End::Changed => vec![2],
+                    End::Shortened => vec![],
+                    _ => unreachable!(),
+                }
+                .into_iter()
+                .map(|i| {
+                    let mut thread = row(i, 9, json!("cli"));
+                    thread["gitInfo"] = json!({"branch":"field"});
+                    json!({"thread":thread,"snippet":"needle"})
+                })
+                .collect::<Vec<_>>();
+                command
+                    .response
+                    .send(Ok(Ok(json!({"data":data,"nextCursor":null}))))
+                    .unwrap();
+            }
+        });
+        let mut shown = Vec::new();
+        let mut output = super::SessionIds {
+            visit: |id: uuid::Uuid| {
+                shown.push(id.to_string());
+                Ok(ControlFlow::Continue(()))
+            },
+            emitted: Vec::new(),
+            position: 0,
+        };
+        let scope = SavedSessionScope {
+            sources: &[],
+            archived: false,
+            cwd: None,
+            git_branch: Some("field"),
+            range: Default::default(),
+            created: SessionUpdateRange {
+                since: None,
+                before: Some(10),
+            },
+            sort: SavedSessionSort::Created,
+            sort_direction: SortDirection::Asc,
+        };
+        let result = read_session_pages(
+            &mut server,
+            &scope,
+            &SavedSessionQuery::Content("needle".into()),
+            Some(2),
+            &mut output,
+        )
+        .await
+        .and_then(|()| output.finish());
+        job.await?;
+        match expected {
+            Ok(ids) => {
+                result?;
+                assert_eq!(shown, ids);
+            }
+            Err(reason) => {
+                assert!(format!("{:#}", result.unwrap_err()).contains(reason));
+                assert_eq!(shown, [thread_id(1)]);
+            }
+        }
+    }
+    Ok(())
+}
+
+#[tokio::test]
 async fn counting_restarts_without_double_counting_a_replayed_page() -> color_eyre::Result<()> {
     let (client, mut requests, _events) = CloudClient::channel(1);
     let mut server = AppServerSession::new(
@@ -1164,6 +1320,18 @@ async fn counting_restarts_without_double_counting_a_replayed_page() -> color_ey
         ThreadParamsMode::Remote,
     );
     let task = tokio::spawn(async move {
+        let compact = requests.recv().await.unwrap();
+        assert!(
+            matches!(compact.operation, CloudOperation::Request(request) if matches!(*request, ClientRequest::ThreadListSavedIds { .. }))
+        );
+        compact
+            .response
+            .send(Ok(Err(JSONRPCErrorError {
+                code: -32601,
+                message: "method not found".into(),
+                data: None,
+            })))
+            .unwrap();
         let first = requests.recv().await.unwrap();
         first
             .response
