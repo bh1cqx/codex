@@ -39,12 +39,37 @@ fn saved_turn_errors_only_report_recorded_terminal_messages() -> Result<()> {
 }
 
 #[test]
+fn duration_bounds_preserve_signed_recordings_and_exclude_missing_values() {
+    let upper = SavedTurnFilter {
+        max_duration_ms: Some(0),
+        ..Default::default()
+    };
+    let exact = SavedTurnFilter {
+        min_duration_ms: Some(0),
+        ..upper
+    };
+    for (ms, below_or_equal, equal) in [
+        (None, false, false),
+        (Some(-1), true, false),
+        (Some(0), true, true),
+        (Some(1), false, false),
+    ] {
+        assert_eq!(
+            upper.matches(&TurnStatus::Completed, None, ms),
+            below_or_equal
+        );
+        assert_eq!(exact.matches(&TurnStatus::Completed, None, ms), equal);
+    }
+}
+
+#[test]
 fn one_row_probe_preserves_required_errors() -> Result<()> {
     let filter = ThreadTurnErrorFilter {
         statuses: vec![TurnStatus::Failed, TurnStatus::Interrupted],
         started_since: Some(10),
         started_before: Some(20),
         min_duration_ms: Some(100),
+        max_duration_ms: Some(101),
     };
     let page = |data| {
         serde_json::from_value::<ThreadTurnsListPage<Vec<TurnHeader<SavedTurnError>>>>(
@@ -56,6 +81,7 @@ fn one_row_probe_preserves_required_errors() -> Result<()> {
         ("failed", 10, None, true),
         ("failed", 10, Some(100), false),
         ("interrupted", 19, Some(101), false),
+        ("interrupted", 19, Some(102), true),
         ("failed", 20, Some(100), true),
         ("completed", 10, Some(100), true),
     ] {
@@ -95,6 +121,7 @@ async fn filter_before_limit_and_stream_metadata_in_requested_order() -> Result<
                     json!([{"id":"unknown","status":"failed"},{"id":"before","status":"failed","startedAt":0,"durationMs":988},{"id":"end","status":"failed","startedAt":2,"durationMs":987},
                                         {"id":"missing-duration","status":"failed","startedAt":1,"completedAt":6},
                                         {"id":"short","status":"failed","startedAt":1,"durationMs":986},
+                                        {"id":"long","status":"failed","startedAt":1,"durationMs":988},
                                         {"id":"result","status":"failed","startedAt":1,"completedAt":2,"durationMs":987},
                                         {"id":"later","status":"failed"}]),
                     "unneeded",
@@ -138,6 +165,7 @@ async fn filter_before_limit_and_stream_metadata_in_requested_order() -> Result<
                     before: Some(2),
                 },
                 min_duration_ms: Some(987),
+                max_duration_ms: Some(987),
             },
             visit: |r: SavedTurnRow, _| {
                 rows.push(r);
@@ -232,6 +260,24 @@ async fn compact_headers_retry_only_an_unsupported_projection() -> Result<()> {
             "unknown field `minDurationMs`",
             false,
         ),
+        (
+            "maxDurationMs",
+            -32602,
+            "unknown field `maxDurationMs`",
+            true,
+        ),
+        (
+            "maxDurationMs",
+            -32603,
+            "unknown field `maxDurationMs`",
+            false,
+        ),
+        (
+            "errorFilter",
+            -32602,
+            "unknown field `maxDurationMs`",
+            false,
+        ),
     ] {
         let (client, mut requests, _events) = CloudClient::channel(1);
         let mut server = AppServerSession::new(
@@ -265,11 +311,18 @@ async fn compact_headers_retry_only_an_unsupported_projection() -> Result<()> {
                 assert_eq!(
                     params.error_filter.is_some(),
                     (projected && field == "errorFilter")
-                        || matches!(field, "minDurationMs" | "startedAtRange")
+                        || matches!(field, "minDurationMs" | "maxDurationMs" | "startedAtRange")
                 );
-                if field == "minDurationMs" {
+                if matches!(field, "minDurationMs" | "maxDurationMs") {
                     let filter = params.error_filter.unwrap();
-                    assert_eq!(filter.min_duration_ms, projected.then_some(1000));
+                    assert_eq!(
+                        filter.min_duration_ms,
+                        (field == "maxDurationMs" || projected).then_some(1000)
+                    );
+                    assert_eq!(
+                        filter.max_duration_ms,
+                        (field == "minDurationMs" || projected).then_some(2000)
+                    );
                     assert_eq!(filter.statuses, [TurnStatus::Failed]);
                     assert_eq!(filter.started_since, Some(-1));
                 }
@@ -293,7 +346,8 @@ async fn compact_headers_retry_only_an_unsupported_projection() -> Result<()> {
         let filter = ThreadTurnErrorFilter {
             statuses: vec![TurnStatus::Failed],
             started_since: Some(-1),
-            min_duration_ms: (field == "minDurationMs").then_some(1000),
+            min_duration_ms: matches!(field, "minDurationMs" | "maxDurationMs").then_some(1000),
+            max_duration_ms: matches!(field, "minDurationMs" | "maxDurationMs").then_some(2000),
             ..Default::default()
         };
         let errors = if field == "omitErrors" {
@@ -328,10 +382,11 @@ async fn compact_headers_retry_only_an_unsupported_projection() -> Result<()> {
 
 #[tokio::test]
 async fn annotated_listing_requests_only_errors_eligible_for_display() -> Result<()> {
-    for (statuses, started, min_duration_ms, expected_filter, omit_errors) in [
+    for (statuses, started, min_duration_ms, max_duration_ms, expected_filter, omit_errors) in [
         (
             vec![],
             HistoryTimeRange::default(),
+            None,
             None,
             Value::Null,
             false,
@@ -340,13 +395,23 @@ async fn annotated_listing_requests_only_errors_eligible_for_display() -> Result
             vec![],
             HistoryTimeRange::default(),
             Some(0),
+            None,
             json!({"statuses":["failed","interrupted"],"minDurationMs":0}),
+            false,
+        ),
+        (
+            vec![],
+            HistoryTimeRange::default(),
+            None,
+            Some(0),
+            json!({"statuses":["failed","interrupted"],"maxDurationMs":0}),
             false,
         ),
         (
             vec![TurnStatus::Completed],
             HistoryTimeRange::default(),
             Some(45),
+            None,
             Value::Null,
             true,
         ),
@@ -361,7 +426,8 @@ async fn annotated_listing_requests_only_errors_eligible_for_display() -> Result
                 before: Some(5),
             },
             Some(987),
-            json!({"statuses":["failed"],"startedSince":-2,"startedBefore":5,"minDurationMs":987}),
+            Some(1000),
+            json!({"statuses":["failed"],"startedSince":-2,"startedBefore":5,"minDurationMs":987,"maxDurationMs":1000}),
             false,
         ),
     ] {
@@ -398,6 +464,7 @@ async fn annotated_listing_requests_only_errors_eligible_for_display() -> Result
                 statuses: &statuses,
                 started,
                 min_duration_ms,
+                max_duration_ms,
             },
             remaining: 10,
             visit: |_, _| panic!("empty page"),
@@ -494,6 +561,7 @@ async fn mixed_legacy_listing_uses_the_first_page_only_when_it_satisfies_the_lim
                     before: Some(3),
                 },
                 min_duration_ms: Some(0),
+                max_duration_ms: Some(1),
             },
             visit: |row: SavedTurnRow, _| {
                 rows.push(row.started_at);
