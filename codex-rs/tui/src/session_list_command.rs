@@ -596,7 +596,7 @@ async fn read_session_pages(
     result
 }
 
-fn compact_method_unavailable(error: &TypedRequestError) -> bool {
+pub(super) fn compact_method_unavailable(error: &TypedRequestError) -> bool {
     let TypedRequestError::Server { method, source } = error else {
         return false;
     };
