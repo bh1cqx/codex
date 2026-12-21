@@ -2,10 +2,14 @@ use std::borrow::Cow;
 use std::io::Write;
 use std::num::NonZeroUsize;
 use std::ops::ControlFlow;
+use std::time::SystemTime;
 
 use crate::InteractiveRemoteOptions;
 use crate::SessionArchiveConfigOverrides;
+use anyhow::Context;
 use chrono::DateTime;
+use chrono::TimeDelta;
+use chrono::Utc;
 use clap::Args;
 use clap::builder::NonEmptyStringValueParser;
 use codex_app_server_protocol::SortDirection;
@@ -54,11 +58,11 @@ pub(crate) struct ListOptions {
     #[arg(long, value_name = "BRANCH", value_parser = NonEmptyStringValueParser::new())]
     git_branch: Option<String>,
 
-    /// Include sessions updated at or after a UTC date or an RFC 3339 timestamp.
+    /// Include sessions updated at or after a UTC date, RFC 3339 timestamp, or lookback (e.g. 1h).
     #[arg(long, value_name = "WHEN", value_parser = parse_time_bound)]
     since: Option<TimeBound>,
 
-    /// Include sessions updated before a UTC date or an RFC 3339 timestamp.
+    /// Include sessions updated before a UTC date, RFC 3339 timestamp, or lookback (e.g. 15m).
     #[arg(long, value_name = "WHEN", value_parser = parse_time_bound)]
     before: Option<TimeBound>,
 
@@ -99,7 +103,7 @@ pub(crate) async fn run(
     list: ListOptions,
     options: SessionArchiveCommandOptions,
 ) -> anyhow::Result<()> {
-    let range = time_range(list.since, list.before)?;
+    let range = time_range(list.since, list.before, SystemTime::now())?;
     let limit = (!list.all).then(|| list.limit.map_or(25, NonZeroUsize::get));
     let query = match list.contains {
         Some(text) => SavedSessionQuery::Content(text),
@@ -144,41 +148,95 @@ pub(crate) async fn run(
     }
 }
 
-#[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
-pub(super) struct TimeBound {
-    seconds: i64,
-    leap_second: bool,
-    fraction: String,
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(super) enum TimeBound {
+    At {
+        timestamp: DateTime<Utc>,
+        extra_digits: String,
+    },
+    Ago(TimeDelta),
 }
 
 pub(super) fn parse_time_bound(value: &str) -> Result<TimeBound, String> {
+    const EXPECTED: &str = "expected YYYY-MM-DD, an RFC 3339 timestamp with a time zone, now, or a lookback such as 1h30m";
+    if value == "now" {
+        return Ok(TimeBound::Ago(TimeDelta::zero()));
+    }
+    if value.ends_with(['s', 'm', 'h', 'd', 'w']) {
+        let mut rest = value;
+        let mut age = TimeDelta::zero();
+        while !rest.is_empty() {
+            let unit = rest
+                .bytes()
+                .position(|b| !b.is_ascii_digit())
+                .ok_or(EXPECTED)?;
+            let amount: i64 = rest[..unit].parse().map_err(|_| EXPECTED)?;
+            let part = match rest.as_bytes()[unit] {
+                b's' => TimeDelta::try_seconds(amount),
+                b'm' => TimeDelta::try_minutes(amount),
+                b'h' => TimeDelta::try_hours(amount),
+                b'd' => TimeDelta::try_days(amount),
+                b'w' => TimeDelta::try_weeks(amount),
+                _ => return Err(EXPECTED.into()),
+            };
+            age = part
+                .and_then(|part| age.checked_add(&part))
+                .ok_or("lookback is too large")?;
+            rest = &rest[unit + 1..];
+        }
+        return Ok(TimeBound::Ago(age));
+    }
     let timestamp = if value.len() == 10 {
         DateTime::parse_from_rfc3339(&format!("{value}T00:00:00Z"))
     } else {
         DateTime::parse_from_rfc3339(value)
     }
-    .map_err(|_| "expected YYYY-MM-DD or an RFC 3339 timestamp with a time zone".to_string())?;
+    .map_err(|_| EXPECTED)?;
     // Keep fractional digits beyond chrono's nanosecond precision when comparing the bounds.
     let fraction = value.split_once('.').map_or("", |(_, suffix)| suffix);
     let digits = fraction.bytes().take_while(u8::is_ascii_digit).count();
-    Ok(TimeBound {
-        seconds: timestamp.timestamp(),
-        leap_second: timestamp.timestamp_subsec_nanos() >= 1_000_000_000,
-        fraction: fraction[..digits].trim_end_matches('0').to_owned(),
+    Ok(TimeBound::At {
+        timestamp: timestamp.to_utc(),
+        extra_digits: fraction
+            .get(9..digits)
+            .unwrap_or_default()
+            .trim_end_matches('0')
+            .to_owned(),
     })
 }
 
 pub(super) fn time_range(
     since: Option<TimeBound>,
     before: Option<TimeBound>,
+    now: SystemTime,
 ) -> anyhow::Result<HistoryTimeRange> {
+    let epoch_offset = match now.duration_since(SystemTime::UNIX_EPOCH) {
+        Ok(elapsed) => TimeDelta::from_std(elapsed).ok(),
+        Err(before) => TimeDelta::from_std(before.duration())
+            .ok()
+            .map(|elapsed| -elapsed),
+    };
+    let resolve = |bound| match bound {
+        TimeBound::At {
+            timestamp,
+            extra_digits,
+        } => Ok((timestamp, extra_digits)),
+        TimeBound::Ago(age) => epoch_offset
+            .and_then(|elapsed| elapsed.checked_sub(&age))
+            .and_then(|offset| DateTime::UNIX_EPOCH.checked_add_signed(offset))
+            .map(|timestamp| (timestamp, String::new()))
+            .context("lookback is outside the supported date range"),
+    };
+    let since = since.map(resolve).transpose()?;
+    let before = before.map(resolve).transpose()?;
     anyhow::ensure!(
         !matches!((&since, &before), (Some(start), Some(end)) if start > end),
         "--since must be at or before --before"
     );
     // Saved history reports timestamps in whole seconds.
-    let boundary = |bound: TimeBound| {
-        bound.seconds + i64::from(bound.leap_second || !bound.fraction.is_empty())
+    let boundary = |(timestamp, extra_digits): (DateTime<Utc>, String)| {
+        timestamp.timestamp()
+            + i64::from(timestamp.timestamp_subsec_nanos() != 0 || !extra_digits.is_empty())
     };
     Ok(HistoryTimeRange {
         since: since.map(boundary),
@@ -286,18 +344,57 @@ mod tests {
         assert_eq!(bound("1970-01-01"), bound("1969-12-31T19:00:00-05:00"));
         let low = bound("1969-12-31T23:59:59.00000000001Z");
         let high = bound("1969-12-31T23:59:59.000000000020Z");
-        let range = time_range(Some(low.clone()), Some(high.clone())).unwrap();
+        let range = time_range(
+            Some(low.clone()),
+            Some(high.clone()),
+            SystemTime::UNIX_EPOCH,
+        )
+        .unwrap();
         assert_eq!((range.since, range.before), (Some(0), Some(0)));
-        assert!(time_range(Some(high), Some(low)).is_err());
+        assert!(time_range(Some(high), Some(low), SystemTime::UNIX_EPOCH).is_err());
         let leap = bound("2016-12-31T23:59:60Z");
         let midnight = bound("2017-01-01");
-        let range = time_range(Some(leap), Some(midnight)).unwrap();
+        let range = time_range(Some(leap), Some(midnight), SystemTime::UNIX_EPOCH).unwrap();
         assert_eq!(
             (range.since, range.before),
             (Some(1_483_228_800), Some(1_483_228_800))
         );
         for value in ["2025-02-29", "2024-2-9", "2024-02-29T10:00:00", "today", ""] {
             assert!(parse_time_bound(value).is_err(), "{value}");
+        }
+    }
+
+    #[test]
+    fn relative_bounds_share_one_instant_and_compare_before_rounding() {
+        let now = SystemTime::UNIX_EPOCH + std::time::Duration::new(9_000, 250_000_000);
+        let bound = |text: &str| parse_time_bound(text).expect("valid time bound");
+        let range =
+            |since: &str, before: &str| time_range(Some(bound(since)), Some(bound(before)), now);
+        let recent = range("1h30m", "15m").unwrap();
+        assert_eq!((recent.since, recent.before), (Some(3_601), Some(8_101)));
+        let same = range("now", "0s").unwrap();
+        assert_eq!((same.since, same.before), (Some(9_001), Some(9_001)));
+        let week = range("1w", "7d").unwrap();
+        assert_eq!(week.since, Some(-595_799));
+        assert_eq!(week.before, week.since);
+        assert!(range("15m", "1h").is_err());
+        let after_now = "1970-01-01T02:30:00.25000000001Z";
+        assert!(range("now", after_now).is_ok());
+        assert!(range(after_now, "now").is_err());
+        assert!(range("1000000000d", "now").is_err());
+        let before_epoch = SystemTime::UNIX_EPOCH - std::time::Duration::from_millis(500);
+        let negative = time_range(Some(bound("2s")), Some(bound("now")), before_epoch).unwrap();
+        assert_eq!((negative.since, negative.before), (Some(-2), Some(0)));
+        for invalid in [
+            "-1h",
+            "1.5h",
+            "1h30",
+            "1 h",
+            "1ms",
+            "١h",
+            "9223372036854775807w",
+        ] {
+            assert!(parse_time_bound(invalid).is_err(), "{invalid}");
         }
     }
 
