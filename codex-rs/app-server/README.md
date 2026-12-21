@@ -307,6 +307,13 @@ Each turn includes its ID, status, start time and message items. Prompt
 parts retain text spans, attachment types and skill or mention names.
 Turns containing only tools have an empty `items` array.
 
+With `experimentalApi`, `thread/turns/listIds` returns matching turn IDs in
+history order. Pass `threadId` and optionally `sortDirection`, `cursor`,
+`limit`, and a `filter` with `statuses`, `startedSince`, `startedBefore`,
+`minDurationMs`, or `maxDurationMs`. Each response includes `data`,
+`nextCursor`, and the available `itemsRevision`. A filtered page can contain
+no IDs and still have a continuation. Legacy attempts can share an ID.
+
 For example, a user image at content index 1 can appear as
 
 ```json
