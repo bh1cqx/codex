@@ -2595,6 +2595,10 @@ export function literalSearchRanges(text, query, options) {
   return { starts, ends };
 }
 
+export function relatedSearchQueries(previous, current) {
+  return Boolean(previous && current && (current.includes(previous) || previous.includes(current)));
+}
+
 export function lowerBound(offsets, target) {
   let low = 0, high = offsets.length;
   while (low < high) {
