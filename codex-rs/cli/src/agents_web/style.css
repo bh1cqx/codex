@@ -3027,6 +3027,11 @@ kbd {
     min-height: 44px;
   }
 }
+#web-restart-waiting {
+  padding: 4px 0;
+  color: var(--muted);
+  font-size: 0.875em;
+}
 .reading-width {
   width: min(100%, 820px);
   margin-inline: auto;

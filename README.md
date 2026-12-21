@@ -181,6 +181,8 @@ In the picker, **Page Down** and **Page Up** move the highlight one visible page
 
 If the session list fails to load, choose **Retry loading sessions** in the picker to retry the same page. You can still browse previously loaded sessions while the daemon reconnects.
 
+When a managed web update is waiting, a tab showing a running turn stays connected so it can receive approvals. Once the turn settles, the tab requests another update check. Each open tab confirms its work is ready before the web server restarts.
+
 In a popped-out conversation or saved side chat, open **Session actions** (•••) and choose **Preferences**. A dot on **Preferences**, or on **Session actions** in a popped-out window, means a different web console version is available. Choose **Reload for update** when you’re ready. Reload keeps saved message drafts. If a message is still sending or an unsaved answer or attachment would be lost, the console explains what to do before reloading.
 
 If the host restarts while you’re editing Preferences, the same tab can reopen your edits after verifying your account. If you already chose **Save**, the editor checks the host’s settings before offering another save. When the account check fails, **Retry account check** lets you return to your edits under the original account. If the browser could not identify the original account, **Discard edits** lets you start again.
