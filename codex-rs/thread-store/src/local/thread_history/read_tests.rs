@@ -2145,7 +2145,13 @@ async fn lineage_reads_page_across_parent_and_child_segments() {
         .await
         .unwrap();
     assert_eq!(latest_user.items[0].item_id, "child-item");
-    let reverse_cursor = latest_user.next_cursor.unwrap();
+    let reverse_count = store
+        .count_thread_occurrences_reverse(user_search.clone())
+        .await
+        .unwrap();
+    assert_eq!(reverse_count.count, latest_user.items.len());
+    assert_eq!(reverse_count.next_cursor, latest_user.next_cursor);
+    let reverse_cursor = reverse_count.next_cursor.unwrap();
     let earlier_user = store
         .search_thread_occurrences_reverse(SearchThreadOccurrencesParams {
             cursor: Some(reverse_cursor.clone()),
@@ -2315,9 +2321,14 @@ async fn occurrence_pages_resume_after_item_edits() -> Result<(), Box<dyn std::e
             ..params
         })
         .await?;
+    let earlier_count = store
+        .count_thread_occurrences_reverse(reverse_params.clone())
+        .await?;
     let earlier = store
         .search_thread_occurrences_reverse(reverse_params)
         .await?;
+    assert_eq!(earlier_count.count, earlier.items.len());
+    assert_eq!(earlier_count.next_cursor, earlier.next_cursor);
     assert_eq!(earlier.items[0].snippet_match_range.start, 5);
     assert_eq!(earlier.items[0].snippet_match_range.end, 7);
     assert!(earlier.next_cursor.is_none());
