@@ -85,6 +85,7 @@ async fn authoritative_search_rechecks_stale_compressed_discovery() {
     let params = SearchThreadsParams {
         git_branch: None,
         update_window: Default::default(),
+        creation_window: Default::default(),
         cwd_filters: None,
         include_attached_threads: false,
         account: None,
@@ -214,6 +215,7 @@ async fn search_matches_selected_rollout_across_path_spellings_and_compression()
                         .search_threads(SearchThreadsParams {
                             git_branch: None,
                             update_window: Default::default(),
+                            creation_window: Default::default(),
                             cwd_filters: None,
                             include_attached_threads: false,
                             account: None,
@@ -243,6 +245,81 @@ async fn search_matches_selected_rollout_across_path_spellings_and_compression()
             }
         }
     }
+}
+
+#[tokio::test]
+async fn creation_window_uses_reported_rollout_time_for_title_and_content_pages()
+-> Result<(), Box<dyn std::error::Error>> {
+    for archived in [false, true] {
+        let home = TempDir::new()?;
+        let store = LocalThreadStore::new(test_config(home.path()), None);
+        for (index, timestamp) in [
+            "2026-01-01T00:00:02Z",
+            "2026-01-01T00:00:00Z",
+            "2025-12-31T23:59:59.999Z",
+            "2026-01-01T00:00:01.999Z",
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let path =
+                write_named_rollout(home.path(), Uuid::from_u128(index as u128 + 1), None).await;
+            let records = std::fs::read_to_string(&path)?;
+            let (header, rest) = records.split_once('\n').expect("rollout has a message");
+            let mut header: serde_json::Value = serde_json::from_str(header)?;
+            header["payload"]["timestamp"] = serde_json::json!(timestamp);
+            std::fs::write(&path, format!("{header}\n{rest}"))?;
+            if archived {
+                let archive = home.path().join(codex_rollout::ARCHIVED_SESSIONS_SUBDIR);
+                std::fs::create_dir_all(&archive)?;
+                std::fs::rename(&path, archive.join(path.file_name().unwrap()))?;
+            }
+        }
+        let since = chrono::DateTime::parse_from_rfc3339("2026-01-01T00:00:00Z")?.timestamp();
+        for (direction, expected) in [(SortDirection::Asc, [2, 4]), (SortDirection::Desc, [4, 2])] {
+            let mut list = inclusive_title_search();
+            list.creation_window = codex_state::ThreadTimeWindow {
+                since: Some(since),
+                before: Some(since + 2),
+            };
+            list.archived = archived;
+            list.page_size = 1;
+            list.sort_direction = direction;
+            let mut search = SearchThreadsParams {
+                git_branch: None,
+                update_window: Default::default(),
+                creation_window: list.creation_window,
+                include_attached_threads: false,
+                account: None,
+                page_size: 1,
+                cursor: None,
+                sort_key: list.sort_key,
+                sort_direction: direction,
+                allowed_sources: list.allowed_sources.clone(),
+                source_kinds: None,
+                cwd_filters: None,
+                archived,
+                search_term: "searchable message".to_owned(),
+            };
+            for id in expected {
+                let page = store.list_threads(list.clone()).await?;
+                let matches = store.search_threads(search.clone()).await?;
+                let expected_id = ThreadId::from_u128(id);
+                assert_eq!(page.items.len(), 1);
+                assert_eq!(matches.items.len(), 1);
+                assert_eq!(page.items[0].thread_id, expected_id);
+                assert_eq!(matches.items[0].thread.thread_id, expected_id);
+                assert!(
+                    list.creation_window
+                        .contains(page.items[0].created_at.timestamp())
+                );
+                list.cursor = page.next_cursor;
+                search.cursor = matches.next_cursor;
+            }
+            assert!(search.cursor.is_none());
+        }
+    }
+    Ok(())
 }
 
 #[tokio::test]
@@ -295,6 +372,7 @@ async fn git_branch_uses_own_latest_rollout_metadata_before_paging()
         let mut search = SearchThreadsParams {
             git_branch: list.git_branch.clone(),
             update_window: Default::default(),
+            creation_window: Default::default(),
             include_attached_threads: false,
             account: None,
             page_size: 1,
@@ -440,6 +518,7 @@ async fn source_kind_filter_applies_before_search_pagination() {
     let mut params = SearchThreadsParams {
         git_branch: None,
         update_window: Default::default(),
+        creation_window: Default::default(),
         cwd_filters: None,
         include_attached_threads: false,
         account: None,
@@ -533,6 +612,7 @@ async fn directory_scope_filters_content_before_paging_and_partial_delivery()
             let mut params = SearchThreadsParams {
                 git_branch: None,
                 update_window: Default::default(),
+                creation_window: Default::default(),
                 cwd_filters: filter,
                 include_attached_threads: false,
                 account: None,
@@ -621,6 +701,7 @@ async fn searches_are_independent_across_catalog_refills() -> Result<(), Box<dyn
             .search_threads(SearchThreadsParams {
                 git_branch: None,
                 update_window: Default::default(),
+                creation_window: Default::default(),
                 cwd_filters: None,
                 include_attached_threads: false,
                 account: None,
@@ -689,6 +770,7 @@ fn inclusive_title_search() -> ListThreadsParams {
     ListThreadsParams {
         git_branch: None,
         update_window: Default::default(),
+        creation_window: Default::default(),
         included_thread_ids: None,
         page_size: 10,
         cursor: None,
@@ -734,6 +816,7 @@ async fn title_and_content_search_return_attached_parent_without_state_db() {
         .search_threads(SearchThreadsParams {
             git_branch: None,
             update_window: Default::default(),
+            creation_window: Default::default(),
             cwd_filters: None,
             page_size: 10,
             cursor: None,
@@ -853,6 +936,7 @@ async fn streaming_search_never_reports_undiscovered_rows_from_a_shared_database
     let params = SearchThreadsParams {
         git_branch: None,
         update_window: Default::default(),
+        creation_window: Default::default(),
         cwd_filters: None,
         include_attached_threads: false,
         account: None,

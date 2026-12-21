@@ -621,6 +621,7 @@ impl ThreadRequestProcessor {
                 .list_threads(StoreListThreadsParams {
                     git_branch: None,
                     update_window: Default::default(),
+                    creation_window: Default::default(),
                     included_thread_ids: None,
                     page_size: 100,
                     cursor,
