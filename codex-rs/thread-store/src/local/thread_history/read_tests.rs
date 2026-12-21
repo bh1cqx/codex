@@ -2082,6 +2082,7 @@ async fn lineage_reads_page_across_parent_and_child_segments() {
     let first_occurrences = store
         .search_thread_occurrences(SearchThreadOccurrencesParams {
             thread_id: child_id,
+            turn_id: None,
             search_term: "item".to_string(),
             role: None,
             cursor: None,
@@ -2108,9 +2109,46 @@ async fn lineage_reads_page_across_parent_and_child_segments() {
         .await
         .expect("navigate to inherited occurrence turn");
     assert_eq!(turn_ids(&inherited_turn), vec!["root-1"]);
+    assert_eq!(first_occurrences.applied_turn_id, None);
+    for (turn_id, expected) in [
+        ("root-1", Some("root-agent")),
+        ("root-2", Some("root-2-item")),
+        ("child-1", Some("child-item")),
+        ("excluded-root", None),
+    ] {
+        let params = SearchThreadOccurrencesParams {
+            thread_id: child_id,
+            turn_id: Some(turn_id.into()),
+            search_term: "item".into(),
+            role: None,
+            cursor: None,
+            page_size: 1,
+        };
+        let page = store
+            .search_thread_occurrences(params.clone())
+            .await
+            .unwrap();
+        let count = store
+            .count_thread_occurrences_reverse(params)
+            .await
+            .unwrap();
+        assert_eq!(page.applied_turn_id.as_deref(), Some(turn_id));
+        assert_eq!(count.applied_turn_id, page.applied_turn_id);
+        assert_eq!(count.count, page.items.len());
+        assert_eq!(count.next_cursor, None);
+        assert_eq!(page.next_cursor, None);
+        assert_eq!(
+            page.items.first().map(|item| item.item_id.as_str()),
+            expected
+        );
+        if turn_id == "root-1" {
+            assert_eq!(page.items, first_occurrences.items[..1]);
+        }
+    }
     let child_occurrences = store
         .search_thread_occurrences(SearchThreadOccurrencesParams {
             thread_id: child_id,
+            turn_id: None,
             search_term: "item".to_string(),
             role: None,
             cursor: first_occurrences.next_cursor,
@@ -2123,6 +2161,7 @@ async fn lineage_reads_page_across_parent_and_child_segments() {
 
     let user_search = SearchThreadOccurrencesParams {
         thread_id: child_id,
+        turn_id: None,
         search_term: "item".into(),
         role: Some(ThreadSearchRole::User),
         cursor: None,
@@ -2243,6 +2282,124 @@ async fn lineage_reads_page_across_parent_and_child_segments() {
 }
 
 #[tokio::test]
+async fn scoped_occurrence_pages_bind_the_turn_and_keep_full_history_offsets()
+-> Result<(), Box<dyn std::error::Error>> {
+    let (_home, store, thread_id) = store_with_mode(ThreadHistoryMode::Paginated).await;
+    let db = history_db(&store).await;
+    let id = " Exact/é \" % ' _ ";
+    for (ordinal, turn_id, message) in [
+        (1, "other", "outside ss"),
+        (3, id, "😀ß and SS"),
+        (5, "later", "after ss"),
+    ] {
+        insert_turn(
+            db,
+            thread_id,
+            turn_id,
+            ordinal,
+            "completed",
+            None,
+            Some(message),
+            None,
+        )
+        .await;
+        insert_item(db, thread_id, turn_id, message, ordinal + 1).await;
+    }
+    let query = SearchThreadOccurrencesParams {
+        thread_id,
+        turn_id: None,
+        search_term: "ss".into(),
+        role: Some(ThreadSearchRole::User),
+        cursor: None,
+        page_size: 10,
+    };
+    for reverse in [false, true] {
+        let list = |q| {
+            if reverse {
+                store.search_thread_occurrences_reverse(q)
+            } else {
+                ThreadStore::search_thread_occurrences(&store, q)
+            }
+        };
+        let count = |q| {
+            if reverse {
+                store.count_thread_occurrences_reverse(q)
+            } else {
+                store.count_thread_occurrences(q)
+            }
+        };
+        let all = list(query.clone()).await?;
+        let expected: Vec<_> = all.items.into_iter().filter(|r| r.turn_id == id).collect();
+        assert_eq!(expected.len(), 2);
+        assert_eq!(
+            expected
+                .iter()
+                .map(|r| r.snippet_match_range.start)
+                .collect::<Vec<_>>(),
+            if reverse { vec![8, 2] } else { vec![2, 8] }
+        );
+        let scoped = SearchThreadOccurrencesParams {
+            turn_id: Some(id.into()),
+            page_size: 1,
+            ..query.clone()
+        };
+        let first = list(scoped.clone()).await?;
+        let counted = count(scoped.clone()).await?;
+        assert_eq!(first.items, expected[..1]);
+        assert_eq!(first.applied_turn_id.as_deref(), Some(id));
+        assert_eq!(counted.applied_turn_id, first.applied_turn_id);
+        assert_eq!(counted.count, 1);
+        assert_eq!(counted.next_cursor, first.next_cursor);
+        let cursor = first.next_cursor.unwrap();
+        let last = list(SearchThreadOccurrencesParams {
+            cursor: Some(cursor.clone()),
+            ..scoped.clone()
+        })
+        .await?;
+        assert_eq!(last.items, expected[1..]);
+        assert!(last.next_cursor.is_none());
+        for scope in [None, Some("other"), Some(id.trim())] {
+            let foreign = SearchThreadOccurrencesParams {
+                turn_id: scope.map(String::from),
+                cursor: Some(cursor.clone()),
+                ..scoped.clone()
+            };
+            assert!(matches!(
+                list(foreign.clone()).await,
+                Err(ThreadStoreError::InvalidRequest { .. })
+            ));
+            assert!(matches!(
+                count(foreign).await,
+                Err(ThreadStoreError::InvalidRequest { .. })
+            ));
+        }
+        let unscoped = list(SearchThreadOccurrencesParams {
+            page_size: 1,
+            ..query.clone()
+        })
+        .await?
+        .next_cursor
+        .unwrap();
+        assert!(matches!(
+            count(SearchThreadOccurrencesParams {
+                cursor: Some(unscoped),
+                ..scoped.clone()
+            })
+            .await,
+            Err(ThreadStoreError::InvalidRequest { .. })
+        ));
+        let absent = count(SearchThreadOccurrencesParams {
+            turn_id: Some(id.trim().into()),
+            ..scoped
+        })
+        .await?;
+        assert_eq!(absent.applied_turn_id.as_deref(), Some(id.trim()));
+        assert_eq!((absent.count, absent.next_cursor), (0, None));
+    }
+    Ok(())
+}
+
+#[tokio::test]
 async fn occurrence_pages_resume_after_item_edits() -> Result<(), Box<dyn std::error::Error>> {
     let (_home, store, thread_id) = store_with_mode(ThreadHistoryMode::Paginated).await;
     let db = history_db(&store).await;
@@ -2250,6 +2407,7 @@ async fn occurrence_pages_resume_after_item_edits() -> Result<(), Box<dyn std::e
     insert_item(db, thread_id, "t", "sßsß", 2).await;
     let params = SearchThreadOccurrencesParams {
         thread_id,
+        turn_id: None,
         search_term: "ss".to_string(),
         role: Some(ThreadSearchRole::User),
         cursor: None,
@@ -2383,6 +2541,7 @@ async fn inherited_search_excludes_turns_created_after_the_fork() {
     let occurrences = store
         .search_thread_occurrences(SearchThreadOccurrencesParams {
             thread_id: child_id,
+            turn_id: None,
             search_term: "hidden".to_string(),
             role: None,
             cursor: None,
@@ -2589,6 +2748,7 @@ async fn lineage_reads_nested_forks() -> Result<(), Box<dyn std::error::Error>> 
         Duration::from_secs(5),
         store.search_thread_occurrences(SearchThreadOccurrencesParams {
             thread_id: child_id,
+            turn_id: None,
             search_term: "o".to_string(),
             role: None,
             cursor: None,
