@@ -960,6 +960,14 @@ client_request_definitions! {
         serialization: None,
         response: v2::ThreadSearchOccurrencesResponse,
     },
+    #[experimental("thread/searchOccurrences/reverse")]
+    /// List visible occurrences in reverse conversation order.
+    ThreadSearchOccurrencesReverse => "thread/searchOccurrences/reverse" {
+        params: v2::ThreadSearchOccurrencesParams,
+        serialization: None,
+        manual_payload_conversion: manual,
+        response: v2::ThreadSearchOccurrencesResponse,
+    },
     #[experimental("thread/searchOccurrences/count")]
     /// Count one page of visible occurrences without returning excerpts.
     ThreadSearchOccurrencesCount => "thread/searchOccurrences/count" {
