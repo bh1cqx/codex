@@ -53,6 +53,10 @@ pub(super) struct ListOptions {
     #[arg(long, value_name = "WHEN", value_parser = parse_time_bound)]
     before: Option<TimeBound>,
 
+    /// Include turns with a recorded duration of at least this many milliseconds.
+    #[arg(long, value_name = "MS", value_parser = clap::value_parser!(i64).range(0..))]
+    min_duration_ms: Option<i64>,
+
     /// Write the Nth matching turn as Markdown, counting from 1 in list order.
     #[arg(long, value_name = "N", conflicts_with_all = ["limit", "all", "json", "jsonl"])]
     export: Option<NonZeroUsize>,
@@ -103,6 +107,7 @@ pub(super) async fn run(
     let filter = SavedTurnFilter {
         statuses: &list.status,
         started: time_range(list.since, list.before)?,
+        min_duration_ms: list.min_duration_ms,
     };
     let direction = if list.oldest_first {
         SortDirection::Asc
@@ -238,6 +243,9 @@ mod tests {
             &["--json", "--jsonl"],
             &["--limit", "0"],
             &["--status", "other"],
+            &["--min-duration-ms", "-1"],
+            &["--min-duration-ms", "1.5"],
+            &["--min-duration-ms", "9223372036854775808"],
             &["--export", "0"],
             &["--export", "-1"],
             &["--export", "2", "--all"],
@@ -272,12 +280,15 @@ mod tests {
             "1970-01-01T01:00:00.5+01:00",
             "--before",
             "1970-01-02",
+            "--min-duration-ms",
+            "0",
         ])
         .unwrap();
         let Some(Subcommand::Turns(cmd)) = cli.subcommand else {
             panic!("expected turns")
         };
         assert_eq!(cmd.list.export.map(NonZeroUsize::get), Some(26));
+        assert_eq!(cmd.list.min_duration_ms, Some(0));
         let started = time_range(cmd.list.since, cmd.list.before).unwrap();
         assert_eq!((started.since, started.before), (Some(1), Some(86_400)));
         assert_eq!(cmd.list.status, [TurnStatus::Failed]);
