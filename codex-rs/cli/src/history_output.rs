@@ -76,30 +76,36 @@ impl<T: Serialize> HistoryOutput<T> {
     }
 
     pub(super) fn finish(self, empty_message: &str) -> io::Result<()> {
-        let result = if self.options.count {
-            write_json_line(io::stdout().lock(), &self.count)
-        } else if self.options.json {
+        if self.options.count {
+            return write_count(self.count);
+        }
+        let result = if self.options.json {
             write_json_line(io::stdout().lock(), &self.rows)
         } else if self.count == 0 && !self.options.jsonl {
             writeln!(io::stdout().lock(), "{empty_message}")
         } else {
             Ok(())
         };
-        match result {
-            Err(error) if error.kind() == io::ErrorKind::BrokenPipe => Ok(()),
-            result => result,
-        }
+        finish_output(result)
+    }
+}
+
+pub(super) fn write_count(count: usize) -> io::Result<()> {
+    finish_output(write_json_line(io::stdout().lock(), &count))
+}
+
+fn finish_output(result: io::Result<()>) -> io::Result<()> {
+    match result {
+        Err(error) if error.kind() == io::ErrorKind::BrokenPipe => Ok(()),
+        result => result,
     }
 }
 
 pub(super) fn write_markdown(mut out: impl Write, markdown: &str) -> io::Result<()> {
-    match out
-        .write_all(markdown.as_bytes())
-        .and_then(|()| out.flush())
-    {
-        Err(error) if error.kind() == io::ErrorKind::BrokenPipe => Ok(()),
-        result => result,
-    }
+    finish_output(
+        out.write_all(markdown.as_bytes())
+            .and_then(|()| out.flush()),
+    )
 }
 
 #[cfg(test)]
