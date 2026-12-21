@@ -36,6 +36,7 @@ use serde::Deserialize;
 use serde_json::Value;
 
 mod numbered;
+pub use numbered::export_filtered_saved_turn_number;
 pub use numbered::export_saved_turn_number;
 mod occurrence;
 pub(super) use occurrence::export_occurrence;
