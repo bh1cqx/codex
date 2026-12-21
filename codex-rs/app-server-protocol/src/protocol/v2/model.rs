@@ -2,6 +2,7 @@ use super::shared::v2_enum_from_core;
 use super::turn::CyberAccessProgram;
 use crate::JsonSchema;
 use crate::TS;
+use codex_experimental_api_macros::ExperimentalApi;
 use codex_protocol::openai_models::DaybreakAvailability as CoreDaybreakAvailability;
 use codex_protocol::openai_models::InputModality;
 use codex_protocol::openai_models::ModelAccessPrograms as CoreModelAccessPrograms;
@@ -71,7 +72,9 @@ pub struct ModelProviderCapabilitiesReadResponse {
     pub web_search: bool,
 }
 
-#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Default, JsonSchema, TS)]
+#[derive(
+    Serialize, Deserialize, Debug, Clone, PartialEq, Default, JsonSchema, TS, ExperimentalApi,
+)]
 #[serde(rename_all = "camelCase")]
 #[ts(export_to = "v2/")]
 pub struct ModelListParams {
@@ -87,6 +90,10 @@ pub struct ModelListParams {
     /// When true, include models that are hidden from the default picker list.
     #[ts(optional = nullable)]
     pub include_hidden: Option<bool>,
+    /// Request a fresh provider catalog even when a cached list is available.
+    #[experimental("model/list.refresh")]
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub refresh: bool,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, JsonSchema, TS)]
@@ -241,7 +248,7 @@ pub struct ReasoningEffortOption {
     pub description: String,
 }
 
-#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, JsonSchema, TS)]
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, JsonSchema, TS, ExperimentalApi)]
 #[serde(rename_all = "camelCase")]
 #[ts(export_to = "v2/")]
 pub struct ModelListResponse {
@@ -249,6 +256,10 @@ pub struct ModelListResponse {
     /// Opaque cursor to pass to the next call to continue after the last item.
     /// If None, there are no more items to return.
     pub next_cursor: Option<String>,
+    /// True when the server handled this page's explicit request to refresh the provider catalog.
+    #[experimental("model/list.refreshed")]
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub refreshed: bool,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, JsonSchema, TS)]
