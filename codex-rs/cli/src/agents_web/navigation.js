@@ -2856,7 +2856,7 @@ function originalClusterRange(cluster, lower, start, end) {
 // The query is already locale-lowercased once for all loaded messages.
 export function loadedMessageMatch(text, query, locale) {
   if (!query) return null;
-  const lower = text.toLocaleLowerCase(locale);
+  const lower = locale === "und" ? text.toLowerCase() : text.toLocaleLowerCase(locale);
   const start = lower.indexOf(query);
   if (start < 0) return null;
   const end = start + query.length;
@@ -2867,7 +2867,7 @@ export function loadedMessageMatch(text, query, locale) {
     rawStart;
   for (const cluster of text.matchAll(segments)) {
     const segment = cluster[0];
-    const folded = segment.toLocaleLowerCase(locale);
+    const folded = locale === "und" ? segment.toLowerCase() : segment.toLocaleLowerCase(locale);
     const next = lowerAt + folded.length;
     if (next > start) {
       const span = originalClusterRange(
