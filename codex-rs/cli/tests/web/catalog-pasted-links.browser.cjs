@@ -36,6 +36,8 @@ async function check(browser, phone) {
     retryId;
   const link = (row) => `${origin}/?thread=${row.id}`;
   const copied = copiedRows.map(link).join("\n");
+  const copiedIds = copiedRows.map(row => row.id).join("\n");
+  const idBatches = [];
   const activate = (node) => (phone ? node.tap() : node.press("Enter"));
   const root = page.locator("#navigator[open]"),
     list = page.locator("#query"),
@@ -87,6 +89,7 @@ async function check(browser, phone) {
         const ids = params.includedThreadIds;
         if (ids) {
           lookups.push(...ids);
+          idBatches.push(ids);
           assert(params.currentAccountOnly && !params.archived);
           if (retryId && ids.includes(retryId)) {
             peer.send(
@@ -152,6 +155,28 @@ async function check(browser, phone) {
         );
       }
     };
+    await copySelected("Copy session IDs", "13 session IDs copied");
+    await paste(list, copiedIds);
+    const byIds = page.getByRole("button", { name: "Find sessions by ID", exact: true });
+    await activate(byIds);
+    await root.getByRole("listbox", { name: "Choose a session by ID" }).waitFor();
+    assert.deepEqual(await names(), titles);
+    assert.deepEqual(searches, []);
+    assert.deepEqual(opened, []);
+    await page.keyboard.press("Escape");
+    await list.fill("");
+    const toggle = page.locator("#select-sessions");
+    if (await toggle.getAttribute("aria-pressed") !== "true") await activate(toggle);
+    for (const row of copiedRows)
+      if (await entry(row).getAttribute("aria-pressed") !== "true") await activate(entry(row));
+    await activate(page.locator("#switch-session"));
+    const beforeBatch = idBatches.length;
+    const unloaded = rows.slice(-10).reverse();
+    await input.fill(unloaded.map(row => row.id).join(" "));
+    await root.getByText("10 of 10 sessions found.", { exact: true }).waitFor();
+    assert.deepEqual(await names(), unloaded.map(row => row.name));
+    assert.deepEqual(idBatches.slice(beforeBatch), [unloaded.map(row => row.id)]);
+    await page.keyboard.press("Escape");
     await copySelected(
       "Copy links as Markdown",
       "13 session links copied as Markdown",
