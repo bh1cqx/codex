@@ -535,6 +535,14 @@ async function verify(browser, width, capture = async () => {}) {
     await filter.press("ArrowUp");
     assert.equal(await picker.inputValue(), "checklist");
     await filter.press("ArrowDown");
+    await filter.fill("  CHECK   ");
+    assert.equal(await picker.inputValue(), "checklist-1");
+    await filter.fill("coast check");
+    assert.equal(await picker.inputValue(), "checklist");
+    await filter.fill(" ");
+    assert.equal(await picker.inputValue(), "");
+    assert(await go.isDisabled());
+    await filter.fill("forest check");
     if (mobile) await go.tap();
     else await filter.press("Enter");
     await page.waitForURL(
