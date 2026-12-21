@@ -618,8 +618,19 @@ impl LocalThreadStore {
     /// Projects diagnostics before applying the header page budget.
     pub async fn read_turn_headers(
         &self,
+        params: ListTurnsParams,
+        errors: TurnErrorProjection<'_>,
+    ) -> ThreadStoreResult<TurnPage> {
+        self.read_turn_headers_in_range(params, errors, Default::default())
+            .await
+    }
+
+    /// Applies the start-time window and projects diagnostics before budgeting headers.
+    pub async fn read_turn_headers_in_range(
+        &self,
         mut params: ListTurnsParams,
         errors: TurnErrorProjection<'_>,
+        started_at_range: codex_app_server_protocol::ThreadTurnStartRange,
     ) -> ThreadStoreResult<TurnPage> {
         params.items_view = crate::StoredTurnItemsView::NotLoaded;
         thread_history::list_turns(
@@ -628,6 +639,7 @@ impl LocalThreadStore {
             thread_history::TurnReadOptions {
                 header_budget: Some(crate::TurnHeaderPageBudget::default()),
                 errors,
+                started_at_range,
                 ..Default::default()
             },
         )
@@ -643,10 +655,9 @@ impl LocalThreadStore {
     ) -> ThreadStoreResult<TurnPage> {
         let options = thread_history::TurnReadOptions {
             include_sources: true,
-            header_budget: None,
-            errors: TurnErrorProjection::All,
             turn_id,
             images,
+            ..Default::default()
         };
         thread_history::list_turns(self, params, options).await
     }
