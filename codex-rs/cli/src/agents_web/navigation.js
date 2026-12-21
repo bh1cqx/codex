@@ -2659,33 +2659,49 @@ export function foldPathText(text) {
   return foldIndexedText(text.normalize("NFD")).normalize("NFD");
 }
 
-export function* indexedMessageMatches(text, query) {
-  const needle = foldIndexedText(query);
+export function* indexedMessageMatches(text, query, { caseSensitive = false, wholeWord = false } = {}) {
+  const needle = caseSensitive ? query : foldIndexedText(query);
   if (!needle) return;
-  const folded = foldIndexedText(text);
-  let source = 0, offset = 0;
+  const folded = caseSensitive ? text : foldIndexedText(text);
+  let offset = 0, source = 0, mapped = 0;
+  function sourceAt(index) {
+    while (source < text.length) {
+      const code = text.codePointAt(source);
+      const width = code < 128 ? 1 : foldIndexedPart(String.fromCodePoint(code)).length;
+      if (mapped + width > index) break;
+      mapped += width;
+      source += code > 0xffff ? 2 : 1;
+    }
+    return source;
+  }
+  function wholeRange(start, end) {
+    if (!wholeWord) return true;
+    wordStart.lastIndex = start;
+    wordEnd.lastIndex = end;
+    return wordStart.test(text) && wordEnd.test(text);
+  }
   for (let at; (at = folded.indexOf(needle, offset)) >= 0;) {
-    const end = at + needle.length;
+    const after = at + needle.length;
     if (folded.length === text.length) {
-      yield { start: at, end };
-      offset = end;
+      if (wholeRange(at, after)) {
+        yield { start: at, end: after };
+        offset = after;
+      } else offset = at + 1;
       continue;
     }
-    // A partial fold such as “f” in “ﬃ” consumes the entire source character.
-    let start = source;
-    while (offset < end) {
-      if (offset <= at) start = source;
-      const code = text.codePointAt(source);
-      if (code < 128) {
-        source++;
-        offset++;
-        continue;
-      }
-      const char = String.fromCodePoint(code);
-      offset += foldIndexedPart(char).length;
-      source += char.length;
+    const start = sourceAt(at), firstMapped = mapped;
+    const last = sourceAt(after - 1), char = String.fromCodePoint(text.codePointAt(last));
+    const end = last + char.length;
+    if (wholeRange(start, end)) {
+      yield { start, end };
+      // A partial fold such as “f” in “ﬃ” consumes the whole original character.
+      offset = mapped + foldIndexedPart(char).length;
+    } else {
+      // A rejected candidate can overlap a later whole word.
+      source = start;
+      mapped = firstMapped;
+      offset = at + 1;
     }
-    yield { start, end: source };
   }
 }
 
@@ -2694,9 +2710,9 @@ export function nthSearchMatch(matches, occurrence) {
   return matches.next().value;
 }
 
-export function* savedMarkdownMatches(text, query) {
+export function* savedMarkdownMatches(text, query, options) {
   const projected = text.replace(/\p{White_Space}{2,}|(?! )\p{White_Space}/gu, " ");
-  const matches = indexedMessageMatches(projected, query);
+  const matches = indexedMessageMatches(projected, query, options);
   if (projected.length === text.length) {
     yield* matches;
     return;
@@ -3201,6 +3217,11 @@ export function installNavigator({
     openDecisionInbox?.(query);
   };
   const author = byId("navigator-author").querySelector("select");
+  const matchCase = byId("navigator-match-case"), wholeWords = byId("navigator-whole-words");
+  function messageOptions() {
+    if (matchCase.checked || wholeWords.checked)
+      return { caseSensitive: matchCase.checked, wholeWord: wholeWords.checked };
+  }
   let sessionSearch,
     searchCursor,
     localSearch,
@@ -4643,6 +4664,7 @@ export function installNavigator({
 
   function* loadedMessages(query, role, scoped = false) {
     if (!query) return;
+    const options = scoped ? messageOptions() : undefined;
     const turns = scoped && messageTurn ? [selectedSearchTurn()].filter(Boolean)
       : client.state.historyTurn ? [client.state.historyTurn, ...client.state.turns] : client.state.turns;
     for (let t = turns.length - 1; t >= 0; t--) {
@@ -4659,7 +4681,7 @@ export function installNavigator({
         const text = loadedMessageText(turnId, item.id);
         if (!text) continue;
         let occurrence = 0;
-        for (const hit of indexedMessageMatches(text, query)) {
+        for (const hit of indexedMessageMatches(text, query, options)) {
           yield {
             id: JSON.stringify([turnId, item.id, occurrence]),
             itemId: item.id,
@@ -4670,6 +4692,7 @@ export function installNavigator({
               openingItem: turn.items[0],
             }),
             indexedQuery: query,
+            matchOptions: options,
             occurrence: occurrence++,
             ...excerptForHit(text, hit),
             detail: item.type === "userMessage" ? "You" : "Codex",
@@ -4731,6 +4754,7 @@ export function installNavigator({
       current: client.sessionVisit(sourceThreadId, { allowOffline: true }),
       query: input.value,
       author: author.value,
+      matchOptions: messageOptions(),
       turn: messageTurn,
       selected: item,
       visibleMatches: localSearch && matches.length,
@@ -4804,7 +4828,7 @@ export function installNavigator({
         return null;
       }
       // A jump may load this item after its earlier occurrences were listed.
-      projected = { text, matches: savedMarkdownMatches(text, query), occurrence };
+      projected = { text, matches: savedMarkdownMatches(text, query, messageOptions()), occurrence };
       for (let i = 0; i < occurrence; i++)
         if (projected.matches.next().done) break;
       projectedItems.set(key, projected);
@@ -4837,6 +4861,7 @@ export function installNavigator({
     if (!cursor) messageHistory = client.state.turns;
     try {
       for (;;) {
+        const appliedOptions = messageOptions();
         page ??= await client.searchMessages(
           sourceThreadId,
           query,
@@ -4845,6 +4870,7 @@ export function installNavigator({
           undefined,
           messageTurn?.id,
           messageTurn?.cursor,
+          appliedOptions,
         );
         if (!current(n)) return;
         if (turnNeedsLoadedSearch())
@@ -4868,6 +4894,7 @@ export function installNavigator({
       }
       const rows = cursor ? matches : [];
       const appendFrom = rows.length;
+      const options = messageOptions();
       for (const hit of page.data) {
         const key = searchItemKey(hit);
         const occurrence = messageCounts.get(key) || 0;
@@ -4885,6 +4912,7 @@ export function installNavigator({
           rows.push({
             ...preview,
             indexedQuery: query,
+            matchOptions: options,
             id: JSON.stringify([cursor, rows.length]),
             itemId: hit.itemId,
             turnId: hit.turnId,
@@ -4907,6 +4935,10 @@ export function installNavigator({
       );
     } catch (error) {
       if (!current(n)) return;
+      if (error.unconfirmedMessageOptions) {
+        loadedResults(query, "This daemon cannot confirm these matching options. Searching loaded messages.");
+        return;
+      }
       if (cursor) {
         setMessagePage(
           page ? null : cursor,
@@ -6119,7 +6151,9 @@ export function installNavigator({
     const initialGroup = mode === "groups" ? filter : null;
     sourceAccount = client.state.catalogAccount;
     searchSort = "relevance";
-    byId("navigator-author").hidden = mode !== "messages";
+    byId("navigator-message-options").hidden = mode !== "messages";
+    matchCase.checked = Boolean(saved?.matchOptions?.caseSensitive);
+    wholeWords.checked = Boolean(saved?.matchOptions?.wholeWord);
     outcomeLabel.hidden = mode !== "outline";
     outcome.value = outline?.outcome ?? "";
     outlineButton.hidden = !canSwitchToOutline();
@@ -6329,7 +6363,7 @@ export function installNavigator({
     dialog.close();
     if (origin()) show("outline", "", query, { visit: origin });
   };
-  author.onchange = () => update();
+  author.onchange = matchCase.onchange = wholeWords.onchange = () => update();
   outcome.onchange = () => update();
   dateFilter.onclick = () => {
     dates.hidden = !dates.hidden;
