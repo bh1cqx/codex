@@ -637,10 +637,25 @@ mod thread_processor_behavior_tests {
             page_size: 1,
         };
         let search = |turns: &[Turn], params: &StoreSearchThreadOccurrencesParams| {
-            codex_thread_store::search_legacy_turn_occurrences(turns, params, |i| {
-                Ok(serialize_thread_turns_cursor(turns, i, true).unwrap())
-            })
+            let turn_cursor = |i| Ok(serialize_thread_turns_cursor(turns, i, true).unwrap());
+            let page =
+                codex_thread_store::search_legacy_turn_occurrences(turns, params, turn_cursor)?;
+            let counted =
+                codex_thread_store::count_legacy_turn_occurrences(turns, params, turn_cursor)?;
+            assert_eq!(counted.count, page.items.len());
+            assert_eq!(counted.next_cursor, page.next_cursor);
+            Ok::<_, ThreadStoreError>(page)
         };
+        let all = codex_thread_store::count_legacy_turn_occurrences(
+            &turns,
+            &StoreSearchThreadOccurrencesParams {
+                page_size: 5,
+                ..params.clone()
+            },
+            |_| panic!("a complete count needs no turn anchor"),
+        )?;
+        assert_eq!(all.count, 5);
+        assert!(all.next_cursor.is_none());
         let mut hits = Vec::new();
         loop {
             let page = search(&turns, &params)?;
