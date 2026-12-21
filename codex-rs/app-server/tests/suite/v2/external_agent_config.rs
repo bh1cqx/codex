@@ -613,6 +613,8 @@ source = {:?}
         .send_thread_list_request(ThreadListParams {
             updated_since: None,
             updated_before: None,
+            created_since: None,
+            created_before: None,
             git_branch: None,
             include_attached_threads: false,
             current_account_only: false,
@@ -2149,6 +2151,8 @@ env_key = "TEST_CATALOG_KEY""#
         .send_thread_list_request(ThreadListParams {
             updated_since: None,
             updated_before: None,
+            created_since: None,
+            created_before: None,
             git_branch: None,
             include_attached_threads: false,
             current_account_only: false,
@@ -2363,6 +2367,8 @@ required = true
         .send_thread_list_request(ThreadListParams {
             updated_since: None,
             updated_before: None,
+            created_since: None,
+            created_before: None,
             git_branch: None,
             include_attached_threads: false,
             current_account_only: false,
@@ -2457,6 +2463,8 @@ async fn external_agent_config_import_accepts_detected_session_payload_after_res
         .send_thread_list_request(ThreadListParams {
             updated_since: None,
             updated_before: None,
+            created_since: None,
+            created_before: None,
             git_branch: None,
             include_attached_threads: false,
             current_account_only: false,
@@ -2548,6 +2556,8 @@ async fn external_agent_config_import_skips_already_imported_session_versions() 
         .send_thread_list_request(ThreadListParams {
             updated_since: None,
             updated_before: None,
+            created_since: None,
+            created_before: None,
             git_branch: None,
             include_attached_threads: false,
             current_account_only: false,
@@ -2682,6 +2692,8 @@ async fn external_agent_config_import_returns_before_background_session_import_f
         .send_thread_list_request(ThreadListParams {
             updated_since: None,
             updated_before: None,
+            created_since: None,
+            created_before: None,
             git_branch: None,
             include_attached_threads: false,
             current_account_only: false,
@@ -2807,6 +2819,8 @@ async fn external_agent_config_import_compacts_huge_session_before_first_follow_
         .send_thread_list_request(ThreadListParams {
             updated_since: None,
             updated_before: None,
+            created_since: None,
+            created_before: None,
             git_branch: None,
             include_attached_threads: false,
             current_account_only: false,

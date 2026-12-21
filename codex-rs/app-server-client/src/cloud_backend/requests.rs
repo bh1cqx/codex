@@ -377,6 +377,8 @@ fn thread_list_query(params: protocol::ThreadListParams) -> Result<cloud::Thread
     if !matches!(sources, [] | [Cli, VsCode] | [VsCode, Cli])
         || params.cwd.is_some()
         || params.search_term.is_some()
+        || params.created_since.is_some()
+        || params.created_before.is_some()
         || (params.section_id.is_some()
             && (params.sort_key != Some(protocol::ThreadSortKey::SectionPosition)
                 || params.included_thread_ids.is_some()))

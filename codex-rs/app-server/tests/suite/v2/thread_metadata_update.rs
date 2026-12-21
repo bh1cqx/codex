@@ -90,6 +90,8 @@ async fn thread_section_move_pins_and_archives_before_first_turn() -> Result<()>
     let list_params = ThreadListParams {
         updated_since: None,
         updated_before: None,
+        created_since: None,
+        created_before: None,
         git_branch: None,
         include_attached_threads: false,
         current_account_only: false,
@@ -302,6 +304,8 @@ async fn thread_section_move_pins_and_unpins_with_filtered_recency_pagination() 
     let list_params = ThreadListParams {
         updated_since: None,
         updated_before: None,
+        created_since: None,
+        created_before: None,
         git_branch: None,
         include_attached_threads: false,
         current_account_only: false,
@@ -502,6 +506,8 @@ async fn thread_sections_preserve_server_owned_manual_order_across_moves_and_res
     let list_params = ThreadListParams {
         updated_since: None,
         updated_before: None,
+        created_since: None,
+        created_before: None,
         git_branch: None,
         include_attached_threads: false,
         current_account_only: false,

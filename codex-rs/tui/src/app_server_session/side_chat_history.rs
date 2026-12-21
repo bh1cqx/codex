@@ -184,6 +184,8 @@ impl AppServerSession {
         let query = ThreadListParams {
             updated_since: None,
             updated_before: None,
+            created_since: None,
+            created_before: None,
             git_branch: None,
             attached_to_thread_id: Some(parent.to_string()),
             include_attached_threads: false,
