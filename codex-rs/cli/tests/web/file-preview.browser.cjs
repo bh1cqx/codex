@@ -72,7 +72,7 @@ const turn = {
       id: "links",
       type: "agentMessage",
       phase: "final_answer",
-      text: "Read the [report guide](notes/guide.md), browse the [notes directory](notes/), or open the [published report](file:///sample/reports/unchanged.md). The [public guide](https://example.org/guide) explains the [monthly figures](notes/monthly.txt:30000-30001). See the [annual summary](notes/annual.md#Annual-Summary) and its [appendix](notes/annual.md#appendix).",
+      text: "Read the [report guide](notes/guide.md), browse the [notes directory](notes/), or open the [published report](file:///sample/reports/unchanged.md). The [public guide](https://example.org/guide) explains the [monthly figures](notes/monthly.txt:30000-30001). See the [annual summary](notes/annual.md#Annual-Summary) and its [appendix](notes/annual.md#appendix). Read the [coast section](notes/guide.md#coast-cafe\u0301).",
     },
   ],
 };
@@ -351,6 +351,13 @@ async function verify(browser, width, capture = async () => {}) {
       return pane.scrollTop > 0 && rect.top >= bounds.top - 1 && rect.bottom <= bounds.bottom + 1;
     }));
     page.off("request", recordBudget);
+    await page.goBack();
+    await dialog.waitFor({ state: "hidden" });
+    await open(transcript.getByRole("link", { name: "coast section" }));
+    await body.getByRole("heading", { name: "Coast café", exact: true }).waitFor();
+    await open(dialog.getByRole("button", { name: /Go to line.*heading/ }));
+    assert.equal(await dialog.getByRole("combobox", { name: "Heading" }).inputValue(), "coast-café");
+    await open(dialog.getByRole("button", { name: "Cancel", exact: true }));
     await page.goBack();
     await dialog.waitFor({ state: "hidden" });
     const internal = new URL(await local.getAttribute("href"), origin);
