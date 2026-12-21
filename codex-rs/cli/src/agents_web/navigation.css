@@ -710,6 +710,10 @@
     border-inline-start-color: Highlight;
   }
 }
+#navigator[aria-busy="true"] :is(#navigator-archive, #navigator-sort, #navigator-previous, #navigator-more) {
+  display: none;
+}
+
 #navigator-empty {
   margin: 8px;
   color: var(--muted);
