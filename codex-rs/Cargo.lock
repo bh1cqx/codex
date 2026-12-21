@@ -5479,6 +5479,7 @@ dependencies = [
  "codex-utils-path",
  "codex-utils-path-uri",
  "futures",
+ "icu_properties",
  "pretty_assertions",
  "pulldown-cmark",
  "serde",
