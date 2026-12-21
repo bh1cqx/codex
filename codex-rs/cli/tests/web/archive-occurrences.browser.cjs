@@ -147,6 +147,9 @@ async function verify(browser, phone) {
     ]);
     await expect(button("Previous match")).toBeDisabled();
     await expect(button("Export this turn")).toHaveCount(0);
+    await page.evaluate(() => Object.defineProperty(navigator, "clipboard", {
+      value: { writeText: async value => { window.copiedId = value; } },
+    }));
     const next = button("Next match"), prev = button("Previous match"), refresh = button("Search again");
     await expect(refresh).toBeHidden();
     if (phone) {
@@ -163,6 +166,8 @@ async function verify(browser, phone) {
     }
     await checkMatch(laterText, laterText.indexOf(needle), "Match 2");
     await expect(mark.locator("xpath=ancestor::article")).toHaveClass("archive-reply");
+    await use(button("Copy turn ID"));
+    assert.equal(await page.evaluate(() => window.copiedId), "reused");
     await use(next);
     await expect(preview.getByText(/Temporarily unavailable/)).toBeVisible();
     await expect(refresh).toBeVisible();
@@ -191,6 +196,7 @@ async function verify(browser, phone) {
     await expect(preview.getByText("Notes for attempt-a", { exact: true })).toBeVisible();
     await expect(preview.getByText("Notes for attempt-b", { exact: true })).toBeVisible();
     await expect(button("Export this turn")).toHaveCount(1);
+    await expect(button("Copy turn ID")).toHaveCount(3);
     await use(button("Back to matches"));
     await checkMatch(laterText, laterText.lastIndexOf(needle), "Match 3 of 4");
     assert.deepEqual(history, [null, "older"]);
