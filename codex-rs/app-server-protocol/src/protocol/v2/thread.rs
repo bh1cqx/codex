@@ -2191,6 +2191,10 @@ pub struct ThreadTurnsListParams {
     #[experimental("thread/turns/list.omitAudioData")]
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub omit_audio_data: bool,
+    /// Return `error: null` for each turn when `itemsView` is `notLoaded`. Defaults to false.
+    #[experimental("thread/turns/list.omitErrors")]
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub omit_errors: bool,
     /// Opaque cursor to pass to the next call to continue after the last turn.
     #[ts(optional = nullable)]
     pub cursor: Option<String>,
