@@ -11,7 +11,8 @@ async fn reconnected_turn_reads_verify_server_and_saved_thread() -> color_eyre::
     use codex_app_server_protocol::JSONRPCMessage;
     use codex_app_server_protocol::ThreadHistoryMode;
     use codex_protocol::ThreadId;
-    use futures::{SinkExt, StreamExt};
+    use futures::SinkExt;
+    use futures::StreamExt;
     use serde_json::json;
     use tokio_tungstenite::tungstenite::Message;
 
@@ -55,6 +56,19 @@ async fn reconnected_turn_reads_verify_server_and_saved_thread() -> color_eyre::
                                 "modelProvider":"test", "createdAt":1, "updatedAt":1, "status":{"type":"idle"},
                                 "cwd":std::env::current_dir()?, "cliVersion":"test", "source":"cli", "historyMode":mode, "turns":[]}})
                         }
+                        "thread/turns/list" => {
+                            assert!(valid);
+                            let params: codex_app_server_protocol::ThreadTurnsListParams =
+                                serde_json::from_value(call.params.expect("turn page params"))?;
+                            assert_eq!(params.thread_id, id.to_string());
+                            assert_eq!(params.cursor.as_deref(), Some("boundary"));
+                            assert_eq!(params.limit, Some(1));
+                            assert_eq!(params.sort_direction, Some(super::SortDirection::Asc));
+                            assert_eq!(params.items_view, Some(super::TurnItemsView::NotLoaded));
+                            assert!(params.omit_errors && params.error_filter.is_none());
+                            json!({"data":[{"id":"one"}],"itemsRevision":"r",
+                                   "nextCursor":"next","backwardsCursor":"anchor"})
+                        }
                         other => panic!("unexpected call: {other}"),
                     };
                     socket
@@ -62,7 +76,9 @@ async fn reconnected_turn_reads_verify_server_and_saved_thread() -> color_eyre::
                             json!({"id":call.id,"result":result}).to_string().into(),
                         ))
                         .await?;
-                    if call.method == "thread/read" {
+                    if call.method == "thread/turns/list"
+                        || (call.method == "thread/read" && !valid)
+                    {
                         break;
                     }
                 }
@@ -73,15 +89,25 @@ async fn reconnected_turn_reads_verify_server_and_saved_thread() -> color_eyre::
             crate::backend_id::BackendId::new(),
             crate::connect_remote_app_server(endpoint.clone()).await?,
             crate::app_server_session::ThreadParamsMode::Remote,
-        );
-        let client = crate::connect_remote_app_server(endpoint).await?;
-        assert_eq!(
-            session
-                .resume_saved_turn_read(client, id, ThreadHistoryMode::Paginated)
-                .await
-                .is_ok(),
-            valid
-        );
+        )
+        .with_saved_turn_target(crate::AppServerTarget::Remote { endpoint });
+        let result = session
+            .probe_oversized_turn::<serde_json::Value>(
+                id,
+                Some("boundary".into()),
+                super::SortDirection::Asc,
+                ThreadHistoryMode::Paginated,
+            )
+            .await;
+        if valid {
+            let page = result?.expect("reconnected turn header");
+            assert_eq!(page.data, vec![json!({"id":"one"})]);
+            assert_eq!(page.items_revision.as_deref(), Some("r"));
+            assert_eq!(page.next_cursor.as_deref(), Some("next"));
+            assert_eq!(page.backwards_cursor.as_deref(), Some("anchor"));
+        } else {
+            assert!(result.is_err());
+        }
         peer.await??;
     }
     Ok(())
