@@ -8281,6 +8281,53 @@ test("exact session IDs use scoped metadata from the named and interactive sourc
   assert.equal(client.catalogSearch, null);
 });
 
+test("a saved ID page preserves per-session results through source fallback and live changes", async (t) => {
+  const id = n => `abc70000-0000-4000-a000-${String(n).padStart(12, "0")}`;
+  const ids = Array.from({ length: 6 }, (_, i) => id(i));
+  const make = (id, extra = {}) => row(id, 1, { cwd: "/sample", source: "cli", ...extra });
+  let mode = "valid", release;
+  const { client, peer } = await fixture(t, (p, q) => {
+    if (q.method === "initialize") p.respond(q, { userAgent: "codex/0.174.0" });
+    else if (q.method === "thread/list" && q.params.includedThreadIds) {
+      assert.equal(q.params.currentAccountOnly, true);
+      assert.equal(q.params.archived, false);
+      assert.equal(q.params.limit, q.params.includedThreadIds.length);
+      if (mode === "foreign") p.respond(q, page([make(id(19))]));
+      else if (q.params.sourceKinds.length) p.respond(q, page([
+        make(ids[2], { ephemeral: true }), make(ids[4], { updatedAt: null }),
+        make(ids[0]), make(ids[5]),
+      ]));
+      else release = () => p.respond(q, page([make(ids[1], { source: { custom: "atlas" } })]));
+    } else return;
+    return true;
+  });
+  await until(() => client.state.catalogStatus === "ready");
+  const before = peer.messages.length;
+  const pending = client.findSessionIdPage(ids, () => true);
+  await until(() => release);
+  peer.notify("thread/name/updated", { threadId: ids[0], threadName: "New title" });
+  peer.notify("thread/archived", { threadId: ids[5] });
+  release();
+  const results = await pending;
+  const calls = peer.messages.slice(before).filter(q => q.params?.includedThreadIds);
+  assert.deepEqual(calls.map(q => q.params.includedThreadIds), [ids, [ids[1], ids[3]]]);
+  assert.equal(results.get(ids[0]).thread.name, "New title");
+  assert.equal(results.get(ids[1]).thread.id, ids[1]);
+  for (const i of [2, 3, 5]) assert.deepEqual(results.get(ids[i]), { status: "done", thread: null });
+  assert.deepEqual(results.get(ids[4]), { status: "retry", thread: null });
+  mode = "foreign";
+  for (const result of (await client.findSessionIdPage(ids, () => true)).values())
+    assert.deepEqual(result, { status: "unsupported", thread: null });
+  mode = "valid";
+  release = null;
+  let current = true;
+  const stale = client.findSessionIdPage(ids, () => current);
+  await until(() => release);
+  current = false;
+  release();
+  for (const result of (await stale).values()) assert.deepEqual(result, { status: "retry", thread: null });
+});
+
 test("ID lookup rejects unscoped, malformed and hidden results without opening them", async (t) => {
   const id = "abcdef00-0000-4000-8000-000000000002";
   const saved = row(id, 7, { cwd: "/canvas", source: "cli" });
