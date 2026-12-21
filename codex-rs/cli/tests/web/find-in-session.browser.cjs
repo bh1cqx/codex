@@ -258,12 +258,15 @@ async function check(browser, phone) {
     await p.locator("#message").fill("A second draft");
     await global();
     const before = resumeIds().length;
+    const catalogPages = calls.filter(q => q.method === "thread/search").length;
     await press(
       chooser
         .getByRole("button", { name: "Find matches in Paper notebook" })
         .first(),
     );
-    await chooser.getByText("No matching messages.", { exact: true }).waitFor();
+    await chooser.getByText("The session matched the catalog search. No visible message contains these words.").waitFor();
+    assert(await targetButton().isVisible());
+    assert.equal(calls.filter(q => q.method === "thread/search").length, catalogPages);
     assert.equal(resumeIds().length, before);
     assert.equal(occurrences().at(-1).params.threadId, first.id);
     await search.press("Escape");
@@ -466,7 +469,7 @@ async function check(browser, phone) {
       await press(targetButton());
       if (cancel === "occurrence-back")
         await chooser
-          .getByText("Searching conversation…", { exact: true })
+          .getByText(`Checking messages in ${target.name}…`, { exact: true })
           .waitFor();
       else
         await chooser
