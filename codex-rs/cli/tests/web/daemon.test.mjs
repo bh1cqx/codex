@@ -186,7 +186,7 @@ test("a saved tab checks its work again before closing for a managed update", as
       p.respond(q, page());
     } else return false;
     return true;
-  }, { singleThreadId: id, canRestart: () => allow });
+  }, { singleThreadId: id, restartUiBlocker: () => allow ? "" : "dialog" });
   await until(() => client.state.turns.length && !client.state.loadingThread);
   const check = (round) => {
     peer.notify("web/restart/check", { round });
@@ -218,6 +218,46 @@ test("a saved tab checks its work again before closing for a managed update", as
   close(3);
   assert.equal(peer.readyState, 1);
   close(6);
+  assert.equal(peer.readyState, 3);
+});
+
+test("an idle tab retries its latest managed update when the local blocker clears", async (t) => {
+  let blocker = "dialog";
+  const { client, peer } = await fixture(t, (p, q) => {
+    if (q.id === undefined || ["initialize", "web/preferences/get"].includes(q.method)) return;
+    p.respond(q, page());
+    return true;
+  }, { restartUiBlocker: () => blocker });
+  await until(() => client.state.catalogStatus === "ready");
+  const check = (round) => peer.notify("web/restart/check", { round });
+  const close = (round) => peer.notify("web/restart/close", { round });
+  const retries = () => peer.messages.filter(m => m.method === "web/restart/retry").map(m => m.params.round);
+  check(1);
+  assert.equal(client.state.restartWaiting, "dialog");
+  assert.equal(peer.messages.at(-1).params.ready, false);
+  check(2);
+  close(1);
+  blocker = "answer";
+  client.recheckRestart();
+  assert.equal(client.state.restartWaiting, "answer");
+  assert.deepEqual(retries(), []);
+  blocker = "";
+  client.recheckRestart();
+  client.recheckRestart();
+  assert.deepEqual(retries(), [2]);
+  check(3);
+  assert.equal(peer.messages.at(-1).params.ready, true);
+  blocker = "dialog";
+  close(3);
+  assert.equal(peer.readyState, 1);
+  assert.equal(client.state.restartWaiting, "dialog");
+  blocker = "";
+  client.recheckRestart();
+  assert.deepEqual(retries(), [2, 3]);
+  close(3);
+  assert.equal(peer.readyState, 1);
+  check(4);
+  close(4);
   assert.equal(peer.readyState, 3);
 });
 
@@ -254,7 +294,7 @@ test("a managed update keeps the approval recipient until the running turn settl
   assert.equal(check(1), false);
   close(1);
   assert.equal(peer.readyState, 1);
-  assert.equal(client.state.restartWaiting, true);
+  assert.equal(client.state.restartWaiting, "turn");
   peer.receive({ id: 19, method: "item/commandExecution/requestApproval",
     params: { threadId: id, turnId: running, itemId: "cmd", kind: "humanCommand", command: "echo tide" } });
   assert.equal(client.state.requests[0].id, 19);
@@ -273,7 +313,7 @@ test("a managed update keeps the approval recipient until the running turn settl
   assert.equal(check(2), true);
   close(2);
   assert.equal(peer.readyState, 3);
-  assert.equal(client.state.restartWaiting, false);
+  assert.equal(client.state.restartWaiting, "");
 });
 
 function projectFixture(t, version, respond) {

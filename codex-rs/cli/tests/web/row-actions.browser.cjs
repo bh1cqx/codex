@@ -7,7 +7,7 @@ const { chromium } = require("playwright");
 const assets = path.resolve(__dirname, "../../src/agents_web");
 const origin = "http://127.0.0.1:3001";
 
-function fixture(ids, onRequest, baseUrl = origin) {
+function fixture(ids, onRequest, baseUrl = origin, onNotification) {
   const threads = ids.map((id, i) => ({
     id,
     name: `Fixture ${i}`,
@@ -49,7 +49,10 @@ function fixture(ids, onRequest, baseUrl = origin) {
     await page.routeWebSocket("**/rpc", (peer) => {
       peer.onMessage((message) => {
         const { id, method, params, result: response } = JSON.parse(message);
-        if (id == null) return;
+        if (id == null) {
+          onNotification?.(method, params);
+          return;
+        }
         if (onRequest?.({ peer, id, method, params, response })) return;
         if (method.startsWith("web/tmux/")) {
           const reply = (response) =>
