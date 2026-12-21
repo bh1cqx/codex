@@ -35,6 +35,7 @@ pub(super) use realtime_stream::load_realtime_session;
 pub(super) use realtime_stream::load_realtime_session_head;
 pub use search::UserSearchEdit;
 pub use search::count_legacy_turn_occurrences;
+pub use search::count_legacy_turn_occurrences_in_order;
 pub(super) use search::count_thread_occurrences;
 pub use search::message_search_text;
 pub use search::search_excerpt_matches;
