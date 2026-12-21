@@ -1,11 +1,11 @@
 use std::borrow::Cow;
 use std::io::Write;
-use std::num::NonZeroUsize;
 use std::ops::ControlFlow;
 use std::time::SystemTime;
 
 use crate::InteractiveRemoteOptions;
 use crate::SessionArchiveConfigOverrides;
+use crate::history_output::HistoryOutputOptions;
 use anyhow::Context;
 use chrono::DateTime;
 use chrono::TimeDelta;
@@ -82,21 +82,8 @@ pub(crate) struct ListOptions {
     #[arg(long)]
     oldest_first: bool,
 
-    /// Maximum number of sessions to print (default: 25).
-    #[arg(long, value_name = "N", conflicts_with = "all")]
-    limit: Option<NonZeroUsize>,
-
-    /// List every matching session.
-    #[arg(long)]
-    all: bool,
-
-    /// Print the results as a JSON array.
-    #[arg(long)]
-    json: bool,
-
-    /// Write one JSON object per matching session as pages arrive.
-    #[arg(long, conflicts_with = "json")]
-    jsonl: bool,
+    #[command(flatten)]
+    output: HistoryOutputOptions,
 }
 
 pub(crate) async fn run(
@@ -104,7 +91,7 @@ pub(crate) async fn run(
     options: SessionArchiveCommandOptions,
 ) -> anyhow::Result<()> {
     let range = time_range(list.since, list.before, SystemTime::now())?;
-    let limit = (!list.all).then(|| list.limit.map_or(25, NonZeroUsize::get));
+    let limit = list.output.limit();
     let query = match list.contains {
         Some(text) => SavedSessionQuery::Content(text),
         None => SavedSessionQuery::Titles(list.search),
@@ -123,7 +110,7 @@ pub(crate) async fn run(
         sort_direction,
         sources: &list.sources,
     };
-    if list.jsonl {
+    if list.output.jsonl && !list.output.count {
         let stdout = std::io::stdout();
         return scope
             .visit(query, limit, options, |row| {
@@ -138,11 +125,20 @@ pub(crate) async fn run(
             .await
             .map_err(|err| anyhow::anyhow!("{err:#}"));
     }
-    let rows = scope
-        .collect(query, limit, options)
-        .await
-        .map_err(|err| anyhow::anyhow!("{err:#}"))?;
-    match write_rows(std::io::stdout().lock(), &rows, list.json, list.sort) {
+    let result = if list.output.count {
+        let count = scope
+            .count(query, limit, options)
+            .await
+            .map_err(|err| anyhow::anyhow!("{err:#}"))?;
+        write_json_line(std::io::stdout().lock(), &count)
+    } else {
+        let rows = scope
+            .collect(query, limit, options)
+            .await
+            .map_err(|err| anyhow::anyhow!("{err:#}"))?;
+        write_rows(std::io::stdout().lock(), &rows, list.output.json, list.sort)
+    };
+    match result {
         Err(error) if error.kind() == std::io::ErrorKind::BrokenPipe => Ok(()),
         result => Ok(result?),
     }
