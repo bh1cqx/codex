@@ -1973,14 +1973,22 @@ pub struct ThreadSearchOccurrencesParams {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[ts(optional = nullable)]
     pub turn_id: Option<String>,
-    /// Case-insensitive literal substring to find in visible user messages and both partial and
+    /// Literal substring to find in visible user messages and both partial and
     /// final assistant answers.
     pub search_term: String,
+    /// Match the original visible text with exact case. Omit or set to false for Unicode case folding.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub case_sensitive: Option<bool>,
+    /// Require both ends of a match to be adjacent to a boundary or a character outside Unicode ID_Continue.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub whole_word: Option<bool>,
     /// Restrict matches to this author. Omit to search both authors.
     #[serde(skip_serializing_if = "Option::is_none")]
     #[ts(optional = nullable)]
     pub role: Option<ThreadSearchRole>,
-    /// Opaque cursor for the same thread, turn scope, search term, role and direction.
+    /// Opaque cursor for the same thread, turn scope, search term, role, match options and direction.
     #[ts(optional = nullable)]
     pub cursor: Option<String>,
     /// Optional occurrence page size.
@@ -2021,6 +2029,14 @@ pub struct ThreadSearchOccurrence {
 #[serde(rename_all = "camelCase")]
 #[ts(export_to = "v2/")]
 pub struct ThreadSearchOccurrencesResponse {
+    /// True when the server applied case-sensitive matching.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub applied_case_sensitive: Option<bool>,
+    /// True when the server applied whole-word matching.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub applied_whole_word: Option<bool>,
     /// Exact turn ID the server filtered on, including when no occurrence matched.
     #[serde(skip_serializing_if = "Option::is_none")]
     #[ts(optional = nullable)]
@@ -2036,6 +2052,14 @@ pub struct ThreadSearchOccurrencesResponse {
 #[serde(rename_all = "camelCase")]
 #[ts(export_to = "v2/")]
 pub struct ThreadSearchOccurrencesCountResponse {
+    /// True when the server applied case-sensitive matching.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub applied_case_sensitive: Option<bool>,
+    /// True when the server applied whole-word matching.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub applied_whole_word: Option<bool>,
     /// Exact turn ID the server filtered on, including when no occurrence matched.
     #[serde(skip_serializing_if = "Option::is_none")]
     #[ts(optional = nullable)]
