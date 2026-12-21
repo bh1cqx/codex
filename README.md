@@ -391,6 +391,8 @@ In a terminal, the first column numbers matches starting at 1. Terminals with co
 
 Use `ccx sessions --cwd .` to list sessions saved in your current directory. The filter matches the directory itself and works with title and message searches. For example, `ccx sessions --cwd . --contains "retry limit"` searches saved conversations in that directory. With `--remote`, use a directory on the selected server.
 
+To list sessions created on April 1 UTC, run `ccx sessions --created-since 2025-04-01 --created-before 2025-04-02`. These bounds use the same date, timestamp, and lookback syntax as update bounds. To find older sessions with recent activity, combine them as in `ccx sessions --created-before 2025-04-01 --since 1h`.
+
 To find sessions updated during a UTC day, run `ccx sessions --since 2025-04-01 --before 2025-04-02`. Dates start at midnight UTC. Both options also accept timestamps with an offset, such as `2025-04-01T09:00:00-04:00`, or lookbacks, such as `ccx sessions --since 1h`. The range includes its start and excludes its end. You can use either bound alone or combine it with a directory, title, or message search.
 
 The current tool opens as it runs. Commands show highlighted shell input and live output. The running command’s output follows its newest line. Scroll up to read earlier lines and scroll back to the bottom to resume following. When the call ends, its details fold into a row with the outcome. Open or close a row yourself to keep that choice while updates arrive. Reasoning summaries, commands and file changes stay in conversation order. Consecutive activities share a summary with counts by kind, any failures and the latest activity.
