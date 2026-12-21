@@ -727,8 +727,15 @@ async function repeatedAttempts(browser) {
     await search.press("Enter");
     await checkFocus();
     const attemptId = await page.locator("#messages .message:focus").getAttribute("data-turn-id");
+    assert.notEqual(attemptId, "reused");
     const escapedId = await page.evaluate(id => CSS.escape(id), attemptId);
-    const action = page.locator(`.turn-recap[data-turn-id=${escapedId}]`).getByRole("button", { name: "Search this turn" });
+    const recap = page.locator(`.turn-recap[data-turn-id=${escapedId}]`);
+    await page.evaluate(() => Object.defineProperty(navigator, "clipboard", {
+      value: { writeText: async value => { window.copiedId = value; } },
+    }));
+    await recap.getByRole("button", { name: "Copy turn ID" }).click();
+    assert.equal(await page.evaluate(() => window.copiedId), "reused");
+    const action = recap.getByRole("button", { name: "Search this turn" });
     await action.click();
     await search.fill("Cobalt");
     await results.filter({ hasText: expected }).waitFor();
