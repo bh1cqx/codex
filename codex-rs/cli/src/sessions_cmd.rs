@@ -1,4 +1,6 @@
 use std::borrow::Cow;
+use std::cell::Cell;
+use std::io::IsTerminal;
 use std::io::Write;
 use std::ops::ControlFlow;
 use std::time::SystemTime;
@@ -21,6 +23,8 @@ use codex_tui::SavedSessionSort;
 use codex_tui::SavedSessionSource;
 use codex_tui::SessionArchiveCommandOptions;
 use codex_utils_cli::sanitize_terminal_text;
+use sha2::Digest;
+use sha2::Sha256;
 
 #[derive(Debug, Args)]
 #[command(mut_arg("worktree", |arg| arg.hide(true)))]
@@ -110,20 +114,41 @@ pub(crate) async fn run(
         sort_direction,
         sources: &list.sources,
     };
+    let stdout = std::io::stdout();
     if list.output.jsonl && !list.output.count {
-        let stdout = std::io::stdout();
         return scope
             .visit(query, limit, options, |row| {
-                match write_json_line(stdout.lock(), &row) {
-                    Ok(()) => Ok(ControlFlow::Continue(())),
-                    Err(error) if error.kind() == std::io::ErrorKind::BrokenPipe => {
-                        Ok(ControlFlow::Break(()))
-                    }
-                    Err(error) => Err(error),
-                }
+                stream_result(write_json_line(stdout.lock(), &row))
             })
             .await
             .map_err(|err| anyhow::anyhow!("{err:#}"));
+    }
+    if !list.output.json && !list.output.count && stdout.is_terminal() {
+        let mut table = SessionTable::new(list.sort);
+        let requested_retry = Cell::new(false);
+        scope
+            .visit_with_retry(
+                query,
+                limit,
+                options,
+                |row| {
+                    if requested_retry.replace(false) {
+                        table.restart();
+                    }
+                    stream_result(table.write(&mut stdout.lock(), &row))
+                },
+                || requested_retry.set(true),
+            )
+            .await
+            .map_err(|err| anyhow::anyhow!("{err:#}"))?;
+        anyhow::ensure!(
+            !requested_retry.get() && table.replay.is_none(),
+            "{CHANGED_SESSION_LIST}"
+        );
+        if table.shown == 0 {
+            let _ = stream_result(writeln!(stdout.lock(), "No matching sessions."))?;
+        }
+        return Ok(());
     }
     let result = if list.output.count {
         let count = scope
@@ -309,6 +334,65 @@ pub(super) fn write_json_line(
     out.flush()
 }
 
+const CHANGED_SESSION_LIST: &str =
+    "The saved session list changed while switching source filters. List the sessions again.";
+
+fn stream_result(result: std::io::Result<()>) -> std::io::Result<ControlFlow<()>> {
+    match result {
+        Ok(()) => Ok(ControlFlow::Continue(())),
+        Err(error) if error.kind() == std::io::ErrorKind::BrokenPipe => Ok(ControlFlow::Break(())),
+        Err(error) => Err(error),
+    }
+}
+
+struct SessionTable {
+    sort: SavedSessionSort,
+    shown: usize,
+    buffer: Vec<u8>,
+    prefix: Sha256,
+    replay: Option<(usize, Sha256)>,
+}
+
+impl SessionTable {
+    fn new(sort: SavedSessionSort) -> Self {
+        Self {
+            sort,
+            shown: 0,
+            buffer: Vec::new(),
+            prefix: Sha256::new(),
+            replay: None,
+        }
+    }
+
+    fn restart(&mut self) {
+        self.replay = Some((self.shown, Sha256::new()));
+    }
+
+    fn write(&mut self, out: &mut dyn Write, row: &SavedSessionRow) -> std::io::Result<()> {
+        self.buffer.clear();
+        let first = self
+            .replay
+            .as_ref()
+            .map_or(self.shown == 0, |(left, _)| *left == self.shown);
+        write_table_row(&mut self.buffer, row, self.sort, first)?;
+        if let Some((remaining, hash)) = &mut self.replay {
+            hash.update(&self.buffer);
+            *remaining -= 1;
+            if *remaining == 0 {
+                if hash.clone().finalize() != self.prefix.clone().finalize() {
+                    return Err(std::io::Error::other(CHANGED_SESSION_LIST));
+                }
+                self.replay = None;
+            }
+        } else {
+            self.prefix.update(&self.buffer);
+            self.shown += 1;
+            out.write_all(&self.buffer)?;
+        }
+        Ok(())
+    }
+}
+
 fn write_rows(
     mut out: impl Write,
     rows: &[SavedSessionRow],
@@ -321,42 +405,48 @@ fn write_rows(
     } else if rows.is_empty() {
         writeln!(out, "No matching sessions.")?;
     } else {
-        let has_snippets = rows.iter().any(|row| row.snippet.is_some());
-        let match_column = if has_snippets { "\tMATCH" } else { "" };
+        for (index, row) in rows.iter().enumerate() {
+            write_table_row(&mut out, row, sort, index == 0)?;
+        }
+    }
+    out.flush()
+}
+
+fn write_table_row(
+    out: &mut dyn Write,
+    row: &SavedSessionRow,
+    sort: SavedSessionSort,
+    first: bool,
+) -> std::io::Result<()> {
+    if first {
         let label = match sort {
             SavedSessionSort::Updated => "UPDATED",
             SavedSessionSort::Created => "CREATED",
         };
+        let match_column = if row.snippet.is_some() { "\tMATCH" } else { "" };
         writeln!(out, "ID\t{label} (UTC)\tTITLE\tDIRECTORY{match_column}")?;
-        for row in rows {
-            let timestamp = match sort {
-                SavedSessionSort::Updated => row.updated_at,
-                SavedSessionSort::Created => row.created_at,
-            };
-            let time = utc_timestamp(timestamp);
-            let title = row
-                .name
-                .as_deref()
-                .filter(|name| !name.trim().is_empty())
-                .unwrap_or(&row.preview);
-            write!(
-                out,
-                "{}\t{time}\t{}\t{}",
-                single_line(&row.id),
-                single_line(title),
-                single_line(&row.cwd)
-            )?;
-            if has_snippets {
-                write!(
-                    out,
-                    "\t{}",
-                    single_line(row.snippet.as_deref().unwrap_or_default())
-                )?;
-            }
-            writeln!(out)?;
-        }
     }
-    out.flush()
+    let timestamp = match sort {
+        SavedSessionSort::Updated => row.updated_at,
+        SavedSessionSort::Created => row.created_at,
+    };
+    let time = utc_timestamp(timestamp);
+    let title = row
+        .name
+        .as_deref()
+        .filter(|name| !name.trim().is_empty())
+        .unwrap_or(&row.preview);
+    write!(
+        out,
+        "{}\t{time}\t{}\t{}",
+        single_line(&row.id),
+        single_line(title),
+        single_line(&row.cwd)
+    )?;
+    if let Some(snippet) = &row.snippet {
+        write!(out, "\t{}", single_line(snippet))?;
+    }
+    writeln!(out)
 }
 
 #[cfg(test)]
@@ -364,6 +454,69 @@ mod tests {
     use super::*;
     use codex_app_server_protocol::SessionSource;
     use serde_json::json;
+
+    #[test]
+    fn replay_checks_visible_fields_and_ignores_an_unused_preview() -> anyhow::Result<()> {
+        let mut row = SavedSessionRow {
+            id: "first".into(),
+            name: Some("Title".into()),
+            preview: "unused".into(),
+            snippet: Some("matching text".into()),
+            created_at: 3,
+            updated_at: 4,
+            cwd: "/work".into(),
+            source: SessionSource::Cli,
+        };
+        let mut table = SessionTable::new(SavedSessionSort::Updated);
+        let mut output = Vec::new();
+        table.write(&mut output, &row)?;
+        let original = output.clone();
+        table.restart();
+        row.preview = "another preview".into();
+        row.created_at += 1;
+        table.write(&mut output, &row)?;
+        assert!(table.replay.is_none());
+        assert_eq!(output, original);
+        table.restart();
+        row.snippet = Some("changed text".into());
+        assert_eq!(
+            table.write(&mut output, &row).unwrap_err().to_string(),
+            CHANGED_SESSION_LIST
+        );
+        assert_eq!(output, original);
+        Ok(())
+    }
+
+    #[test]
+    fn streamed_table_matches_buffered_rows_with_one_header() -> anyhow::Result<()> {
+        let row = |id: &str, snippet: Option<String>| SavedSessionRow {
+            id: id.into(),
+            name: Some("Title".into()),
+            preview: "Preview".into(),
+            snippet,
+            created_at: 7,
+            updated_at: 9,
+            cwd: "/work".into(),
+            source: SessionSource::Cli,
+        };
+        for snippets in [false, true] {
+            let rows = [
+                row("first", snippets.then(|| "A\tB".into())),
+                row("second", snippets.then(String::new)),
+            ];
+            for sort in [SavedSessionSort::Updated, SavedSessionSort::Created] {
+                let mut streamed = Vec::new();
+                write_table_row(&mut streamed, &rows[0], sort, true)?;
+                assert_eq!(streamed.iter().filter(|&&b| b == b'\n').count(), 2);
+                write_table_row(&mut streamed, &rows[1], sort, false)?;
+                let mut buffered = Vec::new();
+                write_rows(&mut buffered, &rows, false, sort)?;
+                assert_eq!(streamed, buffered);
+                assert_eq!(String::from_utf8(streamed)?.matches("ID\t").count(), 1);
+            }
+        }
+        Ok(())
+    }
 
     #[test]
     fn update_bounds_respect_offsets_and_compare_fractions_before_rounding() {
