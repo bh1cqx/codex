@@ -45,12 +45,135 @@ fn error(code: i64, message: &str) -> JSONRPCErrorError {
 }
 
 #[tokio::test]
+async fn ignored_case_options_research_the_full_message_instead_of_filtering_snippets() -> Result<()>
+{
+    let (mut server, mut requests) = server();
+    let worker = tokio::spawn(async move {
+        for (cursor, next) in [(None, Some("more")), (Some("more"), None)] {
+            let request = requests.recv().await.unwrap();
+            let CloudOperation::Request(call) = request.operation else {
+                panic!("expected occurrence page")
+            };
+            let ClientRequest::ThreadSearchOccurrences { params, .. } = *call else {
+                panic!("wrong RPC")
+            };
+            assert_eq!(params.cursor.as_deref(), cursor);
+            assert_eq!(params.case_sensitive, Some(true));
+            assert!(params.whole_word.is_none());
+            let (start, end) = if cursor.is_none() { (0, 2) } else { (2, 4) };
+            request
+                .response
+                .send(Ok(Ok(json!({"data":[{
+                "turnId":"turn","itemId":"item","turnCursor":"physical","role":"user",
+                "snippet":"aAAa","snippetMatchRange":{"start":start,"end":end}
+            }],"nextCursor":next}))))
+                .unwrap();
+            if cursor.is_none() {
+                let body = requests.recv().await.unwrap();
+                let CloudOperation::Request(call) = body.operation else {
+                    panic!("expected message read")
+                };
+                let ClientRequest::ThreadItemsRead { params, .. } = *call else {
+                    panic!("expected item read")
+                };
+                assert_eq!(params.turn_id, "turn");
+                assert_eq!(params.item_ids, ["item"]);
+                body.response.send(Ok(Ok(json!({"data":[{
+                    "turnId":"turn","item":{"type":"userMessage","id":"item","content":[{"type":"text","text":"aAAa","text_elements":[]}]}
+                }]})))).unwrap();
+            }
+        }
+    });
+    let mut rows = Vec::new();
+    stream_pages(
+        &mut server,
+        "session",
+        "AA",
+        SavedOccurrenceFilter {
+            case_sensitive: true,
+            ..Default::default()
+        },
+        SortDirection::Asc,
+        4,
+        ThreadHistoryMode::Paginated,
+        |hit| {
+            rows.push(hit);
+            Ok(ControlFlow::Continue(()))
+        },
+    )
+    .await?;
+    worker.await?;
+    assert_eq!(rows.len(), 1);
+    assert_eq!(
+        rows[0].snippet_match_range,
+        ThreadSearchTextRange { start: 1, end: 3 }
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn confirmed_match_options_are_required_for_every_count_page() -> Result<()> {
+    let (mut server, mut requests) = server();
+    let worker = tokio::spawn(async move {
+        for cursor in [None, Some("continuation")] {
+            let request = requests.recv().await.unwrap();
+            let CloudOperation::Request(call) = request.operation else {
+                panic!("expected count")
+            };
+            let ClientRequest::ThreadSearchOccurrencesCount { params, .. } = *call else {
+                panic!("wrong count RPC")
+            };
+            assert_eq!(params.cursor.as_deref(), cursor);
+            assert_eq!(params.whole_word, Some(true));
+            let reply = if cursor.is_none() {
+                json!({"count":1,"nextCursor":"continuation","appliedWholeWord":true})
+            } else {
+                json!({"count":1,"nextCursor":null})
+            };
+            request.response.send(Ok(Ok(reply))).unwrap();
+        }
+        let request = requests.recv().await.unwrap();
+        let CloudOperation::Request(call) = request.operation else {
+            panic!("expected replay")
+        };
+        let ClientRequest::ThreadSearchOccurrences { params, .. } = *call else {
+            panic!("expected identifiable rows")
+        };
+        assert_eq!(params.cursor, None);
+        request
+            .response
+            .send(Ok(Ok(
+                json!({"data":[],"nextCursor":null,"appliedWholeWord":true}),
+            )))
+            .unwrap();
+    });
+    assert_eq!(
+        count_pages(
+            &mut server,
+            "session",
+            "word",
+            SavedOccurrenceFilter {
+                whole_word: true,
+                ..Default::default()
+            },
+            3,
+            ThreadHistoryMode::Paginated
+        )
+        .await?,
+        0
+    );
+    worker.await?;
+    Ok(())
+}
+
+#[tokio::test]
 async fn an_unconfirmed_turn_count_restarts_and_filters_raw_pages() -> Result<()> {
     let (mut server, mut requests) = server();
     let wanted = " Turn 42 ";
     let filter = SavedOccurrenceFilter {
         role: Some(ThreadSearchRole::Assistant),
         turn_id: Some(wanted),
+        ..SavedOccurrenceFilter::default()
     };
     let worker = tokio::spawn(async move {
         let count = requests.recv().await.unwrap();
@@ -120,6 +243,7 @@ async fn a_confirmed_turn_page_rejects_foreign_rows_before_writing() -> Result<(
         SavedOccurrenceFilter {
             turn_id: Some("opaque turn"),
             role: None,
+            ..SavedOccurrenceFilter::default()
         },
         SortDirection::Asc,
         2,
