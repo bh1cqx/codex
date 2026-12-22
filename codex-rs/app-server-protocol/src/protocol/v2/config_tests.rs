@@ -1,6 +1,7 @@
 use super::BrowserUseRequirements;
 use super::ConfigReadParams;
 use super::RequestHeader;
+use super::ToolsV2;
 use pretty_assertions::assert_eq;
 use serde_json::json;
 
@@ -13,6 +14,22 @@ fn config_read_accepts_null_origins_option_from_python() {
     let omitted: ConfigReadParams =
         serde_json::from_value(json!({ "includeLayers": true })).unwrap();
     assert_eq!(params, omitted);
+}
+
+#[test]
+fn tools_v2_preserves_optional_history_and_notes_preferences() {
+    for wire in [
+        json!({"web_search": null}),
+        json!({"web_search": null, "history": false}),
+        json!({"web_search": null, "notes": {}}),
+        json!({"web_search": null, "notes": {"enabled": true}}),
+        json!({"web_search": null, "notes": {"recent": "none"}}),
+        json!({"web_search": null, "notes": {"recent": "names"}}),
+        json!({"web_search": null, "notes": {"enabled": false, "recent": "content"}}),
+    ] {
+        let tools: ToolsV2 = serde_json::from_value(wire.clone()).unwrap();
+        assert_eq!(serde_json::to_value(tools).unwrap(), wire);
+    }
 }
 
 #[test]
