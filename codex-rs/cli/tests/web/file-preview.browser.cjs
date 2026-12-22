@@ -17,6 +17,9 @@ const longFile = `${folder}/monthly.txt`;
 const annualGuide = `${folder}/annual.md`;
 const fieldsGuide = `${folder}/fields.md`;
 const reportJson = `${folder}/report.json`;
+const reportLines = `${folder}/report.NDJSON`;
+const firstSample = '  {"coast":-0, "coast":9.900e+12} \r\n';
+const secondSample = '\t{"note":"coast coast"}\n';
 const budgetedFiles = new Set([longFile, annualGuide, fieldsGuide]);
 function longReport(intro, excerptEnd, remainder) {
   const paragraph = "The sample count varied across the region. ".repeat(32) + "\n\n";
@@ -46,6 +49,7 @@ const texts = new Map([
     ),
   ],
   [fieldsGuide, longReport("# Regional fields\n\n", "\n\n## Fields | Totals\n--", "-|---\nArea | 12\n")],
+  [reportLines, firstSample + "\r\n" + secondSample + firstSample + '"coast"'],
   [reportJson, '{"total":9007199254740993,"total":1.20e1000,"values":["total",{},[]]}'],
   [truncatedFile, "Complete first line\nPartial last line"],
   [outside, "Published\n**report**\n===\n\nThe recorded sample has **20 rows**.\n\n---"],
@@ -1140,6 +1144,24 @@ async function verify(browser, width, capture = async () => {}) {
     await open(detached.getByRole("button", { name: "Formatted", exact: true }));
     assert.equal(await jsonScope.inputValue(), "");
     await open(detached.getByRole("button", { name: "Close find" }));
+    const linesUrl = new URL(jsonUrl);
+    linesUrl.searchParams.set("file", reportLines);
+    await detached.goto(linesUrl.href);
+    await jsonText.waitFor();
+    await open(detached.getByRole("button", { name: "Find in file", exact: true }));
+    const records = detached.getByRole("button", { name: "Download matching records", exact: true });
+    assert(await records.isDisabled());
+    await jsonQuery.fill("coast");
+    await download(detached, () => open(records), "report-matches.NDJSON",
+      firstSample + secondSample + firstSample + '"coast"');
+    await jsonScope.selectOption({ label: "Property names" });
+    await download(detached, () => open(records), "report-matches.NDJSON", firstSample + firstSample);
+    await jsonScope.selectOption({ label: "Values" });
+    await download(detached, () => open(records), "report-matches.NDJSON", secondSample + '"coast"');
+    await jsonQuery.fill("absent");
+    assert(await records.isDisabled());
+    await open(detached.getByRole("button", { name: "Source", exact: true }));
+    assert(await records.isHidden());
     jsonUrl.searchParams.set("line", "1");
     jsonUrl.searchParams.set("column", "3");
     await detached.goto(jsonUrl.href);
