@@ -27,11 +27,30 @@ pub(super) async fn run(cli: Cli, endpoint: RemoteAppServerEndpoint) -> anyhow::
             && !cli.auto_review
             && !cli.dangerously_bypass_approvals_and_sandbox
             && !cli.bypass_hook_trust
-            && cli.cwd.is_none()
             && !cli.worktree
             && cli.add_dir.is_empty(),
-        "--remote supports prompt, resume by UUID, model, reasoning effort, and output options; configure other agent settings on the server"
+        "--remote supports prompt, resume by UUID, model, reasoning effort, output options, and --cd for new threads on a Unix socket; configure other agent settings on the server"
     );
+    let cwd = if let Some(path) = cli.cwd.as_deref() {
+        anyhow::ensure!(
+            cli.command.is_none() && matches!(endpoint, RemoteAppServerEndpoint::UnixSocket { .. }),
+            "--remote --cd requires a new thread on a local Unix socket"
+        );
+        let path = canonicalize_existing_preserving_symlinks(path)
+            .with_context(|| format!("resolve --cd {}", path.display()))?;
+        anyhow::ensure!(path.is_dir(), "--cd is not a directory: {}", path.display());
+        anyhow::ensure!(
+            cli.skip_git_repo_check || get_git_repo_root(&path).is_some(),
+            "Not inside a trusted directory and --skip-git-repo-check was not specified."
+        );
+        Some(
+            path.into_os_string()
+                .into_string()
+                .map_err(|_| anyhow::anyhow!("--cd must be a UTF-8 path for the app server"))?,
+        )
+    } else {
+        None
+    };
     let mut model = None;
     let mut effort = None;
     for (key, value) in cli
@@ -69,20 +88,46 @@ pub(super) async fn run(cli: Cli, endpoint: RemoteAppServerEndpoint) -> anyhow::
         cli.last_message_file,
         cli.json,
     )?;
-    let client = AppServerClient::Remote(
-        RemoteAppServerClient::connect(RemoteAppServerConnectArgs {
-            required_human_approval: false,
-            endpoint,
-            client_name: "codex_exec".into(),
-            client_version: env!("CARGO_PKG_VERSION").into(),
-            experimental_api: true,
-            mcp_server_openai_form_elicitation: false,
-            opt_out_notification_methods: Vec::new(),
-            channel_capacity: DEFAULT_IN_PROCESS_CHANNEL_CAPACITY,
-        })
-        .await?,
+    let client = RemoteAppServerClient::connect(RemoteAppServerConnectArgs {
+        required_human_approval: false,
+        endpoint,
+        client_name: "codex_exec".into(),
+        client_version: env!("CARGO_PKG_VERSION").into(),
+        experimental_api: true,
+        mcp_server_openai_form_elicitation: false,
+        opt_out_notification_methods: Vec::new(),
+        channel_capacity: DEFAULT_IN_PROCESS_CHANNEL_CAPACITY,
+    })
+    .await?;
+    if cwd.is_some() {
+        require_guarded_thread_start(client.server_version())?;
+    }
+    let params = ThreadStartParams {
+        model,
+        disable_implicit_project_trust: cwd.is_some(),
+        cwd,
+        ..Default::default()
+    };
+    run_turn(
+        AppServerClient::Remote(client),
+        turn,
+        params,
+        effort,
+        /*environment*/ None,
+    )
+    .await
+}
+
+fn require_guarded_thread_start(server_version: Option<&str>) -> anyhow::Result<()> {
+    // Older daemons ignore disableImplicitProjectTrust and can persist new trust.
+    let minimum = semver::Version::parse("0.180.0-alpha.15")?;
+    anyhow::ensure!(
+        server_version
+            .and_then(|version| semver::Version::parse(version).ok())
+            .is_some_and(|version| version >= minimum),
+        "--remote --cd requires app server {minimum} or later to preserve project trust"
     );
-    run_turn(client, turn, model, effort, /*environment*/ None).await
+    Ok(())
 }
 
 pub(super) fn validate_cloud(cli: &Cli) -> anyhow::Result<()> {
@@ -145,7 +190,11 @@ pub(super) async fn run_cloud(
         }
         None => None,
     };
-    run_turn(client, turn, model, effort, environment).await
+    let params = ThreadStartParams {
+        model,
+        ..Default::default()
+    };
+    run_turn(client, turn, params, effort, environment).await
 }
 
 pub(super) struct PreparedTurn {
@@ -233,7 +282,7 @@ pub(super) fn prepare(
 async fn run_turn(
     client: AppServerClient,
     turn: PreparedTurn,
-    model: Option<String>,
+    params: ThreadStartParams,
     effort: Option<codex_protocol::openai_models::ReasoningEffort>,
     environment: Option<EnvironmentSelection>,
 ) -> anyhow::Result<()> {
@@ -244,6 +293,7 @@ async fn run_turn(
         bound_output,
     } = turn;
     let is_cloud = matches!(client, AppServerClient::Cloud(_));
+    let model = params.model.clone();
     let mut ids = RequestIdSequencer::new();
     let (thread, policy, reviewer) = if let Some(thread_id) = session_id {
         let response = client
@@ -263,10 +313,7 @@ async fn run_turn(
         )
     } else {
         let request_id = ids.next();
-        let params = ThreadStartParams {
-            model: model.clone(),
-            ..Default::default()
-        };
+        let expected_cwd = params.cwd.clone();
         let started: ThreadStartResponse = match environment {
             Some(environment) => {
                 client
@@ -280,6 +327,13 @@ async fn run_turn(
                     .await?
             }
         };
+        if let Some(expected) = expected_cwd {
+            anyhow::ensure!(
+                started.cwd.as_str() == expected,
+                "app server returned working directory {} for --cd {expected}",
+                started.cwd.as_str()
+            );
+        }
         (
             started.thread,
             started.approval_policy,
