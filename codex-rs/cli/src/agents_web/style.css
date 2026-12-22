@@ -1333,6 +1333,7 @@ kbd {
   outline-offset: -3px;
 }
 .session-face {
+  display: block;
   position: relative;
   background: var(--surface);
 }
