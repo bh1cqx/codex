@@ -147,23 +147,46 @@ test("a recent catalog pages interactive, exec and agent sessions together", asy
   }
 });
 
-test("a cutoff within one recency second keeps the previous cross-source tie order", async (t) => {
-  const rows = Array.from({length: 28}, (_, i) => projectRow(i + 1, i < 23 ? 100 - i : 1,
-    {source: i < 25 ? "cli" : "exec"}));
-  const kinds = [];
+test("a cutoff within one second finishes the same source query before breaking ties", async (t) => {
+  const rows = Array.from({length: 129}, (_, i) => projectRow(i + 1, i < 23 ? 100 - i : i < 127 ? 2 : 1,
+    {source: i === 0 ? {custom: "atlas"} : i < 25 ? "cli" : "exec"}));
+  const cursors = [];
   const {client} = await fixture(t, (peer, q) => {
     if (q.method === "initialize") peer.respond(q, {userAgent: "codex/0.181.0"});
     else if (q.method === "thread/list" && q.params.sortKey === "recency_at" && !q.params.sectionId) {
-      const group = q.params.sourceKinds;
-      kinds.push(group);
-      const data = group.includes("interactive") ? rows : rows.filter(r => r.source === (group.length ? "exec" : "cli"));
-      peer.respond(q, page(data.slice(0, q.params.limit), data.length > q.params.limit ? "more" : null));
+      const {sourceKinds, cursor, limit} = q.params;
+      assert.deepEqual(sourceKinds, ["interactive", "exec", "appServer", "subAgent"]);
+      cursors.push(cursor);
+      const offset = Number(cursor);
+      peer.respond(q, page(rows.slice(offset, offset + limit), offset + limit < rows.length ? String(offset + limit) : null));
     } else return;
     return true;
   });
   await until(() => client.state.catalogStatus === "ready");
-  assert.deepEqual(kinds, [["interactive", "exec", "appServer", "subAgent"], [], ["exec", "appServer", "subAgent"]]);
-  assert.deepEqual(client.state.threads.map(r => r.id), [...rows.slice(0, 23), rows[27], rows[26]].map(r => r.id));
+  assert.deepEqual(cursors, [null, "26", "51", "76", "101", "126"]);
+  assert.deepEqual(client.state.threads.map(r => r.id), [...rows.slice(0, 23), rows[126], rows[125]].map(r => r.id));
+});
+
+test("a loaded session outside the combined page keeps catalog membership and side links", async (t) => {
+  const rows = Array.from({length: 26}, (_, i) => projectRow(i + 1, 100 - i));
+  const loaded = projectRow(27, 1, {source: "exec"});
+  const {client, peer} = await fixture(t, (p, q) => {
+    if (q.method === "initialize") p.respond(q, {userAgent: "codex/0.181.0"});
+    else if (q.method === "thread/loaded/list") p.respond(q, page([loaded.id]));
+    else if (q.method === "thread/list" && q.params.includedThreadIds) {
+      assert.equal(q.params.currentAccountOnly, true);
+      assert.deepEqual(q.params.includedThreadIds, [loaded.id]);
+      p.respond(q, {...page([loaded]), readStates: {}});
+    } else if (q.method === "thread/list" && q.params.sortKey === "recency_at" && !q.params.sectionId)
+      p.respond(q, page(rows, "older"));
+    else if (q.method === "web/sideConversation/recent") p.respond(q, {chats: []});
+    else return;
+    return true;
+  });
+  await until(() => client.state.catalogStatus === "ready");
+  assert.equal(client.catalogSessionById(loaded.id)?.id, loaded.id);
+  assert(peer.messages.some(q => q.method === "web/sideConversation/recent" && q.params.threadIds.includes(loaded.id)));
+  assert(!peer.messages.some(q => q.method === "thread/read" && q.params.threadId === loaded.id));
 });
 
 test("a daemon rejecting the interactive group uses split catalog pages for the connection", async (t) => {
@@ -208,7 +231,7 @@ test("combined creation pages use exact timestamps and legacy pages retain their
   exact = false;
   await client.refresh();
   assert.deepEqual(client.state.threads.map(row => row.id), [a.id, b.id]);
-  assert.deepEqual(groups.slice(1), [["interactive", "exec", "appServer", "subAgent"], [], ["exec", "appServer", "subAgent"]]);
+  assert.deepEqual(groups.slice(1), [["interactive", "exec", "appServer", "subAgent"]]);
 });
 
 test("network recovery starts one attempt and retains the timer if that attempt fails", async (t) => {
