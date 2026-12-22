@@ -1031,6 +1031,13 @@ client_request_definitions! {
         serialization: None,
         response: v2::ThreadTurnsListIdsResponse,
     },
+    #[experimental("thread/turns/countByStatus")]
+    /// Count matching saved turn attempts by their current public outcome.
+    ThreadTurnsCountByStatus => "thread/turns/countByStatus" {
+        params: v2::ThreadTurnsCountByStatusParams,
+        serialization: None,
+        response: v2::ThreadTurnsCountByStatusResponse,
+    },
     #[experimental("thread/turns/messages")]
     ThreadTurnsMessages => "thread/turns/messages" {
         params: v2::ThreadTurnsMessagesParams,
