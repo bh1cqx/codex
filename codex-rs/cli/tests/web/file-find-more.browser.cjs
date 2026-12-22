@@ -7,7 +7,7 @@ const initial = 128 * 1024, maximum = 1024 * 1024;
 const passage = "The field team followed the marked trail.\n";
 const prefix = "Station west\nStation east\nwaypoint WaypointExtra\n"
   .padEnd(initial - 4, passage) + " Way";
-const text = (prefix + "point\nStation north\n").padEnd(maximum + 10, passage);
+const text = (prefix + "point Waypoint\nStation north\n").padEnd(maximum + 10, passage);
 const id = "00000000-0000-4000-8000-000000000076";
 
 async function verify(browser, mobile) {
@@ -50,6 +50,7 @@ async function verify(browser, mobile) {
     const query = form.locator("#file-preview-query"), more = form.getByRole("button", { name: "Search more", exact: true });
     const counter = form.locator("#file-preview-find-count");
     const matchCase = form.getByLabel("Match case"), wholeWords = form.getByLabel("Whole words");
+    const perLine = form.getByRole("checkbox", { name: "One match per line" });
     await page.goto(`${origin}/?thread=${id}#token=fixture`);
     await page.locator('#connection[data-state="connected"]').waitFor({ state: "attached" });
     async function open(name) {
@@ -77,7 +78,8 @@ async function verify(browser, mobile) {
     await query.fill("Waypoint");
     await matchCase.check();
     await wholeWords.check();
-    await counter.filter({ hasText: /^No matches in preview$/ }).waitFor();
+    await perLine.check();
+    await counter.filter({ hasText: /^No matching lines in preview$/ }).waitFor();
     assert.deepEqual(reads, [initial]);
     if (mobile) {
       await page.setViewportSize({ width: 568, height: 320 });
@@ -96,7 +98,7 @@ async function verify(browser, mobile) {
       assert(await more.evaluate(el => el === document.activeElement));
       await more.press("Enter");
     }
-    await counter.filter({ hasText: /^1 of 1 in preview$/ }).waitFor();
+    await counter.filter({ hasText: /^1 of 1 line in preview$/ }).waitFor();
     await page.waitForFunction(() => {
       const [range] = CSS.highlights.get("file-preview-find") || [];
       if (range?.toString() !== "Waypoint") return false;
@@ -110,7 +112,7 @@ async function verify(browser, mobile) {
     assert.equal(await panel.locator("#file-preview-notice-text").textContent(),
       "Showing the first 1.0 MiB. Download the file to read it all.");
     assert.equal(await query.inputValue(), "Waypoint");
-    assert(await matchCase.isChecked() && await wholeWords.isChecked());
+    assert(await matchCase.isChecked() && await wholeWords.isChecked() && await perLine.isChecked());
     assert(await more.isHidden() || await more.isDisabled());
 
     if (mobile) await page.setViewportSize({ width: 320, height: 800 });
