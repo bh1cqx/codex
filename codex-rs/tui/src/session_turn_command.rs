@@ -6,7 +6,6 @@ use std::ops::ControlFlow;
 
 use crate::app_server_session::AppServerSession;
 use crate::app_server_session::TurnPageQuery;
-use crate::app_server_session::is_method_not_found;
 use crate::named_session_lookup::read_saved_session;
 use crate::session_archive_commands::SessionArchiveCommandOptions;
 use crate::session_archive_commands::SessionCommand;
@@ -724,7 +723,7 @@ pub(super) async fn read_pages<E: HeaderError>(
                     && cursor.is_none()
                     && error
                         .downcast_ref::<TypedRequestError>()
-                        .is_some_and(is_method_not_found) =>
+                        .is_some_and(compact_method_unavailable) =>
             {
                 return Ok(TurnRead::LegacySnapshot);
             }
