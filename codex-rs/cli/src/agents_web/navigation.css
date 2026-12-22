@@ -613,6 +613,9 @@
   flex-wrap: wrap;
   gap: 8px;
 }
+.archive-turn-actions .turn-action {
+  margin-inline-start: auto;
+}
 .archive-turn time,
 #archive-preview-status,
 #archive-preview-restore-error {
