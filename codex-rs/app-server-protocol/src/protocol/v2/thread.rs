@@ -1790,6 +1790,10 @@ pub struct ThreadSearchParams {
     /// Optional sort direction; defaults to descending (newest first).
     #[ts(optional = nullable)]
     pub sort_direction: Option<SortDirection>,
+    /// Match these exact model provider IDs. Omitted or empty includes every provider.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub model_providers: Option<Vec<String>>,
     /// Optional source filter; when set, only sessions from these source kinds
     /// are returned. When omitted or empty, defaults to interactive sources.
     #[ts(optional = nullable)]
@@ -1865,6 +1869,10 @@ pub enum SortDirection {
 #[serde(rename_all = "camelCase")]
 #[ts(export_to = "v2/")]
 pub struct ThreadListResponse {
+    /// True when this page applied the requested nonempty provider filter.
+    #[experimental("thread/list.modelProviderFilterApplied")]
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub model_provider_filter_applied: bool,
     pub data: Vec<Thread>,
     /// Millisecond creation times keyed by thread ID, for merging creation-ordered pages.
     #[experimental("thread/list.creationTimesMs")]
@@ -1890,6 +1898,9 @@ pub struct ThreadListResponse {
 #[serde(rename_all = "camelCase")]
 #[ts(export_to = "v2/")]
 pub struct ThreadSavedIdsResponse {
+    /// True when this page applied the requested nonempty provider filter.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub model_provider_filter_applied: bool,
     /// IDs in catalog order. A page of excluded children or sources can have no IDs.
     pub ids: Vec<String>,
     /// Continue after the underlying catalog page, even if `ids` is empty.
@@ -1908,6 +1919,9 @@ pub struct ThreadSearchResult {
 #[serde(rename_all = "camelCase")]
 #[ts(export_to = "v2/")]
 pub struct ThreadSearchResponse {
+    /// True when this page applied the requested nonempty provider filter.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub model_provider_filter_applied: bool,
     /// True when the server applied the requested working-directory filter.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub cwd_filter_applied: bool,
