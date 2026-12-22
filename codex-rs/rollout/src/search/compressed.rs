@@ -63,8 +63,8 @@ pub(super) async fn scan_compressed_paths(
         let mut progress = progress.clone();
         let mut matcher = RolloutSnippetMatcher::new(search_term);
         for path in paths {
-            match matcher.first_match(path).await {
-                Ok(Some(_)) => {
+            match matcher.contains_match(path).await {
+                Ok(true) => {
                     let logical_path = compression::plain_rollout_path(path);
                     report_candidate(
                         &mut progress,
@@ -74,7 +74,7 @@ pub(super) async fn scan_compressed_paths(
                     );
                     matches.insert(logical_path);
                 }
-                Ok(None) => {}
+                Ok(false) => {}
                 Err(err) => {
                     tracing::warn!(path = %path.display(), %err, "Failed to search compressed rollout")
                 }
