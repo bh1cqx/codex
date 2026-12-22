@@ -5012,8 +5012,10 @@ export function createAgentClient({
       let page;
       try {
         const remaining = readLimit - rows.length;
+        // Check a short tie first, then take full native pages through a long tie.
+        const pageSize = remaining > 0 ? Math.min(100, remaining) : remaining === 0 ? THREAD_PAGE : 100;
         page = await catalogPage(
-          sourceKinds, remaining > 0 ? Math.min(100, remaining) : THREAD_PAGE, cursor,
+          sourceKinds, pageSize, cursor,
           pinned ? { sectionId: pinnedSectionId, sortKey: "section_position", sortDirection: "asc" } : sort,
         );
       } catch (error) {
