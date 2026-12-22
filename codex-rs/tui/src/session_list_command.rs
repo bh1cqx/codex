@@ -24,6 +24,7 @@ use codex_app_server_protocol::ThreadSavedCountResponse;
 use codex_app_server_protocol::ThreadSavedIdsResponse;
 use codex_app_server_protocol::ThreadSearchParams;
 use codex_app_server_protocol::ThreadSearchResponse;
+use codex_app_server_protocol::ThreadSearchRole;
 use codex_app_server_protocol::ThreadSearchSortKey;
 use codex_app_server_protocol::ThreadSortKey;
 use codex_app_server_protocol::ThreadSourceKind;
@@ -189,6 +190,16 @@ pub async fn run_session_content_search_command_with_range(
 pub enum SavedSessionQuery {
     Titles(Option<String>),
     Content(String),
+    ContentByRole(String, ThreadSearchRole),
+}
+
+impl SavedSessionQuery {
+    fn role(&self) -> Option<ThreadSearchRole> {
+        match self {
+            Self::ContentByRole(_, role) => Some(*role),
+            _ => None,
+        }
+    }
 }
 
 /// Root session sources accepted by the saved-session command.
@@ -551,7 +562,8 @@ async fn read_saved_sessions(
     options: SessionArchiveCommandOptions,
     output: &mut impl SessionOutput,
 ) -> Result<()> {
-    if let SavedSessionQuery::Content(search) = &query {
+    if let SavedSessionQuery::Content(search) | SavedSessionQuery::ContentByRole(search, _) = &query
+    {
         ensure!(
             !search.trim().is_empty(),
             "Provide text to search in saved conversations."
@@ -692,8 +704,10 @@ fn rejects_session_filter(
     error: &color_eyre::Report,
     scope: &SavedSessionScope<'_>,
     kinds: &[ThreadSourceKind],
+    role: Option<ThreadSearchRole>,
 ) -> bool {
-    (kinds.contains(&ThreadSourceKind::Interactive) && rejects_interactive_source(error))
+    (role.is_some() && rejects_field(error, "role"))
+        || (kinds.contains(&ThreadSourceKind::Interactive) && rejects_interactive_source(error))
         || rejects_range(error, scope.range.since, scope.range.before)
         || (scope.created.since.is_some() && rejects_field(error, "createdSince"))
         || (scope.created.before.is_some() && rejects_field(error, "createdBefore"))
@@ -718,10 +732,12 @@ async fn native_saved_count(
             request_id,
             params: list_params(scope, kinds, title.clone(), None, wire_limit),
         },
-        SavedSessionQuery::Content(term) => ClientRequest::ThreadSearchSavedCount {
-            request_id,
-            params: search_params(scope, kinds, term, None, wire_limit),
-        },
+        SavedSessionQuery::Content(term) | SavedSessionQuery::ContentByRole(term, _) => {
+            ClientRequest::ThreadSearchSavedCount {
+                request_id,
+                params: search_params(scope, kinds, term, query.role(), None, wire_limit),
+            }
+        }
     };
     let response = match server
         .request_handle()
@@ -732,12 +748,15 @@ async fn native_saved_count(
         Err(error) if compact_method_unavailable(&error) => return Ok(None),
         Err(error) => {
             let error = color_eyre::Report::new(error);
-            if rejects_session_filter(&error, scope, kinds) {
+            if rejects_session_filter(&error, scope, kinds, query.role()) {
                 return Ok(None);
             }
             return Err(error).wrap_err("Could not count saved sessions.");
         }
     };
+    if query.role().is_some() && !response.role_filter_applied {
+        return Ok(None);
+    }
     ensure!(
         wire_limit.is_none_or(|cap| response.count <= u64::from(cap)),
         "The server counted more saved sessions than requested."
@@ -768,10 +787,12 @@ async fn visit_id_pages(
                 request_id,
                 params: list_params(scope, kinds, title.clone(), cursor, Some(limit)),
             },
-            SavedSessionQuery::Content(term) => ClientRequest::ThreadSearchSavedIds {
-                request_id,
-                params: search_params(scope, kinds, term, cursor, Some(limit)),
-            },
+            SavedSessionQuery::Content(term) | SavedSessionQuery::ContentByRole(term, _) => {
+                ClientRequest::ThreadSearchSavedIds {
+                    request_id,
+                    params: search_params(scope, kinds, term, query.role(), cursor, Some(limit)),
+                }
+            }
         };
         let page = match server
             .request_handle()
@@ -782,13 +803,15 @@ async fn visit_id_pages(
             Err(error) if compact_method_unavailable(&error) => return Ok(false),
             Err(error) => {
                 let error = color_eyre::Report::new(error);
-                if rejects_session_filter(&error, scope, kinds) {
+                if rejects_session_filter(&error, scope, kinds, query.role()) {
                     return Ok(false);
                 }
                 return Err(error).wrap_err("Could not read saved session IDs.");
             }
         };
-        if !scope.model_providers.is_empty() && !page.model_provider_filter_applied {
+        if (!scope.model_providers.is_empty() && !page.model_provider_filter_applied)
+            || (query.role().is_some() && !page.role_filter_applied)
+        {
             return Ok(false);
         }
         ensure!(
@@ -875,6 +898,7 @@ fn search_params(
     scope: &SavedSessionScope<'_>,
     kinds: &[ThreadSourceKind],
     term: &str,
+    role: Option<ThreadSearchRole>,
     cursor: Option<String>,
     limit: Option<u32>,
 ) -> ThreadSearchParams {
@@ -898,7 +922,7 @@ fn search_params(
         source_kinds: Some(kinds.to_vec()),
         archived: Some(scope.archived),
         cwd: scope.cwd_filter(),
-        role: None,
+        role,
         search_term: term.to_owned(),
     }
 }
@@ -922,6 +946,7 @@ fn drop_rejected_creation_bound(
     false
 }
 
+const SEARCH_ROLE_UNSUPPORTED: &str = "This server cannot confirm the message author filter. Update the server to use sessions --role.";
 const ALL_PROVIDERS_UNSUPPORTED: &str = "The selected server cannot list sessions across all model providers (thread/list modelProviders).";
 
 struct SourcePages {
@@ -1037,15 +1062,19 @@ impl SourcePages {
                         .extend(page.data.into_iter().map(|thread| (thread, None)));
                     (page.next_cursor, page.model_provider_filter_applied)
                 }
-                SavedSessionQuery::Content(term) => {
+                SavedSessionQuery::Content(term) | SavedSessionQuery::ContentByRole(term, _) => {
                     let params = search_params(
                         &request_scope,
                         &self.kinds,
                         term,
+                        query.role(),
                         self.cursor.clone(),
                         Some(limit),
                     );
                     let page = match search_page(server, params).await {
+                        Err(error) if query.role().is_some() && rejects_field(&error, "role") => {
+                            return Err(error).wrap_err(SEARCH_ROLE_UNSUPPORTED);
+                        }
                         Err(error) if self.retry_without_filter(&error, &request_scope) => continue,
                         Err(error)
                             if !scope.cwds.is_empty()
@@ -1057,6 +1086,10 @@ impl SourcePages {
                         }
                         result => result?,
                     };
+                    ensure!(
+                        query.role().is_none() || page.role_filter_applied,
+                        "{SEARCH_ROLE_UNSUPPORTED}"
+                    );
                     self.missing_cwd_confirmation =
                         !scope.cwds.is_empty() && (!page.cwd_filter_applied || self.unscoped);
                     self.rows.extend(
