@@ -111,7 +111,7 @@ async function verify(browser, phone) {
     await page.locator(".session-row").first().waitFor();
     await page.locator("#switch-session").click();
     const dialog = page.locator("#navigator[open]");
-    const input = dialog.getByRole("combobox");
+    const input = dialog.locator("#navigator-search");
     const results = dialog.locator("#navigator-list .navigator-option");
     const more = dialog.getByRole("button", { name: "More matches" });
     const note = dialog.locator("#navigator-empty");
@@ -561,7 +561,7 @@ async function verifyArchive(browser, phone) {
     await page.goto(`${origin}/#token=test`);
     await page.locator("#switch-session").click();
     const dialog = page.locator("#navigator[open]");
-    const input = dialog.getByRole("combobox"),
+    const input = dialog.locator("#navigator-search"),
       results = dialog.getByRole("gridcell", { name: /^Restore and open / });
     await dialog.locator("#navigator-archive").click();
     await results.nth(24).waitFor();
