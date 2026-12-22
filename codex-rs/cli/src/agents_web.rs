@@ -3678,6 +3678,7 @@ fn allow_client_request(req: &JSONRPCRequest) -> bool {
         "thread/search"
             if req.params.as_ref().is_some_and(|p| {
                 p["currentAccountOnly"] == true
+                    && p.get("role").is_none_or(|v| matches!(v.as_str(), Some("user" | "assistant")))
                     && p["searchTerm"]
                         .as_str()
                         .is_some_and(|s| !s.trim().is_empty())
@@ -3702,6 +3703,7 @@ fn allow_client_request(req: &JSONRPCRequest) -> bool {
         {
             &[
                 "searchTerm",
+                "role",
                 "cwd",
                 "gitBranch",
                 "updatedSince",
