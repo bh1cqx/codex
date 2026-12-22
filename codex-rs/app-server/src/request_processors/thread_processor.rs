@@ -3422,15 +3422,27 @@ impl ThreadRequestProcessor {
                     })?,
                 ))
             }
-            (None, None, Some(parent)) => {
+            (None, None, Some(parents)) => {
                 if self.state_db.is_none() || !self.thread_store.as_any().is::<LocalThreadStore>() {
                     return Err(unsupported_thread_store_operation("attached threads"));
                 }
-                Some(StoreThreadRelationFilter::AttachedThreadsOf(
-                    ThreadId::from_string(&parent).map_err(|err| {
+                let parents = match parents {
+                    ThreadListAttachedParentFilter::One(parent) => vec![parent],
+                    ThreadListAttachedParentFilter::Many(parents) => parents,
+                };
+                if parents.len() > THREAD_LIST_MAX_FILTER_IDS {
+                    return Err(invalid_params(format!(
+                        "attachedToThreadId accepts at most {THREAD_LIST_MAX_FILTER_IDS} entries"
+                    )));
+                }
+                let parents = parents
+                    .into_iter()
+                    .map(ThreadId::try_from)
+                    .collect::<Result<_, _>>()
+                    .map_err(|err| {
                         invalid_request(format!("invalid attached thread parent id: {err}"))
-                    })?,
-                ))
+                    })?;
+                Some(StoreThreadRelationFilter::AttachedThreadsOf(parents))
             }
             (_, _, Some(_)) => {
                 return Err(invalid_request(
@@ -7248,8 +7260,9 @@ impl ThreadRequestProcessor {
         let mut items = Vec::with_capacity(requested_page_size);
         let mut next_cursor: Option<String> = None;
 
-        let parent_scoped =
-            relation_filter.is_some_and(StoreThreadRelationFilter::is_parent_scoped);
+        let parent_scoped = relation_filter
+            .as_ref()
+            .is_some_and(StoreThreadRelationFilter::is_parent_scoped);
         let requested_providers = model_providers.as_deref().unwrap_or_default();
         let model_provider_filter = match model_providers.as_ref() {
             Some(providers) => {
@@ -7297,7 +7310,7 @@ impl ThreadRequestProcessor {
                     project_id: project_id.clone(),
                     search_term: search_term.clone(),
                     use_state_db_only: *use_state_db_only,
-                    relation_filter: *relation_filter,
+                    relation_filter: relation_filter.clone(),
                 })
                 .await
                 .map_err(thread_store_list_error)?;

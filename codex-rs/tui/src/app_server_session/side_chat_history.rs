@@ -5,6 +5,7 @@ use crate::chatwidget::ChatWidget;
 use codex_app_server_protocol::SortDirection;
 use codex_app_server_protocol::ThreadItemPayload;
 use codex_app_server_protocol::ThreadItemsListResponse;
+use codex_app_server_protocol::ThreadListAttachedParentFilter;
 use codex_context_fragments::ContextualUserFragment;
 use codex_context_fragments::SIDE_BOUNDARY_TITLE;
 use codex_context_fragments::SideConversationPolicy;
@@ -187,7 +188,7 @@ impl AppServerSession {
             created_since: None,
             created_before: None,
             git_branch: None,
-            attached_to_thread_id: Some(parent.to_string()),
+            attached_to_thread_id: Some(ThreadListAttachedParentFilter::One(parent.to_string())),
             include_attached_threads: false,
             current_account_only: true,
             archived: Some(false),
@@ -214,7 +215,7 @@ impl AppServerSession {
         // Older local daemons can silently ignore unknown fields. Require the
         // validation error for these incompatible filters before using them.
         let probe = ThreadListParams {
-            parent_thread_id: query.attached_to_thread_id.clone(),
+            parent_thread_id: Some(parent.to_string()),
             limit: Some(1),
             ..query.clone()
         };
