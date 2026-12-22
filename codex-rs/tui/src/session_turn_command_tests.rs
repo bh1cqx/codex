@@ -257,6 +257,25 @@ async fn native_status_counts_check_limits_filters_and_rpc_errors() -> Result<()
             ),
             Some(None),
         ),
+        (
+            reject(-32600, "unknown method: thread/turns/countByStatus"),
+            Some(None),
+        ),
+        (
+            reject(-32602, "unknown variant 'thread/turns/countByStatus'"),
+            Some(None),
+        ),
+        (
+            reject(-32600, "unknown method thread/turns/countByStatus/details"),
+            None,
+        ),
+        (
+            reject(
+                -32602,
+                "unknown method summary while processing thread/turns/countByStatus",
+            ),
+            None,
+        ),
         (reject(-32602, "unknown field `filter`"), None),
         (reject(-32000, "failed to read turns"), None),
     ] {
@@ -864,12 +883,14 @@ async fn mixed_legacy_listing_uses_the_first_page_only_when_it_satisfies_the_lim
 #[tokio::test]
 async fn legacy_list_preserves_attempts_and_falls_back_only_before_output() -> Result<()> {
     let invalid_sort = "unknown variant `sideways`, expected `asc` or `desc`";
+    let different_method = "unknown method thread/turns/listExtended";
     for (same_build, rejection) in [
         (true, None),
         (false, None),
         (false, Some((-32601, "unsupported"))),
         (false, Some((-32602, "unknown variant `thread/turns/list`"))),
         (false, Some((-32602, invalid_sort))),
+        (false, Some((-32602, different_method))),
     ] {
         let id = ThreadId::new();
         let (client, mut requests, _events) = CloudClient::channel(1);
@@ -922,9 +943,11 @@ async fn legacy_list_preserves_attempts_and_falls_back_only_before_output() -> R
         )
         .await;
         replies.await?;
-        if rejection == Some((-32602, invalid_sort)) {
-            let error = result.err().expect("invalid sort must fail");
-            assert!(format!("{error:#}").contains(invalid_sort));
+        if let Some((_, message)) = rejection
+            && (message == invalid_sort || message == different_method)
+        {
+            let error = result.err().expect("unrelated errors must propagate");
+            assert!(format!("{error:#}").contains(message));
             assert!(statuses.is_empty());
             continue;
         }
