@@ -1189,6 +1189,17 @@ impl ThreadStore for LocalThreadStore {
         ))
     }
 
+    fn count_saved_search_matches(
+        &self,
+        params: SearchThreadsParams,
+        maximum: usize,
+        cancelled: futures::future::BoxFuture<'static, ()>,
+    ) -> ThreadStoreFuture<'_, u64> {
+        Box::pin(search_threads::count_saved_matches(
+            self, params, maximum, cancelled,
+        ))
+    }
+
     fn search_thread_occurrences(
         &self,
         params: SearchThreadOccurrencesParams,

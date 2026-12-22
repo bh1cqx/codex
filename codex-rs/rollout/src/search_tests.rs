@@ -30,6 +30,7 @@ async fn plain_snippets_compile_once_and_match_decoded_text_across_files() -> io
         });
         std::fs::write(&path, line.to_string())?;
         let expected = (index != 0).then(|| message.replace('\n', " "));
+        assert_eq!(matcher.contains_match(&path).await?, expected.is_some());
         assert_eq!(matcher.first_match(&path).await?, expected);
         assert_eq!(REGEX_COMPILATIONS.get(), 2);
     }
