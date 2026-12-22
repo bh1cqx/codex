@@ -2165,6 +2165,7 @@ fn session_search_forwards_the_opaque_cursor_with_the_current_account_filter() -
         let mut scoped = p.clone();
         scoped["cwd"] = json!(directory);
         scoped["gitBranch"] = json!("feature/日本%_v1");
+        scoped["role"] = json!("assistant");
         scoped["updatedSince"] = json!(-1);
         scoped["updatedBefore"] = json!(0);
         scoped["createdSince"] = json!(-5);
@@ -2180,6 +2181,8 @@ fn session_search_forwards_the_opaque_cursor_with_the_current_account_filter() -
     for (name, value) in [
         ("currentAccountOnly", json!(false)),
         ("cursor", json!({"offset":25})),
+        ("role", json!("tool")),
+        ("role", Value::Null),
         ("cwd", json!("")),
         ("cwd", json!("/some\0path")),
         ("cwd", json!(["one", "two"])),

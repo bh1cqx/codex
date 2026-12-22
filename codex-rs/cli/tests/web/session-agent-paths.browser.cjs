@@ -66,7 +66,7 @@ async function check(browser, width, touch) {
     await expect(branch).toHaveAttribute("aria-expanded", "false");
     if (touch) await page.locator("#switch-session").tap();
     else await page.keyboard.press("Control+k");
-    const finder = page.locator("#navigator[open]"), input = finder.getByRole("combobox");
+    const finder = page.locator("#navigator[open]"), input = finder.locator("#navigator-search");
     const result = n => finder.locator('.navigator-option[data-color-session="'+id(n)+'"]');
     const path = n => result(n).locator(".option-agent-path");
     await input.fill(title);
@@ -143,7 +143,7 @@ async function checkAccountChange(browser) {
     await page.goto(origin + "/#token=test");
     await expect(page.locator(".agent-branch-toggle")).toBeVisible();
     const button = page.locator("#switch-session"), finder = page.locator("#navigator[open]");
-    const input = finder.getByRole("combobox"), path = finder.locator(".option-agent-path");
+    const input = finder.locator("#navigator-search"), path = finder.locator(".option-agent-path");
     await button.click();
     await input.fill("Shared task");
     await expect(path).toHaveText("Agent path · /root/before");

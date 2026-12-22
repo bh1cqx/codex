@@ -240,7 +240,7 @@ async function check(browser, phone) {
       .waitFor();
     assert.deepEqual(messages, [distant.name]);
     assert.deepEqual(queries, []);
-    await switcher.getByRole("combobox").press("Escape");
+    await switcher.locator("#navigator-search").press("Escape");
     await action(globalTitles);
     await count(2);
     await button("Titles searched").waitFor();
