@@ -194,8 +194,9 @@ export function previewFormattedJson(text, lines, truncated = false, startsMidLi
       sourceStart = Math.min(sourceEnd, start + value.length + 1);
       if (lines && /^[\t\r ]*$/.test(value)) continue;
       if (output) output += "\n\n";
+      const formattedStart = output.length;
       if (!format(value)) return { error: "The formatted preview is too large." };
-      records?.push({ end: output.length, sourceStart: start, sourceEnd: sourceStart });
+      records?.push({ start: formattedStart, end: output.length, sourceStart: start, sourceEnd: sourceStart });
     }
   } catch (error) {
     if (!(error instanceof SyntaxError)) throw error;
@@ -563,7 +564,7 @@ function samePreview(a, b) {
 // Preserve inline formatting boundaries but keep separate paragraphs, cells and code blocks apart.
 function previewSearchText(pane, column) {
   const parts = [];
-  if (pane.firstElementChild?.matches(".preview-empty[data-formatted]")) return { text: "", parts };
+  if (pane.firstElementChild?.classList.contains("preview-empty")) return { text: "", parts };
   let text = "",
     previousBlock;
   function append(node, block) {
@@ -572,12 +573,18 @@ function previewSearchText(pane, column) {
     text += node.data;
     previousBlock = block;
   }
-  if (column) {
-    for (const row of pane.querySelector(".preview-table table")?.rows ?? []) {
-      const cell = row.cells[column - 1];
-      if (cell?.firstChild) append(cell.firstChild, cell);
+  const table = pane.querySelector(":scope > .preview-table table");
+  if (table) {
+    const groupStarts = [];
+    for (const row of table.rows) {
+      const first = parts.length;
+      const cells = column ? [row.cells[column - 1]] : row.cells;
+      for (const cell of cells) {
+        if (cell?.firstChild) append(cell.firstChild, cell);
+      }
+      if (first < parts.length) groupStarts.push(parts[first].start);
     }
-    return { text, parts };
+    return { text, parts, groupStarts };
   }
   const walker = document.createTreeWalker(
     pane,
@@ -620,14 +627,20 @@ function jsonSearchTokens(text, scope) {
   return tokens;
 }
 
-function jsonSearchRanges(body, scope, query, options) {
+function jsonSearchRanges(body, scope, query, options, groupStarts) {
   const starts = [], ends = [];
   const search = compileLiteralSearch(query, options);
   body[scope] ??= jsonSearchTokens(body.text, scope);
+  let resumeAt = 0;
   for (const token of body[scope]) {
+    if (token.start < resumeAt) continue;
     search(token.text, (start, end) => {
       starts.push(token.start + start);
       ends.push(token.start + end);
+      if (groupStarts) {
+        resumeAt = groupStarts[lowerBound(groupStarts, token.start + end)] ?? body.text.length;
+        return false;
+      }
     });
   }
   return { starts, ends };
@@ -1245,26 +1258,31 @@ export function installFilePreview({
     findDownload = $("find-download"),
     matchCase = $("find-case"),
     wholeWords = $("find-words"),
-    perLine = $("find-per-line"),
+    groupMatches = $("find-per-line"),
     findCount = $("find-count").appendChild(document.createTextNode(""));
   const sourceSelector = ":scope > pre.preview-source:not([data-formatted])";
   const readFindSelection = installFindSelection(pane, find);
-  let searchBody,
+  let searchBody, groupUnit,
     matches = { starts: [], ends: [] },
     matchIndex = 0,
     matchedCell;
 
   function syncFindScopes() {
     const rawSource = pane.querySelector(sourceSelector);
-    perLine.parentElement.hidden = !rawSource;
     findJson.hidden = !pane.firstElementChild?.hasAttribute("data-formatted");
     if (findJson.hidden) findJson.value = "";
     const table = currentTable();
     const jsonLines = renderedJsonLines.has(pane.firstElementChild);
-    findDownload.hidden = !rawSource && !table && !jsonLines;
-    const unit = rawSource ? "lines" : jsonLines ? "records" : "rows";
-    const where = source?.truncated || table?.limited ? " in preview" : "";
-    findDownload.title = $("find-download-label").textContent = `Download matching ${unit}${where}`;
+    groupUnit = rawSource ? "line" : table ? "row" : jsonLines ? "record" : undefined;
+    const label = groupMatches.parentElement;
+    label.hidden = findDownload.hidden = !groupUnit;
+    if (groupUnit) {
+      label.lastChild.textContent = ` Per ${groupUnit}`;
+      label.title = `One match per ${groupUnit}`;
+      groupMatches.setAttribute("aria-label", label.title);
+      const where = source?.truncated || table?.limited ? " in preview" : "";
+      findDownload.title = $("find-download-label").textContent = `Download matching ${groupUnit}s${where}`;
+    }
     const count = table?.columnCount ?? 0;
     const selected = table ? Number(findColumn.value) : 0;
     findColumn.hidden = !count && !selected;
@@ -1304,8 +1322,8 @@ export function installFilePreview({
       updateLinkLabel();
     }
     const total = matches.starts.length;
-    const unit = matches.perLine ? (total === 1 ? " line" : " lines") : "";
-    const empty = matches.perLine ? "No matching lines" : "No matches";
+    const unit = matches.unit ? " " + matches.unit + (total === 1 ? "" : "s") : "";
+    const empty = matches.unit ? `No matching ${matches.unit}s` : "No matches";
     const count = total ? `${matchIndex + 1} of ${total}${unit}` : empty;
     const where = source?.truncated || currentTable()?.limited ? " in preview" : "";
     const address = cell ? ` · ${cell}` : "";
@@ -1327,22 +1345,22 @@ export function installFilePreview({
     findMore.hidden = !limit;
     if (limit) findMore.title = `Search up to ${byteSize(limit)}`;
     if (term) searchBody ??= previewSearchText(pane, Number(findColumn.value));
-    const perSourceLine = perLine.checked && !perLine.parentElement.hidden;
-    let lines;
-    if (term && perSourceLine) {
-      searchBody.lines ??= lineStartOffsets(searchBody.text);
-      lines = searchBody.lines;
+    const unit = groupMatches.checked ? groupUnit : undefined;
+    let groupStarts;
+    if (term && unit) {
+      groupStarts = searchBody.groupStarts ??= unit === "record"
+        ? renderedJsonLines.get(pane.firstElementChild).map(record => record.start)
+        : lineStartOffsets(searchBody.text);
     }
     const options = { caseSensitive: matchCase.checked, wholeWords: wholeWords.checked };
     const { starts, ends } = term && findJson.value
-      ? jsonSearchRanges(searchBody, findJson.value, term, options)
-      : literalSearchRanges(searchBody?.text ?? "", term, options, lines);
+      ? jsonSearchRanges(searchBody, findJson.value, term, options, groupStarts)
+      : literalSearchRanges(searchBody?.text ?? "", term, options, groupStarts);
     if (anchor !== undefined && previousText !== undefined)
       anchor = updatedTextOffset(previousText, searchBody.text, anchor);
-    // Each matching line is represented by its first hit.
-    if (anchor !== undefined && lines) anchor = lines[lowerBound(lines, anchor + 1) - 1];
-    matches = { starts, ends, query: term, anchor, perLine: perSourceLine };
-    if (starts.length && !perLine.parentElement.hidden) {
+    if (anchor !== undefined && groupStarts) anchor = groupStarts[lowerBound(groupStarts, anchor + 1) - 1];
+    matches = { starts, ends, query: term, anchor, unit };
+    if (starts.length && groupUnit === "line") {
       const { start, end } = searchBody.completeLines ??= completeLineBounds(
         searchBody.text, source.truncated, source.startsMidLine, source.endsMidLine,
       );
@@ -1388,7 +1406,7 @@ export function installFilePreview({
       query.value = "";
       matchCase.checked = false;
       wholeWords.checked = false;
-      perLine.checked = false;
+      groupMatches.checked = false;
       searchPreview(false);
       if (restoreFocus) find.focus({ preventScroll: true });
     }
@@ -1468,14 +1486,14 @@ export function installFilePreview({
     matchIndex = 0;
     searchPreview(true);
   };
-  query.oninput = wholeWords.onchange = matchCase.onchange = perLine.onchange = () => {
+  query.oninput = wholeWords.onchange = matchCase.onchange = groupMatches.onchange = () => {
     const anchor = relatedSearchQueries(matches.query, query.value, matchCase.checked)
       ? matches.starts[matchIndex] ?? matches.anchor
       : undefined;
     matchIndex = 0;
     searchPreview(true, anchor);
   };
-  wholeWords.onkeydown = matchCase.onkeydown = perLine.onkeydown = query.onkeydown = (event) => {
+  wholeWords.onkeydown = matchCase.onkeydown = groupMatches.onkeydown = query.onkeydown = (event) => {
     if (event.key !== "Enter" || isCompositionKey(event)) return;
     event.preventDefault();
     stepFind(event.shiftKey ? -1 : 1);
