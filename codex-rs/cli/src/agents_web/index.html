@@ -2549,9 +2549,14 @@
             <option value="delete">Deleted</option>
             <option value="rename">Renamed</option>
           </select>
-          <button id="diff-all" type="button" aria-pressed="true">
-            Full diff
-          </button>
+          <div class="diff-file-actions">
+            <button id="diff-all" type="button" aria-pressed="true">
+              Full diff
+            </button>
+            <button id="diff-copy-paths" type="button" title="Copy the file paths shown in this list" disabled>
+              Copy paths
+            </button>
+          </div>
           <button id="diff-this-turn" type="button" aria-pressed="true" hidden>
             This turn
           </button>
