@@ -164,7 +164,6 @@ async fn settings_picker_save_failures_reveal_their_errors() -> Result<()> {
         AppEvent::StatusLineSetup {
             items: vec![],
             use_theme_colors: false,
-            row: None,
         },
         AppEvent::TerminalTitleSetup { items: vec![] },
         AppEvent::PersistModelSelection {
@@ -393,6 +392,51 @@ async fn keymap_daemon_validates_before_saving_or_applying_bindings() -> Result<
         server.shutdown().await?;
         proxy.await??;
     }
+    Ok(())
+}
+
+#[tokio::test]
+async fn status_line_picker_saves_to_shared_config_and_preserves_the_pinned_header() -> Result<()> {
+    use crate::bottom_pane::StatusLineItem;
+
+    let (mut app, _events, _ops) = make_test_app_with_channels().await;
+    let mut tui = crate::tui::test_support::make_test_tui()?;
+    let mut server = start_config_write_test_app_server(&app).await?;
+    let shared = app.local_settings.user_config_path.clone();
+    let multiline = app.local_settings.codex_home.join("multiline.config.toml");
+    let sidecar = "[tui]\nstatus_header = ['context-used']\nstatus_line_rows = [['git-branch']]\n";
+    std::fs::write(&shared, "[tui]\nstatus_line = ['model']\n")?;
+    std::fs::write(&multiline, sidecar)?;
+    app.refresh_in_memory_config_from_disk().await?;
+    assert_eq!(
+        app.local_settings.tui.status_line,
+        Some(vec!["model".into()])
+    );
+    assert_eq!(
+        app.local_settings.tui.status_header,
+        Some(vec!["context-used".into()])
+    );
+
+    app.handle_event(
+        &mut tui,
+        &mut server,
+        AppEvent::StatusLineSetup {
+            items: vec![StatusLineItem::CurrentDir, StatusLineItem::GitBranch],
+            use_theme_colors: false,
+        },
+    )
+    .await?;
+    let saved: toml::Table = toml::from_str(&std::fs::read_to_string(&shared)?)?;
+    assert_eq!(
+        saved,
+        toml::toml! {
+            [tui]
+            status_line = ["current-dir", "git-branch"]
+            status_line_use_colors = false
+        }
+    );
+    assert_eq!(std::fs::read_to_string(multiline)?, sidecar);
+    server.shutdown().await?;
     Ok(())
 }
 

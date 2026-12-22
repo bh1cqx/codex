@@ -260,33 +260,11 @@ impl ChatWidget {
             return;
         }
 
-        let item_rows = self
-            .local_settings
-            .tui
-            .status_line_rows
-            .as_ref()
-            .map(|rows| {
-                rows.iter()
-                    .map(|row| {
-                        row.iter()
-                            .filter_map(|id| id.parse::<StatusLineItem>().ok())
-                            .collect::<Vec<_>>()
-                    })
-                    .collect::<Vec<_>>()
-            })
-            .unwrap_or_else(|| vec![selections.status_line_items.clone()]);
-        let mut lines = Vec::new();
-        for items in item_rows {
-            if let Some(line) = self.status_line_for_items(items, /*compact_context*/ false) {
-                lines.push(line);
-            }
-        }
-        let status = if self.local_settings.tui.status_line_rows.is_some() {
-            (!lines.is_empty()).then(|| lines.into())
-        } else {
-            lines.into_iter().next().map(Into::into)
-        };
-        self.set_status_line(status);
+        let line = self.status_line_for_items(
+            selections.status_line_items.iter().copied(),
+            /*compact_context*/ false,
+        );
+        self.set_status_line(line.map(Into::into));
     }
 
     fn status_line_for_items(
@@ -596,9 +574,6 @@ impl ChatWidget {
     }
 
     pub(super) fn configured_status_line_items(&self) -> Vec<String> {
-        if let Some(rows) = &self.local_settings.tui.status_line_rows {
-            return rows.iter().flatten().cloned().collect();
-        }
         self.local_settings
             .tui
             .status_line
