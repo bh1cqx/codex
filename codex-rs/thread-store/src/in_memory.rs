@@ -1068,9 +1068,12 @@ impl ThreadStore for InMemoryThreadStore {
                     page.items
                         .retain(|thread| thread.parent_thread_id == Some(parent_thread_id));
                 }
-                Some(ThreadRelationFilter::AttachedThreadsOf(parent)) => {
-                    page.items
-                        .retain(|thread| thread.attached_to_thread_id == Some(parent));
+                Some(ThreadRelationFilter::AttachedThreadsOf(parents)) => {
+                    page.items.retain(|thread| {
+                        thread
+                            .attached_to_thread_id
+                            .is_some_and(|parent| parents.contains(&parent))
+                    });
                 }
                 Some(ThreadRelationFilter::DescendantsOf(ancestor_thread_id)) => {
                     let mut subtree = HashSet::from([ancestor_thread_id]);

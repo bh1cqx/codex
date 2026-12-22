@@ -268,7 +268,7 @@ async fn list_section_threads(
         },
         search_term: params.search_term.as_deref(),
     };
-    let page = match params.relation_filter.map(state_relation_filter) {
+    let page = match params.relation_filter.as_ref().map(state_relation_filter) {
         Some(relation_filter) => {
             state_db
                 .list_threads_by_relation(params.page_size, relation_filter, filters)
@@ -315,6 +315,7 @@ pub(super) async fn list_rollout_threads(
         || params.included_thread_ids.is_some()
         || params
             .relation_filter
+            .as_ref()
             .is_some_and(ThreadRelationFilter::is_parent_scoped)
         || params.section.is_some()
         || params.project_id.is_some()
@@ -330,7 +331,7 @@ pub(super) async fn list_rollout_threads(
             params.model_providers.as_deref(),
             params.cwd_filters.as_deref(),
             params.included_thread_ids.as_deref(),
-            params.relation_filter.map(state_relation_filter),
+            params.relation_filter.as_ref().map(state_relation_filter),
             params.archived,
             params.section.as_ref().map(Option::as_deref),
             params.project_id.as_ref().map(Option::as_deref),
@@ -373,14 +374,14 @@ pub(super) async fn list_rollout_threads(
         })
 }
 
-fn state_relation_filter(filter: ThreadRelationFilter) -> codex_state::ThreadRelationFilter {
+fn state_relation_filter(filter: &ThreadRelationFilter) -> codex_state::ThreadRelationFilter<'_> {
     match filter {
         ThreadRelationFilter::IncludeAttached => codex_state::ThreadRelationFilter::IncludeAttached,
         ThreadRelationFilter::DirectChildrenOf(id) => {
-            codex_state::ThreadRelationFilter::DirectChildrenOf(id)
+            codex_state::ThreadRelationFilter::DirectChildrenOf(*id)
         }
         ThreadRelationFilter::DescendantsOf(id) => {
-            codex_state::ThreadRelationFilter::DescendantsOf(id)
+            codex_state::ThreadRelationFilter::DescendantsOf(*id)
         }
         ThreadRelationFilter::AttachedThreadsOf(id) => {
             codex_state::ThreadRelationFilter::AttachedThreadsOf(id)
