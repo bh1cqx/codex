@@ -600,6 +600,12 @@ async function verify(browser, mobile, detached) {
         await count("1 of 1 line");
         await hit(panel.getByRole("button", { name: mode, exact: true }));
         assert(await onePerLine.isHidden());
+        if (mode === "Table") {
+          const perRow = panel.getByRole("checkbox", { name: "One match per row" });
+          assert(await perRow.isChecked());
+          await count("1 of 1 row" + address);
+          await hit(perRow);
+        }
         await count("1 of 2" + address);
         await query.press("Enter");
         await count("2 of 2" + address);
