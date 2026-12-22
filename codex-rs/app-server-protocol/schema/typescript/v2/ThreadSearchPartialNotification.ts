@@ -12,4 +12,8 @@ import type { ThreadSearchResult } from "./ThreadSearchResult";
  * and the current watched status; live thread settings are enriched in the final response.
  * Replace provisional rows with the authoritative final response. No partials follow it or an error.
  */
-export type ThreadSearchPartialNotification = { requestId: RequestId, data: Array<ThreadSearchResult>, };
+export type ThreadSearchPartialNotification = {
+/**
+ * True when the requested message author filter was applied.
+ */
+roleFilterApplied?: boolean, requestId: RequestId, data: Array<ThreadSearchResult>, };
