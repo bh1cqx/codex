@@ -7,6 +7,7 @@ use std::process::Stdio;
 use codex_protocol::models::ContentItem;
 use codex_protocol::models::ResponseItem;
 use codex_protocol::protocol::EventMsg;
+use codex_protocol::protocol::ThreadSearchRole;
 use codex_protocol::protocol::strip_user_message_prefix;
 use futures::FutureExt;
 use futures::future::BoxFuture;
@@ -481,12 +482,15 @@ fn case_insensitive_literal_regex(search_term: impl AsRef<str>) -> io::Result<Re
         .map_err(io::Error::other)
 }
 
-fn conversation_text_from_item(item: &RolloutItem) -> Option<String> {
+fn conversation_text_from_item(
+    item: &RolloutItem,
+    author: Option<ThreadSearchRole>,
+) -> Option<String> {
     match item {
         RolloutItem::EventMsg {
             event: EventMsg::UserMessage(user),
             ..
-        } => {
+        } if author != Some(ThreadSearchRole::Assistant) => {
             let text = strip_user_message_prefix(user.message.as_str());
             if text.is_empty() {
                 None
@@ -497,7 +501,7 @@ fn conversation_text_from_item(item: &RolloutItem) -> Option<String> {
         RolloutItem::EventMsg {
             event: EventMsg::AgentMessage(agent),
             ..
-        } => {
+        } if author != Some(ThreadSearchRole::User) => {
             if agent.message.trim().is_empty() {
                 None
             } else {
@@ -507,7 +511,7 @@ fn conversation_text_from_item(item: &RolloutItem) -> Option<String> {
         RolloutItem::EventMsg {
             event: EventMsg::ItemCompleted(completed),
             ..
-        } => {
+        } if author != Some(ThreadSearchRole::User) => {
             let codex_protocol::items::TurnItem::AgentMessage(message) = &completed.item else {
                 return None;
             };
@@ -523,12 +527,20 @@ fn conversation_text_from_item(item: &RolloutItem) -> Option<String> {
             if metadata.as_ref().and_then(|m| m.content_format).is_some() {
                 return None;
             }
+            let message_role = match role.as_str() {
+                "user" => ThreadSearchRole::User,
+                "assistant" => ThreadSearchRole::Assistant,
+                _ => return None,
+            };
+            if author.is_some_and(|author| author != message_role) {
+                return None;
+            }
             let text = content
                 .iter()
                 .filter_map(content_item_text)
                 .collect::<Vec<_>>()
                 .join(" ");
-            if text.trim().is_empty() || (role != "user" && role != "assistant") {
+            if text.trim().is_empty() {
                 None
             } else {
                 Some(text)
