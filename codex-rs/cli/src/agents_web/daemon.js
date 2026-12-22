@@ -11478,23 +11478,28 @@ export function createAgentClient({
         const reportIfConnected = (error) => {
           if (socket === peer) report(error);
         };
+        let opening;
         if (state.mainId && !removed) {
           const main = state.mainId;
           const side = state.selectedId !== main ? state.selectedId : null;
-          openThread(main, side).catch(reportIfConnected);
+          opening = openThread(main, side).catch(reportIfConnected);
         }
         if (filePreviewOnly) return;
-        const catalog = () => {
-          if (peer !== socket) return;
-          refresh().catch(reportIfConnected);
-          poll = setInterval(() => {
-            if (!globalThis.document?.hidden)
-              refresh(true).catch(reportIfConnected);
-          }, 4000);
-        };
         syncHostResourcePolling();
-        // Queue the selected resume first. The catalog can still load if it takes a while.
-        if (!singleThreadId) queueMicrotask(catalog);
+        if (singleThreadId) return;
+        let listed = false;
+        const catalog = () => {
+          if (listed || !running || peer !== socket) return;
+          listed = true;
+          refresh().catch(reportIfConnected);
+        };
+        poll = setInterval(() => {
+          if (!listed) catalog();
+          else if (!globalThis.document?.hidden) refresh(true).catch(reportIfConnected);
+        }, 4000);
+        // Let the linked conversation paint before building its sidebar. Polling covers a stalled resume.
+        if (opening) opening.then(() => scheduleHistory(catalog));
+        else queueMicrotask(catalog);
       } catch (error) {
         if (peer === socket) {
           report(error);
