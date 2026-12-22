@@ -7319,6 +7319,13 @@ impl ThreadRequestProcessor {
             let mut original_paths = None;
             let mut filtered = Vec::with_capacity(page.items.len());
             for it in page.items {
+                if excluded_thread_ids.contains(&it.thread_id)
+                    || source_kind_filter
+                        .as_ref()
+                        .is_some_and(|filter| !source_kind_matches(&it.source, filter))
+                {
+                    continue;
+                }
                 if let Some(account) = account
                     && !account
                         .includes(
@@ -7332,24 +7339,15 @@ impl ThreadRequestProcessor {
                 {
                     continue;
                 }
-                let source = with_thread_spawn_agent_metadata(
-                    it.source.clone(),
-                    it.agent_nickname.clone(),
-                    it.agent_role.clone(),
-                );
                 let provider = if it.model_provider.is_empty() {
                     &self.config.model_provider_id
                 } else {
                     &it.model_provider
                 };
-                if !excluded_thread_ids.contains(&it.thread_id)
-                    && (requested_providers.is_empty() || requested_providers.contains(provider))
+                if (requested_providers.is_empty() || requested_providers.contains(provider))
                     && git_branch.as_deref().is_none_or(|branch| {
                         it.git_info.as_ref().and_then(|git| git.branch.as_deref()) == Some(branch)
                     })
-                    && source_kind_filter
-                        .as_ref()
-                        .is_none_or(|filter| source_kind_matches(&source, filter))
                     && cwd_filters.as_ref().is_none_or(|expected_cwds| {
                         codex_rollout::matches_cwd_filters(&it.cwd, expected_cwds)
                     })
