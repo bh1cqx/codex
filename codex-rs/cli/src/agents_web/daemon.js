@@ -8251,7 +8251,7 @@ export function createAgentClient({
           const recent = page.data.toReversed().map(safeTurn);
           state.turns = thread.historyMode === "legacy" ? markLegacyAttempts(recent, legacySearchAnchors) : recent;
           loadedHistoryAccount = account;
-          if (thread.canAcceptDirectInput !== false) unconfirmed.delete(id);
+          if (state.thread.canAcceptDirectInput !== false) unconfirmed.delete(id);
           state.activeTurnId = readOnlyNotice
             ? null
             : state.turns.findLast((turn) => turn.status === "inProgress")?.id ?? null;
