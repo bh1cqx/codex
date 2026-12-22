@@ -387,7 +387,13 @@ async fn fallback_revalidation_requires_confirmation_from_the_daemon() -> color_
         "hidden":false, "isDefault":true, "supportedReasoningEfforts":[],
         "defaultReasoningEffort":"medium", "inputModalities":["text"], "supportsPersonality":false
     });
-    for (refresh, ack, expected) in [(false, false, 1), (true, false, 0), (true, true, 1)] {
+    for (refresh, confirmations, expected) in [
+        (false, &[false][..], 1),
+        (true, &[false], 0),
+        (true, &[true], 1),
+        (true, &[true, false], 0),
+        (true, &[true, true], 2),
+    ] {
         let (client, mut commands, _events) = CloudClient::channel(1);
         let client = AppServerClient::Cloud(client);
         let read = list(
@@ -401,16 +407,25 @@ async fn fallback_revalidation_requires_confirmation_from_the_daemon() -> color_
             /*timeout*/ None,
         );
         let (rows, ()) = tokio::join!(read, async {
-            let command = commands.recv().await.unwrap();
-            let CloudOperation::Request(request) = command.operation else {
-                panic!("expected model/list")
-            };
-            assert_matches!(*request,ClientRequest::ModelList{params,..} if params.model_provider.as_deref()==Some("gateway") && params.refresh==refresh);
-            let mut reply = json!({"data":[model],"nextCursor":null});
-            if ack {
-                reply["refreshed"] = true.into();
+            let mut cursor = None;
+            for (index, &confirmed) in confirmations.iter().enumerate() {
+                let command = commands.recv().await.unwrap();
+                let CloudOperation::Request(request) = command.operation else {
+                    panic!("expected model/list")
+                };
+                let params =
+                    assert_matches!(*request, ClientRequest::ModelList { params, .. } => params);
+                assert_eq!(params.model_provider.as_deref(), Some("gateway"));
+                assert_eq!(params.refresh, refresh);
+                assert_eq!(params.cursor.as_deref(), cursor);
+
+                cursor = (index + 1 < confirmations.len()).then_some("next");
+                let mut reply = json!({"data": [model], "nextCursor": cursor});
+                if confirmed {
+                    reply["refreshed"] = true.into();
+                }
+                command.response.send(Ok(Ok(reply))).unwrap();
             }
-            command.response.send(Ok(Ok(reply))).unwrap();
         });
         assert_eq!(rows?.len(), expected);
     }
