@@ -118,7 +118,11 @@ pub(super) async fn search_threads_observed(
     }
     let rg_command = InstallContext::current().rg_command();
     let selected = if let Some(db) = state_db.as_deref()
-        && (params.cwd_filters.is_some()
+        && (params
+            .model_providers
+            .as_ref()
+            .is_some_and(|ids| !ids.is_empty())
+            || params.cwd_filters.is_some()
             || params.git_branch.is_some()
             || !params.update_window.is_unbounded()
             || !params.creation_window.is_unbounded())
@@ -222,6 +226,7 @@ async fn small_scoped_rollouts(
         params.archived,
         cwds.as_deref(),
         params.git_branch.as_deref(),
+        params.model_providers.as_deref(),
         params.update_window,
         params.creation_window,
         FILE_LIMIT,
@@ -315,7 +320,7 @@ async fn finish_search(
         sort_key: params.sort_key,
         sort_direction: params.sort_direction,
         allowed_sources: params.allowed_sources.clone(),
-        model_providers: None,
+        model_providers: params.model_providers.clone(),
         cwd_filters: params.cwd_filters.clone(),
         section: None,
         project_id: None,
@@ -351,7 +356,7 @@ async fn finish_search(
                     included_thread_ids: None,
                     archived_only: params.archived,
                     allowed_sources: &allowed_sources,
-                    model_providers: None,
+                    model_providers: params.model_providers.as_deref(),
                     cwd_filters: normalized_cwds.as_deref(),
                     section: None,
                     project_id: None,
@@ -456,6 +461,18 @@ async fn eligible_search_item(
 ) -> bool {
     if !matches_source(params, item) {
         return false;
+    }
+    if let Some(providers) = &params.model_providers
+        && !providers.is_empty()
+    {
+        let provider = item
+            .model_provider
+            .as_ref()
+            .filter(|id| !id.is_empty())
+            .unwrap_or(&store.config.default_model_provider_id);
+        if !providers.contains(provider) {
+            return false;
+        }
     }
     match (&params.account, item.thread_id) {
         (Some(account), Some(id)) => {

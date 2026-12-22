@@ -368,6 +368,7 @@ ON CONFLICT(child_thread_id) DO NOTHING
             archived,
             cwds,
             git_branch,
+            None,
             Default::default(),
             Default::default(),
             limit,
@@ -381,12 +382,14 @@ ON CONFLICT(child_thread_id) DO NOTHING
         archived: bool,
         cwds: Option<&[PathBuf]>,
         git_branch: Option<&str>,
+        model_providers: Option<&[String]>,
         window: crate::ThreadUpdateWindow,
         creation_window: crate::ThreadTimeWindow,
         limit: usize,
     ) -> anyhow::Result<Option<Vec<PathBuf>>> {
         if cwds.is_none()
             && git_branch.is_none()
+            && model_providers.is_none_or(<[String]>::is_empty)
             && window.is_unbounded()
             && creation_window.is_unbounded()
         {
@@ -409,6 +412,7 @@ ON CONFLICT(child_thread_id) DO NOTHING
         if let Some(branch) = git_branch {
             query.push(" AND git_branch = ").push_bind(branch);
         }
+        push_model_provider_filter(&mut query, model_providers);
         push_time_window(&mut query, "threads.updated_at_ms", window);
         push_time_window(&mut query, "threads.created_at_ms", creation_window);
         query
@@ -1753,16 +1757,7 @@ fn push_thread_filters_with_preview<'a>(
         }
         separated.push_unseparated(")");
     }
-    if let Some(model_providers) = model_providers
-        && !model_providers.is_empty()
-    {
-        builder.push(" AND threads.model_provider IN (");
-        let mut separated = builder.separated(", ");
-        for provider in model_providers {
-            separated.push_bind(provider);
-        }
-        separated.push_unseparated(")");
-    }
+    push_model_provider_filter(builder, model_providers);
     match cwd_filters {
         Some([]) => {
             builder.push(" AND 1 = 0");
@@ -1821,6 +1816,22 @@ fn push_thread_filters_with_preview<'a>(
             builder.push(")");
         }
         builder.push(")");
+    }
+}
+
+fn push_model_provider_filter(
+    builder: &mut QueryBuilder<Sqlite>,
+    model_providers: Option<&[String]>,
+) {
+    if let Some(model_providers) = model_providers
+        && !model_providers.is_empty()
+    {
+        builder.push(" AND threads.model_provider IN (");
+        let mut separated = builder.separated(", ");
+        for provider in model_providers {
+            separated.push_bind(provider);
+        }
+        separated.push_unseparated(")");
     }
 }
 
@@ -3174,6 +3185,7 @@ mod tests {
                 let actual = db
                     .rollout_paths_for_search_with_window(
                         false,
+                        None,
                         None,
                         None,
                         update_window,
