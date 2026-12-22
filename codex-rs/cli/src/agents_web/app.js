@@ -3109,6 +3109,7 @@ async function askAboutDiff({
 const canReviewRecordedRows = () => !accountResetting && canLinkTurn();
 const diffPanel = installDiffPanel({
   getState: () => state,
+  copyText,
   readReviewOwner: () => client.catalogViewOwner(),
   getDiff: currentDiff,
   resolveDiffFile,

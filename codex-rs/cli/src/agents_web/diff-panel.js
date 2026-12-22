@@ -435,6 +435,7 @@ function diffReviewBookmarks(readOwner) {
 
 export function installDiffPanel({
   getState,
+  copyText,
   readReviewOwner,
   getDiff,
   resolveDiffFile,
@@ -606,6 +607,7 @@ export function installDiffPanel({
   }
   function resetReviewOwner() {
     if (parked || isInline() || expandedInline) close();
+    copyPaths.disabled = true;
     clearPick();
     clearFind();
     bookmarks.reset();
@@ -620,6 +622,7 @@ export function installDiffPanel({
   const layout = $("diff-layout"),
     filter = $("diff-filter"),
     changeType = $("diff-change-type"),
+    copyPaths = $("diff-copy-paths"),
     foldAll = $("diff-fold-all");
   const wrap = $("diff-wrap"),
     copyLink = $("diff-copy-link");
@@ -1672,6 +1675,23 @@ export function installDiffPanel({
   filter.oninput = filterFiles;
   changeType.onchange = filterFiles;
   const visibleFileSelector = "li:not([hidden]) > button[data-path]";
+  function matchingButtons() {
+    return matchingFileButtons ??= Array.from(list.querySelectorAll(visibleFileSelector));
+  }
+  copyPaths.onclick = () => {
+    const query = filter.value, kind = changeType.value, scope = reviewKey;
+    const current = () => isVisible() && threadId === getState().selectedId &&
+      reviewKey === scope && filter.value === query && changeType.value === kind;
+    if (copyPaths.disabled || !current()) return;
+    const paths = matchingButtons().map((button) => button.dataset.path);
+    const json = paths.some((path) => /[\p{Cc}\p{Zl}\p{Zp}]/u.test(path));
+    void copyText(
+      json ? JSON.stringify(paths) : paths.join("\n"),
+      `${paths.length} file ${paths.length === 1 ? "path" : "paths"} copied${json ? " as JSON" : ""}`,
+      json ? "Copy these file paths as JSON" : "Copy these file paths",
+      true, current,
+    );
+  };
   filter.onkeydown = list.onkeydown = (event) => {
     if (
       event.defaultPrevented ||
@@ -1698,14 +1718,12 @@ export function installDiffPanel({
     if (key === "Home" || (fromFilter && key !== "ArrowUp")) {
       next = list.querySelector(visibleFileSelector);
     } else {
-      matchingFileButtons ??= Array.from(
-        list.querySelectorAll(visibleFileSelector),
-      );
-      if (fromFilter || key === "End") next = matchingFileButtons.at(-1);
+      const buttons = matchingButtons();
+      if (fromFilter || key === "End") next = buttons.at(-1);
       else {
-        const index = matchingFileButtons.indexOf(target);
+        const index = buttons.indexOf(target);
         const step = key === "ArrowDown" ? 1 : -1;
-        next = matchingFileButtons[index + step] ?? target;
+        next = buttons[index + step] ?? target;
       }
     }
     if (!next) return;
@@ -2125,6 +2143,8 @@ export function installDiffPanel({
     }
     setText($("diff-remaining-count"), String(remainingPaths.size));
     setText($("diff-viewed-count"), String(seen));
+    copyPaths.disabled = !copyText || (!remainingPaths.size && !seen);
+    setText(copyPaths, !reviewComplete || gitReview?.warnings.length ? "Copy loaded paths" : "Copy paths");
     remainingList.parentElement.hidden = !remainingPaths.size;
     viewedList.parentElement.hidden = !seen;
     const status = $("diff-filter-empty");
