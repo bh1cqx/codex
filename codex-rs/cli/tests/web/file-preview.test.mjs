@@ -131,7 +131,9 @@ test("formatted record ends map to complete original JSON Lines with their white
   const formatted = previewFormattedJson(text, true, true, true, false, records);
   assert.deepEqual(records.map(({ sourceStart, sourceEnd }) => text.slice(sourceStart, sourceEnd)),
     ['  {"coast":"北","coast":-0} \r\n', '\tfalse\n', '"coast"']);
-  assert.deepEqual(records.map(({ end }) => formatted.text.slice(end - 1, end)), ["}", "e", '"']);
+  assert.deepEqual(records.map(({ start, end }) => formatted.text.slice(start, end)), [
+    '{\n  "coast": "北",\n  "coast": -0\n}', "false", '"coast"',
+  ]);
   assert.equal(records.at(-1).end, formatted.text.length);
 });
 
