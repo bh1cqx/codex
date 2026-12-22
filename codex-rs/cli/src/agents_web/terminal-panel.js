@@ -1,5 +1,5 @@
 import { MAX_TERMINAL_FILE_REFERENCE_LENGTH, resolveLocalLink, terminalFileAt, terminalFileReference, terminalReportedDirectory } from "./diff.js";
-import { downloadTextFile, exactTerminalNumber, installDialogMenu, isCompositionKey, literalSearchRanges, lowerBound, placeContextMenu, scrollByPage } from "./navigation.js";
+import { downloadTextFile, exactTerminalNumber, installDialogMenu, isCompositionKey, lineStartOffsets, literalSearchRanges, lowerBound, placeContextMenu, scrollByPage } from "./navigation.js";
 
 // xterm generates per-instance palette and cell rules. Constructed stylesheets
 // let it apply those rules under the console's existing content security policy.
@@ -1315,8 +1315,7 @@ function installOutputReader(readButton, { currentSession, currentDraft, copyTex
   function readOutput(session, { ownerTitle, returnFocus, bellRow, parentDialog, closeParent } = {}) {
     if (!session?.term || outputDialog.open) return;
     const { text, start, end, folders, commands } = terminalOutputSnapshot(session, bellRow);
-    const lines = [0];
-    for (let at = text.indexOf("\n"); at >= 0; at = text.indexOf("\n", at + 1)) lines.push(at + 1);
+    const lines = lineStartOffsets(text);
     const field = document.activeElement;
     const searchFocus = field instanceof HTMLInputElement && field.type === "search"
       ? { field, value: field.value, selection: [field.selectionStart, field.selectionEnd, field.selectionDirection] } : null;
