@@ -438,6 +438,37 @@ async function check(browser, phone) {
     await query.press("Enter");
     await hit("second.txt", "abcdef", "newLine", 30, "1 of 1 file");
     assert(await nextFile.isDisabled() && await prevFile.isDisabled());
+    const viewed = group("second.txt").getByRole("checkbox");
+    await act(viewed);
+    await panel.getByText("1 of 1 file", { exact: true }).waitFor();
+    await fileScope.selectOption({ label: "Remaining files" });
+    await panel.getByText("No matches", { exact: true }).waitFor();
+    assert(await nextFile.isDisabled() && await prevFile.isDisabled());
+    await act(viewed);
+    await hit("second.txt", "abcdef", "newLine", 30, "1 of 1 file", null);
+    await act(viewed);
+    await panel.getByText("No matches", { exact: true }).waitFor();
+    await openFiles();
+    await pathFilter.fill("identifiers");
+    await panel.getByText("1 of 1 file", { exact: true }).waitFor();
+    assert(await pathFilter.evaluate(node => document.activeElement === node));
+    await kind.selectOption("add");
+    await panel.getByText("No matches", { exact: true }).waitFor();
+    await kind.selectOption("update");
+    if (await fileMenu.isVisible()) await act(fileMenu);
+    await query.press("Shift+Enter");
+    await hit(longFile, "abcdef", "newLine", 30, "1 of 1 file");
+    await openFiles();
+    await pathFilter.fill("second");
+    await panel.getByText("No matches", { exact: true }).waitFor();
+    edit(latest.diff.replace("After abcdef", "After abcdef updated"));
+    await panel.getByText("1 of 1 file", { exact: true }).waitFor();
+    if (await fileMenu.isVisible()) await act(fileMenu);
+    await query.press("Enter");
+    await hit("second.txt", "abcdef", "newLine", 30, "1 of 1 file");
+    assert.equal(await viewed.isChecked(), false);
+    edit(latest.diff);
+    await fileScope.selectOption("filtered");
     await toggle(perFile);
     await openFiles();
     await pathFilter.fill("identifiers");
@@ -492,6 +523,35 @@ async function check(browser, phone) {
     await page.waitForFunction(() =>
       / of 3 files$/.test(document.querySelector("#diff-find-count").textContent),
     );
+    await pathFilter.fill(paths[1]);
+    if (await fileMenu.isVisible()) await act(fileMenu);
+    await fileScope.focus();
+    await fileScope.selectOption("remaining");
+    await hit(paths[1], needle, "oldLine", 12, "1 of 1 file", fileScope);
+    await openFiles();
+    await pathFilter.fill("rules/");
+    await panel.getByText("1 of 2 files", { exact: true }).waitFor();
+    if (await fileMenu.isVisible()) await act(fileMenu);
+    await act(group(paths[1]).getByRole("checkbox"));
+    await panel.getByText("1 of 1 file", { exact: true }).waitFor();
+    assert(await nextFile.isEnabled(), "The remaining match can be revealed in the full diff");
+    await query.press("Enter");
+    await hit(paths[2], needle.toUpperCase(), "newLine", 30, "1 of 1 file");
+    assert(await nextFile.isDisabled());
+    const laterMatch = shippingPatch.replace("@@ -12 +30 @@", "@@ -12 +30,81 @@")
+      .replace("+check", "+another line\n".repeat(80) + "+check");
+    edit(latest.diff.replace(shippingPatch, laterMatch));
+    await hit(paths[2], needle.toUpperCase(), "newLine", 110, "1 of 1 file");
+    const matchInView = () => page.evaluate(() => {
+      const [range] = CSS.highlights.get("diff-find");
+      const match = range.getBoundingClientRect();
+      const pane = document.getElementById("diff-details").getBoundingClientRect();
+      return match.top >= pane.top && match.bottom <= pane.bottom;
+    });
+    assert.equal(await matchInView(), false);
+    await query.press("Enter");
+    assert(await matchInView(), "Enter reveals a match moved by a new patch for the same file");
+    assert(await nextFile.isDisabled());
     assert.equal(reads.length, 1);
     assert.equal(new URL(page.url()).searchParams.has("query"), false);
   } finally {
