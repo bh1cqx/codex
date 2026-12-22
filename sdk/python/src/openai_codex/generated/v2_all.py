@@ -4457,6 +4457,12 @@ class ReasoningTextDeltaNotification(BaseModel):
     turn_id: Annotated[str, Field(alias="turnId")]
 
 
+class RecentNotes(Enum):
+    none = "none"
+    names = "names"
+    content = "content"
+
+
 class RemoteControlConnectionStatus(Enum):
     disabled = "disabled"
     connecting = "connecting"
@@ -10451,6 +10457,23 @@ class NewThreadModelDefaults(BaseModel):
     service_tier: Annotated[str | None, Field(alias="serviceTier")] = None
 
 
+class NotesToolConfig(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        populate_by_name=True,
+    )
+    enabled: Annotated[
+        bool | None,
+        Field(description="Expose Notes tools for reading and writing notes on demand."),
+    ] = None
+    recent: Annotated[
+        RecentNotes | None,
+        Field(
+            description="What to preload when opening a window, independent of tool access. If omitted, preload only when Notes tools are enabled."
+        ),
+    ] = None
+
+
 class NullableGatewayOAuthLoginParams(RootModel[GatewayOAuthLoginParams | None]):
     root: Annotated[GatewayOAuthLoginParams | None, Field(title="Nullable_GatewayOAuthLoginParams")]
 
@@ -12584,6 +12607,8 @@ class ToolsV2(BaseModel):
     model_config = ConfigDict(
         populate_by_name=True,
     )
+    history: bool | None = None
+    notes: NotesToolConfig | None = None
     web_search: WebSearchToolConfig | None = None
 
 

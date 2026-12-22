@@ -419,6 +419,32 @@ pub enum ToolExposureSurface {
     Direct,
 }
 
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, Default, PartialEq, Eq, JsonSchema, TS)]
+#[schemars(deny_unknown_fields)]
+pub struct NotesToolConfig {
+    /// Expose Notes tools for reading and writing notes on demand.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub enabled: Option<bool>,
+    /// What to preload when opening a window, independent of tool access.
+    /// If omitted, preload only when Notes tools are enabled.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub recent: Option<RecentNotes>,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, Default, PartialEq, Eq, JsonSchema, TS)]
+#[serde(rename_all = "snake_case")]
+pub enum RecentNotes {
+    /// Skip the recent notes lookup.
+    #[default]
+    None,
+    /// List paths and metadata.
+    Names,
+    /// Include bounded note text where supported, otherwise list paths and metadata.
+    Content,
+}
+
 #[derive(Debug, Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Display, JsonSchema, TS)]
 #[serde(rename_all = "lowercase")]
 #[strum(serialize_all = "lowercase")]
