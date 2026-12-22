@@ -26,7 +26,7 @@ async function check(browser, touch) {
   const calls = [];
   const hit = el => touch ? el.tap() : el.click();
   let failHeader = false;
-  let countMode = "native", countRequests = 0, releaseCount;
+  let countMode = "native", countRequests = 0, countError, releaseCount;
   const savedCounts = { completed: 71, failed: 2, interrupted: 3, inProgress: 1 };
   try {
     await fixture([id], ({id: request, method, params, peer}) => {
@@ -48,12 +48,7 @@ async function check(browser, touch) {
         countRequests++;
         if (countMode === "wait") releaseCount = () => send(savedCounts);
         else if (countMode === "invalid") send({...savedCounts, failed: -1});
-        else if (countMode === "old") peer.send(JSON.stringify({id: request, error:{
-          code: -32600, message: "unknown variant `thread/turns/countByStatus`, expected another method",
-        }}));
-        else if (countMode === "failed") peer.send(JSON.stringify({id: request, error:{
-          code: -32000, message: "Turn count is temporarily unavailable.",
-        }}));
+        else if (countError) peer.send(JSON.stringify({id: request, error: countError}));
         else send(savedCounts);
       } else if (method === "thread/turns/list") {
         if (failHeader && params.itemsView === "notLoaded" && params.limit === 32 && params.cursor === "row/8") {
@@ -88,24 +83,38 @@ async function check(browser, touch) {
       await page.setViewportSize({width: 320, height: 650});
     }
     const pageCount = calls.length;
-    countMode = "old";
-    await hit(count);
-    await expect(totals).toHaveText("Loaded turns · 0 failed · 1 interrupted · 7 completed · 0 in progress");
+    for (const [code, message] of [
+      [-32601, "Method not found"],
+      [-32600, "unknown variant `thread/turns/countByStatus`, expected another method"],
+      [-32600, "unknown method thread/turns/countByStatus"],
+      [-32602, "unknown method `thread/turns/countByStatus`"],
+    ]) {
+      countError = {code, message};
+      await hit(count);
+      await expect(totals).toHaveText("Loaded turns · 0 failed · 1 interrupted · 7 completed · 0 in progress");
+    }
     assert.equal(calls.length, pageCount);
+    for (const [code, message] of [
+      [-32000, "Turn count is temporarily unavailable."],
+      [-32602, "unknown method summary, expected `thread/turns/countByStatus`"],
+    ]) {
+      countError = {code, message};
+      await hit(count);
+      await expect(totals).toHaveText(message);
+    }
+    countError = undefined;
     countMode = "invalid";
     await hit(count);
     await expect(totals).toHaveText("The daemon returned invalid turn counts.");
-    countMode = "failed";
-    await hit(count);
-    await expect(totals).toHaveText("Turn count is temporarily unavailable.");
     countMode = "wait";
     await hit(count);
     await expect.poll(() => Boolean(releaseCount)).toBe(true);
+    const requestsBeforeEdit = countRequests;
     await query.fill("changed");
     releaseCount();
     await expect(totals).toBeHidden();
     await query.fill("");
-    assert.equal(countRequests, 5);
+    assert.equal(countRequests, requestsBeforeEdit);
     await outcome.selectOption("interrupted");
     await expect(results).toHaveCount(1);
     await expect(results).toContainText("Sample 0");
