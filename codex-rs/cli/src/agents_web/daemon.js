@@ -4352,8 +4352,14 @@ export function createAgentClient({
       archiveFilter.controller.abort();
   }
 
+  function savedMessageRole(author) {
+    return { userMessage: "user", agentMessage: "assistant" }[author];
+  }
+
+  const unconfirmedSearchAuthor = "This server cannot filter saved messages by author. Choose Everyone to search both authors.";
+
   async function readSavedSearchPage(
-    { searchTerm, cursor, sortKey, sourceKinds = NAMED_SOURCES, cwd, gitBranch, updatedSince, updatedBefore, createdSince, createdBefore },
+    { searchTerm, cursor, sortKey, sourceKinds = NAMED_SOURCES, cwd, gitBranch, role, updatedSince, updatedBefore, createdSince, createdBefore },
     archived,
     signal,
   ) {
@@ -4364,10 +4370,11 @@ export function createAgentClient({
     const visit = signal
       ? AbortSignal.any([savedSearchVisit.signal, signal])
       : savedSearchVisit.signal;
-    const { data, nextCursor, cwdFilterApplied } = await request(
+    const { data, nextCursor, cwdFilterApplied, roleFilterApplied } = await request(
       "thread/search",
       {
         searchTerm,
+        ...(role && { role }),
         ...(cursor !== null && { cursor }),
         ...(archived && { archived: true }),
         ...(cwd && { cwd }),
@@ -4383,7 +4390,11 @@ export function createAgentClient({
       },
       null,
       visit,
-    );
+    ).catch(error => {
+      if (role && rejectsFinderField(error, "role"))
+        throw new Error(unconfirmedSearchAuthor);
+      throw error;
+    });
     visit.throwIfAborted();
     if (
       peer !== socket ||
@@ -4396,7 +4407,9 @@ export function createAgentClient({
       (typeof nextCursor !== "string" || !nextCursor.length)
     )
       throw new Error("Codex returned an invalid session search cursor.");
-    if (!Array.isArray(data))
+    if (role && roleFilterApplied !== true)
+      throw new Error(unconfirmedSearchAuthor);
+    if (!Array.isArray(data) || (role && data.some(hit => typeof hit?.snippet !== "string" || !hit.snippet.trim())))
       throw new Error("Codex returned an invalid session search page.");
     return { data, nextCursor: nextCursor ?? null, cwdFilterApplied };
   }
@@ -4472,7 +4485,7 @@ export function createAgentClient({
           source.kinds, THREAD_PAGE, source.cursor, { ...wire, archived: false },
           (method, params) => request(method, params, null, signal),
         ) : await savedSearchPage({
-          ...wire, searchTerm, sourceKinds: source.kinds, cursor: source.cursor,
+          ...wire, searchTerm, role: search.role, sourceKinds: source.kinds, cursor: source.cursor,
         }, false, signal, true);
       } catch (error) {
         if (gitBranch && rejectsFinderField(error, "gitBranch")) search.rejectsBranch = true;
@@ -4548,7 +4561,7 @@ export function createAgentClient({
     return { data: page, nextCursor: search.cursor };
   }
 
-  async function readSavedFinder(searchTerm, cursor, sortKey, directory, range, gitBranch) {
+  async function readSavedFinder(searchTerm, cursor, sortKey, directory, range, gitBranch, role) {
     if (singleThreadId || filePreviewOnly) throw new Error(fixedWindow);
     if (typeof directory !== "string") throw new Error("Choose a session directory.");
     checkFinderBranch(gitBranch);
@@ -4558,12 +4571,12 @@ export function createAgentClient({
       savedFinder?.controller.abort();
       const kinds = directory || gitBranch || searchTerm === undefined ? CATALOG_SOURCES : NAMED_SOURCES;
       savedFinder = {
-        directory, gitBranch, searchTerm, sortKey, range, cursor, controller: new AbortController(),
+        directory, gitBranch, role, searchTerm, sortKey, range, cursor, controller: new AbortController(),
         sources: [savedFinderSource(kinds)], ids: new Set(),
       };
     }
     const search = savedFinder;
-    if (!search || directory !== search.directory || gitBranch !== search.gitBranch || searchTerm !== search.searchTerm ||
+    if (!search || directory !== search.directory || gitBranch !== search.gitBranch || role !== search.role || searchTerm !== search.searchTerm ||
         sortKey !== search.sortKey || !sameSessionDateRange(range, search.range) || cursor !== search.cursor)
       throw new Error("Refresh the saved session search.");
     if (emptySessionDateRange(range)) return { data: [], nextCursor: null };
@@ -4590,8 +4603,8 @@ export function createAgentClient({
     if (typeof directory !== "string") throw new Error("Choose an archive directory.");
     checkFinderBranch(gitBranch);
     const range = checkedSessionDateRange(bounds);
-    const filtered = Boolean(directory || range || gitBranch);
-    if (origin.cursor != null && !gitBranch && archiveFilter?.gitBranch)
+    const filtered = Boolean(directory || range || gitBranch || origin.role);
+    if (origin.cursor != null && ((!gitBranch && archiveFilter?.gitBranch) || (!origin.role && archiveFilter?.role)))
       throw new Error("Refresh the archive for these filters.");
     if (filtered && origin.cursor === null) {
       closeArchived();
@@ -4601,7 +4614,7 @@ export function createAgentClient({
     } else if (!filtered && archiveFilter) closeArchived();
     const scoped = archiveFilter;
     if (filtered && (!scoped || directory !== scoped.directory || gitBranch !== scoped.gitBranch || origin.cursor !== scoped.cursor ||
-        origin.searchTerm !== scoped.searchTerm || origin.sortKey !== scoped.sortKey || !sameSessionDateRange(range, scoped.range)))
+        origin.role !== scoped.role || origin.searchTerm !== scoped.searchTerm || origin.sortKey !== scoped.sortKey || !sameSessionDateRange(range, scoped.range)))
       throw new Error("Refresh the archive for these filters.");
     if (emptySessionDateRange(range)) return { data: [], nextCursor: null };
     if (!scoped) return readArchivePage(origin, null);
@@ -4836,16 +4849,17 @@ export function createAgentClient({
       (last.query != null && last.query !== query?.toLowerCase()));
   }
 
-  async function checkCatalogMessages(threadId, searchTerm) {
+  async function checkCatalogMessages(threadId, searchTerm, author) {
     if (!canCheckCatalogMessages(threadId, searchTerm)) return null;
     if (singleThreadId || filePreviewOnly) throw new Error(fixedWindow);
     savedSearchVisit ??= new AbortController();
     const { signal } = savedSearchVisit;
     const peer = socket, account = catalogAccount;
     let page;
+    const role = savedMessageRole(author);
     try {
       page = await request("web/catalog/searchOccurrences", {
-        threadId, searchTerm, cursor: null, limit: THREAD_PAGE,
+        threadId, searchTerm, cursor: null, limit: THREAD_PAGE, ...(role && { role }),
       }, null, signal);
     } catch (error) {
       if (error.code !== -32601) throw error;
@@ -4854,6 +4868,10 @@ export function createAgentClient({
     if (peer !== socket || account !== catalogAccount || signal.aborted)
       throw new Error("The session list changed. Check the message again.");
     if (page !== null && !validMatchPage(page)) throw new Error("Codex returned an invalid catalog match page.");
+    if (role && page?.data.some(hit => hit.role !== role)) {
+      if (page.data.some(hit => hit.role == null)) page = null;
+      else page = { ...page, data: page.data.filter(hit => hit.role === role) };
+    }
     if (page === null || (!page.data.length && page.nextCursor)) {
       unsupportedCatalogThread = { id: threadId, account, query: page && searchTerm.toLowerCase() };
       return null;
@@ -4869,7 +4887,7 @@ export function createAgentClient({
       let page;
       try {
         page = await request("web/archive/searchOccurrences", {
-          threadId, searchTerm, cursor, limit: THREAD_PAGE,
+          threadId, searchTerm, cursor, limit: THREAD_PAGE, ...(visit.page.role && { role: visit.page.role }),
         }, null, signal);
       } catch (error) {
         if (error.data?.reason === "archiveUnavailable") {
@@ -4881,6 +4899,11 @@ export function createAgentClient({
       }
       if (page === null) return null;
       if (!validMatchPage(page)) throw new Error("Codex returned an invalid archive match page.");
+      if (visit.page.role) {
+        if (page.data.some(hit => hit.role == null))
+          throw new Error("This server did not identify the author of an archived match.");
+        page = { ...page, data: page.data.filter(hit => hit.role === visit.page.role) };
+      }
       for (const hit of page.data) archiveMatchOrigins.set(hit, { visit, searchTerm });
       return { data: page.data, nextCursor: page.nextCursor ?? null };
     });
@@ -10120,7 +10143,7 @@ export function createAgentClient({
     if (options?.caseSensitive) params.caseSensitive = true;
     if (options?.wholeWord) params.wholeWord = true;
     const unconfirmedOptions = () => Object.assign(new Error("The daemon did not confirm the matching options."), { unconfirmedMessageOptions: true });
-    const requestedRole = { userMessage: "user", agentMessage: "assistant" }[role];
+    const requestedRole = savedMessageRole(role);
     if (requestedRole && acceptsSearchRole) params.role = requestedRole;
     const legacy = state.thread.historyMode === "legacy";
     for (;;) {
@@ -12038,10 +12061,11 @@ export function createAgentClient({
       directory = "",
       range,
       gitBranch,
+      author,
     ) {
       if (typeof searchTerm !== "string" || !searchTerm.trim())
         throw new Error("Enter words to search saved messages.");
-      return loadArchivePage({ cursor, sortKey, searchTerm }, directory, range, gitBranch);
+      return loadArchivePage({ cursor, sortKey, searchTerm, role: savedMessageRole(author) }, directory, range, gitBranch);
     },
     closeArchived,
     cancelSavedSearches,
@@ -12067,16 +12091,17 @@ export function createAgentClient({
     savedSearchName(id) {
       return savedSearchRenames?.get(id);
     },
-    async searchSessions(searchTerm, cursor = null, sortKey = "recency_at", directory = "", bounds, gitBranch) {
+    async searchSessions(searchTerm, cursor = null, sortKey = "recency_at", directory = "", bounds, gitBranch, author) {
       savedSearchRenames ??= new Map();
       const range = checkedSessionDateRange(bounds);
-      if (directory || range || gitBranch != null) return readSavedFinder(searchTerm, cursor, sortKey, directory, range, gitBranch);
+      const role = savedMessageRole(author);
+      if (directory || range || gitBranch != null) return readSavedFinder(searchTerm, cursor, sortKey, directory, range, gitBranch, role);
       if (cursor !== null && savedFinder?.gitBranch) throw new Error("Refresh the saved session search.");
       if (cursor === null && savedFinder?.gitBranch) {
         savedFinder.controller.abort();
         savedFinder = null;
       }
-      return savedSearchPage({ cursor, sortKey, searchTerm }, false);
+      return savedSearchPage({ cursor, sortKey, searchTerm, role }, false);
     },
     async listSavedSessions(cursor = null, sortKey = "recency_at", directory = "", bounds, gitBranch) {
       savedSearchRenames ??= new Map();
