@@ -46,7 +46,7 @@ const texts = new Map([
     ),
   ],
   [fieldsGuide, longReport("# Regional fields\n\n", "\n\n## Fields | Totals\n--", "-|---\nArea | 12\n")],
-  [reportJson, '{"total":9007199254740993,"total":1.20e1000,"values":[{},[]]}'],
+  [reportJson, '{"total":9007199254740993,"total":1.20e1000,"values":["total",{},[]]}'],
   [truncatedFile, "Complete first line\nPartial last line"],
   [outside, "Published\n**report**\n===\n\nThe recorded sample has **20 rows**.\n\n---"],
 ]);
@@ -1104,7 +1104,30 @@ async function verify(browser, width, capture = async () => {}) {
     const jsonText = preview.locator("pre[data-formatted]");
     await jsonText.waitFor();
     assert.equal(await jsonText.textContent(),
-      '{\n  "total": 9007199254740993,\n  "total": 1.20e1000,\n  "values": [\n    {},\n    []\n  ]\n}');
+      '{\n  "total": 9007199254740993,\n  "total": 1.20e1000,\n  "values": [\n    "total",\n    {},\n    []\n  ]\n}');
+    await open(detached.getByRole("button", { name: "Find in file", exact: true }));
+    const jsonScope = detached.getByRole("combobox", { name: "Search JSON" });
+    const jsonQuery = detached.getByRole("textbox", { name: "Find in file" });
+    const jsonCount = detached.locator("#file-preview-find-count");
+    const activeJsonMatch = () => detached.evaluate(() => {
+      const [range] = CSS.highlights.get("file-preview-find");
+      return [range.toString(), range.startContainer.parentElement.className];
+    });
+    await jsonQuery.fill("total");
+    assert.equal(await jsonCount.textContent(), "1 of 3");
+    await jsonScope.selectOption({ label: "Property names" });
+    assert.equal(await jsonCount.textContent(), "1 of 2");
+    await jsonQuery.press("Shift+Enter");
+    assert.equal(await jsonCount.textContent(), "2 of 2");
+    assert.deepEqual(await activeJsonMatch(), ["total", "tool-token-key"]);
+    await jsonScope.selectOption({ label: "Values" });
+    assert.equal(await jsonCount.textContent(), "1 of 1");
+    assert.deepEqual(await activeJsonMatch(), ["total", "tool-token-string"]);
+    await jsonQuery.fill("1.20e1000");
+    assert.deepEqual(await activeJsonMatch(), ["1.20e1000", "tool-token-number"]);
+    await jsonQuery.fill('"total"');
+    assert.equal(await jsonCount.textContent(), "No matches");
+    await open(detached.getByRole("button", { name: "Close find" }));
     await selectSource(4, 9);
     await open(share);
     await detached.waitForFunction(() => window.copiedSourceLink);
@@ -1112,6 +1135,11 @@ async function verify(browser, width, capture = async () => {}) {
     assert.equal(jsonLink.searchParams.has("sourceLines"), false);
     await open(detached.getByRole("button", { name: "Source", exact: true }));
     assert.equal(await preview.locator("pre").textContent(), texts.get(reportJson));
+    await open(detached.getByRole("button", { name: "Find in file", exact: true }));
+    assert(await jsonScope.isHidden());
+    await open(detached.getByRole("button", { name: "Formatted", exact: true }));
+    assert.equal(await jsonScope.inputValue(), "");
+    await open(detached.getByRole("button", { name: "Close find" }));
     jsonUrl.searchParams.set("line", "1");
     jsonUrl.searchParams.set("column", "3");
     await detached.goto(jsonUrl.href);
