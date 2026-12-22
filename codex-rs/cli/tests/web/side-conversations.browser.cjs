@@ -23,6 +23,7 @@ const goMain = (p) =>
   p.getByRole("button", { name: "Back to main", exact: true });
 
 function backend(acceptsSideInput = true, roster = []) {
+  const now = Math.floor(Date.now() / 1000);
   const rows = [main, other, saved, created, temp].map((id, i) => ({
     id,
     name: [
@@ -33,7 +34,7 @@ function backend(acceptsSideInput = true, roster = []) {
       "Temporary side",
     ][i],
     cwd: "/workspace/sample",
-    updatedAt: 10 - i,
+    updatedAt: now - i,
     canAcceptDirectInput: id !== saved || acceptsSideInput,
     status: { type: "idle" },
     historyMode: id === other || id === temp ? "legacy" : "paginated",
@@ -164,6 +165,15 @@ function backend(acceptsSideInput = true, roster = []) {
             nextCursor: null,
           },
         };
+      } else if (method === "web/sideConversation/recent") {
+        result = { chats: rows.filter(chat =>
+          (params.threadIds.includes(main) && savedIds.includes(chat.id)) ||
+          (params.threadIds.includes(other) && chat.id === temp && temps.has(peer)),
+        ).map(chat => ({
+          parentId: chat.forkedFromId, id: chat.id, name: chat.name, preview: chat.preview || "",
+          updatedAt: chat.updatedAt, active: chat.status.type === "active",
+          storage: chat.id === temp ? "temporary" : "attached",
+        })) };
       } else if (method === "web/sideConversation/availability") {
         result = {
           sideThreadId:
@@ -375,7 +385,7 @@ async function check(browser, mobile) {
     await body(p, "Parent reference only");
     assert.equal(await input(p).inputValue(), "Unsent parent draft");
     await click(chooser(p));
-    await p.locator(`[data-side-id="${saved}"] .draft-marker`).waitFor();
+    await p.locator(`#side-chat-list [data-side-id="${saved}"] .draft-marker`).waitFor();
     await click(chooser(p));
     await p.goBack();
     await side(p, saved, "Saved side response");
@@ -487,7 +497,7 @@ async function externalSideAvailability(browser) {
     await p.locator("#side-conversations[data-has-chats]").waitFor();
     await chooser(p).click();
     const options = p.locator("#side-chat-list button[data-side-id]");
-    await p.locator(`[data-side-id="${saved}"]`).first().waitFor();
+    await p.locator(`#side-chat-list [data-side-id="${saved}"]`).waitFor();
     api.announceSaved(created);
     await p.locator(`#side-chat-list [data-side-id="${created}"]`).waitFor();
     api.announceArchive(saved);
@@ -512,6 +522,61 @@ async function externalSideAvailability(browser) {
     assert.equal(await chooser(p).getAttribute("aria-expanded"), "false");
   } finally {
     await p.close();
+  }
+}
+async function recentSideHeader(browser, mobile) {
+  const page = await browser.newPage({
+    viewport: { width: mobile ? 320 : 1320, height: 770 }, isMobile: mobile, hasTouch: mobile,
+  });
+  try {
+    const prompt = "Which result should the release notes include? ".repeat(4).trim();
+    const chat = { id: foreign, name: null, preview: prompt, status: { type: "active" },
+      updatedAt: Math.floor(Date.now() / 1000) - 60 };
+    const api = backend(true, [chat]);
+    await fixture([main, other], api.handle)(page);
+    await page.goto(`${origin}/?thread=${main}#token=test`);
+    await body(page, "Parent reference only");
+    const nav = page.getByRole("navigation", { name: "Recent side chats" });
+    const working = nav.getByRole("button", { name: `${prompt} Active`, exact: true });
+    const idle = nav.getByRole("button", { name: "Existing side", exact: true });
+    await working.waitFor();
+    assert.deepEqual(await nav.locator("button bdi").allTextContents(), [prompt, "Existing side"]);
+    assert.equal(await nav.locator("[aria-current]").count(), 0);
+    assert.equal(await page.locator("#side-chooser").isVisible(), false);
+    assert(!api.rpc.some(r => r.method === "web/sideConversation/list"));
+    if (mobile) {
+      const box = await working.boundingBox();
+      assert(box.width <= 320 && box.height >= 44);
+      assert(await nav.evaluate(n => n.scrollWidth > n.clientWidth && document.documentElement.scrollWidth <= innerWidth + 1));
+    }
+    const open = target => mobile ? target.tap() : target.press("Enter");
+    await input(page).fill("Parent draft");
+    await open(working);
+    await side(page, foreign);
+    await nav.locator('[aria-current="page"]').getByText(prompt, { exact: true }).waitFor();
+    await input(page).fill("Release draft");
+    await open(idle);
+    await side(page, saved, "Saved side response");
+    await input(page).fill("Second draft");
+    await open(working);
+    await side(page, foreign);
+    await nav.locator('[aria-current="page"]').getByText(prompt, { exact: true }).waitFor();
+    assert.equal(await input(page).inputValue(), "Release draft");
+    await open(goMain(page));
+    await body(page, "Parent reference only");
+    assert.equal(await input(page).inputValue(), "Parent draft");
+    api.announceArchive(foreign);
+    await nav.getByText(prompt, { exact: true }).waitFor({ state: "detached" });
+    await idle.waitFor();
+    assert.deepEqual(api.opened, [foreign, saved, foreign].map(sideThreadId =>
+      ({ threadId: main, mode: "reuse", sideThreadId })));
+    assert.deepEqual(api.sends, []);
+    await open(page.locator("#back"));
+    await open(row(page, other));
+    await body(page, "Other parent answer");
+    assert(await nav.isHidden());
+  } finally {
+    await page.close();
   }
 }
 async function newFromChooser(browser) {
@@ -967,7 +1032,7 @@ async function temporaryReadingPosition(browser, mobile) {
       replay = Promise.withResolvers();
       heldQueue = Promise.withResolvers();
       await chooser(page).click();
-      await page.locator(`[data-side-id="${temp}"]`).click();
+      await page.locator(`#side-chat-list [data-side-id="${temp}"]`).click();
       await route(page, other, temp);
       return Promise.all([replay.promise, heldQueue.promise]);
     };
@@ -1379,6 +1444,7 @@ if (require.main === module)
     try {
       for (const mobile of [false, true]) {
         await check(b, mobile);
+        await recentSideHeader(b, mobile);
         await checkArchive(b, mobile);
         await filterSideChats(b, mobile);
         await temporaryReadingPosition(b, mobile);
