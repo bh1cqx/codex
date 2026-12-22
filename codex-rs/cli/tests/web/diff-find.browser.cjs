@@ -413,10 +413,43 @@ async function check(browser, phone) {
     await hit(longFile, "abcdef", "newLine", 30, "1 of 2 files · raw patches skipped", lineScope);
     await toggle(perFile);
     await hit(longFile, "abcdef", "newLine", 30, "1 of 1000+", perFile);
-    const currentFile = panel.getByRole("checkbox", { name: "Current file only" });
-    await choose("second.txt");
-    await toggle(currentFile);
-    await hit("second.txt", "abcdef", "newLine", 30, "1 of 1", currentFile);
+    const fileScope = panel.getByRole("combobox", { name: "Files to search" });
+    const pathFilter = panel.getByRole("searchbox", { name: "Filter changed files" });
+    const kind = panel.getByRole("combobox", { name: "Change type" });
+    const fileMenu = page.locator("#diff-files-toggle");
+    async function openFiles() {
+      if (await fileMenu.isVisible() && await fileMenu.getAttribute("aria-expanded") !== "true")
+        await act(fileMenu);
+    }
+    assert.equal(await fileScope.inputValue(), "all");
+    await toggle(perFile);
+    await fileScope.selectOption("filtered");
+    await openFiles();
+    await pathFilter.fill("second");
+    await panel.getByText("1 of 1 file", { exact: true }).waitFor();
+    assert(await pathFilter.evaluate(node => document.activeElement === node));
+    await kind.selectOption("add");
+    await panel.getByText("No matches", { exact: true }).waitFor();
+    assert(await panel.locator("#diff-find-next").isDisabled());
+    await kind.selectOption("update");
+    await panel.getByText("1 of 1 file", { exact: true }).waitFor();
+    assert(await nextFile.isEnabled() && await prevFile.isEnabled(), "A lone offscreen file must be reachable");
+    if (await fileMenu.isVisible()) await act(fileMenu);
+    await query.press("Enter");
+    await hit("second.txt", "abcdef", "newLine", 30, "1 of 1 file");
+    assert(await nextFile.isDisabled() && await prevFile.isDisabled());
+    await toggle(perFile);
+    await openFiles();
+    await pathFilter.fill("identifiers");
+    await panel.getByText("1 of 1000+", { exact: true }).waitFor();
+    if (await fileMenu.isVisible()) await act(fileMenu);
+    await fileScope.focus();
+    await fileScope.selectOption("current");
+    await hit("second.txt", "abcdef", "newLine", 30, "1 of 1", fileScope);
+    await openFiles();
+    await pathFilter.fill("");
+    await kind.selectOption("");
+    if (await fileMenu.isVisible()) await act(fileMenu);
     await searchLines("Removed lines");
     await hit("second.txt", "AbCdEf", "oldLine", 12, "1 of 1", lineScope);
     await toggle(perFile);
@@ -427,12 +460,10 @@ async function check(browser, phone) {
     await choose("second.txt");
     await hit("second.txt", "AbCdEf", "oldLine", 12, "1 of 1 file", null);
     await toggle(perFile);
-    const fileMenu = page.locator("#diff-files-toggle");
-    if (await fileMenu.isVisible() && await fileMenu.getAttribute("aria-expanded") !== "true")
-      await act(fileMenu);
+    await openFiles();
     await act(page.locator("#diff-this-turn"));
-    assert(await currentFile.isDisabled());
-    assert(!(await currentFile.isChecked()));
+    assert(await fileScope.locator('option[value="current"]').isDisabled());
+    assert.equal(await fileScope.inputValue(), "all");
     await panel.getByText("1 of 1000+", { exact: true }).waitFor();
     await query.press("Escape");
     const menu = page.locator("#diff-files-toggle");
@@ -449,8 +480,15 @@ async function check(browser, phone) {
     await panel.getByText("1 of 2 in loaded changes", { exact: true }).waitFor();
     await toggle(perFile);
     await panel.getByText("1 of 2 files in loaded changes", { exact: true }).waitFor();
+    assert.equal(await fileScope.inputValue(), "all");
+    await fileScope.selectOption("filtered");
+    await openFiles();
+    await pathFilter.fill("old.ts");
+    await panel.getByText("No matches in loaded changes", { exact: true }).waitFor();
     assert.equal(reads.length, 1);
     deliverEarlier();
+    await panel.getByText("1 of 1 file", { exact: true }).waitFor();
+    await pathFilter.fill("");
     await page.waitForFunction(() =>
       / of 3 files$/.test(document.querySelector("#diff-find-count").textContent),
     );
