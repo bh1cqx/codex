@@ -150,20 +150,20 @@ test("a recent catalog pages interactive, exec and agent sessions together", asy
 test("a cutoff within one second finishes the same source query before breaking ties", async (t) => {
   const rows = Array.from({length: 129}, (_, i) => projectRow(i + 1, i < 23 ? 100 - i : i < 127 ? 2 : 1,
     {source: i === 0 ? {custom: "atlas"} : i < 25 ? "cli" : "exec"}));
-  const cursors = [];
+  const pages = [];
   const {client} = await fixture(t, (peer, q) => {
     if (q.method === "initialize") peer.respond(q, {userAgent: "codex/0.181.0"});
     else if (q.method === "thread/list" && q.params.sortKey === "recency_at" && !q.params.sectionId) {
       const {sourceKinds, cursor, limit} = q.params;
       assert.deepEqual(sourceKinds, ["interactive", "exec", "appServer", "subAgent"]);
-      cursors.push(cursor);
+      pages.push([cursor, limit]);
       const offset = Number(cursor);
       peer.respond(q, page(rows.slice(offset, offset + limit), offset + limit < rows.length ? String(offset + limit) : null));
     } else return;
     return true;
   });
   await until(() => client.state.catalogStatus === "ready");
-  assert.deepEqual(cursors, [null, "26", "51", "76", "101", "126"]);
+  assert.deepEqual(pages, [[null, 26], ["26", 25], ["51", 100]]);
   assert.deepEqual(client.state.threads.map(r => r.id), [...rows.slice(0, 23), rows[126], rows[125]].map(r => r.id));
 });
 
