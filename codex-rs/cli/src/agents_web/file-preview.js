@@ -262,19 +262,21 @@ function delimitedTable(rows, name) {
   return body;
 }
 
-function tableCellAddress(range) {
-  const container = range?.commonAncestorContainer;
-  const element = container?.nodeType === Node.TEXT_NODE ? container.parentElement : container;
-  const field = element?.closest?.(".preview-table td");
-  if (!field) return;
-  let column = field.cellIndex + 1;
+function columnLetters(column) {
   let letters = "";
   while (column > 0) {
     column--;
     letters = String.fromCharCode(65 + column % 26) + letters;
     column = Math.floor(column / 26);
   }
-  return letters + (field.parentElement.rowIndex + 1);
+  return letters;
+}
+
+function tableCellAddress(range) {
+  const container = range?.commonAncestorContainer;
+  const element = container?.nodeType === Node.TEXT_NODE ? container.parentElement : container;
+  const field = element?.closest?.(".preview-table td");
+  if (field) return columnLetters(field.cellIndex + 1) + (field.parentElement.rowIndex + 1);
 }
 
 export function previewEncodingLabel(value) {
@@ -541,10 +543,23 @@ function samePreview(a, b) {
 }
 
 // Preserve inline formatting boundaries but keep separate paragraphs, cells and code blocks apart.
-function previewSearchText(pane) {
+function previewSearchText(pane, column) {
   const parts = [];
   let text = "",
     previousBlock;
+  function append(node, block) {
+    if (block !== previousBlock && parts.length) text += "\n";
+    parts.push({ node, start: text.length });
+    text += node.data;
+    previousBlock = block;
+  }
+  if (column) {
+    for (const row of pane.querySelector(".preview-table table")?.rows ?? []) {
+      const cell = row.cells[column - 1];
+      if (cell?.firstChild) append(cell.firstChild, cell);
+    }
+    return { text, parts };
+  }
   const walker = document.createTreeWalker(
     pane,
     NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT,
@@ -565,10 +580,7 @@ function previewSearchText(pane) {
     const block = node.parentElement.closest(
       "p, blockquote, li, pre, th, td, h1, h2, h3, h4, h5, h6",
     );
-    if (block !== previousBlock && parts.length) text += "\n";
-    parts.push({ node, start: text.length });
-    text += node.data;
-    previousBlock = block;
+    append(node, block);
   }
   return { text, parts };
 }
@@ -1179,6 +1191,7 @@ export function installFilePreview({
   const find = $("find"),
     findForm = $("find-form"),
     query = $("query"),
+    findColumn = $("find-column"),
     matchCase = $("find-case"),
     wholeWords = $("find-words"),
     findCount = $("find-count").appendChild(document.createTextNode(""));
@@ -1187,6 +1200,27 @@ export function installFilePreview({
     matches = { starts: [], ends: [] },
     matchIndex = 0,
     matchedCell;
+
+  function syncFindColumns() {
+    const table = currentTable();
+    const count = table?.columnCount ?? 0;
+    const selected = table ? Number(findColumn.value) : 0;
+    findColumn.hidden = !count && !selected;
+    if (findColumn.lastElementChild.disabled) findColumn.lastElementChild.remove();
+    if (findColumn.length > count + 1) findColumn.length = count + 1;
+    if (findColumn.length <= count) {
+      const options = document.createDocumentFragment();
+      for (let i = findColumn.length; i <= count; i++)
+        options.append(new Option(`Column ${columnLetters(i)}`, String(i)));
+      findColumn.append(options);
+    }
+    if (selected > count) {
+      const missing = new Option(`Column ${columnLetters(selected)} (unavailable)`, String(selected));
+      missing.disabled = true;
+      findColumn.add(missing);
+    }
+    findColumn.value = selected ? String(selected) : "";
+  }
 
   function findMatchRange() {
     if (!matches.starts.length) return;
@@ -1227,7 +1261,7 @@ export function installFilePreview({
     const limit = term && !currentTable()?.limited && nextTextLimit(source, maxTextBytes);
     findMore.hidden = !limit;
     if (limit) findMore.title = `Search up to ${byteSize(limit)}`;
-    if (term) searchBody ??= previewSearchText(pane);
+    if (term) searchBody ??= previewSearchText(pane, Number(findColumn.value));
     const { starts, ends } = literalSearchRanges(searchBody?.text ?? "", term, {
       caseSensitive: matchCase.checked,
       wholeWords: wholeWords.checked,
@@ -1250,9 +1284,10 @@ export function installFilePreview({
     find.setAttribute("aria-expanded", String(open));
     if (open) {
       setLineForm(false);
+      syncFindColumns();
       if (selection) {
         const { text, range } = selection;
-        searchBody ??= previewSearchText(pane);
+        searchBody ??= previewSearchText(pane, Number(findColumn.value));
         const part = searchBody.parts.find(({ node }) => node === range.startContainer);
         const at = part && part.start + range.startOffset;
         if (at !== undefined && searchBody.text.startsWith(text, at)) {
@@ -1266,6 +1301,7 @@ export function installFilePreview({
       $("prev").disabled = $("next").disabled = !matches.starts.length;
     } else {
       searchBody = null;
+      findColumn.length = 1;
       query.value = "";
       matchCase.checked = false;
       wholeWords.checked = false;
@@ -1300,6 +1336,12 @@ export function installFilePreview({
     readMoreText(nextTextLimit(source, maxTextBytes));
   };
   $("find-close").onclick = () => setFind(false, true);
+  findColumn.onchange = () => {
+    syncFindColumns();
+    searchBody = null;
+    matchIndex = 0;
+    searchPreview(true);
+  };
   query.oninput = wholeWords.onchange = matchCase.onchange = () => {
     const anchor = relatedSearchQueries(matches.query, query.value, matchCase.checked)
       ? matches.starts[matchIndex] ?? matches.anchor
@@ -2107,6 +2149,7 @@ export function installFilePreview({
     if (showTable && !cachedTable) {
       renderedTables.set(pane.firstElementChild, {
         data, recordCount: table.rows.length, partial: table.partial, limited: table.limited,
+        columnCount: table.rows.reduce((widest, row) => Math.max(widest, row.length), 0),
       });
     }
     if (coordinate && showTable) destination = pane.querySelector("td[data-cell-target]");
@@ -2156,7 +2199,10 @@ export function installFilePreview({
       const previousText = searchBody?.text;
       const previousOffset = !revealMatch ? matches.starts[matchIndex] ?? matches.anchor : undefined;
       searchBody = null;
-      if (!findForm.hidden) searchPreview(revealMatch, previousOffset, previousText);
+      if (!findForm.hidden) {
+        syncFindColumns();
+        searchPreview(revealMatch, previousOffset, previousText);
+      }
     };
     if (!requested && position.lineHash !== undefined) {
       const shown = pane.firstElementChild;
