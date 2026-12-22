@@ -29,7 +29,7 @@ async function verify(browser, width, scoped = false) {
   }
   const data = (data) => ({ result: { data, nextCursor: null } });
   const finder = page.locator("#navigator[open]");
-  const input = finder.getByRole("combobox"),
+  const input = finder.locator("#navigator-search"),
     status = finder.getByRole("status");
   const options = finder.getByRole("option"),
     retry = finder.getByRole("button", { name: /retry/i });

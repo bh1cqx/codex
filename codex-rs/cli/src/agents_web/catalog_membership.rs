@@ -5,6 +5,7 @@ use anyhow::ensure;
 use codex_app_server_protocol::RequestId;
 use codex_app_server_protocol::ThreadLoadedListResponse;
 use codex_app_server_protocol::ThreadSearchOccurrencesResponse;
+use codex_app_server_protocol::ThreadSearchRole;
 use codex_app_server_protocol::rpc::JSONRPCRequest;
 use codex_protocol::ThreadId;
 use futures::future::BoxFuture;
@@ -370,6 +371,8 @@ impl SearchLookup {
 pub(super) struct OccurrenceSearch {
     thread_id: ThreadId,
     search_term: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    role: Option<ThreadSearchRole>,
     cursor: Option<String>,
     limit: u32,
 }
@@ -584,6 +587,7 @@ mod tests {
                 ("limit", json!(0)),
                 ("cursor", json!("")),
                 ("searchTerm", json!("   ")),
+                ("role", json!("tool")),
                 ("threadId", json!("other")),
                 ("archived", json!(false)),
             ] {
@@ -626,7 +630,7 @@ mod tests {
             "oversized",
         ];
         let request = move |scope| {
-            json!({"threadId":thread,"searchTerm":"map",
+            json!({"threadId":thread,"searchTerm":"map","role":"user",
             "cursor":if scope==SearchScope::Archive {Some("after")} else {None}, "limit":1})
         };
         let daemon = tokio::spawn(async move {

@@ -138,7 +138,7 @@ async function check(browser, phone) {
     const open = p.locator("#open-turn-outline");
     await (phone ? open.tap() : open.click());
     const finder = p.locator("#navigator[open]"),
-      field = finder.getByRole("combobox");
+      field = finder.locator("#navigator-search");
     const options = finder.locator(".navigator-option");
     await options.filter({ hasText: "Review ledger" }).waitFor();
     async function verifyRowTime(thread, at, now) {
@@ -280,7 +280,7 @@ async function checkFinder(browser, phone) {
     await p.locator("#session-list .session-row").first().waitFor();
     await use(p.locator("#switch-session"));
     const finder = p.locator("#navigator");
-    const field = finder.getByRole("combobox");
+    const field = finder.locator("#navigator-search");
     await field.fill("Review");
     const options = finder.locator(".navigator-option");
     await options.nth(3).locator("time").waitFor();
