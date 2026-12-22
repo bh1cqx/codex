@@ -1120,6 +1120,7 @@ async fn thread_search_returns_content_matches() -> Result<()> {
         .await?;
     let request_id = mcp
         .send_thread_search_request(codex_app_server_protocol::ThreadSearchParams {
+            model_providers: None,
             updated_since: None,
             updated_before: None,
             created_since: None,
@@ -1183,6 +1184,7 @@ async fn thread_search_returns_content_matches() -> Result<()> {
 
     let request_id = mcp
         .send_thread_search_request(codex_app_server_protocol::ThreadSearchParams {
+            model_providers: None,
             updated_since: None,
             updated_before: None,
             created_since: None,
@@ -1258,6 +1260,7 @@ async fn thread_search_acknowledges_scoped_content_pages() -> Result<()> {
     }
     let mut mcp = init_mcp(home.path()).await?;
     let mut params = codex_app_server_protocol::ThreadSearchParams {
+        model_providers: None,
         updated_since: None,
         updated_before: None,
         created_since: None,
@@ -1314,6 +1317,7 @@ async fn thread_search_matches_json_escaped_content() -> Result<()> {
     let mut mcp = init_mcp(codex_home.path()).await?;
     let request_id = mcp
         .send_thread_search_request(codex_app_server_protocol::ThreadSearchParams {
+            model_providers: None,
             updated_since: None,
             updated_before: None,
             created_since: None,
@@ -1403,6 +1407,80 @@ async fn saved_ids_pages_preserve_catalog_cursors_after_filtered_rows() -> Resul
 }
 
 #[tokio::test]
+async fn saved_session_pages_filter_by_reported_provider_before_limit() -> Result<()> {
+    let home = TempDir::new()?;
+    create_runtime_config(home.path(), "http://127.0.0.1:1")?;
+    let mut ids = Vec::new();
+    for (hour, provider) in [None, Some(""), Some("other"), Some("Other")]
+        .into_iter()
+        .enumerate()
+    {
+        ids.push(create_fake_rollout(
+            home.path(),
+            &format!("2025-01-02T{hour:02}-00-00"),
+            &format!("2025-01-02T{hour:02}:00:00Z"),
+            "shared needle",
+            provider,
+            None,
+        )?);
+    }
+    let mut server = init_mcp(home.path()).await?;
+    for method in [
+        "thread/list",
+        "thread/list/savedIds",
+        "thread/search",
+        "thread/search/savedIds",
+    ] {
+        let mut params = json!({
+            "modelProviders": ["mock_provider", "other"],
+            "sortKey": "created_at", "sortDirection": "desc", "limit": 1,
+        });
+        if method.starts_with("thread/search") {
+            params["searchTerm"] = json!("needle");
+        }
+        for i in [2, 1, 0] {
+            let request = server
+                .send_raw_request(method, Some(params.clone()))
+                .await?;
+            let page: Value = server.read_response(request).await?;
+            assert_eq!(page["modelProviderFilterApplied"], true, "{method}");
+            if method.ends_with("/savedIds") {
+                assert_eq!(page["ids"], json!([ids[i]]), "{method}");
+            } else {
+                let row = &page["data"][0];
+                let thread = row.get("thread").unwrap_or(row);
+                assert_eq!(thread["id"], ids[i], "{method}");
+                assert_eq!(
+                    thread["modelProvider"],
+                    if i == 2 { "other" } else { "mock_provider" }
+                );
+            }
+            assert_eq!(page["nextCursor"].is_string(), i != 0, "{method}");
+            params["cursor"] = page["nextCursor"].clone();
+        }
+        for (providers, expected) in [(json!([""]), None), (json!(["", "other"]), Some(&ids[2]))] {
+            params["modelProviders"] = providers;
+            let request = server
+                .send_raw_request(method, Some(params.clone()))
+                .await?;
+            let page: Value = server.read_response(request).await?;
+            let rows = page.get("ids").unwrap_or(&page["data"]).as_array().unwrap();
+            assert_eq!(rows.len(), usize::from(expected.is_some()), "{method}");
+            if let Some(expected) = expected {
+                let row = &rows[0];
+                let id = if row.is_string() {
+                    row
+                } else {
+                    &row.get("thread").unwrap_or(row)["id"]
+                };
+                assert_eq!(id, expected.as_str(), "{method}");
+            }
+        }
+    }
+    Ok(())
+}
+
+#[tokio::test]
 async fn thread_search_filters_by_source_kind() -> Result<()> {
     let codex_home = TempDir::new()?;
     create_minimal_config(codex_home.path())?;
@@ -1428,6 +1506,7 @@ async fn thread_search_filters_by_source_kind() -> Result<()> {
     let mut mcp = init_mcp(codex_home.path()).await?;
     let request_id = mcp
         .send_thread_search_request(codex_app_server_protocol::ThreadSearchParams {
+            model_providers: None,
             updated_since: None,
             updated_before: None,
             created_since: None,
@@ -1577,6 +1656,7 @@ async fn thread_list_db_only_errors_distinguish_unavailable_database_from_empty_
                     assert_eq!(
                         page,
                         ThreadListResponse {
+                            model_provider_filter_applied: false,
                             data: vec![],
                             creation_times_ms: None,
                             read_states: Some(HashMap::new()),
@@ -2233,6 +2313,7 @@ async fn thread_list_reports_loaded_subagent_direct_input_capability() -> Result
 
     let request_id = mcp
         .send_thread_search_request(codex_app_server_protocol::ThreadSearchParams {
+            model_providers: None,
             updated_since: None,
             updated_before: None,
             created_since: None,
