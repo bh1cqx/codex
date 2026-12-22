@@ -243,15 +243,31 @@ impl LocalThreadStore {
         if turns.is_empty() {
             return Ok(());
         }
-        let pool = self.thread_history_db().await?;
-        let lineage = self
-            .resolve_rollout_lineage_for_history_page(thread_id)
+        let messages = self
+            .with_history_recovery(|| self.load_turn_messages(thread_id, turns))
             .await?;
-        let mut items: HashMap<_, _> = turns
-            .iter_mut()
-            .map(|turn| (turn.id.as_str(), &mut turn.items))
+        for (turn, items) in turns.iter_mut().zip(messages) {
+            turn.items.extend(items);
+        }
+        Ok(())
+    }
+
+    async fn load_turn_messages(
+        &self,
+        thread_id: ThreadId,
+        turns: &[ThreadMessageTurn],
+    ) -> ThreadStoreResult<Vec<Vec<ThreadMessageItem>>> {
+        let lineage = LineageWalk::for_history_page(self, thread_id)
+            .with_missing_history_replay()
+            .finish()
+            .await?;
+        let turn_indices: HashMap<_, _> = turns
+            .iter()
+            .enumerate()
+            .map(|(index, turn)| (turn.id.as_str(), index))
             .collect();
-        let mut db = pool.begin().await?;
+        let mut items = vec![Vec::new(); turns.len()];
+        let mut db = self.thread_history_db().await?.begin().await?;
         for segment in lineage.segments() {
             let mut query = QueryBuilder::<Sqlite>::new(
                 "SELECT turn_id, item_json FROM thread_items INDEXED BY idx_thread_items_by_turn_page WHERE thread_id = ",
@@ -267,7 +283,7 @@ impl LocalThreadStore {
             }
             query.push(" AND turn_id IN (");
             let mut ids = query.separated(", ");
-            for id in items.keys() {
+            for id in turn_indices.keys() {
                 ids.push_bind(*id);
             }
             ids.push_unseparated(")");
@@ -282,14 +298,11 @@ impl LocalThreadStore {
                 let id: &str = row.try_get("turn_id")?;
                 let message: ThreadMessageItem = serde_json::from_str(row.try_get("item_json")?)
                     .map_err(super::thread_history_error)?;
-                items
-                    .get_mut(id)
-                    .expect("SQL selected a requested turn")
-                    .push(message);
+                items[turn_indices[id]].push(message);
             }
         }
         db.commit().await?;
-        Ok(())
+        Ok(items)
     }
 }
 

@@ -689,17 +689,14 @@ impl LocalThreadStore {
         started_at_range: codex_app_server_protocol::ThreadTurnStartRange,
     ) -> ThreadStoreResult<TurnPage> {
         params.items_view = crate::StoredTurnItemsView::NotLoaded;
-        thread_history::list_turns(
-            self,
-            params,
-            thread_history::TurnReadOptions {
-                header_budget: Some(crate::TurnHeaderPageBudget::default()),
-                errors,
-                started_at_range,
-                ..Default::default()
-            },
-        )
-        .await
+        let options = thread_history::TurnReadOptions {
+            header_budget: Some(crate::TurnHeaderPageBudget::default()),
+            errors,
+            started_at_range,
+            ..Default::default()
+        };
+        self.with_history_recovery(|| thread_history::list_turns(self, params.clone(), options))
+            .await
     }
 
     /// Reads each completed turn's source position in the same snapshot as its summary.
@@ -760,7 +757,11 @@ impl LocalThreadStore {
         params: SearchThreadOccurrencesParams,
     ) -> ThreadStoreResult<ThreadOccurrenceSearchPage> {
         self.with_history_recovery(|| {
-            thread_history::search_thread_occurrences(self, params.clone(), crate::SortDirection::Asc)
+            thread_history::search_thread_occurrences(
+                self,
+                params.clone(),
+                crate::SortDirection::Asc,
+            )
         })
         .await
     }
@@ -1199,33 +1200,39 @@ impl ThreadStore for LocalThreadStore {
         &self,
         params: SearchThreadOccurrencesParams,
     ) -> ThreadStoreFuture<'_, ThreadOccurrenceSearchPage> {
-        Box::pin(thread_history::search_thread_occurrences(
-            self,
-            params,
-            crate::SortDirection::Desc,
-        ))
+        Box::pin(self.with_history_recovery(move || {
+            thread_history::search_thread_occurrences(
+                self,
+                params.clone(),
+                crate::SortDirection::Desc,
+            )
+        }))
     }
 
     fn count_thread_occurrences(
         &self,
         params: SearchThreadOccurrencesParams,
     ) -> ThreadStoreFuture<'_, ThreadOccurrenceCountPage> {
-        Box::pin(thread_history::count_thread_occurrences(
-            self,
-            params,
-            crate::SortDirection::Asc,
-        ))
+        Box::pin(self.with_history_recovery(move || {
+            thread_history::count_thread_occurrences(
+                self,
+                params.clone(),
+                crate::SortDirection::Asc,
+            )
+        }))
     }
 
     fn count_thread_occurrences_reverse(
         &self,
         params: SearchThreadOccurrencesParams,
     ) -> ThreadStoreFuture<'_, ThreadOccurrenceCountPage> {
-        Box::pin(thread_history::count_thread_occurrences(
-            self,
-            params,
-            crate::SortDirection::Desc,
-        ))
+        Box::pin(self.with_history_recovery(move || {
+            thread_history::count_thread_occurrences(
+                self,
+                params.clone(),
+                crate::SortDirection::Desc,
+            )
+        }))
     }
 
     fn update_thread_metadata(
