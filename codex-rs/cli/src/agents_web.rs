@@ -525,72 +525,55 @@ fn routes(state: Arc<WebState>) -> Router {
 
 const INDEX_HTML: &str = include_str!("agents_web/index.html");
 const BOOT_SCRIPT: &str = include_str!("agents_web/boot.js");
-const STYLESHEET: &str = concat!(
-    include_str!("agents_web/style.css"),
-    "\n",
-    include_str!("agents_web/navigation.css"),
-    "\n",
-    include_str!("agents_web/file-preview.css"),
-    "\n",
-    include_str!("agents_web/xterm.css"),
-    "\n",
-    include_str!("agents_web/terminal-panel.css"),
-    "\n",
-    include_str!("agents_web/statusline.css")
-);
 const UI_REVISION_HEADER: &str = "x-codex-web-revision";
-const JS_MODULES: &[(&str, &str)] = &[
-    (
-        "/file-citations.js",
-        include_str!("agents_web/file-citations.js"),
-    ),
-    (
-        "/file-preview.js",
-        include_str!("agents_web/file-preview.js"),
-    ),
-    (
-        "/attachment-drafts.js",
-        include_str!("agents_web/attachment-drafts.js"),
-    ),
-    ("/device-pins.js", include_str!("agents_web/device-pins.js")),
-    (
-        "/viewer-display.js",
-        include_str!("agents_web/viewer-display.js"),
-    ),
-    ("/navigation.js", include_str!("agents_web/navigation.js")),
-    (
-        "/directory-picker.js",
-        include_str!("agents_web/directory-picker.js"),
-    ),
-    (
-        "/session-tree.js",
-        include_str!("agents_web/session-tree.js"),
-    ),
-    ("/row-actions.js", include_str!("agents_web/row-actions.js")),
-    ("/diff.js", include_str!("agents_web/diff.js")),
-    ("/diff-panel.js", include_str!("agents_web/diff-panel.js")),
-    ("/diff-patch.js", include_str!("agents_web/patch-view.js")),
-    ("/patch-view.js", include_str!("agents_web/patch-view.js")),
-    (
-        "/copy-markdown.js",
-        include_str!("agents_web/copy-markdown.js"),
-    ),
-    ("/tool-syntax.js", include_str!("agents_web/tool-syntax.js")),
-    ("/questions.js", include_str!("agents_web/questions.js")),
-    (
-        "/terminal-panel.js",
-        include_str!("agents_web/terminal-panel.js"),
-    ),
-    ("/xterm.js", include_str!("agents_web/xterm.js")),
-    ("/xterm-fit.js", include_str!("agents_web/xterm-fit.js")),
-    (
-        "/xterm-search.js",
-        include_str!("agents_web/xterm-search.js"),
-    ),
-    ("/statusline.js", include_str!("agents_web/statusline.js")),
-    ("/app.js", include_str!("agents_web/app.js")),
-    ("/daemon.js", include_str!("agents_web/daemon.js")),
-];
+const STYLESHEET: &str = include_str!(concat!(env!("OUT_DIR"), "/agents_web_style.css"));
+
+macro_rules! bundled_asset {
+    ($body:expr, $file:literal) => {
+        StaticAsset::bundled(
+            $body,
+            include_bytes!(concat!(env!("OUT_DIR"), "/", $file, ".gz")),
+            include_bytes!(concat!(env!("OUT_DIR"), "/", $file, ".zst")),
+        )
+    };
+}
+
+macro_rules! web_modules {
+    ($($path:literal => $file:literal),+ $(,)?) => {
+        const JS_MODULES: &[(&str, &str)] = &[$(($path, include_str!(concat!("agents_web/", $file)))),+];
+        static JS_ASSETS: LazyLock<HashMap<&str, StaticAsset>> = LazyLock::new(|| HashMap::from([
+            $(($path, bundled_asset!(include_str!(concat!("agents_web/", $file)), $file))),+
+        ]));
+    };
+}
+
+web_modules! {
+    "/file-citations.js" => "file-citations.js",
+    "/file-preview.js" => "file-preview.js",
+    "/attachment-drafts.js" => "attachment-drafts.js",
+    "/device-pins.js" => "device-pins.js",
+    "/viewer-display.js" => "viewer-display.js",
+    "/navigation.js" => "navigation.js",
+    "/directory-picker.js" => "directory-picker.js",
+    "/session-tree.js" => "session-tree.js",
+    "/row-actions.js" => "row-actions.js",
+    "/diff.js" => "diff.js",
+    "/diff-panel.js" => "diff-panel.js",
+    "/diff-patch.js" => "patch-view.js",
+    "/patch-view.js" => "patch-view.js",
+    "/copy-markdown.js" => "copy-markdown.js",
+    "/tool-syntax.js" => "tool-syntax.js",
+    "/questions.js" => "questions.js",
+    "/terminal-panel.js" => "terminal-panel.js",
+    "/xterm.js" => "xterm.js",
+    "/xterm-fit.js" => "xterm-fit.js",
+    "/xterm-search.js" => "xterm-search.js",
+    "/statusline.js" => "statusline.js",
+    "/app.js" => "app.js",
+    "/daemon.js" => "daemon.js",
+}
+
+static CSS_ASSET: LazyLock<StaticAsset> = LazyLock::new(|| bundled_asset!(STYLESHEET, "style.css"));
 
 struct AssetManifest {
     paths: HashMap<String, &'static str>,
@@ -672,6 +655,8 @@ struct StaticAsset {
     gzip: OnceLock<std::io::Result<Bytes>>,
     identity_etag: OnceLock<String>,
     gzip_etag: OnceLock<String>,
+    zstd: Option<Bytes>,
+    zstd_etag: OnceLock<String>,
 }
 
 impl StaticAsset {
@@ -681,6 +666,16 @@ impl StaticAsset {
             gzip: OnceLock::new(),
             identity_etag: OnceLock::new(),
             gzip_etag: OnceLock::new(),
+            zstd: None,
+            zstd_etag: OnceLock::new(),
+        }
+    }
+
+    fn bundled(body: &'static str, gzip: &'static [u8], zstd: &'static [u8]) -> Self {
+        Self {
+            gzip: OnceLock::from(Ok(Bytes::from_static(gzip))),
+            zstd: Some(Bytes::from_static(zstd)),
+            ..Self::new(body)
         }
     }
 
@@ -732,16 +727,9 @@ static HTML_ASSETS: LazyLock<[StaticAsset; 4]> = LazyLock::new(|| {
     ]
     .map(|root| StaticAsset::new(html.replacen("<html ", root, 1)))
 });
-static CSS_ASSET: LazyLock<StaticAsset> = LazyLock::new(|| StaticAsset::new(STYLESHEET));
-static JS_ASSETS: LazyLock<HashMap<&str, StaticAsset>> = LazyLock::new(|| {
-    JS_MODULES
-        .iter()
-        .map(|&(path, body)| (path, StaticAsset::new(body)))
-        .collect()
-});
-
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum AssetEncoding {
+    Zstd,
     Gzip,
     Identity,
 }
@@ -770,9 +758,11 @@ fn encoding_quality(parameter: &str) -> Option<u16> {
     }
 }
 
-fn asset_encoding(headers: &HeaderMap) -> Option<AssetEncoding> {
-    let (mut gzip, mut identity, mut wildcard): (Option<u16>, Option<u16>, Option<u16>) =
-        (None, None, None);
+fn asset_encoding(headers: &HeaderMap, has_zstd: bool) -> Option<AssetEncoding> {
+    let mut gzip = None;
+    let mut zstd = None;
+    let mut identity = None;
+    let mut wildcard = None;
     for value in headers.get_all(header::ACCEPT_ENCODING) {
         let Ok(value) = value.to_str() else { continue };
         for item in value.split(',') {
@@ -786,6 +776,7 @@ fn asset_encoding(headers: &HeaderMap) -> Option<AssetEncoding> {
                 {
                     &mut gzip
                 }
+                name if name.eq_ignore_ascii_case("zstd") => &mut zstd,
                 name if name.eq_ignore_ascii_case("identity") => &mut identity,
                 "*" => &mut wildcard,
                 _ => continue,
@@ -798,7 +789,14 @@ fn asset_encoding(headers: &HeaderMap) -> Option<AssetEncoding> {
         }
     }
     let gzip = gzip.or(wildcard).unwrap_or(0);
-    if gzip > 0 && gzip >= identity.unwrap_or(0) {
+    let zstd = if has_zstd {
+        zstd.or(wildcard).unwrap_or(0)
+    } else {
+        0
+    };
+    if zstd > 0 && zstd >= gzip && zstd >= identity.unwrap_or(0) {
+        Some(AssetEncoding::Zstd)
+    } else if gzip > 0 && gzip >= identity.unwrap_or(0) {
         Some(AssetEncoding::Gzip)
     } else if identity.map_or(wildcard != Some(0), |quality| quality > 0) {
         Some(AssetEncoding::Identity)
@@ -854,10 +852,14 @@ async fn static_asset(uri: http::Uri, headers: HeaderMap) -> Response {
         },
     };
     let vary = [(header::VARY, "Accept-Encoding")];
-    let Some(encoding) = asset_encoding(&headers) else {
+    let Some(encoding) = asset_encoding(&headers, asset.zstd.is_some()) else {
         return (StatusCode::NOT_ACCEPTABLE, vary).into_response();
     };
     let (body, etag) = match encoding {
+        AssetEncoding::Zstd => (
+            asset.zstd.as_ref().expect("negotiated a bundled encoding"),
+            &asset.zstd_etag,
+        ),
         AssetEncoding::Gzip => match asset.gzipped() {
             Ok(body) => (body, &asset.gzip_etag),
             Err(_) => return (StatusCode::INTERNAL_SERVER_ERROR, vary).into_response(),
@@ -894,10 +896,15 @@ async fn static_asset(uri: http::Uri, headers: HeaderMap) -> Response {
         )
             .into_response();
     }
-    if encoding == AssetEncoding::Gzip {
+    let coding = match encoding {
+        AssetEncoding::Zstd => Some("zstd"),
+        AssetEncoding::Gzip => Some("gzip"),
+        AssetEncoding::Identity => None,
+    };
+    if let Some(coding) = coding {
         response
             .headers_mut()
-            .insert(header::CONTENT_ENCODING, HeaderValue::from_static("gzip"));
+            .insert(header::CONTENT_ENCODING, HeaderValue::from_static(coding));
     }
     let response = ([(header::CONTENT_TYPE, content_type)], vary, response);
     if uri.path() == "/style.css" {
