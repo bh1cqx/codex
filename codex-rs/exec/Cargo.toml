@@ -48,6 +48,7 @@ codex-utils-path-uri = { workspace = true }
 codex-utils-sandbox-summary = { workspace = true }
 codex-worktree = { workspace = true }
 owo-colors = { workspace = true }
+semver = { workspace = true }
 serde = { workspace = true, features = ["derive"] }
 serde_json = { workspace = true }
 supports-color = { workspace = true }
