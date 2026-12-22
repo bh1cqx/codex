@@ -24,32 +24,42 @@ impl AppServerSession {
         &mut self,
         mut params: ThreadListParams,
     ) -> Result<ThreadListResponse> {
-        loop {
-            let request_id = self.next_request_id();
-            let response = self
-                .request_handle
-                .request_typed(ClientRequest::ThreadList {
-                    request_id,
-                    params: params.clone(),
-                })
-                .await;
-            if let Err(TypedRequestError::Server { source, .. }) = &response
-                && matches!(
-                    source.code,
-                    JSONRPC_INVALID_REQUEST | JSONRPC_INVALID_PARAMS
-                )
-                && source.message.contains("invalid type: sequence")
-                && source.message.contains("expected a string")
-                && let Some(ThreadListCwdFilter::Many(cwds)) = &params.cwd
-                && let Some(cwd) = cwds.first()
-            {
-                // Repository discovery puts the originally requested CWD first.
-                params.cwd = Some(ThreadListCwdFilter::One(cwd.clone()));
-                continue;
-            }
-            return response.wrap_err("thread/list failed during TUI session lookup");
+        let Some(ThreadListCwdFilter::Many(cwds)) = &params.cwd else {
+            return self.thread_list_exact(params).await;
+        };
+        let result = self.thread_list_exact(params.clone()).await;
+        if let Err(error) = &result
+            && rejects_cwd_array(error)
+            && let Some(cwd) = cwds.first()
+        {
+            // Repository discovery puts the originally requested CWD first.
+            params.cwd = Some(ThreadListCwdFilter::One(cwd.clone()));
+            return self.thread_list_exact(params).await;
         }
+        result
     }
+
+    pub(crate) async fn thread_list_exact(
+        &mut self,
+        params: ThreadListParams,
+    ) -> Result<ThreadListResponse> {
+        let request_id = self.next_request_id();
+        self.request_handle
+            .request_typed(ClientRequest::ThreadList { request_id, params })
+            .await
+            .wrap_err("thread/list failed during TUI session lookup")
+    }
+}
+
+pub(crate) fn rejects_cwd_array(error: &color_eyre::Report) -> bool {
+    let Some(TypedRequestError::Server { source, .. }) = error.downcast_ref() else {
+        return false;
+    };
+    matches!(
+        source.code,
+        JSONRPC_INVALID_REQUEST | JSONRPC_INVALID_PARAMS
+    ) && source.message.contains("invalid type: sequence")
+        && source.message.contains("expected a string")
 }
 
 #[cfg(test)]
