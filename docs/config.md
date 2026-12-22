@@ -6,30 +6,16 @@ For advanced configuration instructions, see [this documentation](https://develo
 
 For a full configuration reference, see [this documentation](https://developers.openai.com/codex/config-reference).
 
-## Status line rows
+## Terminal footer
 
-Create `~/.codex/multiline.config.toml` and set `tui.status_line_rows` to place status items on explicit rows:
+Open `/statusline` to choose and reorder footer items, or set `tui.status_line` in `~/.codex/config.toml`. Codex and CCX use the same ordered list. The footer wraps to fit the terminal width and available height. Set the list to `[]` to hide the built-in footer.
 
 ```toml
 [tui]
-status_line_rows = [
-  ["model-with-reasoning", "git-branch"],
-  ["current-dir", "thread-name"],
-  ["context-used", "five-hour-limit", "weekly-limit"],
-]
+status_line = ["model-with-reasoning", "git-branch", "current-dir", "thread-name", "context-used"]
 ```
 
-Codex and `ccx` share `~/.codex/config.toml` for presets, model defaults, `tui.status_line`, colors, and other upstream settings. `ccx` automatically reads `tui.status_line_rows`, `tui.status_header`, and the answer-navigation and session-tab key bindings from `~/.codex/multiline.config.toml`. Edits to these fork settings go in that file. An explicit `--profile` or user-config path selects the usual profile configuration.
-
-If an older multiline file contains presets or other shared settings, `ccx` ignores those entries. Copy any values you want to keep into `config.toml`.
-
-Each inner array is one row, with items in the listed order. Rows keep the existing item colors and links. Long rows are truncated with an ellipsis; they do not wrap. Empty rows and rows whose items are all unavailable are omitted. If the terminal cannot fit every row alongside the input and required hints, Codex clips the remaining rows and marks the last visible row with an ellipsis.
-
-`status_line_rows` takes precedence over `status_line`. Set it to `[]` to hide the status line, or remove it to use the existing `status_line` list and its defaults.
-
-`/statusline` opens a row selector when multiple rows are configured, then edits the selected row. Theme colors apply to all rows. Add, remove, or reorder rows in the config file. An inline command such as `/statusline model git-branch` selects a single line for the current session; `/statusline --clear` hides it. Color-only commands preserve the row layout.
-
-The "Current status line" preset supports single-line layouts only.
+If you previously configured `tui.status_line_rows`, you can put the items you want in `tui.status_line` in display order. CCX Web still reads existing row groups for custom MCP status line providers.
 
 ## Model selection
 
@@ -39,7 +25,7 @@ Cloud conversations and Luna Reserve support session changes only. Inline `/mode
 
 ## Status header
 
-Add `status_header` under `[tui]` in `~/.codex/multiline.config.toml` to pin a compact row above the conversation. This example keeps the model and context in the header and uses one footer row:
+Set `tui.status_header` in `~/.codex/multiline.config.toml` to pin items above the conversation. CCX also reads its answer-navigation and session-tab key bindings from this file. An explicit profile or user config path uses the selected configuration. Keep shared settings such as presets and model defaults in `config.toml`.
 
 ```toml
 [tui]
@@ -51,14 +37,11 @@ status_header = [
   "five-hour-limit",
   "weekly-limit",
 ]
-status_line_rows = [
-  ["run-state", "task-progress", "approval-mode", "thread-name"],
-]
 ```
 
 Fullscreen mode keeps the header at the top of chat view while the transcript scrolls. Selection views, including `/agents`, hide it. Inline mode places it above the live output. The header yields its row when the composer needs the space.
 
-The header uses a purple tint across the full row: deep purple on dark terminals and light lavender on light terminals, preserving the item colors. Labels are adjusted for contrast where needed. It accepts the same item identifiers as the footer, with `context-used` shown as `ctx 42% ▰▰▱▱▱`. Each filled block represents 20% used. The meter turns yellow at 80% and bold red at 95% when status colors are enabled; it stays on the same row. Its selection is independent of `status_line` and `status_line_rows`. Unavailable items are omitted and long headers are truncated with an ellipsis.
+The header uses a purple tint across the full row: deep purple on dark terminals and light lavender on light terminals, preserving the item colors. Labels are adjusted for contrast where needed. It accepts the same item identifiers as the footer, with `context-used` shown as `ctx 42% ▰▰▱▱▱`. Each filled block represents 20% used. The meter turns yellow at 80% and bold red at 95% when status colors are enabled; it stays on the same row. You can edit the footer independently using `/statusline`. Unavailable items are omitted and long headers are truncated with an ellipsis.
 
 Remove `status_header` or set it to `[]` to hide it. Restart the TUI after editing the file. The setting stays local to this fork's TUI; it requires no daemon changes and uses the same session data as the official client.
 
