@@ -6902,7 +6902,7 @@ export function installNavigator({
     }
     let rows = [
       ...list.querySelectorAll(
-        fromQuery ? sessions : `.group-toggle, ${sessions}`,
+        fromQuery ? sessions : `.group-toggle, ${sessions}, .session-entry:not([hidden]) > .catalog-side-chats button:enabled`,
       ),
     ];
     if (fromQuery && !rows.length) {
