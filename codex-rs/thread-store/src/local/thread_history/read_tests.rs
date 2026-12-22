@@ -182,6 +182,15 @@ async fn message_turns_keep_visible_fork_items_and_skip_tool_bodies() {
     let mut single = [shell(one.turns.into_iter().next().unwrap().turn_id)];
     store.read_turn_messages(child, &mut single).await.unwrap();
     assert_eq!(single[0].items, turns[2].items);
+
+    let mut invalid_page = [shell("a".into()), shell("unselected".into())];
+    assert!(
+        store
+            .read_turn_messages(child, &mut invalid_page)
+            .await
+            .is_err()
+    );
+    assert!(invalid_page.iter().all(|turn| turn.items.is_empty()));
 }
 
 async fn assert_history_head_matches_pages(
