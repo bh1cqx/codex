@@ -17,13 +17,13 @@ use codex_app_server_protocol::SortDirection;
 use codex_app_server_protocol::TurnStatus;
 use codex_tui::SavedTurnFilter;
 use codex_tui::SavedTurnRow;
+use codex_tui::SavedTurnStatusCount;
 use codex_tui::SessionArchiveCommandOptions;
 use serde::Serialize;
 use std::io;
 use std::io::IsTerminal;
 use std::io::Write;
 use std::num::NonZeroUsize;
-use std::ops::ControlFlow;
 use std::time::SystemTime;
 
 #[derive(Debug, Args)]
@@ -81,6 +81,10 @@ pub(super) struct ListOptions {
     /// Write one saved turn ID per line in listing order.
     #[arg(long, conflicts_with_all = ["json", "jsonl", "count", "export", "show_errors"])]
     ids: bool,
+
+    /// Print the number of matching attempts for each turn status.
+    #[arg(long, conflicts_with_all = ["count", "ids", "export", "show_errors"])]
+    count_by_status: bool,
 
     #[command(flatten)]
     output: HistoryOutputOptions,
@@ -154,23 +158,39 @@ pub(super) async fn run(
         .map_err(|err| anyhow::anyhow!("{err:#}"))?;
         return Ok(write_markdown(io::stdout().lock(), &markdown)?);
     }
+    if list.count_by_status {
+        let counts = codex_tui::count_saved_turns_by_status(
+            target,
+            direction,
+            filter,
+            list.output.count_limit(),
+            options,
+        )
+        .await
+        .map_err(|err| anyhow::anyhow!("{err:#}"))?;
+        let mut output = HistoryOutput::new(list.output);
+        for row in counts {
+            if output.write(row, write_status_count)?.is_break() {
+                break;
+            }
+        }
+        return Ok(output.finish("No matching turns.")?);
+    }
     let numbered = io::stdout().is_terminal();
     let limit = list.output.limit();
-    if list.ids || list.output.count {
-        let mut count = 0;
+    if list.output.count {
+        let count =
+            codex_tui::count_filtered_saved_turns(target, direction, filter, limit, options)
+                .await
+                .map_err(|err| anyhow::anyhow!("{err:#}"))?;
+        return Ok(write_count(count)?);
+    }
+    if list.ids {
         codex_tui::visit_filtered_saved_turn_ids(target, direction, filter, limit, options, |id| {
-            if list.ids {
-                stream_result(write_turn_id(io::stdout().lock(), id))
-            } else {
-                count += 1;
-                Ok(ControlFlow::Continue(()))
-            }
+            stream_result(write_turn_id(io::stdout().lock(), id))
         })
         .await
         .map_err(|err| anyhow::anyhow!("{err:#}"))?;
-        if list.output.count {
-            write_count(count)?;
-        }
         return Ok(());
     }
     if list.show_errors {
@@ -213,6 +233,18 @@ pub(super) async fn run(
         .map_err(|err| anyhow::anyhow!("{err:#}"))?;
         Ok(output.finish("No matching turns.")?)
     }
+}
+
+fn write_status_count(
+    out: &mut dyn Write,
+    row: &SavedTurnStatusCount,
+    number: usize,
+) -> io::Result<()> {
+    if number == 1 {
+        writeln!(out, "STATUS\tCOUNT")?;
+    }
+    writeln!(out, "{}\t{}", status_name(&row.status), row.count)?;
+    out.flush()
 }
 
 fn write_turn_id(mut out: impl Write, id: &str) -> io::Result<()> {
@@ -301,6 +333,54 @@ mod tests {
     }
 
     #[test]
+    fn status_counts_default_to_all_and_render_zeroes() -> io::Result<()> {
+        for (extra, limit) in [(vec![], None), (vec!["--limit", "1"], Some(1))] {
+            let cli = MultitoolCli::try_parse_from(
+                ["ccx", "turns", "notes", "--count-by-status", "--jsonl"]
+                    .into_iter()
+                    .chain(extra),
+            )
+            .unwrap();
+            let Some(Subcommand::Turns(cmd)) = cli.subcommand else {
+                panic!("expected turns")
+            };
+            assert!(cmd.list.count_by_status && cmd.list.output.jsonl);
+            assert_eq!(cmd.list.output.count_limit(), limit);
+        }
+        let mut text = Vec::new();
+        let mut json = Vec::new();
+        for (index, (status, count)) in [
+            (TurnStatus::Completed, 0),
+            (TurnStatus::Failed, 8),
+            (TurnStatus::Interrupted, 0),
+            (TurnStatus::InProgress, 1),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let row = SavedTurnStatusCount { status, count };
+            write_status_count(&mut text, &row, index + 1)?;
+            write_json_line(&mut json, &row)?;
+        }
+        assert_eq!(
+            text,
+            b"STATUS\tCOUNT\ncompleted\t0\nfailed\t8\ninterrupted\t0\nin-progress\t1\n"
+        );
+        let records: Vec<serde_json::Value> = serde_json::Deserializer::from_slice(&json)
+            .into_iter()
+            .collect::<Result<_, _>>()?;
+        assert_eq!(
+            records[0],
+            serde_json::json!({"status":"completed","count":0})
+        );
+        assert_eq!(
+            records[3],
+            serde_json::json!({"status":"inProgress","count":1})
+        );
+        Ok(())
+    }
+
+    #[test]
     fn parses_statuses_and_rejects_conflicting_output_or_limits() {
         let cli = MultitoolCli::try_parse_from([
             "codex",
@@ -331,6 +411,10 @@ mod tests {
             &["--ids", "--count"],
             &["--ids", "--show-errors"],
             &["--ids", "--export", "1"],
+            &["--count-by-status", "--count"],
+            &["--count-by-status", "--ids"],
+            &["--count-by-status", "--show-errors"],
+            &["--count-by-status", "--export", "1"],
             &["--limit", "0"],
             &["--status", "other"],
             &["--min-duration-ms", "-1"],
