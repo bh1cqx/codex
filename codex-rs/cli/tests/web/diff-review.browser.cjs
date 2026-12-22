@@ -695,12 +695,14 @@ async function loadedFiles(browser) {
         exact: true,
       })
       .waitFor();
+    await p.getByRole("button", { name: "Copy loaded paths", exact: true }).waitFor();
     older();
     await p
       .locator("#diff-remaining-files")
       .getByRole("button", { name: config, exact: true })
       .waitFor();
     await p.locator("#diff-review-done").waitFor({ state: "hidden" });
+    await p.getByRole("button", { name: "Copy paths", exact: true }).waitFor();
     assert(
       !(await viewed(p, source).isChecked()),
       "An older, previously unseen patch must be reviewed too",
@@ -981,6 +983,7 @@ async function filterFilesByKeyboard(browser, mobile) {
     await remaining.getByRole("button", { name: decomposed, exact: true }).waitFor();
     await seen.getByRole("button", { name: composed, exact: true }).waitFor();
     assert(await nav(page, image).isHidden());
+    assert(await page.locator("#diff-files").evaluate(list => list.clientHeight > 0));
     assert.equal(await page.locator("#diff-remaining-count").innerText(), "1");
     assert.equal(await page.locator("#diff-viewed-count").innerText(), "1");
     async function moveFocus(key, path) {
@@ -1034,12 +1037,24 @@ async function filterFilesByChangeType(browser, mobile) {
   const mode = "diff --git a/tools/run b/tools/run\nold mode 100644\nnew mode 100755\n";
   const host = mock([added, deleted, renamed, file(config, settings)], binary + mode);
   try {
+    await page.addInitScript(() => {
+      window.pathCopies = [];
+      Object.defineProperty(navigator, "clipboard", { value: {
+        async writeText(text) {
+          if (window.holdPathCopy) {
+            await new Promise((_, reject) => { window.denyPathCopy = () => reject(new Error("Clipboard unavailable")); });
+          }
+          window.pathCopies.push(text);
+        },
+      } });
+    });
     await host.setup(page);
     await page.goto(`${origin}/?thread=${id}&diff=#token=test`);
     await panel(page).waitFor();
     await openDiffControl(page, "files");
     const type = page.getByRole("combobox", { name: "Change type", exact: true });
     const field = filter(page);
+    const copy = page.getByRole("button", { name: "Copy paths", exact: true });
     const names = () => page.locator("#diff-files li:not([hidden]) > button[data-path]")
       .evaluateAll(buttons => buttons.map(button => button.dataset.path).sort());
     const check = async (kind, paths) => {
@@ -1053,7 +1068,14 @@ async function filterFilesByChangeType(browser, mobile) {
     await check("rename", ["lib/index.js"]);
     await field.fill("LEGACY");
     assert.deepEqual(await names(), ["lib/index.js"]);
+    if (mobile) {
+      await copy.tap();
+      await copy.tap();
+      await copy.tap();
+    } else await copy.click();
+    assert.deepEqual(await page.evaluate(() => window.pathCopies), Array(mobile ? 3 : 1).fill("lib/index.js"));
     await check("delete", []);
+    assert(await copy.isDisabled());
     await page.getByText("No matching files", { exact: true }).waitFor();
     await field.fill("");
     await check("rename", ["lib/index.js"]);
@@ -1063,13 +1085,33 @@ async function filterFilesByChangeType(browser, mobile) {
     await openDiffControl(page, "files");
     await page.getByText("All matching files viewed.", { exact: true }).waitFor();
     assert.equal(await page.locator("#diff-viewed-count").textContent(), "1");
+    await type.selectOption("");
+    const ordered = await page.locator("#diff-files button[data-path]")
+      .evaluateAll(buttons => buttons.map(button => button.dataset.path));
+    assert.equal(ordered.at(-1), "lib/index.js");
+    await copy.click();
+    assert.equal(await page.evaluate(() => window.pathCopies.at(-1)), ordered.join("\n"));
 
+    await type.selectOption("rename");
     host.replaceFiles([added, deleted, file("lib/index.js", settings), file(config, settings)], binary + mode);
     await page.getByText("No matching files", { exact: true }).waitFor();
     await check("update", [config, image, "tools/run", "lib/index.js"]);
     host.completeFileChange("edit-added", [file(added.path, settings)]);
     await nav(page, added.path).waitFor();
     await check("add", [added.path]);
+    const unusual = "src/note\nwith\ttab.txt";
+    host.completeFileChange("add-unusual", [{ ...added, path: unusual }]);
+    await page.getByRole("button", { name: unusual, exact: true }).waitFor();
+    await page.evaluate(() => { window.holdPathCopy = true; });
+    await copy.click();
+    await page.waitForFunction(() => typeof window.denyPathCopy === "function");
+    host.completeFileChange("unrelated", [file("outside.txt", settings)]);
+    await page.locator('#diff-files button[data-path="outside.txt"]').waitFor({ state: "attached" });
+    await page.evaluate(() => window.denyPathCopy());
+    const manual = page.getByRole("textbox", { name: "Copy these file paths as JSON" });
+    const text = JSON.stringify([added.path, unusual]);
+    await manual.waitFor();
+    assert.deepEqual(await manual.evaluate(node => [node.value, node.selectionStart, node.selectionEnd]), [text, 0, text.length]);
     assert.deepEqual(host.writes, []);
   } finally {
     await page.close();
