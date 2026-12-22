@@ -118,7 +118,7 @@ async function check(browser, phone) {
     const catalog = page.locator("#catalog"),
       query = page.locator("#query"),
       picker = page.locator("#navigator[open]"),
-      input = picker.getByRole("combobox");
+      input = picker.locator("#navigator-search");
     const findMain = btn("Find linked session"),
       findSide = btn("Find linked side chat");
     const resumptions = () =>
