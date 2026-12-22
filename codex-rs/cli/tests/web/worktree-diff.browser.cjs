@@ -345,6 +345,8 @@ async function verify(browser, phone) {
     await choose("source", primary);
     await waitForText("#diff-git-warnings", note[0]);
     assert(await save.isDisabled());
+    assert.equal(await p.locator("#diff-copy-paths").textContent(), "Copy loaded paths");
+    assert(await p.locator("#diff-copy-paths").isEnabled());
     const optionsToggle = p.locator("#diff-options-toggle");
     if (phone && await optionsToggle.getAttribute("aria-expanded") === "true") await optionsToggle.click();
     await p.locator('.diff-code[data-new-line="1"]').filter({ hasText: "incomplete patch" }).click();
@@ -354,6 +356,7 @@ async function verify(browser, phone) {
     await refresh();
     await waitForText("#diff-git-warnings", note[0]);
     await waitForText("#diff-empty", "No file patches were returned.");
+    assert(await p.locator("#diff-copy-paths").isDisabled());
     assert.equal(await p.locator("#diff-review-done").isVisible(), false);
     note = [];
     await refresh();
