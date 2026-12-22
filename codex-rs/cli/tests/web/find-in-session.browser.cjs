@@ -67,7 +67,7 @@ async function explicitOpen(browser, probePage) {
     await page.goto(origin + "/#token=test");
     await page.locator("#switch-session").click();
     const dialog = page.locator("#navigator[open]");
-    await dialog.getByRole("combobox").fill("cerulean");
+    await dialog.locator("#navigator-search").fill("cerulean");
     if (advertised) {
       await dialog.getByRole("button", { name: `Find matches in ${target.name}` }).click();
       await dialog.getByText("This server checks messages after you open the session. Choose Open and search.").waitFor();
@@ -75,9 +75,9 @@ async function explicitOpen(browser, probePage) {
     const open = dialog.getByRole("button", { name: `Open and search ${target.name}` });
     await open.waitFor();
     if (probePage?.nextCursor) {
-      await dialog.getByRole("combobox").fill("paper");
+      await dialog.locator("#navigator-search").fill("paper");
       await dialog.getByRole("button", { name: `Find matches in ${target.name}` }).waitFor();
-      await dialog.getByRole("combobox").fill("cerulean");
+      await dialog.locator("#navigator-search").fill("cerulean");
       await open.waitFor();
     }
     assert.equal(new URL(page.url()).searchParams.get("thread"), null);
@@ -325,8 +325,10 @@ async function check(browser, phone) {
     else {
       await search.press("ArrowDown");
       await search.press("Tab");
-      if (!(await targetButton().evaluate((n) => n === document.activeElement)))
+      if (await chooser.locator("#navigator-sort").evaluate(node => node === document.activeElement))
         await p.keyboard.press("Tab");
+      assert(await chooser.getByLabel("Author", { exact: true }).evaluate(node => node === document.activeElement));
+      await p.keyboard.press("Tab");
       assert(
         await targetButton().evaluate((n) => n === document.activeElement),
       );

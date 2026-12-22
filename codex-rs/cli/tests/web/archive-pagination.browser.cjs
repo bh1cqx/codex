@@ -9,7 +9,7 @@ async function verify(browser) {
   const second = { id: "archive-b", name: "Amber second", cwd: "/notes" };
   const current = { id: "archive-c", name: "New notebook", cwd: "/notes" };
   const dialog = page.locator("#navigator[open]");
-  const field = dialog.getByRole("combobox");
+  const field = dialog.locator("#navigator-search");
   const options = dialog.getByRole("gridcell", { name: /^Restore and open / });
   const cursors = [],
     restored = [],

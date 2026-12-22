@@ -117,7 +117,7 @@ async function verify(browser, phone) {
     if (phone) await use(page.locator("#back"));
     const url = page.url();
     await use(page.locator("#switch-session"));
-    const picker = page.locator("#navigator[open]"), field = picker.getByRole("combobox");
+    const picker = page.locator("#navigator[open]"), field = picker.locator("#navigator-search");
     await use(picker.locator("#navigator-archive"));
     await field.fill(query);
     await use(picker.getByRole("button", { name: "Search saved messages" }));
