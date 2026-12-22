@@ -108,7 +108,7 @@ pub(super) async fn run(
             codex_tui::count_saved_occurrences(target, &search.text, filter, limit, options)
                 .await
                 .map_err(|err| anyhow::anyhow!("{err:#}"))?;
-        return Ok(write_count(count)?);
+        return Ok(write_count(count as u64)?);
     }
     let numbered = io::stdout().is_terminal();
     let highlight = numbered
