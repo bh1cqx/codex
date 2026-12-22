@@ -1933,12 +1933,20 @@ function sideFilterText() {
 }
 let sideChoiceLost = false;
 let diffRouteWaiting = false;
-function sideTitle(chat) {
+function sideTitle(chat, fallback = "Side conversation") {
   return (
     chat?.name?.trim() ||
     chat?.preview?.trim().split("\n")[0] ||
-    "Side conversation"
+    fallback
   );
+}
+function recentSideTitle(chat, siblings) {
+  const name = sideTitle(chat, "");
+  if (name && !siblings.some(other =>
+    other.id !== chat.id && sideTitle(other, "").toLocaleLowerCase() === name.toLocaleLowerCase())) return name;
+  const tail = chat.id.slice(-8);
+  const identity = siblings.some(other => other.id !== chat.id && other.id.endsWith(tail)) ? chat.id : tail;
+  return `${name || "Side chat"} · ${identity}`;
 }
 function selectedSideTitle() {
   if (state.thread?.name) return state.thread.name;
@@ -2054,6 +2062,50 @@ function currentSideChoice(id) {
   const term = sideFilter.hidden ? "" : sideFilterText().trim().toLocaleLowerCase();
   if (chat && sideMatches(chat, term)) return chat;
 }
+const recentSideNav = $("recent-side-chats");
+let recentSideHeader;
+function renderRecentSideChats(parent) {
+  const chats = state.recentSideChats.get(parent), account = state.catalogAccount;
+  const busy = state.creatingSide || client.historyAvailability(state.selectedId) !== "online";
+  const version = [parent, account, chats, state.selectedId, busy];
+  if (sameRowVersion(recentSideHeader, version)) return;
+  recentSideHeader = version;
+  const focused = recentSideNav.contains(document.activeElement) && document.activeElement;
+  recentSideNav.hidden = !chats?.length;
+  reconcile(recentSideNav, (chats ?? []).map(chat => ({
+    key: chat.id,
+    version: [parent, account],
+    build() {
+      const pick = el("button");
+      pick.type = "button";
+      const current = () => state.mainId === parent && state.catalogAccount === account &&
+        !accountResetting && !draftScope.pending && !state.creatingSide &&
+        client.historyAvailability(state.selectedId) === "online" &&
+        state.recentSideChats.get(parent)?.some(item => item.id === chat.id) && state.selectedId;
+      activateOnEnterRelease(pick, () => {
+        if (!current()) return;
+        if (state.selectedId === chat.id) messageBox.focus({ preventScroll: true });
+        else enterSide("pick", chat.id).catch(showError);
+      }, current);
+      const active = el("span", "pill", "Active");
+      active.dataset.status = "working";
+      pick.append(icon("side-chat-icon"), el("bdi"), active);
+      return pick;
+    },
+    update(pick) {
+      const label = recentSideTitle(chat, chats);
+      if (pick.title !== label) {
+        pick.title = label;
+        pick.querySelector("bdi").textContent = label;
+      }
+      pick.lastElementChild.hidden = !chat.active;
+      pick.ariaCurrent = chat.id === state.selectedId ? "page" : null;
+      pick.disabled = busy;
+    },
+  })));
+  if (focused && document.activeElement === document.body)
+    (focused.isConnected ? focused : $("side-conversations")).focus({ preventScroll: true });
+}
 function renderSideNavigation(checkAvailability = true) {
   const side = sideSelected();
   const parent =
@@ -2063,6 +2115,7 @@ function renderSideNavigation(checkAvailability = true) {
   const online = state.connection === "connected";
   trigger.disabled =
     !online || !parent || parent.id !== state.mainId || Boolean(state.sessionUnavailable);
+  renderRecentSideChats(trigger.disabled || accountResetting || draftScope.pending ? null : state.mainId);
   const available = !trigger.disabled && Boolean(state.availableSideId);
   if (trigger.hasAttribute("data-has-chats") !== available) {
     trigger.toggleAttribute("data-has-chats", available);
@@ -4865,9 +4918,10 @@ function syncRowShortcuts(row = document.activeElement) {
   if (canUseRowRenameShortcut(row)) keys.push("F2");
   if (canPreviewCatalogSession(row.dataset.threadId)) keys.push("P");
   if (!row.closest("[hidden], [inert], [data-swipe-stage]")) {
-    const toggle = row.closest("li")?.agentBranch?.firstElementChild;
+    const entry = row.closest("li");
+    const toggle = entry?.agentBranch?.firstElementChild;
     if (row.closest(".agent-children") || toggle?.getAttribute("aria-expanded") === "true") keys.push("ArrowLeft");
-    if (toggle) keys.push("ArrowRight");
+    if (toggle || entry?.catalogSideChats?.querySelector("button:enabled")) keys.push("ArrowRight");
   }
   if (keys.length) row.setAttribute("aria-keyshortcuts", keys.join(" "));
   else row.removeAttribute("aria-keyshortcuts");
@@ -6034,7 +6088,7 @@ function reconcile(container, entries) {
       const focused = document.activeElement;
       const keepFocus =
         focused?.matches(
-          ".row-pin, .row-more, .row-terminal, .session-row, .agent-branch-toggle, .agent-bell-open, .group-row button, .group-select input",
+          ".row-pin, .row-more, .row-terminal, .session-row, .catalog-side-chat, .agent-branch-toggle, .agent-bell-open, .group-row button, .group-select input",
         ) && record.node.contains(focused);
       container.insertBefore(record.node, next);
       if (keepFocus && document.activeElement !== focused)
@@ -6333,6 +6387,57 @@ function catalogTerminalState(thread) {
   if (!thread || thread.archived || accountResetting || catalogOwner !== state.catalogAccount) return;
   const terminal = workspaceTerminal.sessionTerminalState(thread.id);
   if (terminal && (state.connection !== "connected" || client.hasCatalogMembership(thread.id))) return terminal;
+}
+function updateCatalogSideChats(entry, parent, title, chats, siblings, match) {
+  let list = entry.catalogSideChats;
+  if (!chats?.length) {
+    if (!list) return false;
+    list.remove();
+    entry.catalogSideChats = null;
+    return true;
+  }
+  if (!list) {
+    list = entry.catalogSideChats = el("ul", "catalog-side-chats");
+    entry.firstElementChild.after(list);
+  }
+  const listName = "Recent side chats for " + title;
+  if (list.ariaLabel !== listName) list.ariaLabel = listName;
+  return reconcile(list, chats.map(chat => ({
+    key: chat.id,
+    build() {
+      const item = el("li"), pick = el("button", "catalog-side-chat");
+      pick.type = "button";
+      pick.dataset.sideId = chat.id;
+      pick.setAttribute("aria-keyshortcuts", "ArrowLeft");
+      pick.append(icon("side-chat-icon"), el("bdi"), el("small", "", "Active"));
+      const account = state.catalogAccount;
+      const current = () => !accountResetting && !draftScope.pending && account === state.catalogAccount &&
+        state.connection === "connected" && pick.isConnected && !pick.closest("[hidden], [inert], [data-swipe-stage]") &&
+        state.recentSideChats.get(parent)?.some(side => side.id === chat.id) && chat.id;
+      activateOnEnterRelease(pick, () => {
+        if (frame) renderCatalog();
+        if (!current()) return;
+        if (state.selectedId === chat.id && state.thread?.id === chat.id)
+          messageBox.focus({ preventScroll: true });
+        else if (state.mainId === parent && state.thread) enterSide("pick", chat.id).catch(showError);
+        else openThread(parent, true, chat.id);
+      }, current);
+      item.append(pick);
+      return item;
+    },
+    update(item) {
+      const pick = item.firstElementChild, label = recentSideTitle(chat, siblings);
+      if (pick.title !== label || pick.match !== match) {
+        pick.title = label;
+        markCatalogMatch(pick.children[1], label, match);
+        pick.match = match;
+      }
+      pick.lastElementChild.hidden = !chat.active;
+      pick.disabled = state.connection !== "connected";
+      if (state.selectedId === chat.id) pick.setAttribute("aria-current", "true");
+      else pick.removeAttribute("aria-current");
+    },
+  })));
 }
 function updateRowTerminal(entry, thread, title) {
   const terminal = catalogTerminalState(thread);
@@ -7458,6 +7563,7 @@ function catalogFocusTarget(list, order, id, control = ".session-row") {
 }
 
 function catalogRowControl(opener) {
+  if (opener?.matches(".catalog-side-chat")) return `[data-side-id="${CSS.escape(opener.dataset.sideId)}"]`;
   if (opener?.matches(".agent-branch-toggle")) return ".agent-branch-toggle";
   if (opener?.matches(".agent-waiting-open")) return ".agent-waiting-open";
   if (opener?.matches(".session-terminals-toggle")) return ".session-terminals-toggle";
@@ -8154,7 +8260,7 @@ function keepCatalogSessionVisible() {
   };
 }
 
-let catalogThreads, catalogOptions, catalogColors, catalogOwner;
+let catalogThreads, catalogOptions, catalogColors, catalogOwner, catalogRecentSideChats;
 function matchesCatalogColor(id) {
   if (catalogColor === "none" && !state.preferences) return false;
   return matchesSessionColor(catalogColor, state.preferences?.sessionColors?.[id]);
@@ -8457,7 +8563,8 @@ function renderCatalog(calendarChanged = false) {
   if (
     catalogThreads === threads &&
     catalogOptions === options &&
-    catalogColors === colors
+    catalogColors === colors &&
+    catalogRecentSideChats === state.recentSideChats
   )
     return;
   const list = $("session-list");
@@ -8485,6 +8592,7 @@ function renderCatalog(calendarChanged = false) {
   catalogThreads = threads;
   catalogOptions = options;
   catalogColors = colors;
+  catalogRecentSideChats = state.recentSideChats;
   if (grouping === "project" || (query && !link && !exactId && terminalNumber === null))
     void client.loadProjectNames();
   const previewHeading = $("session-preview-heading");
@@ -8641,10 +8749,14 @@ function renderCatalog(calendarChanged = false) {
       : match ? searchableShells?.filter(item => match.test(item.name) || match.test(item.program)) : undefined;
     if (terminalNumber !== null && !matchingShells?.length) continue;
     const visibleShells = matchingShells?.length ? matchingShells : ringingShells;
+    const sides = state.recentSideChats.get(thread.id);
+    const matchingSides = match && !terminalScope && !exactId
+      ? sides?.filter(chat => match.test(recentSideTitle(chat, sides))) : null;
     const promptAttachment = thread.latestPromptAttachment;
     const outsideSearch = match &&
       !question &&
       !matchingShells?.length &&
+      !matchingSides?.length &&
       !savedMatch &&
       !Array.isArray(draftPreview) &&
       !sessionSearchFields(thread, projectName, statusText, failureReason, child?.issue).some(
@@ -8735,6 +8847,8 @@ function renderCatalog(calendarChanged = false) {
           updateRowTerminal(node, thread, search.title);
           updateRowTerminalMatches(node, thread, search.title, query, match, visibleShells);
           updateOwnerTerminalList(node, thread, search.title, query, match, terminalNumber === null ? shells : undefined, visibleShells);
+          if (updateCatalogSideChats(node, thread.id, search.title, matchingSides?.length ? matchingSides : sides, sides, match))
+            visibilityChanged = true;
           if (face.dataset.color !== color) {
             let marker = face.querySelector(".row-title > .session-color-swatch");
             if (color) {
