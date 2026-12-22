@@ -1017,6 +1017,18 @@ export function savedUserTextPart(raw) {
   return { offset, text: raw.slice(offset, end) };
 }
 
+function sidePromptPreview(item) {
+  if (item?.type !== "userMessage" || !Array.isArray(item.content)) return "";
+  for (const part of item.content) {
+    if (part?.type === "image" || part?.type === "localImage") return "[Image]";
+    if (part?.type === "audio" || part?.type === "localAudio") return "[Audio]";
+    if (part?.type !== "text" || typeof part.text !== "string") continue;
+    const text = savedUserTextPart(part.text).text;
+    if (text) return text.split(/\r?\n/, 1)[0].match(/^.{1,240}/su)[0];
+  }
+  return "";
+}
+
 function savedUserSource(item) {
   return item.content.filter(part => part.type === "text")
     .map(part => savedUserTextPart(part.text).text).join("");
@@ -7788,7 +7800,8 @@ export function createAgentClient({
               !(chat.storage === "attached" || (chat.storage === "temporary" && chat.id === state.temporarySideId))) continue;
           seen.add(chat.id);
           if (!rows.has(chat.parentId)) rows.set(chat.parentId, []);
-          rows.get(chat.parentId).push(chat);
+          const known = state.recentSideChats.get(chat.parentId)?.find(item => item.id === chat.id);
+          rows.get(chat.parentId).push(!chat.preview && known?.preview ? { ...chat, preview: known.preview } : chat);
         }
         let updated = false;
         for (const parent of batch.ids) {
@@ -7817,7 +7830,8 @@ export function createAgentClient({
     const id = p.threadId;
     const removed = method === "thread/archived" || method === "thread/deleted", closed = method === "thread/closed";
     const start = method === "turn/started", end = method === "turn/completed", status = method === "thread/status/changed";
-    if (!removed && !closed && !start && !end && !status && method !== "thread/name/updated") return;
+    const prompt = method === "item/completed" && p.item?.type === "userMessage";
+    if (!removed && !closed && !start && !end && !status && !prompt && method !== "thread/name/updated") return;
     if (removed || (closed && state.temporarySideId === id)) recentSideRequest?.removed.add(id);
     let parent, chat;
     for (const [owner, chats] of state.recentSideChats) {
@@ -7825,18 +7839,26 @@ export function createAgentClient({
       if (chat) { parent = owner; break; }
     }
     if (status && p.status?.type !== "active" && !chat?.active) return;
-    if (!chat && (start || end || status)) {
+    if (!chat && (start || end || status || prompt)) {
       const listed = state.sideChats.find(item => item.id === id);
       if (listed && state.mainId && state.sideStorage) {
         parent = state.mainId;
-        chat = { id, name: listed.name, preview: listed.preview ?? "", storage: state.sideStorage };
+        chat = { id, name: listed.name, preview: listed.preview ?? "", storage: state.sideStorage,
+          active: id === state.selectedId && Boolean(state.activeTurnId) };
       }
     }
     if (!chat || (closed && chat.storage !== "temporary")) return;
     if (chat.storage === "temporary" && id !== state.temporarySideId) return;
+    const preview = prompt && !chat.name && !chat.preview ? sidePromptPreview(p.item) : "";
+    if (prompt && !preview) return;
+    if (preview) {
+      if (parent === state.mainId)
+        state.sideChats = state.sideChats.map(row => row.id === id ? { ...row, preview } : row);
+    }
     const siblings = (state.recentSideChats.get(parent) ?? []).filter(item => item.id !== id);
     if (!removed && !closed) {
-      const fields = method === "thread/name/updated" ? { name: p.threadName ?? null } :
+      const fields = prompt ? { preview, updatedAt: Math.floor(Date.now() / 1000) } :
+        method === "thread/name/updated" ? { name: p.threadName ?? null } :
         { active: start || (status && p.status?.type === "active"), updatedAt: Math.floor(Date.now() / 1000) };
       siblings.push({ ...chat, ...fields });
     }
@@ -7958,6 +7980,9 @@ export function createAgentClient({
         state.availableSideId = state.sideChats[0]?.id ?? null;
         const known = state.recentSideChats.get(parent);
         if (known?.length) {
+          const previous = new Map(known.map(chat => [chat.id, chat]));
+          state.sideChats = state.sideChats.map(chat => !chat.preview && previous.get(chat.id)?.preview
+            ? { ...chat, preview: previous.get(chat.id).preview } : chat);
           const listed = new Map(state.sideChats.map(chat => [chat.id, chat]));
           setRecentSides(parent, known.filter(chat => listed.has(chat.id)).map(chat =>
             ({ ...chat, name: listed.get(chat.id).name, preview: listed.get(chat.id).preview ?? "" })));
@@ -8097,18 +8122,20 @@ export function createAgentClient({
       if (!state.sideChats.some((chat) => chat.id === id))
         state.sideChats = [
           ...state.sideChats,
-          { id, name: null, preview: prompt.slice(0, 240) },
+          { id, name: null, preview: "" },
         ];
       await selectThread(id, side.storage);
       if (!current() || state.selectedId !== id || state.thread?.id !== id)
         throw new Error("Session selection changed.");
       if (mode === "new") {
         const known = state.recentSideChats.get(parent) ?? [];
-        setRecentSides(parent, [...known.filter(chat => chat.id !== id), {
-          id, name: side.storage === "temporary" ? null : state.thread.name,
-          preview: prompt.slice(0, 240), updatedAt: Math.floor(Date.now() / 1000),
-          active: Boolean(state.activeTurnId), storage: side.storage,
-        }]);
+        if (!known.some(chat => chat.id === id)) {
+          const listed = state.sideChats.find(chat => chat.id === id);
+          setRecentSides(parent, [...known, {
+            id, name: listed?.name ?? null, preview: listed?.preview ?? "", updatedAt: Math.floor(Date.now() / 1000),
+            active: Boolean(state.activeTurnId), storage: side.storage,
+          }]);
+        }
       }
       invalidateRecentSides(parent);
       if (prompt.trim() || images.length)
