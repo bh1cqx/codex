@@ -52,7 +52,7 @@ pub(crate) struct ListOptions {
     contains: Option<String>,
 
     /// Search only prompts from the user or replies from the assistant.
-    #[arg(long, requires = "contains", value_parser = role_parser())]
+    #[arg(long, requires = "contains", conflicts_with = "search", value_parser = role_parser())]
     role: Option<ThreadSearchRole>,
 
     /// Only show sessions saved in these exact working directories. Repeat to include several.
