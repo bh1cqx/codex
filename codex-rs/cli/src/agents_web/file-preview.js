@@ -2,6 +2,7 @@ import { highlightToolText } from "./tool-syntax.js";
 import { lineRange } from "./diff.js";
 import { installFindSelection, installImageSize, installViewerDisplay, revealViewerRange } from "./viewer-display.js";
 import {
+  downloadTextFile,
   isCompositionKey,
   literalSearchRanges,
   lowerBound,
@@ -193,7 +194,7 @@ export function previewFormattedJson(text, lines, truncated = false, startsMidLi
 const tableCellLimit = 10000;
 
 export function previewDelimitedTable(text, delimiter, truncated = false) {
-  const rows = [];
+  const rows = [], rowOffsets = [0];
   const separator = delimiter.charCodeAt(0);
   let row = [], at = 0, cells = 0;
   while (at < text.length) {
@@ -203,7 +204,7 @@ export function previewDelimitedTable(text, delimiter, truncated = false) {
       value = "";
       for (;;) {
         const quote = text.indexOf('"', at);
-        if (quote < 0) return truncated ? { rows, partial: true } : { error: "Unclosed quoted field." };
+        if (quote < 0) return truncated ? { rows, rowOffsets, partial: true } : { error: "Unclosed quoted field." };
         value += text.slice(at, quote);
         at = quote + 1;
         if (text[at] !== '"') break;
@@ -224,23 +225,24 @@ export function previewDelimitedTable(text, delimiter, truncated = false) {
     }
     row.push(value);
     if (at === text.length) {
-      if (truncated) return { rows, partial: true };
+      if (truncated) return { rows, rowOffsets, partial: true };
     } else if (text[at++] === delimiter) {
       // A delimiter starts another field even at the end of the excerpt.
       if (cells + row.length === tableCellLimit) {
         if (!rows.length) return { error: "This preview has too many fields for Table view." };
-        return { rows, limited: true };
+        return { rows, rowOffsets, limited: true };
       }
       if (at < text.length) continue;
-      if (truncated) return { rows, partial: true };
+      if (truncated) return { rows, rowOffsets, partial: true };
       row.push("");
     } else if (text[at - 1] === "\r" && text[at] === "\n") at++;
     cells += row.length;
     rows.push(row);
-    if (cells === tableCellLimit && (at < text.length || truncated)) return { rows, limited: true };
+    rowOffsets.push(at);
+    if (cells === tableCellLimit && (at < text.length || truncated)) return { rows, rowOffsets, limited: true };
     row = [];
   }
-  return { rows, partial: false };
+  return { rows, rowOffsets, partial: false };
 }
 
 function delimitedTable(rows, name) {
@@ -1192,6 +1194,7 @@ export function installFilePreview({
     findForm = $("find-form"),
     query = $("query"),
     findColumn = $("find-column"),
+    findDownload = $("find-download"),
     matchCase = $("find-case"),
     wholeWords = $("find-words"),
     findCount = $("find-count").appendChild(document.createTextNode(""));
@@ -1203,6 +1206,9 @@ export function installFilePreview({
 
   function syncFindColumns() {
     const table = currentTable();
+    findDownload.hidden = !table;
+    findDownload.textContent = table && (table.data.truncated || table.limited)
+      ? "Download matching rows in preview" : "Download matching rows";
     const count = table?.columnCount ?? 0;
     const selected = table ? Number(findColumn.value) : 0;
     findColumn.hidden = !count && !selected;
@@ -1246,7 +1252,7 @@ export function installFilePreview({
     const where = source?.truncated || currentTable()?.limited ? " in preview" : "";
     const address = cell ? ` · ${cell}` : "";
     findCount.data = query.value ? count + where + address : "";
-    $("prev").disabled = $("next").disabled = !total;
+    findDownload.disabled = $("prev").disabled = $("next").disabled = !total;
     if (!range) {
       CSS.highlights?.delete("file-preview-find");
       return;
@@ -1334,6 +1340,26 @@ export function installFilePreview({
     if (!event.detail || !matchMedia("(pointer: coarse)").matches)
       query.focus({ preventScroll: true });
     readMoreText(nextTextLimit(source, maxTextBytes));
+  };
+  findDownload.onclick = () => {
+    const table = currentTable();
+    if (!table || !matches.starts.length) return;
+    const records = [];
+    let previousRow;
+    for (let hit = 0; hit < matches.starts.length;) {
+      const part = searchTextPart(searchBody.parts, matches.starts[hit]);
+      const row = part.node.parentElement.closest("tr");
+      if (row !== previousRow) {
+        const index = row.rowIndex;
+        records.push(table.data.text.slice(table.rowOffsets[index], table.rowOffsets[index + 1]));
+        previousRow = row;
+      }
+      hit = lowerBound(matches.starts, part.start + part.node.length);
+    }
+    const suffix = table.data.truncated || table.limited ? "-preview-matches" : "-matches";
+    const filename = table.data.name.replace(/(\.(?:csv|tsv))$/i, suffix + "$1");
+    const type = /\.tsv$/i.test(filename) ? "text/tab-separated-values" : "text/csv";
+    downloadTextFile(records.join(""), filename, type + ";charset=utf-8");
   };
   $("find-close").onclick = () => setFind(false, true);
   findColumn.onchange = () => {
@@ -2148,7 +2174,7 @@ export function installFilePreview({
     }
     if (showTable && !cachedTable) {
       renderedTables.set(pane.firstElementChild, {
-        data, recordCount: table.rows.length, partial: table.partial, limited: table.limited,
+        data, rowOffsets: table.rowOffsets, recordCount: table.rows.length, partial: table.partial, limited: table.limited,
         columnCount: table.rows.reduce((widest, row) => Math.max(widest, row.length), 0),
       });
     }
