@@ -1,6 +1,6 @@
 const assert = require("node:assert/strict");
-const { readFile } = require("node:fs/promises");
 const { chromium, webkit } = require("playwright");
+const { download } = require("./file-preview.browser.cjs");
 const { fixture, origin } = require("./row-actions.browser.cjs");
 
 const thread = "00000000-0000-4000-8000-000000000093";
@@ -155,13 +155,11 @@ async function verify(browser, touch) {
     const find = page.locator("#file-preview-find"), query = page.locator("#file-preview-query");
     const count = page.locator("#file-preview-find-count");
     const column = panel.getByRole("combobox", { name: "Search column" });
-    const downloadRows = page.locator("#file-preview-find-download");
+    const downloadRows = panel.getByRole("button", { name: /^Download matching rows/ });
     async function expectDownload(expected, limited = false) {
       const label = "Download matching rows" + (limited ? " in preview" : "");
-      assert.equal(await downloadRows.textContent(), label);
-      const [file] = await Promise.all([page.waitForEvent("download"), hit(downloadRows)]);
-      assert.equal(file.suggestedFilename(), name.replace(".", limited ? "-preview-matches." : "-matches."));
-      assert.deepEqual(await readFile(await file.path()), Buffer.from(expected));
+      const button = panel.getByRole("button", { name: label, exact: true });
+      await download(page, () => hit(button), name.replace(".", limited ? "-preview-matches." : "-matches."), expected);
     }
     const reads = limits.length;
     await hit(find);
@@ -263,6 +261,9 @@ async function verify(browser, touch) {
     assert(await downloadRows.isHidden());
     await query.fill("coast");
     assert.equal(await count.textContent(), "1 of 3");
+    const lines = panel.getByRole("button", { name: "Download matching lines", exact: true });
+    await download(page, () => hit(lines), name + "-matches.txt",
+      rows[1].join(sep).split("\r\n")[1] + "\r\n" + rows[5].join(sep) + "\r\n");
     await expectLink(null);
     await query.press("Escape");
 
