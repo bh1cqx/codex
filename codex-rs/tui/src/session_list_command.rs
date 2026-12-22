@@ -8,6 +8,7 @@ use std::ops::ControlFlow;
 use std::sync::LazyLock;
 
 use crate::app_server_session::AppServerSession;
+use crate::app_server_session::rejects_cwd_array;
 use crate::app_server_session::rejects_field;
 use crate::session_archive_commands::SessionArchiveCommandOptions;
 use crate::session_archive_commands::SessionCommand;
@@ -234,7 +235,7 @@ pub enum SavedSessionSort {
 #[derive(Clone, Copy)]
 pub struct SavedSessionScope<'a> {
     pub archived: bool,
-    pub cwd: Option<&'a str>,
+    pub cwds: &'a [String],
     pub git_branch: Option<&'a str>,
     pub range: SessionUpdateRange,
     pub created: HistoryTimeRange,
@@ -255,7 +256,7 @@ pub async fn run_saved_session_query(
 ) -> Result<Vec<SavedSessionRow>> {
     SavedSessionScope {
         archived,
-        cwd: cwd.as_deref(),
+        cwds: cwd.as_slice(),
         git_branch: None,
         range,
         created: HistoryTimeRange::default(),
@@ -282,7 +283,7 @@ pub async fn visit_saved_sessions(
 ) -> Result<()> {
     SavedSessionScope {
         archived,
-        cwd: cwd.as_deref(),
+        cwds: cwd.as_slice(),
         git_branch: None,
         range,
         created: HistoryTimeRange::default(),
@@ -295,6 +296,14 @@ pub async fn visit_saved_sessions(
 }
 
 impl SavedSessionScope<'_> {
+    fn cwd_filter(&self) -> Option<ThreadListCwdFilter> {
+        match self.cwds {
+            [] => None,
+            [cwd] => Some(ThreadListCwdFilter::One(cwd.clone())),
+            cwds => Some(ThreadListCwdFilter::Many(cwds.to_vec())),
+        }
+    }
+
     fn matches_times(&self, thread: &Thread) -> bool {
         self.range.contains(thread.updated_at) && self.created.contains(thread.created_at)
     }
@@ -547,25 +556,30 @@ async fn read_saved_sessions(
     if scope.range.is_empty() || scope.created.is_empty() {
         return Ok(());
     }
-    let local_dir;
-    let cwd = match scope.cwd {
-        Some(path) if options.explicit_remote_endpoint.is_none() => {
-            local_dir = AbsolutePathBuf::relative_to_current_dir(path)
-                .wrap_err_with(|| format!("Could not resolve session directory '{path}'."))?;
-            Some(
-                local_dir
-                    .as_path()
-                    .to_str()
-                    .ok_or_else(|| eyre!("Session directory cannot be represented as UTF-8."))?,
-            )
+    let mut cwds = Vec::with_capacity(scope.cwds.len());
+    for path in scope.cwds {
+        let cwd = if options.explicit_remote_endpoint.is_none() {
+            AbsolutePathBuf::relative_to_current_dir(path)
+                .wrap_err_with(|| format!("Could not resolve session directory '{path}'."))?
+                .into_path_buf()
+                .into_os_string()
+                .into_string()
+                .map_err(|_| eyre!("Session directory cannot be represented as UTF-8."))?
+        } else {
+            path.clone()
+        };
+        if !cwds.contains(&cwd) {
+            cwds.push(cwd);
         }
-        other => other,
-    };
+    }
     let home = find_codex_home().wrap_err("failed to find Codex home")?;
     let mut server =
         start_app_server_for_session_command(options, home.to_path_buf(), SessionCommand::List)
             .await?;
-    let scope = SavedSessionScope { cwd, ..scope };
+    let scope = SavedSessionScope {
+        cwds: &cwds,
+        ..scope
+    };
     read_session_pages(&mut server, &scope, &query, limit, output).await
 }
 
@@ -696,7 +710,8 @@ async fn visit_id_pages(
                     || (scope.created.since.is_some() && rejects_field(&error, "createdSince"))
                     || (scope.created.before.is_some() && rejects_field(&error, "createdBefore"))
                     || (scope.git_branch.is_some() && rejects_field(&error, "gitBranch"))
-                    || (scope.cwd.is_some() && rejects_field(&error, "cwd"))
+                    || (!scope.cwds.is_empty() && rejects_field(&error, "cwd"))
+                    || (scope.cwds.len() > 1 && rejects_cwd_array(&error))
                 {
                     return Ok(false);
                 }
@@ -777,9 +792,7 @@ fn list_params(
         project_id: None,
         parent_thread_id: None,
         ancestor_thread_id: None,
-        cwd: scope
-            .cwd
-            .map(|path| ThreadListCwdFilter::One(path.to_owned())),
+        cwd: scope.cwd_filter(),
         use_state_db_only: true,
         search_term,
     }
@@ -809,9 +822,7 @@ fn search_params(
         sort_direction: Some(scope.sort_direction),
         source_kinds: Some(kinds.to_vec()),
         archived: Some(scope.archived),
-        cwd: scope
-            .cwd
-            .map(|path| ThreadListCwdFilter::One(path.to_owned())),
+        cwd: scope.cwd_filter(),
         search_term: term.to_owned(),
     }
 }
@@ -846,7 +857,7 @@ struct SourcePages {
     request_created: HistoryTimeRange,
     scan_full_pages: bool,
     skipped_since_match: usize,
-    unscoped_search: bool,
+    unscoped: bool,
     branch_rejected: bool,
     missing_cwd_confirmation: bool,
     directory_members: Option<HashSet<String>>,
@@ -865,7 +876,7 @@ impl SourcePages {
             request_created: scope.created,
             scan_full_pages: false,
             skipped_since_match: 0,
-            unscoped_search: false,
+            unscoped: false,
             branch_rejected: false,
             missing_cwd_confirmation: false,
             directory_members: None,
@@ -875,9 +886,11 @@ impl SourcePages {
     fn retry_without_filter(
         &mut self,
         error: &color_eyre::Report,
-        git_branch: Option<&str>,
+        scope: &SavedSessionScope<'_>,
     ) -> bool {
-        if git_branch.is_some() && rejects_field(error, "gitBranch") {
+        if scope.cwds.len() > 1 && rejects_cwd_array(error) {
+            self.unscoped = true;
+        } else if scope.git_branch.is_some() && rejects_field(error, "gitBranch") {
             self.branch_rejected = true;
         } else if rejects_range(error, self.request_range.since, self.request_range.before) {
             self.request_range = SessionUpdateRange::default();
@@ -908,25 +921,27 @@ impl SourcePages {
             } else {
                 remaining.saturating_add(self.skipped_since_match).min(100) as u32
             };
-            let git_branch = scope.git_branch.filter(|_| !self.branch_rejected);
+            let request_scope = SavedSessionScope {
+                range: self.request_range,
+                created: self.request_created,
+                git_branch: scope.git_branch.filter(|_| !self.branch_rejected),
+                cwds: if self.unscoped { &[] } else { scope.cwds },
+                ..*scope
+            };
             let next = match query {
                 SavedSessionQuery::Titles(search) => {
                     let params = list_params(
-                        &SavedSessionScope {
-                            range: self.request_range,
-                            created: self.request_created,
-                            git_branch,
-                            ..*scope
-                        },
+                        &request_scope,
                         &self.kinds,
                         search.clone(),
                         self.cursor.clone(),
                         limit,
                     );
-                    let page = match server.thread_list(params).await {
-                        Err(error) if self.retry_without_filter(&error, git_branch) => continue,
+                    let page = match server.thread_list_exact(params).await {
+                        Err(error) if self.retry_without_filter(&error, &request_scope) => continue,
                         result => result?,
                     };
+                    self.missing_cwd_confirmation = self.unscoped;
                     self.creation_times_ms = page.creation_times_ms.unwrap_or_default();
                     self.rows
                         .extend(page.data.into_iter().map(|thread| (thread, None)));
@@ -934,32 +949,26 @@ impl SourcePages {
                 }
                 SavedSessionQuery::Content(term) => {
                     let params = search_params(
-                        &SavedSessionScope {
-                            range: self.request_range,
-                            created: self.request_created,
-                            git_branch,
-                            cwd: scope.cwd.filter(|_| !self.unscoped_search),
-                            ..*scope
-                        },
+                        &request_scope,
                         &self.kinds,
                         term,
                         self.cursor.clone(),
                         limit,
                     );
                     let page = match search_page(server, params).await {
-                        Err(error) if self.retry_without_filter(&error, git_branch) => continue,
+                        Err(error) if self.retry_without_filter(&error, &request_scope) => continue,
                         Err(error)
-                            if scope.cwd.is_some()
-                                && !self.unscoped_search
+                            if !scope.cwds.is_empty()
+                                && !self.unscoped
                                 && rejects_field(&error, "cwd") =>
                         {
-                            self.unscoped_search = true;
+                            self.unscoped = true;
                             continue;
                         }
                         result => result?,
                     };
                     self.missing_cwd_confirmation =
-                        scope.cwd.is_some() && (!page.cwd_filter_applied || self.unscoped_search);
+                        !scope.cwds.is_empty() && (!page.cwd_filter_applied || self.unscoped);
                     self.rows.extend(
                         page.data
                             .into_iter()
@@ -1045,77 +1054,93 @@ impl SourcePages {
         if let Some(members) = &self.directory_members {
             return Ok(ids.into_iter().filter(|id| members.contains(id)).collect());
         }
-        let mut params = list_params(
-            &SavedSessionScope {
-                git_branch: None,
-                ..*scope
-            },
-            &self.kinds,
-            None,
-            None,
-            100,
-        );
-        let mut inventory = ids.len() > 100;
-        if !inventory {
-            params.included_thread_ids = Some(ids.iter().cloned().collect());
-        }
         let mut found = HashSet::new();
-        let mut cursors = HashSet::new();
-        loop {
-            let page = match server.thread_list(params.clone()).await {
-                Err(error)
-                    if rejects_range(&error, params.updated_since, params.updated_before) =>
-                {
-                    params.updated_since = None;
-                    params.updated_before = None;
-                    continue;
-                }
-                Err(error)
-                    if drop_rejected_creation_bound(
-                        &error,
-                        &mut params.created_since,
-                        &mut params.created_before,
-                    ) =>
-                {
-                    continue;
-                }
-                Err(error)
-                    if params.included_thread_ids.is_some()
-                        && rejects_field(&error, "includedThreadIds") =>
-                {
-                    inventory = true;
-                    params.included_thread_ids = None;
-                    params.cursor = None;
-                    found.clear();
-                    cursors.clear();
-                    continue;
-                }
-                result => result?,
-            };
-            if let Some(cursor) = &page.next_cursor {
-                ensure!(
-                    !cursor.is_empty() && cursors.insert(cursor.clone()),
-                    "The server returned a repeated or empty directory membership cursor."
-                );
-            }
-            for thread in page.data {
-                // Older daemons can ignore includedThreadIds and return the whole directory.
-                inventory |= !ids.contains(&thread.id);
-                if scope.matches_times(&thread) {
-                    found.insert(thread.id);
-                }
-            }
-            if page.next_cursor.is_none() {
-                break;
-            }
-            params.cursor = page.next_cursor;
+        let mut full_inventory = true;
+        for cwd in scope.cwds {
+            let params = list_params(
+                &SavedSessionScope {
+                    cwds: std::slice::from_ref(cwd),
+                    git_branch: None,
+                    ..*scope
+                },
+                &self.kinds,
+                None,
+                None,
+                100,
+            );
+            let (members, complete) = directory_members(server, scope, params, &ids).await?;
+            found.extend(members);
+            full_inventory &= complete;
         }
         let matched = ids.into_iter().filter(|id| found.contains(id)).collect();
-        if inventory {
+        if full_inventory {
             self.directory_members = Some(found);
         }
         Ok(matched)
     }
+}
+
+// Scalar list requests resolve remote paths and work on daemons that reject cwd arrays.
+async fn directory_members(
+    server: &mut AppServerSession,
+    scope: &SavedSessionScope<'_>,
+    mut params: ThreadListParams,
+    ids: &HashSet<String>,
+) -> Result<(HashSet<String>, bool)> {
+    let mut inventory = ids.len() > 100;
+    if !inventory {
+        params.included_thread_ids = Some(ids.iter().cloned().collect());
+    }
+    let mut found = HashSet::new();
+    let mut cursors = HashSet::new();
+    loop {
+        let page = match server.thread_list_exact(params.clone()).await {
+            Err(error) if rejects_range(&error, params.updated_since, params.updated_before) => {
+                params.updated_since = None;
+                params.updated_before = None;
+                continue;
+            }
+            Err(error)
+                if drop_rejected_creation_bound(
+                    &error,
+                    &mut params.created_since,
+                    &mut params.created_before,
+                ) =>
+            {
+                continue;
+            }
+            Err(error)
+                if params.included_thread_ids.is_some()
+                    && rejects_field(&error, "includedThreadIds") =>
+            {
+                inventory = true;
+                params.included_thread_ids = None;
+                params.cursor = None;
+                found.clear();
+                cursors.clear();
+                continue;
+            }
+            result => result?,
+        };
+        if let Some(cursor) = &page.next_cursor {
+            ensure!(
+                !cursor.is_empty() && cursors.insert(cursor.clone()),
+                "The server returned a repeated or empty directory membership cursor."
+            );
+        }
+        for thread in page.data {
+            // Older daemons can ignore includedThreadIds and return the whole directory.
+            inventory |= !ids.contains(&thread.id);
+            if scope.matches_times(&thread) {
+                found.insert(thread.id);
+            }
+        }
+        if page.next_cursor.is_none() {
+            break;
+        }
+        params.cursor = page.next_cursor;
+    }
+    Ok((found, inventory))
 }
 
 async fn search_page(
