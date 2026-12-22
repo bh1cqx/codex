@@ -9872,6 +9872,25 @@ export function createAgentClient({
     return Object.assign(new Error(message), { historyChanged: true });
   }
 
+  async function savedOutcomeCounts(threadId, signal) {
+    if (historyAvailability(threadId) !== "online" || state.thread.ephemeral || activeSideStorage === "temporary") return null;
+    const current = historyAccess(threadId);
+    const method = "thread/turns/countByStatus";
+    let counts;
+    try {
+      counts = await request(method, { threadId }, undefined, signal);
+    } catch (error) {
+      current();
+      if (error.code === -32601 || rejectsSearchArgument(error, `unknown variant \`${method}\``)) return null;
+      throw error;
+    }
+    current();
+    if (!["completed", "failed", "interrupted", "inProgress"].every(status =>
+      Number.isSafeInteger(counts?.[status]) && counts[status] >= 0))
+      throw new Error("The daemon returned invalid turn counts.");
+    return counts;
+  }
+
   function outlineOutcomeSource(threadId, outcome, signal) {
     if (!olderCursor || !supportsIndexedHistory() || historyAvailability(threadId) !== "online") return null;
     const visit = sessionVisit(threadId), start = olderCursor;
@@ -12248,6 +12267,7 @@ export function createAgentClient({
     archiveSideConversation,
     loadOlderTurns,
     outlineOutcomeSource,
+    savedOutcomeCounts,
     recoveryHistorySource,
     isRepeatedTurn,
     requireUniqueTurn,
