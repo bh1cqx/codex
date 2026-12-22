@@ -3,7 +3,7 @@ source: tui/src/app/tests.rs
 expression: transcript
 ---
 
-  >_ OpenAI Codex (v0.180.0-alpha.23)
+  >_ OpenAI Codex (v0.180.0-alpha.24)
      /tmp/project
 
 
