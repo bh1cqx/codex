@@ -1392,7 +1392,7 @@ export function installDiffPanel({
   let findHits = [],
     findIndex = -1,
     findTerm = "",
-    findAnchor,
+    findAnchor, revealedHit,
     findDiff, findPath = null,
     painted,
     incompleteFind = false,
@@ -1418,7 +1418,7 @@ export function installDiffPanel({
     findHits = [];
     findIndex = -1;
     findTerm = "";
-    findAnchor = undefined;
+    findAnchor = revealedHit = undefined;
     findDiff = painted = undefined;
     CSS.highlights?.delete("diff-find");
   }
@@ -1455,6 +1455,9 @@ export function installDiffPanel({
       preventScroll: true,
     });
   }
+  function findUsesFileList() {
+    return findScope.value === "filtered" || findScope.value === "remaining";
+  }
   function collectFind() {
     const term = findQuery.value;
     const old = relatedSearchQueries(findTerm, term, findCase.checked)
@@ -1465,8 +1468,11 @@ export function installDiffPanel({
     findHits = [];
     incompleteFind = skippedRaw = limitedFind = false;
     const lineTypes = findLineTypes[findLines.value];
-    const filtered = findScope.value === "filtered";
-    const anchorModel = old && (!filtered || fileRows.get(old.path)?.li.hidden === false)
+    const scope = findScope.value;
+    const includesPath = (path) => scope === "remaining"
+      ? remainingPaths.has(path)
+      : scope !== "filtered" || fileRows.get(path)?.li.hidden === false;
+    const anchorModel = old && includesPath(old.path)
       ? refreshedFindModel(filesByPath.get(old.path), old.model)
       : undefined;
     const position = old && refreshedFindPosition(old, anchorModel);
@@ -1477,13 +1483,13 @@ export function installDiffPanel({
         wholeWords: findWords.checked,
       });
       // Only a typed query scans patches. Stop at a bounded number of locations.
-      const paths = findScope.value === "current" ? [findPath] : [
+      const paths = scope === "current" ? [findPath] : [
         ...diff.files.map((file) => file.path),
         ...(diff.other.length ? [null] : []),
       ];
       const perFile = findFiles.checked;
       search: for (const path of paths) {
-        if (filtered && fileRows.get(path)?.li.hidden !== false) {
+        if (!includesPath(path)) {
           if (old && path === old.path) nextFileStart = findHits.length;
           continue;
         }
@@ -1561,7 +1567,9 @@ export function installDiffPanel({
     }
   }
   function findHitNeedsReveal(hit) {
-    return folded.has(hit.path) || !groups.get(hit.path)?.cards.get(hit.model.key)?.block;
+    return hit.model !== revealedHit?.model || hit.lineIndex !== revealedHit.lineIndex ||
+      hit.offset !== revealedHit.offset || folded.has(hit.path) ||
+      !groups.get(hit.path)?.cards.get(hit.model.key)?.block;
   }
   function paintFind(reveal) {
     if (findForm.hidden) return;
@@ -1569,7 +1577,7 @@ export function installDiffPanel({
     const hit = findHits[findIndex];
     for (const [button, direction] of [[findPrev, "Previous"], [findNext, "Next"]]) {
       button.disabled = !hit || (findFiles.checked && findHits.length === 1 &&
-        (findScope.value !== "filtered" || reveal || !findHitNeedsReveal(hit)));
+        (!findUsesFileList() || reveal || !findHitNeedsReveal(hit)));
       const label = direction + (findFiles.checked ? " matching file" : " match");
       if (button.title !== label) {
         button.title = label;
@@ -1602,11 +1610,12 @@ export function installDiffPanel({
       findCount.setAttribute("aria-label", description);
     if (!hit) {
       CSS.highlights?.delete("diff-find");
-      painted = undefined;
+      painted = revealedHit = undefined;
       return;
     }
     const { path, model } = hit;
     if (reveal) {
+      revealedHit = hit;
       if (reference !== null && reference !== path) select(path);
       if (folded.delete(path)) redraw();
     }
@@ -1639,7 +1648,7 @@ export function installDiffPanel({
   }
   function stepFind(delta) {
     if (findNext.disabled) return;
-    if (findScope.value === "filtered" && findHitNeedsReveal(findHits[findIndex])) {
+    if (findUsesFileList() && findHitNeedsReveal(findHits[findIndex])) {
       paintFind(true);
       return;
     }
@@ -1695,7 +1704,7 @@ export function installDiffPanel({
   layout.onchange = () => saveDisplay({ diffLayout: layout.value });
   filter.oninput = changeType.onchange = () => {
     filterFiles();
-    if (findScope.value === "filtered") {
+    if (findUsesFileList()) {
       collectFind();
       // Keep the picker open while the user edits its filters.
       paintFind(false);
@@ -2215,19 +2224,23 @@ export function installDiffPanel({
         button.title = row.formerNames ? path + "\n" + row.formerNames : path;
       }
       button.setAttribute("aria-pressed", String(selected === path));
-      button.toggleAttribute("data-viewed", viewed.has(path));
+      const isViewed = viewed.has(path);
+      if (isViewed !== button.hasAttribute("data-viewed")) {
+        button.toggleAttribute("data-viewed", isViewed);
+        if (findScope.value === "remaining" && !li.hidden) findDiff = undefined;
+      }
       stats(button.lastElementChild, filesByPath.get(path).counts);
       button.setAttribute(
         "aria-description",
         [
-          viewed.has(path) ? "Viewed" : "",
+          isViewed ? "Viewed" : "",
           row.formerNames,
           filesByPath.get(path).counts && button.lastElementChild.title,
         ]
           .filter(Boolean)
           .join(". "),
       );
-      (viewed.has(path) ? seen : remaining).push(li);
+      (isViewed ? seen : remaining).push(li);
     }
     for (const path of fileRows.keys())
       if (!wanted.has(path)) fileRows.delete(path);
