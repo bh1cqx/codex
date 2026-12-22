@@ -12245,6 +12245,113 @@ test("side availability ignores superseded reads and checks a verified replaceme
   assert.equal(client.state.availableSideId, null);
 });
 
+test("recent side chats stay scoped to the verified owner, connection and account", async t => {
+  const calls = [], secondary = projectRow(310).id, stale = projectRow(311).id, now = Math.floor(Date.now() / 1000);
+  const summary = (id, extra = {}) => ({
+    parentId: sideParent, id, name: id, preview: "", active: false, updatedAt: now, storage: "attached", ...extra,
+  });
+  const fallback = sideResponses();
+  const { client, peer } = await fixture(t, (p, q) => {
+    if (q.method !== "web/sideConversation/recent") return fallback(p, q);
+    calls.push(q); return true;
+  });
+  await client.openThread(sideParent);
+  await until(() => calls.length === 1);
+  assert.deepEqual(calls[0].params.threadIds, [sideParent]);
+  assert.equal(client.state.thread.id, sideParent);
+  const list = await client.listSideChats();
+  assert.equal(list[0].id, sideChild);
+  const rows = [
+    summary(secondary, { updatedAt: now - 86_401, active: true }), summary(sideChild),
+    summary(stale, { updatedAt: now - 86_401 }), summary(projectRow(312).id, { parentId: otherMain }),
+    summary(projectRow(313).id, { storage: "temporary" }), summary(projectRow(314).id, { updatedAt: "invalid" }),
+  ];
+  peer.respond(calls[0], { chats: rows });
+  const recent = () => client.state.recentSideChats.get(sideParent) ?? [];
+  await until(() => recent().length === 2);
+  assert.deepEqual(recent().map(c => c.id), [secondary, sideChild]);
+  peer.notify("web/sideConversation/changed", { threadId: sideParent });
+  await until(() => calls.length === 2);
+  peer.notify("turn/started", { threadId: sideChild, turn: turn("new", [], "inProgress") });
+  peer.respond(calls[1], { chats: [] });
+  await setImmediate();
+  assert.equal(recent()[0].id, sideChild);
+  assert.equal(recent()[0].active, true);
+  peer.notify("thread/name/updated", { threadId: secondary, threadName: "New title" });
+  assert.equal(recent()[1].name, "New title");
+  peer.notify("thread/archived", { threadId: sideChild });
+  assert.deepEqual(recent().map(c => c.id), [secondary]);
+  await until(() => calls.length === 3);
+  peer.notify("account/updated", { authMode: "chatgpt" });
+  peer.respond(calls[2], { chats: rows });
+  await setImmediate();
+  assert.equal(client.state.recentSideChats.size, 0);
+  assert(!peer.messages.some(q => q.method === "thread/resume" && q.params.threadId !== sideParent));
+});
+
+test("recent side chat batches cover loaded catalog parents without overlapping or blocking pagination", async t => {
+  const rows = Array.from({ length: 126 }, (_, i) => projectRow(1000 + i));
+  const calls = [];
+  const { client, peer } = await fixture(t, (p, q) => {
+    if (q.method === "web/sideConversation/recent") calls.push(q);
+    else if (q.method === "thread/list" && !q.params?.sectionId && !q.params?.sourceKinds?.length) {
+      const start = Number(q.params.cursor ?? 0), end = start + q.params.limit;
+      p.respond(q, page(rows.slice(start, end), end < rows.length ? String(end) : null));
+    } else return false;
+    return true;
+  });
+  await until(() => calls.length === 1);
+  assert.equal(calls[0].params.threadIds.length, 25);
+  for (let n = 0; n < 5; n++) await client.loadMoreThreads();
+  assert.equal(client.state.threads.length, 126);
+  assert.equal(calls.length, 1);
+  const now = Math.floor(Date.now() / 1000);
+  const parentId = calls[0].params.threadIds[0];
+  peer.respond(calls[0], { chats: rows.slice(0, 5).map((row, i) => ({
+    parentId, id: projectRow(i + 2000).id, name: row.name, preview: "", updatedAt: now - i,
+    storage: "attached", active: i === 4,
+  })) });
+  await until(() => calls.length === 2);
+  assert.deepEqual(client.state.recentSideChats.get(parentId).map(c => c.id), [2004, 2000, 2001].map(n => projectRow(n).id));
+  assert.equal(calls[1].params.threadIds.length, 100);
+  peer.respond(calls[1], { chats: [] });
+  await until(() => calls.length === 3);
+  assert.equal(calls[2].params.threadIds.length, 1);
+  assert.equal(new Set(calls.flatMap(q => q.params.threadIds)).size, 126);
+  peer.close();
+  peer.respond(calls[2], { chats: [] });
+  assert.equal(client.state.recentSideChats.size, 0);
+});
+
+test("a temporary side shortcut follows its connection and vanishes on close during a pending refresh", async t => {
+  const calls = [], fallback = sideResponses({ storage: "temporary" });
+  const { client, peer } = await fixture(t, (p, q) => {
+    if (q.method !== "web/sideConversation/recent") return fallback(p, q);
+    calls.push(q); return true;
+  }, { singleThreadId: sideParent });
+  await until(() => calls.length === 1);
+  const chat = { parentId: sideParent, id: sideChild, storage: "temporary", active: false,
+    updatedAt: Math.floor(Date.now() / 1000), name: null, preview: "A separate draft" };
+  peer.respond(calls[0], { chats: [chat] });
+  await setImmediate();
+  assert.equal(client.state.recentSideChats.size, 0);
+  await client.createSideChat(chat.preview);
+  assert.equal(client.state.recentSideChats.get(sideParent)[0].id, sideChild);
+  await until(() => calls.length === 2);
+  peer.respond(calls[1], { chats: [chat] });
+  await client.openMain();
+  assert.equal(client.state.recentSideChats.get(sideParent)[0].preview, chat.preview);
+  peer.notify("web/sideConversation/changed", { threadId: sideParent });
+  await until(() => calls.length === 3);
+  peer.notify("thread/closed", { threadId: sideChild });
+  assert.equal(client.state.recentSideChats.size, 0);
+  peer.respond(calls[2], { chats: [chat] });
+  await until(() => calls.length === 4);
+  peer.respond(calls[3], { chats: [chat] });
+  await setImmediate();
+  assert.equal(client.state.recentSideChats.size, 0);
+});
+
 test("archiving a listed sibling is scoped and a stale listing cannot put it back", async (t) => {
   const sibling = "00000000-0000-4000-8000-000000000104";
   const requests = [],

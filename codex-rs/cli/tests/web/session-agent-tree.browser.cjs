@@ -269,11 +269,78 @@ async function accountChange(browser) {
   } finally { await page.close(); }
 }
 
+async function sideChats(browser, touch) {
+  const page = await browser.newPage({ viewport: { width: touch ? 390 : 1200, height: 780 }, hasTouch: touch, isMobile: touch });
+  const parents = [31, 32].map(n => ({
+    id: id(n), name: "Session " + n, cwd: "/workspace", updatedAt: 100, source: "cli",
+    historyMode: "paginated", status: { type: "idle" },
+  }));
+  const sides = [
+    { parentId: id(31), id: id(33), name: "Index notes", active: true },
+    { parentId: id(31), id: id(34), preview: "Index notes\nSecond line" },
+    { parentId: id(31), id: id(35) },
+    { parentId: id(32), id: id(36), preview: "Release checklist\nSecond line" },
+  ].map((chat, index) => ({ active: false, storage: "attached", preview: "", updatedAt: Math.floor(Date.now() / 1000) - index, ...chat }));
+  const opens = [];
+  try {
+    await fixture([], ({ id: seq, method, params, peer }) => {
+      const send = result => peer.send(JSON.stringify({ id: seq, result }));
+      if (method === "initialize") send({ userAgent: "codex/0.178.0" });
+      else if (method === "thread/list") {
+        const data = params.archived || params.sectionId || params.sourceKinds?.length ? [] : parents;
+        send({ data, nextCursor: null });
+      } else if (method === "web/sideConversation/recent") {
+        send({ chats: sides.filter(chat => params.threadIds.includes(chat.parentId)) });
+      } else if (method === "web/sideConversation/open") {
+        opens.push(params);
+        assert(sides.some(chat => chat.parentId === params.threadId && chat.id === params.sideThreadId));
+        send({ threadId: params.sideThreadId, storage: "attached" });
+      } else if (method === "thread/read" || method === "thread/resume") {
+        const side = sides.find(chat => chat.id === params.threadId);
+        const thread = parents.find(parent => parent.id === params.threadId) ||
+          { ...parents[0], ...side, attachedToThreadId: side?.parentId, threadSource: "tui_side_chat" };
+        send({ thread, initialTurnsPage: { data: [], nextCursor: null } });
+      } else return false;
+      return true;
+    })(page);
+    await page.goto(origin + "/#token=test");
+    const list = page.locator("#session-list"), entry = n => list.locator("#session-entry-" + id(n));
+    const row = entry(31).locator(":scope > .session-face > .session-row");
+    const recent = entry(31).getByRole("list", { name: "Recent side chats for Session 31" });
+    const pick = n => recent.locator(`button[data-side-id="${id(n)}"]`);
+    await expect(recent.getByRole("button")).toHaveCount(3);
+    await expect(pick(33)).toHaveAccessibleName(/Index notes · 00000033 Active/);
+    await expect(pick(34)).toHaveAccessibleName("Index notes · 00000034");
+    await expect(pick(35)).toHaveAccessibleName("Side chat · 00000035");
+    await expect(entry(32).getByRole("button", { name: "Release checklist", exact: true })).toBeVisible();
+    assert.deepEqual(opens, []);
+    if (touch) assert((await pick(33).boundingBox()).height >= 44);
+    await row.press("ArrowRight");
+    await expect(pick(33)).toBeFocused();
+    await pick(33).press("ArrowDown");
+    await expect(pick(34)).toBeFocused();
+    await pick(34).press("ArrowLeft");
+    await expect(row).toBeFocused();
+    const query = page.locator("#query");
+    await query.fill("Index notes");
+    await expect(pick(34).locator("mark")).toHaveText("Index notes");
+    await expect(pick(35)).toHaveCount(0);
+    await expect(entry(32)).toHaveCount(0);
+    if (touch) await pick(34).tap(); else await pick(34).press("Enter");
+    await expect(page.locator("#side-context")).toBeVisible();
+    assert.deepEqual(opens, [{ threadId: id(31), mode: "reuse", sideThreadId: id(34) }]);
+    const route = new URL(page.url()).searchParams;
+    assert.equal(route.get("thread"), id(31));
+    assert.equal(route.get("side"), id(34));
+  } finally { await page.close(); }
+}
+
 (async () => {
   const browser = await (process.argv.includes("--webkit") ? webkit : chromium).launch();
   try {
     for (const [width, touch] of [[1200, false], [390, true], [320, true]]) await check(browser, width, touch);
     await accountChange(browser);
+    for (const touch of [false, true]) await sideChats(browser, touch);
   }
   finally { await browser.close(); }
 })().catch(e => { console.error(e); process.exitCode = 1; });

@@ -173,15 +173,23 @@ function navigateSessionTree(event) {
   if ((event.key !== "ArrowLeft" && event.key !== "ArrowRight") || event.defaultPrevented ||
       event.altKey || event.ctrlKey || event.metaKey || event.shiftKey || isCompositionKey(event)) return;
   const control = event.target;
-  if (control !== document.activeElement || !control.matches(".session-row[data-thread-id], .agent-branch-toggle") ||
+  if (control !== document.activeElement || !control.matches(".session-row[data-thread-id], .agent-branch-toggle, .catalog-side-chat") ||
       control.closest("[hidden], [inert], [data-swipe-stage]")) return;
+  const right = event.key === "ArrowRight";
+  if (control.matches(".catalog-side-chat")) {
+    if (right) return;
+    event.preventDefault();
+    if (!event.repeat) control.closest(".session-entry").querySelector(".session-row").focus();
+    return;
+  }
   const entry = control.closest("li"), branch = entry?.agentBranch;
   const toggle = branch?.firstElementChild, open = toggle?.getAttribute("aria-expanded") === "true";
   const parentList = entry?.parentElement;
   const parentToggle = parentList?.matches(".agent-children") ? parentList.parentElement.firstElementChild : null;
-  const right = event.key === "ArrowRight";
   const changeBranch = toggle && (right ? !open : open);
-  const destination = right ? branch?.lastElementChild.querySelector(".session-row, .agent-branch-toggle") : parentToggle;
+  const destination = right
+    ? branch?.lastElementChild.querySelector(".session-row, .agent-branch-toggle") || entry?.catalogSideChats?.querySelector("button:enabled")
+    : parentToggle;
   if (!changeBranch && !destination) return;
   event.preventDefault();
   // Holding an arrow must not continue into another branch after focus moves.
