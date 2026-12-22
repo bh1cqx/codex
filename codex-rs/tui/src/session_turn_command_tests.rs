@@ -863,7 +863,14 @@ async fn mixed_legacy_listing_uses_the_first_page_only_when_it_satisfies_the_lim
 
 #[tokio::test]
 async fn legacy_list_preserves_attempts_and_falls_back_only_before_output() -> Result<()> {
-    for (same_build, unsupported) in [(true, false), (false, false), (false, true)] {
+    let invalid_sort = "unknown variant `sideways`, expected `asc` or `desc`";
+    for (same_build, rejection) in [
+        (true, None),
+        (false, None),
+        (false, Some((-32601, "unsupported"))),
+        (false, Some((-32602, "unknown variant `thread/turns/list`"))),
+        (false, Some((-32602, invalid_sort))),
+    ] {
         let id = ThreadId::new();
         let (client, mut requests, _events) = CloudClient::channel(1);
         let mut server = AppServerSession::new(
@@ -876,10 +883,10 @@ async fn legacy_list_preserves_attempts_and_falls_back_only_before_output() -> R
                 |value: Value, next: Option<&str>| Ok(json!({"data":[value],"nextCursor":next}));
             let r = requests.recv().await.unwrap();
             r.response
-                .send(Ok(if unsupported {
+                .send(Ok(if let Some((code, message)) = rejection {
                     Err(JSONRPCErrorError {
-                        code: -32601,
-                        message: "unsupported".into(),
+                        code,
+                        message: message.to_owned(),
                         data: None,
                     })
                 } else {
@@ -905,22 +912,23 @@ async fn legacy_list_preserves_attempts_and_falls_back_only_before_output() -> R
                 Ok(ControlFlow::Continue(()))
             },
         };
-        assert_eq!(
-            !matches!(
-                read_pages::<IgnoredAny>(
-                    &mut server,
-                    id,
-                    SortDirection::Desc,
-                    ThreadHistoryMode::Legacy,
-                    same_build,
-                    &mut output
-                )
-                .await?,
-                TurnRead::LegacySnapshot
-            ),
-            same_build
-        );
+        let result = read_pages::<IgnoredAny>(
+            &mut server,
+            id,
+            SortDirection::Desc,
+            ThreadHistoryMode::Legacy,
+            same_build,
+            &mut output,
+        )
+        .await;
         replies.await?;
+        if rejection == Some((-32602, invalid_sort)) {
+            let error = result.err().expect("invalid sort must fail");
+            assert!(format!("{error:#}").contains(invalid_sort));
+            assert!(statuses.is_empty());
+            continue;
+        }
+        assert_eq!(!matches!(result?, TurnRead::LegacySnapshot), same_build);
         if same_build {
             assert_eq!(statuses, [TurnStatus::Completed, TurnStatus::Interrupted]);
         } else {
