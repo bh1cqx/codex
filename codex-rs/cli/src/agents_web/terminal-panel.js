@@ -881,11 +881,17 @@ function installOutputFind(dialog, field, { current, prepare, reveal, changed, m
   const query = byId("terminal-output-query"), count = byId("terminal-output-find-count");
   const previous = byId("terminal-output-prev"), next = byId("terminal-output-next");
   const matchCase = byId("terminal-output-find-case"), wholeWords = byId("terminal-output-find-words");
+  const perLine = byId("terminal-output-find-per-line");
   const result = byId("terminal-output-result"), before = byId("terminal-output-before");
   const word = byId("terminal-output-word"), after = byId("terminal-output-after");
   let search;
   function clearExcerpt() {
     before.textContent = word.textContent = after.textContent = "";
+  }
+  function matchCount() {
+    const n = search.offsets.length;
+    if (search.perLine) return n === 1 ? "1 line" : n + " lines";
+    return n === 1 ? "1 match" : n + " matches";
   }
   function selectMatch(index) {
     const { text, offsets, ends, lines } = search, start = offsets[index], end = ends[index];
@@ -893,7 +899,7 @@ function installOutputFind(dialog, field, { current, prepare, reveal, changed, m
     const line = lowerBound(lines, start + 1) - 1;
     const lineStart = lines[line], lineEnd = (lines[line + 1] ?? text.length + 1) - 1;
     search.match = { index, start, end };
-    count.textContent = (index + 1) + " of " + offsets.length + " · Line " + (line + 1);
+    count.textContent = (index + 1) + " of " + (search.perLine ? matchCount() : offsets.length) + " · Line " + (line + 1);
     // A textarea's selection is invisible while the search input has focus.
     const prefix = text.slice(Math.max(lineStart, start - 96), start).replace(/^[\uDC00-\uDFFF]/u, "");
     const suffix = text.slice(end, Math.min(lineEnd, end + 96)).replace(/[\uD800-\uDBFF]$/u, "");
@@ -919,11 +925,14 @@ function installOutputFind(dialog, field, { current, prepare, reveal, changed, m
   }
   function searchText() {
     if (!search || search.composing) return;
-    const anchor = field.selectionStart;
+    search.perLine = perLine.getAttribute("aria-pressed") === "true";
+    const anchor = search.perLine
+      ? search.lines[lowerBound(search.lines, field.selectionStart + 1) - 1]
+      : field.selectionStart;
     const { starts: offsets, ends } = literalSearchRanges(search.text, query.value, {
       caseSensitive: matchCase.getAttribute("aria-pressed") === "true",
       wholeWords: wholeWords.getAttribute("aria-pressed") === "true",
-    });
+    }, search.perLine ? search.lines : undefined);
     search.ends = ends;
     search.offsets = offsets;
     search.match = null;
@@ -934,7 +943,7 @@ function installOutputFind(dialog, field, { current, prepare, reveal, changed, m
       const index = lowerBound(offsets, anchor);
       selectMatch(index === offsets.length ? 0 : index);
     } else {
-      count.textContent = query.value ? "No matches" : "";
+      count.textContent = query.value ? (search.perLine ? "No matching lines" : "No matches") : "";
       clearExcerpt();
       const { start, end, direction, top, left } = search.original;
       field.setSelectionRange(start, end, direction);
@@ -962,7 +971,7 @@ function installOutputFind(dialog, field, { current, prepare, reveal, changed, m
     const match = search?.match;
     if (match && (field.selectionStart !== match.start || field.selectionEnd !== match.end)) {
       search.match = null;
-      count.textContent = search.offsets.length === 1 ? "1 match" : search.offsets.length + " matches";
+      count.textContent = matchCount();
       clearExcerpt();
     }
   }
@@ -972,6 +981,7 @@ function installOutputFind(dialog, field, { current, prepare, reveal, changed, m
     form.hidden = result.hidden = true;
     matchCase.setAttribute("aria-pressed", "false");
     wholeWords.setAttribute("aria-pressed", "false");
+    perLine.setAttribute("aria-pressed", "false");
     previous.disabled = next.disabled = true;
     query.value = count.textContent = "";
     clearExcerpt();
@@ -997,7 +1007,7 @@ function installOutputFind(dialog, field, { current, prepare, reveal, changed, m
     query.select();
   }
   activateOnEnterRelease(toggle, () => search ? close(true) : open(), () => search ?? current());
-  for (const option of [matchCase, wholeWords])
+  for (const option of [matchCase, wholeWords, perLine])
     installFindOption(option, () => search?.composing ? null : search, searchText);
   const owner = () => search?.match ?? search?.offsets;
   activateOnEnterRelease(previous, () => step(-1), owner);
