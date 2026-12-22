@@ -269,6 +269,84 @@ async fn a_tab_that_stays_after_a_close_request_can_retry_its_round() -> anyhow:
     Ok(())
 }
 
+#[cfg(unix)]
+#[tokio::test]
+async fn hidden_notifications_preserve_pending_and_approved_restart_rounds() -> anyhow::Result<()> {
+    let home = tempfile::tempdir()?;
+    let socket = home.path().join("restart.sock");
+    let daemon = tokio::net::UnixListener::bind(&socket)?;
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
+    let addr = listener.local_addr()?;
+    let state = Arc::new(WebState::new(
+        &socket,
+        addr.port(),
+        TEST_TOKEN,
+        home.path(),
+        home.path(),
+    )?);
+    tokio::spawn(axum::serve(listener, routes(Arc::clone(&state))).into_future());
+    let (mut client, mut peer) = tokio::try_join!(tab(addr), async {
+        let (stream, _) = daemon.accept().await?;
+        anyhow::Ok(tokio_tungstenite::accept_async(stream).await?)
+    })?;
+    let wire = |message: Value| DaemonMessage::text(message.to_string());
+    client
+        .send(wire(
+            json!({"id":1,"method":"initialize","params":{"webIdleRestart":true}}),
+        ))
+        .await?;
+    assert_eq!(next(&mut peer).await?["method"], "initialize");
+    peer.send(wire(json!({"id":1,"result":{"codexHome":home.path()}})))
+        .await?;
+    assert_eq!(next(&mut client).await?["id"], 1);
+
+    let round = 17;
+    let (voter, mut votes) = tokio::sync::mpsc::unbounded_channel();
+    state
+        .restarts
+        .send(Restart::Check(round, voter))
+        .ok()
+        .context("connected tab")?;
+    assert_eq!(next(&mut client).await?["params"]["round"], round);
+    for approved in [false, true] {
+        peer.send(wire(
+            json!({"method":"thread/goal/cleared","params":{"threadId":"another"}}),
+        ))
+        .await?;
+        peer.send(wire(json!({"method":"thread/goal/updated","params":{"threadId":"another","goal":{"threadId":"another","objective":"Check the build","status":"active","tokensUsed":0,"timeUsedSeconds":0,"createdAt":1,"updatedAt":1}}}))).await?;
+        peer.send(wire(json!({"method":"fs/changed","params":{"watchId":"other-watch","changedPaths":[home.path().join("notes.txt")]}}))).await?;
+        // The pong confirms the relay consumed all earlier frames on this daemon connection.
+        peer.send(DaemonMessage::Ping(b"seen".to_vec().into()))
+            .await?;
+        let pong = tokio::time::timeout(Duration::from_secs(2), peer.next())
+            .await?
+            .context("relay pong")??;
+        assert_eq!(pong, DaemonMessage::Pong(b"seen".to_vec().into()));
+        if !approved {
+            client
+                .send(wire(
+                    json!({"method":"web/restart/vote","params":{"round":round,"ready":true}}),
+                ))
+                .await?;
+            assert_eq!(
+                tokio::time::timeout(Duration::from_secs(2), votes.recv()).await?,
+                Some(Ok(()))
+            );
+        }
+    }
+    state
+        .restarts
+        .send(Restart::Close(round))
+        .ok()
+        .context("connected tab")?;
+    let close = tokio::time::timeout(Duration::from_secs(2), next(&mut client)).await??;
+    assert_eq!(
+        close,
+        json!({"method":"web/restart/close","params":{"round":round}})
+    );
+    Ok(())
+}
+
 #[tokio::test]
 async fn browser_assets_report_the_same_revision_in_each_window() -> anyhow::Result<()> {
     let css = static_asset("/style.css".parse()?, HeaderMap::new()).await;
