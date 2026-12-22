@@ -139,7 +139,8 @@
   min-width: 0;
   font: inherit;
 }
-#diff-find-lines {
+#diff-find-lines,
+#diff-find-scope {
   width: auto;
   max-width: 100%;
   color: var(--ink);
