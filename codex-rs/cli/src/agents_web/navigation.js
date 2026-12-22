@@ -3076,6 +3076,7 @@ export function installNavigator({
   restorePrompt,
   jumpToTurn,
   turnOutline,
+  outlineTurns,
   loadedMessageText,
 }) {
   const dialog = byId("navigator");
@@ -3131,6 +3132,7 @@ export function installNavigator({
   };
   const outlineButton = byId("navigator-turn-outline");
   const outcomeLabel = byId("navigator-outcome"), outcome = outcomeLabel.querySelector("select");
+  const countOutcomes = byId("navigator-count-outcomes"), outcomeCounts = byId("navigator-outcome-counts");
   function canSwitchToOutline() {
     return mode === "messages" && !headerHasOutline() && canShowOutline();
   }
@@ -3317,6 +3319,7 @@ export function installNavigator({
   let recallSelection, openedFromSearchAction, searchDirectory, searchBranch;
   let historyAvailability;
   let outlineRecent, outlineEarlier, outlineReturn, outlineScan;
+  let countingOutcomes;
   function availableHistory() {
     if (mode === "messages" || mode === "outline" || mode === "recall")
       return client.historyAvailability(sourceThreadId);
@@ -5523,7 +5526,46 @@ export function installNavigator({
       : "No sessions yet.";
   }
 
+  function clearOutcomeCounts() {
+    countingOutcomes?.abort();
+    countingOutcomes = undefined;
+    countOutcomes.removeAttribute("aria-busy");
+    countOutcomes.textContent = "Count outcomes";
+    outcomeCounts.hidden = true;
+    outcomeCounts.textContent = "";
+  }
+  countOutcomes.onclick = async () => {
+    if (countingOutcomes || mode !== "outline" || !["online", "offline"].includes(availableHistory())) return;
+    const n = generation, controller = new AbortController();
+    countingOutcomes = controller;
+    countOutcomes.setAttribute("aria-busy", "true");
+    outcomeCounts.hidden = false;
+    outcomeCounts.textContent = "Counting turns…";
+    try {
+      const saved = await client.savedOutcomeCounts(sourceThreadId, controller.signal);
+      if (controller.signal.aborted || !current(n)) return;
+      const counts = saved ?? { completed: 0, failed: 0, interrupted: 0, inProgress: 0 };
+      if (!saved) {
+        for (const turn of outlineTurns(outlineScan?.turns)) {
+          if (!Object.hasOwn(counts, turn.status)) throw new Error("A loaded turn has an unknown outcome.");
+          counts[turn.status]++;
+        }
+      }
+      const groups = Array.from(outcome.options).filter(option => option.value)
+        .map(option => `${counts[option.value].toLocaleString()} ${option.textContent.toLowerCase()}`);
+      outcomeCounts.textContent = [saved ? "All saved turns" : "Loaded turns", ...groups].join(" · ");
+      countOutcomes.textContent = "Refresh counts";
+    } catch (error) {
+      if (!controller.signal.aborted && current(n)) outcomeCounts.textContent = error.message;
+    } finally {
+      if (countingOutcomes === controller) {
+        countingOutcomes = undefined;
+        countOutcomes.removeAttribute("aria-busy");
+      }
+    }
+  };
   function resetOutlineScan() {
+    clearOutcomeCounts();
     outlineScan?.controller.abort();
     outlineScan = null;
   }
@@ -5619,6 +5661,7 @@ export function installNavigator({
       return;
     }
     historyAvailability = availableHistory();
+    countOutcomes.disabled = !["online", "offline"].includes(historyAvailability);
     if (mode === "groups") {
       groupChoiceRemoved = false;
       more.hidden = true;
