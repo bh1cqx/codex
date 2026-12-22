@@ -193,6 +193,19 @@ async fn working_deadline_rearms_and_hidden_rows_do_not_spend_exposure() {
     );
 }
 
+fn draw_tip_frame(app: &mut App, tui: &mut tui::Tui, size: Size) -> Result<String> {
+    let frames = tui.frame_requester();
+    let mut painted = Default::default();
+    tui.draw(size.height, |frame| {
+        let prepared = app.prepare_conversation(frame.area(), Some(size.into()), &frames);
+        painted = app.paint_conversation(frame, &prepared);
+    })?;
+    app.finish_conversation(tui, painted)?;
+    Ok(buffer_text(
+        crate::custom_terminal::test_support::last_rendered_buffer(&tui.terminal),
+    ))
+}
+
 #[tokio::test]
 async fn turn_tip_placements_and_completion_barrier() -> Result<()> {
     let mut screens = Vec::new();
@@ -264,18 +277,10 @@ async fn turn_tip_placements_and_completion_barrier() -> Result<()> {
         assert_eq!(saw_barrier, !working);
         app.chat_widget
             .set_status_line(Some("gpt-test default · /tmp/project".into()));
-        let frames = tui.frame_requester();
-        let mut painted = Default::default();
-        tui.draw(height, |frame| {
-            let prepared = app.prepare_conversation(frame.area(), Some(size.into()), &frames);
-            painted = app.paint_conversation(frame, &prepared);
-        })?;
-        app.finish_conversation(&mut tui, painted)?;
+        let rendered = draw_tip_frame(&mut app, &mut tui, size)?;
         let screen = crate::chatwidget::tests::helpers::normalize_completion_timestamps(
             app.transcript_cells.last().unwrap().as_ref(),
-            buffer_text(crate::custom_terminal::test_support::last_rendered_buffer(
-                &tui.terminal,
-            )),
+            rendered,
         );
         let shown = screen.contains("└ Tip:");
         if shown && !working {
@@ -305,6 +310,20 @@ async fn turn_tip_placements_and_completion_barrier() -> Result<()> {
                 app.threads.turn_tips.completions_shown,
                 usize::from(!working)
             );
+        }
+        if working && shown {
+            app.chat_widget.local_settings.tui.status_header = Some(vec!["model-name".into()]);
+            app.chat_widget.refresh_status_surfaces();
+            app.chat_widget
+                .set_status_line(Some("gpt-test default · /tmp/project".into()));
+            for (height, expect_tip) in [(10, false), (13, true)] {
+                let size = Size::new(width, height);
+                tui.terminal.resize(size)?;
+                let frame = draw_tip_frame(&mut app, &mut tui, size)?;
+                assert_eq!(frame.lines().next(), Some("  gpt-test"), "{frame}");
+                assert!(frame.contains("Response row 0"), "{frame}");
+                assert_eq!(frame.contains("└ Tip:"), expect_tip, "{frame}");
+            }
         }
         if !working && shown {
             if rows == 1 && size == tui.terminal.size()? {
