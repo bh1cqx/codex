@@ -50,14 +50,14 @@ pub(crate) struct ListOptions {
     #[arg(long, value_name = "TEXT", conflicts_with = "search", value_parser = message_query)]
     contains: Option<String>,
 
-    /// Only show sessions saved with this exact working directory.
+    /// Only show sessions saved in these exact working directories. Repeat to include several.
     #[arg(
         long = "cwd",
         value_name = "DIR",
         value_hint = clap::ValueHint::DirPath,
         value_parser = NonEmptyStringValueParser::new()
     )]
-    working_directory: Option<String>,
+    working_directories: Vec<String>,
 
     /// Only show sessions whose recorded Git branch exactly matches this name.
     #[arg(long, value_name = "BRANCH", value_parser = NonEmptyStringValueParser::new())]
@@ -127,7 +127,7 @@ pub(crate) async fn run(
     };
     let scope = SavedSessionScope {
         archived: list.archived,
-        cwd: list.working_directory.as_deref(),
+        cwds: &list.working_directories,
         git_branch: list.git_branch.as_deref(),
         range,
         created,
