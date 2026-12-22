@@ -288,7 +288,12 @@ impl Temporary {
             Some("thread/name/set" | "thread/archive" | "thread/section/move") => {
                 browser.send(BrowserMessage::text(json!({"id":id,"error":{"code":-32602,"message":"Temporary side conversations cannot be renamed, pinned, or archived."}}).to_string())).await?;
             }
-            Some("thread/turns/list" | "thread/items/list" | "thread/items/read") => {
+            Some(
+                "thread/turns/list"
+                | "thread/items/list"
+                | "thread/items/read"
+                | "thread/turns/countByStatus",
+            ) => {
                 browser.send(BrowserMessage::text(json!({"id":id,"error":{"code":-32600,"message":"Temporary side conversations have no stored history pages."}}).to_string())).await?;
             }
             _ => {
