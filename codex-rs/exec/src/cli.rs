@@ -41,6 +41,7 @@ pub struct Cli {
     pub conversation: crate::ConversationOptions,
 
     /// Connect to an existing app server.
+    /// Use --cd to start a new thread in a local directory over a Unix socket.
     /// New turns inherit the thread's model and effort. Use --model and --effort to update
     /// those defaults. A prompt joining an active goal turn uses that turn's settings.
     #[arg(
