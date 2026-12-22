@@ -5,14 +5,18 @@ use codex_app_server_protocol::TurnStatus;
 use codex_protocol::ThreadId;
 use sqlx::QueryBuilder;
 use sqlx::Sqlite;
+use sqlx::SqliteConnection;
 
 use super::super::LocalThreadStore;
 use super::super::rollout_lineage::LineageWalk;
+use super::super::thread_history_materialization::materialize_missing;
+use super::page_segments::PageSegment;
 use super::page_segments::PageSegments;
 use super::read::prepare_paginated_read;
 use super::read::stored_status;
 use super::segment_paging::push_turn_start_range;
 use super::segment_paging::push_visible_turns;
+use super::sqlite_integer;
 use super::turn_status;
 use crate::SortDirection;
 use crate::ThreadStoreError;
@@ -25,32 +29,121 @@ impl LocalThreadStore {
         thread_id: ThreadId,
         direction: SortDirection,
         filter: &ThreadTurnErrorFilter,
-        mut remaining: u64,
-        running_for_newest: impl FnOnce((String, TurnStatus)) -> Fut,
+        limit: u64,
+        running_for_newest: impl FnOnce((String, TurnStatus)) -> Fut + Clone,
     ) -> ThreadStoreResult<ThreadTurnsCountByStatusResponse>
     where
         Fut: Future<Output = Option<String>>,
     {
-        prepare_paginated_read(
-            self,
-            thread_id,
-            /*include_archived*/ true,
-            "count_turns_by_status",
-            /*project_unindexed*/ true,
-        )
-        .await?;
-        let pool = self.thread_history_db().await?;
-        let mut lineage = LineageWalk::for_history_page(self, thread_id);
-        let mut counts = ThreadTurnsCountByStatusResponse::default();
-        // The first lookup can refresh the leaf's index in rollback-journal mode.
-        if remaining == 0 || lineage.at_depth(0).await?.is_none() {
-            return Ok(counts);
-        }
+        self.with_history_recovery(|| async {
+            prepare_paginated_read(
+                self,
+                thread_id,
+                /*include_archived*/ true,
+                "count_turns_by_status",
+                /*project_unindexed*/ true,
+            )
+            .await?;
+            if limit == 0 {
+                return Ok(Default::default());
+            }
+            let mut lineage = LineageWalk::for_history_page(self, thread_id);
+            let Some((leaf, _)) = lineage.at_depth(0).await? else {
+                return Ok(Default::default());
+            };
+            materialize_missing(self, leaf).await?;
+            let mut prepared_depth = 0;
+            loop {
+                let mut db = self.thread_history_db().await?.begin().await?;
+                let result = CountSnapshot::read(
+                    &mut db,
+                    &mut lineage,
+                    prepared_depth,
+                    direction,
+                    filter,
+                    limit,
+                    running_for_newest.clone(),
+                )
+                .await?;
+                db.commit().await?;
+                match result {
+                    CountSnapshot::Complete(counts) => return Ok(counts),
+                    CountSnapshot::MissingPrefix(depth) => {
+                        // A read snapshot cannot see rows projected after it began.
+                        let last = if direction == SortDirection::Asc || limit == u64::MAX {
+                            lineage.resolve_all().await?.len() - 1
+                        } else {
+                            depth
+                        };
+                        for depth in depth..=last {
+                            let (segment, _) =
+                                lineage.at_depth(depth).await?.expect("resolved ancestor");
+                            materialize_missing(self, segment).await?;
+                        }
+                        prepared_depth = last;
+                    }
+                }
+            }
+        })
+        .await
+    }
+}
 
-        let mut db = pool.begin().await?;
+enum CountSnapshot {
+    Complete(ThreadTurnsCountByStatusResponse),
+    MissingPrefix(usize),
+}
+
+async fn first_missing_prefix(
+    db: &mut SqliteConnection,
+    range: &PageSegment<'_>,
+    ready_depth: &mut usize,
+) -> ThreadStoreResult<Option<usize>> {
+    if range.newer.len() <= *ready_depth {
+        return Ok(None);
+    }
+    // Each newer segment can shadow a turn in this range, even on a one-row page.
+    for ancestor in range.newer[*ready_depth + 1..]
+        .iter()
+        .chain([range.segment])
+    {
+        let end = ancestor.end.expect("inherited segment has a cutoff");
+        let ready: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM thread_history_projection_state
+                           WHERE thread_id = ? AND next_rollout_byte_offset >= ?)",
+        )
+        .bind(end.thread_id.to_string())
+        .bind(sqlite_integer(end.end_byte_offset, "rollout byte offset")?)
+        .fetch_one(&mut *db)
+        .await?;
+        if !ready {
+            return Ok(Some(*ready_depth + 1));
+        }
+        *ready_depth += 1;
+    }
+    Ok(None)
+}
+
+impl CountSnapshot {
+    async fn read<Fut>(
+        db: &mut SqliteConnection,
+        lineage: &mut LineageWalk<'_>,
+        mut ready_depth: usize,
+        direction: SortDirection,
+        filter: &ThreadTurnErrorFilter,
+        mut remaining: u64,
+        running_for_newest: impl FnOnce((String, TurnStatus)) -> Fut,
+    ) -> ThreadStoreResult<CountSnapshot>
+    where
+        Fut: Future<Output = Option<String>>,
+    {
+        let mut counts = ThreadTurnsCountByStatusResponse::default();
         let mut newest = None;
-        let mut head = PageSegments::from_cursor(&mut lineage, SortDirection::Desc, None).await?;
+        let mut head = PageSegments::from_cursor(lineage, SortDirection::Desc, None).await?;
         while let Some(range) = head.next().await? {
+            if let Some(depth) = first_missing_prefix(db, &range, &mut ready_depth).await? {
+                return Ok(CountSnapshot::MissingPrefix(depth));
+            }
             let mut query = QueryBuilder::<Sqlite>::new("SELECT turn_id, status");
             push_visible_turns(&mut query, range.segment, range.newer)?;
             query.push(" ORDER BY rollout_ordinal DESC LIMIT 1");
@@ -64,15 +157,18 @@ impl LocalThreadStore {
             }
         }
         let Some(newest) = newest else {
-            return Ok(counts);
+            return Ok(CountSnapshot::Complete(counts));
         };
         let running = running_for_newest(newest).await;
         let range = ThreadTurnStartRange {
             since: filter.started_since,
             before: filter.started_before,
         };
-        let mut segments = PageSegments::from_cursor(&mut lineage, direction, None).await?;
+        let mut segments = PageSegments::from_cursor(lineage, direction, None).await?;
         while let Some(segment) = segments.next().await? {
+            if let Some(depth) = first_missing_prefix(db, &segment, &mut ready_depth).await? {
+                return Ok(CountSnapshot::MissingPrefix(depth));
+            }
             let mut query = QueryBuilder::<Sqlite>::new(
                 "WITH headers AS (
                     SELECT rollout_ordinal, turn_id, status, started_at, duration_ms,
@@ -153,10 +249,9 @@ impl LocalThreadStore {
                 remaining -= count;
             }
             if remaining == 0 {
-                return Ok(counts);
+                return Ok(CountSnapshot::Complete(counts));
             }
         }
-        db.commit().await?;
-        Ok(counts)
+        Ok(CountSnapshot::Complete(counts))
     }
 }
