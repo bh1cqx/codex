@@ -3,6 +3,7 @@
 use crate::SessionArchiveCommand;
 use crate::history_output::HistoryOutput;
 use crate::history_output::HistoryOutputOptions;
+use crate::history_output::finish_output;
 use crate::history_output::write_count;
 use crate::history_output::write_markdown;
 use crate::sessions_cmd::TimeBound;
@@ -24,6 +25,7 @@ use std::io;
 use std::io::IsTerminal;
 use std::io::Write;
 use std::num::NonZeroUsize;
+use std::ops::ControlFlow;
 use std::time::SystemTime;
 
 #[derive(Debug, Args)]
@@ -78,8 +80,8 @@ pub(super) struct ListOptions {
     #[arg(long, value_name = "N", conflicts_with_all = ["limit", "all", "json", "jsonl", "count"])]
     export: Option<NonZeroUsize>,
 
-    /// Write one saved turn ID per line in listing order.
-    #[arg(long, conflicts_with_all = ["json", "jsonl", "count", "export", "show_errors"])]
+    /// Output only saved turn IDs. Use --json for an array or --jsonl for one string per line.
+    #[arg(long, conflicts_with_all = ["count", "export", "show_errors"])]
     ids: bool,
 
     /// Print the number of matching attempts for each turn status.
@@ -186,11 +188,19 @@ pub(super) async fn run(
         return Ok(write_count(count)?);
     }
     if list.ids {
+        let mut array = Vec::new();
         codex_tui::visit_filtered_saved_turn_ids(target, direction, filter, limit, options, |id| {
-            stream_result(write_turn_id(io::stdout().lock(), id))
+            if list.output.json {
+                array.push(id.to_owned());
+                return Ok(ControlFlow::Continue(()));
+            }
+            stream_result(write_turn_id(io::stdout().lock(), id, list.output.jsonl))
         })
         .await
         .map_err(|err| anyhow::anyhow!("{err:#}"))?;
+        if list.output.json {
+            finish_output(write_turn_ids_json(io::stdout().lock(), &array))?;
+        }
         return Ok(());
     }
     if list.show_errors {
@@ -247,13 +257,47 @@ fn write_status_count(
     out.flush()
 }
 
-fn write_turn_id(mut out: impl Write, id: &str) -> io::Result<()> {
+struct IdJsonFormatter;
+
+impl serde_json::ser::Formatter for IdJsonFormatter {
+    fn write_string_fragment<W: ?Sized + Write>(
+        &mut self,
+        out: &mut W,
+        text: &str,
+    ) -> io::Result<()> {
+        // Also escape C1 controls and Unicode line separators.
+        let mut start = 0;
+        for (offset, ch) in text
+            .char_indices()
+            .filter(|(_, ch)| ch.is_control() || matches!(ch, '\u{2028}' | '\u{2029}'))
+        {
+            out.write_all(&text.as_bytes()[start..offset])?;
+            write!(out, "\\u{:04x}", ch as u32)?;
+            start = offset + ch.len_utf8();
+        }
+        out.write_all(&text.as_bytes()[start..])
+    }
+}
+
+fn write_turn_ids_json(mut out: impl Write, value: &(impl Serialize + ?Sized)) -> io::Result<()> {
+    value.serialize(&mut serde_json::Serializer::with_formatter(
+        &mut out,
+        IdJsonFormatter,
+    ))?;
+    writeln!(out)?;
+    out.flush()
+}
+
+fn write_turn_id(mut out: impl Write, id: &str, jsonl: bool) -> io::Result<()> {
+    if jsonl {
+        return write_turn_ids_json(out, id);
+    }
     if id.contains(|ch: char| {
         (ch.is_control() && ch != '\t') || matches!(ch, '\u{2028}' | '\u{2029}')
     }) {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
-            "A turn ID contains a line break or terminal control character. Use --jsonl to read its exact value.",
+            "A turn ID contains a line break or terminal control character. Use --ids --jsonl to read its exact value.",
         ));
     }
     writeln!(out, "{id}")?;
@@ -313,7 +357,7 @@ mod tests {
     fn id_output_keeps_opaque_ids_and_refuses_ambiguous_lines() -> io::Result<()> {
         let mut output = Vec::new();
         for id in ["  a\tb  ", "Straße/島", "  a\tb  "] {
-            write_turn_id(&mut output, id)?;
+            write_turn_id(&mut output, id, false)?;
         }
         for id in [
             "a\nb",
@@ -324,11 +368,35 @@ mod tests {
             "\u{2028}",
             "\u{2029}",
         ] {
-            let error = write_turn_id(&mut output, id).unwrap_err();
+            let error = write_turn_id(&mut output, id, false).unwrap_err();
             assert_eq!(error.kind(), io::ErrorKind::InvalidData);
             assert!(error.to_string().contains("--jsonl"));
         }
         assert_eq!(output, "  a\tb  \nStraße/島\n  a\tb  \n".as_bytes());
+        Ok(())
+    }
+
+    #[test]
+    fn json_id_records_preserve_opaque_text_and_line_boundaries() -> io::Result<()> {
+        let opaque = "  \"\\\n\r\0\x1b\u{007f}\u{0085}\u{009b}\u{2028}\u{2029} 🌊\t";
+        let ids = ["simple", opaque, opaque];
+        let mut lines = Vec::new();
+        for id in ids {
+            write_turn_id(&mut lines, id, true)?;
+        }
+        let lines = String::from_utf8(lines).unwrap();
+        assert!(lines.ends_with('\n'));
+        assert!(!lines.contains(
+            |c: char| (c != '\n' && c.is_control()) || matches!(c, '\u{2028}' | '\u{2029}')
+        ));
+        let decoded: Vec<String> = lines
+            .lines()
+            .map(serde_json::from_str)
+            .collect::<Result<_, _>>()?;
+        assert_eq!(decoded, ids);
+        let mut array = Vec::new();
+        write_turn_ids_json(&mut array, &ids)?;
+        assert_eq!(serde_json::from_slice::<Vec<String>>(&array)?, ids);
         Ok(())
     }
 
@@ -406,8 +474,6 @@ mod tests {
         for flags in [
             &["--all", "--limit", "2"][..],
             &["--json", "--jsonl"],
-            &["--ids", "--json"],
-            &["--ids", "--jsonl"],
             &["--ids", "--count"],
             &["--ids", "--show-errors"],
             &["--ids", "--export", "1"],
