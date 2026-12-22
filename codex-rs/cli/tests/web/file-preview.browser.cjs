@@ -1160,13 +1160,24 @@ async function verify(browser, width, capture = async () => {}) {
     const records = detached.getByRole("button", { name: "Download matching records", exact: true });
     assert(await records.isDisabled());
     await jsonQuery.fill("coast");
+    assert.equal(await jsonCount.textContent(), "1 of 7");
+    await jsonQuery.press("Enter");
+    const perRecord = detached.getByRole("checkbox", { name: "One match per record" });
+    await perRecord.check();
+    assert.equal(await jsonCount.textContent(), "1 of 4 records");
+    await jsonQuery.press("Enter");
+    assert.deepEqual(await activeJsonMatch(), ["coast", "tool-token-string"]);
     await download(detached, () => open(records), "report-matches.NDJSON",
       firstSample + secondSample + firstSample + '"coast"');
     await jsonScope.selectOption({ label: "Property names" });
+    assert.equal(await jsonCount.textContent(), "2 of 2 records");
+    assert.deepEqual(await activeJsonMatch(), ["coast", "tool-token-key"]);
     await download(detached, () => open(records), "report-matches.NDJSON", firstSample + firstSample);
     await jsonScope.selectOption({ label: "Values" });
+    assert.equal(await jsonCount.textContent(), "2 of 2 records");
     await download(detached, () => open(records), "report-matches.NDJSON", secondSample + '"coast"');
     await jsonQuery.fill("absent");
+    assert.equal(await jsonCount.textContent(), "No matching records");
     assert(await records.isDisabled());
     await open(detached.getByRole("button", { name: "Source", exact: true }));
     assert(await records.isHidden());
