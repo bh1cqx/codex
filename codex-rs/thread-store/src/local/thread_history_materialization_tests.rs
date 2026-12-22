@@ -8,6 +8,8 @@ use std::time::Duration;
 use chrono::Utc;
 use codex_app_server_protocol::McpToolCallResult;
 use codex_app_server_protocol::ThreadItemPayload;
+use codex_app_server_protocol::ThreadMessageItem;
+use codex_app_server_protocol::ThreadMessageTurn;
 use codex_app_server_protocol::ThreadTurnErrorFilter;
 use codex_app_server_protocol::ThreadTurnsCountByStatusResponse;
 use codex_app_server_protocol::TurnStatus;
@@ -75,6 +77,7 @@ use crate::PersistContext;
 use crate::PrepareForkParams;
 use crate::PreparedFork;
 use crate::ResumeThreadParams;
+use crate::SearchThreadOccurrencesParams;
 use crate::SortDirection;
 use crate::StoredTurnItemsView;
 use crate::StoredTurnStatus;
@@ -95,9 +98,7 @@ async fn fork_status_counts_keep_one_snapshot_across_a_shadowing_write()
             items: vec![turn_started("parent"), turn_completed("parent")],
         })
         .await?;
-    store
-        .persist_thread(parent, PersistContext::Standard)
-        .await?;
+    store.persist_indexed_thread_header(parent).await?;
     let base = prepare_paginated_fork(&store, parent, ForkBoundary::Latest)
         .await
         .history_base
@@ -173,6 +174,30 @@ async fn fork_status_counts_keep_one_snapshot_across_a_shadowing_write()
             ..Default::default()
         }
     );
+
+    let leaf = ThreadId::default();
+    let base = prepare_paginated_fork(&store, child, ForkBoundary::Latest)
+        .await
+        .history_base;
+    create_paginated_subagent_thread(&store, leaf, base, None, RolloutImageMode::Inline).await;
+    store
+        .append_items(AppendThreadItemsParams {
+            thread_id: leaf,
+            items: vec![turn_started("child")],
+        })
+        .await?;
+    store.persist_indexed_thread_header(leaf).await?;
+    store.flush_thread(leaf).await?;
+
+    store.thread_history_db().await?.close().await;
+    codex_state::backup_runtime_db_for_fresh_start(&store.config.sqlite.thread_history_db_path())
+        .await?;
+    let cold = LocalThreadStore::new(store.config.clone(), store.state_db().await);
+    let count_oldest =
+        |id| cold.count_turns_by_status(id, SortDirection::Asc, &filter, 1, |_| async { None });
+    assert_eq!(count_oldest(parent).await?.completed, 1);
+    // The middle segment shadows the root, and the leaf shadows the middle's other turn.
+    assert_eq!(count_oldest(leaf).await?.failed, 1);
     Ok(())
 }
 
@@ -1487,9 +1512,20 @@ async fn referenced_paginated_rollout_projects_inherited_ordinal_range() {
     let parent = read(&store, source_id).await;
     store.shutdown_thread(source_id).await.unwrap();
     pool.close().await;
-    damage_history_index(&store).await;
+    damage_history_index(&store, "idx_thread_turns_page").await;
 
     let reopened = LocalThreadStore::new(store.config.clone(), store.state_db().await);
+    let counts = reopened
+        .count_turns_by_status(
+            child_id,
+            SortDirection::Desc,
+            &Default::default(),
+            2,
+            |_| async { None },
+        )
+        .await
+        .unwrap();
+    assert_eq!(counts.completed, 2);
     assert_eq!(read(&reopened, child_id).await, child);
     let pool = reopened.thread_history_db().await.unwrap();
     assert_eq!(
@@ -1525,16 +1561,104 @@ async fn referenced_paginated_rollout_projects_inherited_ordinal_range() {
     assert_eq!(read(&cold, child_id).await, child);
 }
 
-async fn damage_history_index(store: &LocalThreadStore) {
+async fn damage_history_index(store: &LocalThreadStore, index: &str) {
     let pool = store.thread_history_db().await.unwrap();
     let offset: i64 = sqlx::query_scalar(
-        "SELECT (rootpage - 1) * page_size FROM sqlite_schema, pragma_page_size WHERE name='idx_thread_turns_page'"
-    ).fetch_one(pool).await.unwrap();
+        "SELECT (rootpage - 1) * page_size FROM sqlite_schema, pragma_page_size WHERE name = ?",
+    )
+    .bind(index)
+    .fetch_one(pool)
+    .await
+    .unwrap();
     pool.close().await;
     let path = store.config.sqlite.thread_history_db_path();
     let mut bytes = fs::read(&path).unwrap();
     bytes[usize::try_from(offset).unwrap()] = 0;
     fs::write(&path, bytes).unwrap();
+}
+
+#[tokio::test]
+async fn headers_messages_and_occurrence_queries_recover_their_damaged_indexes()
+-> Result<(), Box<dyn std::error::Error>> {
+    let home = TempDir::new()?;
+    let (store, thread_id) = readable_projection_store(home.path()).await;
+    store
+        .append_items(AppendThreadItemsParams {
+            thread_id,
+            items: vec![
+                turn_started("saved"),
+                completed_item(
+                    thread_id,
+                    "saved",
+                    agent_message("reply", MessagePhase::FinalAnswer),
+                ),
+                turn_completed("saved"),
+            ],
+        })
+        .await?;
+    store.shutdown_thread(thread_id).await?;
+    let reopen = async |store: &LocalThreadStore, index: &str| {
+        damage_history_index(store, index).await;
+        LocalThreadStore::new(store.config.clone(), store.state_db().await)
+    };
+    let store = reopen(&store, "idx_thread_turns_page").await;
+    let page = store
+        .list_turn_headers_without_errors(ListTurnsParams {
+            thread_id,
+            include_archived: false,
+            cursor: None,
+            page_size: 1,
+            sort_direction: SortDirection::Desc,
+            items_view: StoredTurnItemsView::NotLoaded,
+        })
+        .await?;
+    assert_eq!(page.turns.len(), 1);
+    assert_eq!(page.turns[0].turn_id, "saved");
+
+    let index = "idx_thread_items_by_turn_page";
+    let store = reopen(&store, index).await;
+    let mut turns = [ThreadMessageTurn {
+        id: "saved".into(),
+        status: TurnStatus::Completed,
+        started_at: None,
+        items: Vec::new(),
+    }];
+    store.read_turn_messages(thread_id, &mut turns).await?;
+    assert_eq!(
+        turns[0].items,
+        [ThreadMessageItem::AgentMessage {
+            id: "reply".into(),
+            text: "reply".into(),
+        }]
+    );
+
+    let search = SearchThreadOccurrencesParams {
+        thread_id,
+        turn_id: Some("saved".into()),
+        case_sensitive: true,
+        whole_word: true,
+        search_term: "reply".into(),
+        role: None,
+        cursor: None,
+        page_size: 1,
+    };
+    let store = reopen(&store, index).await;
+    let page = store
+        .search_thread_occurrences_reverse(search.clone())
+        .await?;
+    assert_eq!(page.items.len(), 1);
+    assert_eq!(page.items[0].turn_id, "saved");
+    let store = reopen(&store, index).await;
+    assert_eq!(
+        store.count_thread_occurrences(search.clone()).await?.count,
+        1
+    );
+    let store = reopen(&store, index).await;
+    assert_eq!(
+        store.count_thread_occurrences_reverse(search).await?.count,
+        1
+    );
+    Ok(())
 }
 
 #[tokio::test]
@@ -1560,7 +1684,7 @@ async fn failed_backup_retries_without_replacing_another_stores_repair() {
         serde_json::to_value(s.list_turns(params.clone()).await.unwrap().turns).unwrap()
     };
     let expected = read(&store).await;
-    damage_history_index(&store).await;
+    damage_history_index(&store, "idx_thread_turns_page").await;
     // Both stores use the cached startup check. Their first queries discover corruption.
     let delayed = LocalThreadStore::new(store.config.clone(), store.state_db().await);
     let peer = LocalThreadStore::new(store.config.clone(), store.state_db().await);
