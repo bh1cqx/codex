@@ -401,7 +401,7 @@ To search within one saved conversation, run `ccx find "Session name" "retry lim
 
 In a terminal, the first column numbers matches starting at 1. Terminals with color enabled show the matched text in bold. Run `ccx find "Session name" "retry limit" --role assistant --export 2 > turn.md` to save the turn containing the second matching assistant excerpt. Each occurrence counts, even when several appear in one turn. You can select a match beyond the first 25. Use the same search text, author filter and sort order to export a match you saw in the list.
 
-Use `ccx sessions --cwd .` to list sessions saved in your current directory. The filter matches the directory itself and works with title and message searches. For example, `ccx sessions --cwd . --contains "retry limit"` searches saved conversations in that directory. With `--remote`, use a directory on the selected server.
+Use `ccx sessions --cwd .` to list sessions saved in your current directory. Repeat the option, as in `ccx sessions --cwd . --cwd ../worktree`, to include sessions from either directory in one ordered list. Each filter matches the directory itself and works with title and message searches. For example, `ccx sessions --cwd . --contains "retry limit"` searches saved conversations in that directory. With `--remote`, use a directory on the selected server.
 
 To list sessions created on April 1 UTC, run `ccx sessions --created-since 2025-04-01 --created-before 2025-04-02`. These bounds use the same date, timestamp, and lookback syntax as update bounds. To find older sessions with recent activity, combine them as in `ccx sessions --created-before 2025-04-01 --since 1h`.
 
