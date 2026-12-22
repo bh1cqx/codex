@@ -126,7 +126,7 @@ async function verify(browser, phone) {
     const route = page.url();
     await use(page.locator("#switch-session"));
     const picker = page.locator("#navigator[open]"),
-      field = picker.getByRole("combobox");
+      field = picker.locator("#navigator-search");
     await use(picker.locator("#navigator-archive"));
     await field.fill(query);
     await picker.getByText(/no archived sessions match/i).waitFor();
