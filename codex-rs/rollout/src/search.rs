@@ -481,12 +481,6 @@ fn case_insensitive_literal_regex(search_term: impl AsRef<str>) -> io::Result<Re
         .map_err(io::Error::other)
 }
 
-fn content_match_snippet(jsonl_line: &str, search_term: &Regex) -> Option<String> {
-    let rollout_line = crate::parse_rollout_line(jsonl_line.trim()).ok()?;
-    let text = conversation_text_from_item(&rollout_line.item)?;
-    excerpt_around_match(text.as_str(), search_term)
-}
-
 fn conversation_text_from_item(item: &RolloutItem) -> Option<String> {
     match item {
         RolloutItem::EventMsg {
@@ -565,10 +559,9 @@ fn content_item_text(item: &ContentItem) -> Option<&str> {
     }
 }
 
-fn excerpt_around_match(text: &str, search_term: &Regex) -> Option<String> {
-    let matched = search_term.find(text)?;
-    let excerpt_start = char_start_before(text, matched.start(), MATCH_CONTEXT_BEFORE_CHARS);
-    let excerpt_end = char_end_after(text, matched.end(), MATCH_CONTEXT_AFTER_CHARS);
+fn excerpt_around_match(text: &str, matched: std::ops::Range<usize>) -> Option<String> {
+    let excerpt_start = char_start_before(text, matched.start, MATCH_CONTEXT_BEFORE_CHARS);
+    let excerpt_end = char_end_after(text, matched.end, MATCH_CONTEXT_AFTER_CHARS);
     let excerpt = normalize_preview_text(&text[excerpt_start..excerpt_end]);
     if excerpt.is_empty() {
         return None;
