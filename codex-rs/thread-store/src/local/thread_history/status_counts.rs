@@ -3,7 +3,6 @@ use codex_app_server_protocol::ThreadTurnStartRange;
 use codex_app_server_protocol::ThreadTurnsCountByStatusResponse;
 use codex_app_server_protocol::TurnStatus;
 use codex_protocol::ThreadId;
-use futures::TryStreamExt;
 use sqlx::QueryBuilder;
 use sqlx::Sqlite;
 
@@ -14,6 +13,7 @@ use super::read::prepare_paginated_read;
 use super::read::stored_status;
 use super::segment_paging::push_turn_start_range;
 use super::segment_paging::push_visible_turns;
+use super::turn_status;
 use crate::SortDirection;
 use crate::ThreadStoreError;
 use crate::ThreadStoreResult;
@@ -73,38 +73,87 @@ impl LocalThreadStore {
         };
         let mut segments = PageSegments::from_cursor(&mut lineage, direction, None).await?;
         while let Some(segment) = segments.next().await? {
-            let mut query = QueryBuilder::<Sqlite>::new("SELECT turn_id = '', turn_id IS ");
+            let mut query = QueryBuilder::<Sqlite>::new(
+                "WITH headers AS (
+                    SELECT rollout_ordinal, turn_id, status, started_at, duration_ms,
+                        CASE
+                            WHEN typeof(started_at) NOT IN ('integer', 'null')
+                              OR typeof(duration_ms) NOT IN ('integer', 'null')
+                              OR status NOT IN ('completed', 'interrupted', 'inProgress', 'failed')
+                                THEN NULL
+                            WHEN status = 'inProgress' AND turn_id IS NOT ",
+            );
             query
                 .push_bind(running.as_deref())
-                .push(", status, started_at, duration_ms");
+                .push(" THEN 'interrupted' ELSE status END AS outcome");
             push_visible_turns(&mut query, segment.segment, segment.newer)?;
             push_turn_start_range(&mut query, range);
-            query.push(match direction {
-                SortDirection::Asc => " ORDER BY rollout_ordinal ASC",
-                SortDirection::Desc => " ORDER BY rollout_ordinal DESC",
-            });
-            let statement =
-                query.build_query_as::<(bool, bool, String, Option<i64>, Option<i64>)>();
-            let mut rows = statement.fetch(&mut *db);
-            while let Some((empty_id, is_running, status, started_at, duration_ms)) =
-                rows.try_next().await?
-            {
+            query.push("), selected AS (SELECT * FROM headers WHERE outcome IS NULL OR (TRUE");
+            if !filter.statuses.is_empty() {
+                query.push(" AND outcome IN (");
+                let mut statuses = query.separated(", ");
+                for value in [
+                    TurnStatus::Completed,
+                    TurnStatus::Interrupted,
+                    TurnStatus::InProgress,
+                    TurnStatus::Failed,
+                ] {
+                    if filter.statuses.contains(&value) {
+                        statuses.push_bind(turn_status(&value));
+                    }
+                }
+                query.push(")");
+            }
+            if let Some(minimum) = filter.min_duration_ms {
+                query.push(" AND duration_ms >= ").push_bind(minimum);
+            }
+            if let Some(maximum) = filter.max_duration_ms {
+                query.push(" AND duration_ms <= ").push_bind(maximum);
+            }
+            query.push(")");
+            if let Ok(limit) = i64::try_from(remaining) {
+                query
+                    .push(match direction {
+                        SortDirection::Asc => " ORDER BY rollout_ordinal ASC LIMIT ",
+                        SortDirection::Desc => " ORDER BY rollout_ordinal DESC LIMIT ",
+                    })
+                    .push_bind(limit);
+            }
+            // SQLite returns the row at the single MIN/MAX for each group. The NULL
+            // group carries the first invalid header in scan order through the usual decoder.
+            query
+                .push(") SELECT turn_id = '', turn_id IS ")
+                .push_bind(running.as_deref())
+                .push(", status, started_at, duration_ms, COUNT(*), ")
+                .push(match direction {
+                    SortDirection::Asc => "MIN(rollout_ordinal)",
+                    SortDirection::Desc => "MAX(rollout_ordinal)",
+                })
+                .push(" FROM selected GROUP BY CASE WHEN turn_id != '' THEN outcome END");
+            let groups = query
+                .build_query_as::<(bool, bool, String, Option<i64>, Option<i64>, u64)>()
+                .fetch_all(&mut *db)
+                .await?;
+            for (empty_id, is_running, status, _started_at, _duration_ms, count) in groups {
                 let mut status = stored_status(&status)?.into();
+                if empty_id {
+                    return Err(ThreadStoreError::Internal {
+                        message: "empty saved turn ID".to_owned(),
+                    });
+                }
                 if status == TurnStatus::InProgress && !is_running {
                     status = TurnStatus::Interrupted;
                 }
-                if filter.matches(&status, started_at, duration_ms) {
-                    if empty_id {
-                        return Err(ThreadStoreError::Internal {
-                            message: "empty saved turn ID".to_owned(),
-                        });
-                    }
-                    counts.add_turn(&status);
-                    remaining -= 1;
-                    if remaining == 0 {
-                        return Ok(counts);
-                    }
+                match status {
+                    TurnStatus::Completed => counts.completed += count,
+                    TurnStatus::Failed => counts.failed += count,
+                    TurnStatus::Interrupted => counts.interrupted += count,
+                    TurnStatus::InProgress => counts.in_progress += count,
                 }
+                remaining -= count;
+            }
+            if remaining == 0 {
+                return Ok(counts);
             }
         }
         db.commit().await?;
