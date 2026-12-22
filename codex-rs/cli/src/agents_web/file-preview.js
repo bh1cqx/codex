@@ -8,6 +8,7 @@ import {
   lineStartOffsets,
   literalSearchRanges,
   lowerBound,
+  matchingLineRanges,
   placeContextMenu,
   relatedSearchQueries,
 } from "./navigation.js";
@@ -150,19 +151,24 @@ function excerptPosition(target) {
 
 const jsonTokens = /"(?:[^"\\]|\\.)*"|[{}\[\],:]|[^\s{}\[\],:"]+/g;
 
-export function previewFormattedJson(text, lines, truncated = false, startsMidLine, endsMidLine, records) {
-  if (!lines && truncated) return { error: "The JSON document is incomplete." };
-  let output = "", record = 0;
-  let sourceStart = 0;
-  const cutStart = lines && truncated && startsMidLine;
-  const cutEnd = lines && truncated && (endsMidLine ?? (startsMidLine === undefined && text.length > 0 && !text.endsWith("\n")));
+function completeLineBounds(text, truncated, startsMidLine, endsMidLine) {
+  const cutStart = truncated && startsMidLine;
+  // Prefix previews omit both edge flags. An ending always reaches EOF.
+  const cutEnd = truncated && (endsMidLine ?? (startsMidLine === undefined && text.length > 0 && !text.endsWith("\n")));
+  let start = 0;
   if (cutStart) {
     const newline = text.indexOf("\n");
-    sourceStart = newline < 0 ? text.length : newline + 1;
-    text = text.slice(sourceStart);
+    start = newline < 0 ? text.length : newline + 1;
   }
-  if (cutEnd) text = text.slice(0, text.lastIndexOf("\n") + 1);
-  const sourceEnd = sourceStart + text.length;
+  const end = cutEnd ? Math.max(start, text.lastIndexOf("\n") + 1) : text.length;
+  return { start, end, partial: Boolean(cutStart || cutEnd) };
+}
+
+export function previewFormattedJson(text, lines, truncated = false, startsMidLine, endsMidLine, records) {
+  if (!lines && truncated) return { error: "The JSON document is incomplete." };
+  const { start, end: sourceEnd, partial } = completeLineBounds(text, truncated, startsMidLine, endsMidLine);
+  text = text.slice(start, sourceEnd);
+  let sourceStart = start, output = "", record = 0;
   function format(value) {
     JSON.parse(value);
     let depth = 0, previous = "";
@@ -197,7 +203,7 @@ export function previewFormattedJson(text, lines, truncated = false, startsMidLi
     if (startsMidLine !== undefined) return { error: "Invalid JSON record in this file ending." };
     return { error: lines ? `Invalid JSON on line ${record}.` : "Invalid JSON." };
   }
-  return { text: output, partial: Boolean(cutStart || cutEnd) };
+  return { text: output, partial };
 }
 
 // Bound the number of cells added to the DOM for delimiter-heavy files.
@@ -1249,14 +1255,16 @@ export function installFilePreview({
     matchedCell;
 
   function syncFindScopes() {
-    perLine.parentElement.hidden = !pane.querySelector(sourceSelector);
+    const rawSource = pane.querySelector(sourceSelector);
+    perLine.parentElement.hidden = !rawSource;
     findJson.hidden = !pane.firstElementChild?.hasAttribute("data-formatted");
     if (findJson.hidden) findJson.value = "";
     const table = currentTable();
     const jsonLines = renderedJsonLines.has(pane.firstElementChild);
-    findDownload.hidden = !table && !jsonLines;
-    const action = jsonLines ? "Download matching records" : "Download matching rows";
-    findDownload.textContent = source?.truncated || table?.limited ? action + " in preview" : action;
+    findDownload.hidden = !rawSource && !table && !jsonLines;
+    const unit = rawSource ? "lines" : jsonLines ? "records" : "rows";
+    const where = source?.truncated || table?.limited ? " in preview" : "";
+    findDownload.title = $("find-download-label").textContent = `Download matching ${unit}${where}`;
     const count = table?.columnCount ?? 0;
     const selected = table ? Number(findColumn.value) : 0;
     findColumn.hidden = !count && !selected;
@@ -1302,7 +1310,8 @@ export function installFilePreview({
     const where = source?.truncated || currentTable()?.limited ? " in preview" : "";
     const address = cell ? ` · ${cell}` : "";
     findCount.data = query.value ? count + where + address : "";
-    findDownload.disabled = $("prev").disabled = $("next").disabled = !total;
+    $("prev").disabled = $("next").disabled = !total;
+    findDownload.disabled = matches.sourceLines ? matches.sourceLines.firstHit === matches.sourceLines.hitLimit : !total;
     if (!range) {
       CSS.highlights?.delete("file-preview-find");
       return;
@@ -1333,6 +1342,15 @@ export function installFilePreview({
     // Each matching line is represented by its first hit.
     if (anchor !== undefined && lines) anchor = lines[lowerBound(lines, anchor + 1) - 1];
     matches = { starts, ends, query: term, anchor, perLine: perSourceLine };
+    if (starts.length && !perLine.parentElement.hidden) {
+      const { start, end } = searchBody.completeLines ??= completeLineBounds(
+        searchBody.text, source.truncated, source.startsMidLine, source.endsMidLine,
+      );
+      matches.sourceLines = {
+        firstHit: lowerBound(starts, start),
+        hitLimit: lowerBound(starts, end),
+      };
+    }
     if (anchor !== undefined) {
       // A longer query can start before the old match and still contain it.
       const index = lowerBound(ends, anchor + 1);
@@ -1402,10 +1420,20 @@ export function installFilePreview({
     readMoreText(nextTextLimit(source, maxTextBytes));
   };
   findDownload.onclick = () => {
+    if (findDownload.disabled || !source || !pane.contains(searchBody.parts[0].node)) return;
     const table = currentTable();
     const jsonLines = renderedJsonLines.get(pane.firstElementChild);
-    if ((!table && !jsonLines) || !matches.starts.length) return;
+    const suffix = source.truncated || table?.limited ? "-preview-matches" : "-matches";
     const records = [];
+    if (matches.sourceLines) {
+      const { firstHit, hitLimit } = matches.sourceLines;
+      // A Git line link can display the BOM omitted from the decoded source.
+      const bomLength = searchBody.text.length - source.text.length;
+      for (const [start, end] of matchingLineRanges(searchBody.text, matches.starts, firstHit, hitLimit))
+        records.push(source.text.slice(Math.max(0, start - bomLength), end - bomLength));
+      downloadTextFile(records.join(""), source.name + suffix + ".txt", "text/plain;charset=utf-8");
+      return;
+    }
     if (jsonLines) {
       let hit = 0;
       for (const { end, sourceStart, sourceEnd } of jsonLines) {
@@ -1415,7 +1443,7 @@ export function installFilePreview({
           if (hit === matches.starts.length) break;
         }
       }
-    } else {
+    } else if (table) {
       let previousRow;
       for (let hit = 0; hit < matches.starts.length;) {
         const part = searchTextPart(searchBody.parts, matches.starts[hit]);
@@ -1427,8 +1455,7 @@ export function installFilePreview({
         }
         hit = lowerBound(matches.starts, part.start + part.node.length);
       }
-    }
-    const suffix = source.truncated || table?.limited ? "-preview-matches" : "-matches";
+    } else return;
     const filename = source.name.replace(/(\.(?:csv|tsv|jsonl|ndjson))$/i, suffix + "$1");
     const type = jsonLines ? "application/x-ndjson" : /\.tsv$/i.test(filename) ? "text/tab-separated-values" : "text/csv";
     downloadTextFile(records.join(""), filename, type + ";charset=utf-8");
