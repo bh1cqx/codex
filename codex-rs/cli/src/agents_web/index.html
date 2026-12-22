@@ -2049,15 +2049,19 @@
         <label><input id="navigator-match-case" type="checkbox" /> Match case</label>
         <label><input id="navigator-whole-words" type="checkbox" /> Whole words</label>
       </div>
-      <label id="navigator-outcome" hidden>Outcome
-        <select aria-label="Outcome" aria-controls="navigator-list">
-          <option value="">All outcomes</option>
-          <option value="failed">Failed</option>
-          <option value="interrupted">Interrupted</option>
-          <option value="completed">Completed</option>
-          <option value="inProgress">In progress</option>
-        </select>
-      </label>
+      <div id="navigator-outcome" hidden>
+        <label>Outcome
+          <select aria-label="Outcome" aria-controls="navigator-list">
+            <option value="">All outcomes</option>
+            <option value="failed">Failed</option>
+            <option value="interrupted">Interrupted</option>
+            <option value="completed">Completed</option>
+            <option value="inProgress">In progress</option>
+          </select>
+        </label>
+        <button id="navigator-count-outcomes" type="button" class="secondary" aria-controls="navigator-outcome-counts">Count outcomes</button>
+      </div>
+      <p id="navigator-outcome-counts" aria-live="polite" hidden></p>
       <div
         id="navigator-list"
         role="listbox"
