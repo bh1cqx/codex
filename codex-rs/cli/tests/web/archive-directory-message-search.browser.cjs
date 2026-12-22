@@ -71,7 +71,7 @@ async function verify(browser, phone, scopedServer) {
     })(page);
     const go = el => phone ? el.tap() : el.click();
     const button = (name, root = page) => root.getByRole("button", { name, exact: true });
-    const box = page.locator("#navigator[open]"), input = box.getByRole("combobox");
+    const box = page.locator("#navigator[open]"), input = box.locator("#navigator-search");
     const archive = box.locator("#navigator-archive"), more = box.locator("#navigator-more");
     const cells = box.locator(".navigator-option");
     const result = session => cells.filter({ hasText: session.name });
