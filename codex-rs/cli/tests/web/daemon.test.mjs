@@ -121,6 +121,96 @@ const projectRow = (n, time = n, fields = {}) =>
     ...fields,
   });
 
+test("a recent catalog pages interactive, exec and agent sessions together", async (t) => {
+  const sources = ["cli", "exec", {subAgent: "review"}, {custom: "atlas"}, "appServer"];
+  const rows = Array.from({length: 55}, (_, i) => projectRow(i + 1, 300 - i, {source: sources[i % sources.length]}));
+  const requests = [];
+  const {client} = await fixture(t, (peer, q) => {
+    if (q.method === "initialize") peer.respond(q, {userAgent: "codex/0.181.0-alpha.1"});
+    else if (q.method === "thread/list" && q.params.sortKey === "recency_at" && !q.params.sectionId) {
+      requests.push(q.params);
+      const {limit, cursor} = q.params;
+      assert.equal(cursor, null);
+      peer.respond(q, page(rows.slice(0, limit), limit < rows.length ? "more" : null));
+    } else return;
+    return true;
+  });
+  await until(() => client.state.catalogStatus === "ready");
+  assert.deepEqual(client.state.threads.map(r => r.id), rows.slice(0, 25).map(r => r.id));
+  assert.equal(client.state.hasMoreThreads, true);
+  await client.loadMoreThreads();
+  assert.deepEqual(client.state.threads.map(r => r.id), rows.slice(0, 50).map(r => r.id));
+  assert.deepEqual(requests.map(p => p.limit), [26, 51]);
+  for (const params of requests) {
+    assert.deepEqual(params.sourceKinds, ["interactive", "exec", "appServer", "subAgent"]);
+    assert.equal(params.currentAccountOnly, true);
+  }
+});
+
+test("a cutoff within one recency second keeps the previous cross-source tie order", async (t) => {
+  const rows = Array.from({length: 28}, (_, i) => projectRow(i + 1, i < 23 ? 100 - i : 1,
+    {source: i < 25 ? "cli" : "exec"}));
+  const kinds = [];
+  const {client} = await fixture(t, (peer, q) => {
+    if (q.method === "initialize") peer.respond(q, {userAgent: "codex/0.181.0"});
+    else if (q.method === "thread/list" && q.params.sortKey === "recency_at" && !q.params.sectionId) {
+      const group = q.params.sourceKinds;
+      kinds.push(group);
+      const data = group.includes("interactive") ? rows : rows.filter(r => r.source === (group.length ? "exec" : "cli"));
+      peer.respond(q, page(data.slice(0, q.params.limit), data.length > q.params.limit ? "more" : null));
+    } else return;
+    return true;
+  });
+  await until(() => client.state.catalogStatus === "ready");
+  assert.deepEqual(kinds, [["interactive", "exec", "appServer", "subAgent"], [], ["exec", "appServer", "subAgent"]]);
+  assert.deepEqual(client.state.threads.map(r => r.id), [...rows.slice(0, 23), rows[27], rows[26]].map(r => r.id));
+});
+
+test("a daemon rejecting the interactive group uses split catalog pages for the connection", async (t) => {
+  const kinds = [], entry = projectRow(1);
+  const {client} = await fixture(t, (peer, q) => {
+    if (q.method === "initialize") peer.respond(q, {userAgent: "codex/0.181.0"});
+    else if (q.method === "thread/list" && q.params.sortKey === "recency_at" && !q.params.sectionId) {
+      const group = q.params.sourceKinds;
+      kinds.push(group);
+      if (group.includes("interactive")) peer.receive({id: q.id, error: {code: -32600, message: "unknown variant `interactive`, expected `cli`"}});
+      else peer.respond(q, page(group.length ? [] : [entry]));
+    } else return;
+    return true;
+  });
+  await until(() => client.state.catalogStatus === "ready");
+  await client.refresh();
+  assert.deepEqual(client.state.threads.map(r => r.id), [entry.id]);
+  assert.equal(kinds.filter(group => group.includes("interactive")).length, 1);
+  assert.equal(kinds.length, 5);
+});
+
+test("combined creation pages use exact timestamps and legacy pages retain their source order", async (t) => {
+  const a = projectRow(1, 2, {createdAt: 7});
+  const b = projectRow(2, 1, {source: "exec", createdAt: 7});
+  let exact = true;
+  const groups = [];
+  const {client} = await fixture(t, (peer, q) => {
+    if (q.method === "initialize") peer.respond(q, {userAgent: "codex/0.181.0"});
+    else if (q.method === "thread/list" && q.params.sortKey === "created_at") {
+      const group = q.params.sourceKinds;
+      groups.push(group);
+      const data = group.includes("interactive") ? [b, a] : group.length ? [b] : [a];
+      peer.respond(q, {...page(data), ...(exact && {creationTimesMs: {[a.id]: 7400, [b.id]: 7100}})});
+    } else return;
+    return true;
+  });
+  await until(() => client.state.catalogStatus === "ready");
+  client.setCatalogFilter(null, null, "", "asc");
+  await client.refresh();
+  assert.deepEqual(client.state.threads.map(row => row.id), [b.id, a.id]);
+  assert.equal(groups.length, 1);
+  exact = false;
+  await client.refresh();
+  assert.deepEqual(client.state.threads.map(row => row.id), [a.id, b.id]);
+  assert.deepEqual(groups.slice(1), [["interactive", "exec", "appServer", "subAgent"], [], ["exec", "appServer", "subAgent"]]);
+});
+
 test("network recovery starts one attempt and retains the timer if that attempt fails", async (t) => {
   t.mock.timers.enable({ apis: ["setTimeout", "setInterval"] });
   const peers = [];
