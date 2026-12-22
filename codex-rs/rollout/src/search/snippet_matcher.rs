@@ -4,6 +4,7 @@ use std::io;
 use std::path::Path;
 use std::sync::Arc;
 
+use codex_protocol::protocol::ThreadSearchRole;
 use regex::Regex;
 
 use super::case_insensitive_literal_regex;
@@ -15,6 +16,7 @@ use super::json_escaped_search_term;
 /// Finds snippets across rollouts for one search term, compiling only when a file is read.
 pub struct RolloutSnippetMatcher<'a> {
     search_term: &'a str,
+    role: Option<ThreadSearchRole>,
     patterns: Option<Arc<(Regex, Regex)>>,
 }
 
@@ -22,8 +24,14 @@ impl<'a> RolloutSnippetMatcher<'a> {
     pub fn new(search_term: &'a str) -> Self {
         Self {
             search_term,
+            role: None,
             patterns: None,
         }
+    }
+
+    pub fn with_role(mut self, role: Option<ThreadSearchRole>) -> Self {
+        self.role = role;
+        self
     }
 
     /// Compiles the expressions now when a caller needs to validate a query before discovery.
@@ -61,6 +69,7 @@ impl<'a> RolloutSnippetMatcher<'a> {
         let lines = compression::open_rollout_line_reader(path).await?;
         // Share the regexes across file scans to reuse their scratch caches.
         let patterns = Arc::clone(self.compiled_patterns()?);
+        let role = self.role;
         lines
             .find_map(move |line| {
                 let (json_search_term, search_term) = patterns.as_ref();
@@ -68,7 +77,7 @@ impl<'a> RolloutSnippetMatcher<'a> {
                     return None;
                 }
                 let rollout = crate::parse_rollout_line(line.trim()).ok()?;
-                let text = conversation_text_from_item(&rollout.item)?;
+                let text = conversation_text_from_item(&rollout.item, role)?;
                 let matched = search_term.find(&text)?;
                 format(&text, matched.range())
             })
