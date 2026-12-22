@@ -859,6 +859,34 @@ pub struct ThreadOccurrenceCountPage {
     pub next_cursor: Option<String>,
 }
 
+/// Which persisted sources can appear in the saved root session catalog.
+pub fn is_saved_root(
+    source: &SessionSource,
+    parent: Option<ThreadId>,
+    attached: Option<ThreadId>,
+) -> bool {
+    parent.is_none()
+        && attached.is_none()
+        && matches!(
+            source,
+            SessionSource::Cli
+                | SessionSource::VSCode
+                | SessionSource::Exec
+                | SessionSource::Mcp
+                | SessionSource::Custom(_)
+        )
+}
+
+impl StoredThread {
+    pub fn is_saved_root(&self) -> bool {
+        is_saved_root(
+            &self.source,
+            self.parent_thread_id,
+            self.attached_to_thread_id,
+        )
+    }
+}
+
 /// Store-owned thread metadata used by list/read/resume responses.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct StoredThread {

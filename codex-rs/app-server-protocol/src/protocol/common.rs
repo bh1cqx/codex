@@ -870,6 +870,13 @@ client_request_definitions! {
         serialization: None,
         response: v2::ThreadSavedIdsResponse,
     },
+    #[experimental("thread/list/savedCount")]
+    /// Count distinct saved root sessions. The limit caps the total; omit it to count all matches.
+    ThreadListSavedCount => "thread/list/savedCount" {
+        params: v2::ThreadListParams,
+        serialization: None,
+        response: v2::ThreadSavedCountResponse,
+    },
     #[experimental("project/list")]
     ProjectList => "project/list" {
         params: v2::ProjectListParams,
@@ -945,6 +952,14 @@ client_request_definitions! {
         serialization: None,
         manual_payload_conversion: manual,
         response: v2::ThreadSavedIdsResponse,
+    },
+    #[experimental("thread/search/savedCount")]
+    /// Count distinct matching saved root sessions in one content search. The optional limit caps the total.
+    ThreadSearchSavedCount => "thread/search/savedCount" {
+        params: v2::ThreadSearchParams,
+        serialization: None,
+        manual_payload_conversion: manual,
+        response: v2::ThreadSavedCountResponse,
     },
     #[experimental("thread/search/stream")]
     /// Search with best-effort incremental `thread/search/partial` notifications. The final
