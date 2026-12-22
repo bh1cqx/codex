@@ -18125,6 +18125,30 @@
         ],
         "type": "string"
       },
+      "NotesToolConfig": {
+        "additionalProperties": false,
+        "properties": {
+          "enabled": {
+            "description": "Expose Notes tools for reading and writing notes on demand.",
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "recent": {
+            "anyOf": [
+              {
+                "$ref": "#/definitions/v2/RecentNotes"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "What to preload when opening a window, independent of tool access. If omitted, preload only when Notes tools are enabled."
+          }
+        },
+        "type": "object"
+      },
       "NullableGatewayOAuthLoginParams": {
         "$schema": "http://json-schema.org/draft-07/schema#",
         "anyOf": [
@@ -21087,6 +21111,31 @@
         ],
         "title": "ReasoningTextDeltaNotification",
         "type": "object"
+      },
+      "RecentNotes": {
+        "oneOf": [
+          {
+            "description": "Skip the recent notes lookup.",
+            "enum": [
+              "none"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "List paths and metadata.",
+            "enum": [
+              "names"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "Include bounded note text where supported, otherwise list paths and metadata.",
+            "enum": [
+              "content"
+            ],
+            "type": "string"
+          }
+        ]
       },
       "RemoteControlConnectionStatus": {
         "enum": [
@@ -30507,6 +30556,22 @@
       },
       "ToolsV2": {
         "properties": {
+          "history": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "notes": {
+            "anyOf": [
+              {
+                "$ref": "#/definitions/v2/NotesToolConfig"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "web_search": {
             "anyOf": [
               {
