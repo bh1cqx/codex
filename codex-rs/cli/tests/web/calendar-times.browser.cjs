@@ -305,6 +305,7 @@ async function checkFinder(browser, phone) {
     }
     await verify(before, "updatedAt");
     await p.clock.fastForward(125_000);
+    await p.evaluate(() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done))));
     await verify(before + 125_000, "updatedAt");
     assert.equal(await selected(), original);
     assert.equal(await field.inputValue(), "Review");
