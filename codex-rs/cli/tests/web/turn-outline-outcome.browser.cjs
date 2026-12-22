@@ -26,6 +26,8 @@ async function check(browser, touch) {
   const calls = [];
   const hit = el => touch ? el.tap() : el.click();
   let failHeader = false;
+  let countMode = "native", countRequests = 0, releaseCount;
+  const savedCounts = { completed: 71, failed: 2, interrupted: 3, inProgress: 1 };
   try {
     await fixture([id], ({id: request, method, params, peer}) => {
       const send = result => peer.send(JSON.stringify({id: request, result}));
@@ -41,6 +43,18 @@ async function check(browser, touch) {
       if (method === "initialize") send({ userAgent: "codex/0.180.0", webItemTypes: true });
       else if (method === "thread/read" || method === "thread/resume") {
         send({ thread: owner, initialTurnsPage: rows(params.initialTurnsPage ?? {}) });
+      } else if (method === "thread/turns/countByStatus") {
+        assert.deepEqual(params, {threadId: id});
+        countRequests++;
+        if (countMode === "wait") releaseCount = () => send(savedCounts);
+        else if (countMode === "invalid") send({...savedCounts, failed: -1});
+        else if (countMode === "old") peer.send(JSON.stringify({id: request, error:{
+          code: -32600, message: "unknown variant `thread/turns/countByStatus`, expected another method",
+        }}));
+        else if (countMode === "failed") peer.send(JSON.stringify({id: request, error:{
+          code: -32000, message: "Turn count is temporarily unavailable.",
+        }}));
+        else send(savedCounts);
       } else if (method === "thread/turns/list") {
         if (failHeader && params.itemsView === "notLoaded" && params.limit === 32 && params.cursor === "row/8") {
           failHeader = false;
@@ -61,6 +75,37 @@ async function check(browser, touch) {
     const earlier = outline.getByRole("button", {name:"Find earlier turns"});
     const results = outline.getByRole("listbox").getByRole("option");
     await open();
+    const count = page.locator("#navigator-count-outcomes"), totals = page.locator("#navigator-outcome-counts");
+    assert.equal(countRequests, 0);
+    await hit(count);
+    await expect(totals).toHaveText("All saved turns · 2 failed · 3 interrupted · 71 completed · 1 in progress");
+    await expect(count).toHaveText("Refresh counts");
+    if (touch) {
+      await page.setViewportSize({width: 320, height: 390});
+      await expect.poll(() => page.locator("#navigator-list").evaluate(node => node.clientHeight))
+        .toBeGreaterThanOrEqual(44);
+      assert((await count.boundingBox()).height >= 44);
+      await page.setViewportSize({width: 320, height: 650});
+    }
+    const pageCount = calls.length;
+    countMode = "old";
+    await hit(count);
+    await expect(totals).toHaveText("Loaded turns · 0 failed · 1 interrupted · 7 completed · 0 in progress");
+    assert.equal(calls.length, pageCount);
+    countMode = "invalid";
+    await hit(count);
+    await expect(totals).toHaveText("The daemon returned invalid turn counts.");
+    countMode = "failed";
+    await hit(count);
+    await expect(totals).toHaveText("Turn count is temporarily unavailable.");
+    countMode = "wait";
+    await hit(count);
+    await expect.poll(() => Boolean(releaseCount)).toBe(true);
+    await query.fill("changed");
+    releaseCount();
+    await expect(totals).toBeHidden();
+    await query.fill("");
+    assert.equal(countRequests, 5);
     await outcome.selectOption("interrupted");
     await expect(results).toHaveCount(1);
     await expect(results).toContainText("Sample 0");
