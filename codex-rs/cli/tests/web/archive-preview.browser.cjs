@@ -180,6 +180,12 @@ async function verify(browser, phone) {
     await preview.getByText(response, { exact: true }).waitFor();
     await preview.getByText(prompt, { exact: true }).waitFor();
     const copyId = preview.getByRole("button", { name: "Copy turn ID", exact: true });
+    const idBounds = await copyId.boundingBox();
+    const actions = await copyId.locator("..").boundingBox();
+    assert.equal(await copyId.textContent(), "");
+    assert.equal(await copyId.locator("use").getAttribute("href"), "#copy-id");
+    assert(Math.abs(actions.x + actions.width - idBounds.x - idBounds.width) <= 1);
+    if (phone) assert(idBounds.width >= 44 && idBounds.height >= 44);
     await use(copyId);
     if (nativeClipboard) {
       await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe("latest");
