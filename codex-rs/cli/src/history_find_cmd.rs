@@ -5,6 +5,7 @@ use crate::history_output::write_count;
 use crate::history_output::write_markdown;
 use crate::sessions_cmd::flatten_line;
 use crate::sessions_cmd::message_query;
+use crate::sessions_cmd::role_parser;
 use crate::sessions_cmd::single_line;
 use clap::Args;
 use codex_app_server_protocol::SortDirection;
@@ -61,16 +62,6 @@ pub(super) struct SearchOptions {
 
     #[command(flatten)]
     output: HistoryOutputOptions,
-}
-
-fn role_parser() -> impl clap::builder::TypedValueParser<Value = ThreadSearchRole> {
-    use clap::builder::PossibleValuesParser;
-    use clap::builder::TypedValueParser;
-    PossibleValuesParser::new(["user", "assistant"]).map(|role| match role.as_str() {
-        "user" => ThreadSearchRole::User,
-        "assistant" => ThreadSearchRole::Assistant,
-        _ => unreachable!("validated author"),
-    })
 }
 
 pub(super) async fn run(
