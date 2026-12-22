@@ -2,6 +2,36 @@ const assert = require("node:assert/strict");
 const { chromium, webkit } = require("playwright");
 const { fixture, origin } = require("./row-actions.browser.cjs");
 
+async function checkViewportEdge(browser) {
+  const page = await browser.newPage({ viewport: { width: 1024, height: 620 } });
+  try {
+    const ids = Array.from({ length: 25 }, (_, index) => "edge-" + index);
+    const reads = new Set();
+    await fixture(ids, ({ method, params }) => {
+      if (method === "thread/turns/list") reads.add(params.threadId);
+    })(page);
+    await page.goto(origin + "/#token=test");
+    const row = page.locator(".session-face").nth(18);
+    await row.waitFor({ state: "attached" });
+    assert(!reads.has(ids[18]));
+    await row.evaluate(async face => {
+      const pane = document.getElementById("catalog");
+      const bottom = pane.getBoundingClientRect().top + pane.clientTop + pane.clientHeight;
+      pane.scrollTop += face.getBoundingClientRect().top - bottom;
+      // Account for the fractional position left after scrolling in whole pixels.
+      face.style.transform = `translateY(${bottom - face.getBoundingClientRect().top}px)`;
+      await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+      if (Math.abs(face.getBoundingClientRect().top - bottom) > 0.01)
+        throw new Error("The row did not touch the catalog edge");
+      pane.scrollTop += 2;
+    });
+    await row.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+    assert(reads.has(ids[18]), "A row entering from the viewport edge should request its preview");
+  } finally {
+    await page.close();
+  }
+}
+
 async function check(browser, touch) {
   const context = await browser.newContext({
     viewport: { width: touch ? 320 : 1280, height: 740 },
@@ -337,6 +367,7 @@ async function check(browser, touch) {
     process.argv.includes("--webkit") ? webkit : chromium
   ).launch();
   try {
+    await checkViewportEdge(browser);
     for (const touch of [false, true]) await check(browser, touch);
   } finally {
     await browser.close();
