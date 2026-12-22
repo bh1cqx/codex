@@ -196,7 +196,10 @@ async function verifyPickerPaging(page, searches, resumes) {
         from.tops[to.index] - from.tops[to.index - step],
       );
       assert(distance <= from.page + adjacent + 1);
-      if (to.index !== end) assert(distance >= from.page - adjacent - 1);
+      if (to.index !== end) {
+        const nextGap = Math.abs(from.tops[to.index + step] - from.tops[to.index]);
+        assert(distance + nextGap >= from.page - 1);
+      }
     }
     assert.deepEqual(to.outer, from.outer);
     return to;
