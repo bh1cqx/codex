@@ -635,7 +635,7 @@ impl ThreadRequestProcessor {
                     archived: false,
                     search_term: None,
                     relation_filter: Some(
-                        codex_thread_store::ThreadRelationFilter::AttachedThreadsOf(source),
+                        codex_thread_store::ThreadRelationFilter::AttachedThreadsOf(vec![source]),
                     ),
                     use_state_db_only: true,
                 })
