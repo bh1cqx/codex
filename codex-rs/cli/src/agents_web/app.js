@@ -577,6 +577,8 @@ const client = createAgentClient({
     )
       $("dialog").close();
     if (catalogOwner !== undefined && catalogOwner !== next.catalogAccount) {
+      clearTimeout(firstSidebarTimer);
+      firstSidebarTimer = undefined;
       closeCatalogPreview(false);
       pendingLinkedTab?.finish();
       reconnectSelectionOwner = undefined;
@@ -8282,6 +8284,7 @@ function keepCatalogSessionVisible() {
 }
 
 let catalogThreads, catalogOptions, catalogColors, catalogOwner, catalogRecentSideChats;
+let firstSidebarTimer;
 function matchesCatalogColor(id) {
   if (catalogColor === "none" && !state.preferences) return false;
   return matchesSessionColor(catalogColor, state.preferences?.sessionColors?.[id]);
@@ -17703,6 +17706,13 @@ function composerState() {
   if (statusHint.textContent !== hint) statusHint.textContent = hint;
 }
 $("message").oninput = () => {
+  if (!sessionWindow && launchThread && launchThread === state.mainId && !catalogThreads?.length) {
+    clearTimeout(firstSidebarTimer);
+    firstSidebarTimer = setTimeout(() => {
+      firstSidebarTimer = undefined;
+      schedule();
+    }, 100);
+  }
   if (canUndoAttachment()) removedAttachment.keyboard = false;
   manualCommands = false;
   dismissedPicker = "";
@@ -23110,7 +23120,10 @@ function render() {
     }
     $("session-window-empty").hidden = detail;
   } else {
-    renderCatalog(calendarChanged);
+    // Let a first draft paint before constructing the linked session's sidebar.
+    const typingBeforeSidebar = firstSidebarTimer && detail && document.activeElement === messageBox &&
+      !catalogThreads?.length && catalogOwner === state.catalogAccount && state.threads.length;
+    if (!typingBeforeSidebar) renderCatalog(calendarChanged);
     if (returningToCatalog) statusFilters.fit();
     syncCatalogPreview(calendarChanged);
     rowMenu.sync(returningToCatalog);
