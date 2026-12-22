@@ -571,7 +571,7 @@ async fn detached_windows_are_marked_before_scripts_load() -> anyhow::Result<()>
 }
 
 #[test]
-fn negotiates_gzip_and_identity_for_embedded_assets() {
+fn negotiates_encodings_for_embedded_assets() {
     use AssetEncoding::Gzip;
     use AssetEncoding::Identity;
 
@@ -604,7 +604,24 @@ fn negotiates_gzip_and_identity_for_embedded_assets() {
         for &field in fields {
             headers.append(header::ACCEPT_ENCODING, HeaderValue::from_static(field));
         }
-        assert_eq!(asset_encoding(&headers), expected, "{fields:?}");
+        assert_eq!(asset_encoding(&headers, false), expected, "{fields:?}");
+    }
+
+    use AssetEncoding::Zstd;
+    for (field, expected) in [
+        ("gzip, deflate, br, zstd", Some(Zstd)),
+        ("gzip, zsTD;q=0.9", Some(Gzip)),
+        ("zstd;q=0.3, identity;q=0.8", Some(Identity)),
+        ("zstd;q=0, *;q=0.5", Some(Gzip)),
+        ("gzip;q=0, *;q=0.5", Some(Zstd)),
+        ("*;q=0, zstd;q=0.9", Some(Zstd)),
+        ("*;q=0, zstd, ZSTD;q=0", None),
+        ("zstd;q=0.0001, gzip", Some(Gzip)),
+        ("zstd;q=0, gzip;q=0, identity;q=0", None),
+    ] {
+        let mut headers = HeaderMap::new();
+        headers.insert(header::ACCEPT_ENCODING, HeaderValue::from_static(field));
+        assert_eq!(asset_encoding(&headers, true), expected, "{field}");
     }
 }
 
@@ -650,6 +667,45 @@ async fn gzip_decodes_to_each_original_asset_and_window() -> anyhow::Result<()> 
         let mut decoded = Vec::new();
         flate2::read::GzDecoder::new(bytes.as_ref()).read_to_end(&mut decoded)?;
         assert_eq!(decoded.as_slice(), plain.as_ref(), "{location}");
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn bundled_zstd_and_gzip_use_the_original_asset_and_distinct_validators() -> anyhow::Result<()>
+{
+    for (path, plain) in JS_MODULES
+        .iter()
+        .copied()
+        .chain([("/style.css", STYLESHEET)])
+    {
+        let uri = ASSET_MANIFEST.urls[path].parse::<http::Uri>()?;
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            header::ACCEPT_ENCODING,
+            HeaderValue::from_static("gzip, zstd"),
+        );
+        let compressed = static_asset(uri.clone(), headers.clone()).await;
+        assert_eq!(compressed.status(), StatusCode::OK);
+        assert_eq!(compressed.headers()[header::CONTENT_ENCODING], "zstd");
+        let etag = compressed.headers()[header::ETAG].clone();
+        let bytes = axum::body::to_bytes(compressed.into_body(), 1 << 20).await?;
+        assert_eq!(zstd::stream::decode_all(bytes.as_ref())?, plain.as_bytes());
+        headers.insert(header::IF_NONE_MATCH, etag.clone());
+        assert_eq!(
+            static_asset(uri.clone(), headers.clone()).await.status(),
+            StatusCode::NOT_MODIFIED
+        );
+        headers.insert(header::ACCEPT_ENCODING, HeaderValue::from_static("gzip"));
+        let gz = static_asset(uri.clone(), headers.clone()).await;
+        assert_eq!(gz.status(), StatusCode::OK);
+        assert_ne!(gz.headers()[header::ETAG], etag);
+        headers.remove(header::IF_NONE_MATCH);
+        headers.insert(header::IF_MATCH, etag);
+        assert_eq!(
+            static_asset(uri, headers).await.status(),
+            StatusCode::PRECONDITION_FAILED
+        );
     }
     Ok(())
 }
