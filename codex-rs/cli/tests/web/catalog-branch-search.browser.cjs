@@ -55,7 +55,7 @@ async function verify(browser, width) {
   const chooser = page.locator("#navigator[open]");
   const options = chooser.locator("#navigator-list .navigator-option");
   const hit = (name) => options.filter({ hasText: name });
-  const search = chooser.getByRole("combobox");
+  const search = chooser.locator("#navigator-search");
   const wholeMatch = (node) =>
     node.evaluate((mark) => {
       const text = mark.getBoundingClientRect();
@@ -384,7 +384,7 @@ async function verifyUnfilteredPicker(browser, phone) {
     const activate = (node) => (phone ? node.tap() : node.press("Enter"));
     await activate(page.locator("#switch-session"));
     const picker = page.locator("#navigator[open]"),
-      field = picker.getByRole("combobox");
+      field = picker.locator("#navigator-search");
     const option = (session) =>
       picker
         .locator(".navigator-option")

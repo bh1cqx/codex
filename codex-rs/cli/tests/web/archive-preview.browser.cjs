@@ -132,7 +132,7 @@ async function verify(browser, phone) {
     await use(page.locator("#switch-session"));
     const picker = page.locator("#navigator[open]");
     await use(picker.locator("#navigator-archive"));
-    const input = picker.getByRole("combobox"),
+    const input = picker.locator("#navigator-search"),
       sort = picker.locator("#navigator-sort");
     await use(sort);
     await input.fill("Report");
