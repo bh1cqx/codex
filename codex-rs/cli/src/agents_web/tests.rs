@@ -1375,6 +1375,7 @@ fn transcript_search_and_item_reads_require_the_selected_thread() -> anyhow::Res
         json!({"id":"selected","cwd":"/fixture"}),
     )?);
     for (method, params) in [
+        ("thread/turns/countByStatus", json!({"threadId":"selected"})),
         (
             "thread/searchOccurrences",
             json!({"threadId":"selected", "searchTerm":"result", "limit":20}),
