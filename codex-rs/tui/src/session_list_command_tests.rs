@@ -1580,6 +1580,125 @@ async fn compact_ids_validate_each_page_and_replay_only_an_identical_prefix()
 }
 
 #[tokio::test]
+async fn native_saved_counts_preserve_filters_limits_and_errors() -> color_eyre::Result<()> {
+    let scope = SavedSessionScope {
+        archived: true,
+        cwds: &["/first".into(), "/second".into()],
+        model_providers: &["Local".into()],
+        git_branch: Some("field"),
+        range: SessionUpdateRange {
+            since: Some(8),
+            before: Some(16),
+        },
+        created: SessionUpdateRange {
+            since: Some(3),
+            before: Some(5),
+        },
+        sort: SavedSessionSort::Created,
+        sort_direction: SortDirection::Asc,
+        sources: &[SavedSessionSource::Exec],
+    };
+    let kinds = [ThreadSourceKind::Exec];
+    let reject = |code, message: &str| {
+        Err(JSONRPCErrorError {
+            code,
+            message: message.into(),
+            data: None,
+        })
+    };
+    let mut cases = vec![
+        (false, None, Ok(json!({"count": 150})), Ok(Some(150))),
+        (false, Some(130), Ok(json!({"count": 130})), Ok(Some(130))),
+        (true, Some(3), Ok(json!({"count": 0})), Ok(Some(0))),
+        (true, Some(3), Ok(json!({"count": 4})), Err(())),
+        (true, None, Ok(json!({"count": -1})), Err(())),
+        (false, None, Ok(json!({"ids": []})), Err(())),
+        (true, None, reject(-32601, "method not found"), Ok(None)),
+        (
+            true,
+            None,
+            reject(-32602, "unknown field `createdSince`"),
+            Ok(None),
+        ),
+        (false, None, reject(-32000, "store unavailable"), Err(())),
+        (
+            false,
+            None,
+            reject(-32602, "unknown field `other`, expected `createdSince`"),
+            Err(()),
+        ),
+        (
+            true,
+            None,
+            reject(
+                -32602,
+                "unknown method `thread/search`, expected `thread/search/savedCount`",
+            ),
+            Err(()),
+        ),
+    ];
+    if let Some(cap) = (u32::MAX as usize).checked_add(1) {
+        cases.push((
+            true,
+            Some(cap),
+            Ok(json!({"count":u64::MAX})),
+            Ok(Some(cap)),
+        ));
+    }
+    for (content, limit, reply, expected) in cases {
+        let (client, mut requests, _events) = CloudClient::channel(1);
+        let mut server = AppServerSession::new(
+            crate::backend_id::BackendId::new(),
+            AppServerClient::Cloud(client),
+            ThreadParamsMode::Remote,
+        );
+        let request = tokio::spawn(async move {
+            let call = requests.recv().await.unwrap();
+            let CloudOperation::Request(rpc) = call.operation else {
+                panic!("expected count")
+            };
+            let params = match *rpc {
+                ClientRequest::ThreadListSavedCount { params, .. } if !content => {
+                    serde_json::to_value(params)?
+                }
+                ClientRequest::ThreadSearchSavedCount { params, .. } if content => {
+                    serde_json::to_value(params)?
+                }
+                _ => panic!("expected saved-session count"),
+            };
+            assert!(params["cursor"].is_null());
+            assert_eq!(
+                params["limit"],
+                json!(limit.and_then(|n| u32::try_from(n).ok()))
+            );
+            assert_eq!(params["archived"], true);
+            assert_eq!(params["cwd"], json!(["/first", "/second"]));
+            assert_eq!(params["modelProviders"], json!(["Local"]));
+            assert_eq!(params["gitBranch"], "field");
+            assert_eq!(params["sourceKinds"], json!(["exec"]));
+            assert_eq!(params["createdSince"], 3);
+            assert_eq!(params["createdBefore"], 5);
+            assert_eq!(params["updatedSince"], 8);
+            assert_eq!(params["updatedBefore"], 16);
+            assert_eq!(params["sortKey"], "created_at");
+            assert_eq!(params["sortDirection"], "asc");
+            assert_eq!(params["searchTerm"], "notes");
+            call.response.send(Ok(reply)).unwrap();
+            Ok::<_, serde_json::Error>(())
+        });
+        let query = if content {
+            SavedSessionQuery::Content("notes".into())
+        } else {
+            SavedSessionQuery::Titles(Some("notes".into()))
+        };
+        let result = super::native_saved_count(&mut server, &scope, &query, &kinds, limit).await;
+        request.await??;
+        assert_eq!(result.map_err(|_| ()), expected);
+    }
+    Ok(())
+}
+
+#[tokio::test]
 async fn counting_restarts_without_double_counting_a_replayed_page() -> color_eyre::Result<()> {
     let (client, mut requests, _events) = CloudClient::channel(1);
     let mut server = AppServerSession::new(
@@ -1588,6 +1707,18 @@ async fn counting_restarts_without_double_counting_a_replayed_page() -> color_ey
         ThreadParamsMode::Remote,
     );
     let task = tokio::spawn(async move {
+        let count = requests.recv().await.unwrap();
+        assert!(
+            matches!(count.operation, CloudOperation::Request(request) if matches!(*request, ClientRequest::ThreadListSavedCount { .. }))
+        );
+        count
+            .response
+            .send(Ok(Err(JSONRPCErrorError {
+                code: -32602,
+                message: "unknown variant `thread/list/savedCount`".into(),
+                data: None,
+            })))
+            .unwrap();
         let compact = requests.recv().await.unwrap();
         assert!(
             matches!(compact.operation, CloudOperation::Request(request) if matches!(*request, ClientRequest::ThreadListSavedIds { .. }))
