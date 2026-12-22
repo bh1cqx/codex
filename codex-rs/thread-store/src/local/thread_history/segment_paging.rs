@@ -183,7 +183,32 @@ pub(super) async fn read_history_head_from_segments(
     Ok(history_head)
 }
 
-fn push_turn_start_range(query: &mut QueryBuilder<Sqlite>, range: ThreadTurnStartRange) {
+pub(super) fn push_visible_turns(
+    query: &mut QueryBuilder<Sqlite>,
+    segment: &RolloutLineageSegment,
+    newer: &[RolloutLineageSegment],
+) -> ThreadStoreResult<()> {
+    query
+        .push(" FROM thread_turns WHERE thread_id = ")
+        .push_bind(segment.rollout_id().to_string());
+    push_segment_range(query, segment, HistoryOrdinalColumn::Rollout)?;
+    for newer_segment in newer {
+        query
+            .push(" AND NOT EXISTS (SELECT 1 FROM thread_turns AS newer_turn WHERE newer_turn.thread_id = ")
+            .push_bind(newer_segment.rollout_id().to_string())
+            .push(" AND newer_turn.turn_id = thread_turns.turn_id AND newer_turn.rollout_ordinal >= ")
+            .push_bind(sqlite_integer(newer_segment.start_ordinal())?);
+        if let Some(end_ordinal) = newer_segment.end_ordinal() {
+            query
+                .push(" AND newer_turn.rollout_ordinal < ")
+                .push_bind(sqlite_integer(end_ordinal)?);
+        }
+        query.push(")");
+    }
+    Ok(())
+}
+
+pub(super) fn push_turn_start_range(query: &mut QueryBuilder<Sqlite>, range: ThreadTurnStartRange) {
     if let Some(since) = range.since {
         query.push(" AND started_at >= ").push_bind(since);
     }
@@ -330,26 +355,10 @@ pub(super) async fn page_turn_rows(
             query.push(", ");
             push_turn_page_metadata(&mut query, segment, review_boundary);
         }
-        query
-            .push(" FROM thread_turns WHERE thread_id = ")
-            .push_bind(segment.rollout_id().to_string());
+        push_visible_turns(&mut query, segment, range.newer)?;
         push_turn_start_range(&mut query, started_at_range);
         if let Some(turn_id) = turn_id {
             query.push(" AND turn_id = ").push_bind(turn_id);
-        }
-        push_segment_range(&mut query, segment, ordinal_column)?;
-        for newer_segment in range.newer {
-            query
-                .push(" AND NOT EXISTS (SELECT 1 FROM thread_turns AS newer_turn WHERE newer_turn.thread_id = ")
-                .push_bind(newer_segment.rollout_id().to_string())
-                .push(" AND newer_turn.turn_id = thread_turns.turn_id AND newer_turn.rollout_ordinal >= ")
-                .push_bind(sqlite_integer(newer_segment.start_ordinal())?);
-            if let Some(end_ordinal) = newer_segment.end_ordinal() {
-                query
-                    .push(" AND newer_turn.rollout_ordinal < ")
-                    .push_bind(sqlite_integer(end_ordinal)?);
-            }
-            query.push(")");
         }
         push_cursor_clause(&mut query, direction, range.cursor.as_ref(), ordinal_column)?;
         push_order_and_limit(&mut query, direction, remaining, ordinal_column);
