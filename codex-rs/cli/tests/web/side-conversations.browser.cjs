@@ -848,6 +848,9 @@ async function temporary(browser) {
     await p.locator("#navigator-search").fill("Temporary note");
     const reader = p.locator("#navigator");
     await reader.getByRole("button", { name: "Turn outline" }).click();
+    await reader.getByRole("button", { name: "Count outcomes" }).click();
+    await reader.locator("#navigator-outcome-counts").getByText(/^Loaded turns/).waitFor();
+    assert(!api.rpc.some(request => request.method === "thread/turns/countByStatus"));
     await reader.getByRole("option", { name: /Temporary note/ }).click();
     await reader.waitFor({ state: "hidden" });
     await route(p, other, temp);
