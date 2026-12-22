@@ -2998,6 +2998,61 @@ async fn next<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>(
 
 #[cfg(unix)]
 #[tokio::test]
+async fn side_recent_discards_pending_results_after_an_account_change() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let socket = dir.path().join("recent.sock");
+    let listener = tokio::net::UnixListener::bind(&socket)?;
+    let addr = start_web(&socket).await?;
+    let accept =
+        || async { anyhow::Ok(tokio_tungstenite::accept_async(listener.accept().await?.0).await?) };
+    let (mut browser, mut daemon) = tokio::try_join!(tab(addr), accept())?;
+    let info = json!({"userAgent":"codex/0.180.0","codexHome":dir.path()});
+    let reply = |req: &Value, result: &Value| {
+        DaemonMessage::text(json!({"id":req["id"],"result":result}).to_string())
+    };
+    browser
+        .send(DaemonMessage::text(
+            r#"{"id":1,"method":"initialize","params":{}}"#,
+        ))
+        .await?;
+    let init = next(&mut daemon).await?;
+    daemon.send(reply(&init, &info)).await?;
+    assert_eq!(
+        next(&mut browser).await?["result"]["codexHome"],
+        info["codexHome"]
+    );
+
+    let parent = ThreadId::new();
+    let request =
+        json!({"id":2,"method":"web/sideConversation/recent","params":{"threadIds":[parent]}});
+    browser
+        .send(DaemonMessage::text(request.to_string()))
+        .await?;
+    let mut lookup = accept().await?;
+    let init = next(&mut lookup).await?;
+    lookup.send(reply(&init, &info)).await?;
+    assert_eq!(next(&mut lookup).await?["method"], "initialized");
+    let pending = next(&mut lookup).await?;
+    assert_eq!(pending["params"]["includedThreadIds"], json!([parent]));
+    let notice = json!({"method":"account/updated","params":{"reason":"login"}});
+    daemon.send(DaemonMessage::text(notice.to_string())).await?;
+    let replies = [next(&mut browser).await?, next(&mut browser).await?];
+    assert!(replies.contains(&notice));
+    let stale = replies
+        .iter()
+        .find(|m| m["id"] == 2)
+        .context("cancelled lookup")?;
+    assert_eq!(stale["error"]["code"], -32000);
+    assert!(stale.get("result").is_none());
+    assert!(!matches!(
+        tokio::time::timeout(Duration::from_secs(3), lookup.next()).await?,
+        Some(Ok(DaemonMessage::Text(_)))
+    ));
+    Ok(())
+}
+
+#[cfg(unix)]
+#[tokio::test]
 async fn catalog_occurrence_checks_replace_older_reads_and_drop_changed_account_results()
 -> anyhow::Result<()> {
     let temp = tempfile::tempdir()?;
