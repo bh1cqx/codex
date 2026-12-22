@@ -8,6 +8,7 @@ use std::time::SystemTime;
 use crate::InteractiveRemoteOptions;
 use crate::SessionArchiveConfigOverrides;
 use crate::history_output::HistoryOutputOptions;
+use crate::history_output::finish_output;
 use anyhow::Context;
 use chrono::DateTime;
 use chrono::TimeDelta;
@@ -94,8 +95,8 @@ pub(crate) struct ListOptions {
     #[arg(long)]
     oldest_first: bool,
 
-    /// Write one saved session UUID per line in listing order.
-    #[arg(long, conflicts_with_all = ["json", "jsonl", "count"])]
+    /// Output only saved session UUIDs. Use --json for an array or --jsonl for one string per line.
+    #[arg(long, conflicts_with = "count")]
     ids: bool,
 
     #[command(flatten)]
@@ -136,9 +137,20 @@ pub(crate) async fn run(
     };
     let stdout = std::io::stdout();
     if list.ids {
+        if list.output.json {
+            let ids = scope
+                .collect_ids(query, limit, options)
+                .await
+                .map_err(|err| anyhow::anyhow!("{err:#}"))?;
+            return Ok(finish_output(write_json_line(stdout.lock(), &ids))?);
+        }
         return scope
             .visit_ids(query, limit, options, |id| {
-                stream_result(writeln!(stdout.lock(), "{id}"))
+                stream_result(if list.output.jsonl {
+                    write_json_line(stdout.lock(), &id)
+                } else {
+                    writeln!(stdout.lock(), "{id}")
+                })
             })
             .await
             .map_err(|err| anyhow::anyhow!("{err:#}"));
