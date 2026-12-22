@@ -2916,6 +2916,50 @@ async fn thread_turns_list_ids_filters_final_status_and_keeps_empty_pages() -> R
 }
 
 #[tokio::test]
+async fn thread_turns_count_by_status_rejects_missing_history_at_zero_limit() -> Result<()> {
+    let server = create_mock_responses_server_repeating_assistant("Done").await;
+    let home = TempDir::new()?;
+    MockResponsesConfig::new(&server.uri()).write(home.path())?;
+    let mut reader = TestAppServer::builder()
+        .with_codex_home(home.path())
+        .build_initialized()
+        .await?;
+    let start = reader
+        .send_thread_start_request_with_auto_env(ThreadStartParams {
+            ephemeral: Some(true),
+            ..Default::default()
+        })
+        .await?;
+    let ThreadStartResponse { thread, .. } =
+        timeout(DEFAULT_READ_TIMEOUT, reader.read_response(start)).await??;
+    let missing = codex_protocol::ThreadId::new().to_string();
+    for (thread_id, message) in [
+        (missing.as_str(), format!("thread not loaded: {missing}")),
+        (
+            thread.id.as_str(),
+            "ephemeral threads do not support thread/turns/list".to_string(),
+        ),
+    ] {
+        for limit in [0, 1] {
+            let request = reader
+                .send_request(
+                    "thread/turns/countByStatus",
+                    Some(json!({"threadId": thread_id, "limit": limit})),
+                )
+                .await?;
+            let error = timeout(
+                DEFAULT_READ_TIMEOUT,
+                reader.read_stream_until_error_message(RequestId::Integer(request)),
+            )
+            .await??;
+            assert_eq!(error.error.code, -32600);
+            assert_eq!(error.error.message, message);
+        }
+    }
+    Ok(())
+}
+
+#[tokio::test]
 async fn thread_turns_count_by_status_caps_matching_attempts_in_order() -> Result<()> {
     let server = create_mock_responses_server_repeating_assistant("Done").await;
     let home = TempDir::new()?;
