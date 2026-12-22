@@ -13,6 +13,7 @@ use codex_app_server_client::CloudOperation;
 use codex_app_server_protocol::ClientRequest;
 use codex_app_server_protocol::JSONRPCErrorError;
 use codex_app_server_protocol::SortDirection;
+use codex_app_server_protocol::ThreadSearchRole;
 use codex_app_server_protocol::ThreadSortKey;
 use codex_app_server_protocol::ThreadSourceKind;
 use pretty_assertions::assert_eq;
@@ -1694,6 +1695,118 @@ async fn native_saved_counts_preserve_filters_limits_and_errors() -> color_eyre:
         let result = super::native_saved_count(&mut server, &scope, &query, &kinds, limit).await;
         request.await??;
         assert_eq!(result.map_err(|_| ()), expected);
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn author_counts_fall_back_until_the_role_is_confirmed() -> color_eyre::Result<()> {
+    let (client, mut requests, _events) = CloudClient::channel(1);
+    let mut server = AppServerSession::new(
+        crate::backend_id::BackendId::new(),
+        AppServerClient::Cloud(client),
+        ThreadParamsMode::Remote,
+    );
+    let worker = tokio::spawn(async move {
+        let role = Some(ThreadSearchRole::User);
+        let call = requests.recv().await.unwrap();
+        let CloudOperation::Request(rpc) = call.operation else {
+            panic!("expected count")
+        };
+        let ClientRequest::ThreadSearchSavedCount { params, .. } = *rpc else {
+            panic!("expected saved count")
+        };
+        assert_eq!(params.role, role);
+        call.response.send(Ok(Ok(json!({"count": 83})))).unwrap();
+
+        let call = requests.recv().await.unwrap();
+        let CloudOperation::Request(rpc) = call.operation else {
+            panic!("expected IDs")
+        };
+        let ClientRequest::ThreadSearchSavedIds { params, .. } = *rpc else {
+            panic!("expected saved IDs")
+        };
+        assert_eq!(params.role, role);
+        call.response
+            .send(Ok(Ok(json!({"ids": [thread_id(9)], "nextCursor": null}))))
+            .unwrap();
+
+        let call = requests.recv().await.unwrap();
+        let CloudOperation::Request(rpc) = call.operation else {
+            panic!("expected rows")
+        };
+        let ClientRequest::ThreadSearch { params, .. } = *rpc else {
+            panic!("expected saved search")
+        };
+        assert_eq!(params.role, role);
+        call.response
+            .send(Ok(Ok(
+                json!({"roleFilterApplied": true, "data": [], "nextCursor": null}),
+            )))
+            .unwrap();
+    });
+    let scope = SavedSessionScope {
+        archived: false,
+        cwds: &[],
+        git_branch: None,
+        model_providers: &[],
+        sources: &[],
+        range: Default::default(),
+        created: Default::default(),
+        sort: SavedSessionSort::Updated,
+        sort_direction: SortDirection::Desc,
+    };
+    let mut total = 0;
+    let query = SavedSessionQuery::ContentByRole("notes".into(), ThreadSearchRole::User);
+    read_session_pages(&mut server, &scope, &query, None, &mut total).await?;
+    assert_eq!(total, 0);
+    worker.await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn author_search_rejects_an_unconfirmed_page_even_when_empty() -> color_eyre::Result<()> {
+    for reply in [
+        Ok(json!({"data": [], "nextCursor": null})),
+        Ok(
+            json!({"data": [{"thread": row(1, 0, json!("cli")), "snippet": "wrong author"}], "nextCursor": null}),
+        ),
+        Err(JSONRPCErrorError {
+            code: -32602,
+            message: "unknown field `role`".into(),
+            data: None,
+        }),
+    ] {
+        let (client, mut requests, _events) = CloudClient::channel(1);
+        let mut server = AppServerSession::new(
+            crate::backend_id::BackendId::new(),
+            AppServerClient::Cloud(client),
+            ThreadParamsMode::Remote,
+        );
+        let worker = tokio::spawn(async move {
+            let call = requests.recv().await.unwrap();
+            let CloudOperation::Request(rpc) = call.operation else {
+                panic!("expected rows")
+            };
+            let ClientRequest::ThreadSearch { params, .. } = *rpc else {
+                panic!("expected saved search")
+            };
+            assert_eq!(params.role, Some(ThreadSearchRole::Assistant));
+            call.response.send(Ok(reply)).unwrap();
+        });
+        let query = SavedSessionQuery::ContentByRole("needle".into(), ThreadSearchRole::Assistant);
+        let result = list_sessions(
+            &mut server,
+            false,
+            &query,
+            None,
+            Default::default(),
+            SortDirection::Desc,
+            Some(1),
+        )
+        .await;
+        assert!(format!("{:#}", result.unwrap_err()).contains(super::SEARCH_ROLE_UNSUPPORTED));
+        worker.await?;
     }
     Ok(())
 }
