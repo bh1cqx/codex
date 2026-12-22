@@ -252,6 +252,39 @@ async function verify(browser, width) {
   }
 }
 
+async function checkLinkedComposer(browser) {
+  const page = await browser.newPage({ viewport: { width: 1360, height: 750 } });
+  try {
+    const ids = [1, 2].map(n => `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`);
+    let release;
+    const listed = new Promise(resolve => { release = resolve; });
+    await fixture(ids, ({ id, method, params, peer }) => {
+      if (method !== "thread/list" || params.sourceKinds?.length || params.sectionId) return false;
+      const result = { data: ids.map((id, i) => ({ id, name: "Listed " + i, cwd: "/project",
+        updatedAt: 2 - i, status: { type: "idle" }, source: "cli", historyMode: "paginated" })), nextCursor: null };
+      release(() => peer.send(JSON.stringify({ id, result })));
+      return true;
+    })(page);
+    await page.goto(`${origin}/?thread=${ids[0]}#token=test`);
+    const showRows = await listed;
+    await page.locator("#conversation-title").getByText("Fixture 0", { exact: true }).waitFor();
+    await page.clock.install();
+    await page.clock.pauseAt(await page.evaluate(() => Date.now() + 250));
+    const field = page.locator("#message"), rows = page.locator("#session-list .session-row");
+    await field.focus();
+    await field.press("x");
+    showRows();
+    await page.clock.runFor(32);
+    assert.equal(await rows.count(), 0);
+    await field.press("y");
+    assert.equal(await field.inputValue(), "xy");
+    await page.clock.runFor(180);
+    await rows.last().getByText("Listed 1", { exact: true }).waitFor();
+  } finally {
+    await page.close();
+  }
+}
+
 async function checkBackgroundPolling(browser, width) {
   const page = await browser.newPage({
     viewport: { width, height: 750 },
@@ -337,6 +370,7 @@ async function checkAnonymousFocus(browser, width) {
     process.argv.includes("--webkit") ? webkit : chromium
   ).launch();
   try {
+    await checkLinkedComposer(browser);
     for (const width of [1360, 320]) {
       await checkAnonymousFocus(browser, width);
       await verify(browser, width);
