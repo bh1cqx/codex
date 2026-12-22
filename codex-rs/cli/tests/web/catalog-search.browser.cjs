@@ -144,7 +144,7 @@ async function verifyImeKeys(field) {
 async function verifyPickerPaging(page, searches, resumes) {
   await page.locator("#switch-session").click();
   const dialog = page.locator("#navigator[open]");
-  const input = dialog.getByRole("combobox"),
+  const input = dialog.locator("#navigator-search"),
     list = dialog.getByRole("grid");
   await input.fill("Export");
   await list.waitFor();

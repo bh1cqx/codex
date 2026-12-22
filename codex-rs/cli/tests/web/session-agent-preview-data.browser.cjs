@@ -66,7 +66,7 @@ async function check(browser, width, touch, olderGateway) {
     await query.fill(answer);await expect(row).toBeVisible();await query.fill("");
     await expect(toggle).toHaveAttribute("aria-expanded","false");
     if(touch)await p.locator("#switch-session").tap();else await p.keyboard.press("Control+k");
-    const finder=p.locator("#navigator[open]"),search=finder.getByRole("combobox"),option=finder.locator('.navigator-option[data-color-session="'+id(2)+'"]');
+    const finder=p.locator("#navigator[open]"),search=finder.locator("#navigator-search"),option=finder.locator('.navigator-option[data-color-session="'+id(2)+'"]');
     await search.fill(revised);await expect(option).toBeVisible();
     await search.fill("interrupted");await expect(option.getByText("Agent outcome · Interrupted")).toBeVisible();
     assert(!calls.some(([m])=>["thread/resume","thread/start","turn/start","turn/steer"].includes(m)));
