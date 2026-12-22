@@ -125,6 +125,16 @@ test("formatting JSON Lines keeps complete records and reports physical error li
   assert.ok(previewFormattedJson('{"a":1}', false, true).error);
 });
 
+test("formatted record ends map to complete original JSON Lines with their whitespace and terminators", () => {
+  const text = 'cut"}\r\n\r\n  {"coast":"北","coast":-0} \r\n\tfalse\n\t\r\n"coast"';
+  const records = [];
+  const formatted = previewFormattedJson(text, true, true, true, false, records);
+  assert.deepEqual(records.map(({ sourceStart, sourceEnd }) => text.slice(sourceStart, sourceEnd)),
+    ['  {"coast":"北","coast":-0} \r\n', '\tfalse\n', '"coast"']);
+  assert.deepEqual(records.map(({ end }) => formatted.text.slice(end - 1, end)), ["}", "e", '"']);
+  assert.equal(records.at(-1).end, formatted.text.length);
+});
+
 test("JSON Lines endings keep complete records through EOF and omit a cut first record", () => {
   const tail = (text, startsMidLine) => previewFormattedJson(text, true, true, startsMidLine);
   assert.deepEqual(tail('part"}\r\nfalse\n[]', true), { text: "false\n\n[]", partial: true });
