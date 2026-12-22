@@ -573,6 +573,17 @@ pub enum StoredTurnStatus {
     InProgress,
 }
 
+impl From<StoredTurnStatus> for codex_app_server_protocol::TurnStatus {
+    fn from(status: StoredTurnStatus) -> Self {
+        match status {
+            StoredTurnStatus::Completed => Self::Completed,
+            StoredTurnStatus::Interrupted => Self::Interrupted,
+            StoredTurnStatus::Failed => Self::Failed,
+            StoredTurnStatus::InProgress => Self::InProgress,
+        }
+    }
+}
+
 /// Store-owned error details for a failed persisted turn.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
