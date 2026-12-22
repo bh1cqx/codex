@@ -552,7 +552,7 @@ ON CONFLICT(child_thread_id) DO NOTHING
     pub async fn list_threads_by_relation(
         &self,
         page_size: usize,
-        relation_filter: crate::ThreadRelationFilter,
+        relation_filter: crate::ThreadRelationFilter<'_>,
         filters: ThreadFilterOptions<'_>,
     ) -> anyhow::Result<crate::ThreadsPage> {
         self.list_threads_matching(page_size, filters, Some(relation_filter))
@@ -563,7 +563,7 @@ ON CONFLICT(child_thread_id) DO NOTHING
         &self,
         page_size: usize,
         filters: ThreadFilterOptions<'_>,
-        relation_filter: Option<crate::ThreadRelationFilter>,
+        relation_filter: Option<crate::ThreadRelationFilter<'_>>,
     ) -> anyhow::Result<crate::ThreadsPage> {
         let limit = page_size.saturating_add(1);
 
@@ -1415,7 +1415,7 @@ ON CONFLICT(id) DO UPDATE SET
 fn push_list_threads_query(
     builder: &mut QueryBuilder<Sqlite>,
     filters: ThreadFilterOptions<'_>,
-    relation_filter: Option<crate::ThreadRelationFilter>,
+    relation_filter: Option<crate::ThreadRelationFilter<'_>>,
     limit: usize,
 ) {
     push_list_threads_page(builder, filters, relation_filter, limit, false);
@@ -1424,7 +1424,7 @@ fn push_list_threads_query(
 fn push_list_threads_page(
     builder: &mut QueryBuilder<Sqlite>,
     filters: ThreadFilterOptions<'_>,
-    relation_filter: Option<crate::ThreadRelationFilter>,
+    relation_filter: Option<crate::ThreadRelationFilter<'_>>,
     limit: usize,
     normalize_seconds: bool,
 ) {
@@ -1548,9 +1548,13 @@ WITH RECURSIVE subtree(child_thread_id, parent_thread_id) AS (
             builder.push(" AND threads.id != ");
             builder.push_bind(ancestor_thread_id.to_string());
         }
-        Some(crate::ThreadRelationFilter::AttachedThreadsOf(parent)) => {
-            builder.push(" AND threads.attached_thread_parent_id = ");
-            builder.push_bind(parent.to_string());
+        Some(crate::ThreadRelationFilter::AttachedThreadsOf(parents)) => {
+            builder.push(" AND threads.attached_thread_parent_id IN (");
+            let mut ids = builder.separated(", ");
+            for parent in parents {
+                ids.push_bind(parent.to_string());
+            }
+            builder.push(")");
         }
         Some(crate::ThreadRelationFilter::IncludeAttached) | None => {}
     }
@@ -1690,7 +1694,7 @@ fn push_thread_filters_with_preview<'a>(
     builder: &mut QueryBuilder<Sqlite>,
     options: ThreadFilterOptions<'a>,
     include_thread_id_tiebreaker: bool,
-    relation_filter: Option<crate::ThreadRelationFilter>,
+    relation_filter: Option<crate::ThreadRelationFilter<'_>>,
     normalize_seconds: bool,
 ) {
     let ThreadFilterOptions {
@@ -2198,7 +2202,7 @@ mod tests {
         let saved = runtime
             .list_threads_by_relation(
                 /*page_size*/ 10,
-                crate::ThreadRelationFilter::AttachedThreadsOf(parent),
+                crate::ThreadRelationFilter::AttachedThreadsOf(&[parent]),
                 filters,
             )
             .await?;
@@ -2208,8 +2212,58 @@ mod tests {
                 .iter()
                 .map(|t| (t.id, t.cwd.clone()))
                 .collect::<Vec<_>>(),
-            vec![(child, child_metadata.cwd)]
+            vec![(child, child_metadata.cwd.clone())]
         );
+        let other_parent = ThreadId::new();
+        let mut other = child_metadata.clone();
+        other.id = ThreadId::new();
+        other.attached_thread_parent_id = Some(other_parent);
+        other.updated_at = child_metadata.updated_at + chrono::Duration::seconds(1);
+        runtime.upsert_thread(&other).await?;
+        let parents = [parent, other_parent, parent];
+        let relation = crate::ThreadRelationFilter::AttachedThreadsOf(&parents);
+        let filters = ThreadFilterOptions {
+            sort_key: SortKey::UpdatedAt,
+            ..filters
+        };
+        let page = runtime
+            .list_threads_by_relation(10, relation, filters)
+            .await?;
+        assert_eq!(
+            page.items
+                .iter()
+                .map(|thread| thread.id)
+                .collect::<Vec<_>>(),
+            [other.id, child]
+        );
+        let filters = ThreadFilterOptions {
+            update_window: crate::ThreadUpdateWindow {
+                since: Some(other.updated_at.timestamp()),
+                before: None,
+            },
+            ..filters
+        };
+        let page = runtime
+            .list_threads_by_relation(10, relation, filters)
+            .await?;
+        assert_eq!(
+            page.items.iter().map(|t| t.id).collect::<Vec<_>>(),
+            [other.id]
+        );
+        assert_eq!(page.next_anchor, None);
+        let mut plan = QueryBuilder::<Sqlite>::new("EXPLAIN QUERY PLAN ");
+        push_list_threads_query(&mut plan, filters, Some(relation), 10);
+        let plan = plan
+            .build()
+            .fetch_all(runtime.pool.as_ref())
+            .await?
+            .iter()
+            .map(|row| row.get::<String, _>("detail"))
+            .collect::<Vec<_>>();
+        let uses_parent_index = plan
+            .iter()
+            .any(|line| line.contains("SEARCH") && line.contains("idx_threads_attached_parent"));
+        assert!(uses_parent_index, "{plan:?}");
         Ok(())
     }
 
