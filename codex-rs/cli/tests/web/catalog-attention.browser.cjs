@@ -465,12 +465,12 @@ async function searchDeliveredQuestion(browser, width) {
     page.setDefaultTimeout(6000);
     const time = new Date("2026-05-29T12:00:00Z");
     await page.clock.install({ time });
-    await page.clock.pauseAt(new Date(time.getTime() + 1000));
     const host = sample();
     await host.setup(page);
     await page.goto(`${origin}/?thread=${question}#token=fixture`);
     // The five initial previews each read the one turn and item page in this fixture.
     await host.initialPreviews;
+    await page.clock.pauseAt(await page.evaluate(() => Date.now() + 1000));
     await page.clock.runFor(60);
     await page.locator("#conversation-title").getByText(names[0], { exact: true }).waitFor();
     host.request(question, 501, "item/tool/requestUserInput", {
