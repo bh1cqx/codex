@@ -284,6 +284,65 @@ async fn attached_threads_require_store_owned_persistence() -> Result<()> {
 }
 
 #[tokio::test]
+async fn thread_list_verifies_provider_for_a_store_without_provider_filtering() -> Result<()> {
+    let home = TempDir::new()?;
+    let store_id = Uuid::new_v4().to_string();
+    create_config_toml_with_thread_store(home.path(), "http://127.0.0.1:1", &store_id)?;
+    let _store = InMemoryThreadStoreId { store_id };
+    let client = start_in_process_server_with_capabilities(
+        home.path(),
+        Some(InitializeCapabilities {
+            experimental_api: true,
+            ..Default::default()
+        }),
+    )
+    .await?;
+    let started = client
+        .request(ClientRequest::ThreadStart {
+            request_id: RequestId::Integer(1),
+            params: ThreadStartParams::default(),
+        })
+        .await?
+        .expect("thread/start should create a saved thread");
+    let ThreadStartResponse { thread, .. } = serde_json::from_value(started)?;
+    let unfiltered = client
+        .request(ClientRequest::ThreadList {
+            request_id: RequestId::Integer(2),
+            params: serde_json::from_value(serde_json::json!({ "modelProviders": [] }))?,
+        })
+        .await?
+        .expect("thread/list should return the stored row");
+    let catalog: ThreadListResponse = serde_json::from_value(unfiltered)?;
+    let [saved] = catalog.data.as_slice() else {
+        anyhow::bail!("expected one saved thread");
+    };
+    assert_eq!(saved.id, thread.id);
+    for (provider, matches) in [
+        ("another-provider", false),
+        (saved.model_provider.as_str(), true),
+    ] {
+        let params = serde_json::from_value(serde_json::json!({
+            "modelProviders": [provider], "limit": 1
+        }))?;
+        let page = client
+            .request(ClientRequest::ThreadList {
+                request_id: RequestId::Integer(3),
+                params,
+            })
+            .await?
+            .expect("thread/list should succeed");
+        let result: ThreadListResponse = serde_json::from_value(page)?;
+        assert!(result.model_provider_filter_applied);
+        assert_eq!(result.data.len(), usize::from(matches));
+        if matches {
+            assert_eq!(result.data[0].id, thread.id);
+        }
+    }
+    client.shutdown().await?;
+    Ok(())
+}
+
+#[tokio::test]
 async fn thread_list_repeated_cursor_returns_internal_error() -> Result<()> {
     let codex_home = TempDir::new()?;
     let store_id = Uuid::new_v4().to_string();

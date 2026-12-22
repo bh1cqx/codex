@@ -59,6 +59,10 @@ pub(crate) struct ListOptions {
     )]
     working_directories: Vec<String>,
 
+    /// Only show sessions recorded with these model provider IDs. Repeat to include several.
+    #[arg(long = "model-provider", value_name = "ID", value_parser = NonEmptyStringValueParser::new())]
+    model_providers: Vec<String>,
+
     /// Only show sessions whose recorded Git branch exactly matches this name.
     #[arg(long, value_name = "BRANCH", value_parser = NonEmptyStringValueParser::new())]
     git_branch: Option<String>,
@@ -128,6 +132,7 @@ pub(crate) async fn run(
     let scope = SavedSessionScope {
         archived: list.archived,
         cwds: &list.working_directories,
+        model_providers: &list.model_providers,
         git_branch: list.git_branch.as_deref(),
         range,
         created,
