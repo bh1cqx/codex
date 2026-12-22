@@ -247,6 +247,118 @@ async fn linked_side_reads_a_saved_boundary_only_after_confirming_the_parent() -
 
 #[cfg(unix)]
 #[tokio::test]
+async fn side_recent_link_from_read_only_parent_opens_only_its_verified_child() -> anyhow::Result<()>
+{
+    let home = tempfile::tempdir()?;
+    let sessions = home.path().join(codex_rollout::SESSIONS_SUBDIR);
+    std::fs::create_dir(&sessions)?;
+    let [parent, other, child, foreign] = std::array::from_fn(|_| ThreadId::new());
+    let mut rows = Vec::new();
+    for (owner, id) in [(parent, child), (other, foreign)] {
+        let path = sessions.join(format!("rollout-2026-01-01T00-00-00-{id}.jsonl"));
+        write_side_rollout(
+            &path,
+            id,
+            owner,
+            true,
+            SideConversationPolicy::Attached.fork_items(),
+        )?;
+        rows.push(json!({"id":id, "attachedToThreadId":owner,"ephemeral":false,"path":path,"name":"Notes"}));
+    }
+    let socket = home.path().join("read-only.sock");
+    let listener = tokio::net::UnixListener::bind(&socket)?;
+    let state = Arc::new(WebState::new(
+        &socket,
+        8765,
+        "fixture",
+        home.path(),
+        home.path(),
+    )?);
+    let fake = tokio::spawn(async move {
+        for indexed in [false, true] {
+            for _ in 0..3 {
+                let mut peer = tokio_tungstenite::accept_async(listener.accept().await?.0).await?;
+                while let Some(Ok(DaemonMessage::Text(frame))) = peer.next().await {
+                    let req: Value = serde_json::from_str(&frame)?;
+                    let params = &req["params"];
+                    let result = match req["method"].as_str() {
+                        Some("initialize") => {
+                            json!({"userAgent":if indexed {"codex/0.180.0"} else {"codex/0.170.0"}})
+                        }
+                        Some("initialized") => continue,
+                        Some("thread/read") => {
+                            json!({"thread":{"id":parent,"ephemeral":false,"historyMode":"paginated","canAcceptDirectInput":false}})
+                        }
+                        Some("experimentalFeature/list") => {
+                            json!({"data":[{"name":"tui_workspace","enabled":true}]})
+                        }
+                        Some("thread/list") if params.get("parentThreadId").is_some() => {
+                            peer.send(DaemonMessage::text(json!({"id":req["id"],"error":{"code":-32600,"message":INVALID_RELATION}}).to_string())).await?;
+                            continue;
+                        }
+                        Some("thread/list") => {
+                            assert_eq!(params["currentAccountOnly"], true);
+                            assert_eq!(params["attachedToThreadId"], parent.to_string());
+                            assert_eq!(params["includedThreadIds"].is_array(), indexed);
+                            let filtered: Vec<_> = rows
+                                .iter()
+                                .filter(|r| {
+                                    params["includedThreadIds"]
+                                        .as_array()
+                                        .is_none_or(|ids| ids.contains(&r["id"]))
+                                })
+                                .collect();
+                            json!({"data":filtered,"nextCursor":null})
+                        }
+                        method => anyhow::bail!("unexpected RPC for a read-only parent {method:?}"),
+                    };
+                    peer.send(DaemonMessage::text(
+                        json!({"id":req["id"],"result":result}).to_string(),
+                    ))
+                    .await?;
+                }
+            }
+        }
+        anyhow::Ok(())
+    });
+    for _ in [false, true] {
+        for (mode, target) in [
+            (Mode::Reuse, Some(child)),
+            (Mode::Reuse, Some(foreign)),
+            (Mode::New, None),
+        ] {
+            let request = Request::Open(Open {
+                thread_id: parent,
+                mode,
+                side_thread_id: target,
+            });
+            let result = run(
+                Arc::clone(&state),
+                home.path().to_owned(),
+                request,
+                None,
+                None,
+            )
+            .await;
+            if target == Some(child) {
+                assert!(matches!(result?, ResultView::Reply(data) if data == opened(child, false)));
+            } else {
+                let error = result.err().context("expected the open to be rejected")?;
+                let expected = if target.is_some() {
+                    "This side conversation is no longer available."
+                } else {
+                    "This session cannot start a side conversation."
+                };
+                assert_eq!(error.to_string(), expected);
+            }
+        }
+    }
+    fake.await??;
+    Ok(())
+}
+
+#[cfg(unix)]
+#[tokio::test]
 async fn side_reads_skip_mutation_locks_and_availability_stops_at_the_first_committed_side()
 -> anyhow::Result<()> {
     let root = tempfile::tempdir()?;
@@ -433,6 +545,234 @@ fn write_side_rollout(
         )?;
         writeln!(file)?;
     }
+    Ok(())
+}
+
+#[test]
+fn side_recent_requests_accept_one_catalog_page_of_distinct_canonical_ids() {
+    let ids: Vec<_> = (0..100).map(|_| ThreadId::new()).collect();
+    let mut tab = BrowserTab {
+        home: Some(PathBuf::from("/studio")),
+        ..Default::default()
+    };
+    let request = |tab: &mut BrowserTab, params: Value| {
+        client_message(
+            &json!({"id":4,"method":"web/sideConversation/recent","params":params}).to_string(),
+            tab,
+            "/studio",
+        )
+    };
+    let good = json!({"threadIds":ids});
+    assert!(request(&mut tab, good.clone()).is_err());
+    tab.account_lookup = catalog_membership::AccountLookup::Indexed;
+    assert!(
+        matches!(request(&mut tab, good), Ok(Some(BrowserRequest::RecentSides(_, parents, _))) if parents == ids)
+    );
+    let mut overflow = ids.clone();
+    overflow.push(ThreadId::new());
+    for bad in [
+        json!({"threadIds":[]}),
+        json!({"threadIds":overflow}),
+        json!({"threadIds":[ids[0], ids[0]]}),
+        json!({"threadIds":["ABCDEF00-0000-4000-8000-000000000001"]}),
+        json!({"threadIds":[ids[0]],"path":"/studio"}),
+    ] {
+        assert!(request(&mut tab, bad).is_err());
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn side_recent_ranks_verified_children_and_skips_empty_legacy_parents() -> anyhow::Result<()>
+{
+    let dir = tempfile::tempdir()?;
+    let home = dir.path().to_owned();
+    let sessions = home.join(codex_rollout::SESSIONS_SUBDIR);
+    std::fs::create_dir(&sessions)?;
+    let path = |id| sessions.join(format!("rollout-2026-01-01T00-00-00-{id}.jsonl"));
+    let parents: Vec<_> = (0..100).map(|_| ThreadId::new()).collect();
+    let parent = parents[0];
+    let hidden = parents[99];
+    let [running, newest, next, incomplete, temp] = std::array::from_fn(|_| ThreadId::new());
+    for id in [running, newest, next, incomplete] {
+        let items = if id == incomplete {
+            vec![]
+        } else {
+            SideConversationPolicy::Attached.fork_items()
+        };
+        write_side_rollout(&path(id), id, parent, true, items)?;
+    }
+    let sqlite = codex_state::SqliteConfig::new_for_testing(
+        codex_utils_absolute_path::AbsolutePathBuf::from_absolute_path(&home)?,
+    );
+    let pool = sqlite.open_read_write_pool(&sqlite.state_db_path()).await?;
+    sqlx::query("CREATE TABLE threads(id TEXT PRIMARY KEY, rollout_path TEXT, attached_thread_parent_id TEXT, archived INTEGER)")
+        .execute(&pool).await?;
+    let mut owners = HashMap::new();
+    for owner in &parents[..99] {
+        let rollout = path(*owner);
+        sqlx::query("INSERT INTO threads VALUES (?, ?, NULL, 0)")
+            .bind(owner.to_string())
+            .bind(rollout.to_string_lossy().as_ref())
+            .execute(&pool)
+            .await?;
+        owners.insert(
+            owner.to_string(),
+            json!({"id":owner,"historyMode":"paginated","ephemeral":false,"path":rollout}),
+        );
+    }
+    sqlx::query("INSERT INTO threads VALUES (?, ?, ?, 0)")
+        .bind(running.to_string())
+        .bind(path(running).to_string_lossy().as_ref())
+        .bind(parent.to_string())
+        .execute(&pool)
+        .await?;
+    let now = chrono::Utc::now().timestamp();
+    let row = |id, updated, active, name: Option<&str>| {
+        json!({"id":id,"attachedToThreadId":parent,"ephemeral":false,"path":path(id),"name":name,
+            "updatedAt":updated,"status":{"type":if active {"active"} else {"idle"}}})
+    };
+    let running_row = row(running, now - 4 * 86_400, true, Some("Running"));
+    let mut recent = vec![
+        row(newest, now, false, None),
+        row(incomplete, now - 1, false, Some("Uncommitted side")),
+        row(next, now - 2, false, Some("Second note")),
+    ];
+    recent.extend((3..100).map(|i| row(ThreadId::new(), now - i, false, Some("Older note"))));
+
+    let socket = home.join("recent.sock");
+    let listener = tokio::net::UnixListener::bind(&socket)?;
+    let daemon_home = home.clone();
+    let fake = tokio::spawn(async move {
+        for (scalar_only, stale_index) in [(false, false), (true, false), (true, true)] {
+            if stale_index {
+                sqlx::query("DELETE FROM threads WHERE attached_thread_parent_id IS NOT NULL")
+                    .execute(&pool)
+                    .await?;
+                pool.close().await;
+            }
+            let mut peer = tokio_tungstenite::accept_async(listener.accept().await?.0).await?;
+            let mut loaded_lists = 0;
+            let mut scalar_owners = HashSet::new();
+            let mut preview_reads = 0;
+            while let Some(Ok(DaemonMessage::Text(frame))) = peer.next().await {
+                let req: Value = serde_json::from_str(&frame)?;
+                let p = &req["params"];
+                let result = match req["method"].as_str() {
+                    Some("initialize") => {
+                        json!({"userAgent":"codex/0.180.0","codexHome":daemon_home})
+                    }
+                    Some("initialized") => continue,
+                    Some("thread/loaded/list") => {
+                        loaded_lists += 1;
+                        json!({"data":[running, parent],"nextCursor":null})
+                    }
+                    Some("thread/list") => {
+                        assert_eq!(p["currentAccountOnly"], true);
+                        assert_eq!(p["archived"], false);
+                        assert_eq!(p["useStateDbOnly"], true);
+                        let relation = &p["attachedToThreadId"];
+                        if relation.is_null() {
+                            let requested = p["includedThreadIds"].as_array().context("owners")?;
+                            let listed: Vec<_> = requested
+                                .iter()
+                                .filter_map(|id| owners.get(id.as_str()?))
+                                .collect();
+                            json!({"data":listed,"nextCursor":null})
+                        } else if scalar_only && relation.is_array() {
+                            let err = json!({"id":req["id"],"error":{"code":-32600,"message":"Invalid request: invalid type: sequence, expected a string"}});
+                            peer.send(DaemonMessage::text(err.to_string())).await?;
+                            continue;
+                        } else {
+                            let includes_parent = if let Some(ids) = relation.as_array() {
+                                assert!(!ids.contains(&json!(hidden)));
+                                ids.contains(&json!(parent))
+                            } else {
+                                let owner = relation.as_str().context("scalar parent")?;
+                                assert!(owners.contains_key(owner));
+                                scalar_owners.insert(owner.to_owned());
+                                relation == &json!(parent)
+                            };
+                            assert!(
+                                p["cursor"].is_null(),
+                                "read past the page that filled this owner"
+                            );
+                            if !includes_parent {
+                                json!({"data":[],"nextCursor":null})
+                            } else if p["includedThreadIds"].is_array() {
+                                assert_eq!(p["includedThreadIds"], json!([running]));
+                                json!({"data":[running_row],"nextCursor":null})
+                            } else {
+                                assert!(
+                                    p["updatedSince"]
+                                        .as_i64()
+                                        .is_some_and(|t| t > now - 4 * 86_400 && t < now)
+                                );
+                                assert_eq!(p["limit"], 100);
+                                json!({"data":recent,"nextCursor":"older-siblings"})
+                            }
+                        }
+                    }
+                    Some("thread/items/list") => {
+                        assert_eq!(p["threadId"], newest.to_string());
+                        preview_reads += 1;
+                        json!({"data":[{"item":{"type":"userMessage","content":[{"type":"text","text":"Newest note"}]}}]})
+                    }
+                    other => anyhow::bail!("unexpected recent side chat request {other:?}"),
+                };
+                peer.send(DaemonMessage::text(
+                    json!({"id":req["id"],"result":result}).to_string(),
+                ))
+                .await?;
+            }
+            assert_eq!(loaded_lists, 1);
+            assert_eq!(
+                scalar_owners.len(),
+                if !scalar_only {
+                    0
+                } else if cfg!(target_os = "linux") && !stale_index {
+                    1
+                } else {
+                    owners.len()
+                }
+            );
+            assert_eq!(preview_reads, 1);
+        }
+        anyhow::Ok(())
+    });
+    for temporary in [false, true, false] {
+        let local = temporary.then(|| side_recent::Chat {
+            parent_id: parent,
+            id: temp,
+            name: None,
+            preview: "Local note".into(),
+            updated_at: now,
+            active: true,
+            storage: "temporary",
+        });
+        let chats = side_recent::list(&socket, &home, parents.clone(), local).await?;
+        let ids: Vec<_> = chats.iter().map(|chat| chat.id).collect();
+        assert_eq!(
+            ids,
+            if temporary {
+                vec![temp, running, newest]
+            } else {
+                vec![running, newest, next]
+            }
+        );
+        assert!(chats.iter().all(|chat| chat.parent_id == parent));
+        assert!(chats[0].active);
+        assert_eq!(
+            chats[0].storage,
+            if temporary { "temporary" } else { "attached" }
+        );
+        assert!(
+            chats
+                .iter()
+                .any(|chat| chat.id == newest && chat.preview == "Newest note")
+        );
+    }
+    fake.await??;
     Ok(())
 }
 
