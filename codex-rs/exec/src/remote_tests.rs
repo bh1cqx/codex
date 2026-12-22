@@ -6,6 +6,16 @@ use codex_app_server_client::CloudOperation;
 use pretty_assertions::assert_eq;
 use serde_json::json;
 
+#[test]
+fn explicit_remote_directory_requires_a_server_that_supports_guarded_starts() {
+    for unsupported in [None, Some("unknown"), Some("0.180.0-alpha.14")] {
+        assert!(require_guarded_thread_start(unsupported).is_err());
+    }
+    for supported in ["0.180.0-alpha.15", "0.180.0", "0.181.0"] {
+        assert!(require_guarded_thread_start(Some(supported)).is_ok());
+    }
+}
+
 #[tokio::test]
 async fn cloud_exec_only_replaces_output_after_recovering_the_completed_turn() -> anyhow::Result<()>
 {
@@ -130,7 +140,10 @@ async fn cloud_exec_only_replaces_output_after_recovering_the_completed_turn() -
             run_turn(
                 AppServerClient::Cloud(client),
                 turn,
-                Some("chosen".into()),
+                ThreadStartParams {
+                    model: Some("chosen".into()),
+                    ..Default::default()
+                },
                 /*effort*/ None,
                 Some(EnvironmentSelection::Saved("asenvcfg_test".into())),
             )
