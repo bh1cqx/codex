@@ -314,6 +314,12 @@ history order. Pass `threadId` and optionally `sortDirection`, `cursor`,
 `nextCursor`, and the available `itemsRevision`. A filtered page can contain
 no IDs and still have a continuation. Legacy attempts can share an ID.
 
+Use experimental `thread/turns/countByStatus` to count matching attempts in
+one request. It accepts the same `threadId`, `sortDirection`, and `filter`.
+An optional `limit` caps the number of matching attempts in that order.
+The response includes `completed`, `failed`, `interrupted`, and `inProgress`,
+including zero counts. Each legacy attempt counts separately.
+
 For example, a user image at content index 1 can appear as
 
 ```json
