@@ -21,10 +21,19 @@ use std::time::Duration;
 const MAX_IDS: usize = 100;
 const PER_PARENT: usize = 3;
 const RECENT_SECONDS: i64 = 24 * 60 * 60;
+// A visible catalog renews its verified owners once a minute.
+pub(super) const WATCH_TTL: std::time::Duration = std::time::Duration::from_secs(120);
 
 pub(super) struct Lookup {
     pub(super) id: super::RequestId,
-    pub(super) result: futures::future::BoxFuture<'static, anyhow::Result<Vec<Chat>>>,
+    pub(super) requested: HashSet<ThreadId>,
+    pub(super) changed: HashSet<ThreadId>,
+    pub(super) result: futures::future::BoxFuture<'static, anyhow::Result<Page>>,
+}
+
+pub(super) struct Page {
+    pub(super) owners: Vec<ThreadId>,
+    pub(super) chats: Vec<Chat>,
 }
 
 #[derive(Serialize)]
@@ -44,6 +53,10 @@ fn id(value: &Value) -> Option<ThreadId> {
     ThreadId::from_string(text)
         .ok()
         .filter(|id| id.to_string() == text)
+}
+
+pub(super) fn changed(parent: ThreadId) -> String {
+    json!({"method":"web/sideConversation/changed","params":{"threadId":parent}}).to_string()
 }
 
 pub(super) fn parents(params: Option<&Value>) -> Option<Vec<ThreadId>> {
@@ -384,7 +397,7 @@ pub(super) async fn list(
     home: &Path,
     requested: Vec<ThreadId>,
     temporary: Option<Chat>,
-) -> anyhow::Result<Vec<Chat>> {
+) -> anyhow::Result<Page> {
     let (mut peer, info) =
         DaemonRpc::initialized(socket, "codex_agents_web_side_recent", false).await?;
     ensure!(
@@ -437,5 +450,8 @@ pub(super) async fn list(
         *count += 1;
         *count <= PER_PARENT
     });
-    Ok(chats)
+    Ok(Page {
+        owners: owners.into_keys().collect(),
+        chats,
+    })
 }

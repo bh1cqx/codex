@@ -1060,6 +1060,7 @@ async fn relay(
     let mut view_request = None;
     let mut side_lookups = tokio::task::JoinSet::new();
     let mut recent_side_lookup: Option<side_recent::Lookup> = None;
+    let mut recent_side_owners = HashMap::<ThreadId, tokio::time::Instant>::new();
     let mut parent_lookups = tokio::task::JoinSet::new();
     let mut answer_jobs = tokio::task::JoinSet::new();
     let mut durable_answers = tokio::task::JoinSet::<anyhow::Result<async_replies::Claim>>::new();
@@ -1390,7 +1391,7 @@ async fn relay(
                         if recent_side_lookup.is_none() {
                             let socket = state.socket.clone();
                             let local = temporary.as_ref().filter(|side| parents.contains(&side.parent)).map(side::Temporary::recent_chat);
-                            recent_side_lookup = Some(side_recent::Lookup { id, result: Box::pin(async move {
+                            recent_side_lookup = Some(side_recent::Lookup { id, requested: parents.iter().copied().collect(), changed: HashSet::new(), result: Box::pin(async move {
                                 side_recent::list(&socket, &home, parents, local).await
                             }) });
                         } else {
@@ -1708,12 +1709,22 @@ async fn relay(
                 browser.send(BrowserMessage::text(message)).await?;
             }
             result = async { recent_side_lookup.as_mut().expect("pending recent side lookup").result.as_mut().await }, if recent_side_lookup.is_some() => {
-                let id = recent_side_lookup.take().expect("pending recent side lookup").id;
-                let message = match result {
-                    Ok(chats) => json!({"id":id,"result":{"chats":chats}}).to_string(),
-                    _ => rpc_error(Some(&id), -32000, "Could not check recent side chats."),
-                };
-                browser.send(BrowserMessage::text(message)).await?;
+                let lookup = recent_side_lookup.take().expect("pending recent side lookup");
+                let now = tokio::time::Instant::now();
+                recent_side_owners.retain(|parent, until| *until > now && !lookup.requested.contains(parent));
+                match result {
+                    Ok(page) => {
+                        let until = now + side_recent::WATCH_TTL;
+                        browser.send(BrowserMessage::text(json!({"id":lookup.id,"result":{"chats":page.chats}}).to_string())).await?;
+                        for parent in page.owners {
+                            recent_side_owners.insert(parent, until);
+                            if lookup.changed.contains(&parent) {
+                                browser.send(BrowserMessage::text(side_recent::changed(parent))).await?;
+                            }
+                        }
+                    }
+                    Err(_) => browser.send(BrowserMessage::text(rpc_error(Some(&lookup.id), -32000, "Could not check recent side chats."))).await?,
+                }
             }
             Some(done) = side_lookups.join_next(), if !side_lookups.is_empty() => {
                 let (id, account, result) = done?;
@@ -1915,14 +1926,22 @@ async fn relay(
                 browser.send(BrowserMessage::text(reply.to_string())).await?;
             }
             change = side_changes.recv() => {
-                let Some(owner) = tab.side_parent() else { continue };
-                match change {
-                    Ok(parent) if parent.to_string() != owner => continue,
-                    Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
-                    Ok(_) | Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
-                        browser.send(BrowserMessage::text(json!({"method":"web/sideConversation/changed","params":{"threadId":owner}}).to_string())).await?;
+                let selected = tab.side_parent().and_then(|id| ThreadId::from_string(id).ok());
+                let parent = match change {
+                    Ok(parent) if selected == Some(parent) || recent_side_owners.get(&parent).is_some_and(|until| *until > tokio::time::Instant::now()) => parent,
+                    Ok(parent) => {
+                        if let Some(lookup) = recent_side_lookup.as_mut() && lookup.requested.contains(&parent) {
+                            lookup.changed.insert(parent);
+                        }
+                        continue;
                     }
-                }
+                    Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
+                        let Some(parent) = selected else { continue };
+                        parent
+                    }
+                };
+                browser.send(BrowserMessage::text(side_recent::changed(parent))).await?;
             }
             Some(done) = side_reads.join_next(), if !side_reads.is_empty() => {
                 let (id, kind, scope, local_id, result) = match done {
@@ -2016,6 +2035,7 @@ async fn relay(
                             match note["method"].as_str() {
                                 Some("account/updated") if !workspace_routing_ready(&note["params"]) => {
                                     account_generation = account_generation.wrapping_add(1);
+                                    recent_side_owners.clear();
                                     if let Some(lookup) = recent_side_lookup.take() {
                                         browser.send(BrowserMessage::text(rpc_error(Some(&lookup.id), -32000, "Could not check recent side chats."))).await?;
                                     }
