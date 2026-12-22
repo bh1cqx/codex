@@ -589,6 +589,17 @@ async fn newest_indexed_pages_do_not_read_unused_ancestors() {
     let expected_turns = store.list_turns(turns.clone()).await.unwrap();
     let expected_items = store.list_items(items.clone()).await.unwrap();
     fs::remove_file(parent_path).unwrap();
+    let count = store
+        .count_turns_by_status(
+            child_id,
+            SortDirection::Desc,
+            &Default::default(),
+            2,
+            |_| async { None },
+        )
+        .await
+        .unwrap();
+    assert_eq!(count.completed, 2);
     assert_eq!(
         serde_json::to_value(store.list_turns(turns).await.unwrap()).unwrap(),
         serde_json::to_value(expected_turns).unwrap()
