@@ -750,7 +750,7 @@ async fn side_recent_ranks_verified_children_and_skips_empty_legacy_parents() ->
             active: true,
             storage: "temporary",
         });
-        let chats = side_recent::list(&socket, &home, parents.clone(), local).await?;
+        let chats = side_recent::list(&socket, &home, parents.clone(), local).await?.chats;
         let ids: Vec<_> = chats.iter().map(|chat| chat.id).collect();
         assert_eq!(
             ids,
