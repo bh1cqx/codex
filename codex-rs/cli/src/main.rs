@@ -3337,6 +3337,8 @@ enabled = true
             "Design review",
             "--cwd",
             "/field notes",
+            "--cwd",
+            "/linked notes",
             "--git-branch",
             "feature/notes",
             "--created-since",
