@@ -3378,6 +3378,29 @@ enabled = true
         );
         assert!(MultitoolCli::try_parse_from(["codex", "sessions", "--limit", "0"]).is_err());
         assert!(MultitoolCli::try_parse_from(["codex", "sessions", "--contains", " \t "]).is_err());
+        for role in ["user", "assistant"] {
+            assert!(
+                MultitoolCli::try_parse_from([
+                    "codex",
+                    "sessions",
+                    "--contains",
+                    "hit",
+                    "--role",
+                    role
+                ])
+                .is_ok()
+            );
+        }
+        for options in [
+            vec!["--role", "user"],
+            vec!["--search", "title", "--role", "assistant"],
+            vec!["--contains", "hit", "--role", "tool"],
+        ] {
+            assert!(
+                MultitoolCli::try_parse_from(["codex", "sessions"].into_iter().chain(options))
+                    .is_err()
+            );
+        }
         assert!(
             MultitoolCli::try_parse_from([
                 "codex",
