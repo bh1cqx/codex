@@ -2536,18 +2536,29 @@ test("unconfirmed question delivery is never resent and a fresh writable snapsho
   };
   const key = JSON.stringify(["request_user_input_async", "q", 0]);
   const sends = [];
-  let suspend;
+  const history = page([turn("t", [prompt])]);
+  let suspend, writerBusy = false;
   const { client, peer, peers } = await fixture(t, (p, q) => {
     if (q.method === "thread/resume") {
+      if (writerBusy) {
+        p.receive({ id: q.id, error: { message: "thread main already has an active writer" } });
+        return true;
+      }
       const reply = () =>
         p.respond(q, {
           thread: row(q.params.threadId, 1, { canAcceptDirectInput: true }),
-          initialTurnsPage: page([
-            { id: "t", status: "completed", items: [prompt] },
-          ]),
+          initialTurnsPage: history,
         });
       if (q.params.threadId === "hold") suspend = reply;
       else reply();
+      return true;
+    }
+    if (q.method === "thread/read") {
+      p.respond(q, { thread: row(q.params.threadId, 1, { canAcceptDirectInput: true }) });
+      return true;
+    }
+    if (q.method === "thread/turns/list") {
+      p.respond(q, history);
       return true;
     }
     if (q.method === "turn/start") {
@@ -2562,13 +2573,16 @@ test("unconfirmed question delivery is never resent and a fresh writable snapsho
   await assert.rejects(first, /closed/);
   assert.equal(client.state.submittedQuestions.size, 0);
   assert(client.state.unconfirmedQuestions.has(key));
+  writerBusy = true;
   t.mock.timers.tick(2000);
-  await until(
-    () =>
-      peers.length === 2 &&
-      client.state.thread?.id === "main" &&
-      !client.state.loadingThread,
-  );
+  await until(() => peers.length === 2 && client.waitingForWriter);
+  assert(client.state.unconfirmedQuestions.has(key));
+  await client.reopenSavedHistory();
+  assert(client.state.unconfirmedQuestions.has(key));
+  assert.equal(sends.length, 1);
+  writerBusy = false;
+  t.mock.timers.tick(4000);
+  await until(() => !client.showingSavedHistory && client.state.thread?.canAcceptDirectInput);
   assert.equal(client.state.unconfirmedQuestions.size, 0);
   assert.equal(sends.length, 1);
   const again = answer();
