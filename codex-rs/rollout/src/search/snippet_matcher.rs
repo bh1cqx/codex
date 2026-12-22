@@ -8,7 +8,8 @@ use regex::Regex;
 
 use super::case_insensitive_literal_regex;
 use super::compression;
-use super::content_match_snippet;
+use super::conversation_text_from_item;
+use super::excerpt_around_match;
 use super::json_escaped_search_term;
 
 /// Finds snippets across rollouts for one search term, compiling only when a file is read.
@@ -42,17 +43,34 @@ impl<'a> RolloutSnippetMatcher<'a> {
 
     /// Opens the file before compiling so per-file I/O errors retain their priority.
     pub async fn first_match(&mut self, path: &Path) -> io::Result<Option<String>> {
+        self.match_visible(path, excerpt_around_match).await
+    }
+
+    /// Verify a visible match without formatting an excerpt.
+    pub async fn contains_match(&mut self, path: &Path) -> io::Result<bool> {
+        self.match_visible(path, |_text, _range| Some(()))
+            .await
+            .map(|v| v.is_some())
+    }
+
+    async fn match_visible<T: Send + 'static>(
+        &mut self,
+        path: &Path,
+        format: impl Fn(&str, std::ops::Range<usize>) -> Option<T> + Send + 'static,
+    ) -> io::Result<Option<T>> {
         let lines = compression::open_rollout_line_reader(path).await?;
         // Share the regexes across file scans to reuse their scratch caches.
         let patterns = Arc::clone(self.compiled_patterns()?);
         lines
             .find_map(move |line| {
                 let (json_search_term, search_term) = patterns.as_ref();
-                if json_search_term.is_match(line) {
-                    content_match_snippet(line, search_term)
-                } else {
-                    None
+                if !json_search_term.is_match(line) {
+                    return None;
                 }
+                let rollout = crate::parse_rollout_line(line.trim()).ok()?;
+                let text = conversation_text_from_item(&rollout.item)?;
+                let matched = search_term.find(&text)?;
+                format(&text, matched.range())
             })
             .await
     }
