@@ -56,15 +56,15 @@ pub enum SortDirection {
 
 /// Thread relationship used to filter thread listings.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ThreadRelationFilter {
+pub enum ThreadRelationFilter<'a> {
     /// Include attached threads alongside ordinary threads for search.
     IncludeAttached,
     /// Return only threads whose immediate parent is the given thread.
     DirectChildrenOf(ThreadId),
     /// Return every thread transitively descended from the given thread.
     DescendantsOf(ThreadId),
-    /// Return only saved threads attached to this parent.
-    AttachedThreadsOf(ThreadId),
+    /// Return only saved threads attached to one of these parents.
+    AttachedThreadsOf(&'a [ThreadId]),
 }
 
 /// A pagination anchor used for keyset pagination.
