@@ -1,0 +1,441 @@
+//! Read recent side-chat labels for a page of session owners.
+use super::DaemonError;
+use super::DaemonRpc;
+use super::catalog_membership;
+use super::side;
+use anyhow::Context;
+use anyhow::ensure;
+use codex_protocol::ThreadId;
+#[cfg(target_os = "linux")]
+use codex_utils_absolute_path::AbsolutePathBuf;
+use serde::Serialize;
+use serde_json::Value;
+use serde_json::json;
+use std::collections::HashMap;
+use std::collections::HashSet;
+use std::path::Path;
+use std::path::PathBuf;
+#[cfg(target_os = "linux")]
+use std::time::Duration;
+
+const MAX_IDS: usize = 100;
+const PER_PARENT: usize = 3;
+const RECENT_SECONDS: i64 = 24 * 60 * 60;
+
+pub(super) struct Lookup {
+    pub(super) id: super::RequestId,
+    pub(super) result: futures::future::BoxFuture<'static, anyhow::Result<Vec<Chat>>>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct Chat {
+    pub(super) parent_id: ThreadId,
+    pub(super) id: ThreadId,
+    pub(super) name: Option<String>,
+    pub(super) preview: String,
+    pub(super) updated_at: i64,
+    pub(super) active: bool,
+    pub(super) storage: &'static str,
+}
+
+fn id(value: &Value) -> Option<ThreadId> {
+    let text = value.as_str()?;
+    ThreadId::from_string(text)
+        .ok()
+        .filter(|id| id.to_string() == text)
+}
+
+pub(super) fn parents(params: Option<&Value>) -> Option<Vec<ThreadId>> {
+    let fields = params?.as_object()?;
+    let values = fields.get("threadIds")?.as_array()?;
+    if fields.len() != 1 || values.is_empty() || values.len() > MAX_IDS {
+        return None;
+    }
+    let ids: Vec<_> = values.iter().map(id).collect::<Option<_>>()?;
+    (ids.iter().collect::<HashSet<_>>().len() == ids.len()).then_some(ids)
+}
+
+async fn saved_parents(
+    peer: &mut DaemonRpc,
+    requested: &[ThreadId],
+) -> anyhow::Result<HashMap<ThreadId, PathBuf>> {
+    let mut saved = HashMap::new();
+    let mut missing = requested.to_vec();
+    for sources in [catalog_membership::NAMED_SOURCES, &[]] {
+        if missing.is_empty() {
+            break;
+        }
+        let page = peer
+            .call(
+                "thread/list",
+                catalog_membership::indexed_params(&missing, sources, true),
+            )
+            .await?;
+        let mut found = HashSet::new();
+        for row in page["data"].as_array().context("Invalid session page")? {
+            let Some(parent) = id(&row["id"]) else {
+                continue;
+            };
+            if !missing.contains(&parent) {
+                continue;
+            }
+            found.insert(parent);
+            if row["archived"] != true
+                && row["ephemeral"] == false
+                && row["attachedToThreadId"].is_null()
+                && row["historyMode"] == "paginated"
+                && let Some(path) = row["path"].as_str()
+            {
+                saved.insert(parent, PathBuf::from(path));
+            }
+        }
+        missing.retain(|id| !found.contains(id));
+    }
+    Ok(saved)
+}
+
+// A legacy daemon only accepts one parent at a time. A verified index can skip empty parents.
+#[cfg(target_os = "linux")]
+async fn legacy_parents(
+    peer: &DaemonRpc,
+    home: &Path,
+    parents: &HashMap<ThreadId, PathBuf>,
+) -> anyhow::Result<Vec<ThreadId>> {
+    use std::os::unix::fs::MetadataExt;
+    let pid = peer
+        .socket
+        .get_ref()
+        .peer_cred()?
+        .pid()
+        .context("Missing daemon process ID")?;
+    let filename = codex_state::SqliteConfig::from_sqlite_home_with_nfs_enforcement(
+        AbsolutePathBuf::from_absolute_path(home)?,
+        /*enforce_delete_on_nfs*/ false,
+    )
+    .state_db_path()
+    .file_name()
+    .context("Missing state database filename")?
+    .to_owned();
+    let (path, identity) = tokio::task::spawn_blocking(move || -> anyhow::Result<_> {
+        let mut opened = None;
+        for entry in std::fs::read_dir(format!("/proc/{pid}/fd"))? {
+            let fd = entry?.path();
+            let Ok(path) = std::fs::read_link(&fd) else {
+                continue;
+            };
+            if path.file_name() != Some(&filename) {
+                continue;
+            }
+            let file = std::fs::metadata(&fd)?;
+            let identity = (file.dev(), file.ino());
+            if let Some((_, previous)) = &opened {
+                ensure!(identity == *previous, "Ambiguous daemon state database");
+            }
+            opened = Some((path, identity));
+        }
+        opened.context("Cannot identify the daemon's open state database")
+    })
+    .await??;
+    let sqlite = codex_state::SqliteConfig::from_sqlite_home_with_nfs_enforcement(
+        AbsolutePathBuf::from_absolute_path(path.parent().context("Missing state directory")?)?,
+        /*enforce_delete_on_nfs*/ false,
+    );
+    let pool = sqlite
+        .open_read_only_pool(&path, Some(Duration::from_secs(1)))
+        .await?;
+    let mut query = sqlx::QueryBuilder::<sqlx::Sqlite>::new(
+        "SELECT p.id, p.rollout_path FROM threads AS p WHERE p.id IN (",
+    );
+    let mut ids = query.separated(", ");
+    for parent in parents.keys() {
+        ids.push_bind(parent.to_string());
+    }
+    query.push(") AND NOT EXISTS (SELECT 1 FROM threads AS child WHERE child.attached_thread_parent_id = p.id AND child.archived = 0)");
+    let empty: Vec<(String, String)> = query.build_query_as().fetch_all(&pool).await?;
+    pool.close().await;
+    let current = tokio::fs::metadata(&path).await?;
+    ensure!(
+        (current.dev(), current.ino()) == identity,
+        "Daemon state database changed"
+    );
+    let mut needed: HashSet<_> = parents.keys().copied().collect();
+    for (text, path) in empty {
+        if let Ok(parent) = ThreadId::from_string(&text)
+            && parents.get(&parent).is_some_and(|p| p == Path::new(&path))
+        {
+            needed.remove(&parent);
+        }
+    }
+    Ok(needed.into_iter().collect())
+}
+
+#[cfg(not(target_os = "linux"))]
+async fn legacy_parents(
+    _: &DaemonRpc,
+    _: &Path,
+    parents: &HashMap<ThreadId, PathBuf>,
+) -> anyhow::Result<Vec<ThreadId>> {
+    Ok(parents.keys().copied().collect())
+}
+
+fn list_params(relation: Value, since: i64) -> Value {
+    json!({"attachedToThreadId":relation,"currentAccountOnly":true,"archived":false,"modelProviders":[],
+           "useStateDbOnly":true,"sortKey":"updated_at","sortDirection":"desc","updatedSince":since,"limit":MAX_IDS})
+}
+
+fn relation(parents: &[ThreadId], batched: bool) -> Value {
+    if batched {
+        json!(parents)
+    } else {
+        json!(parents[0])
+    }
+}
+
+struct Saved {
+    chat: Chat,
+    row: Value,
+    boundary: String,
+}
+
+impl Chat {
+    fn rank(&self, other: &Self) -> std::cmp::Ordering {
+        other
+            .active
+            .cmp(&self.active)
+            .then_with(|| other.updated_at.cmp(&self.updated_at))
+            .then_with(|| other.id.to_string().cmp(&self.id.to_string()))
+    }
+}
+
+async fn keep_rows(
+    home: &Path,
+    rows: &[Value],
+    owners: &[ThreadId],
+    since: i64,
+    active_only: bool,
+    kept: &mut HashMap<ThreadId, Vec<Saved>>,
+) -> anyhow::Result<()> {
+    for row in rows {
+        let Some(parent) = id(&row["attachedToThreadId"]) else {
+            continue;
+        };
+        ensure!(
+            owners.contains(&parent),
+            "The daemon returned a side chat for another parent"
+        );
+        let (Some(child), Some(updated_at), Some(path)) = (
+            id(&row["id"]),
+            row["updatedAt"].as_i64(),
+            row["path"].as_str(),
+        ) else {
+            continue;
+        };
+        let active = row["status"]["type"] == "active";
+        if child == parent
+            || row["archived"] == true
+            || row["ephemeral"] != false
+            || (!active && (active_only || updated_at < since))
+        {
+            continue;
+        }
+        let chat = Chat {
+            parent_id: parent,
+            id: child,
+            name: None,
+            preview: String::new(),
+            updated_at,
+            active,
+            storage: "attached",
+        };
+        let siblings = kept.entry(parent).or_default();
+        if siblings.iter().any(|s| s.chat.id == child)
+            || (siblings.len() == PER_PARENT && !chat.rank(&siblings[PER_PARENT - 1].chat).is_lt())
+        {
+            continue;
+        }
+        let Ok(Some(boundary)) = side::checkpoint(home, Path::new(path), parent, child).await
+        else {
+            continue;
+        };
+        siblings.push(Saved {
+            chat,
+            row: row.clone(),
+            boundary,
+        });
+        siblings.sort_unstable_by(|a, b| a.chat.rank(&b.chat));
+        siblings.truncate(PER_PARENT);
+    }
+    Ok(())
+}
+
+async fn saved_recent(
+    peer: &mut DaemonRpc,
+    home: &Path,
+    owners: &HashMap<ThreadId, PathBuf>,
+    since: i64,
+) -> anyhow::Result<Vec<Saved>> {
+    if owners.is_empty() {
+        return Ok(Vec::new());
+    }
+    let all: Vec<_> = owners.keys().copied().collect();
+    let first = peer
+        .call("thread/list", list_params(json!(all), since))
+        .await;
+    let (batched, groups, mut initial) = match first {
+        Ok(page) => (true, vec![all], Some(page)),
+        Err(error)
+            if error.downcast_ref::<DaemonError>().is_some_and(|e| {
+                matches!(e.code, -32600 | -32602)
+                    && e.message.contains("sequence")
+                    && e.message.contains("string")
+            }) =>
+        {
+            let needed = if all.len() == 1 {
+                all
+            } else {
+                legacy_parents(peer, home, owners).await.unwrap_or(all)
+            };
+            (
+                false,
+                needed.into_iter().map(|parent| vec![parent]).collect(),
+                None,
+            )
+        }
+        Err(error) => return Err(error),
+    };
+    if groups.is_empty() {
+        return Ok(Vec::new());
+    }
+    let loaded = peer.call("thread/loaded/list", json!({})).await?;
+    ensure!(
+        loaded["nextCursor"].is_null(),
+        "Incomplete loaded session list"
+    );
+    let loaded: Vec<_> = loaded["data"]
+        .as_array()
+        .context("Invalid loaded session list")?
+        .iter()
+        .filter_map(id)
+        .filter(|id| !owners.contains_key(id))
+        .collect();
+    let mut kept: HashMap<ThreadId, Vec<Saved>> = HashMap::new();
+    for mut group in groups {
+        let scope = relation(&group, batched);
+        for ids in loaded.chunks(MAX_IDS) {
+            let params = json!({"attachedToThreadId":scope,"includedThreadIds":ids,"currentAccountOnly":true,"archived":false,
+                              "modelProviders":[],"useStateDbOnly":true,"limit":ids.len()});
+            let page = peer.call("thread/list", params).await?;
+            let rows = page["data"]
+                .as_array()
+                .context("Invalid loaded side chat page")?;
+            ensure!(
+                rows.iter()
+                    .all(|r| id(&r["id"]).is_some_and(|child| ids.contains(&child))),
+                "Unexpected loaded side chat"
+            );
+            keep_rows(home, rows, &group, since, true, &mut kept).await?;
+        }
+        let mut cursor = Value::Null;
+        let mut cursors = HashSet::new();
+        loop {
+            let page = match initial.take() {
+                Some(page) => page,
+                None => {
+                    let mut params = list_params(relation(&group, batched), since);
+                    params["cursor"] = cursor;
+                    peer.call("thread/list", params).await?
+                }
+            };
+            let rows = page["data"]
+                .as_array()
+                .context("Invalid recent side chat page")?;
+            ensure!(
+                rows.iter().all(|r| r["attachedToThreadId"].is_string()),
+                "Unsupported side chat relation"
+            );
+            keep_rows(home, rows, &group, since, false, &mut kept).await?;
+            let Some(next) = page["nextCursor"].as_str() else {
+                break;
+            };
+            let before = group.len();
+            group.retain(|p| kept.get(p).is_none_or(|chats| chats.len() < PER_PARENT));
+            if group.is_empty() {
+                break;
+            }
+            if group.len() == before {
+                ensure!(
+                    !next.is_empty() && cursors.insert(next.to_string()),
+                    "Repeated recent side chat cursor"
+                );
+                cursor = json!(next);
+            } else {
+                // A busy owner can fill many pages. Seek again for the owners still missing links.
+                cursors.clear();
+                cursor = Value::Null;
+            }
+        }
+    }
+    Ok(kept.into_values().flatten().collect())
+}
+
+pub(super) async fn list(
+    socket: &Path,
+    home: &Path,
+    requested: Vec<ThreadId>,
+    temporary: Option<Chat>,
+) -> anyhow::Result<Vec<Chat>> {
+    let (mut peer, info) =
+        DaemonRpc::initialized(socket, "codex_agents_web_side_recent", false).await?;
+    ensure!(
+        peer.account_lookup == catalog_membership::AccountLookup::Indexed
+            && info["codexHome"]
+                .as_str()
+                .is_some_and(|path| Path::new(path) == home),
+        "Session home changed"
+    );
+    let since = chrono::Utc::now().timestamp() - RECENT_SECONDS;
+    let owners = saved_parents(&mut peer, &requested).await?;
+    let kept = saved_recent(&mut peer, home, &owners, since).await?;
+    let named = kept
+        .iter()
+        .filter(|s| s.row["name"].is_string())
+        .map(|s| s.chat.id)
+        .collect();
+    let names = codex_rollout::find_thread_name_entries_by_ids(home, &named).await?;
+    let mut chats = Vec::new();
+    for Saved {
+        mut chat,
+        row,
+        boundary,
+    } in kept
+    {
+        chat.name = side::saved_name(
+            &row,
+            &boundary,
+            names
+                .get(&chat.id)
+                .map(|e| (e.thread_name.as_str(), e.updated_at.as_str())),
+        );
+        if chat.name.is_none() {
+            chat.preview = side::first_prompt(&mut peer, chat.id)
+                .await
+                .unwrap_or_default();
+        }
+        chats.push(chat);
+    }
+    if let Some(chat) = temporary
+        && requested.contains(&chat.parent_id)
+        && (chat.active || chat.updated_at >= since)
+    {
+        chats.push(chat);
+    }
+    chats.sort_unstable_by(Chat::rank);
+    let mut counts = HashMap::<ThreadId, usize>::new();
+    chats.retain(|chat| {
+        let count = counts.entry(chat.parent_id).or_default();
+        *count += 1;
+        *count <= PER_PARENT
+    });
+    Ok(chats)
+}
