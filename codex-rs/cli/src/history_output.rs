@@ -30,9 +30,12 @@ pub(super) struct HistoryOutputOptions {
 }
 
 impl HistoryOutputOptions {
+    pub(super) fn count_limit(&self) -> Option<usize> {
+        self.limit.map(NonZeroUsize::get)
+    }
+
     pub(super) fn limit(&self) -> Option<usize> {
-        self.limit
-            .map(NonZeroUsize::get)
+        self.count_limit()
             .or_else(|| (!self.all && !self.count).then_some(25))
     }
 }
@@ -77,7 +80,7 @@ impl<T: Serialize> HistoryOutput<T> {
 
     pub(super) fn finish(self, empty_message: &str) -> io::Result<()> {
         if self.options.count {
-            return write_count(self.count);
+            return write_count(self.count as u64);
         }
         let result = if self.options.json {
             write_json_line(io::stdout().lock(), &self.rows)
@@ -90,7 +93,7 @@ impl<T: Serialize> HistoryOutput<T> {
     }
 }
 
-pub(super) fn write_count(count: usize) -> io::Result<()> {
+pub(super) fn write_count(count: u64) -> io::Result<()> {
     finish_output(write_json_line(io::stdout().lock(), &count))
 }
 
