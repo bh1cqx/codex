@@ -37,7 +37,7 @@ async function verify(browser, phone) {
   const tap = (el) => (phone ? el.tap() : el.click());
   const dialog = page.locator("#navigator[open]");
   const sort = dialog.locator("#navigator-sort"),
-    input = dialog.getByRole("combobox"),
+    input = dialog.locator("#navigator-search"),
     options = dialog.getByRole("gridcell", { name: /^Restore and open / });
   const option = (thread) => options.filter({ hasText: thread.id });
   const time = (thread) => option(thread).locator("time");
