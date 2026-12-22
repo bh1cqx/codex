@@ -463,7 +463,12 @@ pub(crate) async fn list_models(
             ),
         });
     }
-    let refresh = matches!(query, ModelQuery::Refresh { require_fresh: true });
+    let refresh = matches!(
+        query,
+        ModelQuery::Refresh {
+            require_fresh: true
+        }
+    );
     let mut models = Vec::new();
     let mut cursor = None;
     let mut seen = HashSet::new();
