@@ -38,7 +38,7 @@ async fn list_sessions(
             git_branch: None,
             sources: &[],
             archived,
-            cwd,
+            cwds: cwd.map(str::to_owned).as_slice(),
             range,
             sort: SavedSessionSort::Updated,
             sort_direction,
@@ -240,7 +240,7 @@ async fn requested_sources_filter_each_page_before_the_limit() -> color_eyre::Re
             created: Default::default(),
             git_branch: None,
             archived,
-            cwd: None,
+            cwds: &[],
             range: SessionUpdateRange::default(),
             sort: SavedSessionSort::Updated,
             sort_direction: SortDirection::Desc,
@@ -323,7 +323,7 @@ async fn branch_filter_checks_each_page_on_servers_that_ignore_or_reject_it()
             let scope = SavedSessionScope {
                 created: Default::default(),
                 archived: content,
-                cwd: None,
+                cwds: &[],
                 git_branch: Some(BRANCH),
                 range: SessionUpdateRange::default(),
                 sort: SavedSessionSort::Updated,
@@ -396,7 +396,7 @@ async fn legacy_interactive_fallback_preserves_explicit_sources() -> color_eyre:
             created: Default::default(),
             git_branch: None,
             archived: false,
-            cwd: None,
+            cwds: &[],
             range: SessionUpdateRange::default(),
             sort: SavedSessionSort::Updated,
             sort_direction: SortDirection::Desc,
@@ -488,7 +488,7 @@ async fn creation_order_merges_split_sources_across_pages_after_filtering_update
                 before: Some(2),
             },
             archived: false,
-            cwd: None,
+            cwds: &[],
             git_branch: None,
             sources: &[],
             sort: SavedSessionSort::Created,
@@ -598,7 +598,7 @@ async fn content_search_keeps_server_snippets_with_their_threads() -> color_eyre
                 git_branch: None,
                 sources: &[],
                 archived,
-                cwd: None,
+                cwds: &[],
                 range: SessionUpdateRange::default(),
                 sort,
                 sort_direction,
@@ -822,6 +822,129 @@ async fn a_confirmed_remote_directory_uses_the_saved_search_page_directly() -> c
 }
 
 #[tokio::test]
+async fn repeated_directories_keep_one_order_and_limit_on_array_and_scalar_servers()
+-> color_eyre::Result<()> {
+    use codex_app_server_protocol::ThreadListCwdFilter;
+
+    let dirs = vec!["../trees/b".to_owned(), "../alias/a".to_owned()];
+    for content in [false, true] {
+        for scalar_only in [false, true] {
+            let (client, mut requests, _events) = CloudClient::channel(1);
+            let mut server = AppServerSession::new(
+                crate::backend_id::BackendId::new(),
+                AppServerClient::Cloud(client),
+                ThreadParamsMode::Remote,
+            );
+            let expected_dirs = dirs.clone();
+            let replies = tokio::spawn(async move {
+                let mut scoped = 0;
+                let mut unscoped = 0;
+                let mut scalar = Vec::new();
+                while let Some(command) = requests.recv().await {
+                    let CloudOperation::Request(rpc) = command.operation else {
+                        panic!("expected saved sessions request");
+                    };
+                    let (cwd, included_ids, search, limit) = match *rpc {
+                        ClientRequest::ThreadSearch { params, .. } => {
+                            (params.cwd, None, true, params.limit)
+                        }
+                        ClientRequest::ThreadList { params, .. } => {
+                            (params.cwd, params.included_thread_ids, false, params.limit)
+                        }
+                        _ => panic!("unexpected request"),
+                    };
+                    let ids = match cwd {
+                        Some(ThreadListCwdFilter::Many(values)) => {
+                            assert_eq!(values, expected_dirs);
+                            assert_eq!(search, content);
+                            assert_eq!(limit, Some(2));
+                            scoped += 1;
+                            if scalar_only {
+                                command
+                                    .response
+                                    .send(Ok(Err(JSONRPCErrorError {
+                                        code: -32602,
+                                        message: "invalid type: sequence, expected a string".into(),
+                                        data: None,
+                                    })))
+                                    .unwrap();
+                                continue;
+                            }
+                            vec![1, 2]
+                        }
+                        None => {
+                            assert!(scalar_only);
+                            assert_eq!(search, content);
+                            assert_eq!(limit, Some(100));
+                            unscoped += 1;
+                            vec![0, 1, 2, 3]
+                        }
+                        Some(ThreadListCwdFilter::One(value)) => {
+                            assert!(scalar_only && !search);
+                            assert_eq!(included_ids.unwrap().len(), 4);
+                            let values = if value == expected_dirs[0] {
+                                vec![2, 3]
+                            } else {
+                                assert_eq!(value, expected_dirs[1]);
+                                vec![1, 2]
+                            };
+                            scalar.push(value);
+                            values
+                        }
+                    };
+                    let data: Vec<_> = ids
+                        .into_iter()
+                        .map(|id| {
+                            let thread = row(id, 5 - id as i64, json!("exec"));
+                            if search {
+                                json!({"thread":thread,"snippet":"needle"})
+                            } else {
+                                thread
+                            }
+                        })
+                        .collect();
+                    let reply = if search {
+                        json!({"data":data,"nextCursor":null,"cwdFilterApplied":!scalar_only})
+                    } else {
+                        json!({"data":data,"nextCursor":null})
+                    };
+                    command.response.send(Ok(Ok(reply))).unwrap();
+                }
+                assert_eq!(scoped, 1);
+                assert_eq!(unscoped, usize::from(scalar_only));
+                if scalar_only {
+                    assert_eq!(scalar, expected_dirs);
+                }
+            });
+            let scope = SavedSessionScope {
+                archived: true,
+                cwds: &dirs,
+                git_branch: None,
+                range: Default::default(),
+                created: Default::default(),
+                sort: SavedSessionSort::Updated,
+                sort_direction: SortDirection::Desc,
+                sources: &[SavedSessionSource::Exec],
+            };
+            let query = if content {
+                SavedSessionQuery::Content("needle".into())
+            } else {
+                SavedSessionQuery::Titles(None)
+            };
+            let mut rows = Vec::new();
+            read_session_pages(&mut server, &scope, &query, Some(2), &mut rows).await?;
+            assert_eq!(
+                rows.iter().map(|r| r.id.clone()).collect::<Vec<_>>(),
+                [thread_id(1), thread_id(2)]
+            );
+            drop(server);
+            replies.await?;
+        }
+    }
+    Ok(())
+}
+
+#[tokio::test]
 async fn verifies_every_unconfirmed_hit_and_keeps_paging_to_the_directory_limit()
 -> color_eyre::Result<()> {
     use codex_app_server_protocol::ThreadListCwdFilter;
@@ -1018,7 +1141,7 @@ async fn creation_and_update_ranges_check_every_page_of_older_catalogs() -> colo
             };
             let scope = SavedSessionScope {
                 archived: content,
-                cwd: None,
+                cwds: &[],
                 git_branch: None,
                 range: SessionUpdateRange {
                     since: Some(5),
@@ -1291,7 +1414,7 @@ async fn compact_ids_validate_each_page_and_replay_only_an_identical_prefix()
         let scope = SavedSessionScope {
             sources: &[],
             archived: false,
-            cwd: None,
+            cwds: &[],
             git_branch: Some("field"),
             range: Default::default(),
             created: SessionUpdateRange {
@@ -1386,7 +1509,7 @@ async fn counting_restarts_without_double_counting_a_replayed_page() -> color_ey
             created: Default::default(),
             sources: &[SavedSessionSource::Interactive],
             archived: false,
-            cwd: None,
+            cwds: &[],
             git_branch: None,
             range: SessionUpdateRange::default(),
             sort: SavedSessionSort::Updated,
@@ -1473,7 +1596,7 @@ async fn stopping_or_failing_the_visitor_leaves_later_pages_unread() -> color_ey
                 git_branch: None,
                 sources: &[],
                 archived: false,
-                cwd: None,
+                cwds: &[],
                 range: SessionUpdateRange::default(),
                 sort: SavedSessionSort::Updated,
                 sort_direction: SortDirection::Desc,
@@ -1555,7 +1678,7 @@ async fn only_buffered_output_restarts_after_a_late_source_rejection() -> color_
             git_branch: None,
             sources: &[],
             archived: false,
-            cwd: None,
+            cwds: &[],
             range: SessionUpdateRange::default(),
             sort: SavedSessionSort::Updated,
             sort_direction: SortDirection::Desc,
