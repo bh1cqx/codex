@@ -1346,7 +1346,8 @@ async fn thread_search_matches_json_escaped_content() -> Result<()> {
 }
 
 #[tokio::test]
-async fn saved_ids_pages_preserve_catalog_cursors_after_filtered_rows() -> Result<()> {
+async fn saved_ids_and_saved_counts_exclude_unlisted_roots_before_applying_count_limit()
+-> Result<()> {
     let home = TempDir::new()?;
     create_minimal_config(home.path())?;
     let mut roots = Vec::new();
@@ -1370,9 +1371,17 @@ async fn saved_ids_pages_preserve_catalog_cursors_after_filtered_rows() -> Resul
     }
 
     let mut server = init_mcp(home.path()).await?;
-    for (method, projected) in [
-        ("thread/list", "thread/list/savedIds"),
-        ("thread/search", "thread/search/savedIds"),
+    for (method, projected, count_method) in [
+        (
+            "thread/list",
+            "thread/list/savedIds",
+            "thread/list/savedCount",
+        ),
+        (
+            "thread/search",
+            "thread/search/savedIds",
+            "thread/search/savedCount",
+        ),
     ] {
         let mut seen = Vec::new();
         let mut cursor = None;
@@ -1384,6 +1393,18 @@ async fn saved_ids_pages_preserve_catalog_cursors_after_filtered_rows() -> Resul
             });
             if method == "thread/search" {
                 params["searchTerm"] = json!("needle");
+            }
+            let remaining_roots = roots.len() - seen.len();
+            for limit in [None, Some(0), Some(1), Some(u32::MAX)] {
+                let mut count_params = params.clone();
+                count_params["limit"] = json!(limit);
+                let request = server
+                    .send_raw_request(count_method, Some(count_params))
+                    .await?;
+                let response: Value = server.read_response(request).await?;
+                let expected_count =
+                    limit.map_or(remaining_roots, |cap| remaining_roots.min(cap as usize));
+                assert_eq!(response, json!({"count": expected_count}), "{count_method}");
             }
             let full = server
                 .send_raw_request(method, Some(params.clone()))
