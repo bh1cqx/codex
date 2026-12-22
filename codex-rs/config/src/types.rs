@@ -1131,9 +1131,7 @@ pub struct Tui {
     /// Local status line selection. Set to "default" for built-in items or specify an MCP server and tool.
     pub status_line_provider: Option<Box<StatusLineSelection>>,
 
-    /// Explicit status rows, each containing an ordered list of item identifiers.
-    /// Overrides `status_line` when set. Empty or unavailable rows are omitted.
-    /// Each row is truncated to the terminal width without wrapping.
+    /// Legacy item groups sent in order to custom status line providers in CCX Web.
     pub status_line_rows: Option<Vec<Vec<String>>>,
 
     /// Ordered status item identifiers for a single row above the conversation.

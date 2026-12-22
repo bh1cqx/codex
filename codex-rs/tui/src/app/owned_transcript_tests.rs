@@ -179,8 +179,7 @@ async fn status_header_stays_pinned_in_chat_and_hides_in_agents_view() -> Result
         "model-name".into(),
         "context-used".into(),
     ]);
-    app.chat_widget.local_settings.tui.status_line_rows =
-        Some(vec![vec!["run-state".into(), "approval-mode".into()]]);
+    app.chat_widget.local_settings.tui.status_line = Some(vec!["provider".into()]);
     attach_thread(&mut app, thread_id);
     app.chat_widget
         .on_thread_name_updated(thread_id, Some("Pinned session".into()));
@@ -208,10 +207,8 @@ async fn status_header_stays_pinned_in_chat_and_hides_in_agents_view() -> Result
         assert_eq!(rendered.matches("Pinned session").count(), 1);
         assert!(rendered.contains("preserved draft"));
         assert_eq!(
-            app.chat_widget
-                .status_line_content()
-                .and_then(crate::bottom_pane::StatusLine::explicit_row_count),
-            Some(1)
+            app.chat_widget.status_line_text().as_deref(),
+            Some("provider: test-provider")
         );
     }
     for height in [4, 8] {
