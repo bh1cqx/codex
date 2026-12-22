@@ -1060,6 +1060,14 @@ async function verify(browser, width, capture = async () => {}) {
     assert.equal(valid.searchParams.get("sourceLines"), "1." + createHash("sha256").update("Complete first line").digest("hex"));
     assert(await detached.locator("#file-preview-problem").isHidden());
     assert(await truncatedNotice.isVisible());
+    await open(detached.getByRole("button", { name: "Find in file", exact: true }));
+    const partialLines = detached.getByRole("button", { name: "Download matching lines in preview", exact: true });
+    const query = detached.getByRole("textbox", { name: "Find in file", exact: true });
+    await query.fill("line");
+    await download(detached, () => open(partialLines), "large.txt-preview-matches.txt", "Complete first line\n");
+    await query.fill("Partial");
+    assert(await partialLines.isDisabled());
+    assert(await detached.getByRole("button", { name: "Next match", exact: true }).isEnabled());
     const longUrl = new URL("/", origin);
     longUrl.search = new URLSearchParams({ view: "file", file: longFile, line: "2" });
     await detached.goto(longUrl.href);
@@ -1162,6 +1170,11 @@ async function verify(browser, width, capture = async () => {}) {
     assert(await records.isDisabled());
     await open(detached.getByRole("button", { name: "Source", exact: true }));
     assert(await records.isHidden());
+    await jsonQuery.fill("coast");
+    await detached.getByRole("checkbox", { name: "One match per line", exact: true }).check();
+    const sourceLines = detached.getByRole("button", { name: "Download matching lines", exact: true });
+    await download(detached, () => open(sourceLines), "report.NDJSON-matches.txt",
+      firstSample + secondSample + firstSample + '"coast"');
     jsonUrl.searchParams.set("line", "1");
     jsonUrl.searchParams.set("column", "3");
     await detached.goto(jsonUrl.href);
@@ -1293,4 +1306,4 @@ if (require.main === module)
     console.error(e);
     process.exitCode = 1;
   });
-module.exports = { verify };
+module.exports = { download, verify };

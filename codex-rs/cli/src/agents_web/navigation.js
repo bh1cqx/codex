@@ -2610,6 +2610,18 @@ export function lineStartOffsets(text) {
   return starts;
 }
 
+export function* matchingLineRanges(text, offsets, firstHit = 0, hitLimit = offsets.length) {
+  let lineEnd = 0;
+  for (let hit = firstHit; hit < hitLimit; hit++) {
+    const at = offsets[hit];
+    if (at < lineEnd) continue;
+    const start = at === 0 ? 0 : text.lastIndexOf("\n", at - 1) + 1;
+    const newline = text.indexOf("\n", at);
+    lineEnd = newline < 0 ? text.length : newline + 1;
+    yield [start, lineEnd];
+  }
+}
+
 export function literalSearchRanges(text, query, options, lineStarts) {
   const starts = [], ends = [];
   if (!query) return { starts, ends };
