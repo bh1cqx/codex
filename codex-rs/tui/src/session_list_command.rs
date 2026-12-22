@@ -898,6 +898,7 @@ fn search_params(
         source_kinds: Some(kinds.to_vec()),
         archived: Some(scope.archived),
         cwd: scope.cwd_filter(),
+        role: None,
         search_term: term.to_owned(),
     }
 }
