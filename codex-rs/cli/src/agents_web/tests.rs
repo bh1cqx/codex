@@ -3125,11 +3125,22 @@ async fn side_recent_watches_only_verified_parents_in_the_current_account() -> a
     assert_eq!(remaining["params"]["includedThreadIds"], json!([hidden]));
     lookup.send(reply(&remaining, empty.clone())).await?;
     let recent = next(&mut lookup).await?;
-    assert_eq!(recent["params"]["attachedToThreadId"], json!([owner]));
+    assert_eq!(recent["params"]["attachedToThreadId"], owner.to_string());
+    let cutoff = recent["params"]["updatedSince"]
+        .as_i64()
+        .context("recent cutoff")?;
     lookup.send(reply(&recent, empty.clone())).await?;
     let loaded = next(&mut lookup).await?;
     assert_eq!(loaded["method"], "thread/loaded/list");
-    lookup.send(reply(&loaded, empty)).await?;
+    lookup
+        .send(reply(&loaded, json!({"data":[selected],"nextCursor":null})))
+        .await?;
+    let older = next(&mut lookup).await?;
+    assert_eq!(older["params"]["includedThreadIds"], json!([selected]));
+    assert_eq!(older["params"]["updatedBefore"], cutoff);
+    assert_eq!(older["params"]["attachedToThreadId"], owner.to_string());
+    assert_eq!(older["params"]["currentAccountOnly"], true);
+    lookup.send(reply(&older, empty)).await?;
     assert_eq!(
         next(&mut browser).await?,
         json!({"id":3,"result":{"chats":[]}})
