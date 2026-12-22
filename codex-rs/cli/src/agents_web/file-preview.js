@@ -149,16 +149,19 @@ function excerptPosition(target) {
 
 const jsonTokens = /"(?:[^"\\]|\\.)*"|[{}\[\],:]|[^\s{}\[\],:"]+/g;
 
-export function previewFormattedJson(text, lines, truncated = false, startsMidLine, endsMidLine) {
+export function previewFormattedJson(text, lines, truncated = false, startsMidLine, endsMidLine, records) {
   if (!lines && truncated) return { error: "The JSON document is incomplete." };
   let output = "", record = 0;
+  let sourceStart = 0;
   const cutStart = lines && truncated && startsMidLine;
   const cutEnd = lines && truncated && (endsMidLine ?? (startsMidLine === undefined && text.length > 0 && !text.endsWith("\n")));
   if (cutStart) {
     const newline = text.indexOf("\n");
-    text = newline < 0 ? "" : text.slice(newline + 1);
+    sourceStart = newline < 0 ? text.length : newline + 1;
+    text = text.slice(sourceStart);
   }
   if (cutEnd) text = text.slice(0, text.lastIndexOf("\n") + 1);
+  const sourceEnd = sourceStart + text.length;
   function format(value) {
     JSON.parse(value);
     let depth = 0, previous = "";
@@ -180,9 +183,12 @@ export function previewFormattedJson(text, lines, truncated = false, startsMidLi
   try {
     for (const value of lines ? text.split("\n") : [text]) {
       record++;
+      const start = sourceStart;
+      sourceStart = Math.min(sourceEnd, start + value.length + 1);
       if (lines && /^[\t\r ]*$/.test(value)) continue;
       if (output) output += "\n\n";
       if (!format(value)) return { error: "The formatted preview is too large." };
+      records?.push({ end: output.length, sourceStart: start, sourceEnd: sourceStart });
     }
   } catch (error) {
     if (!(error instanceof SyntaxError)) throw error;
@@ -1130,6 +1136,7 @@ export function installFilePreview({
     const cached = renderedTables.get(pane.firstElementChild);
     return cached?.data === source ? cached : undefined;
   }
+  const renderedJsonLines = new WeakMap();
   function lookupTableCell(coordinate, root = pane, table = currentTable()) {
     const { cell, row, column } = coordinate;
     const record = root.querySelector(".table-scroll > table")?.rows[row - 1];
@@ -1242,9 +1249,10 @@ export function installFilePreview({
     findJson.hidden = !pane.firstElementChild?.hasAttribute("data-formatted");
     if (findJson.hidden) findJson.value = "";
     const table = currentTable();
-    findDownload.hidden = !table;
-    findDownload.textContent = table && (table.data.truncated || table.limited)
-      ? "Download matching rows in preview" : "Download matching rows";
+    const jsonLines = renderedJsonLines.has(pane.firstElementChild);
+    findDownload.hidden = !table && !jsonLines;
+    const action = jsonLines ? "Download matching records" : "Download matching rows";
+    findDownload.textContent = source?.truncated || table?.limited ? action + " in preview" : action;
     const count = table?.columnCount ?? 0;
     const selected = table ? Number(findColumn.value) : 0;
     findColumn.hidden = !count && !selected;
@@ -1380,22 +1388,34 @@ export function installFilePreview({
   };
   findDownload.onclick = () => {
     const table = currentTable();
-    if (!table || !matches.starts.length) return;
+    const jsonLines = renderedJsonLines.get(pane.firstElementChild);
+    if ((!table && !jsonLines) || !matches.starts.length) return;
     const records = [];
-    let previousRow;
-    for (let hit = 0; hit < matches.starts.length;) {
-      const part = searchTextPart(searchBody.parts, matches.starts[hit]);
-      const row = part.node.parentElement.closest("tr");
-      if (row !== previousRow) {
-        const index = row.rowIndex;
-        records.push(table.data.text.slice(table.rowOffsets[index], table.rowOffsets[index + 1]));
-        previousRow = row;
+    if (jsonLines) {
+      let hit = 0;
+      for (const { end, sourceStart, sourceEnd } of jsonLines) {
+        if (matches.starts[hit] < end) {
+          records.push(source.text.slice(sourceStart, sourceEnd));
+          hit = lowerBound(matches.starts, end);
+          if (hit === matches.starts.length) break;
+        }
       }
-      hit = lowerBound(matches.starts, part.start + part.node.length);
+    } else {
+      let previousRow;
+      for (let hit = 0; hit < matches.starts.length;) {
+        const part = searchTextPart(searchBody.parts, matches.starts[hit]);
+        const row = part.node.parentElement.closest("tr");
+        if (row !== previousRow) {
+          const index = row.rowIndex;
+          records.push(table.data.text.slice(table.rowOffsets[index], table.rowOffsets[index + 1]));
+          previousRow = row;
+        }
+        hit = lowerBound(matches.starts, part.start + part.node.length);
+      }
     }
-    const suffix = table.data.truncated || table.limited ? "-preview-matches" : "-matches";
-    const filename = table.data.name.replace(/(\.(?:csv|tsv))$/i, suffix + "$1");
-    const type = /\.tsv$/i.test(filename) ? "text/tab-separated-values" : "text/csv";
+    const suffix = source.truncated || table?.limited ? "-preview-matches" : "-matches";
+    const filename = source.name.replace(/(\.(?:csv|tsv|jsonl|ndjson))$/i, suffix + "$1");
+    const type = jsonLines ? "application/x-ndjson" : /\.tsv$/i.test(filename) ? "text/tab-separated-values" : "text/csv";
     downloadTextFile(records.join(""), filename, type + ";charset=utf-8");
   };
   $("find-close").onclick = () => setFind(false, true);
@@ -2014,9 +2034,10 @@ export function installFilePreview({
     updateLinkLabel();
     const jsonLines = name === "JSON lines";
     const json = data.kind === "text" && syntax === "json" && (!partial || jsonLines);
+    const records = jsonLines && mode === "rendered" ? [] : undefined;
     const formatted = json && mode === "rendered" &&
       previewFormattedJson(data.text, jsonLines, data.truncated, partial ? data.startsMidLine : undefined,
-        section ? data.endsMidLine : undefined);
+        section ? data.endsMidLine : undefined, records);
     const showFormatted = formatted && !formatted.error;
     if (table?.error && !coordinate) mode = "source";
     if ((data.kind === "text" && (data.text || section)) ||
@@ -2204,6 +2225,7 @@ export function installFilePreview({
         body = node("p", "preview-empty", showFormatted && data.text ? "No JSON records in this preview."
           : section && data.size ? "No text in this section." : "This file is empty.");
       body.toggleAttribute("data-formatted", Boolean(showFormatted));
+      if (showFormatted && records) renderedJsonLines.set(body, records);
     }
     if (body !== previous) {
       if (restore && updateMarkdownChildren && previous?.matches(".rich") && body.matches(".rich"))
