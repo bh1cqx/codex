@@ -1893,6 +1893,15 @@ pub struct ThreadListResponse {
     pub backwards_cursor: Option<String>,
 }
 
+/// Total number of distinct saved root sessions matching the supplied filters and limit.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, JsonSchema, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export_to = "v2/")]
+pub struct ThreadSavedCountResponse {
+    #[ts(type = "number")]
+    pub count: u64,
+}
+
 /// A forward catalog page containing only persisted, unattached root session IDs.
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, JsonSchema, TS)]
 #[serde(rename_all = "camelCase")]
@@ -1951,7 +1960,7 @@ pub struct ThreadSearchPartialNotification {
 }
 
 /// Request cancellation on the same connection. `thread/search/cancel` targets only
-/// `thread/search` and `thread/search/savedIds`; `thread/search/stream/cancel` targets only
+/// `thread/search`, `thread/search/savedIds` and `thread/search/savedCount`. The streaming cancel method targets only
 /// `thread/search/stream`.
 /// Cancellation is idempotent: the cancel response acknowledges the request, and an interrupted
 /// search completes with an error after its subprocess is stopped and reaped. If completion races

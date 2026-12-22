@@ -49,6 +49,7 @@ use codex_app_server_protocol::ThreadRevertResponse;
 use codex_app_server_protocol::ThreadRevertedNotification;
 use codex_app_server_protocol::ThreadSampleParams;
 use codex_app_server_protocol::ThreadSampleResponse;
+use codex_app_server_protocol::ThreadSavedCountResponse;
 use codex_app_server_protocol::ThreadSavedIdsResponse;
 use codex_app_server_protocol::ThreadSearchPartialNotification;
 use codex_app_server_protocol::ThreadSection;
@@ -96,10 +97,18 @@ const PAGINATED_THREAD_READ_DEPRECATION_SUMMARY: &str = "Full-history hydration 
 const MAX_STREAM_SEARCH_TERM_BYTES: usize = 64 * 1024;
 
 #[derive(Clone, Copy)]
+pub(crate) enum ThreadListDelivery {
+    Rows,
+    SavedIds,
+    SavedCount,
+}
+
+#[derive(Clone, Copy)]
 pub(crate) enum ThreadSearchDelivery {
     FinalOnly,
     Streaming,
     SavedIds,
+    SavedCount,
 }
 
 #[derive(Clone, Copy)]
@@ -3318,7 +3327,7 @@ impl ThreadRequestProcessor {
     pub(crate) async fn thread_list(
         &self,
         params: ThreadListParams,
-        saved_ids_only: bool,
+        delivery: ThreadListDelivery,
     ) -> Result<Option<ClientResponsePayload>, JSONRPCErrorError> {
         let ThreadListParams {
             include_attached_threads,
@@ -3449,38 +3458,74 @@ impl ThreadRequestProcessor {
         });
         let model_provider_filter_applied =
             model_providers.as_ref().is_some_and(|ids| !ids.is_empty());
+        let filters = ThreadListFilters {
+            git_branch,
+            update_window: codex_state::ThreadUpdateWindow {
+                since: updated_since,
+                before: updated_before,
+            },
+            creation_window: codex_state::ThreadTimeWindow {
+                since: created_since,
+                before: created_before,
+            },
+            account: self.local_history_account(current_account_only),
+            model_providers,
+            source_kinds,
+            archived: archived.unwrap_or(false),
+            section_id,
+            project_id,
+            cwd_filters,
+            search_term,
+            use_state_db_only,
+            relation_filter,
+            included_thread_ids,
+            excluded_thread_ids,
+        };
+        if matches!(delivery, ThreadListDelivery::SavedCount) {
+            let maximum = limit.map_or(usize::MAX, |n| n as usize);
+            let mut ids = HashSet::new();
+            let mut cursor = cursor;
+            let mut seen_cursors: HashSet<_> = cursor.iter().cloned().collect();
+            while ids.len() < maximum {
+                let page_size = (maximum - ids.len()).min(THREAD_LIST_MAX_LIMIT);
+                let (rows, next) = self
+                    .list_threads_common(
+                        page_size,
+                        cursor,
+                        store_sort_key,
+                        sort_direction,
+                        &filters,
+                    )
+                    .await?;
+                ids.extend(
+                    rows.into_iter()
+                        .filter(StoredThread::is_saved_root)
+                        .map(|row| row.thread_id),
+                );
+                let Some(next) = next else { break };
+                if next.is_empty() || !seen_cursors.insert(next.clone()) {
+                    return Err(internal_error(
+                        "thread listing returned an empty or repeated cursor",
+                    ));
+                }
+                cursor = Some(next);
+            }
+            return Ok(Some(ClientResponsePayload::ThreadListSavedCount(
+                ThreadSavedCountResponse {
+                    count: ids.len() as u64,
+                },
+            )));
+        }
         let (stored_threads, next_cursor) = self
             .list_threads_common(
                 requested_page_size,
                 cursor,
                 store_sort_key,
                 sort_direction,
-                ThreadListFilters {
-                    git_branch,
-                    update_window: codex_state::ThreadUpdateWindow {
-                        since: updated_since,
-                        before: updated_before,
-                    },
-                    creation_window: codex_state::ThreadTimeWindow {
-                        since: created_since,
-                        before: created_before,
-                    },
-                    account: self.local_history_account(current_account_only),
-                    model_providers,
-                    source_kinds,
-                    archived: archived.unwrap_or(false),
-                    section_id,
-                    project_id,
-                    cwd_filters,
-                    search_term,
-                    use_state_db_only,
-                    relation_filter,
-                    included_thread_ids,
-                    excluded_thread_ids,
-                },
+                &filters,
             )
             .await?;
-        if saved_ids_only {
+        if matches!(delivery, ThreadListDelivery::SavedIds) {
             return Ok(Some(ClientResponsePayload::ThreadListSavedIds(
                 saved_ids_page(
                     stored_threads.into_iter(),
@@ -3616,35 +3661,52 @@ impl ThreadRequestProcessor {
         } else {
             (None, None)
         };
-        let search = self.thread_store.search_threads_observed(
-            StoreSearchThreadsParams {
-                model_providers: model_providers.map(|ids| {
-                    provider_filter_with_legacy_rows(ids, &self.config.model_provider_id)
-                }),
-                git_branch,
-                update_window: codex_state::ThreadUpdateWindow {
-                    since: updated_since,
-                    before: updated_before,
-                },
-                creation_window: codex_state::ThreadTimeWindow {
-                    since: created_since,
-                    before: created_before,
-                },
-                include_attached_threads,
-                account,
-                page_size: requested_page_size,
-                cursor,
-                sort_key: store_sort_key,
-                sort_direction: match store_sort_direction {
-                    SortDirection::Asc => StoreSortDirection::Asc,
-                    SortDirection::Desc => StoreSortDirection::Desc,
-                },
-                allowed_sources,
-                source_kinds,
-                cwd_filters,
-                archived: archived.unwrap_or(false),
-                search_term,
+        let store_params = StoreSearchThreadsParams {
+            model_providers: model_providers
+                .map(|ids| provider_filter_with_legacy_rows(ids, &self.config.model_provider_id)),
+            git_branch,
+            update_window: codex_state::ThreadUpdateWindow {
+                since: updated_since,
+                before: updated_before,
             },
+            creation_window: codex_state::ThreadTimeWindow {
+                since: created_since,
+                before: created_before,
+            },
+            include_attached_threads,
+            account,
+            page_size: requested_page_size,
+            cursor,
+            sort_key: store_sort_key,
+            sort_direction: match store_sort_direction {
+                SortDirection::Asc => StoreSortDirection::Asc,
+                SortDirection::Desc => StoreSortDirection::Desc,
+            },
+            allowed_sources,
+            source_kinds,
+            cwd_filters,
+            archived: archived.unwrap_or(false),
+            search_term,
+        };
+        if matches!(delivery, ThreadSearchDelivery::SavedCount) {
+            let count = self
+                .thread_store
+                .count_saved_search_matches(
+                    store_params,
+                    limit.map_or(usize::MAX, |n| n as usize),
+                    Box::pin(cancellation.clone().cancelled_owned()),
+                )
+                .await;
+            if cancellation.is_cancelled() {
+                return Err(invalid_request("thread search cancelled"));
+            }
+            let count = count.map_err(thread_store_list_error)?;
+            return Ok(ClientResponsePayload::ThreadSearchSavedCount(
+                ThreadSavedCountResponse { count },
+            ));
+        }
+        let search = self.thread_store.search_threads_observed(
+            store_params,
             ThreadSearchObserver {
                 progress,
                 cancelled: Box::pin(cancellation.clone().cancelled_owned()),
@@ -7148,7 +7210,7 @@ impl ThreadRequestProcessor {
         cursor: Option<String>,
         sort_key: StoreThreadSortKey,
         sort_direction: SortDirection,
-        filters: ThreadListFilters,
+        filters: &ThreadListFilters,
     ) -> Result<(Vec<StoredThread>, Option<String>), JSONRPCErrorError> {
         let ThreadListFilters {
             git_branch,
@@ -7193,7 +7255,7 @@ impl ThreadRequestProcessor {
         let (allowed_sources_vec, source_kind_filter) = if parent_scoped && source_kinds.is_none() {
             (Vec::new(), None)
         } else {
-            compute_source_filters(source_kinds)
+            compute_source_filters(source_kinds.clone())
         };
         let allowed_sources = allowed_sources_vec.as_slice();
         let store_sort_direction = match sort_direction {
@@ -7207,8 +7269,8 @@ impl ThreadRequestProcessor {
                 .thread_store
                 .list_threads(StoreListThreadsParams {
                     git_branch: git_branch.clone(),
-                    update_window,
-                    creation_window,
+                    update_window: *update_window,
+                    creation_window: *creation_window,
                     page_size,
                     included_thread_ids: included_thread_ids.clone(),
                     cursor: cursor_obj.clone(),
@@ -7217,12 +7279,12 @@ impl ThreadRequestProcessor {
                     allowed_sources: allowed_sources.to_vec(),
                     model_providers: model_provider_filter.clone(),
                     cwd_filters: cwd_filters.clone(),
-                    archived,
+                    archived: *archived,
                     section: section_id.clone(),
                     project_id: project_id.clone(),
                     search_term: search_term.clone(),
-                    use_state_db_only,
-                    relation_filter,
+                    use_state_db_only: *use_state_db_only,
+                    relation_filter: *relation_filter,
                 })
                 .await
                 .map_err(thread_store_list_error)?;
@@ -7231,7 +7293,7 @@ impl ThreadRequestProcessor {
             let mut original_paths = None;
             let mut filtered = Vec::with_capacity(page.items.len());
             for it in page.items {
-                if let Some(account) = &account
+                if let Some(account) = account
                     && !account
                         .includes(
                             &self.config.codex_home,
@@ -7306,21 +7368,8 @@ fn saved_ids_page(
     next_cursor: Option<String>,
     model_provider_filter_applied: bool,
 ) -> ThreadSavedIdsResponse {
-    use codex_protocol::protocol::SessionSource;
-
     let ids = threads
-        .filter(|thread| {
-            thread.parent_thread_id.is_none()
-                && thread.attached_to_thread_id.is_none()
-                && matches!(
-                    thread.source,
-                    SessionSource::Cli
-                        | SessionSource::VSCode
-                        | SessionSource::Exec
-                        | SessionSource::Mcp
-                        | SessionSource::Custom(_)
-                )
-        })
+        .filter(StoredThread::is_saved_root)
         .map(|thread| thread.thread_id.to_string())
         .collect();
     ThreadSavedIdsResponse {
