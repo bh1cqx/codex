@@ -118,6 +118,13 @@ async function verify(browser, touch) {
     if (!touch) assert(await pane.evaluate(el => el === document.activeElement));
     await query.press("Enter");
     assert(await pane.evaluate(el => el.scrollTop > el.clientHeight));
+    await panel.getByRole("checkbox", { name: "One match per record" }).check();
+    await query.fill("orchard");
+    assert.equal(await counter.textContent(), `1 of ${middleRecords.length} records in preview`);
+    const sourceLines = text.split("\n");
+    const matchingRecords = middleRecords.map(index => sourceLines[index] + "\n").join("");
+    const recordsButton = panel.getByRole("button", { name: "Download matching records in preview" });
+    await download(page, () => act(recordsButton), "readings-preview-matches.jsonl", matchingRecords);
     await act(page.locator("#file-preview-find-close"));
     await act(next);
     await showPage(2 * initial, 3 * initial);
@@ -134,9 +141,7 @@ async function verify(browser, touch) {
     await act(page.locator("#file-preview-find"));
     await query.fill("orchard");
     const matchingLines = panel.getByRole("button", { name: "Download matching lines in preview", exact: true });
-    const sourceLines = text.split("\n");
-    await download(page, () => act(matchingLines), "readings.jsonl-preview-matches.txt",
-      middleRecords.map(index => sourceLines[index] + "\n").join(""));
+    await download(page, () => act(matchingLines), "readings.jsonl-preview-matches.txt", matchingRecords);
     await act(page.locator("#file-preview-find-close"));
     await code.evaluate(el => {
       const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
