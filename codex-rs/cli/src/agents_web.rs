@@ -18,6 +18,7 @@ use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use codex_app_server_protocol::CommandExecutionApprovalKind;
+use codex_app_server_protocol::FsChangedNotification;
 use codex_app_server_protocol::McpServerElicitationRequestParams;
 use codex_app_server_protocol::RequestId;
 use codex_app_server_protocol::ServerRequestResolvedNotification;
@@ -1951,6 +1952,9 @@ async fn relay(
             }
             message = daemon.next() => match message.transpose()? {
                 Some(DaemonMessage::Text(text)) => {
+                    if (ballot.is_some() || approved.is_some()) && unrelated_restart_notification(&text, &tab) {
+                        continue;
+                    }
                     if let Some(round) = ballot.take().map(|(round, _)| round).or(approved.take()) {
                         retry_round = Some(round);
                     }
@@ -4039,6 +4043,10 @@ impl BrowserTab {
         }
     }
 
+    fn shows_goal(&self, thread_id: &str) -> bool {
+        self.goal_owner.as_deref() == Some(thread_id) && self.readable_thread(thread_id).is_some()
+    }
+
     fn goal_response(&mut self, text: &str) -> Option<String> {
         if self.goal_reads.is_empty() {
             return None;
@@ -4049,9 +4057,7 @@ impl BrowserTab {
         }
         let id = envelope.id?;
         let (owner, generation) = self.goal_reads.remove(&id)?;
-        let current = generation == self.selection_generation
-            && self.goal_owner.as_ref() == Some(&owner)
-            && self.readable_thread(&owner).is_some();
+        let current = generation == self.selection_generation && self.shows_goal(&owner);
         // Resolve obsolete reads without exposing an old objective or leaving a pending browser request.
         if !current {
             return Some(json!({"id":id,"result":{"goal":null}}).to_string());
@@ -4623,6 +4629,33 @@ fn workspace_routing_ready(params: &serde_json::Value) -> bool {
     params["reason"].as_str() == Some("workspaceRoutingReady")
 }
 
+// Only well-formed notifications with no relay work may leave a restart round untouched.
+fn unrelated_restart_notification(text: &str, tab: &BrowserTab) -> bool {
+    let Ok(envelope) = serde_json::from_str::<DaemonEnvelope<'_>>(text) else {
+        return false;
+    };
+    if envelope.id.is_some() {
+        return false;
+    }
+    match envelope.method {
+        Some("fs/changed") => {
+            serde_json::from_str::<WithParams<FsChangedNotification>>(text).is_ok()
+        }
+        Some("thread/goal/updated") => serde_json::from_str::<
+            WithParams<ThreadGoalUpdatedNotification>,
+        >(text)
+        .is_ok_and(|note| {
+            note.params.goal.thread_id == note.params.thread_id
+                && !tab.shows_goal(&note.params.thread_id)
+        }),
+        Some("thread/goal/cleared") => {
+            serde_json::from_str::<WithParams<ThreadGoalClearedNotification>>(text)
+                .is_ok_and(|note| !tab.shows_goal(&note.params.thread_id))
+        }
+        _ => false,
+    }
+}
+
 fn browser_daemon_message<'a>(
     text: &'a str,
     tab: &mut BrowserTab,
@@ -4733,10 +4766,7 @@ fn browser_daemon_message<'a>(
             let note = serde_json::from_str::<WithParams<ThreadGoalUpdatedNotification>>(text)
                 .ok()?
                 .params;
-            if note.goal.thread_id != note.thread_id
-                || tab.goal_owner.as_ref() != Some(&note.thread_id)
-                || tab.readable_thread(&note.thread_id).is_none()
-            {
+            if note.goal.thread_id != note.thread_id || !tab.shows_goal(&note.thread_id) {
                 return None;
             }
             let mut counts = goal_actions::wide_token_counts(&note.goal).peekable();
@@ -4752,9 +4782,7 @@ fn browser_daemon_message<'a>(
             let note = serde_json::from_str::<WithParams<ThreadGoalClearedNotification>>(text)
                 .ok()?
                 .params;
-            if tab.goal_owner.as_ref() != Some(&note.thread_id)
-                || tab.readable_thread(&note.thread_id).is_none()
-            {
+            if !tab.shows_goal(&note.thread_id) {
                 return None;
             }
         }
