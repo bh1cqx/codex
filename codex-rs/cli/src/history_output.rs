@@ -20,7 +20,7 @@ pub(super) struct HistoryOutputOptions {
     #[arg(long, conflicts_with = "jsonl")]
     pub(super) json: bool,
 
-    /// Write one JSON object per result as pages arrive.
+    /// Write one JSON value per result as pages arrive.
     #[arg(long)]
     pub(super) jsonl: bool,
 
@@ -97,7 +97,7 @@ pub(super) fn write_count(count: u64) -> io::Result<()> {
     finish_output(write_json_line(io::stdout().lock(), &count))
 }
 
-fn finish_output(result: io::Result<()>) -> io::Result<()> {
+pub(super) fn finish_output(result: io::Result<()>) -> io::Result<()> {
     match result {
         Err(error) if error.kind() == io::ErrorKind::BrokenPipe => Ok(()),
         result => result,
