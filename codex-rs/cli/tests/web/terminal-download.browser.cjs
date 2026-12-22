@@ -122,6 +122,9 @@ async function check(browser, width, height, touch) {
     }
     await save(() => touch ? hit(matching) : matching.press("Enter"),
       "terminal-1-matching-lines.txt", "End at start\n" + wrapped + "\nEND\npending\nEND\nend");
+    await hit(reader.getByRole("button", { name: "One match per line" }));
+    await hit(download);
+    await save(() => hit(matching), "terminal-1-matching-lines.txt", "End at start\n" + wrapped + "\nEND\npending\nEND\nend");
     await hit(reader.getByRole("button", { name: "Whole words" }));
     await hit(reader.getByRole("button", { name: "Match case" }));
     await hit(download);
@@ -154,7 +157,7 @@ async function check(browser, width, height, touch) {
     await all.press("Tab");
     await expect(menu).toBeHidden();
     await expect(reader).toBeVisible();
-    assert.equal(downloads.length, 6);
+    assert.equal(downloads.length, 7);
     assert.equal(await page.evaluate(() => window.clipboardWrites), 0);
     assert.deepEqual(writes, []);
     assert.deepEqual(errors, []);
