@@ -2328,6 +2328,45 @@ pub struct ThreadTurnsListIdsResponse {
     pub items_revision: Option<String>,
 }
 
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, JsonSchema, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export_to = "v2/")]
+pub struct ThreadTurnsCountByStatusParams {
+    pub thread_id: String,
+    /// Count at most this many matching attempts in the requested order.
+    #[ts(optional = nullable, type = "number | null")]
+    pub limit: Option<u64>,
+    #[ts(optional = nullable)]
+    pub sort_direction: Option<SortDirection>,
+    #[ts(optional = nullable)]
+    pub filter: Option<ThreadTurnErrorFilter>,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, Default, PartialEq, Eq, JsonSchema, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export_to = "v2/")]
+pub struct ThreadTurnsCountByStatusResponse {
+    #[ts(type = "number")]
+    pub completed: u64,
+    #[ts(type = "number")]
+    pub failed: u64,
+    #[ts(type = "number")]
+    pub interrupted: u64,
+    #[ts(type = "number")]
+    pub in_progress: u64,
+}
+
+impl ThreadTurnsCountByStatusResponse {
+    pub fn add_turn(&mut self, status: &TurnStatus) {
+        match status {
+            TurnStatus::Completed => self.completed += 1,
+            TurnStatus::Failed => self.failed += 1,
+            TurnStatus::Interrupted => self.interrupted += 1,
+            TurnStatus::InProgress => self.in_progress += 1,
+        }
+    }
+}
+
 #[derive(Serialize, Deserialize, Debug, Clone, Copy, Default, PartialEq, Eq, JsonSchema, TS)]
 #[serde(rename_all = "camelCase")]
 #[ts(export_to = "v2/")]
