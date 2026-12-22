@@ -1,4 +1,5 @@
 //! Shared provider discovery, selection, and resource validation for the local browser console.
+use crate::bottom_pane::StatusLineItem;
 use crate::statusline_provider::LOOKUP_TIMEOUT;
 use crate::statusline_provider::ProviderId;
 use crate::statusline_provider::ProviderSelection;
@@ -60,6 +61,32 @@ impl Settings {
             StatusLineSelection::Builtin(_) => None,
             StatusLineSelection::Mcp(id) => Some(id),
         })
+    }
+
+    fn status_line_items(&self) -> Result<Vec<StatusLineItem>, &'static str> {
+        let tui = &self.config["tui"];
+        let items: Vec<String> =
+            if let Some(rows) = tui.get("status_line_rows").filter(|value| !value.is_null()) {
+                Vec::<Vec<String>>::deserialize(rows)
+                    .map_err(
+                        |_| "tui.status_line_rows must be an array of arrays of status item names.",
+                    )?
+                    .into_iter()
+                    .flatten()
+                    .collect()
+            } else if let Some(items) = tui["status_line"].as_array() {
+                items
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .map(str::to_owned)
+                    .collect()
+            } else {
+                crate::chatwidget::DEFAULT_STATUS_LINE_ITEMS
+                    .iter()
+                    .map(|item| (*item).to_owned())
+                    .collect()
+            };
+        Ok(items.iter().filter_map(|item| item.parse().ok()).collect())
     }
 }
 
@@ -224,6 +251,10 @@ impl StatusLineClient {
         let Some(choice) = &selected else {
             return Ok(json!({"selected":null,"tree":null}));
         };
+        let items = match settings.status_line_items() {
+            Ok(items) => items,
+            Err(error) => return Ok(json!({"selected":selected,"tree":null,"error":error})),
+        };
         let provider = match self.resolve(thread, cwd, choice).await {
             Ok(provider) => provider,
             Err(_) => {
@@ -233,30 +264,6 @@ impl StatusLineClient {
             }
         };
         snapshot["app"] = json!({"cli_version":env!("CARGO_PKG_VERSION"),"ui_extensions_version":UI_EXTENSIONS_VERSION,"display_mode":"standard"});
-        let tui = &settings.config["tui"];
-        let items: Vec<String> = if let Some(rows) = tui["status_line_rows"].as_array() {
-            rows.iter()
-                .filter_map(Value::as_array)
-                .flatten()
-                .filter_map(Value::as_str)
-                .map(str::to_owned)
-                .collect()
-        } else if let Some(items) = tui["status_line"].as_array() {
-            items
-                .iter()
-                .filter_map(Value::as_str)
-                .map(str::to_owned)
-                .collect()
-        } else {
-            crate::chatwidget::DEFAULT_STATUS_LINE_ITEMS
-                .iter()
-                .map(|item| (*item).to_owned())
-                .collect()
-        };
-        let items: Vec<_> = items
-            .iter()
-            .filter_map(|s| s.parse::<crate::bottom_pane::StatusLineItem>().ok())
-            .collect();
         snapshot["config"] = json!({"statusline_items":items});
         if let Some(profile) = settings.config["profile"].as_str() {
             snapshot["config"]["profile"] = json!(profile);
@@ -285,5 +292,27 @@ impl StatusLineClient {
             }
         };
         Ok(json!({"selected":selected,"tree":tree}))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn malformed_web_status_groups_report_the_setting() {
+        for invalid in [
+            json!(42),
+            json!(["model"]),
+            json!([["model"], ["current-dir", 42]]),
+        ] {
+            let settings = Settings {
+                config: json!({"tui": {"status_line_rows": invalid, "status_line": ["model"]}}),
+            };
+            assert_eq!(
+                settings.status_line_items(),
+                Err("tui.status_line_rows must be an array of arrays of status item names.")
+            );
+        }
     }
 }
