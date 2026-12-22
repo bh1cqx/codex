@@ -49,7 +49,11 @@ async function verify(browser, phone, mode) {
   p.setDefaultTimeout(5000);
   const count = mode.startsWith("deep") ? 160 : 40;
   const turns = makeTurns(count);
-  if (mode === "reopen") turns[0].status = "inProgress";
+  const savedWriter = mode === "reopen" || mode === "writer-release";
+  if (savedWriter) {
+    turns[0].status = "inProgress";
+    await p.addInitScript((id) => sessionStorage.setItem(`codex-draft:${id}`, "Unsent reply"), main);
+  }
   const calls = [],
     writes = [];
   const delayedLookup = [
@@ -92,7 +96,7 @@ async function verify(browser, phone, mode) {
           nextCursor: null,
         });
       else if (method === "thread/resume" || method === "thread/read") {
-        if (mode === "reopen" && method === "thread/resume" && !visited) {
+        if (savedWriter && method === "thread/resume" && !visited) {
           socket.send(JSON.stringify({ id, error: { message: `thread ${main} already has an active writer` } }));
           return true;
         }
@@ -166,7 +170,7 @@ async function verify(browser, phone, mode) {
       recent = p.locator(`[data-item-id="answer-${count - 7}"]`);
     await recent.waitFor({ state: "attached" });
     const tid =
-      delayedLookup || ["old", "deep", "deep-latest", "legacy", "reopen"].includes(mode)
+      savedWriter || delayedLookup || ["old", "deep", "deep-latest", "legacy"].includes(mode)
         ? 8
         : 36;
     const anchor = p.locator(`[data-item-id="answer-${tid}"]`);
@@ -215,22 +219,28 @@ async function verify(browser, phone, mode) {
       );
     }
     const before = mode === "tail" ? 0 : await inset();
-    if (mode === "reopen") {
+    if (savedWriter) {
       const saved = p.locator("#messages").getByText("In progress when history was saved", { exact: true });
       await saved.waitFor({ state: "attached" });
       assert.equal(await p.locator("#thread-status .pill").innerText(), "Saved");
       assert(await p.locator("#turn-status").isHidden());
       assert(await p.locator("#stop").isHidden());
       assert(await p.locator("#message").isDisabled());
+      assert.equal(await p.locator("#message").inputValue(), "Unsent reply");
+      assert.match(await p.locator("#composer-status").textContent(), /Retrying automatically/);
+      assert(await p.locator("#notice").isVisible());
       turns[0].status = "completed";
       visited = true;
-      await p.getByRole("button", { name: "Reopen session" }).click();
-      await p.locator("#reopen-session").waitFor({ state: "hidden" });
+      if (mode === "reopen") await p.getByRole("button", { name: "Reopen session" }).click();
+      await p.locator("#reopen-session").waitFor({ state: "hidden", timeout: 15_000 });
       await p.waitForFunction(({ key, y }) => {
         const h = document.getElementById("history"), item = h.querySelector(`[data-item-id="${key}"]`);
         return item && Math.abs(item.getBoundingClientRect().top - h.getBoundingClientRect().top - y) <= 2;
       }, { key: `answer-${tid}`, y: before });
       assert(await p.locator("#message").isEnabled());
+      assert.equal(await p.locator("#message").inputValue(), "Unsent reply");
+      assert(await p.locator("#notice").isHidden());
+      assert(!calls.some(({ method }) => ["turn/start", "turn/steer", "thread/queue/add"].includes(method)));
       assert.equal(await saved.count(), 0);
       assert.deepEqual(writes, []);
       return;
@@ -582,6 +592,7 @@ async function verify(browser, phone, mode) {
         "list",
         "reconnect",
         "reopen",
+        "writer-release",
         "old",
         "deep",
         "deep-latest",
