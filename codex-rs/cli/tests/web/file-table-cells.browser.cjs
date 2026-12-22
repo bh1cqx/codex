@@ -1,4 +1,5 @@
 const assert = require("node:assert/strict");
+const { readFile } = require("node:fs/promises");
 const { chromium, webkit } = require("playwright");
 const { fixture, origin } = require("./row-actions.browser.cjs");
 
@@ -154,11 +155,21 @@ async function verify(browser, touch) {
     const find = page.locator("#file-preview-find"), query = page.locator("#file-preview-query");
     const count = page.locator("#file-preview-find-count");
     const column = panel.getByRole("combobox", { name: "Search column" });
+    const downloadRows = page.locator("#file-preview-find-download");
+    async function expectDownload(expected, limited = false) {
+      const label = "Download matching rows" + (limited ? " in preview" : "");
+      assert.equal(await downloadRows.textContent(), label);
+      const [file] = await Promise.all([page.waitForEvent("download"), hit(downloadRows)]);
+      assert.equal(file.suggestedFilename(), name.replace(".", limited ? "-preview-matches." : "-matches."));
+      assert.deepEqual(await readFile(await file.path()), Buffer.from(expected));
+    }
     const reads = limits.length;
     await hit(find);
+    assert(await downloadRows.isDisabled());
     await query.fill("coast");
     assert.equal(await column.inputValue(), "");
     assert.equal(await count.textContent(), "1 of 3 · B2");
+    await expectDownload(rows[1].join(sep) + "\r\n" + rows[5].join(sep) + "\r\n");
     await expectLink("B2");
     await query.press("Enter");
     assert.equal(await count.textContent(), "2 of 3 · AA6");
@@ -212,6 +223,7 @@ async function verify(browser, touch) {
     }
     await query.fill("no such field");
     assert.equal(await count.textContent(), "No matches");
+    assert(await downloadRows.isDisabled());
     await expectLink("AD83", touch ? undefined : "Shift+Tab");
     await query.fill("coast");
     if (!touch) await tabTo(column, "Tab");
@@ -221,6 +233,7 @@ async function verify(browser, touch) {
     }));
     await column.selectOption({ label: "Column AA" });
     assert.equal(await count.textContent(), "1 of 2 · AA6");
+    await expectDownload(rows[5].join(sep) + "\r\n");
     await query.press("Shift+Enter");
     assert.equal(await count.textContent(), "2 of 2 · AA6");
     await expectLink("AA6");
@@ -247,6 +260,7 @@ async function verify(browser, touch) {
     await page.locator("#file-preview-line-input").press("Escape");
     await hit(find);
     assert(await column.isHidden());
+    assert(await downloadRows.isHidden());
     await query.fill("coast");
     assert.equal(await count.textContent(), "1 of 3");
     await expectLink(null);
@@ -256,11 +270,14 @@ async function verify(browser, touch) {
     await page.reload();
     await pane.getByRole("table").waitFor();
     await hit(find);
-    await column.selectOption({ label: "Column B" });
     await query.fill("coast");
+    await expectDownload(`coast${sep}label\r\n`, true);
+    await column.selectOption({ label: "Column B" });
     assert.equal(await count.textContent(), "No matches in preview");
+    assert(await downloadRows.isDisabled());
     await hit(page.locator("#file-preview-find-more"));
     await count.getByText("1 of 1 · B2", { exact: true }).waitFor();
+    await expectDownload(text.slice(text.indexOf("\r\n") + 2));
     await expectLink("B2");
     text = "coast";
     watch.peer.send(JSON.stringify({ method: "web/filePreview/changed", params: { watchId: watch.id } }));
@@ -270,6 +287,7 @@ async function verify(browser, touch) {
     watch.peer.send(JSON.stringify({ method: "web/filePreview/changed", params: { watchId: watch.id } }));
     await count.getByText("1 of 1 · B1", { exact: true }).waitFor();
     assert.equal(await column.locator(":checked").textContent(), "Column B");
+    await expectDownload(text);
     await hit(panel.getByRole("button", { name: "Source", exact: true }));
     assert(await column.isHidden());
     assert.equal(await count.textContent(), "1 of 2");
@@ -371,6 +389,7 @@ async function verify(browser, touch) {
     await hit(find);
     await query.fill("last visible");
     assert.equal(await count.textContent(), "1 of 1 in preview · A500");
+    await expectDownload(record.replace("0", "last visible"), true);
     await expectLink("A500");
     await query.fill("omitted reading");
     assert.equal(await count.textContent(), "No matches in preview");
