@@ -29,7 +29,7 @@ fn status_header_uses_a_flat_item_list_and_defaults_hidden() {
 }
 
 #[test]
-fn status_line_rows_round_trip_without_changing_the_single_line_fallback() {
+fn legacy_web_status_line_rows_round_trip_independently_of_the_terminal_footer() {
     let config = r#"
 status_line = ["model"]
 status_line_rows = [["model-with-reasoning", "git-branch"], [], ["context-used"]]
