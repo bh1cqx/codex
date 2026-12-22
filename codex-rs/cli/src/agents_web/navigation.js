@@ -2602,6 +2602,14 @@ function longLiteralMatcher(query, caseSensitive, wholeWords) {
   };
 }
 
+export function lineStartOffsets(text) {
+  const starts = [0];
+  for (let newline = text.indexOf("\n"); newline >= 0; newline = text.indexOf("\n", newline + 1)) {
+    starts.push(newline + 1);
+  }
+  return starts;
+}
+
 export function literalSearchRanges(text, query, options, lineStarts) {
   const starts = [], ends = [];
   if (!query) return { starts, ends };

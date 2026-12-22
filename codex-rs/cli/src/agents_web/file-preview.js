@@ -5,6 +5,7 @@ import {
   compileLiteralSearch,
   downloadTextFile,
   isCompositionKey,
+  lineStartOffsets,
   literalSearchRanges,
   lowerBound,
   placeContextMenu,
@@ -1238,7 +1239,9 @@ export function installFilePreview({
     findDownload = $("find-download"),
     matchCase = $("find-case"),
     wholeWords = $("find-words"),
+    perLine = $("find-per-line"),
     findCount = $("find-count").appendChild(document.createTextNode(""));
+  const sourceSelector = ":scope > pre.preview-source:not([data-formatted])";
   const readFindSelection = installFindSelection(pane, find);
   let searchBody,
     matches = { starts: [], ends: [] },
@@ -1246,6 +1249,7 @@ export function installFilePreview({
     matchedCell;
 
   function syncFindScopes() {
+    perLine.parentElement.hidden = !pane.querySelector(sourceSelector);
     findJson.hidden = !pane.firstElementChild?.hasAttribute("data-formatted");
     if (findJson.hidden) findJson.value = "";
     const table = currentTable();
@@ -1292,7 +1296,9 @@ export function installFilePreview({
       updateLinkLabel();
     }
     const total = matches.starts.length;
-    const count = total ? `${matchIndex + 1} of ${total}` : "No matches";
+    const unit = matches.perLine ? (total === 1 ? " line" : " lines") : "";
+    const empty = matches.perLine ? "No matching lines" : "No matches";
+    const count = total ? `${matchIndex + 1} of ${total}${unit}` : empty;
     const where = source?.truncated || currentTable()?.limited ? " in preview" : "";
     const address = cell ? ` · ${cell}` : "";
     findCount.data = query.value ? count + where + address : "";
@@ -1312,13 +1318,21 @@ export function installFilePreview({
     findMore.hidden = !limit;
     if (limit) findMore.title = `Search up to ${byteSize(limit)}`;
     if (term) searchBody ??= previewSearchText(pane, Number(findColumn.value));
+    const perSourceLine = perLine.checked && !perLine.parentElement.hidden;
+    let lines;
+    if (term && perSourceLine) {
+      searchBody.lines ??= lineStartOffsets(searchBody.text);
+      lines = searchBody.lines;
+    }
     const options = { caseSensitive: matchCase.checked, wholeWords: wholeWords.checked };
     const { starts, ends } = term && findJson.value
       ? jsonSearchRanges(searchBody, findJson.value, term, options)
-      : literalSearchRanges(searchBody?.text ?? "", term, options);
+      : literalSearchRanges(searchBody?.text ?? "", term, options, lines);
     if (anchor !== undefined && previousText !== undefined)
       anchor = updatedTextOffset(previousText, searchBody.text, anchor);
-    matches = { starts, ends, query: term, anchor };
+    // Each matching line is represented by its first hit.
+    if (anchor !== undefined && lines) anchor = lines[lowerBound(lines, anchor + 1) - 1];
+    matches = { starts, ends, query: term, anchor, perLine: perSourceLine };
     if (anchor !== undefined) {
       // A longer query can start before the old match and still contain it.
       const index = lowerBound(ends, anchor + 1);
@@ -1356,6 +1370,7 @@ export function installFilePreview({
       query.value = "";
       matchCase.checked = false;
       wholeWords.checked = false;
+      perLine.checked = false;
       searchPreview(false);
       if (restoreFocus) find.focus({ preventScroll: true });
     }
@@ -1426,14 +1441,14 @@ export function installFilePreview({
     matchIndex = 0;
     searchPreview(true);
   };
-  query.oninput = wholeWords.onchange = matchCase.onchange = () => {
+  query.oninput = wholeWords.onchange = matchCase.onchange = perLine.onchange = () => {
     const anchor = relatedSearchQueries(matches.query, query.value, matchCase.checked)
       ? matches.starts[matchIndex] ?? matches.anchor
       : undefined;
     matchIndex = 0;
     searchPreview(true, anchor);
   };
-  wholeWords.onkeydown = matchCase.onkeydown = query.onkeydown = (event) => {
+  wholeWords.onkeydown = matchCase.onkeydown = perLine.onkeydown = query.onkeydown = (event) => {
     if (event.key !== "Enter" || isCompositionKey(event)) return;
     event.preventDefault();
     stepFind(event.shiftKey ? -1 : 1);
@@ -1893,7 +1908,6 @@ export function installFilePreview({
     }
   });
   linkButton.hidden = !copyLink;
-  const sourceSelector = ":scope > pre.preview-source:not([data-formatted])";
   const readLinkSelection = installFindSelection(pane, linkButton, null, {
     source: `${sourceSelector}, :scope > .preview-table`,
   });
