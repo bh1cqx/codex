@@ -2522,7 +2522,7 @@ export function sessionSearchPattern(
   );
 }
 
-// The visitor receives UTF-16 offsets and can return false to stop the search.
+// The visitor receives UTF-16 offsets and can return false to stop or a later offset to resume.
 export function compileLiteralSearch(
   query,
   { caseSensitive = false, wholeWords = false } = {},
@@ -2539,7 +2539,9 @@ export function compileLiteralSearch(
         const match = pattern.exec(text);
         if (!match) return;
         offset = pattern.lastIndex;
-        if (visit(match.index, offset) === false) return;
+        const next = visit(match.index, offset);
+        if (next === false) return;
+        if (typeof next === "number" && next > offset) offset = next;
       }
     };
   }
@@ -2574,7 +2576,8 @@ function longLiteralMatcher(query, caseSensitive, wholeWords) {
   return (text, visit) => {
     const positions = new Uint32Array(chars.length);
     let slot = 0, offset = 0, matched = 0;
-    for (const ch of text) {
+    while (offset < text.length) {
+      const ch = String.fromCodePoint(text.codePointAt(offset));
       positions[slot] = offset;
       slot = (slot + 1) % chars.length;
       offset += ch.length;
@@ -2590,7 +2593,9 @@ function longLiteralMatcher(query, caseSensitive, wholeWords) {
             continue;
           }
         }
-        if (visit(start, offset) === false) return;
+        const next = visit(start, offset);
+        if (next === false) return;
+        if (typeof next === "number" && next > offset) offset = next;
         matched = 0;
       }
     }
@@ -2601,7 +2606,8 @@ export function literalSearchRanges(text, query, options, lineStarts) {
   const starts = [], ends = [];
   if (!query) return { starts, ends };
   const search = compileLiteralSearch(query, options);
-  if (lineStarts) {
+  // A query can include the trailing newline of a line. Keep its word boundary local.
+  if (lineStarts && query.includes("\n")) {
     for (let line = 0; line < lineStarts.length; line++) {
       const from = lineStarts[line], to = lineStarts[line + 1] ?? text.length;
       search(text.slice(from, to), (start, end) => {
@@ -2614,6 +2620,7 @@ export function literalSearchRanges(text, query, options, lineStarts) {
     search(text, (start, end) => {
       starts.push(start);
       ends.push(end);
+      if (lineStarts) return lineStarts[lowerBound(lineStarts, end)] ?? text.length;
     });
   }
   return { starts, ends };
