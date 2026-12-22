@@ -140,7 +140,8 @@
   font: inherit;
 }
 #diff-find-lines,
-#diff-find-scope {
+#diff-find-scope,
+#file-preview-find-column {
   width: auto;
   max-width: 100%;
   color: var(--ink);
