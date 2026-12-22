@@ -1741,12 +1741,17 @@ pub struct ThreadListParams {
     #[experimental("thread/list.ancestorThreadId")]
     #[ts(optional = nullable)]
     pub ancestor_thread_id: Option<String>,
-    /// Return only persistent threads attached to this thread, including empty threads.
+    /// Return persistent threads attached to any of the given parents, including empty threads.
+    /// Accepts one parent ID or up to 100 parent IDs. An empty list matches no threads.
     /// Mutually exclusive with parentThreadId and ancestorThreadId.
     /// Omitting this filter keeps attached threads hidden from ordinary listings.
     #[experimental("thread/list.attachedToThreadId")]
-    #[ts(optional = nullable)]
-    pub attached_to_thread_id: Option<String>,
+    #[schemars(
+        default,
+        schema_with = "ThreadListAttachedParentFilter::nullable_schema"
+    )]
+    #[ts(optional = nullable, type = "string | Array<string> | null")]
+    pub attached_to_thread_id: Option<ThreadListAttachedParentFilter>,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, JsonSchema, TS)]
@@ -1821,6 +1826,28 @@ pub struct ThreadSearchParams {
 pub enum ThreadListCwdFilter {
     One(String),
     Many(Vec<String>),
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, JsonSchema)]
+#[serde(untagged)]
+pub enum ThreadListAttachedParentFilter {
+    One(String),
+    Many(Vec<String>),
+}
+
+#[cfg(test)]
+impl ThreadListAttachedParentFilter {
+    fn nullable_schema(
+        generator: &mut schemars::r#gen::SchemaGenerator,
+    ) -> schemars::schema::Schema {
+        let mut schema = Self::json_schema(generator).into_object();
+        schema
+            .subschemas()
+            .any_of
+            .get_or_insert_with(Vec::new)
+            .push(<()>::json_schema(generator));
+        schema.into()
+    }
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq, JsonSchema, TS)]
