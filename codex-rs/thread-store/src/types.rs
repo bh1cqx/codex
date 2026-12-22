@@ -365,7 +365,7 @@ pub enum SortDirection {
 }
 
 /// Parent relationship used to filter thread listings.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ThreadRelationFilter {
     /// Include attached threads alongside ordinary threads for search.
     IncludeAttached,
@@ -374,12 +374,12 @@ pub enum ThreadRelationFilter {
     /// Return every thread transitively descended from the given thread.
     DescendantsOf(ThreadId),
     /// Saved attached threads, independent of the spawned-agent graph.
-    AttachedThreadsOf(ThreadId),
+    AttachedThreadsOf(Vec<ThreadId>),
 }
 
 impl ThreadRelationFilter {
-    /// Whether the caller requested relatives of one particular thread.
-    pub fn is_parent_scoped(self) -> bool {
+    /// Whether the caller requested relatives of specific threads.
+    pub fn is_parent_scoped(&self) -> bool {
         match self {
             Self::IncludeAttached => false,
             Self::DirectChildrenOf(_) | Self::DescendantsOf(_) | Self::AttachedThreadsOf(_) => true,
