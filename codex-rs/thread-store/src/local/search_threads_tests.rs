@@ -100,7 +100,11 @@ async fn authoritative_search_rechecks_stale_compressed_discovery() {
         search_term: "needle".to_string(),
     };
     let mut matcher = codex_rollout::RolloutSnippetMatcher::new("needle");
-    let page = super::finish_search(
+    let mut page = crate::ThreadSearchPage {
+        items: Vec::new(),
+        next_cursor: None,
+    };
+    super::finish_search(
         super::SearchContext {
             store: &store,
             params: &params,
@@ -112,6 +116,7 @@ async fn authoritative_search_rechecks_stale_compressed_discovery() {
             matcher: &mut matcher,
         },
         std::collections::HashSet::from([path]),
+        super::SearchOutput::Page(&mut page),
     )
     .await
     .expect("finish search");

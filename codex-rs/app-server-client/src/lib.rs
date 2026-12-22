@@ -359,6 +359,7 @@ impl InProcessAppServerClient {
                                         | ClientRequest::UserVerificationVerify { .. }
                                         | ClientRequest::ThreadSearch { .. }
                                         | ClientRequest::ThreadSearchSavedIds { .. }
+                                        | ClientRequest::ThreadSearchSavedCount { .. }
                                         | ClientRequest::ThreadSearchStream { .. });
                                     let mut response_tx = response_tx;
                                     tokio::select! {
