@@ -1422,9 +1422,17 @@ function canLinkTurn() {
       ["online", "offline"].includes(client.historyAvailability(thread.id)),
   );
 }
+function turnIconButton(label, symbol, click) {
+  const action = button("", "turn-action", click);
+  action.title = label;
+  action.setAttribute("aria-label", label);
+  action.append(icon(symbol));
+  return action;
+}
+
 function turnSearchButton(turnId) {
   const owner = state.selectedId, account = state.catalogAccount;
-  const search = button("Search this turn", "", () => {
+  const search = turnIconButton("Search this turn", "search", () => {
     if (search.isConnected && state.selectedId === owner && state.catalogAccount === account)
       searchTurnMessages(turnId);
   });
@@ -1436,7 +1444,7 @@ function turnIdButton(id, available = canLinkTurn) {
   const owner = state.selectedId, account = state.catalogAccount;
   const current = () => action.isConnected && available() &&
     state.selectedId === owner && state.catalogAccount === account;
-  const action = button("Copy turn ID", "secondary", () => {
+  const action = turnIconButton("Copy turn ID", "copy-id", () => {
     if (current()) void copyText(id, "Turn ID copied", "Copy this turn ID", false, current);
   });
   return action;
@@ -1452,7 +1460,7 @@ function turnLinkButton(turnId) {
     state.mainId === main &&
     state.selectedId === owner &&
     canLinkTurn();
-  const action = button("", "turn-link", async () => {
+  const action = turnIconButton("Copy link to this turn", "link-icon", async () => {
     try {
       if (!current()) return;
       await client.requireUniqueTurn(owner, turnId);
@@ -1465,10 +1473,15 @@ function turnLinkButton(turnId) {
       );
     } catch (error) { if (current()) showError(error); }
   });
-  action.title = "Copy link to this turn";
-  action.setAttribute("aria-label", action.title);
-  action.append(icon("link-icon"));
   return action;
+}
+
+function turnActions(turn, canLink, canCopyId) {
+  const actions = el("span", "turn-actions");
+  if (canLink) actions.append(turnLinkButton(turn.id));
+  actions.append(turnSearchButton(turn.id));
+  if (canCopyId) actions.append(turnIdButton(turn[recordedTurnId] ?? turn.id));
+  return actions;
 }
 let copyAttempt = 0;
 function manualCopyField(text, multiline) {
@@ -10633,7 +10646,7 @@ function renderItem(
   questions,
   liveProse = false,
   checkpoint = false,
-  linkTurn = false,
+  showTurnActions = false,
 ) {
   if (["userMessage", "agentMessage", "plan"].includes(item.type)) {
     const user = item.type === "userMessage";
@@ -10701,7 +10714,7 @@ function renderItem(
       action.append(icon("rewind"));
       byline.prepend(action);
     }
-    if (linkTurn) byline.prepend(turnLinkButton(turn.id));
+    if (showTurnActions) byline.prepend(turnActions(turn, true, true));
     return article;
   }
   const command =
@@ -13576,10 +13589,7 @@ function renderRecap(
     fork.prepend(icon("fork-icon"));
     row.append(fork);
   }
-  if (turn.id) row.append(turnSearchButton(turn.id));
-  if (linkAccess && turn.id) row.append(turnIdButton(turn[recordedTurnId] ?? turn.id));
   const canLink = linkAccess && !repeatedTurn(turn) && validTurnLinkId(turn.id);
-  if (canLink) row.append(turnLinkButton(turn.id));
   if (canLink && linkAccess === "connected") {
     const main = state.mainId, owner = state.selectedId, account = state.catalogAccount;
     const action = button("Export this turn", "", () => {
@@ -13589,6 +13599,7 @@ function renderRecap(
     action.setAttribute("aria-haspopup", "dialog");
     row.append(action);
   }
+  if (turn.id) row.append(turnActions(turn, canLink, linkAccess));
   return row;
 }
 
@@ -14217,7 +14228,7 @@ function renderHistory(changedThread) {
       turn.status,
     );
     const canLink = turnLinkAccess && !repeatedTurn(turn) && validTurnLinkId(turn.id);
-    let needsLiveLink = canLink && !finished;
+    let actionsOnPrompt = false;
     let finalIndex, finalItem;
     let activities = [];
     function flush() {
@@ -14294,7 +14305,7 @@ function renderHistory(changedThread) {
         });
       } else {
         const asyncRows = questions.sources.get(item);
-        const linkPrompt = needsLiveLink && item.type === "userMessage";
+        const promptActions = canLink && !finished && !actionsOnPrompt && item.type === "userMessage";
         const liveProse =
           !finished &&
           turn.id === state.activeTurnId &&
@@ -14321,7 +14332,7 @@ function renderHistory(changedThread) {
               rows,
               liveProse,
               item === checkpoint,
-              linkPrompt,
+              promptActions,
             ),
         };
         if (item.type === "userMessage") {
@@ -14334,11 +14345,11 @@ function renderHistory(changedThread) {
             }
           };
         }
-        if (linkPrompt) {
-          needsLiveLink = false;
+        if (promptActions) {
+          actionsOnPrompt = true;
           entry.version = [
             item,
-            "turn-link",
+            "turn-actions",
             rows && JSON.stringify(rows),
           ];
         }
@@ -14432,22 +14443,11 @@ function renderHistory(changedThread) {
         version: turn.id,
         build: () => el("p", "turn-recap", savedProgressLabel),
       });
-    if (needsLiveLink)
+    if (turn.id && !actionsOnPrompt && (!finished || retryError || answersOnly)) {
       entries.push({
-        key: `turn-link/${turn.id}`,
-        version: turn.id,
-        build: () => turnLinkButton(turn.id),
-      });
-    if (turn.id && (!finished || retryError || answersOnly)) {
-      entries.push({
-        key: `turn-search/${turn.id}`,
-        version: turn.id,
-        build: () => turnSearchButton(turn.id),
-      });
-      if (turnLinkAccess) entries.push({
-        key: `turn-id/${turn.id}`,
-        version: turn.id,
-        build: () => turnIdButton(turn[recordedTurnId] ?? turn.id),
+        key: `turn-actions/${turn.id}`,
+        version: [turn.id, canLink, turnLinkAccess, turn[recordedTurnId]],
+        build: () => turnActions(turn, canLink, turnLinkAccess),
       });
     }
     if (finished && !retryError && !answersOnly) {
