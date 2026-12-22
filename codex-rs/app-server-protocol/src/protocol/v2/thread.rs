@@ -36,6 +36,7 @@ pub use codex_protocol::dynamic_tools::DynamicToolSpec;
 use codex_protocol::models::ResponseItem;
 use codex_protocol::openai_models::ReasoningEffort;
 use codex_protocol::protocol::ThreadGoalStatus as CoreThreadGoalStatus;
+pub use codex_protocol::protocol::ThreadSearchRole;
 use codex_protocol::protocol::TokenUsage as CoreTokenUsage;
 use codex_protocol::protocol::TokenUsageInfo as CoreTokenUsageInfo;
 use codex_utils_path_uri::LegacyAppPathString;
@@ -1806,6 +1807,10 @@ pub struct ThreadSearchParams {
     /// exactly matches one of these paths are returned.
     #[ts(optional = nullable, type = "string | Array<string> | null")]
     pub cwd: Option<ThreadListCwdFilter>,
+    /// Match only visible messages from this author.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub role: Option<ThreadSearchRole>,
     /// Required substring/full-text query. `thread/search/stream` limits this to 65,536
     /// UTF-8 bytes after trimming surrounding whitespace.
     pub search_term: String,
@@ -1898,6 +1903,10 @@ pub struct ThreadListResponse {
 #[serde(rename_all = "camelCase")]
 #[ts(export_to = "v2/")]
 pub struct ThreadSavedCountResponse {
+    /// True when the requested message author filter was applied.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[ts(optional, as = "Option<bool>")]
+    pub role_filter_applied: bool,
     #[ts(type = "number")]
     pub count: u64,
 }
@@ -1907,6 +1916,10 @@ pub struct ThreadSavedCountResponse {
 #[serde(rename_all = "camelCase")]
 #[ts(export_to = "v2/")]
 pub struct ThreadSavedIdsResponse {
+    /// True when the requested message author filter was applied.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[ts(optional, as = "Option<bool>")]
+    pub role_filter_applied: bool,
     /// True when this page applied the requested nonempty provider filter.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub model_provider_filter_applied: bool,
@@ -1928,6 +1941,10 @@ pub struct ThreadSearchResult {
 #[serde(rename_all = "camelCase")]
 #[ts(export_to = "v2/")]
 pub struct ThreadSearchResponse {
+    /// True when the requested message author filter was applied.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[ts(optional, as = "Option<bool>")]
+    pub role_filter_applied: bool,
     /// True when this page applied the requested nonempty provider filter.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub model_provider_filter_applied: bool,
@@ -1955,6 +1972,10 @@ pub struct ThreadSearchResponse {
 #[serde(rename_all = "camelCase")]
 #[ts(export_to = "v2/")]
 pub struct ThreadSearchPartialNotification {
+    /// True when the requested message author filter was applied.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[ts(optional, as = "Option<bool>")]
+    pub role_filter_applied: bool,
     pub request_id: RequestId,
     pub data: Vec<ThreadSearchResult>,
 }
@@ -1976,15 +1997,6 @@ pub struct ThreadSearchCancelParams {
 #[serde(rename_all = "camelCase")]
 #[ts(export_to = "v2/")]
 pub struct ThreadSearchCancelResponse {}
-
-/// Author of a visible conversation message.
-#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq, JsonSchema, TS)]
-#[serde(rename_all = "camelCase")]
-#[ts(export_to = "v2/")]
-pub enum ThreadSearchRole {
-    User,
-    Assistant,
-}
 
 /// Parameters for searching visible message occurrences within one saved thread.
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, JsonSchema, TS)]
