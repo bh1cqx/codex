@@ -44,8 +44,10 @@ use codex_model_provider_info::OLLAMA_OSS_PROVIDER_ID;
 use codex_model_provider_info::OPENAI_PROVIDER_ID;
 use codex_protocol::config_types::AutoCompactTokenLimitScope;
 use codex_protocol::config_types::ForcedLoginMethod;
+pub use codex_protocol::config_types::NotesToolConfig;
 use codex_protocol::config_types::Personality;
 use codex_protocol::config_types::ReasoningSummary;
+pub use codex_protocol::config_types::RecentNotes;
 use codex_protocol::config_types::SandboxMode;
 use codex_protocol::config_types::TrustLevel;
 use codex_protocol::config_types::Verbosity;
@@ -735,28 +737,6 @@ pub struct ToolsToml {
     /// Expose History tools and request history ingestion.
     pub history: Option<bool>,
     pub notes: Option<NotesToolConfig>,
-}
-
-#[derive(Serialize, Deserialize, Debug, Clone, Copy, Default, PartialEq, Eq, JsonSchema)]
-#[schemars(deny_unknown_fields)]
-pub struct NotesToolConfig {
-    /// Expose Notes tools for reading and writing notes on demand.
-    pub enabled: Option<bool>,
-    /// What to preload when opening a window, independent of tool access.
-    /// If omitted, preload only when Notes tools are enabled.
-    pub recent: Option<RecentNotes>,
-}
-
-#[derive(Serialize, Deserialize, Debug, Clone, Copy, Default, PartialEq, Eq, JsonSchema)]
-#[serde(rename_all = "snake_case")]
-pub enum RecentNotes {
-    /// Skip the recent notes lookup.
-    #[default]
-    None,
-    /// List paths and metadata.
-    Names,
-    /// Include bounded note text where supported, otherwise list paths and metadata.
-    Content,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, Default, PartialEq, Eq, JsonSchema)]
