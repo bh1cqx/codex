@@ -25,6 +25,7 @@ import {
   isExecutingTool,
   toolOutcome,
   createAgentClient,
+  ACTIVE_WRITER_NOTICE,
   DEFAULT_HEADER,
   FONT_ROLES,
   RECENT_DIRECTORY_LIMIT,
@@ -395,6 +396,11 @@ const client = createAgentClient({
   },
   singleThreadId,
   filePreviewOnly,
+  retrySessionWriter: !fileWindow && !diffWindow,
+  beforeSavedHistoryReplaced() {
+    const saved = pendingReading?.saved ?? (!followingLatest && captureReadingPosition());
+    if (saved && readingOwner) pendingReading = { saved, owner: readingOwner };
+  },
   monitorHost: !diffWindow && !fileWindow,
   hostResourcesVisible,
   hostProcessRequest: () =>
@@ -17550,6 +17556,7 @@ function composerState() {
         : finePointer.matches && $("turn-status").hidden
           ? "Shift + Enter for a new line"
           : "";
+  if (client.waitingForWriter) hint = "Waiting for write access. Retrying automatically.";
   if (messageBox.readOnly) hint = "Sending…";
   else if (
     !readOnly &&
@@ -17752,11 +17759,8 @@ $("composer").onsubmit = async (event) => {
     composerState();
   }
 };
-$("reopen-session").onclick = (event) => busy(event.currentTarget, () => {
-  const saved = pendingReading?.saved ?? (!followingLatest && captureReadingPosition());
-  if (saved && readingOwner) pendingReading = { saved, owner: readingOwner };
-  return client.reopenSavedHistory();
-});
+$("reopen-session").onclick = (event) =>
+  busy(event.currentTarget, () => client.reopenSavedHistory());
 $("parent-session").onclick = (event) =>
   visitSessionOrigin(event.currentTarget, state.selectedId, "parent");
 $("stop").onclick = (event) =>
@@ -22932,7 +22936,9 @@ function render() {
   workspaceTerminal.setSessionCreationEnabled(online && !accountResetting && !draftScope.pending);
   $("saved-views").disabled = !online;
   $("refresh").disabled = !online || pendingButtons.has($("refresh"));
-  if (changedThread) $("notice").hidden = true;
+  if (changedThread || (lastError === ACTIVE_WRITER_NOTICE && state.error !== lastError &&
+      $("notice").querySelector("span").textContent === lastError))
+    $("notice").hidden = true;
   if (
     state.error &&
     state.error !== lastError &&
