@@ -696,6 +696,20 @@ impl StaticAsset {
 }
 
 static HTML_ASSETS: LazyLock<[StaticAsset; 4]> = LazyLock::new(|| {
+    // Let the browser fetch the entry's static dependencies while it downloads app.js.
+    let preloads = JS_MODULES
+        .iter()
+        .filter(|(path, _)| {
+            !matches!(
+                *path,
+                "/app.js" | "/diff-patch.js" | "/xterm.js" | "/xterm-fit.js" | "/xterm-search.js"
+            )
+        })
+        .map(|(path, _)| {
+            let url = &ASSET_MANIFEST.urls[*path];
+            format!(r#"<link rel="modulepreload" fetchpriority="low" href="{url}">"#)
+        })
+        .collect::<String>();
     let html = INDEX_HTML
         .replace("__CODEX_PINNED_SECTION_ID__", PINNED_THREAD_SECTION_ID)
         .replace("__CODEX_WEB_REVISION__", &UI_REVISION)
@@ -704,9 +718,9 @@ static HTML_ASSETS: LazyLock<[StaticAsset; 4]> = LazyLock::new(|| {
             &format!(r#"href="{}""#, ASSET_MANIFEST.urls["/style.css"]),
         )
         .replace(
-            r#"<script type="module" src="/app.js">"#,
+            r#"<script type="module" src="/app.js"></script>"#,
             &format!(
-                r#"<script>{BOOT_SCRIPT}</script><script type="importmap">{}</script><script id="browser-app" type="module" src="{}">"#,
+                r#"<script>{BOOT_SCRIPT}</script><script type="importmap">{}</script><script id="browser-app" type="module" src="{}"></script>{preloads}"#,
                 ASSET_MANIFEST.import_map, ASSET_MANIFEST.urls["/app.js"]
             ),
         );
