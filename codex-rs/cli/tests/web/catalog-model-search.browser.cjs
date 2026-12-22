@@ -31,7 +31,7 @@ async function verify(browser, width) {
     page.locator(`.session-row[data-thread-id="${threads[i].id}"]`);
   const query = page.locator("#query"),
     finder = page.locator("#navigator[open]");
-  const search = finder.getByRole("combobox"),
+  const search = finder.locator("#navigator-search"),
     hits = finder.locator(".navigator-option");
   const hit = (i) => hits.filter({ hasText: threads[i].name });
   const use = (node) => (phone ? node.tap() : node.click());
