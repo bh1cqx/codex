@@ -35,6 +35,7 @@ async fn list_sessions(
         server,
         &SavedSessionScope {
             created: Default::default(),
+            model_providers: &[],
             git_branch: None,
             sources: &[],
             archived,
@@ -238,6 +239,7 @@ async fn requested_sources_filter_each_page_before_the_limit() -> color_eyre::Re
         });
         let scope = SavedSessionScope {
             created: Default::default(),
+            model_providers: &[],
             git_branch: None,
             archived,
             cwds: &[],
@@ -324,6 +326,7 @@ async fn branch_filter_checks_each_page_on_servers_that_ignore_or_reject_it()
                 created: Default::default(),
                 archived: content,
                 cwds: &[],
+                model_providers: &[],
                 git_branch: Some(BRANCH),
                 range: SessionUpdateRange::default(),
                 sort: SavedSessionSort::Updated,
@@ -342,6 +345,126 @@ async fn branch_filter_checks_each_page_on_servers_that_ignore_or_reject_it()
             assert_eq!(rows[0].snippet.as_deref(), content.then_some("notes"));
             drop(server);
             task.await?;
+        }
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn unconfirmed_provider_pages_use_full_rows_before_applying_the_limit()
+-> color_eyre::Result<()> {
+    for content in [false, true] {
+        for (rejects_providers, rejects_empty_list) in [(false, false), (true, false), (true, true)]
+        {
+            if content && rejects_empty_list {
+                continue;
+            }
+            let (client, mut requests, _events) = CloudClient::channel(1);
+            let mut server = AppServerSession::new(
+                crate::backend_id::BackendId::new(),
+                AppServerClient::Cloud(client),
+                ThreadParamsMode::Remote,
+            );
+            let job = tokio::spawn(async move {
+                for step in 0..if rejects_empty_list { 3 } else { 4 } {
+                    let command = requests.recv().await.unwrap();
+                    let CloudOperation::Request(rpc) = command.operation else {
+                        panic!("expected a saved-session query")
+                    };
+                    let (providers, cursor) = match *rpc {
+                        ClientRequest::ThreadListSavedIds { params, .. }
+                            if !content && step == 0 =>
+                        {
+                            (params.model_providers, params.cursor)
+                        }
+                        ClientRequest::ThreadSearchSavedIds { params, .. }
+                            if content && step == 0 =>
+                        {
+                            (params.model_providers, params.cursor)
+                        }
+                        ClientRequest::ThreadList { params, .. } if !content && step > 0 => {
+                            (params.model_providers, params.cursor)
+                        }
+                        ClientRequest::ThreadSearch { params, .. } if content && step > 0 => {
+                            (params.model_providers, params.cursor)
+                        }
+                        request => panic!("unexpected {request:?}"),
+                    };
+                    let scoped = step < 2;
+                    let expected = if scoped {
+                        Some(vec!["Local".to_owned(), "hosted".to_owned()])
+                    } else if !content {
+                        Some(Vec::new())
+                    } else {
+                        None
+                    };
+                    assert_eq!(providers, expected);
+                    assert_eq!(cursor.as_deref(), (step == 3).then_some("next"));
+                    let reply =
+                        if (scoped && rejects_providers) || (rejects_empty_list && step == 2) {
+                            Err(JSONRPCErrorError {
+                                code: -32602,
+                                message: "unknown field `modelProviders`".to_owned(),
+                                data: None,
+                            })
+                        } else if step == 0 {
+                            Ok(json!({"ids":[thread_id(1)], "nextCursor":null}))
+                        } else {
+                            let rows = match step {
+                                // A legacy server's filtered page can omit its default-provider rows.
+                                1 => vec![(3, "hosted")],
+                                2 => vec![(1, "local"), (2, "Local")],
+                                _ => vec![(3, "hosted")],
+                            };
+                            let data: Vec<_> = rows
+                                .into_iter()
+                                .map(|(id, provider)| {
+                                    let mut thread = row(id, 9 - id as i64, json!("cli"));
+                                    thread["modelProvider"] = json!(provider);
+                                    if content {
+                                        json!({"thread":thread, "snippet":"needle"})
+                                    } else {
+                                        thread
+                                    }
+                                })
+                                .collect();
+                            Ok(json!({"data":data, "nextCursor":(step == 2).then_some("next")}))
+                        };
+                    command.response.send(Ok(reply)).unwrap();
+                }
+            });
+            let scope = SavedSessionScope {
+                model_providers: &["Local".into(), "hosted".into()],
+                git_branch: None,
+                archived: false,
+                cwds: &[],
+                range: Default::default(),
+                created: Default::default(),
+                sort: SavedSessionSort::Updated,
+                sort_direction: SortDirection::Desc,
+                sources: &[],
+            };
+            let query = if content {
+                SavedSessionQuery::Content("needle".into())
+            } else {
+                SavedSessionQuery::Titles(None)
+            };
+            let mut ids = super::CollectedSessionIds(Vec::new());
+            let result = read_session_pages(&mut server, &scope, &query, Some(2), &mut ids).await;
+            if rejects_empty_list {
+                assert_eq!(
+                    result.unwrap_err().to_string(),
+                    super::ALL_PROVIDERS_UNSUPPORTED
+                );
+                assert!(ids.0.is_empty());
+            } else {
+                result?;
+                assert_eq!(
+                    ids.0.iter().map(ToString::to_string).collect::<Vec<_>>(),
+                    [thread_id(2), thread_id(3)]
+                );
+            }
+            job.await?;
         }
     }
     Ok(())
@@ -394,6 +517,7 @@ async fn legacy_interactive_fallback_preserves_explicit_sources() -> color_eyre:
         }
         let scope = SavedSessionScope {
             created: Default::default(),
+            model_providers: &[],
             git_branch: None,
             archived: false,
             cwds: &[],
@@ -489,6 +613,7 @@ async fn creation_order_merges_split_sources_across_pages_after_filtering_update
             },
             archived: false,
             cwds: &[],
+            model_providers: &[],
             git_branch: None,
             sources: &[],
             sort: SavedSessionSort::Created,
@@ -595,6 +720,7 @@ async fn content_search_keeps_server_snippets_with_their_threads() -> color_eyre
             &mut server,
             &SavedSessionScope {
                 created: Default::default(),
+                model_providers: &[],
                 git_branch: None,
                 sources: &[],
                 archived,
@@ -919,6 +1045,7 @@ async fn repeated_directories_keep_one_order_and_limit_on_array_and_scalar_serve
             let scope = SavedSessionScope {
                 archived: true,
                 cwds: &dirs,
+                model_providers: &[],
                 git_branch: None,
                 range: Default::default(),
                 created: Default::default(),
@@ -1142,6 +1269,7 @@ async fn creation_and_update_ranges_check_every_page_of_older_catalogs() -> colo
             let scope = SavedSessionScope {
                 archived: content,
                 cwds: &[],
+                model_providers: &[],
                 git_branch: None,
                 range: SessionUpdateRange {
                     since: Some(5),
@@ -1415,6 +1543,7 @@ async fn compact_ids_validate_each_page_and_replay_only_an_identical_prefix()
             sources: &[],
             archived: false,
             cwds: &[],
+            model_providers: &[],
             git_branch: Some("field"),
             range: Default::default(),
             created: SessionUpdateRange {
@@ -1510,6 +1639,7 @@ async fn counting_restarts_without_double_counting_a_replayed_page() -> color_ey
             sources: &[SavedSessionSource::Interactive],
             archived: false,
             cwds: &[],
+            model_providers: &[],
             git_branch: None,
             range: SessionUpdateRange::default(),
             sort: SavedSessionSort::Updated,
@@ -1593,6 +1723,7 @@ async fn stopping_or_failing_the_visitor_leaves_later_pages_unread() -> color_ey
             &mut server,
             &SavedSessionScope {
                 created: Default::default(),
+                model_providers: &[],
                 git_branch: None,
                 sources: &[],
                 archived: false,
@@ -1675,6 +1806,7 @@ async fn only_buffered_output_restarts_after_a_late_source_rejection() -> color_
         });
         let scope = SavedSessionScope {
             created: Default::default(),
+            model_providers: &[],
             git_branch: None,
             sources: &[],
             archived: false,
