@@ -153,7 +153,7 @@ async fn run_search(
         model_provider_id: store.config.default_model_provider_id.clone(),
         generate_memories: false,
     };
-    let mut matcher = RolloutSnippetMatcher::new(search_term);
+    let mut matcher = RolloutSnippetMatcher::new(search_term).with_role(params.role);
     if observer.progress.is_some() {
         matcher
             .compile()

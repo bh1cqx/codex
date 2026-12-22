@@ -528,6 +528,9 @@ pub struct SearchThreadsParams {
     pub cwd_filters: Option<Vec<PathBuf>>,
     /// Whether archived threads should be searched instead of active threads.
     pub archived: bool,
+    /// Optional author of the visible messages to search.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub role: Option<ThreadSearchRole>,
     /// Visible thread content to search for.
     pub search_term: String,
 }

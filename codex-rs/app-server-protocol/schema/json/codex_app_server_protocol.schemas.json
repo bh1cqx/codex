@@ -27890,6 +27890,10 @@
           },
           "requestId": {
             "$ref": "#/definitions/v2/RequestId"
+          },
+          "roleFilterApplied": {
+            "description": "True when the requested message author filter was applied.",
+            "type": "boolean"
           }
         },
         "required": [
