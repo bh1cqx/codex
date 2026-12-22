@@ -236,6 +236,7 @@ pub enum SavedSessionSort {
 pub struct SavedSessionScope<'a> {
     pub archived: bool,
     pub cwds: &'a [String],
+    pub model_providers: &'a [String],
     pub git_branch: Option<&'a str>,
     pub range: SessionUpdateRange,
     pub created: HistoryTimeRange,
@@ -257,6 +258,7 @@ pub async fn run_saved_session_query(
     SavedSessionScope {
         archived,
         cwds: cwd.as_slice(),
+        model_providers: &[],
         git_branch: None,
         range,
         created: HistoryTimeRange::default(),
@@ -284,6 +286,7 @@ pub async fn visit_saved_sessions(
     SavedSessionScope {
         archived,
         cwds: cwd.as_slice(),
+        model_providers: &[],
         git_branch: None,
         range,
         created: HistoryTimeRange::default(),
@@ -710,6 +713,8 @@ async fn visit_id_pages(
                     || (scope.created.since.is_some() && rejects_field(&error, "createdSince"))
                     || (scope.created.before.is_some() && rejects_field(&error, "createdBefore"))
                     || (scope.git_branch.is_some() && rejects_field(&error, "gitBranch"))
+                    || (!scope.model_providers.is_empty()
+                        && rejects_field(&error, "modelProviders"))
                     || (!scope.cwds.is_empty() && rejects_field(&error, "cwd"))
                     || (scope.cwds.len() > 1 && rejects_cwd_array(&error))
                 {
@@ -718,6 +723,9 @@ async fn visit_id_pages(
                 return Err(error).wrap_err("Could not read saved session IDs.");
             }
         };
+        if !scope.model_providers.is_empty() && !page.model_provider_filter_applied {
+            return Ok(false);
+        }
         ensure!(
             page.ids.len() <= limit as usize,
             "The server returned more saved session IDs than requested."
@@ -785,7 +793,7 @@ fn list_params(
             SavedSessionSort::Created => ThreadSortKey::CreatedAt,
         }),
         sort_direction: Some(scope.sort_direction),
-        model_providers: Some(Vec::new()),
+        model_providers: Some(scope.model_providers.to_vec()),
         source_kinds: Some(kinds.to_vec()),
         archived: Some(scope.archived),
         section_id: None,
@@ -815,6 +823,8 @@ fn search_params(
         updated_since: scope.range.since,
         updated_before: scope.range.before,
         git_branch: scope.git_branch.map(str::to_owned),
+        model_providers: (!scope.model_providers.is_empty())
+            .then(|| scope.model_providers.to_vec()),
         sort_key: Some(match scope.sort {
             SavedSessionSort::Updated => ThreadSearchSortKey::UpdatedAt,
             SavedSessionSort::Created => ThreadSearchSortKey::CreatedAt,
@@ -846,6 +856,8 @@ fn drop_rejected_creation_bound(
     false
 }
 
+const ALL_PROVIDERS_UNSUPPORTED: &str = "The selected server cannot list sessions across all model providers (thread/list modelProviders).";
+
 struct SourcePages {
     kinds: Vec<ThreadSourceKind>,
     cursor: Option<String>,
@@ -859,6 +871,7 @@ struct SourcePages {
     skipped_since_match: usize,
     unscoped: bool,
     branch_rejected: bool,
+    all_providers: bool,
     missing_cwd_confirmation: bool,
     directory_members: Option<HashSet<String>>,
 }
@@ -878,6 +891,7 @@ impl SourcePages {
             skipped_since_match: 0,
             unscoped: false,
             branch_rejected: false,
+            all_providers: false,
             missing_cwd_confirmation: false,
             directory_members: None,
         }
@@ -892,6 +906,8 @@ impl SourcePages {
             self.unscoped = true;
         } else if scope.git_branch.is_some() && rejects_field(error, "gitBranch") {
             self.branch_rejected = true;
+        } else if !scope.model_providers.is_empty() && rejects_field(error, "modelProviders") {
+            self.all_providers = true;
         } else if rejects_range(error, self.request_range.since, self.request_range.before) {
             self.request_range = SessionUpdateRange::default();
         } else if !drop_rejected_creation_bound(
@@ -926,9 +942,14 @@ impl SourcePages {
                 created: self.request_created,
                 git_branch: scope.git_branch.filter(|_| !self.branch_rejected),
                 cwds: if self.unscoped { &[] } else { scope.cwds },
+                model_providers: if self.all_providers {
+                    &[]
+                } else {
+                    scope.model_providers
+                },
                 ..*scope
             };
-            let next = match query {
+            let (next, provider_filter_applied) = match query {
                 SavedSessionQuery::Titles(search) => {
                     let params = list_params(
                         &request_scope,
@@ -939,13 +960,16 @@ impl SourcePages {
                     );
                     let page = match server.thread_list_exact(params).await {
                         Err(error) if self.retry_without_filter(&error, &request_scope) => continue,
+                        Err(error) if rejects_field(&error, "modelProviders") => {
+                            return Err(error).wrap_err(ALL_PROVIDERS_UNSUPPORTED);
+                        }
                         result => result?,
                     };
                     self.missing_cwd_confirmation = self.unscoped;
                     self.creation_times_ms = page.creation_times_ms.unwrap_or_default();
                     self.rows
                         .extend(page.data.into_iter().map(|thread| (thread, None)));
-                    page.next_cursor
+                    (page.next_cursor, page.model_provider_filter_applied)
                 }
                 SavedSessionQuery::Content(term) => {
                     let params = search_params(
@@ -974,9 +998,16 @@ impl SourcePages {
                             .into_iter()
                             .map(|hit| (hit.thread, Some(hit.snippet))),
                     );
-                    page.next_cursor
+                    (page.next_cursor, page.model_provider_filter_applied)
                 }
             };
+            if !request_scope.model_providers.is_empty() && !provider_filter_applied {
+                // Older list filters can drop rows whose empty provider is reported as the default.
+                self.all_providers = true;
+                self.scan_full_pages = true;
+                self.rows.clear();
+                continue;
+            }
             if let Some(cursor) = &next {
                 ensure!(
                     !cursor.is_empty() && self.seen_cursors.insert(cursor.clone()),
@@ -998,6 +1029,12 @@ impl SourcePages {
                         .and_then(|git| git.branch.as_deref())
                         == Some(branch)
                 });
+                self.scan_full_pages |= self.rows.len() < count;
+            }
+            if !scope.model_providers.is_empty() {
+                let count = self.rows.len();
+                self.rows
+                    .retain(|(thread, _)| scope.model_providers.contains(&thread.model_provider));
                 self.scan_full_pages |= self.rows.len() < count;
             }
             if !scope.sources.is_empty() {
@@ -1061,6 +1098,7 @@ impl SourcePages {
                 &SavedSessionScope {
                     cwds: std::slice::from_ref(cwd),
                     git_branch: None,
+                    model_providers: &[],
                     ..*scope
                 },
                 &self.kinds,
@@ -1095,6 +1133,9 @@ async fn directory_members(
     let mut cursors = HashSet::new();
     loop {
         let page = match server.thread_list_exact(params.clone()).await {
+            Err(error) if rejects_field(&error, "modelProviders") => {
+                return Err(error).wrap_err(ALL_PROVIDERS_UNSUPPORTED);
+            }
             Err(error) if rejects_range(&error, params.updated_since, params.updated_before) => {
                 params.updated_since = None;
                 params.updated_before = None;
