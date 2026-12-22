@@ -15678,6 +15678,13 @@ class ThreadSearchPartialNotification(BaseModel):
     )
     data: list[ThreadSearchResult]
     request_id: Annotated[RequestId, Field(alias="requestId")]
+    role_filter_applied: Annotated[
+        bool | None,
+        Field(
+            alias="roleFilterApplied",
+            description="True when the requested message author filter was applied.",
+        ),
+    ] = None
 
 
 class ToolCardThreadTurnMetadataRecord(BaseModel):
