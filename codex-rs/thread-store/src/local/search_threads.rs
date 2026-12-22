@@ -1,4 +1,5 @@
 use std::collections::HashMap;
+use std::collections::HashSet;
 use std::path::Path;
 use std::path::PathBuf;
 
@@ -60,6 +61,51 @@ pub(super) async fn search_threads_observed(
     params: SearchThreadsParams,
     observer: ThreadSearchObserver,
 ) -> ThreadStoreResult<ThreadSearchPage> {
+    let mut page = ThreadSearchPage {
+        items: Vec::new(),
+        next_cursor: None,
+    };
+    run_search(store, params, observer, SearchOutput::Page(&mut page)).await?;
+    Ok(page)
+}
+
+pub(super) async fn count_saved_matches(
+    store: &LocalThreadStore,
+    params: SearchThreadsParams,
+    maximum: usize,
+    cancelled: futures::future::BoxFuture<'static, ()>,
+) -> ThreadStoreResult<u64> {
+    let mut ids = HashSet::new();
+    run_search(
+        store,
+        params,
+        ThreadSearchObserver {
+            progress: None,
+            cancelled,
+        },
+        SearchOutput::SavedCount {
+            ids: &mut ids,
+            maximum,
+        },
+    )
+    .await?;
+    Ok(ids.len() as u64)
+}
+
+enum SearchOutput<'a> {
+    Page(&'a mut ThreadSearchPage),
+    SavedCount {
+        ids: &'a mut HashSet<codex_protocol::ThreadId>,
+        maximum: usize,
+    },
+}
+
+async fn run_search(
+    store: &LocalThreadStore,
+    params: SearchThreadsParams,
+    observer: ThreadSearchObserver,
+    output: SearchOutput<'_>,
+) -> ThreadStoreResult<()> {
     let cancelled = observer.cancelled.shared();
     let search_term = params.search_term.as_str();
     if search_term.is_empty() {
@@ -90,11 +136,10 @@ pub(super) async fn search_threads_observed(
         SortDirection::Asc => codex_rollout::SortDirection::Asc,
         SortDirection::Desc => codex_rollout::SortDirection::Desc,
     };
-    if params.cwd_filters.as_ref().is_some_and(Vec::is_empty) {
-        return Ok(ThreadSearchPage {
-            items: Vec::new(),
-            next_cursor: None,
-        });
+    if params.cwd_filters.as_ref().is_some_and(Vec::is_empty)
+        || matches!(output, SearchOutput::SavedCount { maximum: 0, .. })
+    {
+        return Ok(());
     }
     let state_db = tokio::select! {
         biased;
@@ -205,7 +250,7 @@ pub(super) async fn search_threads_observed(
         () = cancelled => Err(search_cancelled()),
         result = finish_search(
             SearchContext { store, params: &params, state_db, rollout_config: &rollout_config, cursor,
-                sort_key, sort_direction, matcher: &mut matcher }, matching_rollouts,
+                sort_key, sort_direction, matcher: &mut matcher }, matching_rollouts, output,
         ) => result,
     }
 }
@@ -290,7 +335,8 @@ async fn search_state_page(
 async fn finish_search(
     context: SearchContext<'_, '_>,
     matching_rollouts: codex_rollout::RolloutSearchMatches,
-) -> ThreadStoreResult<ThreadSearchPage> {
+    mut output: SearchOutput<'_>,
+) -> ThreadStoreResult<()> {
     let SearchContext {
         store,
         params,
@@ -302,10 +348,7 @@ async fn finish_search(
         matcher,
     } = context;
     if matching_rollouts.is_empty() {
-        return Ok(ThreadSearchPage {
-            items: Vec::new(),
-            next_cursor: None,
-        });
+        return Ok(());
     }
     let mut matching_items = Vec::new();
     let mut page_cursor = cursor;
@@ -400,11 +443,35 @@ async fn finish_search(
             }
             // Discovery can decode an archive, but its earlier match is not authoritative:
             // the archive or the catalog-selected rollout can change before this page is built.
-            let snippet = verified_snippet(matcher, &item.path).await?;
-            let Some(snippet) = snippet else { continue };
-            matching_items.push(ThreadSearchItem { item, snippet });
-            if matching_items.len() > params.page_size {
-                break;
+            match &mut output {
+                SearchOutput::Page(_) => {
+                    let Some(snippet) = verified_snippet(matcher, &item.path).await? else {
+                        continue;
+                    };
+                    matching_items.push(ThreadSearchItem { item, snippet });
+                    if matching_items.len() > params.page_size {
+                        break;
+                    }
+                }
+                SearchOutput::SavedCount { ids, maximum } => {
+                    if ignore_missing_rollout(matcher.contains_match(&item.path).await)?
+                        && crate::types::is_saved_root(
+                            item.source
+                                .as_ref()
+                                .unwrap_or(&codex_protocol::protocol::SessionSource::Unknown),
+                            item.parent_thread_id,
+                            item.attached_to_thread_id,
+                        )
+                        && let Some(id) = item
+                            .thread_id
+                            .or_else(|| codex_rollout::thread_id_from_rollout_path(&item.path))
+                    {
+                        ids.insert(id);
+                        if ids.len() >= *maximum {
+                            return Ok(());
+                        }
+                    }
+                }
             }
         }
         page_cursor = page.next_cursor;
@@ -416,6 +483,9 @@ async fn finish_search(
         }
     }
 
+    let SearchOutput::Page(page) = output else {
+        return Ok(());
+    };
     let more_matches_available = matching_items.len() > params.page_size;
     matching_items.truncate(params.page_size);
     let next_cursor = if more_matches_available {
@@ -436,16 +506,21 @@ async fn finish_search(
     let items =
         materialize_search_results(store, state_db.as_deref(), params.archived, matching_items)
             .await;
-    Ok(ThreadSearchPage { items, next_cursor })
+    *page = ThreadSearchPage { items, next_cursor };
+    Ok(())
 }
 
 async fn verified_snippet(
     matcher: &mut RolloutSnippetMatcher<'_>,
     path: &Path,
 ) -> ThreadStoreResult<Option<String>> {
-    match matcher.first_match(path).await {
-        Ok(snippet) => Ok(snippet),
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(None),
+    ignore_missing_rollout(matcher.first_match(path).await)
+}
+
+fn ignore_missing_rollout<T: Default>(value: std::io::Result<T>) -> ThreadStoreResult<T> {
+    match value {
+        Ok(value) => Ok(value),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(T::default()),
         Err(err) => Err(ThreadStoreError::Internal {
             message: format!("failed to read rollout search match: {err}"),
         }),

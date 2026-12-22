@@ -20,6 +20,7 @@ use codex_app_server_protocol::SortDirection;
 use codex_app_server_protocol::Thread;
 use codex_app_server_protocol::ThreadListCwdFilter;
 use codex_app_server_protocol::ThreadListParams;
+use codex_app_server_protocol::ThreadSavedCountResponse;
 use codex_app_server_protocol::ThreadSavedIdsResponse;
 use codex_app_server_protocol::ThreadSearchParams;
 use codex_app_server_protocol::ThreadSearchResponse;
@@ -389,6 +390,10 @@ impl SavedSessionScope<'_> {
 trait SessionOutput {
     fn write_row(&mut self, row: SavedSessionRow) -> io::Result<ControlFlow<()>>;
 
+    fn count_writer(&mut self) -> Option<&mut usize> {
+        None
+    }
+
     fn compact_id_writer(&mut self) -> Option<&mut dyn SessionIdOutput> {
         None
     }
@@ -514,6 +519,10 @@ impl SessionOutput for Vec<SavedSessionRow> {
 }
 
 impl SessionOutput for usize {
+    fn count_writer(&mut self) -> Option<&mut usize> {
+        Some(self)
+    }
+
     fn compact_id_writer(&mut self) -> Option<&mut dyn SessionIdOutput> {
         Some(self)
     }
@@ -556,7 +565,7 @@ async fn read_saved_sessions(
             );
         }
     }
-    if scope.range.is_empty() || scope.created.is_empty() {
+    if scope.range.is_empty() || scope.created.is_empty() || limit == Some(0) {
         return Ok(());
     }
     let mut cwds = Vec::with_capacity(scope.cwds.len());
@@ -604,6 +613,12 @@ async fn read_session_pages(
     } else {
         scope.sources.iter().map(|source| source.kind()).collect()
     };
+    if let Some(count) = output.count_writer()
+        && let Some(total) = native_saved_count(server, scope, query, &kinds, limit).await?
+    {
+        *count = total;
+        return Ok(());
+    }
     if let Some(ids) = output.compact_id_writer() {
         if visit_id_pages(server, scope, query, &kinds, maximum, ids).await? {
             return Ok(());
@@ -673,6 +688,66 @@ pub(super) fn compact_method_unavailable(error: &TypedRequestError) -> bool {
             .is_some_and(|captures| &captures[1] == method)
 }
 
+fn rejects_session_filter(
+    error: &color_eyre::Report,
+    scope: &SavedSessionScope<'_>,
+    kinds: &[ThreadSourceKind],
+) -> bool {
+    (kinds.contains(&ThreadSourceKind::Interactive) && rejects_interactive_source(error))
+        || rejects_range(error, scope.range.since, scope.range.before)
+        || (scope.created.since.is_some() && rejects_field(error, "createdSince"))
+        || (scope.created.before.is_some() && rejects_field(error, "createdBefore"))
+        || (scope.git_branch.is_some() && rejects_field(error, "gitBranch"))
+        || (!scope.model_providers.is_empty() && rejects_field(error, "modelProviders"))
+        || (!scope.cwds.is_empty() && rejects_field(error, "cwd"))
+        || (scope.cwds.len() > 1 && rejects_cwd_array(error))
+}
+
+async fn native_saved_count(
+    server: &mut AppServerSession,
+    scope: &SavedSessionScope<'_>,
+    query: &SavedSessionQuery,
+    kinds: &[ThreadSourceKind],
+    limit: Option<usize>,
+) -> Result<Option<usize>> {
+    // Counts accept a total cap. Larger client caps apply to the complete scalar response.
+    let wire_limit = limit.and_then(|limit| u32::try_from(limit).ok());
+    let request_id = server.next_request_id();
+    let request = match query {
+        SavedSessionQuery::Titles(title) => ClientRequest::ThreadListSavedCount {
+            request_id,
+            params: list_params(scope, kinds, title.clone(), None, wire_limit),
+        },
+        SavedSessionQuery::Content(term) => ClientRequest::ThreadSearchSavedCount {
+            request_id,
+            params: search_params(scope, kinds, term, None, wire_limit),
+        },
+    };
+    let response = match server
+        .request_handle()
+        .request_typed::<ThreadSavedCountResponse>(request)
+        .await
+    {
+        Ok(response) => response,
+        Err(error) if compact_method_unavailable(&error) => return Ok(None),
+        Err(error) => {
+            let error = color_eyre::Report::new(error);
+            if rejects_session_filter(&error, scope, kinds) {
+                return Ok(None);
+            }
+            return Err(error).wrap_err("Could not count saved sessions.");
+        }
+    };
+    ensure!(
+        wire_limit.is_none_or(|cap| response.count <= u64::from(cap)),
+        "The server counted more saved sessions than requested."
+    );
+    let total = limit.map_or(response.count, |cap| response.count.min(cap as u64));
+    Ok(Some(usize::try_from(total).wrap_err(
+        "Saved session count exceeds the supported range.",
+    )?))
+}
+
 /// Returns false when full rows are needed to apply the request on this peer.
 async fn visit_id_pages(
     server: &mut AppServerSession,
@@ -691,11 +766,11 @@ async fn visit_id_pages(
         let request = match query {
             SavedSessionQuery::Titles(title) => ClientRequest::ThreadListSavedIds {
                 request_id,
-                params: list_params(scope, kinds, title.clone(), cursor, limit),
+                params: list_params(scope, kinds, title.clone(), cursor, Some(limit)),
             },
             SavedSessionQuery::Content(term) => ClientRequest::ThreadSearchSavedIds {
                 request_id,
-                params: search_params(scope, kinds, term, cursor, limit),
+                params: search_params(scope, kinds, term, cursor, Some(limit)),
             },
         };
         let page = match server
@@ -707,17 +782,7 @@ async fn visit_id_pages(
             Err(error) if compact_method_unavailable(&error) => return Ok(false),
             Err(error) => {
                 let error = color_eyre::Report::new(error);
-                if (kinds.contains(&ThreadSourceKind::Interactive)
-                    && rejects_interactive_source(&error))
-                    || rejects_range(&error, scope.range.since, scope.range.before)
-                    || (scope.created.since.is_some() && rejects_field(&error, "createdSince"))
-                    || (scope.created.before.is_some() && rejects_field(&error, "createdBefore"))
-                    || (scope.git_branch.is_some() && rejects_field(&error, "gitBranch"))
-                    || (!scope.model_providers.is_empty()
-                        && rejects_field(&error, "modelProviders"))
-                    || (!scope.cwds.is_empty() && rejects_field(&error, "cwd"))
-                    || (scope.cwds.len() > 1 && rejects_cwd_array(&error))
-                {
+                if rejects_session_filter(&error, scope, kinds) {
                     return Ok(false);
                 }
                 return Err(error).wrap_err("Could not read saved session IDs.");
@@ -772,7 +837,7 @@ fn list_params(
     kinds: &[ThreadSourceKind],
     search_term: Option<String>,
     cursor: Option<String>,
-    limit: u32,
+    limit: Option<u32>,
 ) -> ThreadListParams {
     ThreadListParams {
         include_attached_threads: false,
@@ -782,7 +847,7 @@ fn list_params(
         attached_to_thread_id: None,
         originators: None,
         cursor,
-        limit: Some(limit),
+        limit,
         created_since: scope.created.since,
         created_before: scope.created.before,
         updated_since: scope.range.since,
@@ -811,13 +876,13 @@ fn search_params(
     kinds: &[ThreadSourceKind],
     term: &str,
     cursor: Option<String>,
-    limit: u32,
+    limit: Option<u32>,
 ) -> ThreadSearchParams {
     ThreadSearchParams {
         include_attached_threads: false,
         current_account_only: false,
         cursor,
-        limit: Some(limit),
+        limit,
         created_since: scope.created.since,
         created_before: scope.created.before,
         updated_since: scope.range.since,
@@ -956,7 +1021,7 @@ impl SourcePages {
                         &self.kinds,
                         search.clone(),
                         self.cursor.clone(),
-                        limit,
+                        Some(limit),
                     );
                     let page = match server.thread_list_exact(params).await {
                         Err(error) if self.retry_without_filter(&error, &request_scope) => continue,
@@ -977,7 +1042,7 @@ impl SourcePages {
                         &self.kinds,
                         term,
                         self.cursor.clone(),
-                        limit,
+                        Some(limit),
                     );
                     let page = match search_page(server, params).await {
                         Err(error) if self.retry_without_filter(&error, &request_scope) => continue,
@@ -1104,7 +1169,7 @@ impl SourcePages {
                 &self.kinds,
                 None,
                 None,
-                100,
+                Some(100),
             );
             let (members, complete) = directory_members(server, scope, params, &ids).await?;
             found.extend(members);
