@@ -59,6 +59,7 @@ use std::collections::HashMap;
 use std::fs;
 use std::fs::FileTimes;
 use std::fs::OpenOptions;
+use std::io::Write;
 use std::path::Path;
 use tempfile::TempDir;
 use tokio::time::timeout;
@@ -1135,6 +1136,7 @@ async fn thread_search_returns_content_matches() -> Result<()> {
             sort_direction: None,
             source_kinds: None,
             archived: None,
+            role: None,
             search_term: "needle".to_string(),
         })
         .await?;
@@ -1199,6 +1201,7 @@ async fn thread_search_returns_content_matches() -> Result<()> {
             sort_direction: None,
             source_kinds: None,
             archived: None,
+            role: None,
             search_term: "needle".to_string(),
         })
         .await?;
@@ -1277,6 +1280,7 @@ async fn thread_search_acknowledges_scoped_content_pages() -> Result<()> {
         cwd: Some(ThreadListCwdFilter::One(
             selected.to_string_lossy().into_owned(),
         )),
+        role: None,
         search_term: "multiple folders".to_owned(),
     };
     for (index, more) in [(2, true), (0, false)] {
@@ -1332,6 +1336,7 @@ async fn thread_search_matches_json_escaped_content() -> Result<()> {
             sort_direction: None,
             source_kinds: None,
             archived: None,
+            role: None,
             search_term: search_term.to_string(),
         })
         .await?;
@@ -1502,6 +1507,98 @@ async fn saved_session_pages_filter_by_reported_provider_before_limit() -> Resul
 }
 
 #[tokio::test]
+async fn thread_search_filters_authors_before_snippets_ids_and_counts() -> Result<()> {
+    let home = TempDir::new()?;
+    create_minimal_config(home.path())?;
+    let prompt = create_fake_rollout(
+        home.path(),
+        "2025-01-02T10-00-00",
+        "2025-01-02T10:00:00Z",
+        "needle in a prompt",
+        None,
+        None,
+    )?;
+    let mixed = create_fake_rollout(
+        home.path(),
+        "2025-01-02T11-00-00",
+        "2025-01-02T11:00:00Z",
+        "needle in another prompt",
+        None,
+        None,
+    )?;
+    let reply = json!({
+        "timestamp": "2025-01-02T11:00:01Z",
+        "type": "event_msg",
+        "payload": {"type": "agent_message", "message": "needle in a reply"}
+    });
+    let path = rollout_path(home.path(), "2025-01-02T11-00-00", &mixed);
+    writeln!(OpenOptions::new().append(true).open(path)?, "{reply}")?;
+
+    let mut server = init_mcp(home.path()).await?;
+    for (role, term, expected) in [
+        (
+            None,
+            "needle",
+            vec![
+                (&mixed, "needle in another prompt"),
+                (&prompt, "needle in a prompt"),
+            ],
+        ),
+        (
+            Some("user"),
+            "needle",
+            vec![
+                (&mixed, "needle in another prompt"),
+                (&prompt, "needle in a prompt"),
+            ],
+        ),
+        (
+            Some("assistant"),
+            "needle",
+            vec![(&mixed, "needle in a reply")],
+        ),
+        (Some("assistant"), "prompt", vec![]),
+    ] {
+        let mut params = json!({"searchTerm": term, "sortDirection": "desc"});
+        if let Some(role) = role {
+            params["role"] = json!(role);
+        }
+        for method in [
+            "thread/search",
+            "thread/search/stream",
+            "thread/search/savedIds",
+            "thread/search/savedCount",
+        ] {
+            let request = server
+                .send_raw_request(method, Some(params.clone()))
+                .await?;
+            let page: Value = server.read_response(request).await?;
+            assert_eq!(
+                page.get("roleFilterApplied").and_then(Value::as_bool),
+                role.map(|_| true)
+            );
+            match method {
+                "thread/search/savedCount" => assert_eq!(page["count"], json!(expected.len())),
+                "thread/search/savedIds" => assert_eq!(
+                    page["ids"],
+                    json!(expected.iter().map(|(id, _)| id).collect::<Vec<_>>())
+                ),
+                _ => {
+                    let actual: ThreadSearchResponse = serde_json::from_value(page)?;
+                    let actual = actual
+                        .data
+                        .iter()
+                        .map(|row| (&row.thread.id, row.snippet.as_str()))
+                        .collect::<Vec<_>>();
+                    assert_eq!(actual, expected);
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+#[tokio::test]
 async fn thread_search_filters_by_source_kind() -> Result<()> {
     let codex_home = TempDir::new()?;
     create_minimal_config(codex_home.path())?;
@@ -1542,6 +1639,7 @@ async fn thread_search_filters_by_source_kind() -> Result<()> {
             sort_direction: None,
             source_kinds: Some(vec![ThreadSourceKind::Exec]),
             archived: None,
+            role: None,
             search_term: "needle".to_string(),
         })
         .await?;
@@ -2349,6 +2447,7 @@ async fn thread_list_reports_loaded_subagent_direct_input_capability() -> Result
             sort_direction: None,
             source_kinds: Some(vec![ThreadSourceKind::SubAgentThreadSpawn]),
             archived: None,
+            role: None,
             search_term: "Subagent".to_string(),
         })
         .await?;
