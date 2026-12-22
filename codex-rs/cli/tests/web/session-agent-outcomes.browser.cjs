@@ -14,7 +14,7 @@ async function check(browser, width, height, touch) {
   const row = n => entry(n).locator(":scope > .session-face > .session-row");
   const rowIssue = n => row(n).locator(".agent-row-issue");
   const finder = page.locator("#navigator");
-  const search = finder.getByRole("combobox");
+  const search = finder.locator("#navigator-search");
   const options = finder.locator(".navigator-option");
   async function find(term) {
     if (touch) await page.locator("#switch-session").tap();
