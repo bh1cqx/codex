@@ -394,6 +394,42 @@ async fn document_pins_its_stylesheet_and_module_graph() -> anyhow::Result<()> {
     let map: Value = serde_json::from_str(map)?;
     let imports = map["imports"].as_object().context("module imports")?;
     assert_eq!(imports.len(), JS_MODULES.len());
+    // Follow the ES module graph from the entry point, including multiline named imports.
+    let mut pending = vec!["/app.js"];
+    let mut startup = HashSet::new();
+    while let Some(path) = pending.pop() {
+        if !startup.insert(path) {
+            continue;
+        }
+        let (_, body) = JS_MODULES
+            .iter()
+            .find(|(name, _)| *name == path)
+            .context(path)?;
+        for name in body.lines().filter_map(|line| {
+            let (_, specifier) = line.rsplit_once(r#" from "./"#)?;
+            specifier.strip_suffix(r#"";"#)
+        }) {
+            let (path, _) = JS_MODULES
+                .iter()
+                .find(|(path, _)| path.strip_prefix('/') == Some(name))
+                .context("bundled dependency")?;
+            pending.push(path);
+        }
+    }
+    startup.remove("/app.js");
+    assert_eq!(
+        entry.matches(r#"<link rel="modulepreload" "#).count(),
+        startup.len()
+    );
+    for path in startup {
+        let url = &ASSET_MANIFEST.urls[path];
+        assert!(
+            entry.contains(&format!(
+                r#"<link rel="modulepreload" fetchpriority="low" href="{url}">"#
+            )),
+            "{path}"
+        );
+    }
     for (path, body) in JS_MODULES
         .iter()
         .copied()
