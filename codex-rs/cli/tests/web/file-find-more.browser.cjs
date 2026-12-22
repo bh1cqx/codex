@@ -2,6 +2,7 @@ const assert = require("node:assert/strict");
 const { chromium, webkit } = require("playwright");
 const { fixture, origin } = require("./row-actions.browser.cjs");
 const { checkTouchTargets } = require("./file-find.browser.cjs");
+const { download } = require("./file-preview.browser.cjs");
 
 const initial = 128 * 1024, maximum = 1024 * 1024;
 const passage = "The field team followed the marked trail.\n";
@@ -75,16 +76,23 @@ async function verify(browser, mobile) {
       await more.waitFor();
       await checkTouchTargets(form);
     }
-    await query.fill("Waypoint");
+    const matchingLines = form.getByRole("button", { name: "Download matching lines in preview", exact: true });
+    await query.fill("Way");
     await matchCase.check();
     await wholeWords.check();
     await perLine.check();
+    await counter.filter({ hasText: /^1 of 1 line in preview$/ }).waitFor();
+    assert(await matchingLines.isDisabled());
+    await query.fill("Waypoint");
     await counter.filter({ hasText: /^No matching lines in preview$/ }).waitFor();
     assert.deepEqual(reads, [initial]);
     if (mobile) {
       await page.setViewportSize({ width: 568, height: 320 });
       assert.equal(await form.evaluate(el => getComputedStyle(el).fontSize), "24px");
+      await query.fill("Station");
+      await counter.filter({ hasText: /^1 of 2 lines in preview$/ }).waitFor();
       await checkTouchTargets(form);
+      await query.fill("Waypoint");
       const visibleHeight = await pane.evaluate(el => {
         const rect = el.getBoundingClientRect();
         return Math.min(rect.bottom, innerHeight) - Math.max(rect.top, 0);
@@ -114,6 +122,8 @@ async function verify(browser, mobile) {
     assert.equal(await query.inputValue(), "Waypoint");
     assert(await matchCase.isChecked() && await wholeWords.isChecked() && await perLine.isChecked());
     assert(await more.isHidden() || await more.isDisabled());
+    await download(page, () => mobile ? matchingLines.tap() : matchingLines.press("Enter"), "boundary.txt-preview-matches.txt",
+      text.slice(text.lastIndexOf("\n", initial - 1) + 1, text.indexOf("\n", initial) + 1));
 
     if (mobile) await page.setViewportSize({ width: 320, height: 800 });
     await open("retry");
