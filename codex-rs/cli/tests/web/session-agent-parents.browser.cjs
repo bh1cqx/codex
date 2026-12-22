@@ -52,7 +52,7 @@ async function check(browser, width, touch) {
     await page.goto(origin + "/#token=test");
     await expect(page.locator('button[aria-controls="session-agent-children-' + older.id + '"]')).toHaveAttribute("aria-expanded", "false");
     if (touch) await page.locator("#switch-session").tap(); else await page.keyboard.press("Control+k");
-    const finder = page.locator("#navigator[open]"), input = finder.getByRole("combobox");
+    const finder = page.locator("#navigator[open]"), input = finder.locator("#navigator-search");
     const result = thread => finder.locator('.navigator-option[data-color-session="' + thread.id + '"]');
     const parent = thread => result(thread).locator(".option-agent-parent");
     await expect(parent(left)).toHaveText("Parent · " + first.name);
