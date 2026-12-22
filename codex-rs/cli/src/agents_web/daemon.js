@@ -163,6 +163,7 @@ const MAX_PREVIEW_SCANS = PREVIEW_WORKERS * 2;
 export const RECENT_DIRECTORY_LIMIT = 8;
 const HISTORY = { limit: 8, itemsView: "full", sortDirection: "desc" };
 const INITIAL_HISTORY = { ...HISTORY, limit: 1 };
+export const ACTIVE_WRITER_NOTICE = "Opened read-only. Another process has this session open.";
 const GOAL_STATUSES = new Set([
   "active",
   "paused",
@@ -1550,6 +1551,8 @@ export function createAgentClient({
   singleThreadId = null,
   initialSideId = null,
   filePreviewOnly = false,
+  retrySessionWriter = !filePreviewOnly,
+  beforeSavedHistoryReplaced,
   monitorHost = true,
   hostResourcesVisible = () => true,
   draftThreadIds,
@@ -1770,6 +1773,7 @@ export function createAgentClient({
   let receiptVersion = 0;
   const receiptReads = new Map();
   let frozenReceipt = false;
+  let writerRetry = null;
   let pendingRead = null;
   const catalogMarks = new Map();
   let holdUnread = false;
@@ -5993,6 +5997,7 @@ export function createAgentClient({
     } catch (error) {
       if (visit()) {
         subscription = null;
+        stopWriterRetry();
         frozenReceipt = false;
         state.thread = { ...state.thread, canAcceptDirectInput: false };
         changed();
@@ -7995,6 +8000,7 @@ export function createAgentClient({
   }
 
   function clearThread() {
+    stopWriterRetry();
     legacySearchAnchors.clear();
     legacySearchUnavailable = false;
     newThreadSelection = undefined;
@@ -8070,6 +8076,40 @@ export function createAgentClient({
     writableThread();
   }
 
+  function stopWriterRetry() {
+    if (writerRetry) clearTimeout(writerRetry.timer);
+    writerRetry = null;
+  }
+
+  function waitForWriter(id) {
+    stopWriterRetry();
+    const retry = (writerRetry = { delay: 4000, timer: null, attempt: null });
+    function poll() {
+      if (writerRetry !== retry) return;
+      if (globalThis.document?.hidden || state.loadingThread || originLookup || openingOrigin) {
+        retry.timer = setTimeout(poll, retry.delay);
+        return;
+      }
+      if (!frozenReceipt || historyAvailability(id) !== "online") {
+        stopWriterRetry();
+        return;
+      }
+      retry.attempt = attach(id, selection, socket, activeSideStorage, HISTORY, null, retry)
+        .catch((error) => {
+          if (writerRetry !== retry) return;
+          stopWriterRetry();
+          report(error);
+        })
+        .finally(() => {
+          if (writerRetry !== retry) return;
+          retry.attempt = null;
+          retry.delay = Math.min(30_000, retry.delay * 2);
+          retry.timer = setTimeout(poll, retry.delay);
+        });
+    }
+    retry.timer = setTimeout(poll, retry.delay);
+  }
+
   function attach(
     id,
     generation,
@@ -8077,6 +8117,7 @@ export function createAgentClient({
     sideStorage = null,
     history = INITIAL_HISTORY,
     fromOrigin = null,
+    writerProbe = null,
   ) {
     const account = catalogAccount;
     const reopening = !fromOrigin && frozenReceipt && hasLoadedHistory(id);
@@ -8123,13 +8164,12 @@ export function createAgentClient({
           });
         }
         if (!id || !current()) return;
-        function show(thread, page, readOnlyError = null) {
+        function show(thread, page, readOnlyNotice = null) {
           verify(thread);
-          if (
-            singleThreadId &&
-            archivedRoot &&
-            thread.path?.replaceAll("\\", "/").startsWith(archivedRoot)
-          ) {
+          const archivedPath = archivedRoot && thread.path?.replaceAll("\\", "/").startsWith(archivedRoot);
+          if (writerProbe && (thread.archived || thread.ephemeral || archivedPath))
+            throw new Error("This session is no longer available for writing.");
+          if (singleThreadId && archivedPath) {
             if (sideStorage)
               throw new Error("This side conversation was archived.");
             unavailable("This session was archived.", "archived");
@@ -8157,7 +8197,7 @@ export function createAgentClient({
             setMain(id);
             clearThread();
             state.selectedId = id;
-            subscription = readOnlyError ? null : id;
+            subscription = readOnlyNotice ? null : id;
             activeSideStorage = null;
             state.error = state.sessionUnavailable = null;
             fromOrigin.opened = true;
@@ -8167,21 +8207,26 @@ export function createAgentClient({
               }).catch(() => {});
           }
           if (reopening) {
+            if (writerProbe) {
+              beforeSavedHistoryReplaced?.();
+              generation = ++selection;
+            }
             const settings = openingSettings;
             clearThread();
             openingSettings = settings;
             state.error = null;
           }
-          if (readOnlyError) {
-            state.error = readOnlyError === `thread ${id} already has an active writer`
-              ? "Opened read-only. Another process has this session open."
-              : `Opened read-only. ${readOnlyError}`;
+          if (readOnlyNotice) {
+            state.error = readOnlyNotice;
             frozenReceipt = true;
+            if (readOnlyNotice === ACTIVE_WRITER_NOTICE && retrySessionWriter &&
+                !thread.ephemeral && !thread.archived && !archivedPath && canAcceptCatalogInput(thread))
+              waitForWriter(id);
           }
           state.thread = {
             ...thread,
-            ...(fromOrigin && {
-              canAcceptDirectInput: thread.canAcceptDirectInput === true,
+            ...((fromOrigin || readOnlyNotice) && {
+              canAcceptDirectInput: !readOnlyNotice && thread.canAcceptDirectInput === true,
             }),
             isPinned: threadIsPinned(thread),
           };
@@ -8196,7 +8241,7 @@ export function createAgentClient({
           }
           if (
             resumed &&
-            !readOnlyError &&
+            !readOnlyNotice &&
             !sideStorage &&
             (history === INITIAL_HISTORY || reopening)
           )
@@ -8207,7 +8252,7 @@ export function createAgentClient({
           state.turns = thread.historyMode === "legacy" ? markLegacyAttempts(recent, legacySearchAnchors) : recent;
           loadedHistoryAccount = account;
           if (thread.canAcceptDirectInput !== false) unconfirmed.delete(id);
-          state.activeTurnId = readOnlyError
+          state.activeTurnId = readOnlyNotice
             ? null
             : state.turns.findLast((turn) => turn.status === "inProgress")?.id ?? null;
           checkLegacyTail = !matchingBuilds && !olderCursor && thread.historyMode === "legacy" && legacyHasLiveTurn();
@@ -8323,6 +8368,11 @@ export function createAgentClient({
             unavailable("This session was archived.", "archived");
             return;
           }
+          const busyWriter = error.message === `thread ${id} already has an active writer`;
+          if (writerProbe && !writerProbe.refresh) {
+            if (busyWriter) return;
+            throw error;
+          }
           // A separate daemon may hold the writer lease while the saved transcript remains readable.
           receiptReads.delete(id);
           // Freeze the receipt before loading history so it cannot describe a later, unseen result.
@@ -8337,11 +8387,10 @@ export function createAgentClient({
           show(
             {
               ...sessionMetadata(metadata),
-              canAcceptDirectInput: false,
               readState: readReceipt(metadata.readState),
             },
             page,
-            error.message || "Live session access is unavailable.",
+            busyWriter ? ACTIVE_WRITER_NOTICE : `Opened read-only. ${error.message || "Live session access is unavailable."}`,
           );
         }
       })
@@ -8355,10 +8404,10 @@ export function createAgentClient({
         unavailable(error.message);
       })
       .finally(() => {
-        if (sameVisit() && (!fromOrigin || (current() && fromOrigin.opened))) {
-          state.loadingThread = false;
-          changed();
-        }
+        if (writerProbe && !writerProbe.refresh) return;
+        if (!sameVisit() || (fromOrigin && (!current() || !fromOrigin.opened))) return;
+        state.loadingThread = false;
+        changed();
       });
     return job;
   }
@@ -10591,6 +10640,7 @@ export function createAgentClient({
       previousAttachedId = unavailableParent = null;
       cancelOriginLookup();
       catalogAccount++;
+      stopWriterRetry();
       state.waitingForResponse = false;
       respondingTurnId = null;
       syncHostProcessPolling();
@@ -11309,6 +11359,7 @@ export function createAgentClient({
 
   function disconnected(peer) {
     if (peer !== socket) return;
+    stopWriterRetry();
     restartRound = undefined;
     deferredRestartRound = undefined;
     state.restartWaiting = "";
@@ -12284,10 +12335,19 @@ export function createAgentClient({
     get showingSavedHistory() {
       return frozenReceipt && hasLoadedHistory(state.selectedId);
     },
+    get waitingForWriter() {
+      return writerRetry !== null;
+    },
     reopenSavedHistory() {
       const id = state.selectedId;
       if (!frozenReceipt || historyAvailability(id) !== "online")
         throw new Error("Open a connected saved session first.");
+      if (writerRetry?.attempt) {
+        writerRetry.refresh = true;
+        return writerRetry.attempt;
+      }
+      stopWriterRetry();
+      beforeSavedHistoryReplaced?.();
       const generation = ++selection;
       state.loadingThread = true;
       changed();
