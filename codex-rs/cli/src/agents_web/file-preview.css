@@ -726,7 +726,7 @@ saved-image-loader:not([hidden]) {
     overflow-y: auto;
   }
   #file-preview-query {
-    flex-basis: 8ch;
+    flex-basis: 5ch;
   }
   #file-preview:has(#file-preview-find-form:not([hidden])) > :is(header, .file-preview-tools, #file-preview-notice) {
     padding-block: 0;
