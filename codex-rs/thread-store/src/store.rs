@@ -818,6 +818,20 @@ pub trait ThreadStore: Any + Send + Sync {
         })
     }
 
+    /// Count distinct saved root IDs in one search, stopping at the total cap.
+    fn count_saved_search_matches(
+        &self,
+        _params: SearchThreadsParams,
+        _maximum: usize,
+        _cancelled: BoxFuture<'static, ()>,
+    ) -> ThreadStoreFuture<'_, u64> {
+        Box::pin(async {
+            Err(ThreadStoreError::Unsupported {
+                operation: "thread/search/savedCount",
+            })
+        })
+    }
+
     /// Searches visible message occurrences within one paginated thread.
     fn search_thread_occurrences(
         &self,
