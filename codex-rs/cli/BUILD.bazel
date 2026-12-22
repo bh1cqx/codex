@@ -16,6 +16,10 @@ codex_rust_crate(
             "src/agents_web/*.js",
         ]),
     },
+    build_script_data = glob([
+        "src/agents_web/*.css",
+        "src/agents_web/*.js",
+    ]),
     crate_name = "codex_cli",
     extra_binaries = [
         "//codex-rs/bwrap:bwrap",
