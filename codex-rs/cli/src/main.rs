@@ -3339,6 +3339,10 @@ enabled = true
             "/field notes",
             "--cwd",
             "/linked notes",
+            "--model-provider",
+            "local",
+            "--model-provider",
+            "remote",
             "--git-branch",
             "feature/notes",
             "--created-since",
@@ -3369,6 +3373,9 @@ enabled = true
         assert!(MultitoolCli::try_parse_from(["codex", "sessions", "--json", "--jsonl"]).is_err());
         assert!(MultitoolCli::try_parse_from(["codex", "sessions", "--cwd", ""]).is_err());
         assert!(MultitoolCli::try_parse_from(["codex", "sessions", "--git-branch", ""]).is_err());
+        assert!(
+            MultitoolCli::try_parse_from(["codex", "sessions", "--model-provider", ""]).is_err()
+        );
         assert!(MultitoolCli::try_parse_from(["codex", "sessions", "--limit", "0"]).is_err());
         assert!(MultitoolCli::try_parse_from(["codex", "sessions", "--contains", " \t "]).is_err());
         assert!(
