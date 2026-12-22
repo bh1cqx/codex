@@ -363,7 +363,7 @@ pub(super) async fn validate_thread_for_paginated_reads(
     .await
 }
 
-async fn prepare_paginated_read(
+pub(super) async fn prepare_paginated_read(
     store: &LocalThreadStore,
     thread_id: ThreadId,
     include_archived: bool,
@@ -504,11 +504,8 @@ pub(super) fn serialize_cursor(
     .map_err(super::thread_history_error)
 }
 
-pub(super) fn stored_turn_row(
-    rollout: ThreadId,
-    row: sqlx::sqlite::SqliteRow,
-) -> ThreadStoreResult<StoredTurnRow> {
-    let status = match row.try_get::<String, _>("status")?.as_str() {
+pub(super) fn stored_status(name: &str) -> ThreadStoreResult<StoredTurnStatus> {
+    Ok(match name {
         "completed" => StoredTurnStatus::Completed,
         "interrupted" => StoredTurnStatus::Interrupted,
         "failed" => StoredTurnStatus::Failed,
@@ -518,7 +515,14 @@ pub(super) fn stored_turn_row(
                 message: format!("unknown stored turn status: {status}"),
             });
         }
-    };
+    })
+}
+
+pub(super) fn stored_turn_row(
+    rollout: ThreadId,
+    row: sqlx::sqlite::SqliteRow,
+) -> ThreadStoreResult<StoredTurnRow> {
+    let status = stored_status(&row.try_get::<String, _>("status")?)?;
     let error_json = row.try_get::<Option<String>, _>("error_json")?;
     let error = error_json
         .as_deref()

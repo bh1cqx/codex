@@ -57,6 +57,8 @@ use codex_app_server_protocol::ThreadSectionChangedNotification;
 use codex_app_server_protocol::ThreadSectionMoveParams;
 use codex_app_server_protocol::ThreadSectionMoveResponse;
 use codex_app_server_protocol::ThreadTurnStartRange;
+use codex_app_server_protocol::ThreadTurnsCountByStatusParams;
+use codex_app_server_protocol::ThreadTurnsCountByStatusResponse;
 use codex_app_server_protocol::ThreadTurnsListIdsParams;
 use codex_app_server_protocol::ThreadTurnsListIdsResponse;
 use codex_app_server_protocol::ThreadTurnsListTurn;
@@ -1147,6 +1149,132 @@ impl ThreadRequestProcessor {
             }
             .into(),
         ))
+    }
+
+    pub(crate) async fn thread_turns_count_by_status(
+        &self,
+        params: ThreadTurnsCountByStatusParams,
+    ) -> Result<Option<ClientResponsePayload>, JSONRPCErrorError> {
+        let thread_id = ThreadId::from_string(&params.thread_id)
+            .map_err(|err| invalid_request(format!("invalid thread id: {err}")))?;
+        let mode = self.turns_history_mode(thread_id).await?;
+        let sort = params.sort_direction.unwrap_or(SortDirection::Desc);
+        let filter = params.filter.unwrap_or_default();
+        let range = ThreadTurnStartRange {
+            since: filter.started_since,
+            before: filter.started_before,
+        };
+        let mut remaining = params.limit.unwrap_or(u64::MAX);
+        let first_page = remaining.min(THREAD_TURNS_MAX_LIMIT as u64) as u32;
+        let mut counts = ThreadTurnsCountByStatusResponse::default();
+        if remaining == 0 {
+            return Ok(Some(counts.into()));
+        }
+        if mode == ThreadHistoryMode::Paginated
+            && let Some(store) = self.local_store()
+        {
+            let direction = match sort {
+                SortDirection::Asc => StoreSortDirection::Asc,
+                SortDirection::Desc => StoreSortDirection::Desc,
+            };
+            let loaded = self.thread_manager.get_thread(thread_id).await.ok();
+            let counts = store
+                .count_turns_by_status(
+                    thread_id,
+                    direction,
+                    &filter,
+                    remaining,
+                    |(id, status)| async move {
+                        self.running_turn_for_read(
+                            thread_id,
+                            loaded.as_deref(),
+                            Some((&id, &status)),
+                        )
+                        .await
+                    },
+                )
+                .await
+                .map_err(paginated_history_list_error)?;
+            return Ok(Some(counts.into()));
+        }
+        let mut count = |turn: Turn| -> Result<bool, JSONRPCErrorError> {
+            if filter.matches(&turn.status, turn.started_at, turn.duration_ms) {
+                if turn.id.is_empty() {
+                    return Err(internal_error("empty saved turn ID"));
+                }
+                counts.add_turn(&turn.status);
+                remaining -= 1;
+            }
+            Ok(remaining == 0)
+        };
+        match mode {
+            ThreadHistoryMode::Legacy => {
+                let mut turns = self.legacy_turns_for_page(thread_id).await?;
+                if sort == SortDirection::Desc {
+                    turns.reverse();
+                }
+                for turn in turns {
+                    if count(turn)? {
+                        break;
+                    }
+                }
+            }
+            ThreadHistoryMode::Paginated => {
+                let mut cursor = None;
+                let mut revision = None;
+                let mut seen_cursors = HashSet::new();
+                let mut seen_ids = HashSet::new();
+                loop {
+                    let first = cursor.is_none();
+                    let page = self
+                        .paginated_thread_turns_page(
+                            thread_id,
+                            cursor,
+                            Some(if first {
+                                first_page
+                            } else {
+                                THREAD_TURNS_MAX_LIMIT as u32
+                            }),
+                            Some(sort),
+                            TurnItemsView::NotLoaded,
+                            TurnPageProjection {
+                                started_at_range: range,
+                                errors: TurnErrorProjection::Omit,
+                                ..Default::default()
+                            },
+                        )
+                        .await?;
+                    if first {
+                        revision = page.items_revision;
+                    } else if revision != page.items_revision {
+                        return Err(invalid_request(
+                            "Saved turns changed during the count. Try again.",
+                        ));
+                    }
+                    for row in page.data {
+                        if !seen_ids.insert(row.turn.id.clone()) {
+                            return Err(invalid_request(
+                                "Repeated saved turn during the count. Try again.",
+                            ));
+                        }
+                        if count(row.turn)? {
+                            return Ok(Some(counts.into()));
+                        }
+                    }
+                    let Some(next) = page.next_cursor else { break };
+                    if revision.is_none() {
+                        return Err(internal_error(
+                            "The store cannot verify a multi-page turn count without a history revision.",
+                        ));
+                    }
+                    if next.is_empty() || !seen_cursors.insert(next.clone()) {
+                        return Err(internal_error("invalid or repeated saved turn cursor"));
+                    }
+                    cursor = Some(next);
+                }
+            }
+        }
+        Ok(Some(counts.into()))
     }
 
     pub(crate) async fn thread_turns_messages(
@@ -3780,7 +3908,11 @@ impl ThreadRequestProcessor {
                 .any(|turn| turn.status == TurnStatus::InProgress)
         {
             let running = self
-                .running_turn_for_read(thread_id, loaded_thread.as_deref(), thread.turns.last())
+                .running_turn_for_read(
+                    thread_id,
+                    loaded_thread.as_deref(),
+                    thread.turns.last().map(|t| (t.id.as_str(), &t.status)),
+                )
                 .await;
             interrupt_other_turns(thread.turns.iter_mut(), running.as_deref());
         }
@@ -3791,11 +3923,11 @@ impl ThreadRequestProcessor {
         &self,
         thread_id: ThreadId,
         loaded: Option<&CodexThread>,
-        newest: Option<&Turn>,
+        newest: Option<(&str, &TurnStatus)>,
     ) -> Option<String> {
         if let Some(thread) = loaded {
             let current = thread.current_turn_id().await?;
-            if newest.is_some_and(|turn| turn.id == current) {
+            if newest.is_some_and(|(id, _)| id == current) {
                 return Some(current);
             }
             let state = self.thread_state_manager.thread_state(thread_id).await;
@@ -3806,14 +3938,14 @@ impl ThreadRequestProcessor {
                 .map(str::to_owned);
             return forwarded.or(Some(current));
         }
-        let turn = newest.filter(|turn| turn.status == TurnStatus::InProgress)?;
+        let (id, _) = newest.filter(|(_, status)| **status == TurnStatus::InProgress)?;
         let store = self.local_store()?;
-        match store.writer_may_own_turn(thread_id, turn.id.clone()).await {
+        match store.writer_may_own_turn(thread_id, id.to_owned()).await {
             Ok(false) => None,
-            Ok(true) => Some(turn.id.clone()),
+            Ok(true) => Some(id.to_owned()),
             Err(err) => {
                 warn!("could not verify the writer for {thread_id}: {err}");
-                Some(turn.id.clone())
+                Some(id.to_owned())
             }
         }
     }
@@ -4113,7 +4245,11 @@ impl ThreadRequestProcessor {
         let loaded_thread = self.thread_manager.get_thread(thread_uuid).await.ok();
         let mut turns = build_legacy_api_turns_from_rollout_items(&items);
         let running = self
-            .running_turn_for_read(thread_uuid, loaded_thread.as_deref(), turns.last())
+            .running_turn_for_read(
+                thread_uuid,
+                loaded_thread.as_deref(),
+                turns.last().map(|t| (t.id.as_str(), &t.status)),
+            )
             .await;
         let active_turn = if loaded_thread.is_some() {
             // Persisted history may not yet include the currently running turn. The
@@ -4403,7 +4539,11 @@ impl ThreadRequestProcessor {
                 page_newest
             };
             let running = self
-                .running_turn_for_read(thread_id, loaded.as_deref(), newest)
+                .running_turn_for_read(
+                    thread_id,
+                    loaded.as_deref(),
+                    newest.map(|t| (t.id.as_str(), &t.status)),
+                )
                 .await;
             interrupt_other_turns(
                 turns.iter_mut().map(|entry| &mut entry.turn),
@@ -7590,12 +7730,7 @@ fn stored_thread_items_to_entries(
 }
 
 fn stored_turn_to_api_turn(turn: StoredTurn, items_view: TurnItemsView) -> Turn {
-    let status = match turn.status {
-        StoredTurnStatus::Completed => TurnStatus::Completed,
-        StoredTurnStatus::Interrupted => TurnStatus::Interrupted,
-        StoredTurnStatus::Failed => TurnStatus::Failed,
-        StoredTurnStatus::InProgress => TurnStatus::InProgress,
-    };
+    let status = turn.status.into();
     let error = turn.error.map(|error| TurnError {
         misalignment: None,
         message: error.message,
