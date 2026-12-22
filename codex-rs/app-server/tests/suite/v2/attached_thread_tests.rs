@@ -174,6 +174,27 @@ async fn saved_attached_thread_upgrade_restart_and_delete(recovery: Recovery) ->
         .await?;
     let other_list: ThreadListResponse = mcp.read_response(id).await?;
     assert!(other_list.data.is_empty());
+    for (filter, expected) in [
+        (
+            json!({"attachedToThreadId": [other, parent, parent], "includedThreadIds": [&children[0], &other], "currentAccountOnly": true}),
+            vec![children[0].clone()],
+        ),
+        (json!({"attachedToThreadId": []}), vec![]),
+        (
+            json!({"attachedToThreadId": [parent], "archived": true}),
+            vec![],
+        ),
+    ] {
+        let request = mcp.send_raw_request("thread/list", Some(filter)).await?;
+        let page: ThreadListResponse = mcp.read_response(request).await?;
+        assert_eq!(
+            page.data
+                .into_iter()
+                .map(|thread| thread.id)
+                .collect::<Vec<_>>(),
+            expected
+        );
+    }
     let id = mcp
         .send_raw_request(
             "thread/resume",
@@ -373,6 +394,16 @@ async fn saved_attached_thread_rejects_conflicting_fork_and_discovery_filters() 
             "thread/list",
             json!({"attachedToThreadId": parent, "ancestorThreadId": parent}),
             "attachedToThreadId cannot be combined",
+        ),
+        (
+            "thread/list",
+            json!({"attachedToThreadId": [parent, "invalid"]}),
+            "invalid attached thread parent id",
+        ),
+        (
+            "thread/list",
+            json!({"attachedToThreadId": vec![&parent; 101]}),
+            "attachedToThreadId accepts at most 100 entries",
         ),
         (
             "thread/fork",
