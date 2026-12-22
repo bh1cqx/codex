@@ -528,6 +528,15 @@ pub enum ConversationTextRole {
     Assistant,
 }
 
+/// Author of a visible conversation message.
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq, JsonSchema, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export_to = "v2/")]
+pub enum ThreadSearchRole {
+    User,
+    Assistant,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct ConversationSpeechParams {
     pub text: String,
