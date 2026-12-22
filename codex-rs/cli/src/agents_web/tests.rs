@@ -3053,6 +3053,110 @@ async fn side_recent_discards_pending_results_after_an_account_change() -> anyho
 
 #[cfg(unix)]
 #[tokio::test]
+async fn side_recent_watches_only_verified_parents_in_the_current_account() -> anyhow::Result<()> {
+    let home = tempfile::tempdir()?;
+    let socket = home.path().join("catalog.sock");
+    let daemon = tokio::net::UnixListener::bind(&socket)?;
+    let web = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
+    let addr = web.local_addr()?;
+    let service = Arc::new(WebState::new(
+        &socket,
+        addr.port(),
+        TEST_TOKEN,
+        home.path(),
+        home.path(),
+    )?);
+    let changes = service.side_changes.clone();
+    tokio::spawn(axum::serve(web, routes(service)).into_future());
+    let accept =
+        || async { anyhow::Ok(tokio_tungstenite::accept_async(daemon.accept().await?.0).await?) };
+    let (mut browser, mut primary) = tokio::try_join!(tab(addr), accept())?;
+    let wire = |v: Value| DaemonMessage::text(v.to_string());
+    let reply = |req: &Value, result: Value| wire(json!({"id":req["id"],"result":result}));
+    let info = json!({"userAgent":"codex/0.180.0","codexHome":home.path()});
+    browser
+        .send(wire(json!({"id":1,"method":"initialize","params":{}})))
+        .await?;
+    let init = next(&mut primary).await?;
+    primary.send(reply(&init, info.clone())).await?;
+    assert_eq!(
+        next(&mut browser).await?["result"]["codexHome"],
+        info["codexHome"]
+    );
+
+    let [owner, hidden, selected] = std::array::from_fn(|_| ThreadId::new());
+    let notice = |id| json!({"method":"web/sideConversation/changed","params":{"threadId":id}});
+    let select = |id| {
+        wire(
+            json!({"id":id,"method":"thread/resume","params":{"threadId":selected,"excludeTurns":true}}),
+        )
+    };
+    let current = json!({"thread":{"id":selected,"cwd":home.path(),"ephemeral":false,"canAcceptDirectInput":true}});
+    browser.send(select(2)).await?;
+    let resume = next(&mut primary).await?;
+    primary.send(reply(&resume, current.clone())).await?;
+    assert_eq!(
+        next(&mut browser).await?["result"]["thread"]["id"],
+        selected.to_string()
+    );
+    browser.send(wire(json!({"id":3,"method":"web/sideConversation/recent","params":{"threadIds":[owner,hidden]}}))).await?;
+    let mut lookup = accept().await?;
+    let init = next(&mut lookup).await?;
+    lookup.send(reply(&init, info)).await?;
+    assert_eq!(next(&mut lookup).await?["method"], "initialized");
+    let owners = next(&mut lookup).await?;
+    assert_eq!(
+        owners["params"]["includedThreadIds"],
+        json!([owner, hidden])
+    );
+    assert_eq!(owners["params"]["currentAccountOnly"], true);
+
+    // The selected parent's notice follows both unverified changes on the same broadcast channel.
+    changes.send(hidden)?;
+    changes.send(owner)?;
+    changes.send(selected)?;
+    assert_eq!(next(&mut browser).await?, notice(selected));
+    let row = json!({"id":owner,"historyMode":"paginated","ephemeral":false,"path":home.path().join("owner.jsonl")});
+    let empty = json!({"data":[],"nextCursor":null});
+    lookup
+        .send(reply(&owners, json!({"data":[row],"nextCursor":null})))
+        .await?;
+    let remaining = next(&mut lookup).await?;
+    assert_eq!(remaining["params"]["includedThreadIds"], json!([hidden]));
+    lookup.send(reply(&remaining, empty.clone())).await?;
+    let recent = next(&mut lookup).await?;
+    assert_eq!(recent["params"]["attachedToThreadId"], json!([owner]));
+    lookup.send(reply(&recent, empty.clone())).await?;
+    let loaded = next(&mut lookup).await?;
+    assert_eq!(loaded["method"], "thread/loaded/list");
+    lookup.send(reply(&loaded, empty)).await?;
+    assert_eq!(
+        next(&mut browser).await?,
+        json!({"id":3,"result":{"chats":[]}})
+    );
+    assert_eq!(next(&mut browser).await?, notice(owner));
+
+    changes.send(hidden)?;
+    changes.send(owner)?;
+    changes.send(selected)?;
+    assert_eq!(next(&mut browser).await?, notice(owner));
+    assert_eq!(next(&mut browser).await?, notice(selected));
+    let switched = json!({"method":"account/updated","params":{"reason":"login"}});
+    primary.send(wire(switched.clone())).await?;
+    assert_eq!(next(&mut browser).await?, switched);
+    browser.send(select(4)).await?;
+    let resume = next(&mut primary).await?;
+    primary.send(reply(&resume, current)).await?;
+    assert_eq!(next(&mut browser).await?["id"], 4);
+    changes.send(owner)?;
+    changes.send(hidden)?;
+    changes.send(selected)?;
+    assert_eq!(next(&mut browser).await?, notice(selected));
+    Ok(())
+}
+
+#[cfg(unix)]
+#[tokio::test]
 async fn catalog_occurrence_checks_replace_older_reads_and_drop_changed_account_results()
 -> anyhow::Result<()> {
     let temp = tempfile::tempdir()?;
