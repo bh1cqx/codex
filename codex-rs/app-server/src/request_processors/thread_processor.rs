@@ -3447,6 +3447,8 @@ impl ThreadRequestProcessor {
             | StoreThreadSortKey::UpdatedAt
             | StoreThreadSortKey::RecencyAt => SortDirection::Desc,
         });
+        let model_provider_filter_applied =
+            model_providers.as_ref().is_some_and(|ids| !ids.is_empty());
         let (stored_threads, next_cursor) = self
             .list_threads_common(
                 requested_page_size,
@@ -3480,7 +3482,11 @@ impl ThreadRequestProcessor {
             .await?;
         if saved_ids_only {
             return Ok(Some(ClientResponsePayload::ThreadListSavedIds(
-                saved_ids_page(stored_threads.into_iter(), next_cursor),
+                saved_ids_page(
+                    stored_threads.into_iter(),
+                    next_cursor,
+                    model_provider_filter_applied,
+                ),
             )));
         }
         let backwards_cursor = stored_threads.first().and_then(|thread| {
@@ -3521,6 +3527,7 @@ impl ThreadRequestProcessor {
         let read_states = super::thread_read_state::snapshots(self.state_db.as_ref(), &data).await;
         Ok(Some(
             ThreadListResponse {
+                model_provider_filter_applied,
                 data,
                 creation_times_ms,
                 read_states,
@@ -3539,6 +3546,7 @@ impl ThreadRequestProcessor {
         delivery: ThreadSearchDelivery,
     ) -> Result<ClientResponsePayload, JSONRPCErrorError> {
         let ThreadSearchParams {
+            model_providers,
             include_attached_threads,
             current_account_only,
             cursor,
@@ -3566,6 +3574,8 @@ impl ThreadRequestProcessor {
                 "thread/search/stream searchTerm exceeds {MAX_STREAM_SEARCH_TERM_BYTES} UTF-8 bytes"
             )));
         }
+        let model_providers = model_providers.filter(|ids| !ids.is_empty());
+        let model_provider_filter_applied = model_providers.is_some();
         let cwd_filters = normalize_thread_cwd_filters(cwd, "thread/search")?;
         let cwd_filter_applied = cwd_filters.is_some();
         let requested_page_size = limit
@@ -3608,6 +3618,9 @@ impl ThreadRequestProcessor {
         };
         let search = self.thread_store.search_threads_observed(
             StoreSearchThreadsParams {
+                model_providers: model_providers.map(|ids| {
+                    provider_filter_with_legacy_rows(ids, &self.config.model_provider_id)
+                }),
                 git_branch,
                 update_window: codex_state::ThreadUpdateWindow {
                     since: updated_since,
@@ -3705,6 +3718,7 @@ impl ThreadRequestProcessor {
             return Ok(ClientResponsePayload::ThreadSearchSavedIds(saved_ids_page(
                 search_results.into_iter().map(|result| result.thread),
                 next_cursor,
+                model_provider_filter_applied,
             )));
         }
 
@@ -3721,6 +3735,7 @@ impl ThreadRequestProcessor {
             data = self.thread_search_rows(search_results) => data?,
         };
         let response = ThreadSearchResponse {
+            model_provider_filter_applied,
             cwd_filter_applied,
             data,
             next_cursor,
@@ -7160,12 +7175,16 @@ impl ThreadRequestProcessor {
 
         let parent_scoped =
             relation_filter.is_some_and(StoreThreadRelationFilter::is_parent_scoped);
-        let model_provider_filter = match model_providers {
+        let requested_providers = model_providers.as_deref().unwrap_or_default();
+        let model_provider_filter = match model_providers.as_ref() {
             Some(providers) => {
                 if providers.is_empty() {
                     None
                 } else {
-                    Some(providers)
+                    Some(provider_filter_with_legacy_rows(
+                        providers.clone(),
+                        &self.config.model_provider_id,
+                    ))
                 }
             }
             None if parent_scoped => None,
@@ -7230,7 +7249,13 @@ impl ThreadRequestProcessor {
                     it.agent_nickname.clone(),
                     it.agent_role.clone(),
                 );
+                let provider = if it.model_provider.is_empty() {
+                    &self.config.model_provider_id
+                } else {
+                    &it.model_provider
+                };
                 if !excluded_thread_ids.contains(&it.thread_id)
+                    && (requested_providers.is_empty() || requested_providers.contains(provider))
                     && git_branch.as_deref().is_none_or(|branch| {
                         it.git_info.as_ref().and_then(|git| git.branch.as_deref()) == Some(branch)
                     })
@@ -7268,9 +7293,18 @@ impl ThreadRequestProcessor {
     }
 }
 
+fn provider_filter_with_legacy_rows(mut ids: Vec<String>, default_provider: &str) -> Vec<String> {
+    // Empty stored provider IDs are displayed as the configured default.
+    if ids.iter().any(|id| id == default_provider) && !ids.iter().any(String::is_empty) {
+        ids.push(String::new());
+    }
+    ids
+}
+
 fn saved_ids_page(
     threads: impl Iterator<Item = StoredThread>,
     next_cursor: Option<String>,
+    model_provider_filter_applied: bool,
 ) -> ThreadSavedIdsResponse {
     use codex_protocol::protocol::SessionSource;
 
@@ -7289,7 +7323,11 @@ fn saved_ids_page(
         })
         .map(|thread| thread.thread_id.to_string())
         .collect();
-    ThreadSavedIdsResponse { ids, next_cursor }
+    ThreadSavedIdsResponse {
+        ids,
+        next_cursor,
+        model_provider_filter_applied,
+    }
 }
 
 fn parse_thread_list_ids<C: FromIterator<ThreadId>>(
