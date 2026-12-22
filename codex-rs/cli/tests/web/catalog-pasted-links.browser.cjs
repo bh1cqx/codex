@@ -41,7 +41,7 @@ async function check(browser, phone) {
   const activate = (node) => (phone ? node.tap() : node.press("Enter"));
   const root = page.locator("#navigator[open]"),
     list = page.locator("#query"),
-    input = root.getByRole("combobox"),
+    input = root.locator("#navigator-search"),
     picker = root.getByRole("listbox", { name: "Choose a linked session" });
   const options = root.getByRole("option"),
     names = () => options.locator("strong").allTextContents();
