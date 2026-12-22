@@ -367,7 +367,7 @@ Use `ccx sessions --git-branch feature/notes` to find sessions recorded on that 
 
 The terminal table displays sessions as pages arrive. If a later page fails, the rows already shown stay on screen and the command exits with an error. If the daemon switches to an older session-list format during a search, the table checks the rows already shown before continuing. A changed result asks you to run the list again.
 
-Use `ccx sessions --ids` to print one session UUID per line. It uses the same listing order, filters and limit as the table. Add `--all` to print every matching UUID. An empty result writes nothing. If a later page fails, the lines already printed stay on stdout and the command exits with an error.
+Use `ccx sessions --ids` to print one session UUID per line. It uses the same listing order, filters and limit as the table. Add `--all` to print every matching UUID. Add `--jsonl` to stream each UUID as a JSON string, or `--json` to print a string array after all requested pages succeed. An empty list produces no lines in plain text and JSONL, and `[]` in JSON. If a later page fails, the command exits with an error and keeps any lines already printed.
 
 For scripts, `ccx sessions --all --jsonl` writes one JSON object per match as pages arrive. An empty result writes nothing. If a later page fails, the command exits with an error and the lines already written stay on stdout.
 
@@ -377,7 +377,7 @@ Run `ccx sessions --archived --oldest-first --limit 5` to list the five least re
 
 Run `ccx turns "Session name"` to list the 25 newest turn IDs, their status, start time in UTC, and duration in milliseconds. For example, `ccx turns "Session name" --status failed --limit 5` lists the five most recent failures. Use `--oldest-first` to reverse the order, `--all` for the full list, or repeat `--status` to include several outcomes. `--json` and `--jsonl` include both start and completion times in Unix seconds. Unknown times are null. Archived sessions and `--remote` work the same way as in `ccx export`.
 
-Use `ccx turns "Session name" --ids` to print one turn ID per line. The list keeps your filters, order, and limit. Each saved attempt gets a line, even when attempts share an ID. Add `--all` for every match. If an ID contains a line break or terminal control character, the command stops and keeps the lines already printed. Use `--jsonl` to read those IDs.
+Use `ccx turns "Session name" --ids` to print one turn ID per line. The list keeps your filters, order, and limit. Each saved attempt gets a line, even when attempts share an ID. Add `--all` for every match. If an ID contains a line break or terminal control character, the command stops and keeps the lines already printed. Use `--ids --jsonl` to stream each exact ID as a JSON string, including IDs with embedded line breaks. Use `--ids --json` to print a string array after all requested pages succeed.
 
 Use `ccx turns "Session name" --count-by-status` to count completed, failed, interrupted and in-progress attempts. Each status gets a row, including zero counts. The default covers all matching attempts. Add `--limit 10` for the newest ten matches, or combine it with `--oldest-first` for the earliest ten. The usual status, time and duration filters apply before the limit. For scripts, `--json` writes an array of `status` and `count` records, and `--jsonl` writes one record per line.
 
