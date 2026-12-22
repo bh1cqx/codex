@@ -2597,13 +2597,25 @@ function longLiteralMatcher(query, caseSensitive, wholeWords) {
   };
 }
 
-export function literalSearchRanges(text, query, options) {
+export function literalSearchRanges(text, query, options, lineStarts) {
   const starts = [], ends = [];
+  if (!query) return { starts, ends };
   const search = compileLiteralSearch(query, options);
-  search(text, (start, end) => {
-    starts.push(start);
-    ends.push(end);
-  });
+  if (lineStarts) {
+    for (let line = 0; line < lineStarts.length; line++) {
+      const from = lineStarts[line], to = lineStarts[line + 1] ?? text.length;
+      search(text.slice(from, to), (start, end) => {
+        starts.push(from + start);
+        ends.push(from + end);
+        return false;
+      });
+    }
+  } else {
+    search(text, (start, end) => {
+      starts.push(start);
+      ends.push(end);
+    });
+  }
   return { starts, ends };
 }
 
