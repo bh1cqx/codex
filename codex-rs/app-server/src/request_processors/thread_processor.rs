@@ -1157,7 +1157,7 @@ impl ThreadRequestProcessor {
     ) -> Result<Option<ClientResponsePayload>, JSONRPCErrorError> {
         let thread_id = ThreadId::from_string(&params.thread_id)
             .map_err(|err| invalid_request(format!("invalid thread id: {err}")))?;
-        let mode = self.turns_history_mode(thread_id).await?;
+        let stored_mode = self.stored_turns_history_mode(thread_id).await?;
         let sort = params.sort_direction.unwrap_or(SortDirection::Desc);
         let filter = params.filter.unwrap_or_default();
         let range = ThreadTurnStartRange {
@@ -1168,8 +1168,14 @@ impl ThreadRequestProcessor {
         let first_page = remaining.min(THREAD_TURNS_MAX_LIMIT as u64) as u32;
         let mut counts = ThreadTurnsCountByStatusResponse::default();
         if remaining == 0 {
+            if stored_mode.is_none() {
+                self.load_thread_turns_list_history(thread_id)
+                    .await
+                    .map_err(thread_read_view_error)?;
+            }
             return Ok(Some(counts.into()));
         }
+        let mode = stored_mode.unwrap_or(ThreadHistoryMode::Legacy);
         if mode == ThreadHistoryMode::Paginated
             && let Some(store) = self.local_store()
         {
@@ -1283,7 +1289,8 @@ impl ThreadRequestProcessor {
     ) -> Result<Option<ClientResponsePayload>, JSONRPCErrorError> {
         let thread_id = ThreadId::from_string(&params.thread_id)
             .map_err(|err| invalid_request(format!("invalid thread id: {err}")))?;
-        let page = if self.turns_history_mode(thread_id).await? == ThreadHistoryMode::Paginated {
+        let stored_mode = self.stored_turns_history_mode(thread_id).await?;
+        let page = if stored_mode == Some(ThreadHistoryMode::Paginated) {
             self.paginated_turn_messages(thread_id, params, self.local_store())
                 .await?
         } else {
@@ -4104,36 +4111,15 @@ impl ThreadRequestProcessor {
         Ok(thread)
     }
 
-    async fn turns_history_mode(
+    async fn stored_turns_history_mode(
         &self,
         thread_id: ThreadId,
-    ) -> Result<ThreadHistoryMode, JSONRPCErrorError> {
-        match self
-            .thread_store
-            .read_thread(StoreReadThreadParams {
-                thread_id,
-                include_archived: true,
-                include_history: false,
-            })
+    ) -> Result<Option<ThreadHistoryMode>, JSONRPCErrorError> {
+        let thread = self
+            .read_stored_thread_for_read(thread_id, /*include_history*/ false)
             .await
-        {
-            Ok(thread) => Ok(thread.history_mode),
-            Err(ThreadStoreError::InvalidRequest { message })
-                if message == format!("no rollout found for thread id {thread_id}") =>
-            {
-                Ok(ThreadHistoryMode::Legacy)
-            }
-            Err(ThreadStoreError::ThreadNotFound { thread_id: missing })
-                if missing == thread_id =>
-            {
-                Ok(ThreadHistoryMode::Legacy)
-            }
-            Err(ThreadStoreError::InvalidRequest { message }) => Err(invalid_request(message)),
-            Err(ThreadStoreError::Unsupported { operation }) => {
-                Err(unsupported_thread_store_operation(operation))
-            }
-            Err(err) => Err(internal_error(format!("failed to read thread: {err}"))),
-        }
+            .map_err(thread_read_view_error)?;
+        Ok(thread.map(|thread| thread.history_mode))
     }
 
     async fn read_thread_turns_page(
@@ -4168,8 +4154,8 @@ impl ThreadRequestProcessor {
         };
         let thread_uuid = ThreadId::from_string(&thread_id)
             .map_err(|err| invalid_request(format!("invalid thread id: {err}")))?;
-        match self.turns_history_mode(thread_uuid).await? {
-            ThreadHistoryMode::Paginated => {
+        match self.stored_turns_history_mode(thread_uuid).await? {
+            Some(ThreadHistoryMode::Paginated) => {
                 let images = match items_view {
                     TurnItemsView::Summary if experimental_api_enabled => Some(
                         ImageHydration::for_display(defer_images && self.can_defer_images().await),
@@ -4205,7 +4191,7 @@ impl ThreadRequestProcessor {
                     },
                 ));
             }
-            ThreadHistoryMode::Legacy => {}
+            Some(ThreadHistoryMode::Legacy) | None => {}
         }
 
         let turns = self.legacy_turns_for_page(thread_uuid).await?;
