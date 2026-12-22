@@ -84,11 +84,13 @@ async fn opens_once_in_selected_session_and_finds_the_active_thread_in_a_split()
     std::fs::create_dir(&cwd)?;
     let codex_home = f.home.path().join("Codex home");
     std::fs::create_dir(&codex_home)?;
+    std::os::unix::fs::symlink(&tmux.executable, codex_home.join("tmux"))?;
     let exe = f.home.path().join("fixture ccx");
     std::fs::write(
         &exe,
         r#"#!/bin/sh
 printf '%s\n' "$@" "$PWD" "$CODEX_HOME" > "$CODEX_HOME/args"
+"$CODEX_HOME/tmux" wait-for -S args-written
 exec /bin/sleep 60
 "#,
     )?;
@@ -141,6 +143,7 @@ exec /bin/sleep 60
             .count(),
         1
     );
+    tmux.command(&["wait-for", "args-written"]).await?;
     let args = std::fs::read_to_string(codex_home.join("args"))?;
     assert_eq!(
         args,
