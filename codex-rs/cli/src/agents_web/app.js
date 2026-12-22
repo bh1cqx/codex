@@ -388,6 +388,7 @@ const draftScope = installDraftScope(
 let diffReviewAccount;
 const reconnectInputs = installReconnectInputs();
 let activeSearchSources = null;
+const visiblePreviewIds = new Set();
 const client = createAgentClient({
   async draftThreadIds(checkedAllPages) {
     const ids = checkedAllPages ? new Set([...drafts.keys(), ...attachmentDrafts.keys()]) : emptyDrafts;
@@ -407,6 +408,7 @@ const client = createAgentClient({
     !accountResetting && dialogAccount === state?.catalogAccount ? resourceMonitor.processRequest() : null,
   onHostProcesses: (snapshot, error) => resourceMonitor.updateProcesses(snapshot, error),
   initialSideId: launchSide,
+  visiblePreviewIds,
   onSideDraft: recordDraftDelivery,
   onRequestResolved: (owner, requestId) => decisionInbox.forgetRequest(owner, requestId),
   onCommandCompleted: (id, item) => backgroundCommandView?.complete(id, item),
@@ -4573,6 +4575,7 @@ function syncCatalogPreview(calendarChanged = false) {
   const { id } = view;
   const thread = previewMember(id);
   if (!thread) return closeCatalogPreview();
+  client.setFocusedPreview(id);
   const lastActive = recency(thread);
   if (view.lastActive !== lastActive || calendarChanged) {
     view.lastActive = lastActive;
@@ -4698,6 +4701,7 @@ function closeCatalogPreview(restore = true) {
   syncPreviewQuestions(null);
   syncPreviewDraft(null);
   catalogPreview = null;
+  client.setFocusedPreview(null);
   for (const control of previewPanel.querySelectorAll(".preview-message-heading button")) {
     control.messageTarget = null;
     control.hidden = true;
@@ -6311,12 +6315,29 @@ function currentCatalogResult(row) {
     ? entry.querySelector(".session-row[data-thread-id]")
     : null;
 }
+const previewViewport = new IntersectionObserver((entries) => {
+  for (const { target, isIntersecting } of entries) {
+    if (!target.isConnected) continue;
+    const id = target.firstElementChild.dataset.threadId;
+    // The default threshold also reports a row touching the viewport edge.
+    if (isIntersecting) visiblePreviewIds.add(id);
+    else visiblePreviewIds.delete(id);
+  }
+  client.loadVisiblePreviews();
+}, { root: $("catalog") });
+customElements.define("session-face", class extends HTMLElement {
+  connectedCallback() { previewViewport.observe(this); }
+  disconnectedCallback() {
+    previewViewport.unobserve(this);
+    visiblePreviewIds.delete(this.firstElementChild.dataset.threadId);
+  }
+});
 function sessionRow(thread, branchName, displayStatus, lastTurnFailed) {
   const li = el("li", "session-entry");
   li.id = `session-entry-${thread.id}`;
   li.toggleAttribute("data-pinned", Boolean(thread.isPinned));
   if (thread.isPinned) li.dataset.pinScope = client.pinTarget(thread.id);
-  const face = el("div", "session-face");
+  const face = el("session-face", "session-face");
   const row = button("", "session-row", (event) => {
     const current = currentCatalogResult(row);
     if (!current || !sessionSelection.activate(event, thread.id, current))
@@ -8150,7 +8171,7 @@ $("session-list").addEventListener("focusin", (event) => {
 $("session-list").addEventListener("focusout", (event) => {
   if (event.target.matches(".session-row"))
     event.target.removeAttribute("aria-keyshortcuts");
-  client.setFocusedPreview(null);
+  client.setFocusedPreview(catalogPreview?.id);
 });
 $("session-list").addEventListener("keydown", (event) => {
   if (
@@ -9039,7 +9060,7 @@ function renderCatalog(calendarChanged = false) {
   visibleCatalogEntries = undefined;
   if (catalogPreview) catalogPreview.visibleIds = undefined;
   if (previewAnchor) settlePreviewReadingRow(previewAnchor);
-  client.setCatalogPreviewPriority(preferred);
+  client.setCatalogPreviewPriority(preferred, Boolean(query || filter !== "all"));
   if (document.hidden) client.setFocusedPreview(null);
   refreshCatalogTimes();
   rowMenu.finishRowLayout(menuBeforeLayout);
