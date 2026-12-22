@@ -51,7 +51,7 @@ async function check(browser, phone) {
     await page.locator("#query").fill("iNvoiCe");
     if (phone) await activate(page.locator("#catalog-search-options"));
     await activate(page.locator("#search-all-sessions"));
-    const finder = page.locator("#navigator[open]"), field = finder.getByRole("combobox"),
+    const finder = page.locator("#navigator[open]"), field = finder.locator("#navigator-search"),
       sort = finder.locator("#navigator-sort"), more = finder.getByRole("button", { name: "More matches" });
     const options = finder.locator(".navigator-option"), selected = options.and(page.locator('[aria-selected="true"]'));
     const titles = () => options.locator("strong").allTextContents();
