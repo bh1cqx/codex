@@ -1,5 +1,5 @@
 import { MAX_TERMINAL_FILE_REFERENCE_LENGTH, resolveLocalLink, terminalFileAt, terminalFileReference, terminalReportedDirectory } from "./diff.js";
-import { downloadTextFile, exactTerminalNumber, installDialogMenu, isCompositionKey, lineStartOffsets, literalSearchRanges, lowerBound, placeContextMenu, scrollByPage } from "./navigation.js";
+import { downloadTextFile, exactTerminalNumber, installDialogMenu, isCompositionKey, lineStartOffsets, literalSearchRanges, lowerBound, matchingLineRanges, placeContextMenu, scrollByPage } from "./navigation.js";
 
 // xterm generates per-instance palette and cell rules. Constructed stylesheets
 // let it apply those rules under the console's existing content security policy.
@@ -1145,14 +1145,9 @@ function installOutputReader(readButton, { currentSession, currentDraft, copyTex
   activateOnEnterRelease(matchingLines, () => {
     const offsets = matchingDownload();
     if (!offsets) return;
-    const text = outputField.value, lines = reading.lines, parts = [];
-    let nextLineStart = 0;
-    for (const offset of offsets) {
-      if (offset < nextLineStart) continue;
-      const nextLine = lowerBound(lines, offset + 1);
-      nextLineStart = lines[nextLine] ?? text.length;
-      parts.push(text.slice(lines[nextLine - 1], nextLineStart));
-    }
+    const text = outputField.value, parts = [];
+    for (const [start, end] of matchingLineRanges(text, offsets))
+      parts.push(text.slice(start, end));
     saveOutput(parts.join(""), "-matching-lines");
   }, matchingDownload);
   function updateOutputCopy() {
