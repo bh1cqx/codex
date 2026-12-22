@@ -10,6 +10,43 @@ thread_local! {
     pub(super) static REGEX_COMPILATIONS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
+#[test]
+fn rendered_completions_are_searchable_only_as_assistant_output() -> anyhow::Result<()> {
+    let mut rollout = crate::decode_rollout_line(serde_json::json!({
+        "timestamp": "2025-01-01T00:00:00Z", "type": "event_msg",
+        "payload": {"type":"item_completed","thread_id":"00000000-0000-0000-0000-000000000001",
+            "turn_id":"turn", "item":{"type":"AgentMessage","id":"answer",
+                "content":[{"type":"Text","text":"raw source"}]}}
+    }))?;
+    assert_eq!(conversation_text_from_item(&rollout.item, None), None);
+    let RolloutItem::EventMsg {
+        event: EventMsg::ItemCompleted(completed),
+        ..
+    } = &mut rollout.item
+    else {
+        panic!("expected completed item")
+    };
+    let codex_protocol::items::TurnItem::AgentMessage(message) = &mut completed.item else {
+        panic!("expected assistant message")
+    };
+    message.rendering = Some(std::sync::Arc::new(
+        codex_protocol::items::RenderedAgentMessage {
+            markdown: Some("rendered answer".to_owned()),
+        },
+    ));
+    for role in [None, Some(ThreadSearchRole::Assistant)] {
+        assert_eq!(
+            conversation_text_from_item(&rollout.item, role).as_deref(),
+            Some("rendered answer")
+        );
+    }
+    assert_eq!(
+        conversation_text_from_item(&rollout.item, Some(ThreadSearchRole::User)),
+        None
+    );
+    Ok(())
+}
+
 #[tokio::test]
 async fn plain_snippets_compile_once_and_match_decoded_text_across_files() -> io::Result<()> {
     let root = TempDir::new()?;

@@ -67,6 +67,7 @@ async fn optional_progress_leaves_room_for_required_messages_on_a_slow_connectio
         }),
         thread_realtime_started_notification(),
         ServerNotification::ThreadSearchPartial(ThreadSearchPartialNotification {
+            role_filter_applied: false,
             request_id: RequestId::Integer(4),
             data: Vec::new(),
         }),
