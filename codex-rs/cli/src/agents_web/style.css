@@ -3561,8 +3561,12 @@ dialog > #web-restart-waiting, body > #web-restart-waiting {
   height: 1.1em;
   margin-inline-end: 0.35em;
 }
-.turn-link,
-.turn-recap .turn-link {
+.turn-actions {
+  display: inline-flex;
+  margin-inline-start: auto;
+}
+.turn-action,
+.turn-recap .turn-action {
   display: inline-grid;
   place-items: center;
   inline-size: 28px;
@@ -3573,7 +3577,7 @@ dialog > #web-restart-waiting, body > #web-restart-waiting {
   background: transparent;
   color: var(--muted);
 }
-.turn-link:is(:hover, :focus-visible) {
+.turn-action:is(:hover, :focus-visible) {
   color: var(--accent);
   background: var(--subtle);
 }
@@ -3586,8 +3590,8 @@ dialog > #web-restart-waiting, body > #web-restart-waiting {
     min-height: 44px;
     padding-inline: 8px;
   }
-  .turn-link,
-  .turn-recap .turn-link {
+  .turn-action,
+  .turn-recap .turn-action {
     min-inline-size: 44px;
     min-block-size: 44px;
   }
