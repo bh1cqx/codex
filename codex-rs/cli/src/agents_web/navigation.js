@@ -2622,14 +2622,14 @@ export function* matchingLineRanges(text, offsets, firstHit = 0, hitLimit = offs
   }
 }
 
-export function literalSearchRanges(text, query, options, lineStarts) {
+export function literalSearchRanges(text, query, options, groupStarts) {
   const starts = [], ends = [];
   if (!query) return { starts, ends };
   const search = compileLiteralSearch(query, options);
-  // A query can include the trailing newline of a line. Keep its word boundary local.
-  if (lineStarts && query.includes("\n")) {
-    for (let line = 0; line < lineStarts.length; line++) {
-      const from = lineStarts[line], to = lineStarts[line + 1] ?? text.length;
+  // A multiline query must match within one group.
+  if (groupStarts && query.includes("\n")) {
+    for (let i = 0; i < groupStarts.length; i++) {
+      const from = groupStarts[i], to = groupStarts[i + 1] ?? text.length;
       search(text.slice(from, to), (start, end) => {
         starts.push(from + start);
         ends.push(from + end);
@@ -2640,7 +2640,7 @@ export function literalSearchRanges(text, query, options, lineStarts) {
     search(text, (start, end) => {
       starts.push(start);
       ends.push(end);
-      if (lineStarts) return lineStarts[lowerBound(lineStarts, end)] ?? text.length;
+      if (groupStarts) return groupStarts[lowerBound(groupStarts, end)] ?? text.length;
     });
   }
   return { starts, ends };
