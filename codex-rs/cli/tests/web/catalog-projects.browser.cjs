@@ -200,7 +200,7 @@ async function verify(browser, width) {
   const grouping = page.locator("#grouping"),
     query = page.locator("#query");
   const finder = page.locator("#navigator[open]"),
-    search = finder.getByRole("combobox");
+    search = finder.locator("#navigator-search");
   const hits = finder.locator(".navigator-option");
   const notesHit = hits.filter({ hasText: api.threads[0].name });
   const click = (node) => (phone ? node.tap() : node.click());
