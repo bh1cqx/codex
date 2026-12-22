@@ -259,6 +259,57 @@ async fn review_history_is_reported_only_on_an_authoritative_turn_boundary() {
 }
 
 #[tokio::test]
+async fn status_counts_stop_at_the_first_invalid_header_or_requested_limit()
+-> Result<(), Box<dyn std::error::Error>> {
+    use codex_app_server_protocol::ThreadTurnErrorFilter;
+    use codex_app_server_protocol::TurnStatus;
+
+    let (home, store, id) = store_with_mode(ThreadHistoryMode::Paginated).await;
+    materialize_to_sqlite(&store, id, &rollout_path(home.path(), id)).await?;
+    let db = history_db(&store).await;
+    sqlx::query(
+        "INSERT INTO thread_turns(thread_id, turn_id, rollout_ordinal, status, duration_ms)
+         VALUES (?1, 'first', 1, 'failed', 10),
+                (?1, 'malformed', 2, 'other', NULL),
+                (?1, '', 3, 'failed', 10),
+                (?1, 'bad-duration', 4, 'completed', 0.5),
+                (?1, 'last', 5, 'failed', 10)",
+    )
+    .bind(id.to_string())
+    .execute(db)
+    .await?;
+    let filter = ThreadTurnErrorFilter {
+        statuses: vec![TurnStatus::Failed],
+        min_duration_ms: Some(10),
+        ..Default::default()
+    };
+    let count = |direction, limit| {
+        store.count_turns_by_status(id, direction, &filter, limit, |_| async { None })
+    };
+    for direction in [SortDirection::Asc, SortDirection::Desc] {
+        assert_eq!(count(direction, 1).await?.failed, 1);
+    }
+    for limit in [2, u64::MAX] {
+        let first = count(SortDirection::Asc, limit).await.unwrap_err();
+        assert!(
+            first
+                .to_string()
+                .contains("unknown stored turn status: other"),
+            "{first}"
+        );
+        let last = count(SortDirection::Desc, limit).await.unwrap_err();
+        assert!(last.to_string().contains("decoding column 4"), "{last}");
+    }
+    sqlx::query("DELETE FROM thread_turns WHERE thread_id = ? AND turn_id = 'malformed'")
+        .bind(id.to_string())
+        .execute(db)
+        .await?;
+    let first = count(SortDirection::Asc, 2).await.unwrap_err();
+    assert!(first.to_string().contains("empty saved turn ID"), "{first}");
+    Ok(())
+}
+
+#[tokio::test]
 async fn header_window_pages_visible_turns_and_keeps_the_unfiltered_revision()
 -> Result<(), Box<dyn std::error::Error>> {
     let (home, store, id) = store_with_mode(ThreadHistoryMode::Paginated).await;
