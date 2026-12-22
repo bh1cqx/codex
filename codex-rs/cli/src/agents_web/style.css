@@ -6913,10 +6913,20 @@ dialog h2 {
 .diff-navigation button:hover {
   color: var(--ink);
 }
-#diff-all {
+.diff-file-actions {
+  display: flex;
   flex: none;
+  grid-column: 1 / -1;
+  gap: 4px;
+}
+.diff-file-actions button {
+  flex: 1;
+  min-width: 0;
   font-family: inherit;
   font-weight: 650;
+  touch-action: manipulation;
+  -webkit-user-select: none;
+  user-select: none;
 }
 #diff-files {
   min-height: 0;
