@@ -400,10 +400,7 @@ async fn multiline_config_loads_automatically_over_the_base_user_config() -> any
     assert_eq!(tui.status_header, Some(vec!["git-branch".to_string()]));
     assert_eq!(
         tui.status_line_rows,
-        Some(vec![
-            vec!["model".to_string()],
-            vec!["current-dir".to_string()],
-        ])
+        Some(serde_json::json!([["model"], ["current-dir"]]))
     );
 
     std::fs::write(&multiline, "")?;
