@@ -14,10 +14,10 @@ History 35
 History 36
 History 37
 
-• Checking files.
+· Checking files.
 
-• First line.
-  Final line.
+▌ First line.
+▌ Final line.
 
   Worked for [duration] • [completion time]
 
@@ -29,8 +29,8 @@ History 37
   ? for shortcuts
 
 draft=false, Size { width: 12, height: 12 }
-  Final
-  line.
+▌ Final
+▌ line.
 
   Worked
   for <1s •
@@ -55,10 +55,10 @@ History 35
 History 36
 History 37
 
-• Checking files.
+· Checking files.
 
-• First line.
-  Final line.
+▌ First line.
+▌ Final line.
 
   Worked for [duration] • [completion time]
 
@@ -69,7 +69,7 @@ History 37
 
 
 draft=true, Size { width: 12, height: 12 }
-  line.
+▌ line.
 
   Worked
   for <1s •
