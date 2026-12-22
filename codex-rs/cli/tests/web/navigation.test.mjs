@@ -49,6 +49,52 @@ test("literal search returns original non-overlapping Unicode spans", () => {
   assert.deepEqual(literalSearchRanges("anything", ""), { starts: [], ends: [] });
 });
 
+test("per-line ranges skip absent lines and later matches on a matching line", (t) => {
+  const rows = Array.from({ length: 512 }, (_, i) => i % 128 === 0 ? "🙂 K9 k9 K9" : "quiet");
+  const text = rows.join("\n"), lines = [0], starts = [];
+  for (const [index, row] of rows.entries()) {
+    if (index % 128 === 0) starts.push(lines[index] + 3);
+    if (index + 1 < rows.length) lines.push(lines[index] + row.length + 1);
+  }
+  const exec = RegExp.prototype.exec;
+  let probes = 0;
+  t.mock.method(RegExp.prototype, "exec", function (value) {
+    if (this.global && this.source === "k9") probes++;
+    return exec.call(this, value);
+  });
+  assert.deepEqual(literalSearchRanges(text, "k9", {}, lines), {
+    starts, ends: starts.map(start => start + 2),
+  });
+  assert(probes <= starts.length + 1, `probed the output ${probes} times for ${starts.length} matching lines`);
+});
+
+test("per-line ranges keep literal matches inside a single logical line", () => {
+  for (const query of ["K", "K".repeat(260), "K".repeat(2050)]) {
+    const rows = [`𐐀${query} ${query.toLowerCase()}`, "", `${query} ${query}`, ""];
+    const text = rows.join("\n");
+    const lines = [0, rows[0].length + 1, rows[0].length + 2, text.length];
+    for (const wholeWords of [false, true]) {
+      for (const caseSensitive of [false, true]) {
+        const options = { wholeWords, caseSensitive };
+        const starts = [], ends = [];
+        for (const [i, from] of lines.entries()) {
+          const first = literalSearchRanges(text.slice(from, lines[i + 1]), query, options);
+          if (first.starts.length) {
+            starts.push(from + first.starts[0]);
+            ends.push(from + first.ends[0]);
+          }
+        }
+        assert.deepEqual(literalSearchRanges(text, query, options, lines), { starts, ends });
+      }
+    }
+  }
+  const text = "head\n\ntail\ntail\n";
+  const lines = [0, 5, 6, 11, 16];
+  assert.deepEqual(literalSearchRanges(text, "\n", { wholeWords: true }, lines), { starts: [5], ends: [6] });
+  assert.deepEqual(literalSearchRanges(text, "tail\n", {}, lines), { starts: [6, 11], ends: [11, 16] });
+  assert.deepEqual(literalSearchRanges(text, "\ntail", {}, lines), { starts: [], ends: [] });
+});
+
 test("a saved excerpt identifies the selected visible occurrence", () => {
   const text = "🌊 Straße before\nSTRASSE after.";
   const second = [...indexedMessageMatches(text, "strasse")][1];
