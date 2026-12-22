@@ -16,6 +16,7 @@ use chrono::Utc;
 use clap::Args;
 use clap::builder::NonEmptyStringValueParser;
 use codex_app_server_protocol::SortDirection;
+use codex_app_server_protocol::ThreadSearchRole;
 use codex_tui::HistoryTimeRange;
 use codex_tui::SavedSessionQuery;
 use codex_tui::SavedSessionRow;
@@ -49,6 +50,10 @@ pub(crate) struct ListOptions {
     /// Find text in saved prompts and replies and show a matching excerpt.
     #[arg(long, value_name = "TEXT", conflicts_with = "search", value_parser = message_query)]
     contains: Option<String>,
+
+    /// Search only prompts from the user or replies from the assistant.
+    #[arg(long, requires = "contains", value_parser = role_parser())]
+    role: Option<ThreadSearchRole>,
 
     /// Only show sessions saved in these exact working directories. Repeat to include several.
     #[arg(
@@ -121,7 +126,10 @@ pub(crate) async fn run(
     )?;
     let limit = list.output.limit();
     let query = match list.contains {
-        Some(text) => SavedSessionQuery::Content(text),
+        Some(text) => match list.role {
+            Some(role) => SavedSessionQuery::ContentByRole(text, role),
+            None => SavedSessionQuery::Content(text),
+        },
         None => SavedSessionQuery::Titles(list.search),
     };
     let sort_direction = if list.oldest_first {
@@ -344,6 +352,16 @@ fn resolve_time_range(
     Ok(HistoryTimeRange {
         since: since.map(boundary),
         before: before.map(boundary),
+    })
+}
+
+pub(super) fn role_parser() -> impl clap::builder::TypedValueParser<Value = ThreadSearchRole> {
+    use clap::builder::PossibleValuesParser;
+    use clap::builder::TypedValueParser;
+    PossibleValuesParser::new(["user", "assistant"]).map(|role| match role.as_str() {
+        "user" => ThreadSearchRole::User,
+        "assistant" => ThreadSearchRole::Assistant,
+        _ => unreachable!("validated author"),
     })
 }
 
