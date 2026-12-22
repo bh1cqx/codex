@@ -44,6 +44,7 @@ use crate::request_processors::ProjectRequestProcessor;
 use crate::request_processors::RemoteControlRequestProcessor;
 use crate::request_processors::SearchRequestProcessor;
 use crate::request_processors::ThreadGoalRequestProcessor;
+use crate::request_processors::ThreadListDelivery;
 use crate::request_processors::ThreadQueueRequestProcessor;
 use crate::request_processors::ThreadRequestProcessor;
 use crate::request_processors::ThreadResumeTarget;
@@ -1701,13 +1702,19 @@ impl MessageProcessor {
             }
             ClientRequest::ThreadList { params, .. } => {
                 self.thread_processor
-                    .thread_list(params, /*saved_ids_only*/ false)
+                    .thread_list(params, ThreadListDelivery::Rows)
                     .await
             }
             ClientRequest::ThreadListSavedIds { params, .. } => {
                 self.thread_processor
-                    .thread_list(params, /*saved_ids_only*/ true)
+                    .thread_list(params, ThreadListDelivery::SavedIds)
                     .await
+            }
+            ClientRequest::ThreadListSavedCount { params, .. } => {
+                tokio::select! {
+                    result = self.thread_processor.thread_list(params, ThreadListDelivery::SavedCount) => result,
+                    () = session.disconnect.cancelled() => Err(invalid_request("thread listing cancelled")),
+                }
             }
             ClientRequest::ProjectList { params, .. } => {
                 self.project_processor.project_list(params).await
@@ -1747,6 +1754,16 @@ impl MessageProcessor {
                     &request_context,
                     &session,
                     ThreadSearchDelivery::SavedIds,
+                )
+                .await
+            }
+            ClientRequest::ThreadSearchSavedCount { params, .. } => {
+                self.handle_thread_search(
+                    params,
+                    request_id.clone(),
+                    &request_context,
+                    &session,
+                    ThreadSearchDelivery::SavedCount,
                 )
                 .await
             }
