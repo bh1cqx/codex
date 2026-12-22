@@ -242,6 +242,7 @@ async fn streaming_search_is_incremental_filtered_and_matches_final_response() -
     );
     let mut streaming_params = params();
     streaming_params["sortDirection"] = json!("asc");
+    streaming_params["role"] = json!("user");
     ws::send_request(
         &mut client,
         "thread/search/stream",
@@ -254,6 +255,7 @@ async fn streaming_search_is_incremental_filtered_and_matches_final_response() -
     let partial: ThreadSearchPartialNotification =
         serde_json::from_value(notice.params.context("missing partial params")?)?;
     assert_eq!(partial.request_id, RequestId::Integer(2));
+    assert!(partial.role_filter_applied);
     assert!(!partial.data.is_empty());
     assert!(
         partial
@@ -296,9 +298,11 @@ async fn streaming_search_is_incremental_filtered_and_matches_final_response() -
             .collect::<Vec<_>>(),
         fixture.exec_ids.iter().take(2).cloned().collect::<Vec<_>>()
     );
+    assert!(streamed.role_filter_applied);
     assert!(streamed.next_cursor.is_some());
     let mut plain_params = params();
     plain_params["sortDirection"] = json!("asc");
+    plain_params["role"] = json!("user");
     ws::send_request(
         &mut client,
         "thread/search",
