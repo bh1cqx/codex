@@ -1811,6 +1811,11 @@ impl MessageProcessor {
             ClientRequest::ThreadTurnsListIds { params, .. } => {
                 self.thread_processor.thread_turns_list_ids(params).await
             }
+            ClientRequest::ThreadTurnsCountByStatus { params, .. } => {
+                self.thread_processor
+                    .thread_turns_count_by_status(params)
+                    .await
+            }
             ClientRequest::ThreadTurnsMessages { params, .. } => {
                 self.thread_processor.thread_turns_messages(params).await
             }
