@@ -6426,7 +6426,7 @@
           "description": "Local status line selection. Set to \"default\" for built-in items or specify an MCP server and tool."
         },
         "status_line_rows": {
-          "description": "Explicit status rows, each containing an ordered list of item identifiers. Overrides `status_line` when set. Empty or unavailable rows are omitted. Each row is truncated to the terminal width without wrapping.",
+          "description": "Legacy item groups sent in order to custom status line providers in CCX Web.",
           "items": {
             "items": {
               "type": "string"
