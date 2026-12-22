@@ -44,6 +44,8 @@ use codex_app_server_protocol::SandboxMode;
 use codex_app_server_protocol::ToolsV2;
 use codex_app_server_protocol::WriteStatus;
 use codex_core::config::set_project_trust_level;
+use codex_protocol::config_types::NotesToolConfig;
+use codex_protocol::config_types::RecentNotes;
 use codex_protocol::config_types::ToolExposureSurface;
 use codex_protocol::config_types::TrustLevel;
 use codex_protocol::config_types::WebSearchContextSize;
@@ -1060,6 +1062,13 @@ async fn config_read_includes_tools() -> Result<()> {
         r#"
 model = "gpt-user"
 
+[tools]
+history = false
+
+[tools.notes]
+enabled = false
+recent = "names"
+
 [tools.web_search]
 context_size = "low"
 allowed_domains = ["example.com"]
@@ -1091,6 +1100,11 @@ allowed_domains = ["example.com"]
     assert_eq!(
         tools,
         ToolsV2 {
+            history: Some(false),
+            notes: Some(NotesToolConfig {
+                enabled: Some(false),
+                recent: Some(RecentNotes::Names),
+            }),
             web_search: Some(WebSearchToolConfig {
                 context_size: Some(WebSearchContextSize::Low),
                 allowed_domains: Some(vec!["example.com".to_string()]),
@@ -1098,6 +1112,15 @@ allowed_domains = ["example.com"]
             }),
         }
     );
+    for key in ["tools.history", "tools.notes.enabled", "tools.notes.recent"] {
+        assert_eq!(
+            origins.get(key).expect("tool preference origin").name,
+            ConfigLayerSource::User {
+                file: user_file.clone(),
+                profile: None,
+            }
+        );
+    }
     assert_eq!(
         origins
             .get("tools.web_search.context_size")
