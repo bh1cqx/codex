@@ -3340,7 +3340,7 @@ fn client_message(
         JSONRPCMessage::Request(req)
             if matches!(
                 req.method.as_str(),
-                "thread/searchOccurrences" | "thread/items/read"
+                "thread/searchOccurrences" | "thread/items/read" | "thread/turns/countByStatus"
             ) && (tab.opening.is_some()
                 || tab.thread.as_ref().is_none_or(|thread| {
                     req.params
@@ -3353,7 +3353,11 @@ fn client_message(
             return Err(rpc_error(
                 Some(&req.id),
                 -32602,
-                "Open the session before searching its messages.",
+                if req.method == "thread/turns/countByStatus" {
+                    "Open the session before counting its turns."
+                } else {
+                    "Open the session before searching its messages."
+                },
             ));
         }
         JSONRPCMessage::Request(req)
@@ -3611,6 +3615,7 @@ fn allow_client_request(req: &JSONRPCRequest) -> bool {
         }
         "thread/compact/start" => &["threadId"],
         "thread/name/set" => &["threadId", "name"],
+        "thread/turns/countByStatus" => &["threadId"],
         "thread/searchOccurrences" => {
             if let Some(role) = req.params.as_ref().and_then(|p| p.get("role"))
                 && !role.is_null()
