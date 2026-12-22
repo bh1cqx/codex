@@ -2916,6 +2916,85 @@ async fn thread_turns_list_ids_filters_final_status_and_keeps_empty_pages() -> R
 }
 
 #[tokio::test]
+async fn thread_turns_count_by_status_caps_matching_attempts_in_order() -> Result<()> {
+    let server = create_mock_responses_server_repeating_assistant("Done").await;
+    let home = TempDir::new()?;
+    MockResponsesConfig::new(&server.uri()).write(home.path())?;
+    let thread = codex_protocol::ThreadId::new();
+    let store = create_paginated_thread(home.path(), thread).await?;
+    let mut items = Vec::new();
+    for i in 0..123 {
+        let id = format!("completed-{i}");
+        items.push(paginated_turn_started(&id));
+        items.push(paginated_turn_completed(&id));
+    }
+    items.push(paginated_turn_started("abandoned"));
+    items.push(paginated_turn_started("running"));
+    store
+        .append_items(AppendThreadItemsParams {
+            thread_id: thread,
+            items,
+        })
+        .await?;
+    let mut reader = TestAppServer::builder()
+        .with_codex_home(home.path())
+        .without_auto_env()
+        .build_initialized()
+        .await?;
+    let public_page = read_turns_page(
+        &mut reader,
+        thread,
+        None,
+        Some(125),
+        SortDirection::Asc,
+        Some(TurnItemsView::NotLoaded),
+    )
+    .await?;
+    assert_eq!(public_page.data.len(), 100);
+    assert!(public_page.next_cursor.is_some());
+    for (filter, order, limit, counts) in [
+        (Value::Null, "desc", None, [123, 1, 1]),
+        (Value::Null, "asc", Some(2), [2, 0, 0]),
+        (Value::Null, "desc", Some(2), [0, 1, 1]),
+        (Value::Null, "desc", Some(0), [0, 0, 0]),
+        (
+            json!({"statuses":["inProgress"]}),
+            "asc",
+            Some(1),
+            [0, 0, 1],
+        ),
+        (
+            json!({"statuses":["interrupted","completed"]}),
+            "desc",
+            Some(1),
+            [0, 1, 0],
+        ),
+        (
+            json!({"startedSince":10,"startedBefore":11,"minDurationMs":10000,"maxDurationMs":10000}),
+            "asc",
+            None,
+            [123, 0, 0],
+        ),
+        (json!({"startedBefore":10}), "desc", None, [0, 0, 0]),
+    ] {
+        let id = reader
+            .send_request(
+                "thread/turns/countByStatus",
+                Some(json!({
+                    "threadId": thread, "sortDirection": order, "limit": limit, "filter": filter,
+                })),
+            )
+            .await?;
+        let data: Value = timeout(DEFAULT_READ_TIMEOUT, reader.read_response(id)).await??;
+        assert_eq!(
+            data,
+            json!({"completed":counts[0],"failed":0,"interrupted":counts[1],"inProgress":counts[2]})
+        );
+    }
+    Ok(())
+}
+
+#[tokio::test]
 async fn saved_turn_status_uses_the_owners_latest_turn_across_pages() -> Result<()> {
     let server = create_mock_responses_server_repeating_assistant("Done").await;
     let home = TempDir::new()?;
