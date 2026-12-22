@@ -593,8 +593,13 @@ async fn side_recent_ranks_verified_children_and_skips_empty_legacy_parents() ->
     let parents: Vec<_> = (0..100).map(|_| ThreadId::new()).collect();
     let parent = parents[0];
     let hidden = parents[99];
-    let [running, newest, next, incomplete, temp] = std::array::from_fn(|_| ThreadId::new());
-    for id in [running, newest, next, incomplete] {
+    let [running, newest, next, tied, incomplete, temp] = std::array::from_fn(|_| ThreadId::new());
+    let (next, later_tie) = if next.to_string() < tied.to_string() {
+        (next, tied)
+    } else {
+        (tied, next)
+    };
+    for id in [running, newest, next, later_tie, incomplete] {
         let items = if id == incomplete {
             vec![]
         } else {
@@ -632,13 +637,13 @@ async fn side_recent_ranks_verified_children_and_skips_empty_legacy_parents() ->
         json!({"id":id,"attachedToThreadId":parent,"ephemeral":false,"path":path(id),"name":name,
             "updatedAt":updated,"status":{"type":if active {"active"} else {"idle"}}})
     };
+    let tied_row = row(later_tie, now - 2, false, Some("Newer identifier"));
     let running_row = row(running, now - 4 * 86_400, true, Some("Running"));
-    let mut recent = vec![
+    let recent = [
         row(newest, now, false, None),
         row(incomplete, now - 1, false, Some("Uncommitted side")),
         row(next, now - 2, false, Some("Second note")),
     ];
-    recent.extend((3..100).map(|i| row(ThreadId::new(), now - i, false, Some("Older note"))));
 
     let socket = home.join("recent.sock");
     let listener = tokio::net::UnixListener::bind(&socket)?;
@@ -665,7 +670,7 @@ async fn side_recent_ranks_verified_children_and_skips_empty_legacy_parents() ->
                     Some("initialized") => continue,
                     Some("thread/loaded/list") => {
                         loaded_lists += 1;
-                        json!({"data":[running, parent],"nextCursor":null})
+                        json!({"data":[running, newest, parent],"nextCursor":null})
                     }
                     Some("thread/list") => {
                         assert_eq!(p["currentAccountOnly"], true);
@@ -693,16 +698,24 @@ async fn side_recent_ranks_verified_children_and_skips_empty_legacy_parents() ->
                                 scalar_owners.insert(owner.to_owned());
                                 relation == &json!(parent)
                             };
-                            assert!(
-                                p["cursor"].is_null(),
-                                "read past the page that filled this owner"
-                            );
                             if !includes_parent {
                                 json!({"data":[],"nextCursor":null})
                             } else if p["includedThreadIds"].is_array() {
                                 assert_eq!(p["includedThreadIds"], json!([running]));
+                                assert!(
+                                    p["updatedBefore"].is_null(),
+                                    "a truncated page can miss recent active children"
+                                );
                                 json!({"data":[running_row],"nextCursor":null})
+                            } else if p["cursor"] == "older-siblings" {
+                                assert!(
+                                    p["updatedSince"]
+                                        .as_i64()
+                                        .is_some_and(|t| t > now - 4 * 86_400 && t < now)
+                                );
+                                json!({"data":[tied_row],"nextCursor":null})
                             } else {
+                                assert!(p["cursor"].is_null());
                                 assert!(
                                     p["updatedSince"]
                                         .as_i64()
@@ -750,14 +763,16 @@ async fn side_recent_ranks_verified_children_and_skips_empty_legacy_parents() ->
             active: true,
             storage: "temporary",
         });
-        let chats = side_recent::list(&socket, &home, parents.clone(), local).await?.chats;
+        let chats = side_recent::list(&socket, &home, parents.clone(), local)
+            .await?
+            .chats;
         let ids: Vec<_> = chats.iter().map(|chat| chat.id).collect();
         assert_eq!(
             ids,
             if temporary {
                 vec![temp, running, newest]
             } else {
-                vec![running, newest, next]
+                vec![running, newest, later_tie]
             }
         );
         assert!(chats.iter().all(|chat| chat.parent_id == parent));
