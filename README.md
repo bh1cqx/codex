@@ -363,6 +363,8 @@ From a shell, run `ccx sessions` to list the 25 most recently updated saved sess
 
 Use `ccx sessions --source exec --source app-server` to find sessions from either source. Choose `cli` or `vscode` for one client, or `interactive` for CLI, VS Code, Atlas and ChatGPT sessions. Source filters also work with archived sessions, title searches and message searches.
 
+Use `ccx sessions --model-provider local` to list sessions recorded with that exact provider ID. Repeat the option to include several providers in the same list. It also works with `--contains` to search their saved prompts and replies. For older sessions without a provider ID, the filter uses the default provider reported by the daemon.
+
 Use `ccx sessions --git-branch feature/notes` to find sessions recorded on that exact branch. Branch names are case-sensitive. Combine it with `--cwd` to restrict the search to one working directory.
 
 The terminal table displays sessions as pages arrive. If a later page fails, the rows already shown stay on screen and the command exits with an error. If the daemon switches to an older session-list format during a search, the table checks the rows already shown before continuing. A changed result asks you to run the list again.
