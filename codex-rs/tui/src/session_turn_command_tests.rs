@@ -194,6 +194,120 @@ async fn filter_before_limit_and_stream_metadata_in_requested_order() -> Result<
 }
 
 #[tokio::test]
+async fn status_counts_replay_only_multiple_unversioned_pages() -> Result<()> {
+    let before = [1, 2];
+    let after = [2, 1];
+    for (revisions, second, reads, expected) in [
+        (vec![None], after, 1, Some(before)),
+        (vec![Some("r"), Some("r")], after, 1, Some(before)),
+        (vec![None, None], before, 2, Some(before)),
+        (vec![None, None], after, 2, None),
+    ] {
+        let mut attempts = 0;
+        let result = confirm_paged_count(async || {
+            attempts += 1;
+            let mut revision = TurnPageRevision::default();
+            for (index, value) in revisions.iter().enumerate() {
+                revision.observe(index == 0, value.map(str::to_owned))?;
+            }
+            Ok((if attempts == 1 { before } else { second }, revision))
+        })
+        .await;
+        assert_eq!(attempts, reads);
+        if let Some(expected) = expected {
+            assert_eq!(result?, expected);
+        } else {
+            assert!(result.is_err_and(|err| err.to_string().contains("counts changed")));
+        }
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn native_status_counts_check_limits_filters_and_rpc_errors() -> Result<()> {
+    let reject = |code, message: &str| {
+        Err(JSONRPCErrorError {
+            code,
+            message: message.to_owned(),
+            data: None,
+        })
+    };
+    for (reply, expected) in [
+        (
+            Ok(json!({"completed":0,"failed":2,"interrupted":1,"inProgress":0})),
+            Some(Some(3)),
+        ),
+        (
+            Ok(json!({"completed":0,"failed":4,"interrupted":0,"inProgress":0})),
+            None,
+        ),
+        (
+            Ok(json!({"completed":1,"failed":0,"interrupted":0,"inProgress":0})),
+            None,
+        ),
+        (
+            Ok(json!({"completed":0,"failed":u64::MAX,"interrupted":1,"inProgress":0})),
+            None,
+        ),
+        (Ok(json!({"completed":0,"failed":1,"interrupted":0})), None),
+        (
+            reject(
+                -32602,
+                "unknown variant `thread/turns/countByStatus`, expected a request",
+            ),
+            Some(None),
+        ),
+        (reject(-32602, "unknown field `filter`"), None),
+        (reject(-32000, "failed to read turns"), None),
+    ] {
+        let (client, mut requests, _events) = CloudClient::channel(1);
+        let mut server = AppServerSession::new(
+            crate::backend_id::BackendId::new(),
+            AppServerClient::Cloud(client),
+            ThreadParamsMode::Remote,
+        );
+        let thread = ThreadId::new().to_string();
+        let id = thread.clone();
+        let peer = tokio::spawn(async move {
+            let request = requests.recv().await.unwrap();
+            let CloudOperation::Request(rpc) = request.operation else {
+                panic!("expected count call")
+            };
+            let ClientRequest::ThreadTurnsCountByStatus { params, .. } = *rpc else {
+                panic!("expected status count method")
+            };
+            assert_eq!(params.thread_id, id);
+            assert_eq!(params.limit, Some(3));
+            assert_eq!(params.sort_direction, Some(SortDirection::Asc));
+            let filter = params.filter.unwrap();
+            assert_eq!(
+                filter.statuses,
+                [TurnStatus::Failed, TurnStatus::Interrupted]
+            );
+            assert_eq!(filter.started_since, Some(3));
+            assert_eq!(filter.max_duration_ms, Some(41));
+            request.response.send(Ok(reply)).unwrap();
+        });
+        let filter = SavedTurnFilter {
+            statuses: &[TurnStatus::Failed, TurnStatus::Interrupted],
+            started: HistoryTimeRange {
+                since: Some(3),
+                before: None,
+            },
+            max_duration_ms: Some(41),
+            ..Default::default()
+        };
+        let got = native_counts(&mut server, &thread, SortDirection::Asc, filter, Some(3)).await;
+        peer.await?;
+        assert_eq!(
+            got.ok().map(|counts| counts.map(|(total, _)| total)),
+            expected
+        );
+    }
+    Ok(())
+}
+
+#[tokio::test]
 async fn compact_turn_ids_keep_sparse_pages_and_repeated_legacy_attempts() -> Result<()> {
     for mode in [ThreadHistoryMode::Paginated, ThreadHistoryMode::Legacy] {
         let (client, mut requests, _events) = CloudClient::channel(1);
@@ -272,6 +386,7 @@ async fn compact_turn_ids_keep_sparse_pages_and_repeated_legacy_attempts() -> Re
                 }
             )
             .await?
+            .is_some()
         );
         replies.await?;
         assert_eq!(found, ["retry", second]);
@@ -342,7 +457,7 @@ async fn compact_turn_ids_reject_broken_pages_before_appending_them() -> Result<
         .await;
         peer.await?;
         if first_attempt {
-            assert!(!result?);
+            assert!(result?.is_none());
             assert!(rows.is_empty());
         } else {
             assert!(result.is_err());
