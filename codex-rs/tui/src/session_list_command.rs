@@ -316,6 +316,18 @@ impl SavedSessionScope<'_> {
         output.finish()
     }
 
+    /// Collect saved session UUIDs, restarting the buffer if the daemon needs older filters.
+    pub async fn collect_ids(
+        self,
+        query: SavedSessionQuery,
+        limit: Option<usize>,
+        options: SessionArchiveCommandOptions,
+    ) -> Result<Vec<Uuid>> {
+        let mut ids = CollectedSessionIds(Vec::new());
+        read_saved_sessions(self, query, limit, options, &mut ids).await?;
+        Ok(ids.0)
+    }
+
     pub async fn count(
         self,
         query: SavedSessionQuery,
@@ -430,6 +442,30 @@ impl SessionIdOutput for usize {
     fn write_id(&mut self, _: Uuid) -> io::Result<ControlFlow<()>> {
         *self += 1;
         Ok(ControlFlow::Continue(()))
+    }
+}
+
+struct CollectedSessionIds(Vec<Uuid>);
+
+impl SessionIdOutput for CollectedSessionIds {
+    fn write_id(&mut self, id: Uuid) -> io::Result<ControlFlow<()>> {
+        self.0.push(id);
+        Ok(ControlFlow::Continue(()))
+    }
+}
+
+impl SessionOutput for CollectedSessionIds {
+    fn write_row(&mut self, row: SavedSessionRow) -> io::Result<ControlFlow<()>> {
+        self.write_id(Uuid::parse_str(&row.id).map_err(io::Error::other)?)
+    }
+
+    fn compact_id_writer(&mut self) -> Option<&mut dyn SessionIdOutput> {
+        Some(self)
+    }
+
+    fn restart_for_retry(&mut self) -> bool {
+        self.0.clear();
+        true
     }
 }
 
