@@ -72,6 +72,9 @@ async fn remote_exec_forwards_model_and_effort_and_preserves_omitted_settings() 
         fixture.caller_home.path().join("config.toml"),
         "model = 'client-model'\nmodel_reasoning_effort = 'minimal'\n",
     )?;
+    let workspace = fixture.caller_home.path().join("work tree");
+    std::fs::create_dir_all(workspace.join(".git"))?;
+    std::fs::write(workspace.join(".git/HEAD"), "ref: refs/heads/main\n")?;
     // A new thread's rollout is persisted lazily on its first turn. Seed a
     // completed interactive turn before another client resumes the shared thread.
     let _: TurnStartResponse = app
@@ -135,6 +138,8 @@ async fn remote_exec_forwards_model_and_effort_and_preserves_omitted_settings() 
         let resume = index + 1 < cases.len();
         if resume {
             command.args(["resume", &thread_id]);
+        } else {
+            command.args(["--cd", "work tree"]);
         }
         let output = timeout(
             Duration::from_secs(30),
@@ -172,6 +177,7 @@ async fn remote_exec_forwards_model_and_effort_and_preserves_omitted_settings() 
                 .await?;
             let rollout =
                 std::fs::read_to_string(fresh.thread.path.context("missing rollout path")?)?;
+            assert_eq!(fresh.thread.cwd.to_path_buf(), workspace.canonicalize()?);
             let metadata: Value =
                 serde_json::from_str(rollout.lines().next().context("empty rollout")?)?;
             assert_eq!(
@@ -206,6 +212,47 @@ async fn remote_exec_forwards_model_and_effort_and_preserves_omitted_settings() 
         })
         .await?;
     assert_eq!(shared.thread.turns.len(), 6);
+    Ok(())
+}
+
+#[tokio::test]
+async fn remote_exec_cd_rejects_implicit_project_trust_before_starting_a_turn() -> Result<()> {
+    let home = tempfile::tempdir_in("/tmp")?;
+    let codex = codex_utils_cargo_bin::cargo_bin("codex")?;
+    let (fixture, _app, _thread_id) = RemoteExecFixture::start(
+        &codex,
+        home.path(),
+        "unused",
+        /*expected_requests*/ 0,
+        |config| config.with_sandbox_mode("workspace-write"),
+        &[],
+    )
+    .await?;
+    let workspace = fixture.caller_home.path();
+    std::fs::create_dir(workspace.join(".git"))?;
+    std::fs::write(workspace.join(".git/HEAD"), "ref: refs/heads/main\n")?;
+    let config = home.path().join("config.toml");
+    let before = std::fs::read(&config)?;
+    let output = timeout(
+        Duration::from_secs(30),
+        fixture
+            .caller_command()
+            .args([
+                "exec",
+                "--remote",
+                &fixture.endpoint,
+                "--cd",
+                ".",
+                "--json",
+                "hello",
+            ])
+            .output(),
+    )
+    .await??;
+    assert!(!output.status.success());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("implicitly trust the project"));
+    assert!(output.stdout.is_empty());
+    assert_eq!(std::fs::read(config)?, before);
     Ok(())
 }
 
