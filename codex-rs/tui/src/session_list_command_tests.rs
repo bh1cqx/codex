@@ -1166,6 +1166,8 @@ async fn compact_ids_validate_each_page_and_replay_only_an_identical_prefix()
         InvalidId,
         RepeatedCursor,
         OtherMethod,
+        BufferedChanged,
+        BufferedShortened,
     }
     for end in [
         End::Compact,
@@ -1175,6 +1177,8 @@ async fn compact_ids_validate_each_page_and_replay_only_an_identical_prefix()
         End::InvalidId,
         End::RepeatedCursor,
         End::OtherMethod,
+        End::BufferedChanged,
+        End::BufferedShortened,
     ] {
         let (client, mut requests, _events) = CloudClient::channel(1);
         let mut server = AppServerSession::new(
@@ -1182,9 +1186,12 @@ async fn compact_ids_validate_each_page_and_replay_only_an_identical_prefix()
             AppServerClient::Cloud(client),
             ThreadParamsMode::Remote,
         );
+        let buffered = matches!(end, End::BufferedChanged | End::BufferedShortened);
         let expected = match end {
             End::Compact | End::Downgrade => Ok(vec![thread_id(1), thread_id(2)]),
             End::Changed | End::Shortened => Err(super::CHANGED_IDS),
+            End::BufferedChanged => Ok(vec![thread_id(2)]),
+            End::BufferedShortened => Ok(vec![]),
             End::InvalidId => Err("invalid saved session ID"),
             End::RepeatedCursor => Err("repeated or empty session cursor"),
             End::OtherMethod => Err("unknown method `other`"),
@@ -1236,7 +1243,14 @@ async fn compact_ids_validate_each_page_and_replay_only_an_identical_prefix()
                 }),
             };
             command.response.send(Ok(reply)).unwrap();
-            if matches!(end, End::Downgrade | End::Changed | End::Shortened) {
+            if matches!(
+                end,
+                End::Downgrade
+                    | End::Changed
+                    | End::Shortened
+                    | End::BufferedChanged
+                    | End::BufferedShortened
+            ) {
                 let command = requests.recv().await.unwrap();
                 let CloudOperation::Request(rpc) = command.operation else {
                     panic!("expected page")
@@ -1248,8 +1262,8 @@ async fn compact_ids_validate_each_page_and_replay_only_an_identical_prefix()
                 assert_eq!(params.created_before, Some(10));
                 let data = match end {
                     End::Downgrade => vec![1, 2],
-                    End::Changed => vec![2],
-                    End::Shortened => vec![],
+                    End::Changed | End::BufferedChanged => vec![2],
+                    End::Shortened | End::BufferedShortened => vec![],
                     _ => unreachable!(),
                 }
                 .into_iter()
@@ -1287,15 +1301,17 @@ async fn compact_ids_validate_each_page_and_replay_only_an_identical_prefix()
             sort: SavedSessionSort::Created,
             sort_direction: SortDirection::Asc,
         };
-        let result = read_session_pages(
-            &mut server,
-            &scope,
-            &SavedSessionQuery::Content("needle".into()),
-            Some(2),
-            &mut output,
-        )
-        .await
-        .and_then(|()| output.finish());
+        let query = SavedSessionQuery::Content("needle".into());
+        let result = if buffered {
+            let mut ids = super::CollectedSessionIds(Vec::new());
+            read_session_pages(&mut server, &scope, &query, Some(2), &mut ids).await?;
+            shown = ids.0.iter().map(ToString::to_string).collect();
+            Ok(())
+        } else {
+            read_session_pages(&mut server, &scope, &query, Some(2), &mut output)
+                .await
+                .and_then(|()| output.finish())
+        };
         job.await?;
         match expected {
             Ok(ids) => {
