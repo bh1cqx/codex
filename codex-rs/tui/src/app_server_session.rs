@@ -59,6 +59,7 @@ pub(crate) use startup_launch::StartupLaunchChoices;
 use startup_launch::StartupSandbox;
 pub(crate) use thread_list::CLOUD_ORIGINATORS;
 pub(crate) use thread_list::discovery_originators;
+pub(crate) use thread_list::rejects_cwd_array;
 
 use crate::app_event::PermissionProfileSelection;
 use crate::app_event_sender::AppEventSender;
