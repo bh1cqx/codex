@@ -3515,6 +3515,7 @@ impl ThreadRequestProcessor {
             }
             return Ok(Some(ClientResponsePayload::ThreadListSavedCount(
                 ThreadSavedCountResponse {
+                    role_filter_applied: false,
                     count: ids.len() as u64,
                 },
             )));
@@ -3534,6 +3535,7 @@ impl ThreadRequestProcessor {
                     stored_threads.into_iter(),
                     next_cursor,
                     model_provider_filter_applied,
+                    /*role_filter_applied*/ false,
                 ),
             )));
         }
@@ -3610,6 +3612,7 @@ impl ThreadRequestProcessor {
             archived,
             cwd,
             search_term,
+            role,
         } = params;
         let search_term = search_term.trim().to_string();
         let search_term = (!search_term.is_empty())
@@ -3690,6 +3693,7 @@ impl ThreadRequestProcessor {
             cwd_filters,
             archived: archived.unwrap_or(false),
             search_term,
+            role,
         };
         if matches!(delivery, ThreadSearchDelivery::SavedCount) {
             let count = self
@@ -3705,7 +3709,10 @@ impl ThreadRequestProcessor {
             }
             let count = count.map_err(thread_store_list_error)?;
             return Ok(ClientResponsePayload::ThreadSearchSavedCount(
-                ThreadSavedCountResponse { count },
+                ThreadSavedCountResponse {
+                    role_filter_applied: role.is_some(),
+                    count,
+                },
             ));
         }
         let search = self.thread_store.search_threads_observed(
@@ -3754,6 +3761,7 @@ impl ThreadRequestProcessor {
                     if self.outgoing.try_send_server_notification(
                         crate::outgoing_message::NotificationTarget::Connection(request_id.connection_id),
                         ServerNotification::ThreadSearchPartial(ThreadSearchPartialNotification {
+                            role_filter_applied: role.is_some(),
                             request_id: request_id.request_id.clone(),
                             data,
                         }),
@@ -3784,6 +3792,7 @@ impl ThreadRequestProcessor {
                 search_results.into_iter().map(|result| result.thread),
                 next_cursor,
                 model_provider_filter_applied,
+                role.is_some(),
             )));
         }
 
@@ -3800,6 +3809,7 @@ impl ThreadRequestProcessor {
             data = self.thread_search_rows(search_results) => data?,
         };
         let response = ThreadSearchResponse {
+            role_filter_applied: role.is_some(),
             model_provider_filter_applied,
             cwd_filter_applied,
             data,
@@ -7370,12 +7380,14 @@ fn saved_ids_page(
     threads: impl Iterator<Item = StoredThread>,
     next_cursor: Option<String>,
     model_provider_filter_applied: bool,
+    role_filter_applied: bool,
 ) -> ThreadSavedIdsResponse {
     let ids = threads
         .filter(StoredThread::is_saved_root)
         .map(|thread| thread.thread_id.to_string())
         .collect();
     ThreadSavedIdsResponse {
+        role_filter_applied,
         ids,
         next_cursor,
         model_provider_filter_applied,
