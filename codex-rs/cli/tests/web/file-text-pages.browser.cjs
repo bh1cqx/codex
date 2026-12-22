@@ -1,6 +1,7 @@
 const assert = require("node:assert/strict");
 const { createHash } = require("node:crypto");
 const { chromium, webkit } = require("playwright");
+const { download } = require("./file-preview.browser.cjs");
 const { fixture, origin } = require("./row-actions.browser.cjs");
 
 const initial = 128 * 1024, maximum = 1024 * 1024;
@@ -130,6 +131,13 @@ async function verify(browser, touch) {
     const code = pane.locator("pre.preview-source:not([data-formatted]) code");
     await code.waitFor();
     assert.equal(await code.textContent(), text.slice(initial, 2 * initial));
+    await act(page.locator("#file-preview-find"));
+    await query.fill("orchard");
+    const matchingLines = panel.getByRole("button", { name: "Download matching lines in preview", exact: true });
+    const sourceLines = text.split("\n");
+    await download(page, () => act(matchingLines), "readings.jsonl-preview-matches.txt",
+      middleRecords.map(index => sourceLines[index] + "\n").join(""));
+    await act(page.locator("#file-preview-find-close"));
     await code.evaluate(el => {
       const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
       while (walker.nextNode()) if (walker.currentNode.length > 4) {
