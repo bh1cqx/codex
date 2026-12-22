@@ -16,7 +16,7 @@ const makeUrl = (turn, sideId) => {
   return url;
 };
 
-function backend({ holdHeaders, temporary, longReplies = false } = {}) {
+function backend({ holdHeaders, temporary, longReplies = false, running } = {}) {
   const records = [main, side, other].map((id) => ({
     id,
     name: "Field report",
@@ -45,7 +45,7 @@ function backend({ holdHeaders, temporary, longReplies = false } = {}) {
       data: chosen.map((id) => ({
         id,
         nativeTurnId: "unrelated extension field",
-        status: "completed",
+        status: id === running ? "inProgress" : "completed",
         itemsView: params.itemsView,
         durationMs: 2000,
         items:
@@ -191,8 +191,41 @@ async function focused(page, id, turn) {
     .getByText(`Question from ${id} for ${turn}`, { exact: true })
     .waitFor();
 }
+async function checkActionRow(container, phone, alignedEnd = false) {
+  const row = container.locator(".turn-actions");
+  await row.waitFor();
+  const controls = row.getByRole("button");
+  const layout = await controls.evaluateAll(buttons => buttons.map(button => {
+    const { x, y, width, height } = button.getBoundingClientRect();
+    return { name: button.getAttribute("aria-label"), title: button.title,
+      symbol: button.querySelector("use")?.getAttribute("href"), text: button.textContent, x, y, width, height };
+  }));
+  assert.deepEqual(layout.map(item => item.name), [copyLabel, "Search this turn", "Copy turn ID"]);
+  assert.deepEqual(layout.map(item => item.symbol), ["#link-icon", "#search", "#copy-id"]);
+  for (const item of layout) {
+    assert.equal(item.text, "");
+    assert.equal(item.title, item.name);
+    assert.equal(item.y, layout[0].y);
+    assert(item.width >= (phone ? 44 : 24) && item.width <= (phone ? 44 : 32));
+    assert(item.height >= (phone ? 44 : 24));
+  }
+  assert(layout[1].x >= layout[0].x + layout[0].width && layout[2].x >= layout[1].x + layout[1].width);
+  if (alignedEnd) {
+    const right = await container.evaluate(node => node.getBoundingClientRect().right);
+    assert(Math.abs(right - layout[2].x - layout[2].width) <= 3);
+  }
+  if (!phone) {
+    await controls.first().focus();
+    await controls.first().press("Tab");
+    assert(await controls.nth(1).evaluate(node => document.activeElement === node));
+    await controls.nth(1).press("Tab");
+    assert(await controls.last().evaluate(node => document.activeElement === node));
+  }
+}
+
 async function copyFromTurn(page, threadId, turn, phone) {
   const recap = page.locator(`.turn-recap[data-turn-id=${JSON.stringify(turn)}]`);
+  await checkActionRow(recap, phone, true);
   await act(recap.getByRole("button", { name: "Copy turn ID", exact: true }), phone);
   await page.waitForFunction(id => window.copiedTurnUrl === id, turn);
   const button = recap.getByRole("button", { name: copyLabel, exact: true });
@@ -429,6 +462,30 @@ async function delayedTarget(browser) {
   }
 }
 
+async function runningTurnActions(browser, phone) {
+  const page = await browser.newPage({
+    viewport: { width: phone ? 320 : 1360, height: 780 }, hasTouch: phone, isMobile: phone,
+  });
+  try {
+    const running = "turn-44";
+    await backend({ running }).setup(page);
+    await page.goto(makeUrl().href + "#token=fixture");
+    const prompt = page.locator(`.message.user[data-turn-id="${running}"] .byline`);
+    await checkActionRow(prompt, phone);
+    await page.locator("#history").press("Alt+a");
+    await page.locator("#full-history").waitFor();
+    await checkActionRow(prompt, phone);
+    const standalone = page.locator("#messages > .turn-actions").first();
+    await standalone.waitFor();
+    const right = await standalone.evaluate(node => node.parentElement.getBoundingClientRect().right - node.getBoundingClientRect().right);
+    assert(Math.abs(right) <= 1);
+    await act(standalone.getByRole("button", { name: "Search this turn" }), phone);
+    await page.getByRole("heading", { name: "Search this turn" }).waitFor();
+  } finally {
+    await page.close();
+  }
+}
+
 if (require.main === module)
   (async () => {
     const browser = await (
@@ -437,6 +494,7 @@ if (require.main === module)
     try {
       await run(browser);
       await run(browser, { phone: true, sideId: side });
+      for (const phone of [false, true]) await runningTurnActions(browser, phone);
       await delayedTarget(browser);
       await backToPlainSession(browser);
       await backToPlainSession(browser, "reply");
