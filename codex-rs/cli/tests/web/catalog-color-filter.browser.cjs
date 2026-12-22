@@ -171,7 +171,7 @@ async function verify(browser, touch, indexed) {
       await cached.dispose();
       await swatch(left, "blue").waitFor();
       assert.match(await option(left).getAttribute("aria-description"), /Session color: blue/);
-      await finder.getByRole("combobox").fill("shared notes");
+      await finder.locator("#navigator-search").fill("shared notes");
       await finder.getByRole("button", { name: "Find matches in Shared notes" }).first().waitFor();
       await swatch(left, "blue").waitFor();
       assert.match(await option(left).getAttribute("aria-description"), /Passage from shared notes.*blue/);

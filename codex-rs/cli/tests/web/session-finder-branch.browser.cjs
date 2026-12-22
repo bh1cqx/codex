@@ -51,7 +51,7 @@ async function verify(browser, phone) {
       return true;
     })(page);
     const box = page.locator("#navigator[open]");
-    const input = box.getByRole("combobox"), options = box.locator(".navigator-option");
+    const input = box.locator("#navigator-search"), options = box.locator(".navigator-option");
     const names = () => options.locator("strong").allTextContents();
     const click = el => phone ? el.tap() : el.click();
     const openMenu = async row => {
