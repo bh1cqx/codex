@@ -17,7 +17,7 @@ use std::path::Path;
 use std::path::PathBuf;
 
 const LIMIT: usize = 100;
-const NAMED_SOURCES: &[&str] = &["cli", "vscode", "exec", "appServer", "subAgent"];
+pub(super) const NAMED_SOURCES: &[&str] = &["cli", "vscode", "exec", "appServer", "subAgent"];
 
 #[derive(Default)]
 pub(super) struct LoadedSessions {
