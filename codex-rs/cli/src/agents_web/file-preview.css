@@ -104,7 +104,8 @@
 #file-preview-text-next .icon {
   transform: rotate(180deg);
 }
-#file-preview-download .icon {
+#file-preview-download .icon,
+#file-preview-find-download .icon {
   display: none;
 }
 .preview-line-label {
@@ -721,6 +722,12 @@ saved-image-loader:not([hidden]) {
   }
 }
 @media (max-height: 30rem) {
+  #file-preview-find-download .icon {
+    display: block;
+  }
+  #file-preview-find-download-label {
+    display: none;
+  }
   #file-preview-find-form {
     max-height: 40dvh;
     overflow-y: auto;
