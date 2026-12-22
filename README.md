@@ -379,6 +379,10 @@ Run `ccx turns "Session name"` to list the 25 newest turn IDs, their status, sta
 
 Use `ccx turns "Session name" --ids` to print one turn ID per line. The list keeps your filters, order, and limit. Each saved attempt gets a line, even when attempts share an ID. Add `--all` for every match. If an ID contains a line break or terminal control character, the command stops and keeps the lines already printed. Use `--jsonl` to read those IDs.
 
+Use `ccx turns "Session name" --count-by-status` to count completed, failed, interrupted and in-progress attempts. Each status gets a row, including zero counts. The default covers all matching attempts. Add `--limit 10` for the newest ten matches, or combine it with `--oldest-first` for the earliest ten. The usual status, time and duration filters apply before the limit. For scripts, `--json` writes an array of `status` and `count` records, and `--jsonl` writes one record per line.
+
+When an older daemon supplies several pages without a history revision, `--count` and `--count-by-status` count twice. If the results differ, the command exits with a retry error. Even equal counts can combine different snapshots if the history changes during both reads.
+
 To see why attempts ended, run `ccx turns "Session name" --status failed --status interrupted --show-errors`. The **ERROR** column shows each attempt’s recorded message on one line. With `--json` or `--jsonl`, `errorMessage` preserves the original text and is null when no message is available.
 
 Use `ccx turns "Session name" --since 2025-04-01 --before 2025-04-02` to list turns started on April 1 UTC. Each bound also accepts an RFC 3339 timestamp with an offset. The start is inclusive and the end is exclusive. Turns with unknown start times appear only when you omit both bounds.
