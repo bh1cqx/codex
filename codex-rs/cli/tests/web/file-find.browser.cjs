@@ -21,12 +21,25 @@ const turn = {
       id: "links",
       type: "agentMessage",
       phase: "final_answer",
-      text: "Look for cobalt-marker and conversation-only. Read [Guide](guide.md), [code](src.js:2), or the [folder](notes/).",
+      text: "Look for cobalt-marker and conversation-only. Read [Guide](guide.md), [code](src.js:2), [JSON](labels.json), [table](labels.csv), or the [folder](notes/).",
     },
   ],
 };
 const phrase = "Cobalt-marker";
 const prose = "Review the markings in this section. ".repeat(50);
+const files = {
+  "src.js": [
+    "function main() {",
+    '  let source_cobalt = "Cobalt COBALT";',
+    `// ${"x".repeat(400)} end_marker CoBaLt`,
+    `${" ".repeat(200)}const invoiceDepartment = 418;`,
+    '  let coBalt = "COBALT";',
+    "}",
+    "",
+  ].join("\n"),
+  "labels.json": '{"label":"amber amber"}',
+  "labels.csv": "amber amber,sample\n",
+};
 const initial = [
   "# Map",
   "",
@@ -131,18 +144,15 @@ async function verify(browser, mobile, detached) {
           status: 404,
           json: { error: "Missing test file." },
         });
-      const code = name === "src.js",
-        text = code
-          ? `function main() {\n  let source_cobalt = "sample";\n// ${"x".repeat(400)} end_marker\n${" ".repeat(200)}const invoiceDepartment = 418;\n}\n`
-          : doc;
+      const guide = name === "guide.md", text = guide ? doc : files[name];
       return route.fulfill({
         json: {
           name,
           path,
           kind: "text",
           text,
-          size: code ? text.length : 160000,
-          truncated: !code,
+          size: guide ? 160000 : text.length,
+          truncated: guide,
         },
       });
     });
@@ -173,6 +183,7 @@ async function verify(browser, mobile, detached) {
       query = panel.getByRole("textbox", { name: "Find in file", exact: true });
     const matchCase = panel.getByRole("checkbox", { name: "Match case", exact: true });
     const wholeWords = panel.getByRole("checkbox", { name: "Whole words", exact: true });
+    const onePerLine = panel.getByRole("checkbox", { name: "One match per line", exact: true });
     const previous = panel.getByRole("button", { name: "Previous match" }),
       next = panel.getByRole("button", { name: "Next match" }),
       close = panel.getByRole("button", { name: "Close find" });
@@ -201,6 +212,7 @@ async function verify(browser, mobile, detached) {
     await count("2 of 3 in preview");
     assert.equal(await matchCase.isChecked(), false);
     assert.equal(await wholeWords.isChecked(), false);
+    assert(await onePerLine.isHidden());
     await hit(matchCase);
     await count("1 of 1 in preview");
     const highlighted = () => page.evaluate(() => {
@@ -311,17 +323,39 @@ async function verify(browser, mobile, detached) {
     assert.equal(readCount, before);
     await hit(panel.getByRole("button", { name: "Source", exact: true }));
     await count("3 of 3 in preview");
+    assert.equal(await onePerLine.isChecked(), false);
+    await hit(wrapButton);
+    await query.fill("Review");
+    await query.press("Shift+Enter");
+    await count("100 of 100 in preview");
+    await hit(onePerLine);
+    await count("2 of 2 lines in preview");
+    const sourceOffset = () => pane.evaluate((root) => {
+      const [match] = CSS.highlights.get("file-preview-find");
+      const prefix = new Range();
+      prefix.selectNodeContents(root.querySelector("code"));
+      prefix.setEnd(match.startContainer, match.startOffset);
+      return prefix.toString().length;
+    });
+    assert.equal(await sourceOffset(), doc.lastIndexOf(prose));
+    await hit(next);
+    await count("1 of 2 lines in preview");
+    assert.equal(await sourceOffset(), doc.indexOf(prose));
+    await hit(wrapButton);
     await query.fill("PRIVATE-DESTINATION");
-    await count("1 of 1 in preview");
+    await count("1 of 1 line in preview");
     await hit(matchCase);
-    await count("No matches in preview");
+    await count("No matching lines in preview");
     assert(await next.isDisabled());
     await query.fill("private-destination");
-    await count("1 of 1 in preview");
+    await count("1 of 1 line in preview");
     await hit(panel.getByRole("button", { name: "Preview", exact: true }));
     await count("No matches in preview");
+    assert(await onePerLine.isHidden());
     assert(await matchCase.isChecked());
     await hit(matchCase);
+    await hit(close);
+    await hit(find);
     await query.fill("cobalt-marker");
     await count("1 of 3 in preview");
     await query.press("Enter");
@@ -414,6 +448,27 @@ async function verify(browser, mobile, detached) {
     await query.waitFor();
     await query.fill("source_cobalt");
     await count("1 of 1");
+    await hit(wholeWords);
+    await query.fill("cobalt");
+    await query.press("Enter");
+    await count("2 of 5");
+    assert.equal(await highlighted(), "COBALT");
+    await hit(onePerLine);
+    await count("1 of 3 lines");
+    assert.equal(await highlighted(), "Cobalt");
+    await onePerLine.press("Shift+Enter");
+    await count("3 of 3 lines");
+    assert.equal(await highlighted(), "coBalt");
+    await hit(previous);
+    await count("2 of 3 lines");
+    assert.equal(await highlighted(), "CoBaLt");
+    await hit(matchCase);
+    await count("No matching lines");
+    await hit(close);
+    await hit(find);
+    assert.equal(await onePerLine.isChecked(), false);
+    await query.fill("cobalt");
+    await count("1 of 6");
     await page.goBack();
     await pane
       .getByRole("link", { name: "Source file", exact: true })
@@ -536,6 +591,20 @@ async function verify(browser, mobile, detached) {
       await panel.getByRole("textbox", { name: "Line or range" }).waitFor();
       await page.keyboard.press("Escape");
       await hit(panel.getByRole("button", { name: "Close", exact: true }));
+      for (const [link, mode, address] of [["JSON", "Formatted", ""], ["table", "Table", " · A1"]]) {
+        await hit(page.locator('[data-item-id="links"]').getByRole("link", { name: link, exact: true }));
+        await hit(find);
+        await hit(panel.getByRole("button", { name: "Source", exact: true }));
+        await query.fill("amber");
+        await hit(onePerLine);
+        await count("1 of 1 line");
+        await hit(panel.getByRole("button", { name: mode, exact: true }));
+        assert(await onePerLine.isHidden());
+        await count("1 of 2" + address);
+        await query.press("Enter");
+        await count("2 of 2" + address);
+        await hit(panel.getByRole("button", { name: "Close", exact: true }));
+      }
       await hit(
         page
           .locator('[data-item-id="links"]')
@@ -544,6 +613,7 @@ async function verify(browser, mobile, detached) {
       const folderFind = panel.getByRole("button", { name: "Find in folder", exact: true });
       await folderFind.waitFor({ timeout: 3500 });
       await hit(folderFind);
+      assert(await onePerLine.isHidden());
       const filenames = panel.getByRole("textbox", { name: "Find in folder", exact: true });
       const initialReads = readCount;
       await filenames.fill("q+決算");
