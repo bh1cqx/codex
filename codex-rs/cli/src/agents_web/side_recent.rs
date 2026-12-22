@@ -292,23 +292,21 @@ async fn saved_recent(
         return Ok(Vec::new());
     }
     let all: Vec<_> = owners.keys().copied().collect();
+    let batched = all.len() > 1;
     let first = peer
-        .call("thread/list", list_params(json!(all), since))
+        .call("thread/list", list_params(relation(&all, batched), since))
         .await;
     let (batched, groups, mut initial) = match first {
-        Ok(page) => (true, vec![all], Some(page)),
+        Ok(page) => (batched, vec![all], Some(page)),
         Err(error)
-            if error.downcast_ref::<DaemonError>().is_some_and(|e| {
-                matches!(e.code, -32600 | -32602)
-                    && e.message.contains("sequence")
-                    && e.message.contains("string")
-            }) =>
+            if batched
+                && error.downcast_ref::<DaemonError>().is_some_and(|e| {
+                    matches!(e.code, -32600 | -32602)
+                        && e.message.contains("sequence")
+                        && e.message.contains("string")
+                }) =>
         {
-            let needed = if all.len() == 1 {
-                all
-            } else {
-                legacy_parents(peer, home, owners).await.unwrap_or(all)
-            };
+            let needed = legacy_parents(peer, home, owners).await.unwrap_or(all);
             (
                 false,
                 needed.into_iter().map(|parent| vec![parent]).collect(),
@@ -320,12 +318,12 @@ async fn saved_recent(
     if groups.is_empty() {
         return Ok(Vec::new());
     }
-    let loaded = peer.call("thread/loaded/list", json!({})).await?;
+    let snapshot = peer.call("thread/loaded/list", json!({})).await?;
     ensure!(
-        loaded["nextCursor"].is_null(),
+        snapshot["nextCursor"].is_null(),
         "Incomplete loaded session list"
     );
-    let loaded: Vec<_> = loaded["data"]
+    let loaded: Vec<_> = snapshot["data"]
         .as_array()
         .context("Invalid loaded session list")?
         .iter()
@@ -335,11 +333,31 @@ async fn saved_recent(
     let mut kept: HashMap<ThreadId, Vec<Saved>> = HashMap::new();
     for mut group in groups {
         let scope = relation(&group, batched);
-        for ids in loaded.chunks(MAX_IDS) {
-            let params = json!({"attachedToThreadId":scope,"includedThreadIds":ids,"currentAccountOnly":true,"archived":false,
-                              "modelProviders":[],"useStateDbOnly":true,"limit":ids.len()});
-            let page = peer.call("thread/list", params).await?;
-            let rows = page["data"]
+        let mut page = match initial.take() {
+            Some(page) => page,
+            None => {
+                peer.call("thread/list", list_params(scope.clone(), since))
+                    .await?
+            }
+        };
+        let rows = page["data"]
+            .as_array()
+            .context("Invalid recent side chat page")?;
+        let listed: HashSet<_> = rows.iter().filter_map(|row| id(&row["id"])).collect();
+        let unseen: Vec<_> = loaded
+            .iter()
+            .copied()
+            .filter(|id| !listed.contains(id))
+            .collect();
+        for ids in unseen.chunks(MAX_IDS) {
+            let mut params = json!({"attachedToThreadId":scope,"includedThreadIds":ids,"currentAccountOnly":true,"archived":false,
+                          "modelProviders":[],"useStateDbOnly":true,"limit":ids.len()});
+            if page["nextCursor"].is_null() {
+                // A complete recent page already includes all active children in its time window.
+                params["updatedBefore"] = json!(since);
+            }
+            let active = peer.call("thread/list", params).await?;
+            let rows = active["data"]
                 .as_array()
                 .context("Invalid loaded side chat page")?;
             ensure!(
@@ -349,44 +367,46 @@ async fn saved_recent(
             );
             keep_rows(home, rows, &group, since, true, &mut kept).await?;
         }
-        let mut cursor = Value::Null;
         let mut cursors = HashSet::new();
         loop {
-            let page = match initial.take() {
-                Some(page) => page,
-                None => {
-                    let mut params = list_params(relation(&group, batched), since);
-                    params["cursor"] = cursor;
-                    peer.call("thread/list", params).await?
-                }
-            };
-            let rows = page["data"]
-                .as_array()
-                .context("Invalid recent side chat page")?;
+            let rows = page["data"].as_array().context("Invalid side chat page")?;
             ensure!(
                 rows.iter().all(|r| r["attachedToThreadId"].is_string()),
                 "Unsupported side chat relation"
             );
             keep_rows(home, rows, &group, since, false, &mut kept).await?;
-            let Some(next) = page["nextCursor"].as_str() else {
+            if page["nextCursor"].is_null() {
                 break;
-            };
+            }
+            let next = page["nextCursor"]
+                .as_str()
+                .filter(|s| !s.is_empty())
+                .context("Invalid side chat cursor")?;
+            let oldest = rows.last().and_then(|r| r["updatedAt"].as_i64());
             let before = group.len();
-            group.retain(|p| kept.get(p).is_none_or(|chats| chats.len() < PER_PARENT));
+            // Rows with the same update second can still outrank the last link by ID.
+            group.retain(|parent| {
+                let Some(last) = kept.get(parent).and_then(|chats| chats.get(PER_PARENT - 1))
+                else {
+                    return true;
+                };
+                !last.chat.active && oldest.is_none_or(|time| last.chat.updated_at <= time)
+            });
             if group.is_empty() {
                 break;
             }
+            let mut params = list_params(relation(&group, batched), since);
             if group.len() == before {
                 ensure!(
-                    !next.is_empty() && cursors.insert(next.to_string()),
+                    cursors.insert(next.to_owned()),
                     "Repeated recent side chat cursor"
                 );
-                cursor = json!(next);
+                params["cursor"] = json!(next);
             } else {
                 // A busy owner can fill many pages. Seek again for the owners still missing links.
                 cursors.clear();
-                cursor = Value::Null;
             }
+            page = peer.call("thread/list", params).await?;
         }
     }
     Ok(kept.into_values().flatten().collect())
