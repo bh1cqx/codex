@@ -6278,8 +6278,102 @@ test("a session owned by a separate daemon opens read-only with saved history", 
   });
   await client.openThread("busy");
   assert.equal(client.state.thread.canAcceptDirectInput, false);
+  assert.equal(client.waitingForWriter, false);
   assert.equal(client.state.turns[0].id, "saved");
   await assert.rejects(client.send("test"), /read-only/);
+});
+
+test("a visible saved session retries its writer without rereading history or starting a turn", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const doc = { hidden: true };
+  t.after(() => { delete globalThis.document; });
+  globalThis.document = doc;
+  let resumes = 0, reads = 0, pending;
+  const { client, peer } = await fixture(t, (p, q) => {
+    if (q.method === "thread/resume") {
+      resumes++;
+      if (resumes < 3)
+        p.receive({ id: q.id, error: { message: "thread a already has an active writer" } });
+      else pending = q;
+    } else if (q.method === "thread/turns/list") {
+      reads++;
+      p.respond(q, page([turn("saved")]));
+    } else return;
+    return true;
+  });
+  await client.openThread("a");
+  assert.equal(client.waitingForWriter, true);
+  t.mock.timers.tick(4000);
+  await setImmediate();
+  assert.equal(resumes, 1);
+  doc.hidden = false;
+  t.mock.timers.tick(4000);
+  await setImmediate();
+  assert.equal(resumes, 2);
+  assert.equal(reads, 1);
+  assert.equal(client.state.loadingThread, false);
+  assert.deepEqual(client.state.turns, [turn("saved")]);
+  t.mock.timers.tick(8000);
+  await until(() => pending);
+  const manual = client.reopenSavedHistory();
+  t.mock.timers.tick(30_000);
+  await setImmediate();
+  assert.equal(resumes, 3);
+  const active = turn("running", [], "inProgress");
+  peer.respond(pending, { thread: row("a", 2, { canAcceptDirectInput: true }), initialTurnsPage: page([active]) });
+  await manual;
+  assert.equal(client.waitingForWriter, false);
+  assert.equal(client.state.error, null);
+  assert.equal(client.state.activeTurnId, active.id);
+  assert.deepEqual(client.state.turns, [active]);
+  assert.equal(client.state.thread.canAcceptDirectInput, true);
+  assert.equal(reads, 1);
+  assert.ok(!peer.messages.some(({ method }) => method.startsWith("turn/")));
+});
+
+test("writer retries stop on selection, account and ownership changes", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  let pending, reason, metadata, attempts = 0;
+  const { client, peer } = await fixture(t, (p, q) => {
+    if (q.params?.threadId !== "a") return;
+    if (q.method === "thread/resume") {
+      attempts++;
+      if (reason) p.receive({ id: q.id, error: { message: reason } });
+      else pending = q;
+    } else if (q.method === "thread/read") p.respond(q, { thread: row("a", 1, metadata) });
+    else return;
+    return true;
+  });
+  for (const cause of ["selection", "account", "managed", "archived", "changed-error", "different-id"]) {
+    pending = null;
+    reason = `thread ${cause === "different-id" ? "b" : "a"} already has an active writer`;
+    metadata = cause === "managed" ? { canAcceptDirectInput: false } : { archived: cause === "archived" };
+    await client.openThread("a");
+    if (["managed", "archived", "different-id"].includes(cause)) {
+      assert.equal(client.waitingForWriter, false);
+    } else {
+      assert.equal(client.waitingForWriter, true);
+      reason = null;
+      t.mock.timers.tick(4000);
+      await until(() => pending);
+      if (cause === "changed-error") {
+        peer.receive({ id: pending.id, error: { message: "Session unavailable" } });
+        await until(() => !client.waitingForWriter);
+        assert.equal(client.state.error, "Session unavailable");
+      } else {
+        if (cause === "selection") await client.openThread(null);
+        else peer.notify("account/updated", {});
+        peer.respond(pending, { thread: row("a"), initialTurnsPage: page([turn("stale")]) });
+        await setImmediate();
+        assert.ok(!client.state.turns.some(({ id }) => id === "stale"));
+      }
+    }
+    assert.equal(client.waitingForWriter, false);
+    const count = attempts;
+    t.mock.timers.tick(30_000);
+    await setImmediate();
+    assert.equal(attempts, count);
+  }
 });
 
 test("reopening a saved session keeps its history until a verified replacement arrives", async (t) => {
