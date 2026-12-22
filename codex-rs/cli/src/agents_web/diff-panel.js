@@ -1381,7 +1381,8 @@ export function installDiffPanel({
     findCase = $("diff-find-case"),
     findWords = $("diff-find-words"),
     findLines = $("diff-find-lines"),
-    findCurrent = $("diff-find-current"),
+    findScope = $("diff-find-scope"),
+    findCurrent = findScope.querySelector('option[value="current"]'),
     findFiles = $("diff-find-files"),
     findCount = $("diff-find-count"),
     findCountText = findCount.appendChild(document.createTextNode("")),
@@ -1412,7 +1413,8 @@ export function installDiffPanel({
     findCase.checked = false;
     findWords.checked = false;
     findLines.value = "all";
-    findCurrent.checked = findFiles.checked = false;
+    findScope.value = "all";
+    findFiles.checked = false;
     findHits = [];
     findIndex = -1;
     findTerm = "";
@@ -1463,21 +1465,28 @@ export function installDiffPanel({
     findHits = [];
     incompleteFind = skippedRaw = limitedFind = false;
     const lineTypes = findLineTypes[findLines.value];
-    const anchorModel = old && refreshedFindModel(filesByPath.get(old.path), old.model);
+    const filtered = findScope.value === "filtered";
+    const anchorModel = old && (!filtered || fileRows.get(old.path)?.li.hidden === false)
+      ? refreshedFindModel(filesByPath.get(old.path), old.model)
+      : undefined;
     const position = old && refreshedFindPosition(old, anchorModel);
-    let oldPatchStart = -1;
+    let oldPatchStart = -1, nextFileStart = -1;
     if (term && diff) {
       const visitMatches = compileLiteralSearch(term, {
         caseSensitive: findCase.checked,
         wholeWords: findWords.checked,
       });
       // Only a typed query scans patches. Stop at a bounded number of locations.
-      const paths = findCurrent.checked ? [findPath] : [
+      const paths = findScope.value === "current" ? [findPath] : [
         ...diff.files.map((file) => file.path),
         ...(diff.other.length ? [null] : []),
       ];
       const perFile = findFiles.checked;
       search: for (const path of paths) {
+        if (filtered && fileRows.get(path)?.li.hidden !== false) {
+          if (old && path === old.path) nextFileStart = findHits.length;
+          continue;
+        }
         for (const model of filesByPath.get(path)?.models ?? []) {
           // Keep the patch's position even if the filter skips all its lines.
           if (model === anchorModel) oldPatchStart = findHits.length;
@@ -1537,6 +1546,10 @@ export function installDiffPanel({
       findIndex = retained;
       return;
     }
+    if (nextFileStart >= 0 && nextFileStart < findHits.length) {
+      findIndex = nextFileStart;
+      return;
+    }
     if (oldPatchStart < 0 || !position) return;
     for (let i = oldPatchStart; i < findHits.length; i++) {
       const hit = findHits[i];
@@ -1547,12 +1560,16 @@ export function installDiffPanel({
       }
     }
   }
+  function findHitNeedsReveal(hit) {
+    return folded.has(hit.path) || !groups.get(hit.path)?.cards.get(hit.model.key)?.block;
+  }
   function paintFind(reveal) {
     if (findForm.hidden) return;
     if (findDiff !== diff) collectFind();
     const hit = findHits[findIndex];
     for (const [button, direction] of [[findPrev, "Previous"], [findNext, "Next"]]) {
-      button.disabled = !hit || (findFiles.checked && findHits.length === 1);
+      button.disabled = !hit || (findFiles.checked && findHits.length === 1 &&
+        (findScope.value !== "filtered" || reveal || !findHitNeedsReveal(hit)));
       const label = direction + (findFiles.checked ? " matching file" : " match");
       if (button.title !== label) {
         button.title = label;
@@ -1622,6 +1639,10 @@ export function installDiffPanel({
   }
   function stepFind(delta) {
     if (findNext.disabled) return;
+    if (findScope.value === "filtered" && findHitNeedsReveal(findHits[findIndex])) {
+      paintFind(true);
+      return;
+    }
     findIndex = (findIndex + delta + findHits.length) % findHits.length;
     paintFind(true);
   }
@@ -1633,7 +1654,7 @@ export function installDiffPanel({
   $("diff-find-close").onclick = closeFind;
   findQuery.oninput = refreshFind;
   findFiles.onchange = findWords.onchange = findCase.onchange =
-    findLines.onchange = findCurrent.onchange = refreshFind;
+    findLines.onchange = findScope.onchange = refreshFind;
   findForm.onkeydown = (event) => {
     if (event.key !== "Enter" || event.target.tagName !== "INPUT" || isCompositionKey(event))
       return;
@@ -1672,8 +1693,14 @@ export function installDiffPanel({
   });
 
   layout.onchange = () => saveDisplay({ diffLayout: layout.value });
-  filter.oninput = filterFiles;
-  changeType.onchange = filterFiles;
+  filter.oninput = changeType.onchange = () => {
+    filterFiles();
+    if (findScope.value === "filtered") {
+      collectFind();
+      // Keep the picker open while the user edits its filters.
+      paintFind(false);
+    }
+  };
   const visibleFileSelector = "li:not([hidden]) > button[data-path]";
   function matchingButtons() {
     return matchingFileButtons ??= Array.from(list.querySelectorAll(visibleFileSelector));
@@ -2598,13 +2625,13 @@ export function installDiffPanel({
             files.find((file) => file.path === reference) ||
             resolveDiffFile?.(files, reference, cwd, false, turnId);
       const path = selected?.path ?? reference;
-      if (findCurrent.checked && path !== findPath) {
+      if (findScope.value === "current" && path !== findPath) {
         findDiff = undefined;
         revealFind = path !== null;
       }
       findPath = path;
       findCurrent.disabled = path === null;
-      if (findCurrent.disabled) findCurrent.checked = false;
+      if (findCurrent.disabled && findScope.value === "current") findScope.value = "all";
       lastSelection = reference;
       if (openSelected && selected) {
         folded.delete(selected.path);
