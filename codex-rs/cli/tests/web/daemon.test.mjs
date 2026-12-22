@@ -2583,26 +2583,44 @@ test("unconfirmed question delivery is never resent and a fresh writable snapsho
   assert.equal(sends.length, 2);
 });
 
-test("a direct session link starts attaching before background catalog requests", async (t) => {
-  const peer = new Peer((p, q) => {
-    if (q.method !== "thread/resume") return;
-    p.respond(q, {
-      thread: row("linked"),
-      initialTurnsPage: page([turn("visible")]),
+test("a direct session paints history before its background catalog, unless the resume stalls", async (t) => {
+  t.mock.timers.enable({ apis: ["setInterval"] });
+  for (const stalled of [false, true]) {
+    let resume, afterPaint;
+    const peer = new Peer((p, q) => {
+      if (q.method !== "thread/resume") return;
+      resume = () => p.respond(q, {
+        thread: row("linked"),
+        initialTurnsPage: page([turn("visible")]),
+      });
+      return true;
     });
-    return true;
-  });
-  const client = createAgentClient({ connect: () => peer, onChange() {} });
-  t.after(() => client.close());
-  await client.openThread("linked");
-  client.start();
-  peer.open();
-  await until(() => peer.messages.some((q) => q.method === "thread/list"));
-  const first = peer.messages.find((q) =>
-    ["thread/list", "thread/resume"].includes(q.method),
-  );
-  assert.equal(first.method, "thread/resume");
-  assert.equal(client.state.thread?.id, "linked");
+    const client = createAgentClient({
+      connect: () => peer, onChange() {},
+      scheduleHistory(read) { afterPaint = read; },
+    });
+    t.after(() => client.close());
+    await client.openThread("linked");
+    client.start();
+    peer.open();
+    await until(() => resume);
+    const requests = () => peer.messages.filter(q => q.method === "thread/list").length;
+    assert.equal(requests(), 0);
+    if (stalled) {
+      t.mock.timers.tick(4000);
+      await until(() => requests() > 0);
+    }
+    resume();
+    await until(() => afterPaint);
+    assert.equal(client.state.turns[0]?.id, "visible");
+    const beforePaint = requests();
+    if (!stalled) assert.equal(beforePaint, 0);
+    afterPaint();
+    await until(() => client.state.catalogStatus === "ready");
+    if (stalled) assert.equal(requests(), beforePaint);
+    else assert(requests() > 0);
+    client.close();
+  }
 });
 
 const unread = (revision, turnId = "result") => ({
