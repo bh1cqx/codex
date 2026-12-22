@@ -135,6 +135,7 @@ pub(super) struct Temporary {
     visible: bool,
     overflow: bool,
     active_turn: Option<Value>,
+    updated_at: i64,
     queue: side_queue::Queue,
     preview: String,
     pub(super) requests: HashSet<RequestId>,
@@ -157,6 +158,18 @@ impl Temporary {
             id: self.id,
             name: None,
             preview: self.preview.clone(),
+        }
+    }
+
+    pub(super) fn recent_chat(&self) -> super::side_recent::Chat {
+        super::side_recent::Chat {
+            parent_id: self.parent,
+            id: self.id,
+            name: None,
+            preview: self.preview.clone(),
+            updated_at: self.updated_at,
+            active: self.active_turn.is_some(),
+            storage: "temporary",
         }
     }
 
@@ -410,6 +423,9 @@ impl Temporary {
             {
                 self.preview = prompt_preview(&params["item"]).unwrap_or_default();
             }
+            if matches!(method, "turn/started" | "turn/completed" | "item/completed") {
+                self.updated_at = chrono::Utc::now().timestamp();
+            }
             self.record(text);
             if self.visible && forward_daemon(text, tab) {
                 browser.send(BrowserMessage::text(text.to_owned())).await?
@@ -426,7 +442,7 @@ pub(super) fn opened(id: ThreadId, temporary: bool) -> Value {
     json!({"threadId":id,"storage":if temporary{"temporary"}else{"attached"}})
 }
 
-async fn checkpoint(
+pub(super) async fn checkpoint(
     home: &Path,
     path: &Path,
     parent: ThreadId,
@@ -571,7 +587,10 @@ async fn supports_attached(
     }
 }
 
-async fn first_prompt(peer: &mut super::DaemonRpc, id: ThreadId) -> anyhow::Result<String> {
+pub(super) async fn first_prompt(
+    peer: &mut super::DaemonRpc,
+    id: ThreadId,
+) -> anyhow::Result<String> {
     let page=peer.call("thread/items/list",json!({"threadId":id,"limit":16,"sortDirection":"asc","deferOutput":{"commandExecution":true,"mcpToolCall":true}})).await?;
     for entry in page["data"]
         .as_array()
@@ -690,7 +709,11 @@ async fn saved_chats(
     }
 }
 
-fn saved_name(row: &Value, saved_at: &str, indexed: Option<(&str, &str)>) -> Option<String> {
+pub(super) fn saved_name(
+    row: &Value,
+    saved_at: &str,
+    indexed: Option<(&str, &str)>,
+) -> Option<String> {
     row["name"]
         .as_str()
         .filter(|name| {
@@ -881,6 +904,23 @@ pub(super) async fn run(
         return Ok(ResultView::Reply(json!({"sideThreadId": chat.id})));
     }
     let attached = supports_attached(&mut peer, parent, meta).await?;
+    if let Request::Open(Open {
+        side_thread_id: Some(child),
+        ..
+    }) = &request
+        && peer.account_lookup == super::catalog_membership::AccountLookup::Indexed
+    {
+        let local = temporary.as_ref().is_some_and(|chat| chat.id == *child);
+        ensure!(
+            local
+                || (attached
+                    && saved_side(&mut peer, &home, parent, *child, SavedSideQuery::Link)
+                        .await?
+                        .is_some()),
+            "This side conversation is no longer available."
+        );
+        return Ok(ResultView::Reply(opened(*child, local)));
+    }
     let discover = !matches!(
         &request,
         Request::Open(Open {
@@ -915,10 +955,6 @@ pub(super) async fn run(
             json!({"storage":if attached{"attached"}else{"temporary"},"chats":chats}),
         ));
     };
-    ensure!(
-        meta["canAcceptDirectInput"] == true,
-        "This session cannot start a side conversation."
-    );
     if let Some(id) = open.side_thread_id {
         ensure!(
             chats.iter().any(|c| c.id == id),
@@ -929,6 +965,10 @@ pub(super) async fn run(
             temporary.as_ref().is_some_and(|t| t.id == id),
         )));
     }
+    ensure!(
+        meta["canAcceptDirectInput"] == true,
+        "This session cannot start a side conversation."
+    );
     if let Some(chat) = chats
         .last()
         .filter(|_| open.mode == Mode::Reuse || !attached)
@@ -1065,6 +1105,7 @@ pub(super) async fn run(
         visible: false,
         overflow: false,
         active_turn: None,
+        updated_at: chrono::Utc::now().timestamp(),
         queue: side_queue::Queue::default(),
         preview: String::new(),
         requests: HashSet::new(),
