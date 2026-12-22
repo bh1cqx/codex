@@ -8,6 +8,9 @@ use std::time::Duration;
 use chrono::Utc;
 use codex_app_server_protocol::McpToolCallResult;
 use codex_app_server_protocol::ThreadItemPayload;
+use codex_app_server_protocol::ThreadTurnErrorFilter;
+use codex_app_server_protocol::ThreadTurnsCountByStatusResponse;
+use codex_app_server_protocol::TurnStatus;
 use codex_protocol::ResponseItemId;
 use codex_protocol::ThreadId;
 use codex_protocol::items::AgentMessageContent;
@@ -78,6 +81,100 @@ use crate::StoredTurnStatus;
 use crate::ThreadPersistenceMetadata;
 use crate::ThreadSortKey;
 use crate::ThreadStore;
+
+#[tokio::test]
+async fn fork_status_counts_keep_one_snapshot_across_a_shadowing_write()
+-> Result<(), Box<dyn std::error::Error>> {
+    let home = TempDir::new()?;
+    let store = projection_store(home.path()).await;
+    let parent = ThreadId::default();
+    create_paginated_thread(&store, parent).await;
+    store
+        .append_items(AppendThreadItemsParams {
+            thread_id: parent,
+            items: vec![turn_started("parent"), turn_completed("parent")],
+        })
+        .await?;
+    store
+        .persist_thread(parent, PersistContext::Standard)
+        .await?;
+    let base = prepare_paginated_fork(&store, parent, ForkBoundary::Latest)
+        .await
+        .history_base
+        .expect("fork prefix");
+    let child = ThreadId::default();
+    create_paginated_subagent_thread(&store, child, Some(base), None, RolloutImageMode::Inline)
+        .await;
+    store
+        .append_items(AppendThreadItemsParams {
+            thread_id: child,
+            items: vec![turn_started("child")],
+        })
+        .await?;
+    store
+        .persist_thread(child, PersistContext::Standard)
+        .await?;
+    store.flush_thread(child).await?;
+    let filter = ThreadTurnErrorFilter::default();
+    let before = store
+        .count_turns_by_status(
+            child,
+            SortDirection::Asc,
+            &filter,
+            u64::MAX,
+            |(id, status)| async {
+                assert_eq!((id, status), ("child".to_owned(), TurnStatus::InProgress));
+                let mut failed = turn_completed("parent");
+                let RolloutItem::EventMsg {
+                    event: EventMsg::TurnComplete(event),
+                    ..
+                } = &mut failed
+                else {
+                    unreachable!()
+                };
+                event.error = Some(codex_protocol::protocol::ErrorEvent {
+                    message: "Failed".to_owned(),
+                    codex_error_info: None,
+                    misalignment: None,
+                });
+                store
+                    .append_items(AppendThreadItemsParams {
+                        thread_id: child,
+                        items: vec![turn_completed("child"), turn_started("parent"), failed],
+                    })
+                    .await
+                    .expect("append from the writer while the count has a read snapshot");
+                store
+                    .flush_thread(child)
+                    .await
+                    .expect("flush the shadowing turn");
+                Some("child".to_owned())
+            },
+        )
+        .await?;
+    assert_eq!(
+        before,
+        ThreadTurnsCountByStatusResponse {
+            completed: 1,
+            in_progress: 1,
+            ..Default::default()
+        }
+    );
+    let after = store
+        .count_turns_by_status(child, SortDirection::Asc, &filter, u64::MAX, |_| async {
+            None
+        })
+        .await?;
+    assert_eq!(
+        after,
+        ThreadTurnsCountByStatusResponse {
+            completed: 1,
+            failed: 1,
+            ..Default::default()
+        }
+    );
+    Ok(())
+}
 
 #[tokio::test]
 async fn bounded_turn_headers_keep_revision_and_both_cursors()
