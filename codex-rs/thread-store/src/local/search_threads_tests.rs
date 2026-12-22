@@ -97,6 +97,7 @@ async fn authoritative_search_rechecks_stale_compressed_discovery() {
         allowed_sources: vec![SessionSource::Cli],
         source_kinds: None,
         archived: false,
+        role: None,
         search_term: "needle".to_string(),
     };
     let mut matcher = codex_rollout::RolloutSnippetMatcher::new("needle");
@@ -233,6 +234,7 @@ async fn search_matches_selected_rollout_across_path_spellings_and_compression()
                             allowed_sources: vec![SessionSource::Cli],
                             source_kinds: None,
                             archived: false,
+                            role: None,
                             search_term: search_term.to_string(),
                         })
                         .await
@@ -307,6 +309,7 @@ async fn creation_window_uses_reported_rollout_time_for_title_and_content_pages(
                 source_kinds: None,
                 cwd_filters: None,
                 archived,
+                role: None,
                 search_term: "searchable message".to_owned(),
             };
             for id in expected {
@@ -392,6 +395,7 @@ async fn git_branch_uses_own_latest_rollout_metadata_before_paging()
             source_kinds: None,
             cwd_filters: None,
             archived: false,
+            role: None,
             search_term: "searchable message".to_owned(),
         };
         for (index, expected_id) in expected.iter().enumerate() {
@@ -539,6 +543,7 @@ async fn source_kind_filter_applies_before_search_pagination() {
         allowed_sources: Vec::new(),
         source_kinds: Some(vec![ThreadSearchSourceKind::SubAgentReview]),
         archived: false,
+        role: None,
         search_term: "needle".to_string(),
     };
     let first = store
@@ -655,6 +660,7 @@ async fn directory_and_provider_scopes_filter_content_before_paging_and_partial_
                 allowed_sources: vec![SessionSource::Cli],
                 source_kinds: None,
                 archived: false,
+                role: None,
                 search_term: "shared needle".into(),
             };
             let mut actual = Vec::new();
@@ -745,6 +751,7 @@ async fn searches_are_independent_across_catalog_refills() -> Result<(), Box<dyn
                 allowed_sources: vec![SessionSource::Cli],
                 source_kinds: None,
                 archived: false,
+                role: None,
                 search_term: query.to_owned(),
             })
             .await?;
@@ -859,6 +866,7 @@ async fn title_and_content_search_return_attached_parent_without_state_db() {
             allowed_sources: vec![SessionSource::Cli],
             source_kinds: None,
             archived: false,
+            role: None,
             search_term: "searchable message".to_string(),
             include_attached_threads: true,
             account: None,
@@ -982,6 +990,7 @@ async fn streaming_search_never_reports_undiscovered_rows_from_a_shared_database
         allowed_sources: vec![SessionSource::Cli],
         source_kinds: None,
         archived: false,
+        role: None,
         search_term: "needle".into(),
     };
     for cwd_filters in [None, Some(vec![home.path().to_path_buf()])] {
