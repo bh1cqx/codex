@@ -20,7 +20,7 @@ async fn launch_screen_mode_survives_configuration_reload() -> anyhow::Result<()
     let layers = ConfigLayerStack::default().with_session_config(toml::from_str(
         r#"[tui]
 status_header = ["model-with-reasoning", "git-branch"]
-status_line_rows = [["current-dir"]]
+status_line = ["current-dir"]
 "#,
     )?)?;
     let mut initial = LocalSettings::from_layers(&home, &layers)?;
@@ -28,10 +28,7 @@ status_line_rows = [["current-dir"]]
         initial.tui.status_header,
         Some(vec!["model-with-reasoning".into(), "git-branch".into()]),
     );
-    assert_eq!(
-        initial.tui.status_line_rows,
-        Some(vec![vec!["current-dir".into()]])
-    );
+    assert_eq!(initial.tui.status_line, Some(vec!["current-dir".into()]));
     initial.tui.fullscreen_transcript = true;
     initial.tui.copy_on_select = CopyOnSelect::Always;
     initial.tui.copy_on_select_clear_selection = true;
