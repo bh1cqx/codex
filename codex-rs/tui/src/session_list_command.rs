@@ -5,6 +5,7 @@ use std::collections::HashSet;
 use std::collections::VecDeque;
 use std::io;
 use std::ops::ControlFlow;
+use std::sync::LazyLock;
 
 use crate::app_server_session::AppServerSession;
 use crate::app_server_session::rejects_field;
@@ -30,6 +31,7 @@ use color_eyre::eyre::Result;
 use color_eyre::eyre::WrapErr;
 use color_eyre::eyre::ensure;
 use color_eyre::eyre::eyre;
+use regex_lite::Regex;
 use serde::Serialize;
 use uuid::Uuid;
 
@@ -608,9 +610,14 @@ pub(super) fn compact_method_unavailable(error: &TypedRequestError) -> bool {
         .split(", expected")
         .next()
         .unwrap_or_default();
+    static REJECTED_METHOD: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r#"\bunknown (?:method|variant)[:\s]+[`'"]?([\w./-]+)[`'"]?(?:[\s,]|$)"#)
+            .expect("invalid rejected method pattern")
+    });
     matches!(source.code, -32600 | -32602)
-        && (reason.contains(&format!("unknown variant `{method}`"))
-            || (reason.contains("unknown method") && reason.contains(method.as_str())))
+        && REJECTED_METHOD
+            .captures(reason)
+            .is_some_and(|captures| &captures[1] == method)
 }
 
 /// Returns false when full rows are needed to apply the request on this peer.
