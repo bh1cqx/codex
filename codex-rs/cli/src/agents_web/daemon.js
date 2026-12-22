@@ -1737,6 +1737,7 @@ export function createAgentClient({
   const archiveListings = new Set();
   let projectNamesUnsupported = false;
   let acceptsListIds = true;
+  let tryCombinedCatalog = false;
   let verifyLoadedMembership = false;
   let catalogAccount = 0;
   let catalogViewRequest;
@@ -4975,6 +4976,25 @@ export function createAgentClient({
       : { sortKey: "recency_at" };
   }
 
+  async function listCatalog(limit, recentOnly) {
+    const peer = socket;
+    if (tryCombinedCatalog) {
+      try {
+        const page = await listSource(CATALOG_SOURCES, limit + 1, false, recentOnly);
+        const last = page.rows[limit - 1], after = page.rows[limit];
+        // The first omitted row detects whole-second ties that the browser breaks by ID.
+        const ambiguous = catalogCreationOrder
+          ? page.rows.some(row => row[creationPosition]?.ms === undefined)
+          : after && recency(last) === recency(after);
+        if (!ambiguous) return [page];
+      } catch (error) {
+        if (peer !== socket || !rejectsSearchArgument(error, "unknown variant `interactive`")) throw error;
+        tryCombinedCatalog = false;
+      }
+    }
+    return Promise.all(SOURCES.map(kinds => listSource(kinds, limit, false, recentOnly)));
+  }
+
   async function listSource(
     sourceKinds,
     limit,
@@ -6931,11 +6951,7 @@ export function createAgentClient({
     listing = batch;
     const currentListing = () => listing === batch && socket === peer && batch.account === catalogAccount;
     batch.promise = Promise.all([
-      Promise.all(
-        SOURCES.map((sources) =>
-          listSource(sources, visible, false, reuseOlder),
-        ),
-      ),
+      listCatalog(visible, reuseOlder),
       loadedIds(),
       listPins(),
       request("web/scheduledWakes", {}).catch(() => ({ wakes: {} })),
@@ -11719,6 +11735,8 @@ export function createAgentClient({
         const agent = initialized?.userAgent ?? "";
         daemonVersion = /^[^\s/]+\/(\d+)\.(\d+)\.(\d+)(-[^\s(]+)?(?=\s|$)/.exec(agent);
         const daemonCommit = structuredCommit(initialized?.buildCommit);
+        // Try the combined interactive group on the releases that introduced it.
+        tryCombinedCatalog = Boolean(daemonVersion && (+daemonVersion[1] > 0 || +daemonVersion[2] >= 180));
         matchingBuilds = Boolean(daemonCommit && daemonCommit === structuredCommit(initialized?.webServerBuildCommit));
         state.runtimeBuilds = {
           daemon: reportedBuild(initialized?.serverVersion, initialized?.buildCommit, legacyDaemonVersion(agent)),
