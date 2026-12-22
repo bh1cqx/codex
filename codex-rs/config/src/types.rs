@@ -1132,7 +1132,8 @@ pub struct Tui {
     pub status_line_provider: Option<Box<StatusLineSelection>>,
 
     /// Legacy item groups sent in order to custom status line providers in CCX Web.
-    pub status_line_rows: Option<Vec<Vec<String>>>,
+    #[schemars(with = "Option<Vec<Vec<String>>>")]
+    pub status_line_rows: Option<serde_json::Value>,
 
     /// Ordered status item identifiers for a single row above the conversation.
     /// Unset or empty hides the header. Long headers are truncated without wrapping.
