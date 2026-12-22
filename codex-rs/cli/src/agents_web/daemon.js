@@ -9881,7 +9881,12 @@ export function createAgentClient({
       counts = await request(method, { threadId }, undefined, signal);
     } catch (error) {
       current();
-      if (error.code === -32601 || rejectsSearchArgument(error, `unknown variant \`${method}\``)) return null;
+      if (error.code === -32601) return null;
+      if ([-32600, -32602].includes(error.code)) {
+        const reason = error.message.split(", expected", 1)[0];
+        const rejected = reason.match(/\bunknown (?:method|variant)[:\s]+[`'"]?([\w./-]+)/);
+        if (rejected?.[1] === method) return null;
+      }
       throw error;
     }
     current();
