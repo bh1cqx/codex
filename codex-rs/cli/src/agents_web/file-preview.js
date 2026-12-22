@@ -2,6 +2,7 @@ import { highlightToolText } from "./tool-syntax.js";
 import { lineRange } from "./diff.js";
 import { installFindSelection, installImageSize, installViewerDisplay, revealViewerRange } from "./viewer-display.js";
 import {
+  compileLiteralSearch,
   downloadTextFile,
   isCompositionKey,
   literalSearchRanges,
@@ -146,6 +147,8 @@ function excerptPosition(target) {
   return target?.textPage ?? target?.previewPosition;
 }
 
+const jsonTokens = /"(?:[^"\\]|\\.)*"|[{}\[\],:]|[^\s{}\[\],:"]+/g;
+
 export function previewFormattedJson(text, lines, truncated = false, startsMidLine, endsMidLine) {
   if (!lines && truncated) return { error: "The JSON document is incomplete." };
   let output = "", record = 0;
@@ -160,7 +163,7 @@ export function previewFormattedJson(text, lines, truncated = false, startsMidLi
     JSON.parse(value);
     let depth = 0, previous = "";
     // Change only whitespace outside tokens, preserving duplicate keys and literal spellings.
-    for (const [token] of value.matchAll(/"(?:[^"\\]|\\.)*"|[{}\[\],:]|[^\s{}\[\],:"]+/g)) {
+    for (const [token] of value.matchAll(jsonTokens)) {
       const closes = token === "]" || token === "}";
       if (closes) depth--;
       const opened = previous === "[" || previous === "{";
@@ -547,6 +550,7 @@ function samePreview(a, b) {
 // Preserve inline formatting boundaries but keep separate paragraphs, cells and code blocks apart.
 function previewSearchText(pane, column) {
   const parts = [];
+  if (pane.firstElementChild?.matches(".preview-empty[data-formatted]")) return { text: "", parts };
   let text = "",
     previousBlock;
   function append(node, block) {
@@ -585,6 +589,35 @@ function previewSearchText(pane, column) {
     append(node, block);
   }
   return { text, parts };
+}
+
+// Formatted JSON places a colon immediately after every property name.
+function jsonSearchTokens(text, scope) {
+  const tokens = [];
+  for (const match of text.matchAll(jsonTokens)) {
+    const token = match[0], end = match.index + token.length;
+    const quoted = token[0] === '"';
+    if (!quoted && "{}[],:".includes(token)) continue;
+    const key = quoted && text[end] === ":";
+    if (key === (scope === "keys")) {
+      const start = match.index + (quoted ? 1 : 0);
+      tokens.push({ start, text: text.slice(start, end - (quoted ? 1 : 0)) });
+    }
+  }
+  return tokens;
+}
+
+function jsonSearchRanges(body, scope, query, options) {
+  const starts = [], ends = [];
+  const search = compileLiteralSearch(query, options);
+  body[scope] ??= jsonSearchTokens(body.text, scope);
+  for (const token of body[scope]) {
+    search(token.text, (start, end) => {
+      starts.push(token.start + start);
+      ends.push(token.start + end);
+    });
+  }
+  return { starts, ends };
 }
 
 function searchTextPart(parts, offset) {
@@ -1194,6 +1227,7 @@ export function installFilePreview({
     findForm = $("find-form"),
     query = $("query"),
     findColumn = $("find-column"),
+    findJson = $("find-json"),
     findDownload = $("find-download"),
     matchCase = $("find-case"),
     wholeWords = $("find-words"),
@@ -1204,7 +1238,9 @@ export function installFilePreview({
     matchIndex = 0,
     matchedCell;
 
-  function syncFindColumns() {
+  function syncFindScopes() {
+    findJson.hidden = !pane.firstElementChild?.hasAttribute("data-formatted");
+    if (findJson.hidden) findJson.value = "";
     const table = currentTable();
     findDownload.hidden = !table;
     findDownload.textContent = table && (table.data.truncated || table.limited)
@@ -1268,10 +1304,10 @@ export function installFilePreview({
     findMore.hidden = !limit;
     if (limit) findMore.title = `Search up to ${byteSize(limit)}`;
     if (term) searchBody ??= previewSearchText(pane, Number(findColumn.value));
-    const { starts, ends } = literalSearchRanges(searchBody?.text ?? "", term, {
-      caseSensitive: matchCase.checked,
-      wholeWords: wholeWords.checked,
-    });
+    const options = { caseSensitive: matchCase.checked, wholeWords: wholeWords.checked };
+    const { starts, ends } = term && findJson.value
+      ? jsonSearchRanges(searchBody, findJson.value, term, options)
+      : literalSearchRanges(searchBody?.text ?? "", term, options);
     if (anchor !== undefined && previousText !== undefined)
       anchor = updatedTextOffset(previousText, searchBody.text, anchor);
     matches = { starts, ends, query: term, anchor };
@@ -1290,7 +1326,7 @@ export function installFilePreview({
     find.setAttribute("aria-expanded", String(open));
     if (open) {
       setLineForm(false);
-      syncFindColumns();
+      syncFindScopes();
       if (selection) {
         const { text, range } = selection;
         searchBody ??= previewSearchText(pane, Number(findColumn.value));
@@ -1308,6 +1344,7 @@ export function installFilePreview({
     } else {
       searchBody = null;
       findColumn.length = 1;
+      findJson.value = "";
       query.value = "";
       matchCase.checked = false;
       wholeWords.checked = false;
@@ -1362,8 +1399,9 @@ export function installFilePreview({
     downloadTextFile(records.join(""), filename, type + ";charset=utf-8");
   };
   $("find-close").onclick = () => setFind(false, true);
+  findJson.onchange = () => searchPreview(true, matches.starts[matchIndex] ?? matches.anchor);
   findColumn.onchange = () => {
-    syncFindColumns();
+    syncFindScopes();
     searchBody = null;
     matchIndex = 0;
     searchPreview(true);
@@ -2146,7 +2184,6 @@ export function installFilePreview({
       if (!data.text) body = node("p", "preview-empty", "This file is empty.");
     } else {
       body = node("pre", "preview-source");
-      body.toggleAttribute("data-formatted", Boolean(showFormatted));
       const code = node("code");
       if (!showFormatted) sourceCode = code;
       body.append(code);
@@ -2166,6 +2203,7 @@ export function installFilePreview({
       if (!text && !destination)
         body = node("p", "preview-empty", showFormatted && data.text ? "No JSON records in this preview."
           : section && data.size ? "No text in this section." : "This file is empty.");
+      body.toggleAttribute("data-formatted", Boolean(showFormatted));
     }
     if (body !== previous) {
       if (restore && updateMarkdownChildren && previous?.matches(".rich") && body.matches(".rich"))
@@ -2226,7 +2264,7 @@ export function installFilePreview({
       const previousOffset = !revealMatch ? matches.starts[matchIndex] ?? matches.anchor : undefined;
       searchBody = null;
       if (!findForm.hidden) {
-        syncFindColumns();
+        syncFindScopes();
         searchPreview(revealMatch, previousOffset, previousText);
       }
     };

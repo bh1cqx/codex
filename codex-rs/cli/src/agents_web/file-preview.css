@@ -141,7 +141,8 @@
 }
 #diff-find-lines,
 #diff-find-scope,
-#file-preview-find-column {
+#file-preview-find-column,
+#file-preview-find-json {
   width: auto;
   max-width: 100%;
   color: var(--ink);
