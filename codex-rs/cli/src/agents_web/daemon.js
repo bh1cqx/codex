@@ -4967,6 +4967,7 @@ export function createAgentClient({
     const ms = page.creationTimesMs?.[row.id];
     const exact = Number.isSafeInteger(ms) && Math.floor(ms / 1000) === row.createdAt;
     if (exact) return { ms };
+    if (source === CATALOG_SOURCES) source = listedSource(row, SOURCES[1]) ? SOURCES[1] : SOURCES[0];
     return { source: SOURCES.indexOf(source), rank: direction === "asc" ? rank : -rank };
   }
 
@@ -4980,13 +4981,7 @@ export function createAgentClient({
     const peer = socket;
     if (tryCombinedCatalog) {
       try {
-        const page = await listSource(CATALOG_SOURCES, limit + 1, false, recentOnly);
-        const last = page.rows[limit - 1], after = page.rows[limit];
-        // The first omitted row detects whole-second ties that the browser breaks by ID.
-        const ambiguous = catalogCreationOrder
-          ? page.rows.some(row => row[creationPosition]?.ms === undefined)
-          : after && recency(last) === recency(after);
-        if (!ambiguous) return [page];
+        return [await listSource(CATALOG_SOURCES, limit, false, recentOnly)];
       } catch (error) {
         if (peer !== socket || !rejectsSearchArgument(error, "unknown variant `interactive`")) throw error;
         tryCombinedCatalog = false;
@@ -5006,6 +5001,9 @@ export function createAgentClient({
     let cursor = null;
     const seenCursors = new Set();
     const sort = catalogListOrder();
+    const combined = sourceKinds === CATALOG_SOURCES;
+    const readLimit = combined ? limit + 1 : limit;
+    const orderTime = sort.sortKey === "created_at" ? row => sessionTime(row.createdAt) : recency;
     const pages = storedPages;
     const cached = pages.get(sourceKinds);
     const peer = socket,
@@ -5013,8 +5011,9 @@ export function createAgentClient({
     do {
       let page;
       try {
+        const remaining = readLimit - rows.length;
         page = await catalogPage(
-          sourceKinds, Math.min(100, limit - rows.length), cursor,
+          sourceKinds, remaining > 0 ? Math.min(100, remaining) : THREAD_PAGE, cursor,
           pinned ? { sectionId: pinnedSectionId, sortKey: "section_position", sortDirection: "asc" } : sort,
         );
       } catch (error) {
@@ -5064,7 +5063,9 @@ export function createAgentClient({
         throw new Error("Codex returned a repeated session cursor.");
       seenCursors.add(page.nextCursor);
       cursor = page.nextCursor;
-    } while (cursor && rows.length < limit);
+    } while (cursor && (rows.length < readLimit ||
+      // Finish the boundary second before applying the browser's tie order.
+      (combined && orderTime(rows[limit - 1]) === orderTime(rows.at(-1)))));
     if (!pinned) {
       const cache = pages.get(sourceKinds);
       Object.assign(cache, {
@@ -6983,7 +6984,7 @@ export function createAgentClient({
         const missing = loaded.filter((id) => !fresh.has(id));
         const ownerChanged = batch.account > 0;
         const listed = new Set(stored.keys());
-        if (ownerChanged || missing.length > METADATA_READ_CONCURRENCY) {
+        if (tryCombinedCatalog || ownerChanged || missing.length > METADATA_READ_CONCURRENCY) {
           for (
             let offset = 0;
             acceptsListIds && offset < missing.length;
@@ -6991,10 +6992,11 @@ export function createAgentClient({
           ) {
             if (!currentListing()) return;
             const ids = missing.slice(offset, offset + THREAD_LIST_ID_LIMIT);
-            const rows = await listLoadedMetadata(ids, peer, listed);
+            const kinds = tryCombinedCatalog ? CATALOG_SOURCES : NAMED_SOURCES;
+            const rows = await listLoadedMetadata(ids, peer, listed, kinds);
             if (!currentListing()) return;
-            // Custom interactive sources are not expressible in the named source filter.
-            if (ownerChanged && acceptsListIds) {
+            // The legacy named source filter omits custom interactive sessions.
+            if (ownerChanged && !tryCombinedCatalog && acceptsListIds) {
               const unmatched = ids.filter((id) => !listed.has(id));
               if (unmatched.length)
                 rows.push(
