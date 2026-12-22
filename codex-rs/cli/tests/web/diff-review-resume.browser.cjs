@@ -112,8 +112,15 @@ async function verify(browser, phone) {
     const reply = await held;
     await click(check(page, files[1]));
     await click(check(page, files[1]));
+    await page.locator("#diff-details").press("Control+f");
+    await page.getByRole("combobox", { name: "Files to search" }).selectOption("remaining");
+    const query = page.getByRole("textbox", { name: "Find in changes" });
+    await query.fill("stable");
+    await page.getByText("1 of 22 in loaded changes", { exact: true }).waitFor();
     reply();
     await waitMarks(page, 15);
+    await page.getByText("1 of 7 in loaded changes", { exact: true }).waitFor();
+    await query.press("Escape");
     assert(!(await check(page, files[0]).isChecked()));
     assert(!(await check(page, files[1]).isChecked()));
 
