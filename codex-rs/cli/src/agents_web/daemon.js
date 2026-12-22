@@ -1598,6 +1598,7 @@ export function createAgentClient({
     mainId: singleThreadId,
     mainThread: null,
     sideChats: [],
+    recentSideChats: new Map(),
     availableSideId: null,
     sideStorage: null,
     temporarySideId: null,
@@ -1794,6 +1795,8 @@ export function createAgentClient({
     activeSideStorage = null;
   const archivedSides = new Set();
   const sideArchives = new Map();
+  const recentSideChecks = new Map();
+  let recentSideRequest, recentSidesUnsupported = false;
 
   function updateReceipt(id, readState, selected = true) {
     unreadCheck?.updates?.set(id, readState);
@@ -7186,6 +7189,7 @@ export function createAgentClient({
         loadDevicePinScope(recentOnly);
         changed();
         loadPreviews();
+        refreshRecentSides();
         void discoverCatalogAgents(peer);
       })
       .catch((error) => {
@@ -7716,6 +7720,132 @@ export function createAgentClient({
     }
   }
 
+  function setRecentSides(parent, chats) {
+    const cutoff = Math.floor(Date.now() / 1000) - 24 * 60 * 60;
+    const next = chats.filter(chat => chat.active || chat.updatedAt >= cutoff)
+      .sort((a, b) => Number(b.active) - Number(a.active) || b.updatedAt - a.updatedAt || b.id.localeCompare(a.id))
+      .slice(0, 3);
+    const previous = state.recentSideChats.get(parent) ?? [];
+    if (previous.length === next.length && previous.every((chat, i) =>
+      ["id", "name", "preview", "active", "updatedAt", "storage"].every(field => chat[field] === next[i][field]))) return false;
+    const map = new Map(state.recentSideChats);
+    if (next.length) map.set(parent, next);
+    else map.delete(parent);
+    state.recentSideChats = map;
+    return true;
+  }
+
+  function resetRecentSides() {
+    recentSideRequest?.controller.abort();
+    recentSideRequest = null;
+    recentSidesUnsupported = false;
+    recentSideChecks.clear();
+    state.recentSideChats = new Map();
+  }
+
+  function refreshRecentSides(focused = false) {
+    if (filePreviewOnly || state.connection !== "connected" || globalThis.document?.hidden) return;
+    const owners = new Set();
+    if (!state.sessionUnavailable && state.mainThread?.id === state.mainId && activeOriginSession(state.mainThread) &&
+        hasLoadedHistory(state.selectedId) && state.mainId === exactSessionId(state.mainId)) owners.add(state.mainId);
+    if (!focused) {
+      for (const row of state.threads)
+        if (hasCatalogMembership(row.id) && row.id === exactSessionId(row.id) && activeOriginSession(row)) owners.add(row.id);
+      let removed = false;
+      for (const parent of new Set([...recentSideChecks.keys(), ...state.recentSideChats.keys()])) {
+        if (owners.has(parent)) continue;
+        recentSideRequest?.ids.delete(parent);
+        recentSideChecks.delete(parent);
+        if (setRecentSides(parent, [])) removed = true;
+      }
+      if (removed) changed();
+    }
+    if (recentSideRequest) return;
+    const now = Date.now();
+    const ids = [...owners].filter(id => (recentSideChecks.get(id) ?? 0) <= now).slice(0, THREAD_LIST_ID_LIMIT);
+    if (!ids.length) return;
+    const next = now + SIDE_AVAILABILITY_REFRESH_MS;
+    let expired = false;
+    for (const id of ids) {
+      recentSideChecks.set(id, next);
+      const known = state.recentSideChats.get(id);
+      if (known && setRecentSides(id, known)) expired = true;
+    }
+    if (expired) changed();
+    if (recentSidesUnsupported) return;
+    const batch = recentSideRequest = { ids: new Set(ids), controller: new AbortController(), removed: new Set() };
+    request("web/sideConversation/recent", { threadIds: ids }, undefined, batch.controller.signal)
+      .then(result => {
+        if (recentSideRequest !== batch || !Array.isArray(result?.chats)) return;
+        const rows = new Map();
+        const seen = new Set();
+        for (const chat of result.chats) {
+          if (!chat || !batch.ids.has(chat.parentId) || recentSideChecks.get(chat.parentId) !== next ||
+              !chat.id || chat.id !== exactSessionId(chat.id) || chat.id === chat.parentId || seen.has(chat.id) || batch.removed.has(chat.id) ||
+              (chat.parentId === state.mainId && archivedSides.has(chat.id)) ||
+              typeof chat.active !== "boolean" || sessionTime(chat.updatedAt) === null ||
+              (chat.name != null && typeof chat.name !== "string") || typeof chat.preview !== "string" ||
+              !(chat.storage === "attached" || (chat.storage === "temporary" && chat.id === state.temporarySideId))) continue;
+          seen.add(chat.id);
+          if (!rows.has(chat.parentId)) rows.set(chat.parentId, []);
+          rows.get(chat.parentId).push(chat);
+        }
+        let updated = false;
+        for (const parent of batch.ids) {
+          if (recentSideChecks.get(parent) === next && setRecentSides(parent, rows.get(parent) ?? [])) updated = true;
+        }
+        if (updated) changed();
+      })
+      .catch(error => {
+        if (recentSideRequest === batch && error.code === -32601) recentSidesUnsupported = true;
+      })
+      .finally(() => {
+        if (recentSideRequest !== batch) return;
+        recentSideRequest = null;
+        refreshRecentSides();
+      });
+  }
+
+  function invalidateRecentSides(parent) {
+    if (!uuid.test(parent) || (parent !== state.mainId && !hasCatalogMembership(parent))) return;
+    recentSideChecks.set(parent, 0);
+    recentSideRequest?.ids.delete(parent);
+    refreshRecentSides();
+  }
+
+  function recentSideEvent(method, p) {
+    const id = p.threadId;
+    const removed = method === "thread/archived" || method === "thread/deleted", closed = method === "thread/closed";
+    const start = method === "turn/started", end = method === "turn/completed", status = method === "thread/status/changed";
+    if (!removed && !closed && !start && !end && !status && method !== "thread/name/updated") return;
+    if (removed || (closed && state.temporarySideId === id)) recentSideRequest?.removed.add(id);
+    let parent, chat;
+    for (const [owner, chats] of state.recentSideChats) {
+      chat = chats.find(item => item.id === id);
+      if (chat) { parent = owner; break; }
+    }
+    if (status && p.status?.type !== "active" && !chat?.active) return;
+    if (!chat && (start || end || status)) {
+      const listed = state.sideChats.find(item => item.id === id);
+      if (listed && state.mainId && state.sideStorage) {
+        parent = state.mainId;
+        chat = { id, name: listed.name, preview: listed.preview ?? "", storage: state.sideStorage };
+      }
+    }
+    if (!chat || (closed && chat.storage !== "temporary")) return;
+    if (chat.storage === "temporary" && id !== state.temporarySideId) return;
+    const siblings = (state.recentSideChats.get(parent) ?? []).filter(item => item.id !== id);
+    if (!removed && !closed) {
+      const fields = method === "thread/name/updated" ? { name: p.threadName ?? null } :
+        { active: start || (status && p.status?.type === "active"), updatedAt: Math.floor(Date.now() / 1000) };
+      siblings.push({ ...chat, ...fields });
+    }
+    // A response started before this notification must not restore older status or membership.
+    recentSideRequest?.ids.delete(parent);
+    if (setRecentSides(parent, siblings)) changed();
+    if (removed || closed) invalidateRecentSides(parent);
+  }
+
   function resetSideChats() {
     clearTimeout(sideCheckTimer);
     sideGeneration++;
@@ -7760,6 +7890,7 @@ export function createAgentClient({
       (!force && Date.now() < nextSideCheck)
     )
       return;
+    refreshRecentSides(true);
     if (roster) {
       listSideChats().catch(() => {});
       return;
@@ -7825,6 +7956,12 @@ export function createAgentClient({
         sideProbe = null;
         state.sideStorage = storage;
         state.availableSideId = state.sideChats[0]?.id ?? null;
+        const known = state.recentSideChats.get(parent);
+        if (known?.length) {
+          const listed = new Map(state.sideChats.map(chat => [chat.id, chat]));
+          setRecentSides(parent, known.filter(chat => listed.has(chat.id)).map(chat =>
+            ({ ...chat, name: listed.get(chat.id).name, preview: listed.get(chat.id).preview ?? "" })));
+        }
         return state.sideChats;
       })
       .catch((error) => {
@@ -7965,6 +8102,15 @@ export function createAgentClient({
       await selectThread(id, side.storage);
       if (!current() || state.selectedId !== id || state.thread?.id !== id)
         throw new Error("Session selection changed.");
+      if (mode === "new") {
+        const known = state.recentSideChats.get(parent) ?? [];
+        setRecentSides(parent, [...known.filter(chat => chat.id !== id), {
+          id, name: side.storage === "temporary" ? null : state.thread.name,
+          preview: prompt.slice(0, 240), updatedAt: Math.floor(Date.now() / 1000),
+          active: Boolean(state.activeTurnId), storage: side.storage,
+        }]);
+      }
+      invalidateRecentSides(parent);
       if (prompt.trim() || images.length)
         await deliver(prompt, Boolean(state.activeTurnId), images, deliveryId);
       return id;
@@ -8269,6 +8415,7 @@ export function createAgentClient({
           hydrateGoal();
           loadAutoAnswer();
           changed();
+          refreshRecentSides(true);
           const remaining = HISTORY.limit - page.data.length;
           if ((olderCursor && remaining > 0) || checkLegacyTail) {
             const cursor = olderCursor;
@@ -9135,6 +9282,7 @@ export function createAgentClient({
       state.thread.attachedToThreadId === parent &&
       !state.loadingThread;
     archivedSides.add(id);
+    recentSideEvent("thread/" + removal, { threadId: id });
     state.sideChats = state.sideChats.filter((chat) => chat.id !== id);
     if (state.availableSideId === id) {
       state.availableSideId = state.sideChats[0]?.id ?? null;
@@ -10646,6 +10794,7 @@ export function createAgentClient({
       syncHostProcessPolling();
       openingSettings = null;
       state.temporarySideId = null;
+      resetRecentSides();
       resetSideChats();
       recentArchive = null;
       restoringArchives.clear();
@@ -10723,6 +10872,7 @@ export function createAgentClient({
       return;
     }
     const id = p.threadId;
+    recentSideEvent(method, p);
     if (id && method === "serverRequest/resolved") onRequestResolved?.(id, p.requestId);
     if (id && (method === "thread/archived" || method === "thread/deleted")) {
       catalogAgents?.removed.add(id);
@@ -10792,6 +10942,7 @@ export function createAgentClient({
       return;
     }
     if (method === "web/sideConversation/changed") {
+      invalidateRecentSides(id);
       if (state.mainId === id) {
         nextSideCheck = 0;
         changed();
@@ -10801,7 +10952,9 @@ export function createAgentClient({
     const side = state.sideChats.some((chat) => chat.id === id);
     const viewingSide = id === state.selectedId && id !== state.mainId;
     if (method === "thread/unarchived") {
+      recentSideRequest?.removed.delete(id);
       if (archivedSides.delete(id)) {
+        invalidateRecentSides(state.mainId);
         nextSideCheck = 0;
         changed();
       }
@@ -11448,6 +11601,7 @@ export function createAgentClient({
       readState: undefined,
     }));
     if (state.thread) state.thread = { ...state.thread, readState: undefined };
+    resetRecentSides();
     resetSideChats();
     creating = null;
     listing = null;

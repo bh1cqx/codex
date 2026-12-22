@@ -180,6 +180,7 @@ mod session_revert;
 
 #[path = "agents_web/side.rs"]
 mod side;
+mod side_recent;
 
 #[path = "agents_web/statusline.rs"]
 mod statusline;
@@ -1058,6 +1059,7 @@ async fn relay(
     let mut catalog_views = tokio::task::JoinSet::new();
     let mut view_request = None;
     let mut side_lookups = tokio::task::JoinSet::new();
+    let mut recent_side_lookup: Option<side_recent::Lookup> = None;
     let mut parent_lookups = tokio::task::JoinSet::new();
     let mut answer_jobs = tokio::task::JoinSet::new();
     let mut durable_answers = tokio::task::JoinSet::<anyhow::Result<async_replies::Claim>>::new();
@@ -1384,6 +1386,17 @@ async fn relay(
                             browser.send(BrowserMessage::text(rpc_error(Some(&id), -32000, "A parent lookup is in progress."))).await?;
                         }
                     }
+                    Ok(Some(BrowserRequest::RecentSides(id, parents, home))) => {
+                        if recent_side_lookup.is_none() {
+                            let socket = state.socket.clone();
+                            let local = temporary.as_ref().filter(|side| parents.contains(&side.parent)).map(side::Temporary::recent_chat);
+                            recent_side_lookup = Some(side_recent::Lookup { id, result: Box::pin(async move {
+                                side_recent::list(&socket, &home, parents, local).await
+                            }) });
+                        } else {
+                            browser.send(BrowserMessage::text(rpc_error(Some(&id), -32000, "A recent side chat lookup is in progress."))).await?;
+                        }
+                    }
                     Ok(Some(BrowserRequest::LinkedSide(id, parent, child, home))) => {
                         if side_lookups.is_empty() {
                             let socket = state.socket.clone();
@@ -1694,6 +1707,14 @@ async fn relay(
                 };
                 browser.send(BrowserMessage::text(message)).await?;
             }
+            result = async { recent_side_lookup.as_mut().expect("pending recent side lookup").result.as_mut().await }, if recent_side_lookup.is_some() => {
+                let id = recent_side_lookup.take().expect("pending recent side lookup").id;
+                let message = match result {
+                    Ok(chats) => json!({"id":id,"result":{"chats":chats}}).to_string(),
+                    _ => rpc_error(Some(&id), -32000, "Could not check recent side chats."),
+                };
+                browser.send(BrowserMessage::text(message)).await?;
+            }
             Some(done) = side_lookups.join_next(), if !side_lookups.is_empty() => {
                 let (id, account, result) = done?;
                 let message = match result {
@@ -1995,6 +2016,9 @@ async fn relay(
                             match note["method"].as_str() {
                                 Some("account/updated") if !workspace_routing_ready(&note["params"]) => {
                                     account_generation = account_generation.wrapping_add(1);
+                                    if let Some(lookup) = recent_side_lookup.take() {
+                                        browser.send(BrowserMessage::text(rpc_error(Some(&lookup.id), -32000, "Could not check recent side chats."))).await?;
+                                    }
                                     if let Some((id, task, write)) = view_request.take()
                                         && write.cancel() {
                                         task.abort();
@@ -2118,6 +2142,7 @@ enum BrowserRequest {
     ModelStart(JSONRPCRequest, PathBuf),
     CatalogViews(RequestId, catalog_views::Operation, PathBuf),
     LinkedSide(RequestId, ThreadId, ThreadId, PathBuf),
+    RecentSides(RequestId, Vec<ThreadId>, PathBuf),
     AgentParent(RequestId, agent_parent::Relation),
 }
 
@@ -3224,6 +3249,23 @@ fn client_message(
                     rpc_error(Some(&req.id), -32602, "Open the agent to check its parent.")
                 })?;
             return Ok(Some(BrowserRequest::AgentParent(req.id.clone(), relation)));
+        }
+        JSONRPCMessage::Request(req) if req.method == "web/sideConversation/recent" => {
+            let ids = side_recent::parents(req.params.as_ref()).ok_or_else(|| {
+                rpc_error(
+                    Some(&req.id),
+                    -32602,
+                    "Expected up to 100 distinct main session IDs.",
+                )
+            })?;
+            let home = tab
+                .home
+                .clone()
+                .filter(|_| tab.account_lookup == catalog_membership::AccountLookup::Indexed)
+                .ok_or_else(|| {
+                    rpc_error(Some(&req.id), -32601, "Recent side chats are unavailable.")
+                })?;
+            return Ok(Some(BrowserRequest::RecentSides(req.id.clone(), ids, home)));
         }
         JSONRPCMessage::Request(req) if req.method == "web/catalog/linkedSide" => {
             let parse = || {
