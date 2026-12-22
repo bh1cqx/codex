@@ -316,17 +316,17 @@ test("delimited records preserve field contents, empty fields and row widths", (
     [["a", "b", ""], ["x,y", "line 1\r\nline 2", 'say "yes"'], ["short"], ["", "", ""]]);
   assert.deepEqual(previewDelimitedTable('Mañana\t"東\t京"\t', "\t").rows, [["Mañana", "東\t京", ""]]);
   assert.deepEqual(previewDelimitedTable("\n\r\r\n", ",").rows, [[""], [""], [""]]);
-  assert.deepEqual(previewDelimitedTable("", ","), { rows: [], partial: false });
+  assert.deepEqual(previewDelimitedTable("", ","), { rows: [], rowOffsets: [0], partial: false });
   assert.deepEqual(previewDelimitedTable('  x  ,001,=1+2,</td>', ",").rows, [["  x  ", "001", "=1+2", "</td>"]]);
 });
 
 test("a truncated table exposes only records with a known ending", () => {
   const rows = [["one", "two"]];
   for (const tail of ["partial", "field,", '"complete field"', '"incomplete\nquote', '"cut ""'])
-    assert.deepEqual(previewDelimitedTable("one,two\r\n" + tail, ",", true), { rows, partial: true });
+    assert.deepEqual(previewDelimitedTable("one,two\r\n" + tail, ",", true), { rows, rowOffsets: [0, 9], partial: true });
   for (const ending of ["\r", "\n", "\r\n"])
-    assert.deepEqual(previewDelimitedTable("one,two" + ending, ",", true), { rows, partial: false });
-  assert.deepEqual(previewDelimitedTable("one,two", ",", true), { rows: [], partial: true });
+    assert.deepEqual(previewDelimitedTable("one,two" + ending, ",", true), { rows, rowOffsets: [0, 7 + ending.length], partial: false });
+  assert.deepEqual(previewDelimitedTable("one,two", ",", true), { rows: [], rowOffsets: [0], partial: true });
   assert.deepEqual(previewDelimitedTable('"final"', ",").rows, [["final"]]);
 });
 
@@ -356,7 +356,7 @@ test("the table field limit keeps complete records, including trailing empty fie
     const prefix = `"first\r\nrecord"${delimiter}01\r\n`;
     for (const truncated of [false, true]) {
       assert.deepEqual(previewDelimitedTable(prefix + delimiter.repeat(9998), delimiter, truncated), {
-        rows: [["first\r\nrecord", "01"]], limited: true,
+        rows: [["first\r\nrecord", "01"]], rowOffsets: [0, prefix.length], limited: true,
       });
     }
   }
