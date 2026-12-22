@@ -4917,7 +4917,7 @@ test("restores a legacy queue row only on a positive result, even while the foll
   assert.deepEqual(client.state.queued, []);
 });
 
-async function catalogPreviewPages(t, ids) {
+async function catalogPreviewPages(t, ids, options) {
   let held = [],
     immediate = false,
     active = 0,
@@ -4975,7 +4975,7 @@ async function catalogPreviewPages(t, ids) {
         });
     } else return;
     return true;
-  });
+  }, options);
   const question = {
     ...assistant("choice", "Continue?"),
     delivery: "async",
@@ -5019,6 +5019,62 @@ async function catalogPreviewPages(t, ids) {
     },
   };
 }
+
+test("catalog previews follow the viewport and finish offscreen discovery on refresh", async (t) => {
+  t.mock.timers.enable({ apis: ["setInterval"] });
+  const ids = Array.from({ length: 12 }, (_, i) => `row-${i}`);
+  const visiblePreviewIds = new Set();
+  const q = await catalogPreviewPages(t, ids, { visiblePreviewIds });
+  await until(() => q.client.state.catalogStatus === "ready");
+  assert.deepEqual(q.turns, []);
+
+  for (const id of ids.slice(0, 4)) visiblePreviewIds.add(id);
+  q.client.loadVisiblePreviews();
+  await until(() => q.held.length === 3);
+  visiblePreviewIds.clear();
+  visiblePreviewIds.add(ids[10]);
+  q.client.loadVisiblePreviews();
+  q.client.setFocusedPreview(ids[11]);
+  q.finishAll();
+  await until(() => q.client.state.threads.find(row => row.id === ids[10])?.lastMessage);
+  assert.deepEqual(q.turns, [ids[0], ids[1], ids[2], ids[11], ids[10]]);
+
+  // A pending catalog metadata refresh must not block previews for already listed rows.
+  let heldRefresh;
+  const respond = q.peer.handler;
+  q.peer.handler = (peer, request) => {
+    if (request.method !== "thread/loaded/list") return respond(peer, request);
+    heldRefresh = request;
+    return true;
+  };
+  t.mock.timers.tick(4000);
+  await until(() => heldRefresh && q.client.state.threads.every(row => row.latestPrompt));
+  q.peer.respond(heldRefresh, page());
+  assert.deepEqual([...q.turns].sort(), [...ids].sort());
+  assert.deepEqual(q.client.state.threads.map(row => row.id), ids);
+  assert.equal(q.peak, 3);
+});
+
+test("a collapsed visible parent loads outcomes for every generation before the background poll", async (t) => {
+  const ids = [1, 2, 3, 4, 5, 6, 7].map(n => `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`);
+  const [parent, other, child, grandchild, leaf, cycleA, cycleB] = ids;
+  const reads = [];
+  const { client } = await fixture(t, (peer, q) => {
+    if (q.method === "thread/list") {
+      const root = id => row(id, 100, { source: "cli" });
+      const agent = (id, parentThreadId) => row(id, 99, { parentThreadId, source: { subAgent: { thread_spawn: { parent_thread_id: parentThreadId } } } });
+      const agents = [agent(leaf, grandchild), agent(grandchild, child), agent(child, parent), agent(cycleA, cycleB), agent(cycleB, cycleA)];
+      peer.respond(q, page(q.params.sectionId ? [] : q.params.sourceKinds.length ? agents : [root(parent), root(other)]));
+    } else if (q.method === "thread/turns/list") {
+      reads.push(q.params.threadId);
+      peer.respond(q, page([turn("saved", [], "interrupted")]));
+    } else return false;
+    return true;
+  }, { visiblePreviewIds: new Set([parent]) });
+  await until(() => client.state.threads.find(row => row.id === leaf)?.latestTurn);
+  assert.deepEqual(new Set(reads), new Set([parent, child, grandchild, leaf]));
+  assert.equal(client.state.threads.find(row => row.id === leaf).latestTurn.status, "interrupted");
+});
 
 test("filtered previews take the next available worker and share starts with hidden sessions", async (t) => {
   const ids = Array.from({ length: 12 }, (_, i) => `session-${i}`);
