@@ -3625,6 +3625,7 @@ export function installNavigator({
     }
     if (!matches.some((item) => item.id === row.id && item.findInSession)) return;
     const query = search?.query ?? input.value.trim();
+    const role = search?.messageAuthor ?? "all";
     const { state } = client;
     const offline = state.connection !== "connected";
     if (offline && !canFindOffline(row.id)) return;
@@ -3637,9 +3638,11 @@ export function installNavigator({
     draw([], `Checking messages in ${row.title}…`);
     dialog.setAttribute("aria-busy", "true");
     input.readOnly = true;
+    author.disabled = true;
     input.focus();
     function keepResult(notice) {
       input.readOnly = false;
+      author.disabled = false;
       dialog.removeAttribute("aria-busy");
       ownerVisit = null;
       if (search) {
@@ -3655,7 +3658,7 @@ export function installNavigator({
       if (!explicitOpen) {
         ownerVisit = client.sessionVisit(sourceThreadId);
         try {
-          firstPage = await client.checkCatalogMessages(row.id, query);
+          firstPage = await client.checkCatalogMessages(row.id, query, role);
         } catch (error) {
           if (current(handoff)) keepResult(`Could not check messages. ${error.message}`);
           return;
@@ -3665,7 +3668,7 @@ export function installNavigator({
           keepResult("This server checks messages after you open the session. Choose Open and search.");
           return;
         }
-        if (!firstPage.data.length) {
+        if (!firstPage.data.length && !firstPage.nextCursor) {
           keepResult(noMatch);
           return;
         }
@@ -3688,7 +3691,7 @@ export function installNavigator({
     empty.textContent = `Checking messages in ${row.title}…`;
     if (!offline && client.supportsSavedMessageSearch()) {
       try {
-        firstPage = await client.searchMessages(row.id, query, null, "all", firstPage);
+        firstPage = await client.searchMessages(row.id, query, null, role, firstPage);
       } catch (error) {
         firstPage = null;
         if (client.supportsSavedMessageSearch()) readError = error.message;
@@ -3696,7 +3699,7 @@ export function installNavigator({
     }
     if (!current(handoff) || !visit()) return;
     const canSearch = firstPage ? firstPage.data.length || firstPage.nextCursor :
-      (!offline && state.hasOlderTurns) || !loadedMessages(query, "all").next().done;
+      (!offline && state.hasOlderTurns) || !loadedMessages(query, role).next().done;
     if (!canSearch) {
       keepResult(firstPage ? noMatch :
         readError ? `No match in the loaded turns. Could not check saved messages. ${readError}` :
@@ -3704,7 +3707,7 @@ export function installNavigator({
       return;
     }
     dialog.close();
-    show("messages", "", query, { visit, firstPage, readError });
+    show("messages", "", query, { visit, firstPage, readError, messageAuthor: role });
   }
 
   async function restoreArchived(row, preview) {
@@ -3938,6 +3941,7 @@ export function installNavigator({
         );
         if (!valid()) return;
         if (page === null) {
+          if (author.value !== "all") throw new Error("This server cannot open archived matches by author. Choose Everyone to search both authors.");
           visit.search = null;
           visit.notice = "This daemon supports browsing saved turns.";
           return showArchiveView(visit, false);
@@ -5036,7 +5040,8 @@ export function installNavigator({
     return projected && indexedMessageMatches(projected, query).next().done ? "check" : true;
   }
 
-  function sessionEntry(thread, { query, match, exactId, snippetPattern }, metadata = {}) {
+  function sessionEntry(thread, { query, match, exactId, snippetPattern, messageAuthor }, metadata = {}) {
+    if (messageAuthor) match = null;
     const { status, reason, outcome } = metadata;
     const exact = thread.id === exactId;
     const statusMatch = !exact && status && match?.test(status) ? match : undefined;
@@ -5068,7 +5073,7 @@ export function installNavigator({
       findInSession: Boolean(snippet) && catalogMessageAction(snippet, query, snippet.startsWith("... ") || snippet.endsWith(" ...")),
       thread,
     };
-    if (query && !exact && (!snippet || row.findInSession === "check")) {
+    if (query && !exact && !messageAuthor && (!snippet || row.findInSession === "check")) {
       const lowerQuery = query.toLowerCase();
       for (const [label, text, attachment, excerptEnd] of [
         ["Latest prompt", thread.latestPromptAttachment || thread.latestPrompt, thread.latestPromptAttachment, thread.promptExcerptEnd],
@@ -5342,7 +5347,7 @@ export function installNavigator({
   }
 
   function localSessionMatches(query, match, exactId, confirmed, agentState = agentOutcomes()) {
-    if (searchDirectory) return [];
+    if (searchDirectory || (query && author.value !== "all")) return [];
     const rows = [];
     const search = { query, match, exactId };
     for (const thread of client.state.threads) {
@@ -5484,7 +5489,7 @@ export function installNavigator({
       }
       const sort = search.sort === "created" ? "created_at" : "recency_at";
       const page = search.query
-        ? await client.searchSessions(search.query, search.cursor, sort, searchDirectory, dateRange, searchBranch)
+        ? await client.searchSessions(search.query, search.cursor, sort, searchDirectory, dateRange, searchBranch, search.messageAuthor)
         : await client.listSavedSessions(search.cursor, sort, searchDirectory, dateRange, searchBranch);
       if (!activeSessionSearch(search)) return;
       const rows = new Map(matches.map((row) => [row.id, row]));
@@ -5682,7 +5687,12 @@ export function installNavigator({
     const term = input.value.trim();
     const query = term.toLowerCase();
     archiveMessages.hidden = mode !== "archived" || !term;
-    const link = mode === "sessions" && !searchDirectory && !searchBranch && pastedSessionLink(term);
+    if (mode === "archived" && (!term || (author.value === "all" && client.state.connection !== "connected" && !searchDirectory && !searchBranch)))
+      searchingArchiveMessages = false;
+    const link = mode === "sessions" && author.value === "all" && !searchDirectory && !searchBranch && pastedSessionLink(term);
+    const catalogAuthors = term && (mode === "archived" ? searchingArchiveMessages :
+      mode === "sessions" && !scope && !catalogLinkScope && !link && (author.value !== "all" || !exactSessionId(query)));
+    byId("navigator-message-options").hidden = mode !== "messages" && !catalogAuthors;
     if (!hasVisitOrder()) {
       recentlyOpenedFirst = false;
       showSearchSort();
@@ -5748,7 +5758,6 @@ export function installNavigator({
     if (mode === "archived") {
       client.closeArchived();
       archiveOnline = client.state.connection === "connected";
-      if (!term || (!archiveOnline && !searchDirectory && !searchBranch)) searchingArchiveMessages = false;
       archiveMessages.textContent = searchingArchiveMessages
         ? "Session details"
         : "Search saved messages";
@@ -5894,7 +5903,8 @@ export function installNavigator({
       return;
     }
     const match = sessionSearchPattern(term);
-    const exactId = searchDirectory || searchBranch ? null : exactSessionId(query);
+    const messageAuthor = term && author.value !== "all" ? author.value : undefined;
+    const exactId = searchDirectory || searchBranch || messageAuthor ? null : exactSessionId(query);
     const localOnly = scope || (!query && !dateRange && !searchBranch);
     if (localOnly || client.state.connection !== "connected") {
       refreshLocalSessions = () => {
@@ -5951,6 +5961,7 @@ export function installNavigator({
       generation: current,
       query: term,
       match,
+      messageAuthor,
       snippetPattern: sessionSearchPattern(
         term.replace(/\p{White_Space}+/gu, " "),
       ),
@@ -6129,7 +6140,7 @@ export function installNavigator({
     try {
       do {
         const page = messages
-          ? await client.searchArchivedMessages(query, cursor, sort, searchDirectory, dateRange, searchBranch)
+          ? await client.searchArchivedMessages(query, cursor, sort, searchDirectory, dateRange, searchBranch, author.value)
           : await client.listArchived(cursor, query ? 100 : 25, sort, searchDirectory, dateRange, searchBranch);
         if (!current(requestGeneration)) return;
         for (const thread of page.data) {
@@ -6203,7 +6214,7 @@ export function installNavigator({
     }
   }
 
-  function show(next, filter = "", query = "", { linkScope, visit, directory, branch, firstPage, readError, turn } = {}) {
+  function show(next, filter = "", query = "", { linkScope, visit, directory, branch, firstPage, readError, turn, messageAuthor } = {}) {
     const fromCatalog =
       next === "sessions" || next === "project" || next === "groups";
     if (
@@ -6240,12 +6251,14 @@ export function installNavigator({
     sourceAccount = client.state.catalogAccount;
     searchSort = "relevance";
     byId("navigator-message-options").hidden = mode !== "messages";
+    matchCase.parentElement.hidden = wholeWords.parentElement.hidden = mode !== "messages";
     matchCase.checked = Boolean(saved?.matchOptions?.caseSensitive);
     wholeWords.checked = Boolean(saved?.matchOptions?.wholeWord);
     outcomeLabel.hidden = mode !== "outline";
     outcome.value = outline?.outcome ?? "";
     outlineButton.hidden = !canSwitchToOutline();
-    author.value = saved?.author ?? "all";
+    author.disabled = false;
+    author.value = saved?.author ?? messageAuthor ?? "all";
     scope = mode === "groups" ? "" : filter;
     catalogLinkScope = linkScope;
     searchDirectory = directory;
@@ -6505,7 +6518,7 @@ export function installNavigator({
     if (mode === "archived") client.closeArchived();
     mode = mode === "archived" ? "sessions" : "archived";
     const archived = mode === "archived";
-    searchingArchiveMessages = Boolean(archived && (searchDirectory || searchBranch) && input.value.trim());
+    searchingArchiveMessages = Boolean(archived && (searchDirectory || searchBranch || author.value !== "all") && input.value.trim());
     archive.setAttribute("aria-pressed", String(archived));
     byId("navigator-title").textContent = archived
       ? "Archived sessions" : searchDirectory ? "Search messages" : titles.sessions;
@@ -6525,6 +6538,7 @@ export function installNavigator({
     )
       return;
     searchingArchiveMessages = !searchingArchiveMessages;
+    if (!searchingArchiveMessages) author.value = "all";
     update();
     input.focus({ preventScroll: true });
   };
@@ -6553,13 +6567,13 @@ export function installNavigator({
     const previous = compositionStartValue;
     compositionStartValue = undefined;
     if (dialog.open && previous !== undefined && previous !== input.value) {
-      if (!searchDirectory && !searchBranch) searchingArchiveMessages = false;
+      if (!searchDirectory && !searchBranch) searchingArchiveMessages = author.value !== "all";
       update();
     }
   });
   input.oninput = (event) => {
     if (compositionStartValue !== undefined || event.isComposing) return;
-    if (!searchDirectory && !searchBranch) searchingArchiveMessages = false;
+    if (!searchDirectory && !searchBranch) searchingArchiveMessages = author.value !== "all";
     update();
   };
   dialog.addEventListener("keydown", (event) => {

@@ -83,7 +83,7 @@ async function verify(browser, phone) {
     })(page);
   }
   const finder = viewer.locator("#navigator[open]");
-  const input = finder.getByRole("combobox");
+  const input = finder.locator("#navigator-search");
   const options = finder.getByRole("option");
   const option = (thread) => options.filter({ hasText: thread.name });
   const active = options.and(viewer.locator('[aria-selected="true"]'));

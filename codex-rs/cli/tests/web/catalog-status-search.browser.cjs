@@ -37,7 +37,7 @@ async function verify(browser, phone) {
   const finder = page.locator("#navigator[open]");
   const option = (session) =>
     finder.locator(".navigator-option").filter({ hasText: session.name });
-  const input = finder.getByRole("combobox");
+  const input = finder.locator("#navigator-search");
   const query = page.locator("#query");
   const searches = [];
   const attached = [];
@@ -336,7 +336,7 @@ async function verifyScheduledSearch(browser, phone) {
       .locator(".navigator-option")
       .filter({ hasText: scheduled.name });
     const savedResult = finder.locator(`#navigator-session-${saved.id}`);
-    const field = finder.getByRole("combobox");
+    const field = finder.locator("#navigator-search");
     await query.fill("Checks at");
     if (phone) await switcher.tap();
     else await switcher.click();
