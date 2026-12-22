@@ -60,7 +60,7 @@ async function verify(browser, width) {
           row.preview?.includes(params.searchTerm)),
     );
   const dialog = page.locator("#navigator[open]"),
-    input = dialog.getByRole("combobox");
+    input = dialog.locator("#navigator-search");
   const options = dialog.locator(".navigator-option"),
     active = options.and(page.locator('[aria-selected="true"]'));
   const more = dialog.getByRole("button", { name: /load more/i }),
