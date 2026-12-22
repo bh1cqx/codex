@@ -244,11 +244,11 @@ async function check(browser, phone) {
     if (phone) await use(page.locator("#switch-session"));
     else await page.keyboard.press("Control+k");
     const finder = page.locator("#navigator[open]");
-    await finder.getByRole("combobox").fill("timed out");
+    await finder.locator("#navigator-search").fill("timed out");
     const savedHit = finder.locator(".failure-match mark").getByText("timed out", { exact: true });
     await savedHit.waitFor();
     assert.equal(await savedHit.evaluate((n) => n.previousSibling.data), "…provider ");
-    await finder.getByRole("combobox").fill("NOT BE VALIDATED. CHECK THE DATE RANGE");
+    await finder.locator("#navigator-search").fill("NOT BE VALIDATED. CHECK THE DATE RANGE");
     const hit = finder.locator(".navigator-option").filter({ hasText: "Retry notes" });
     const excerpt = hit.locator("small").filter({ hasText: "Failure reason" });
     await excerpt.locator("mark").getByText("not be validated. Check the date range", { exact: true }).waitFor();

@@ -187,7 +187,7 @@ async function check(browser, phone) {
     await query.fill("");
 
     const dialog = page.locator("#navigator[open]");
-    const input = dialog.getByRole("combobox");
+    const input = dialog.locator("#navigator-search");
     const options = dialog.locator("#navigator-list .navigator-option");
     const finish = await holdLookup(async () => {
       if (phone) {
