@@ -5000,14 +5000,18 @@ export function createAgentClient({
       : { sortKey: "recency_at" };
   }
 
+  function checkCombinedSourceError(error, peer) {
+    if (peer !== socket || !rejectsSearchArgument(error, "unknown variant `interactive`")) throw error;
+    tryCombinedCatalog = false;
+  }
+
   async function listCatalog(limit, recentOnly) {
     const peer = socket;
     if (tryCombinedCatalog) {
       try {
         return [await listSource(CATALOG_SOURCES, limit, false, recentOnly)];
       } catch (error) {
-        if (peer !== socket || !rejectsSearchArgument(error, "unknown variant `interactive`")) throw error;
-        tryCombinedCatalog = false;
+        checkCombinedSourceError(error, peer);
       }
     }
     return Promise.all(SOURCES.map(kinds => listSource(kinds, limit, false, recentOnly)));
@@ -5024,7 +5028,7 @@ export function createAgentClient({
     let cursor = null;
     const seenCursors = new Set();
     const sort = catalogListOrder();
-    const combined = sourceKinds === CATALOG_SOURCES;
+    const combined = !pinned && sourceKinds === CATALOG_SOURCES;
     const readLimit = combined ? limit + 1 : limit;
     const orderTime = sort.sortKey === "created_at" ? row => sessionTime(row.createdAt) : recency;
     const pages = storedPages;
@@ -5262,6 +5266,19 @@ export function createAgentClient({
 
   async function listPins() {
     if (!pinnedSectionId) return [];
+    if (tryCombinedCatalog) {
+      const peer = socket;
+      try {
+        const ordered = await listSource(CATALOG_SOURCES, Infinity, true);
+        if (!ordered) return null;
+        const rows = ordered.rows;
+        if (new Set(rows.map(row => row.id)).size !== rows.length ||
+            rows.some(row => row.section?.id !== pinnedSectionId)) throw new Error(PINS_CHANGED);
+        return rows.filter(visibleThread);
+      } catch (error) {
+        checkCombinedSourceError(error, peer);
+      }
+    }
     const [combined, interactive] = await Promise.all([
       listSource(NAMED_SOURCES, Infinity, true),
       listSource(SOURCES[0], Infinity, true),
