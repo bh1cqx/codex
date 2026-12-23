@@ -1048,6 +1048,7 @@ export function installFilePreview({
   copyPath,
   copyLink,
   navigate,
+  stepCell = target => navigate(target, true),
   hrefFor,
   onClose,
   onPopOut,
@@ -1619,6 +1620,37 @@ export function installFilePreview({
     $("line-error").textContent = "";
   };
   $("line-cancel").onclick = () => setLineForm(false, true);
+  pane.addEventListener("keydown", (event) => {
+    const field = event.target;
+    if (!field.matches("td[data-cell-target]") || !findForm.hidden || !lineForm.hidden ||
+        event.defaultPrevented || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey ||
+        isCompositionKey(event) || document.getSelection()?.isCollapsed === false) return;
+    const rows = currentTable()?.rows;
+    if (!rows) return;
+    let row = field.parentElement.rowIndex;
+    let column = field.cellIndex;
+    switch (event.key) {
+      case "ArrowLeft":
+        column--;
+        break;
+      case "ArrowRight":
+        column++;
+        break;
+      case "ArrowUp":
+      case "ArrowDown": {
+        const step = event.key === "ArrowUp" ? -1 : 1;
+        do {
+          row += step;
+        } while (rows[row] && column >= rows[row].length);
+        break;
+      }
+      default:
+        return;
+    }
+    event.preventDefault();
+    if (rows[row]?.[column] !== undefined)
+      stepCell({ ...current, cell: columnLetters(column + 1) + (row + 1) });
+  });
   lineForm.onsubmit = (event) => {
     event.preventDefault();
     if (source?.kind !== "text") return;
@@ -2215,6 +2247,7 @@ export function installFilePreview({
     $("meta").textContent = [type, previewEncodingLabel(data.encoding), description].filter(Boolean).join(" · ");
     if (data.kind !== "image") resetImageSize();
     let body, destination, sourceCode;
+    let movingFromCell = false;
     function markSource(code, span, columnRange = false) {
       const label =
         columnRange ? `Location ${locationText(position)}` : span.endLine === position.line
@@ -2278,6 +2311,7 @@ export function installFilePreview({
         body = previous;
         const old = body.querySelector("td[data-cell-target]");
         if (old && old.dataset.cellTarget !== coordinate?.cell) {
+          movingFromCell = Boolean(coordinate) && old === document.activeElement;
           old.removeAttribute("tabindex");
           old.removeAttribute("aria-description");
           delete old.dataset.cellTarget;
@@ -2292,7 +2326,7 @@ export function installFilePreview({
           field.tabIndex = -1;
           field.dataset.cellTarget = coordinate.cell;
           field.setAttribute("aria-description", `Cell ${coordinate.cell}`);
-          notes.push(`Cell ${coordinate.cell}.`);
+          notes.push(`Cell ${coordinate.cell}. Use the arrow keys to move between cells.`);
         } else notes.push(error);
       }
     } else if (markdown && mode === "rendered") {
@@ -2372,10 +2406,10 @@ export function installFilePreview({
       scrolledBlock = restore((el) => {
         restoredScroll.set(el, { left: el.scrollLeft, top: el.scrollTop });
       });
-    } else pane.scroll(0, ending ? pane.scrollHeight : 0);
+    } else if (!movingFromCell) pane.scroll(0, ending ? pane.scrollHeight : 0);
     keepPreviewFocus();
     if (revealTarget && coordinate && lineForm.hidden && findForm.hidden) destination?.focus({ preventScroll: true });
-    if (revealTarget) destination?.scrollIntoView({ block: "center", inline: "nearest" });
+    if (revealTarget) destination?.scrollIntoView({ block: movingFromCell ? "nearest" : "center", inline: "nearest" });
     const refreshFind = () => {
       const previousText = searchBody?.text;
       const previousOffset = !revealMatch ? matches.starts[matchIndex] ?? matches.anchor : undefined;
