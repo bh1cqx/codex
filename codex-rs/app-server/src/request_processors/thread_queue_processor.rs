@@ -128,14 +128,13 @@ impl ThreadQueueRequestProcessor {
                     "cannot queue to this saved thread during restart",
                 ));
             }
-            request = request.with_drain_recovery();
             Some(writer)
         } else {
-            if drain.is_some() && !source.is_non_root_agent() {
-                request = request.with_drain_recovery();
-            }
             None
         };
+        if drain.is_some() {
+            request = request.with_drain_recovery();
+        }
         let queued_item = self
             .service()?
             .enqueue_item(request)
