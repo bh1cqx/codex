@@ -8145,12 +8145,12 @@ export function createAgentClient({
         // The bridge requires an attached parent. Request metadata only and never select its transcript.
         let thread, resumed = false;
         try {
-          ({thread} = await request("thread/resume", {threadId: parent, excludeTurns: true}));
+          ({ thread } = await request("thread/resume", { threadId: parent, excludeTurns: true }));
           resumed = true;
         } catch (error) {
           if (!serverDraining(error) || !savedDuringDrain()) throw error;
-          ({thread} = await readThread(parent));
-          thread = {...thread, canAcceptDirectInput: false};
+          ({ thread } = await readThread(parent));
+          thread = { ...thread, canAcceptDirectInput: false };
         }
         if (!current() || generation !== selection) {
           if (
@@ -8175,10 +8175,10 @@ export function createAgentClient({
         state.mainThread = thread;
       }
       if (savedDuringDrain()) {
-        const linked = await request("web/catalog/linkedSide", {threadId: parent, sideThreadId: requested});
+        const linked = await request("web/catalog/linkedSide", { threadId: parent, sideThreadId: requested });
         if (linked?.side?.id !== requested || linked.side.attachedToThreadId !== parent)
           throw new Error("The saved side conversation is unavailable.");
-        side = {threadId: requested, storage: "attached"};
+        side = { threadId: requested, storage: "attached" };
       }
       side ??= await request("web/sideConversation/open", {
         threadId: parent,
@@ -8634,7 +8634,12 @@ export function createAgentClient({
           }
           const busyWriter = error.message === `thread ${id} already has an active writer`;
           if (writerProbe && !writerProbe.refresh) {
-            if (busyWriter || serverDraining(error)) return;
+            if (busyWriter) return;
+            if (serverDraining(error)) {
+              stopWriterRetry();
+              changed();
+              return;
+            }
             throw error;
           }
           // A separate daemon may hold the writer lease while the saved transcript remains readable.
@@ -11965,8 +11970,8 @@ export function createAgentClient({
     return drainingPeer != null && drainingPeer === socket && !filePreviewOnly &&
       historyAvailability(id) === "online" && !state.sessionUnavailable &&
       state.thread.ephemeral === false && activeSideStorage !== "temporary" &&
-      (subscription === id && !frozenReceipt && canAcceptCatalogInput(state.thread) ||
-        drainQueueVisit?.id === id && drainQueueVisit.account === catalogAccount);
+      ((subscription === id && !frozenReceipt && canAcceptCatalogInput(state.thread)) ||
+        (drainQueueVisit?.id === id && drainQueueVisit.account === catalogAccount));
   }
 
   function promptThread() {
