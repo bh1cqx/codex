@@ -452,17 +452,25 @@ test("an idle tab retries its latest managed update when the local blocker clear
   assert.equal(peer.readyState, 3);
 });
 
-test("a catalog tab can yield without a selected thread", async (t) => {
+test("a catalog tab can yield during a refresh without a selected thread", async (t) => {
+  let hold = false, held = 0;
   const { client, peer } = await fixture(t, (p, q) => {
     if (q.id === undefined || q.method === "initialize" || q.method === "web/preferences/get") return;
+    if (hold && ["thread/list","thread/loaded/list"].includes(q.method)) { held++; return true; }
     p.respond(q, page());
     return true;
   });
   await until(() => client.state.catalogStatus === "ready");
+  hold = true;
+  const refresh = client.refresh();
+  await until(() => held);
+  peer.notify("web/restart/waiting", { reason: "opening" });
+  assert.equal(client.state.restartWaiting, "opening");
   peer.notify("web/restart/check", { round: 1 });
   assert.deepEqual(peer.messages.at(-1), { method: "web/restart/vote", params: { round: 1, ready: true } });
   peer.notify("web/restart/close", { round: 1 });
   assert.equal(peer.readyState, 3);
+  await refresh;
 });
 
 test("a managed update keeps the approval recipient until the running turn settles", async (t) => {
