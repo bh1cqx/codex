@@ -80,9 +80,9 @@ pub(super) struct TranscriptState {
     pub(super) active_streamed_agent_message: Option<(String, String)>,
     /// A start may precede the first delta or be interrupted by another item.
     pub(super) file_environments: std::collections::HashMap<(String, String), FileEnvironment>,
-    /// Phase from item/started, keyed independently because its first text can arrive later.
-    pub(super) agent_message_phase:
-        Option<((String, String), codex_protocol::models::MessagePhase)>,
+    /// Started replies can receive their first text in a different order.
+    pub(super) agent_message_phases:
+        std::collections::HashMap<(String, String), codex_protocol::models::MessagePhase>,
     /// Turn/item identity and raw source of the latest interleaved stream flush.
     pub(super) last_flushed_agent_message: Option<(String, String)>,
     /// Raw markdown of the most recently completed proposed plan.
@@ -177,7 +177,7 @@ impl TranscriptState {
         self.last_completed_agent_message = None;
         self.active_streamed_agent_message = None;
         self.file_environments.clear();
-        self.agent_message_phase = None;
+        self.agent_message_phases.clear();
         self.last_flushed_agent_message = None;
         self.saw_plan_update_this_turn = false;
         self.saw_plan_item_this_turn = false;
