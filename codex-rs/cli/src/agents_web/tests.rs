@@ -735,13 +735,20 @@ fn negotiates_encodings_for_embedded_assets() {
         assert_eq!(asset_encoding(&headers, false), expected, "{fields:?}");
     }
 
+    use AssetEncoding::Brotli;
     use AssetEncoding::Zstd;
     for (field, expected) in [
-        ("gzip, deflate, br, zstd", Some(Zstd)),
+        ("gzip, deflate, br, zstd", Some(Brotli)),
+        ("BR;q=0.8, zstd", Some(Zstd)),
+        ("br;q=0.8, gzip", Some(Gzip)),
+        ("br;q=0.8, identity", Some(Identity)),
+        ("br;q=0, *;q=1", Some(Zstd)),
+        ("*;q=0, br;q=0.9", Some(Brotli)),
+        ("*;q=0, br, BR;q=0", None),
         ("gzip, zsTD;q=0.9", Some(Gzip)),
         ("zstd;q=0.3, identity;q=0.8", Some(Identity)),
-        ("zstd;q=0, *;q=0.5", Some(Gzip)),
-        ("gzip;q=0, *;q=0.5", Some(Zstd)),
+        ("zstd;q=0, *;q=0.5", Some(Brotli)),
+        ("gzip;q=0, *;q=0.5", Some(Brotli)),
         ("*;q=0, zstd;q=0.9", Some(Zstd)),
         ("*;q=0, zstd, ZSTD;q=0", None),
         ("zstd;q=0.0001, gzip", Some(Gzip)),
@@ -800,8 +807,7 @@ async fn gzip_decodes_to_each_original_asset_and_window() -> anyhow::Result<()> 
 }
 
 #[tokio::test]
-async fn bundled_zstd_and_gzip_use_the_original_asset_and_distinct_validators() -> anyhow::Result<()>
-{
+async fn bundled_encodings_use_the_original_asset_and_distinct_validators() -> anyhow::Result<()> {
     for (path, plain) in JS_MODULES
         .iter()
         .copied()
@@ -824,6 +830,22 @@ async fn bundled_zstd_and_gzip_use_the_original_asset_and_distinct_validators() 
             static_asset(uri.clone(), headers.clone()).await.status(),
             StatusCode::NOT_MODIFIED
         );
+        headers.insert(header::ACCEPT_ENCODING, HeaderValue::from_static("br"));
+        headers.insert(header::IF_NONE_MATCH, etag.clone());
+        let br = static_asset(uri.clone(), headers.clone()).await;
+        assert_eq!(br.status(), StatusCode::OK);
+        assert_eq!(br.headers()[header::CONTENT_ENCODING], "br");
+        let br_etag = br.headers()[header::ETAG].clone();
+        assert_ne!(br_etag, etag);
+        let bytes = axum::body::to_bytes(br.into_body(), 1 << 20).await?;
+        let mut restored = Vec::new();
+        brotli::BrotliDecompress(&mut bytes.as_ref(), &mut restored)?;
+        assert_eq!(restored, plain.as_bytes(), "{path}");
+        headers.insert(header::IF_NONE_MATCH, br_etag.clone());
+        let unchanged = static_asset(uri.clone(), headers.clone()).await;
+        assert_eq!(unchanged.status(), StatusCode::NOT_MODIFIED);
+        assert_eq!(unchanged.headers()[header::CONTENT_ENCODING], "br");
+        headers.insert(header::IF_NONE_MATCH, etag.clone());
         headers.insert(header::ACCEPT_ENCODING, HeaderValue::from_static("gzip"));
         let gz = static_asset(uri.clone(), headers.clone()).await;
         assert_eq!(gz.status(), StatusCode::OK);
