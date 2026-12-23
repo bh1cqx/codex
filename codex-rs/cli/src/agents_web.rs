@@ -2062,6 +2062,15 @@ async fn relay(
                             }
                         }
                     }
+                    if let Some(step) = tab.catalog_item_pages.advance(
+                        &text, tab.daemon_release >= Some((0,178,0,true)), tab.matching_daemon_build,
+                    ) {
+                        match step {
+                            catalog_preview::FirstItemReply::Request(request) => daemon.send(DaemonMessage::text(request.to_string())).await?,
+                            catalog_preview::FirstItemReply::Response(reply) => browser.send(BrowserMessage::text(reply.to_string())).await?,
+                        }
+                        continue;
+                    }
                     let projects_before = tab.catalog_projects_generation;
                     if let Some(response) = tab.terminal_response(&text).or_else(|| tab.goal_response(&text)) {
                         browser.send(BrowserMessage::text(response)).await?;
@@ -2754,6 +2763,7 @@ fn client_message(
         }
         JSONRPCMessage::Request(req)
             if tab.saved_searches.contains(&req.id)
+                || tab.catalog_item_pages.contains(&req.id)
                 || tab.terminal_reads.contains_key(&req.id)
                 || tab.mcp_inventory_reads.contains_key(&req.id)
                 || matches!(&req.id, RequestId::String(id) if id.starts_with(TERMINAL_REQUEST_PREFIX) || id.starts_with(catalog_preview::PREFIX) || id.starts_with(mcp_inventory::PREFIX)) =>
@@ -3224,6 +3234,10 @@ fn client_message(
                 .params
                 .as_ref()
                 .is_some_and(|p| p["webIdleRestart"] == true);
+            tab.requested_catalog_items = req
+                .params
+                .as_ref()
+                .is_some_and(|p| p["webCatalogItemPage"] == true);
             tab.requested_catalog_excerpts = req
                 .params
                 .as_ref()
@@ -3761,7 +3775,8 @@ fn allow_client_request(req: &JSONRPCRequest) -> bool {
         "thread/search"
             if req.params.as_ref().is_some_and(|p| {
                 p["currentAccountOnly"] == true
-                    && p.get("role").is_none_or(|v| matches!(v.as_str(), Some("user" | "assistant")))
+                    && p.get("role")
+                        .is_none_or(|v| matches!(v.as_str(), Some("user" | "assistant")))
                     && p["searchTerm"]
                         .as_str()
                         .is_some_and(|s| !s.trim().is_empty())
@@ -3873,6 +3888,8 @@ struct BrowserTab {
     saved_searches: HashSet<RequestId>,
     output_reads: HashMap<RequestId, saved_output::Projection>,
     catalog_message_excerpts: HashMap<RequestId, Vec<String>>,
+    catalog_item_pages: catalog_preview::FirstItemPages,
+    requested_catalog_items: bool,
     requested_idle_restart: bool,
     requested_catalog_excerpts: bool,
     requested_item_types: bool,
@@ -4273,6 +4290,10 @@ impl BrowserTab {
     }
 
     fn prepare_request(&mut self, req: &mut JSONRPCRequest) -> Result<(), &'static str> {
+        self.catalog_item_pages.prepare(
+            req,
+            self.temporary_owner.as_ref().map(|(id, _)| id.as_str()),
+        )?;
         if catalog_preview::prepare(req, &mut self.catalog_message_excerpts)?
             && self.matching_daemon_build
             && let Some(params) = req.params.as_mut()
@@ -4807,6 +4828,11 @@ fn browser_daemon_message<'a>(
         } else {
             result.remove("webArchiveOccurrences");
         }
+        if tab.requested_catalog_items {
+            result.insert("webCatalogItemPage".into(), true.into());
+        } else {
+            result.remove("webCatalogItemPage");
+        }
         if tab.requested_catalog_excerpts {
             result.insert("webCatalogMessageExcerpts".to_owned(), true.into());
         }
@@ -4915,6 +4941,7 @@ fn browser_daemon_message<'a>(
                 .is_ok_and(|note| workspace_routing_ready(&note.params));
             if !same_owner {
                 tab.catalog_membership = Default::default();
+                tab.catalog_item_pages.account_changed();
                 tab.catalog_projects_generation = tab.catalog_projects_generation.wrapping_add(1);
                 // A start or fork still awaiting its thread ID belongs to the previous account.
                 if tab.resume_selection.is_none() {
