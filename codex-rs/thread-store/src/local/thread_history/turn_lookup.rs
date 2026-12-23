@@ -8,12 +8,54 @@ use futures::TryStreamExt;
 use sqlx::Row;
 
 use super::super::LocalThreadStore;
+use super::super::rollout_lineage::LineageWalk;
 use super::super::rollout_lineage::RolloutLineage;
 use super::super::rollout_lineage::RolloutLineageSegment;
+use super::read::CursorScope;
+use super::read::prepare_paginated_read;
+use super::read::serialize_cursor;
 use super::sqlite_integer;
 use super::thread_history_error;
 use crate::ThreadStoreError;
 use crate::ThreadStoreResult;
+
+impl LocalThreadStore {
+    /// Find the newest visible instance of a saved turn without reading its items.
+    pub async fn locate_turn_cursor(
+        &self,
+        thread_id: ThreadId,
+        turn_id: &str,
+    ) -> ThreadStoreResult<Option<String>> {
+        self.with_history_recovery(|| async {
+            prepare_paginated_read(
+                self,
+                thread_id,
+                /*include_archived*/ true,
+                "thread/turns/locate",
+                /*project_unindexed*/ true,
+            )
+            .await?;
+            let pool = self.thread_history_db().await?;
+            let mut lineage =
+                LineageWalk::for_history_page(self, thread_id).with_missing_history_replay();
+            let mut depth = 0;
+            while let Some((segment, _)) = lineage.at_depth(depth).await? {
+                if let Some(row) = query_turn_row(pool, segment, turn_id).await? {
+                    return serialize_cursor(
+                        thread_id,
+                        CursorScope::Turns,
+                        row.rollout_ordinal,
+                        /*include_anchor*/ true,
+                    )
+                    .map(Some);
+                }
+                depth += 1;
+            }
+            Ok(None)
+        })
+        .await
+    }
+}
 
 pub(in crate::local) struct TurnRow {
     pub rollout_id: ThreadId,
