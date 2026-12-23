@@ -170,7 +170,7 @@ async fn a_tab_that_stays_after_a_close_request_can_retry_its_round() -> anyhow:
     .await?;
     let _initialized = tab.next().await.context("tab failed to initialize")??;
 
-    // A daemon reply during a ballot invalidates the vote, but its tab can still request a new check.
+    // An interactive reply during a ballot invalidates the vote, but its tab can still request a new check.
     for initially_ready in [false, true] {
         let service = Arc::clone(&state);
         let interrupted = tokio::spawn(async move { service.restart_if_idle(true).await });
@@ -184,17 +184,17 @@ async fn a_tab_that_stays_after_a_close_request_can_retry_its_round() -> anyhow:
             .as_u64()
             .context("first restart round")?;
         tab.send(DaemonMessage::text(
-            json!({"id":2,"method":"thread/list","params":{"limit":1}}).to_string(),
+            json!({"id":2,"method":"model/list","params":{"limit":1}}).to_string(),
         ))
         .await?;
-        let list: Value = serde_json::from_str(
+        let request: Value = serde_json::from_str(
             &peer
                 .next()
                 .await
-                .context("missing list request")??
+                .context("missing model request")??
                 .into_text()?,
         )?;
-        assert_eq!(list["id"], 2);
+        assert_eq!(request["id"], 2);
         peer.send(DaemonMessage::text(
             json!({"id":2,"result":{"data":[],"nextCursor":null}}).to_string(),
         ))
@@ -202,7 +202,7 @@ async fn a_tab_that_stays_after_a_close_request_can_retry_its_round() -> anyhow:
         let reply: Value = serde_json::from_str(
             &tab.next()
                 .await
-                .context("missing list response")??
+                .context("missing model response")??
                 .into_text()?,
         )?;
         assert_eq!(reply["id"], 2);
@@ -344,6 +344,123 @@ async fn hidden_notifications_preserve_pending_and_approved_restart_rounds() -> 
         close,
         json!({"method":"web/restart/close","params":{"round":round}})
     );
+    Ok(())
+}
+
+#[test]
+fn a_new_session_becomes_reopenable_after_its_own_saved_turn() {
+    let mut tab = BrowserTab {
+        requested_idle_restart: true,
+        home: Some(PathBuf::from("/work")),
+        ..Default::default()
+    };
+    let thread = json!({"id":"created","cwd":"/work","ephemeral":false,"path":"/work/chat.jsonl","canAcceptDirectInput":true});
+    client_message(
+        r#"{"id":1,"method":"thread/start","params":{}}"#,
+        &mut tab,
+        "/work",
+    )
+    .unwrap();
+    assert_eq!(tab.restart_blocker(false).unwrap().1, "opening");
+    forward_daemon(
+        &json!({"id":1,"result":{"thread":thread}}).to_string(),
+        &mut tab,
+    );
+    assert_eq!(tab.restart_blocker(false).unwrap().1, "unsaved");
+    for id in ["other", "created"] {
+        forward_daemon(
+            &json!({"method":"turn/completed","params":{"threadId":id}}).to_string(),
+            &mut tab,
+        );
+        assert_eq!(tab.restart_blocker(false).is_none(), id == "created");
+    }
+    assert_eq!(tab.restart_blocker(true).unwrap().1, "side");
+    client_message(
+        r#"{"id":2,"method":"thread/start","params":{}}"#,
+        &mut tab,
+        "/work",
+    )
+    .unwrap();
+    assert_eq!(tab.restart_blocker(false).unwrap().1, "opening");
+    forward_daemon(
+        &json!({"id":2,"result":{"thread":thread}}).to_string(),
+        &mut tab,
+    );
+    assert_eq!(tab.restart_blocker(false).unwrap().1, "unsaved");
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn initializing_tab_rechecks_once_and_catalog_refresh_keeps_its_vote() -> anyhow::Result<()> {
+    let home = tempfile::tempdir()?;
+    let socket = home.path().join("restart.sock");
+    let daemon = tokio::net::UnixListener::bind(&socket)?;
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
+    let addr = listener.local_addr()?;
+    let state = Arc::new(WebState::new(
+        &socket,
+        addr.port(),
+        TEST_TOKEN,
+        home.path(),
+        home.path(),
+    )?);
+    tokio::spawn(axum::serve(listener, routes(Arc::clone(&state))).into_future());
+    let (mut client, mut peer) = tokio::try_join!(tab(addr), async {
+        let (stream, _) = daemon.accept().await?;
+        anyhow::Ok(tokio_tungstenite::accept_async(stream).await?)
+    })?;
+    client
+        .send(DaemonMessage::text(
+            json!({"id":1,"method":"initialize","params":{"webIdleRestart":true}}).to_string(),
+        ))
+        .await?;
+    assert_eq!(next(&mut peer).await?["method"], "initialize");
+    assert_eq!(
+        state.restart_if_idle(true).await,
+        Err("a browser connection is initializing")
+    );
+    peer.send(DaemonMessage::text(
+        json!({"id":1,"result":{"codexHome":home.path()}}).to_string(),
+    ))
+    .await?;
+    assert_eq!(next(&mut client).await?["id"], 1);
+    tokio::time::timeout(Duration::from_secs(2), state.restart_retry.notified()).await?;
+    let round = 123;
+    let (voter, mut votes) = tokio::sync::mpsc::unbounded_channel();
+    state
+        .restarts
+        .send(Restart::Check(round, voter))
+        .ok()
+        .context("connected tab")?;
+    assert_eq!(next(&mut client).await?["method"], "web/restart/check");
+    for (id, method) in [(2, "thread/list"), (3, "thread/loaded/list")] {
+        client
+            .send(DaemonMessage::text(
+                json!({"id":id,"method":method,"params":{}}).to_string(),
+            ))
+            .await?;
+        assert_eq!(next(&mut peer).await?["method"], method);
+        peer.send(DaemonMessage::text(
+            json!({"id":id,"result":{"data":[],"nextCursor":null}}).to_string(),
+        ))
+        .await?;
+        assert_eq!(next(&mut client).await?["id"], id);
+    }
+    client
+        .send(DaemonMessage::text(
+            json!({"method":"web/restart/vote","params":{"round":round,"ready":true}}).to_string(),
+        ))
+        .await?;
+    assert_eq!(
+        tokio::time::timeout(Duration::from_secs(2), votes.recv()).await?,
+        Some(Ok(()))
+    );
+    state
+        .restarts
+        .send(Restart::Close(round))
+        .ok()
+        .context("connected tab")?;
+    assert_eq!(next(&mut client).await?["method"], "web/restart/close");
     Ok(())
 }
 
