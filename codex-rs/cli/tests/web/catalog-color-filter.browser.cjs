@@ -2,6 +2,30 @@ const assert = require("node:assert/strict");
 const { chromium, webkit } = require("playwright");
 const { fixture, origin } = require("./row-actions.browser.cjs");
 
+async function checkUnavailableColors(browser) {
+  const page = await browser.newPage();
+  try {
+    let failPreferences;
+    await fixture([], ({ peer, method, id }) => {
+      if (method !== "web/preferences/get") return false;
+      failPreferences = () => peer.send(JSON.stringify({
+        id, error: { code: -32000, message: "Preferences unavailable" },
+      }));
+      return true;
+    })(page);
+    await page.goto(origin + "/#token=test");
+    const empty = page.locator("#list-empty");
+    await empty.filter({ hasText: /^No sessions yet/ }).waitFor();
+    await page.locator("#filter-color").click();
+    await page.getByRole("menuitemradio", { name: "No color", exact: true }).click();
+    await empty.filter({ hasText: "Loading session colors…" }).waitFor();
+    failPreferences();
+    await empty.filter({ hasText: "Session colors are unavailable." }).waitFor();
+  } finally {
+    await page.close();
+  }
+}
+
 async function verify(browser, touch, indexed) {
   const ctx = await browser.newContext({
     viewport: { width: touch ? 320 : 1360, height: 800 },
@@ -518,6 +542,7 @@ async function verify(browser, touch, indexed) {
     process.argv.includes("--webkit") ? webkit : chromium
   ).launch();
   try {
+    await checkUnavailableColors(browser);
     for (const touch of [false, true])
       for (const indexed of [true, false])
         await verify(browser, touch, indexed);
