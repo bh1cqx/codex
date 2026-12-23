@@ -209,6 +209,16 @@ async function verify(browser, phone, large = false) {
     const gap = await page.locator("#history").evaluate((el) => el.scrollHeight - el.clientHeight - el.scrollTop);
     assert(Math.abs(gap) <= 1 && await latest.isHidden(), "Streaming should keep following the bottom");
     assert.equal(await composer.inputValue(), "Keep this draft here");
+    if (!phone) {
+      const currentOutline = page.locator("#context-outline-list button").filter({ hasText: current });
+      await currentOutline.getByText("Working", { exact: false }).waitFor();
+      peer.send(JSON.stringify({ method: "item/completed", params: {
+        threadId: main, turnId: "current-turn", item: {
+          id: "verify", type: "commandExecution", command: "check notes", status: "failed", exitCode: 1,
+        },
+      } }));
+      await currentOutline.getByText("1 failed", { exact: false }).waitFor();
+    }
 
     await use(page.locator("#back"));
     await pin.waitFor({ state: "hidden" });
