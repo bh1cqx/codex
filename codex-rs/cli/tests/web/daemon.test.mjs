@@ -5015,13 +5015,21 @@ test("a draining daemon without a cold writer check keeps a newly opened session
 test("a saved side link verifies its parent before queueing on a draining daemon", async t => {
   const parent = projectRow(1, 9, {ephemeral:false});
   const child = projectRow(2, 8, {ephemeral:false, attachedToThreadId:parent.id, threadSource:"tui_side_chat"});
-  let hasLink = true;
+  let hasLink = true, inFlight, pendingChecks = 0;
   const {client,peer} = await fixture(t, (p,q) => {
-    if (q.method === "thread/resume")
+    if (q.method === "initialize") p.respond(q,{userAgent:"codex/0.181.0",webSideLinkOpen:true});
+    else if (q.method === "thread/resume")
       p.receive({id:q.id,error:{...drainingError,data:{...drainingError.data,queueDuringDrain:true}}});
     else if (q.method === "thread/read") p.respond(q,{thread:q.params.threadId===parent.id ? parent : child});
-    else if (q.method === "web/catalog/linkedSide")
-      p.respond(q,{side:hasLink ? {id:child.id,attachedToThreadId:parent.id,name:null} : null});
+    else if (q.method === "web/catalog/linkedSide") {
+      if (q.params.forOpen) {
+        pendingChecks++;
+        inFlight = () => p.respond(q,{side:{id:child.id,attachedToThreadId:parent.id,name:null}});
+      } else {
+        assert(!inFlight);
+        p.respond(q,{side:hasLink ? {id:child.id,attachedToThreadId:parent.id,name:null} : null});
+      }
+    }
     else if (q.method === "thread/list" && q.params.includedThreadIds) {
       assert.equal(q.params.currentAccountOnly,true);
       if (q.params.includedThreadIds.includes(parent.id)) {
@@ -5035,7 +5043,13 @@ test("a saved side link verifies its parent before queueing on a draining daemon
     else return;
     return true;
   });
-  await client.openThread(parent.id, child.id);
+  const opening = client.openThread(parent.id, child.id);
+  await until(() => inFlight && client.serverDraining);
+  const confirm = inFlight;
+  inFlight = null;
+  confirm();
+  await opening;
+  assert.equal(pendingChecks, 1);
   assert.equal(client.state.sideStorage, "attached");
   assert.equal(client.queueDuringDrain, true);
   await client.queue("Follow up here");
