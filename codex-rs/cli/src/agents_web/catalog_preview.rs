@@ -1,4 +1,5 @@
 //! Project saved history into session-list previews without changing conversation reads.
+use super::DaemonEnvelope;
 use super::JSONRPCRequest;
 use super::RequestId;
 use super::ThreadId;
@@ -14,6 +15,152 @@ pub(super) const PREFIX: &str = "web-catalog-preview:";
 
 const TURN_PAGE_PREFIX: &str = "web-catalog-preview:turns:";
 const ITEM_PAGE_PREFIX: &str = "web-catalog-preview:items:";
+const FIRST_ITEMS_PREFIX: &str = "web-catalog-preview:first-items:";
+
+#[derive(Default)]
+pub(super) struct FirstItemPages(HashMap<RequestId, FirstItemPage>);
+
+struct FirstItemPage {
+    thread: Option<ThreadId>,
+    full: Vec<String>,
+    turns: Option<Value>,
+}
+
+pub(super) enum FirstItemReply {
+    Request(Value),
+    Response(Value),
+}
+
+impl FirstItemPages {
+    pub(super) fn contains(&self, id: &RequestId) -> bool {
+        self.0.contains_key(id)
+    }
+
+    pub(super) fn account_changed(&mut self) {
+        for page in self.0.values_mut() {
+            page.thread = None;
+        }
+    }
+
+    pub(super) fn prepare(
+        &mut self,
+        req: &mut JSONRPCRequest,
+        temporary: Option<&str>,
+    ) -> Result<(), &'static str> {
+        if req.method != "thread/turns/list" {
+            return Ok(());
+        }
+        let Some(params) = req.params.as_mut().and_then(Value::as_object_mut) else {
+            return Ok(());
+        };
+        let Some(full) = params.remove("webCatalogItemPage") else {
+            return Ok(());
+        };
+        let invalid = "Expected the newest turn of a saved catalog session.";
+        let owner = params
+            .get("threadId")
+            .and_then(Value::as_str)
+            .ok_or(invalid)?;
+        let thread = ThreadId::from_string(owner).map_err(|_| invalid)?;
+        if self.0.len() >= 16 {
+            return Ok(());
+        }
+        if thread.to_string() != owner
+            || Some(owner) == temporary
+            || params.get("limit").and_then(Value::as_u64) != Some(1)
+            || params.get("itemsView").and_then(Value::as_str) != Some("notLoaded")
+            || params.get("sortDirection").and_then(Value::as_str) != Some("desc")
+            || params.get("cursor").is_some_and(|v| !v.is_null())
+            || params.keys().any(|key| {
+                !matches!(
+                    key.as_str(),
+                    "threadId" | "limit" | "itemsView" | "sortDirection" | "cursor"
+                )
+            })
+        {
+            return Err(invalid);
+        }
+        let full = serde_json::from_value(full).map_err(|_| invalid)?;
+        self.0.insert(
+            req.id.clone(),
+            FirstItemPage {
+                thread: Some(thread),
+                full,
+                turns: None,
+            },
+        );
+        req.id = RequestId::String(format!("{FIRST_ITEMS_PREFIX}{}", json!(req.id)));
+        Ok(())
+    }
+
+    pub(super) fn advance(
+        &mut self,
+        text: &str,
+        defer_images: bool,
+        omit_audio: bool,
+    ) -> Option<FirstItemReply> {
+        if self.0.is_empty() {
+            return None;
+        }
+        let envelope: DaemonEnvelope = serde_json::from_str(text).ok()?;
+        if envelope.method.is_some() {
+            return None;
+        }
+        let wire = envelope.id?;
+        let id = prefixed_browser_id(&wire, FIRST_ITEMS_PREFIX)?;
+        let mut page = self.0.remove(&id)?;
+        let Some(thread) = page.thread else {
+            return Some(FirstItemReply::Response(
+                json!({"id":id,"error":{"code":-32000,"message":"The session catalog changed."}}),
+            ));
+        };
+        if let Some(mut turns) = page.turns.take() {
+            // An item-page failure leaves the validated turn header available for the ordinary read.
+            if let Some(mut reply) = project(&id, text, Projection::ItemPage, Some(&page.full))
+                && let Some(items) = reply.get_mut("result")
+                && items.get("nextCursor").is_some_and(|cursor| {
+                    cursor.is_null() || cursor.as_str().is_some_and(|s| !s.is_empty())
+                })
+                && items["data"].as_array().is_some_and(|rows| {
+                    rows.len() <= 16
+                        && (!rows.is_empty() || items["nextCursor"].is_null())
+                        && rows.iter().all(|r| {
+                            r["turnId"] == turns["result"]["data"][0]["id"]
+                                && r["item"]["id"].as_str().is_some_and(|s| !s.is_empty())
+                                && r["item"]["type"].is_string()
+                        })
+                })
+            {
+                turns["result"]["catalogItemPage"] = items.take();
+            }
+            return Some(FirstItemReply::Response(turns));
+        }
+
+        let mut turns: Value = serde_json::from_str(text).ok()?;
+        turns["id"] = json!(id);
+        let Some(turn) = turns["result"]["data"]
+            .as_array()
+            .filter(|rows| rows.len() == 1)
+            .and_then(|rows| rows[0]["id"].as_str())
+            .filter(|id| !id.is_empty())
+        else {
+            return Some(FirstItemReply::Response(turns));
+        };
+        let mut params = json!({"threadId":thread,"turnId":turn,"limit":16,"sortDirection":"desc",
+            "deferOutput":{"commandExecution":true,"mcpToolCall":true}});
+        if defer_images {
+            params["deferImages"] = true.into();
+        }
+        if omit_audio {
+            params["omitAudioData"] = true.into();
+        }
+        page.turns = Some(turns);
+        self.0.insert(id, page);
+        Some(FirstItemReply::Request(
+            json!({"id":wire,"method":"thread/items/list","params":params}),
+        ))
+    }
+}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Projection {
@@ -315,6 +462,110 @@ mod tests {
     use super::super::browser_daemon_message;
     use super::super::client_message;
     use super::*;
+
+    #[test]
+    fn bounded_item_pages_restore_the_browser_id_and_existing_projection() {
+        let owner = ThreadId::new().to_string();
+        let mut tab = BrowserTab::default();
+        let req = json!({"id":17,"method":"thread/turns/list","params":{"threadId":owner,"limit":1,
+                         "sortDirection":"desc","itemsView":"notLoaded","webCatalogItemPage":["expanded"]}});
+        let original = json!({"id":17,"result":{"data":[{"id":"turn","items":[],"status":"inProgress"}],"nextCursor":"older-turn"}});
+        let long = "t".repeat(700);
+        for (matching, images) in [(true, false), (false, true)] {
+            let Some(BrowserRequest::Forward(wire)) =
+                client_message(&req.to_string(), &mut tab, "/").unwrap()
+            else {
+                panic!("expected header read")
+            };
+            assert!(client_message(&req.to_string(), &mut tab, "/").is_err());
+            let wire: Value = serde_json::from_str(&wire).unwrap();
+            assert!(wire["params"].get("webCatalogItemPage").is_none());
+            let mut header = original.clone();
+            header["id"] = wire["id"].clone();
+            let Some(FirstItemReply::Request(items)) =
+                tab.catalog_item_pages
+                    .advance(&header.to_string(), images, matching)
+            else {
+                panic!("expected bounded items")
+            };
+            assert_eq!(items["method"], "thread/items/list");
+            assert_eq!(items["id"], wire["id"]);
+            let params = &items["params"];
+            assert_eq!(params["threadId"], owner);
+            assert_eq!(params["turnId"], "turn");
+            assert_eq!(params["limit"], 16);
+            assert_eq!(params["sortDirection"], "desc");
+            assert_eq!(params["deferImages"].as_bool(), images.then_some(true));
+            assert_eq!(params["omitAudioData"].as_bool(), matching.then_some(true));
+            assert_eq!(
+                params["deferOutput"],
+                json!({"commandExecution":true,"mcpToolCall":true})
+            );
+            let response = json!({"id":wire["id"],"result":{"data":[
+                {"turnId":"turn","item":{"id":"expanded","type":"agentMessage","text":long}},
+                {"turnId":"turn","completedAtMs":7,"item":{"id":"short","type":"agentMessage","text":long}}],"nextCursor":"older-items"}});
+            let Some(FirstItemReply::Response(mut out)) =
+                tab.catalog_item_pages
+                    .advance(&response.to_string(), images, matching)
+            else {
+                panic!("expected browser response")
+            };
+            let page = out["result"]
+                .as_object_mut()
+                .unwrap()
+                .remove("catalogItemPage")
+                .unwrap();
+            assert_eq!(out, original);
+            assert_eq!(page["nextCursor"], "older-items");
+            assert_eq!(page["data"][0]["item"]["text"], long);
+            assert_eq!(page["data"][1]["completedAtMs"], 7);
+            assert_eq!(page["data"][1]["item"]["webCatalogTextDeferred"], true);
+            assert!(!tab.catalog_item_pages.contains(&RequestId::Integer(17)));
+        }
+    }
+
+    #[test]
+    fn first_item_pages_retain_read_failures_and_drop_account_changes() {
+        let owner = ThreadId::new().to_string();
+        for (items, change) in [(false, false), (false, true), (true, false), (true, true)] {
+            let mut pages = FirstItemPages::default();
+            let mut req:JSONRPCRequest=serde_json::from_value(json!({"id":"read","method":"thread/turns/list",
+                 "params":{"threadId":owner,"limit":1,"sortDirection":"desc","itemsView":"notLoaded","webCatalogItemPage":[]}})).unwrap();
+            assert!(pages.prepare(&mut req.clone(), Some(&owner)).is_err());
+            pages.prepare(&mut req, None).unwrap();
+            let header = json!({"data":[{"id":"turn","status":"failed","error":{"message":"Saved failure"}}],"nextCursor":null});
+            if items {
+                assert!(matches!(
+                    pages.advance(
+                        &json!({"id":req.id,"result":header}).to_string(),
+                        false,
+                        false
+                    ),
+                    Some(FirstItemReply::Request(_))
+                ));
+            }
+            if change {
+                pages.account_changed();
+            }
+            let error = json!({"code":-32601,"message":"unavailable"});
+            let Some(FirstItemReply::Response(reply)) = pages.advance(
+                &json!({"id":req.id,"error":error}).to_string(),
+                false,
+                false,
+            ) else {
+                panic!("expected response")
+            };
+            assert_eq!(reply["id"], "read");
+            if change {
+                assert_eq!(reply["error"]["code"], -32000);
+                assert!(reply.get("result").is_none());
+            } else if items {
+                assert_eq!(reply["result"], header);
+            } else {
+                assert_eq!(reply["error"], error);
+            }
+        }
+    }
 
     #[test]
     fn only_catalog_reads_on_a_matching_daemon_request_audio_stubs() {
