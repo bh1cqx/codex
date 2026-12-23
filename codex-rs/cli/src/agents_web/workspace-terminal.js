@@ -2748,19 +2748,19 @@ export function installWorkspaceTerminal({ connect, prepareSession, beforeOpen, 
     void connectSession(session, surface);
     return session;
   }
-  function create(splitWith, threadId = splitWith?.threadId, name = "") {
+  function create(splitWith, threadId = splitWith?.threadId, name = "", focus = true) {
     const session = addSession(threadId, name);
     if (splitWith) {
       const pair = panes ?? collapsedPanes;
       panes = pair?.[1] === splitWith ? [session, splitWith] : [splitWith, session];
       collapsedPanes = undefined;
     }
-    select(session);
+    select(session, focus);
     return session;
   }
-  function createSplit() {
+  function createSplit(focus = true) {
     const anchor = active ?? addSession();
-    create(anchor);
+    create(anchor, anchor.threadId, "", focus);
   }
   async function connectSession(session, surface) {
     const { number, threadId } = session;
@@ -2970,7 +2970,7 @@ export function installWorkspaceTerminal({ connect, prepareSession, beforeOpen, 
   }
   function show(
     opener = document.activeElement,
-    { newShell = false, threadId, existingFor, bellId, terminalMatch, terminalPair, pickedTerminal, split = false, newSplit = false, swap = false, single = false, maximize = false, latest = false, returnFocus } = {},
+    { newShell = false, threadId, existingFor, bellId, terminalMatch, terminalPair, pickedTerminal, split = false, newSplit = false, swap = false, single = false, maximize = false, latest = false, focus = true, returnFocus } = {},
   ) {
     if (pickedTerminal && sessions.get(pickedTerminal.number) !== pickedTerminal) return;
     if (swap && !panes && !collapsedPanes) return false;
@@ -3019,21 +3019,21 @@ export function installWorkspaceTerminal({ connect, prepareSession, beforeOpen, 
       const first = exactPair ? panes.find(session => !session.finished) ?? panes[0] : panes[0];
       const next = panes.includes(active) ? active : first;
       const keepFind = exactPair && next === active && !findBar.hidden;
-      select(next, !keepFind);
-      if (keepFind) findQuery.focus({ preventScroll: true });
+      select(next, focus && !keepFind);
+      if (focus && keepFind) findQuery.focus({ preventScroll: true });
       return;
     }
     if (newSplit) {
-      createSplit();
+      createSplit(focus);
       return;
     }
     if (single && panes) {
       collapsedPanes = panes;
       panes = undefined;
     }
-    if (newShell || threadId || !active) void create(undefined, threadId);
-    else select(active);
-    if (split) showPair();
+    if (newShell || threadId || !active) void create(undefined, threadId, "", focus);
+    else select(active, focus);
+    if (split) showPair(focus);
     if (latest) jumpToLatest(active);
   }
   function toggle(opener) {
@@ -3174,20 +3174,20 @@ export function installWorkspaceTerminal({ connect, prepareSession, beforeOpen, 
   };
   activateOnEnterRelease(swapButton, () => swapPanes(), swapTarget);
   bindEnterRelease(paneDivider, swapTarget, () => swapPanes());
-  function showPair() {
+  function showPair(focus = true) {
     if (!active || panes) return;
     if (collapsedPanes) {
       panes = collapsedPanes;
       collapsedPanes = undefined;
-      select(active);
+      select(active, focus);
       return;
     }
     const others = [...sessions.values()].reverse().filter(session => session !== active);
     const other = others.find(session => !session.finished) ?? others[0];
     if (other) {
       panes = [active, other];
-      select(other);
-    } else void create(active);
+      select(other, focus);
+    } else void create(active, active.threadId, "", focus);
   }
   activateOnEnterRelease(splitButton, () => {
     if (panes) show(document.activeElement, { single: true });

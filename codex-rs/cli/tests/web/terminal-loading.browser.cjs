@@ -3,10 +3,10 @@ const { chromium, webkit, expect } = require("playwright/test");
 const { fixture, origin } = require("./row-actions.browser.cjs");
 
 const ids = [1, 2].map(n => `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`);
-async function check(browser, accountChange) {
+async function check(browser, mode) {
   const page = await browser.newPage({ viewport: { width: 1400, height: 800 } });
   const draft = page.locator("#message"), launch = page.locator("#toggle-workspace-terminal");
-  const ready = Promise.withResolvers(), release = Promise.withResolvers();
+  const release = Promise.withResolvers();
   const shells = [], writes = [];
   let loads = 0, accountChanged = false, socket;
   const refreshed = Promise.withResolvers();
@@ -27,31 +27,48 @@ async function check(browser, accountChange) {
     })(page);
     await page.route("**/workspace-terminal.js", async route => {
       loads++;
-      if (!accountChange && loads === 1) {
+      if (mode === "session" && loads === 1) {
         await route.abort("internetdisconnected");
         return;
       }
-      ready.resolve();
       await release.promise;
       await route.fallback();
     });
     await page.goto(origin + "/?thread=" + ids[0] + "#token=test");
     await expect(draft).toBeEnabled();
     assert.equal(loads, 0);
-    if (accountChange) {
+    if (mode === "account") {
       await page.locator("#thread-actions").click();
       await page.getByRole("menuitem", { name: "New terminal here", exact: true }).click();
-      await ready.promise;
+      await expect.poll(() => loads).toBe(1);
       accountChanged = true;
       socket.send(JSON.stringify({ method: "account/updated", params: {} }));
       await refreshed.promise;
+    } else if (mode === "draft") {
+      await draft.fill("Draft text");
+      await draft.focus();
+      await page.keyboard.press("Control+Backquote");
+      await expect.poll(() => loads).toBe(1);
+      await page.keyboard.type(" typed before");
+      await draft.press("ArrowLeft");
+      release.resolve();
+      const field = page.locator(".xterm-helper-textarea");
+      await expect(field).toHaveCount(1);
+      await expect(draft).toBeFocused();
+      const caret = await draft.evaluate(node => node.selectionStart);
+      assert.equal(caret, "Draft text typed before".length - 1);
+      await page.keyboard.type(" later");
+      await expect(draft).toHaveValue("Draft text typed befor latere");
+      assert.deepEqual(writes, []);
+      assert.equal(shells.length, 1);
+      return;
     } else {
       await draft.fill("/terminal here");
       await draft.press("Control+Enter");
       await expect(page.locator("#notice")).toBeVisible();
       await expect(draft).toHaveValue("/terminal here");
       await draft.press("Control+Enter");
-      await ready.promise;
+      await expect.poll(() => loads).toBe(mode === "session" ? 2 : 1);
       await page.locator("#back").click();
       await page.locator(`.session-row[data-thread-id="${ids[1]}"]`).click();
       await expect(page.locator("#conversation-title")).toHaveText("Fixture 1");
@@ -60,7 +77,7 @@ async function check(browser, accountChange) {
     await page.waitForFunction(() => !!customElements.get("xterm-stylesheet"));
     await expect(page.locator("#workspace-terminal")).toBeHidden();
     assert.deepEqual(shells, []);
-    if (accountChange) {
+    if (mode === "account") {
       await expect(launch).toHaveAttribute("aria-expanded", "false");
       return;
     }
@@ -84,7 +101,6 @@ async function check(browser, accountChange) {
 (async () => {
   const browser = await (process.argv.includes("--webkit") ? webkit : chromium).launch();
   try {
-    await check(browser, false);
-    await check(browser, true);
+    for (const mode of ["session", "account", "draft"]) await check(browser, mode);
   } finally { await browser.close(); }
 })().catch(error => { console.error(error); process.exitCode = 1; });
