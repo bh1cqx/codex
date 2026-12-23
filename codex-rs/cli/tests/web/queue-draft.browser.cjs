@@ -621,9 +621,14 @@ async function queueDuringRestart(browser) {
     await draft.press("Control+Enter");
     await page.locator("#notice").filter({hasText: "Queue storage unavailable"}).waitFor();
     assert.equal(await draft.inputValue(), "Keep this draft");
+    const chooser = page.waitForEvent("filechooser");
+    await page.locator("#attach-image").click();
+    await (await chooser).setFiles({name: "note.png", mimeType: "image/png", buffer: Buffer.from(png.split(",")[1], "base64")});
+    await page.locator("#attachments button").first().waitFor();
     await draft.fill("A second task");
     await draft.press("Control+Enter");
     await page.locator("#queued-count").filter({hasText: "Queued (2)"}).waitFor();
+    assert(rows[1].input.some(part => part.type === "image" && part.url.startsWith("data:image/png;base64,")));
     assert.equal(starts.length, 1);
     assert.deepEqual(rows.map(row => row.input[0].text), ["Continue after restart", "A second task"]);
     await draft.fill("Delivered before reconnect");

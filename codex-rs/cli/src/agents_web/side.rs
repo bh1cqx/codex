@@ -777,6 +777,24 @@ async fn saved_side(
         .map(|saved_at| (row.clone(), saved_at)))
 }
 
+pub(super) async fn read_saved_roster(
+    socket: &Path,
+    home: &Path,
+    parent: ThreadId,
+    kind: Read,
+) -> anyhow::Result<ResultView> {
+    let mut peer = DaemonRpc::new(socket, "codex_agents_web_catalog").await?;
+    ensure!(
+        catalog_membership::has_main(&mut peer, parent).await?,
+        "The saved session is unavailable."
+    );
+    let chats = saved_chats(&mut peer, home, parent, kind).await?;
+    Ok(ResultView::Reply(match kind {
+        Read::Availability => json!({"sideThreadId": chats.first().map(|chat| chat.id)}),
+        Read::List => json!({"storage":"attached","chats":chats}),
+    }))
+}
+
 pub(super) async fn linked_side(
     socket: &Path,
     home: &Path,
