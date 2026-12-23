@@ -9029,15 +9029,19 @@ function renderCatalog(calendarChanged = false) {
             $("catalog").getBoundingClientRect().top,
         }
       : catalogScrollAnchor();
-    if (top?.row.id)
+    if (top?.row.id) {
+      const scroll = $("catalog").scrollTop;
       previewReadingAnchor = {
         id: top.row.id,
         y: top.y,
+        scroll,
+        contentTop: top.y + scroll,
         focusId: followFocus ? entry.id : null,
         session: state.selectedId,
         account: state.catalogAccount,
         scope: catalogReturnScope(),
       };
+    }
   }
   const previewAnchor = previewReadingAnchor;
   const previous = renderedLists.get(list);
