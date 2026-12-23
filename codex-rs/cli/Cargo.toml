@@ -154,6 +154,7 @@ windows-sys = { workspace = true, features = [
 ] }
 
 [build-dependencies]
+brotli = { workspace = true }
 flate2 = { workspace = true }
 zstd = { workspace = true }
 
@@ -161,6 +162,7 @@ zstd = { workspace = true }
 app_test_support = { workspace = true }
 assert_cmd = { workspace = true }
 assert_matches = { workspace = true }
+brotli = { workspace = true }
 codex-app-server-client = { workspace = true }
 codex-utils-cargo-bin = { workspace = true }
 codex-utils-pty = { workspace = true }
