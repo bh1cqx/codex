@@ -24,7 +24,7 @@ async function verify(browser, mobile) {
       let text = await fs.readFile(path.join(assets, file), "utf8");
       if (file === "index.html")
         text = text.replace(
-          '<script type="module" src="/app.js"></script>',
+          '<script id="browser-app" type="module" src="/app.js"></script>',
           "",
         );
       await route.fulfill({
