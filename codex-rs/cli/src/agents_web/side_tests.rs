@@ -209,9 +209,16 @@ fn catalog_side_links_accept_only_canonical_distinct_ids_on_indexed_daemons() {
     assert!(req(&mut tab, good.clone()).is_err());
     tab.account_lookup = catalog_membership::AccountLookup::Indexed;
     assert!(
-        matches!(req(&mut tab,good),Ok(Some(BrowserRequest::LinkedSide(_,main,side,_))) if main==parent && side==child)
+        matches!(req(&mut tab,good),Ok(Some(BrowserRequest::LinkedSide(_,main,side,_,false))) if main==parent && side==child)
+    );
+    let open = json!({"threadId":parent,"sideThreadId":child,"forOpen":true});
+    assert!(req(&mut tab, open.clone()).is_err());
+    tab.requested_side_link_open = true;
+    assert!(
+        matches!(req(&mut tab, open), Ok(Some(BrowserRequest::LinkedSide(_, main, side, _, true))) if main == parent && side == child)
     );
     for bad in [
+        json!({"threadId":parent,"sideThreadId":child,"forOpen":"true"}),
         json!({"threadId":parent,"sideThreadId":parent}),
         json!({"threadId":parent,"sideThreadId":"bad"}),
         json!({"threadId":parent,"sideThreadId":child,"path":"/studio/notes"}),
@@ -241,7 +248,12 @@ async fn linked_side_reads_a_saved_boundary_only_after_confirming_the_parent() -
     let socket = root.path().join("lookup.sock");
     let listener = tokio::net::UnixListener::bind(&socket)?;
     let daemon = tokio::spawn(async move {
-        for visible in [false, true] {
+        for (visible, for_open, enabled) in [
+            (false, false, true),
+            (true, false, true),
+            (true, true, true),
+            (true, true, false),
+        ] {
             let (stream, _) = listener.accept().await?;
             let mut peer = tokio_tungstenite::accept_async(stream).await?;
             let mut child_reads = 0;
@@ -255,6 +267,18 @@ async fn linked_side_reads_a_saved_boundary_only_after_confirming_the_parent() -
                 let response = match q["method"].as_str() {
                     Some("initialize") => json!({"userAgent":"codex/0.174.0"}),
                     Some("initialized") => continue,
+                    Some("thread/read") if for_open => {
+                        assert_eq!(params, &json!({"threadId":parent,"includeTurns":false}));
+                        json!({"thread":{"id":parent,"ephemeral":false,"historyMode":"paginated"}})
+                    }
+                    Some("experimentalFeature/list") if for_open => {
+                        json!({"data":[{"name":"tui_workspace","enabled":enabled}]})
+                    }
+                    Some("thread/list") if params.get("parentThreadId").is_some() => {
+                        assert!(enabled && for_open);
+                        peer.send(DaemonMessage::text(json!({"id":q["id"],"error":{"code":-32600,"message":INVALID_RELATION}}).to_string())).await?;
+                        continue;
+                    }
                     Some("thread/list") => {
                         assert_eq!(params["currentAccountOnly"], true);
                         assert_eq!(params["archived"], false);
@@ -283,17 +307,25 @@ async fn linked_side_reads_a_saved_boundary_only_after_confirming_the_parent() -
                 ))
                 .await?;
             }
-            assert_eq!(child_reads, usize::from(visible));
+            assert_eq!(child_reads, usize::from(visible && (!for_open || enabled)));
         }
         anyhow::Ok(())
     });
     assert_eq!(
-        linked_side(&socket, root.path(), parent, child).await?,
+        linked_side(&socket, root.path(), parent, child, false).await?,
         Value::Null
     );
     assert_eq!(
-        linked_side(&socket, root.path(), parent, child).await?,
+        linked_side(&socket, root.path(), parent, child, false).await?,
         json!({"id":child,"attachedToThreadId":parent,"name":"Paint"})
+    );
+    assert_eq!(
+        linked_side(&socket, root.path(), parent, child, true).await?,
+        json!({"id":child,"attachedToThreadId":parent,"name":null})
+    );
+    assert_eq!(
+        linked_side(&socket, root.path(), parent, child, true).await?,
+        Value::Null
     );
     daemon.await??;
     Ok(())
