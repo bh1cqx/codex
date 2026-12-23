@@ -10,7 +10,63 @@ use codex_thread_store::PersistContext;
 use codex_thread_store::ReadThreadParams;
 use tracing::warn;
 
+pub(super) struct SavedDaemonTurn {
+    turn: InterruptedTurn,
+    owner_checked: bool,
+}
+
 impl ThreadRequestProcessor {
+    pub(crate) fn reserve_daemon_turns(&self, snapshot: &mut RecoverySnapshot) {
+        let mut pending = self
+            .pending_daemon_turns
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        for (key, turn) in std::mem::take(&mut snapshot.interrupted) {
+            let owner_checked = snapshot.owner_checked.contains(&key);
+            if (snapshot.loaded.contains(&key) || owner_checked)
+                && let Ok(id) = ThreadId::from_string(&key)
+            {
+                pending.insert(
+                    id,
+                    SavedDaemonTurn {
+                        turn,
+                        owner_checked,
+                    },
+                );
+            }
+        }
+    }
+
+    pub(super) fn has_saved_daemon_turn(&self, id: ThreadId) -> bool {
+        self.pending_daemon_turns
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .contains_key(&id)
+    }
+
+    pub(super) async fn finish_daemon_turn_restore(
+        &self,
+        id: ThreadId,
+        thread: &codex_core::CodexThread,
+    ) {
+        let saved = self
+            .pending_daemon_turns
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .remove(&id);
+        if let Some(saved) = saved {
+            // Apply the same queue-owner check when a reconnect wins cold resume.
+            if !(saved.owner_checked || self.has_drain_queue(id).await)
+                || self.can_recover_queued_thread(id, false).await
+            {
+                self.continue_daemon_turn(&id.to_string(), saved.turn).await;
+            }
+            thread
+                .thread_extension_data()
+                .remove::<codex_core::PendingDaemonContinuation>();
+        }
+    }
+
     pub(crate) async fn pause_saved_daemon_turns(&self, snapshot: RecoverySnapshot) {
         for (id, saved) in snapshot.interrupted {
             let Ok(id) = ThreadId::from_string(&id) else {
