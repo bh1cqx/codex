@@ -4858,6 +4858,9 @@ for (const running of [false, true]) {
     await client.queue("One more", [], "second");
     assert.equal(calls.length, 3);
     assert.equal(calls[2].method, "thread/queue/add");
+    peer.notify("account/updated", {reason:"accountSwitched"});
+    await assert.rejects(client.queue("Wrong account"), /read-only/);
+    assert.equal(calls.length, 3);
     peer.close();
     assert.equal(client.queueDuringDrain, false);
   });
@@ -4896,7 +4899,7 @@ test("a drain-only history visit queues only a verified saved session", async t 
   assert.equal(client.queueDuringDrain, true);
   await client.send("Later");
   assert.equal(peer.messages.filter(q => q.method === "thread/queue/add").length, 1);
-  await client.openThread(other.id);
+  await assert.rejects(client.openThread(other.id), /unavailable for the current account/);
   assert.equal(client.queueDuringDrain, false);
   await assert.rejects(client.send("Wrong owner"), /read-only/);
   assert.equal(peer.messages.filter(q => q.method === "thread/queue/add").length, 1);
@@ -4925,7 +4928,7 @@ test("a draining daemon without a cold writer check keeps a newly opened session
   const reads = peer.messages.filter(q => q.method === "thread/queue/list").length;
   member = false;
   await client.openThread(null);
-  await client.openThread(entry.id);
+  await assert.rejects(client.openThread(entry.id), /unavailable for the current account/);
   assert.deepEqual(snapshots.at(-1), [entry.id, null, false]);
   assert.equal(peer.messages.filter(q => q.method === "thread/queue/list").length, reads);
 });
@@ -4963,9 +4966,13 @@ test("a saved side link verifies its parent before queueing on a draining daemon
   assert.equal(client.queueDuringDrain, true);
   assert.equal(client.state.selectedId, child.id);
   assert(!peer.messages.some(q => q.method === "web/sideConversation/open"));
+  const parentReads = () => peer.messages.filter(q => q.method === "thread/read" && q.params.threadId === parent.id).length;
+  const previousReads = parentReads();
   hasLink = false;
   await assert.rejects(client.openThread(parent.id,child.id),/unavailable/);
   assert.equal(client.queueDuringDrain, false);
+  assert.equal(parentReads(), previousReads);
+  assert.equal(client.state.mainThread, null);
 });
 
 test("queues a follow-up separately from steering and forks the selected history", async (t) => {
