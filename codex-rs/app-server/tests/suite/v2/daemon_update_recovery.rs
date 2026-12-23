@@ -836,12 +836,17 @@ async fn terminal_outcome_during_drain_supersedes_the_saved_continuation(
 }
 
 #[cfg(unix)]
+#[test_case::test_case(false; "unattended")]
+#[test_case::test_case(true; "client resumes first")]
 #[tokio::test]
-async fn managed_drain_waits_for_the_tool_then_continues_before_queued_input() -> Result<()> {
+async fn managed_drain_waits_for_the_tool_then_continues_before_queued_input(
+    reconnect_first: bool,
+) -> Result<()> {
     use core_test_support::responses;
 
     let home = TempDir::new()?;
     let workspace = TempDir::new()?;
+    let blocker = TempDir::new()?;
     let (release_continuation, continuation_gate) = oneshot::channel();
     let tool_args = json!({
         "cmd": "echo started > started; while ! test -f release; do sleep 0.05; done; echo once >> receipts; echo checkpoint-output",
@@ -882,6 +887,9 @@ async fn managed_drain_waits_for_the_tool_then_continues_before_queued_input() -
         },
     )
     .await?;
+    if reconnect_first {
+        start_thread(&mut client, 10, json!({"cwd":blocker.path()})).await?;
+    }
     let thread = start_thread(&mut client, 2, json!({"cwd":workspace.path()}))
         .await?
         .thread;
@@ -930,7 +938,57 @@ async fn managed_drain_waits_for_the_tool_then_continues_before_queued_input() -
         Some(EventMsg::TurnAborted(_) | EventMsg::TurnComplete(_))
     )));
     drop(client);
+    // Block the first saved root in config loading, where the resume permit is released.
+    let catalog = blocker.path().join("catalog");
+    if reconnect_first {
+        // Private queued roots are represented by owner_checked instead of loaded.
+        let mut saved = daemon_recovery::read_snapshot(&snapshot)?;
+        saved.include_queued_threads([(thread.id.clone(), false)]);
+        daemon_recovery::write_snapshot(&snapshot, &saved)?;
+        let root = blocker.path();
+        std::fs::create_dir(root.join(".git"))?;
+        std::fs::create_dir(root.join(".codex"))?;
+        std::fs::write(
+            root.join(".codex/config.toml"),
+            format!("model_catalog_json = {}", json!(catalog)),
+        )?;
+        let config = home.path().join("config.toml");
+        let original = std::fs::read_to_string(&config)?;
+        std::fs::write(
+            config,
+            format!(
+                "{original}\n[projects.{}]\ntrust_level = \"trusted\"\n",
+                json!(root)
+            ),
+        )?;
+        assert!(StdCommand::new("mkfifo").arg(&catalog).status()?.success());
+    }
     let mut successor = spawn_server(home.path(), &socket)?;
+    if reconnect_first {
+        let writer = timeout(DEFAULT_READ_TIMEOUT, async {
+            loop {
+                if let Ok(writer) = tokio::net::unix::pipe::OpenOptions::new().open_sender(&catalog)
+                {
+                    return writer;
+                }
+                sleep(Duration::from_millis(25)).await;
+            }
+        })
+        .await
+        .context("background restore did not reach the first root")?;
+        let mut client = connect_default_daemon_client(&socket).await?;
+        request(
+            &mut client,
+            2,
+            "thread/resume",
+            json!({"threadId":thread.id, "excludeTurns":true}),
+        )
+        .await?;
+        wait_for_requests(&mock, 2).await?;
+        // Finish the unrelated config read so background restore can reach the same thread.
+        std::fs::remove_file(&catalog)?;
+        drop(writer);
+    }
     wait_for_requests(&mock, 2).await?;
     let requests = mock.requests().await;
     let resume: serde_json::Value = serde_json::from_slice(&requests[1])?;
