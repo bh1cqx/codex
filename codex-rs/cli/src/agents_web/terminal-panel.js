@@ -86,7 +86,16 @@ export function installWorkspaceTerminal(options) {
       document.addEventListener(event, keepFocus, { capture: true, signal: interaction.signal });
     const current = args?.threadId || args?.terminalPair ? options.currentVisit() : null;
     try {
-      loading ??= import("./workspace-terminal.js");
+      if (!loading) {
+        loading = import("./workspace-terminal.js");
+        for (const href of ["/xterm.js", "/xterm-fit.js"]) {
+          if (document.head.querySelector(`link[rel="modulepreload"][href="${href}"]`)) continue;
+          const link = document.createElement("link");
+          link.rel = "modulepreload";
+          link.href = href;
+          document.head.append(link);
+        }
+      }
       const module = await loading;
       if (visit !== request || (current && !current())) return false;
       if (!active) {
