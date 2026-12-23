@@ -820,6 +820,92 @@ async function filterSideChats(browser, phone) {
   }
 }
 
+async function sideOwnerBeforePaint(browser) {
+  const sibling = "00000000-0000-4000-9000-000000000020";
+  const page = await browser.newPage();
+  try {
+    const api = backend(true, [{id: sibling, name: "Other review"}]);
+    let resume, accept, reject;
+    let requested = new Promise(resolve => { resume = resolve; });
+    await page.addInitScript(() => {
+      const paint = window.requestAnimationFrame.bind(window);
+      window.requestAnimationFrame = callback => {
+        if (window.holdSideRender && callback.name === "render") {
+          window.pendingSideRender = callback;
+          return 1;
+        }
+        return paint(callback);
+      };
+    });
+    await fixture([main, other], q => {
+      if (q.method === "initialize") {
+        q.peer.send(JSON.stringify({id:q.id,result:{userAgent:"codex/0.181.0",webSideResume:true}}));
+        return true;
+      }
+      if (q.method === "web/sideConversation/resume") {
+        const {threadId, sideThreadId} = q.params;
+        const reply = () => {
+          q.peer.send(JSON.stringify({method:"web/sideConversation/attaching",params:{threadId,sideThreadId,requestId:q.id}}));
+          api.handle({...q,method:"thread/resume",params:{threadId:sideThreadId}});
+        };
+        if (sideThreadId === sibling) {
+          accept = reply;
+          reject = () => q.peer.send(JSON.stringify({id:q.id,error:{code:-32000,message:"Side chat unavailable."}}));
+          resume();
+        }
+        else reply();
+        return true;
+      }
+      return api.handle(q);
+    })(page);
+    await page.goto(origin + "/?thread=" + main + "#token=fixture");
+    await body(page,"Parent reference only");
+    const choices=page.locator("#recent-side-chats");
+    await choices.getByRole("button",{name:/Existing side/}).click();
+    await side(page,saved,"Saved side response");
+    await input(page).fill("Keep in the first chat");
+    await choices.getByRole("button",{name:/Other review/}).click();
+    await requested;
+    assert.equal(new URL(page.url()).searchParams.get("side"),saved);
+    assert.equal(await input(page).inputValue(),"Keep in the first chat");
+    assert(await page.locator("#messages").getByText("Saved side response",{exact:true}).isVisible());
+    await page.evaluate(() => { window.holdSideRender = true; });
+    accept();
+    await route(page,main,sibling);
+    // The visible owner and any writable composer must agree even before the scheduled render.
+    const transition = await page.evaluate(() => ({
+      draft:document.getElementById("message").value,
+      interactive:!document.getElementById("message").disabled && !document.getElementById("message").readOnly,
+      old:[...document.querySelectorAll("#messages article")].some(a=>a.getClientRects().length && a.textContent.includes("Saved side response")),
+    }));
+    assert(!transition.old, "the destination displayed the previous side's history");
+    assert(transition.interactive, "a confirmed side should accept a draft before its scheduled render");
+    assert.equal(transition.draft,"");
+    await send(page,"Send only to the second chat");
+    await page.waitForFunction(() => !document.getElementById("message").value);
+    await page.evaluate(() => {
+      window.holdSideRender = false;
+      if (window.pendingSideRender) requestAnimationFrame(window.pendingSideRender);
+    });
+    await body(page,"Send only to the second chat");
+    assert.deepEqual(api.rpc.filter(x=>x.method==="turn/start").map(x=>x.params.threadId),[sibling]);
+    await page.goBack();
+    await side(page,saved,"Saved side response");
+    assert.equal(await input(page).inputValue(),"Keep in the first chat");
+    requested = new Promise(resolve => { resume = resolve; });
+    await page.goForward();
+    await requested;
+    await route(page,main,sibling);
+    assert(await input(page).isDisabled());
+    assert.deepEqual(api.rpc.filter(x=>x.method==="turn/start").map(x=>x.params.threadId),[sibling]);
+    reject();
+    await route(page,main,saved);
+    await body(page,"Saved side response");
+    assert.equal(await input(page).inputValue(),"Keep in the first chat");
+    assert(await input(page).isEnabled());
+  } finally { await page.close(); }
+}
+
 async function sideChoiceBeforePaint(browser) {
   const target = { id: "00000000-0000-4000-9000-000000000010", name: "Ledger review" };
   const neighbor = { id: "00000000-0000-4000-9000-000000000011", name: "Other review" };
@@ -1457,6 +1543,7 @@ if (require.main === module)
         await filterSideChats(b, mobile);
         await temporaryReadingPosition(b, mobile);
       }
+      await sideOwnerBeforePaint(b);
       await sideChoiceBeforePaint(b);
       await externalSideAvailability(b);
       await newFromChooser(b);
