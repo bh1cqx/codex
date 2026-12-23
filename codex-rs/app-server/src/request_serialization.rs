@@ -536,7 +536,7 @@ mod tests {
             Some(FIRST_REQUEST_VALUE)
         );
 
-        admission.begin_drain();
+        admission.begin_drain(false);
         assert_eq!(*active.borrow(), 1);
         live_gate.close().await;
         queues.discard_closed().await;
