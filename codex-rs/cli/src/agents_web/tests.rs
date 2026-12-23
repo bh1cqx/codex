@@ -2048,7 +2048,23 @@ async fn temporary_side_routes_commands_without_replaying_buffering_or_mcp_progr
         assert_eq!(reply["id"], id);
         assert!(reply.get("error").is_none(), "{reply}");
         if id == 3 {
-            assert_eq!(reply["result"]["storage"], "temporary")
+            assert_eq!(reply["result"]["storage"], "temporary");
+            for _ in 0..2 {
+                browser
+                    .send(DaemonMessage::text(
+                        json!({"id":"preview","method":"thread/turns/list",
+                    "params":{"threadId":child,"sortDirection":"desc","itemsView":"notLoaded",
+                              "limit":1,"webCatalogItemPage":[]}})
+                        .to_string(),
+                    ))
+                    .await?;
+                let error = next(&mut browser).await?;
+                assert_eq!(error["id"], "preview");
+                assert_eq!(
+                    error["error"]["message"],
+                    "Temporary side conversations have no stored history pages."
+                );
+            }
         }
         if id == 5 {
             assert_eq!(reply["result"]["data"][0]["command"], "fixture command");
