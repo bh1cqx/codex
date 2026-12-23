@@ -139,6 +139,61 @@ test("metadata notifications only replace catalog rows when a displayed field ch
   assert.equal(initial[0].name, entry.name);
 });
 
+test("unchanged polls retain catalog rows and preserve changes outside the preview version", async t => {
+  const entry = projectRow(1, 100, {createdAt: 9, gitInfo: {branch: "main"}});
+  let creationMs = 9100;
+  const {client, peer} = await fixture(t, (p, q) => {
+    if (q.method === "initialize") p.respond(q, {userAgent: "codex/0.181.0"});
+    else if (q.method === "thread/list")
+      p.respond(q, {...page(q.params.sectionId ? [] : [entry]), creationTimesMs: {[entry.id]: creationMs}});
+    else return;
+    return true;
+  }, {visiblePreviewIds: new Set()});
+  await until(() => client.state.catalogStatus === "ready");
+  client.setCatalogFilter(null, null, "", "asc");
+  await client.refresh();
+  const snapshot = client.state.threads;
+  await client.refresh(true);
+  assert.equal(client.state.threads, snapshot);
+  entry.gitInfo.branch = "topic";
+  await client.refresh(true);
+  assert.equal(client.state.threads[0].gitInfo.branch, "topic");
+  assert.equal(snapshot[0].gitInfo.branch, "main");
+  const renamed = client.state.threads;
+  creationMs++;
+  await client.refresh(true);
+  assert.notEqual(client.state.threads, renamed);
+  peer.notify("thread/status/changed", {threadId: entry.id, status: entry.status});
+  const order = client.state.threads[0].status[activityOrder];
+  assert(order > 0);
+  await client.refresh(true);
+  assert.equal(client.state.threads[0].status[activityOrder], order);
+});
+
+test("a poll refreshes wakes and lets a scheduled badge expire with unchanged session data", async t => {
+  const entry = projectRow(1);
+  t.mock.timers.enable({apis: ["Date"], now: new Date("2026-06-12T12:00:00Z")});
+  let wake;
+  const {client} = await fixture(t, (p,q) => {
+    if (q.method === "thread/list") p.respond(q, page(q.params.sectionId || q.params.sourceKinds.length ? [] : [entry]));
+    else if (q.method === "web/scheduledWakes") p.respond(q, {wakes: wake ? {[entry.id]: wake} : {}});
+    else return;
+    return true;
+  }, {visiblePreviewIds: new Set()});
+  await until(() => client.state.catalogStatus === "ready");
+  const initial = client.state.catalogMetadataRevision;
+  wake = {atMs: Date.now() + 8_000, unit: "paperwork.timer", check: false};
+  await client.refresh(true);
+  const scheduled = client.state.catalogMetadataRevision;
+  assert(scheduled > initial);
+  await client.refresh(true);
+  assert.equal(client.state.catalogMetadataRevision, scheduled);
+  t.mock.timers.tick(8_001);
+  await client.refresh(true);
+  assert(client.state.catalogMetadataRevision > scheduled);
+  assert.deepEqual(client.state.wakes, {});
+});
+
 test("a recent catalog pages interactive, exec and agent sessions together", async (t) => {
   const sources = ["cli", "exec", {subAgent: "review"}, {custom: "atlas"}, "appServer"];
   const rows = Array.from({length: 55}, (_, i) => projectRow(i + 1, 300 - i, {source: sources[i % sources.length]}));
