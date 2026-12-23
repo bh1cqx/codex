@@ -182,8 +182,7 @@ async fn scan_thread_occurrences(
             ),
             (None, _) => (segment_start_ordinal, end_rollout_ordinal),
         };
-        // Filter by kind before looking up turn metadata for each item in this ordinal range.
-        // Older writers can leave the indexed kind empty.
+        // Match the message-page index predicate, including untyped rows from older writers.
         let mut query = sqlx::QueryBuilder::<sqlx::Sqlite>::new(
             r#"
 SELECT
@@ -203,7 +202,7 @@ JOIN thread_turns AS turns
   ON turns.thread_id = items.thread_id
  AND turns.turn_id = items.turn_id
 WHERE items.thread_id = ?
-  AND (items.item_type IN ('userMessage', 'agentMessage') OR items.item_type = '')
+  AND items.item_type IN ('userMessage', 'agentMessage', '')
   AND (
       (? AND (items.item_type = 'userMessage'
               OR (items.item_type = '' AND json_extract(items.item_json, '$.type') = 'userMessage')))
