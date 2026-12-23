@@ -4960,6 +4960,7 @@ const sessionSelection = installSessionSelection($("session-list"), {
     toggle.setAttribute("aria-pressed", String(mode));
     toggle.title = mode ? "Exit selection mode" : "Select sessions";
     toggle.setAttribute("aria-label", toggle.title);
+    syncCatalogMatchCount();
     if (returnFocus) selectionFallback().focus({ preventScroll: true });
   },
 });
@@ -5203,6 +5204,7 @@ const {
 } = installNavigator({
   canShowOutline,
   catalogQueryText,
+  catalogQueryTargetsSessions,
   selectedDirectory: () => catalogDirectory,
   directoryPathText,
   isRenderedSession: (id) => renderedThread === id,
@@ -5432,10 +5434,16 @@ $("older").onclick = (event) =>
 const searchOptions = $("catalog-search-options");
 const searchSummary = $("catalog-search-summary");
 let compactMatchCount = false;
+let catalogMatchCounts;
+function catalogQueryTargetsSessions() {
+  return sessionSelection.mode || filter === "drafts";
+}
 function syncCatalogMatchCount() {
+  if (!catalogMatchCounts) return;
   const count = $("catalog-match-count");
-  const number = count.dataset.count;
-  if (!number) return;
+  const { sessions, conversations } = catalogMatchCounts;
+  const number = String(catalogQueryTargetsSessions() ? sessions : conversations);
+  if (count.dataset.count !== number) count.dataset.count = number;
   const unit = compactMatchCount ? "found" : number === "1" ? "match" : "matches";
   const text = `${number} ${unit}`;
   if (count.textContent !== text) count.textContent = text;
@@ -6275,6 +6283,7 @@ function linkedSessionRow(query, link, title, detail, requested) {
     }
   }
   row.dataset.linkTarget = link.side || link.main;
+  row.setAttribute("data-query-result", "");
   const labels = el("span", "linked-result-labels");
   const name = el("strong", "", title);
   const context = el("small", "", detail);
@@ -6411,7 +6420,9 @@ function catalogTerminalState(thread) {
   const terminal = workspaceTerminal.sessionTerminalState(thread.id);
   if (terminal && (state.connection !== "connected" || client.hasCatalogMembership(thread.id))) return terminal;
 }
-function updateCatalogSideChats(entry, parent, title, chats, siblings, match) {
+function updateCatalogSideChats(entry, parent, title, siblings, matchingChats, match) {
+  const hasMatches = Boolean(matchingChats?.length);
+  const chats = hasMatches ? matchingChats : siblings;
   let list = entry.catalogSideChats;
   if (!chats?.length) {
     if (!list) return false;
@@ -6450,6 +6461,7 @@ function updateCatalogSideChats(entry, parent, title, chats, siblings, match) {
     },
     update(item) {
       const pick = item.firstElementChild, label = recentSideTitle(chat, siblings);
+      pick.toggleAttribute("data-query-result", hasMatches);
       if (pick.title !== label || pick.match !== match) {
         pick.title = label;
         markCatalogMatch(pick.children[1], label, match);
@@ -8665,6 +8677,7 @@ function renderCatalog(calendarChanged = false) {
   if (catalogShown) catalogDirectoryLabels();
   const globalActivity = { working: 0, attention: 0 };
   const visible = [], otherAgents = [], agentStates = new Map();
+  let queryMatchCount = 0;
   const waitingAgents = new Map();
   const agentState = catalogAgentOutcomes();
   let visibilityChanged = false;
@@ -8718,6 +8731,7 @@ function renderCatalog(calendarChanged = false) {
     if (!catalogShown || !matchesStatusFilter(group, unread, draft, lastTurnFailed, terminal, ringing)) continue;
     if (link) {
       if (found && thread.id === link.main) {
+        queryMatchCount++;
         const { title, detail, requested } = linkedSessionLabels(
           thread,
           savedSearch.side,
@@ -8777,16 +8791,12 @@ function renderCatalog(calendarChanged = false) {
     const matchingSides = match && !terminalScope && !exactId
       ? sides?.filter(chat => match.test(recentSideTitle(chat, sides))) : null;
     const promptAttachment = thread.latestPromptAttachment;
-    const outsideSearch = match &&
-      !question &&
-      !matchingShells?.length &&
-      !matchingSides?.length &&
-      !savedMatch &&
-      !Array.isArray(draftPreview) &&
-      !sessionSearchFields(thread, projectName, statusText, failureReason, child?.issue).some(
+    const sessionMatches = !match || Boolean(question || matchingShells?.length || savedMatch) ||
+      Array.isArray(draftPreview) ||
+      sessionSearchFields(thread, projectName, statusText, failureReason, child?.issue).some(
         ([, text]) => typeof text === "string" && match.test(text),
-      ) &&
-      ![
+      ) ||
+      [
         attachmentName,
         threadTitle(thread),
         agentName(thread),
@@ -8797,7 +8807,9 @@ function renderCatalog(calendarChanged = false) {
         operation,
         lastTurnFailed && failedTurnLabel,
       ].some((s) => s && match.test(s));
+    const outsideSearch = !sessionMatches && !matchingSides?.length;
     if (outsideSearch && !child) continue;
+    queryMatchCount += (sessionMatches ? 1 : 0) + (matchingSides?.length ?? 0);
     const timing = filter === "attention" && (key === "input" || key === "approval")
       && pendingDecisionTime(thread, state);
     const catalogTime = byCreation ? sessionTime(thread.createdAt) : recency(thread);
@@ -8868,10 +8880,11 @@ function renderCatalog(calendarChanged = false) {
             visibilityChanged = true;
           }
           const face = node.firstElementChild;
+          face.firstElementChild.toggleAttribute("data-query-result", sessionMatches);
           updateRowTerminal(node, thread, search.title);
           updateRowTerminalMatches(node, thread, search.title, query, match, visibleShells);
           updateOwnerTerminalList(node, thread, search.title, query, match, terminalNumber === null ? shells : undefined, visibleShells);
-          if (updateCatalogSideChats(node, thread.id, search.title, matchingSides?.length ? matchingSides : sides, sides, match))
+          if (updateCatalogSideChats(node, thread.id, search.title, sides, matchingSides, match))
             visibilityChanged = true;
           if (face.dataset.color !== color) {
             let marker = face.querySelector(".row-title > .session-color-swatch");
@@ -9236,11 +9249,8 @@ function renderCatalog(calendarChanged = false) {
   searchSummary.toggleAttribute("data-extra-search", compactActions);
   if (!compactActions && searchOptions.getAttribute("aria-expanded") === "true")
     searchOptions.setAttribute("aria-expanded", "false");
-  const matchCount = $("catalog-match-count");
-  if (query && matchCount.dataset.count !== String(visible.length)) {
-    matchCount.dataset.count = String(visible.length);
-    syncCatalogMatchCount();
-  }
+  catalogMatchCounts = query ? { sessions: visible.length, conversations: queryMatchCount } : null;
+  syncCatalogMatchCount();
   const empty = $("list-empty");
   empty.hidden = visible.length > 0;
   if (filtered || clearedCatalogFilters?.grouping !== grouping ||
