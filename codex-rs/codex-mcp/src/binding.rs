@@ -196,6 +196,7 @@ impl McpBinding {
         server: &McpServerKey,
         params: ReadResourceRequestParams,
     ) -> Result<ReadResourceResult> {
+        self.connections.note_server_use(server);
         if self.clients.client(server).is_some() {
             self.clients.read_resource(server, params).await
         } else {
@@ -505,6 +506,7 @@ impl PreparedMcpCall {
             }
             (server_timeout, requested_timeout) => server_timeout.or(requested_timeout),
         };
+        self.connections.note_server_use(self.server_key());
         let server_name = self.server_name();
         let tool_name = self.tool_info().tool.name.to_string();
         let operation =
