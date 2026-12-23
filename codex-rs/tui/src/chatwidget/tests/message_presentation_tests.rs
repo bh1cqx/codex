@@ -53,6 +53,38 @@ async fn conversation_live_lines_filter_progress_and_keep_answer_text() {
 }
 
 #[tokio::test]
+async fn interleaved_cloud_replies_keep_their_started_phases() {
+    let (mut chat, _rx, _ops) = make_chatwidget_manual(None).await;
+    chat.thread_params_mode = crate::ThreadParamsMode::Cloud;
+    handle_turn_started(&mut chat, "turn-1");
+    start(&mut chat, "msg-1", "", Some(MessagePhase::Commentary));
+    start(&mut chat, "answer", "", Some(MessagePhase::FinalAnswer));
+
+    handle_agent_message_delta(&mut chat, "Checking");
+    assert!(chat.active_conversation_lines(60).is_none());
+    complete_assistant_message(
+        &mut chat,
+        "msg-1",
+        "Checking",
+        Some(MessagePhase::Commentary),
+    );
+    chat.handle_server_notification(
+        ServerNotification::AgentMessageDelta(
+            codex_app_server_protocol::AgentMessageDeltaNotification {
+                thread_id: chat.thread_id.map(|id| id.to_string()).unwrap_or_default(),
+                turn_id: "turn-1".into(),
+                item_id: "answer".into(),
+                delta: "Done".into(),
+                delta_encoded: None,
+            },
+        ),
+        None,
+    );
+    let answer = chat.active_conversation_lines(60).expect("live answer");
+    assert_eq!(answer[0].line.to_string(), "▌ Done");
+}
+
+#[tokio::test]
 async fn message_presentation_carries_phase_from_empty_start_through_replay() {
     for (phase, prefix) in [
         (None, "• "),
