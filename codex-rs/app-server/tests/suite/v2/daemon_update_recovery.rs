@@ -192,6 +192,17 @@ async fn managed_restart_resumes_loaded_threads_and_goal_without_client() -> Res
 
 #[tokio::test]
 async fn managed_restart_starts_only_drain_time_queues() -> Result<()> {
+    check_drain_queue_recovery(false).await
+}
+
+#[tokio::test]
+async fn managed_restart_recovers_durable_queue_after_malformed_snapshot() -> Result<()> {
+    check_drain_queue_recovery(true).await
+}
+
+async fn check_drain_queue_recovery(malformed_snapshot: bool) -> Result<()> {
+    use codex_utils_absolute_path::test_support::PathExt;
+
     let home = TempDir::new()?;
     let (finish_guard, guard) = oneshot::channel();
     let (finish_delivery, delivery) = oneshot::channel();
@@ -258,16 +269,41 @@ async fn managed_restart_starts_only_drain_time_queues() -> Result<()> {
         queued["queuedSubmission"]["responsesapiClientMetadata"]["client_type"],
         "queue-test"
     );
+    // Cancel this extra drain submission only after the predecessor writes its handoff.
+    let mut transient = add(&ordinary);
+    transient["clientUserMessageId"] = json!("cancel-after-handoff");
+    let transient = request(&mut client, 8, "thread/queue/add", transient).await?;
     drop(client);
     finish_guard.send(()).expect("guard response");
     wait_success(&mut draining).await?;
     assert_eq!(mock.requests().await.len(), 1);
-    let candidates = daemon_recovery::read_candidates(&snapshot)?;
-    assert!(candidates.contains(&target));
-    assert!(!candidates.contains(&ordinary));
-    // A current successor also discovers a committed drain submission if the old daemon
-    // exits before its final snapshot is published.
-    std::fs::remove_file(&snapshot)?;
+    let saved = daemon_recovery::read_snapshot(&snapshot)?;
+    assert!(saved.loaded.contains(&guard));
+    assert!(!saved.loaded.contains(&target));
+    assert!(!saved.loaded.contains(&ordinary));
+    assert!(saved.queue_only.contains(&target));
+    assert!(saved.queue_only.contains(&ordinary));
+    let legacy: std::collections::BTreeSet<String> =
+        serde_json::from_slice(&std::fs::read(&snapshot)?)?;
+    assert!(legacy.contains(&target));
+    let db = codex_state::StateRuntime::init(
+        codex_state::SqliteConfig::new_for_testing(home.path().abs()),
+        "mock_provider".into(),
+    )
+    .await?;
+    assert!(
+        db.thread_queue()
+            .delete(
+                codex_protocol::ThreadId::from_string(&ordinary)?,
+                transient["queuedSubmission"]["id"]
+                    .as_str()
+                    .context("queued ID")?
+            )
+            .await?
+    );
+    if malformed_snapshot {
+        std::fs::write(&snapshot, b"incomplete shutdown record")?;
+    }
     let mut successor = spawn_server(home.path(), &socket)?;
     wait_for_requests(&mock, 2).await?;
     let body: serde_json::Value = serde_json::from_slice(&mock.requests().await[1])?;
@@ -870,6 +906,7 @@ async fn managed_shutdown_records_interrupted_turn(outcome: &str) -> Result<()> 
         daemon_recovery::RecoverySnapshot {
             loaded: [id.clone()].into(),
             interrupted: expected,
+            ..Default::default()
         }
     );
     // Existing binaries can still read the candidate array and ignore the metadata entry.
