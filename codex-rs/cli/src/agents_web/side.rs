@@ -77,6 +77,49 @@ pub(super) enum Request {
     Archive { parent: ThreadId, child: ThreadId },
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(super) struct Resume {
+    thread_id: ThreadId,
+    side_thread_id: ThreadId,
+    #[serde(default)]
+    project_items: bool,
+}
+
+impl Resume {
+    pub(super) fn open(&self) -> Request {
+        Request::Open(Open {
+            thread_id: self.thread_id,
+            mode: Mode::Reuse,
+            side_thread_id: Some(self.side_thread_id),
+        })
+    }
+
+    pub(super) fn parent(&self) -> ThreadId {
+        self.thread_id
+    }
+
+    pub(super) fn child(&self) -> ThreadId {
+        self.side_thread_id
+    }
+
+    pub(super) fn request(&self, id: RequestId) -> JSONRPCRequest {
+        let mut page = json!({"limit": 1, "itemsView": "full", "sortDirection": "desc"});
+        if self.project_items {
+            page["webToolOutput"] = true.into();
+            page["webSavedImages"] = true.into();
+        }
+        JSONRPCRequest {
+            id,
+            method: "thread/resume".into(),
+            params: Some(json!({
+                "threadId":self.side_thread_id, "excludeTurns":true, "initialTurnsPage":page
+            })),
+            trace: None,
+        }
+    }
+}
+
 impl Request {
     pub(super) fn parse(method: &str, params: Option<&Value>) -> Option<Self> {
         let params = params?;
@@ -919,10 +962,19 @@ pub(super) async fn run(
         }
         Request::Read(..) => None,
     };
+    let reads_saved = matches!(
+        request,
+        Request::Read(..)
+            | Request::Open(Open {
+                mode: Mode::Reuse,
+                side_thread_id: Some(_),
+                ..
+            })
+    );
     let mut peer = super::DaemonRpc::new_with_human_approval(
         &service.socket,
         "codex_agents_web_side",
-        !matches!(request, Request::Read(..)),
+        !reads_saved,
     )
     .await?;
     let read = peer
