@@ -1577,6 +1577,7 @@ function accountQuotas(request, publish) {
 export function createAgentClient({
   connect,
   onConnected,
+  onCatalogRefresh,
   beforeDisconnect,
   restartUiBlocker = () => "",
   onChange,
@@ -1752,6 +1753,7 @@ export function createAgentClient({
   let catalogAgents;
   const projectNames = new Map();
   let projectLookup, projectListing;
+  let projectNameRetryAt = Infinity;
   let recentArchive, archiveFilter;
   const restoringArchives = new Set();
   const archiveOrigins = new Map();
@@ -3118,6 +3120,7 @@ export function createAgentClient({
 
   function resetProjectNames() {
     projectLookup = null;
+    projectNameRetryAt = Infinity;
     projectNames.clear();
     projectNamesUnsupported = false;
     state.catalogMetadataRevision++;
@@ -3134,13 +3137,19 @@ export function createAgentClient({
       return;
     const ids = new Set();
     const now = Date.now();
+    let nextRetry = Infinity;
     for (const { projectId } of state.threads) {
       if (!projectId) continue;
       const cached = projectNames.get(projectId);
-      if (!cached || (cached.retryAt ?? Infinity) <= now) ids.add(projectId);
+      const retryAt = cached?.retryAt ?? Infinity;
+      if (!cached || retryAt <= now) ids.add(projectId);
+      else nextRetry = Math.min(nextRetry, retryAt);
       if (ids.size === THREAD_PAGE) break;
     }
-    if (!ids.size) return;
+    if (!ids.size) {
+      projectNameRetryAt = nextRetry;
+      return;
+    }
     projectLookup = ids;
     let names, retry;
     try {
@@ -7275,7 +7284,11 @@ export function createAgentClient({
         catalogPeer = peer;
         state.catalogStatus = "ready";
         const now = Date.now();
-        const wakes = Object.fromEntries(Object.entries(schedules.wakes ?? {}).filter(([, wake]) => wake?.atMs > now));
+        if (now >= projectNameRetryAt) {
+          projectNameRetryAt = Infinity;
+          state.catalogMetadataRevision++;
+        }
+        const wakes = schedules.wakes ?? {};
         if (!sameCatalogData(state.wakes, wakes)) {
           state.wakes = wakes;
           state.catalogMetadataRevision++;
@@ -7313,6 +7326,7 @@ export function createAgentClient({
         }
         previewQueue = state.threads.filter(needsPreview);
         loadDevicePinScope(recentOnly);
+        onCatalogRefresh?.();
         changed();
         loadPreviews();
         refreshRecentSides();
