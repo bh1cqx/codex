@@ -4928,8 +4928,13 @@ test("a saved side link verifies its parent before queueing on a draining daemon
       p.respond(q,{side:hasLink ? {id:child.id,attachedToThreadId:parent.id,name:null} : null});
     else if (q.method === "thread/list" && q.params.includedThreadIds) {
       assert.equal(q.params.currentAccountOnly,true);
-      assert.equal(q.params.attachedToThreadId,parent.id);
-      p.respond(q,page([child]));
+      if (q.params.includedThreadIds.includes(parent.id)) {
+        assert.equal(q.params.attachedToThreadId, undefined);
+        p.respond(q,page([parent]));
+      } else {
+        assert.equal(q.params.attachedToThreadId,parent.id);
+        p.respond(q,page([child]));
+      }
     } else if (q.method === "thread/queue/add") p.respond(q,{queuedSubmission:{id:"side-queued",...q.params}});
     else return;
     return true;
@@ -4939,6 +4944,11 @@ test("a saved side link verifies its parent before queueing on a draining daemon
   assert.equal(client.queueDuringDrain, true);
   await client.queue("Follow up here");
   assert.deepEqual(peer.messages.filter(q=>q.method==="thread/queue/add").map(q=>q.params.threadId), [child.id]);
+  await client.openThread(parent.id);
+  await client.openSideChat(child.id);
+  assert.equal(client.queueDuringDrain, true);
+  assert.equal(client.state.selectedId, child.id);
+  assert(!peer.messages.some(q => q.method === "web/sideConversation/open"));
   hasLink = false;
   await assert.rejects(client.openThread(parent.id,child.id),/unavailable/);
   assert.equal(client.queueDuringDrain, false);
