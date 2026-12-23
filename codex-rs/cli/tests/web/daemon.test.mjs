@@ -10435,6 +10435,24 @@ test("catalog previews consume the bounded first item page and keep native conti
   });
 });
 
+test("a failed bundled item read retains the confirmed failed turn through disconnect", async (t) => {
+  const rec = projectRow(27), failed = {...turn("last", [], "failed"), error: {message: "Saved failure"}};
+  let reads = 0;
+  const {client, peer} = await fixture(t, (p, q) => {
+    if (q.method === "initialize") p.respond(q, {webCatalogItemPage: true});
+    else if (q.method === "thread/list") p.respond(q, page(q.params.sectionId || q.params.sourceKinds.length ? [] : [rec]));
+    else if (q.method === "thread/turns/list")
+      p.respond(q, {...page([failed]), catalogItemError: {code: -32601, message: "History unavailable"}});
+    else if (q.method === "thread/items/list") reads++;
+    else return;
+    return true;
+  });
+  await until(() => client.state.threads[0]?.latestTurn?.status === "failed");
+  peer.close();
+  assert.equal(client.state.threads[0].latestTurn.errorMessage, "Saved failure");
+  assert.equal(reads, 0);
+});
+
 test("a message expanded during a catalog header read receives its full text", async (t) => {
   const rec = projectRow(24);
   const full = "Shared prefix ".repeat(40) + "latest ending";

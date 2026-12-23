@@ -3459,6 +3459,7 @@ export function createAgentClient({
         if (!current()) return null;
         const latest = !job.latestTurn;
         if (latest) job.latestTurn = catalogTurn(row.id, turn);
+        if (includeFirstItems && !turnCursor && turns.catalogItemError) throw new Error(turns.catalogItemError.message);
         const itemCursors = new Set();
         let cursor;
         do {
