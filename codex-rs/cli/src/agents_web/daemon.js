@@ -11912,6 +11912,7 @@ export function createAgentClient({
           webArchiveOccurrences: true,
           webCatalogOccurrenceSearch: true,
           webArchivePreview: true,
+          webTurnLocation: true,
           webModelLaunchDefaults: true,
           webIdleRestart: true,
         });
