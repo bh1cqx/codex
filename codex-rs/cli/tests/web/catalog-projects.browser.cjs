@@ -9,7 +9,7 @@ const harbor = project(21),
 const token = "Harbor.7+";
 const firstName = `${token} notebook`;
 
-function host() {
+function host({ retryOnce } = {}) {
   const threads = [
     ["Dock notes", "shared", harbor],
     ["Tide tables", "east", harbor],
@@ -95,6 +95,11 @@ function host() {
         const result = Object.fromEntries(
           ids.filter((k) => names.has(k)).map((k) => [k, names.get(k)]),
         );
+        if (batches.length === 1 && ids.includes(retryOnce)) {
+          delete result[retryOnce];
+          send({ names: result, retryProjectIds: [retryOnce] });
+          return true;
+        }
         const reply = supported
           ? () => send({ names: result })
           : () =>
@@ -433,6 +438,46 @@ async function verify(browser, width) {
     await page.close();
   }
 }
+async function verifyNameRetry(browser, view) {
+  const api = host({ retryOnce: harbor });
+  const page = await browser.newPage();
+  try {
+    await page.clock.install();
+    await api.setup(page);
+    await page.goto(origin + "/#token=test");
+    const row = page.locator(`#session-entry-${api.threads[0].id}`);
+    await row.waitFor();
+    let resolved;
+    if (view === "group") {
+      await page.locator("#grouping").selectOption("project");
+      resolved = page.locator(".group-label").getByText(firstName, { exact: true });
+    } else if (view === "search") {
+      await page.locator("#switch-session").click();
+      await page.locator("#navigator-search").fill(token);
+      await page.getByText("Saved first page", { exact: true }).waitFor();
+      resolved = page.locator(".navigator-option").filter({ hasText: "Dock notes" });
+    } else {
+      await row.locator(".row-more").click();
+      await page.getByText("Browse project sessions", { exact: true }).click();
+      await page.locator("#navigator-project").getByText(harbor, { exact: true }).waitFor();
+      resolved = page.locator("#navigator-project").getByText(firstName, { exact: true });
+    }
+    await painted(page);
+    assert.equal(api.batches.length, 1, view);
+    assert(await resolved.isHidden(), view);
+    await page.clock.fastForward(24_000);
+    await painted(page);
+    assert.equal(api.batches.length, 1, view);
+    await page.clock.fastForward(8000);
+    await resolved.waitFor({ timeout: 5000 });
+    await page.clock.fastForward(32_000);
+    await painted(page);
+    assert.deepEqual(api.batches.slice(1), [[harbor]], view);
+  } finally {
+    await page.close();
+  }
+}
+
 async function verifyFarBrowse(browser, width) {
   const api = host();
   api.names.set(harbor, "Accounting");
@@ -539,6 +584,9 @@ if (require.main === module)
       process.argv.includes("--webkit") ? webkit : chromium
     ).launch();
     try {
+      for (const view of ["group", "search", "project"]) {
+        await verifyNameRetry(browser, view);
+      }
       for (const width of [1360, 320]) {
         await verify(browser, width);
         await verifyFarBrowse(browser, width);
