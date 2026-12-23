@@ -251,6 +251,26 @@ async function verify(browser, touch) {
     await query.press("Shift+Enter");
     assert.equal(await count.textContent(), "2 of 2 · AA6");
     await expectLink("AA6");
+    await column.selectOption("");
+    assert.equal(await count.textContent(), "3 of 3 · AA6");
+    await column.selectOption({ label: "Column C" });
+    assert.equal(await count.textContent(), "No matches");
+    await column.selectOption({ label: "Column AA" });
+    assert.equal(await count.textContent(), "2 of 2 · AA6");
+    await column.selectOption({ label: "Column B" });
+    assert.equal(await count.textContent(), "1 of 1 · B2");
+
+    await query.fill("field");
+    await query.press("Shift+Enter");
+    assert.match(await count.textContent(), / · B83$/);
+    await hit(perRow);
+    await column.selectOption({ label: "Column A" });
+    assert.match(await count.textContent(), / rows · A83$/);
+    await hit(perRow);
+    await column.selectOption({ label: "Column B" });
+    assert.match(await count.textContent(), / · B83$/);
+    await column.selectOption({ label: "Column A" });
+    assert.match(await count.textContent(), /^1 of \d+ · A1$/);
     await column.selectOption({ label: "Column B" });
     await query.fill("Coast");
     await panel.getByLabel("Match case").check();
@@ -263,7 +283,13 @@ async function verify(browser, touch) {
     await expectLink("B2");
     await query.press("Escape");
     await expectLink("AD83");
+    await pane.getByRole("cell", { name: "coast coast", exact: true }).evaluate(cell => {
+      const text = cell.firstChild;
+      getSelection().setBaseAndExtent(text, text.data.lastIndexOf("coast"), text, text.length);
+    });
     await hit(find);
+    assert.equal(await query.inputValue(), "coast");
+    assert.equal(await count.textContent(), "3 of 3 · AA6");
     assert.equal(await column.inputValue(), "");
     await query.press("Escape");
     await hit(panel.getByRole("button", { name: "Source", exact: true }));
