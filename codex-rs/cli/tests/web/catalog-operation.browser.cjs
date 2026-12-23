@@ -16,6 +16,11 @@ async function verify(browser, width) {
     const now = Date.UTC(2026, 0, 13, 12) / 1000;
     await p.addInitScript((timestamp) => {
       Date.now = () => timestamp;
+      const interval = window.setInterval;
+      window.setInterval = (callback, delay, ...args) => {
+        if (delay === 4000) window.pollCatalog = callback;
+        return interval(callback, delay, ...args);
+      };
     }, now * 1000);
     const original = "/bin/bash -lc 'npm test -- --runInBand'";
     const item = (id, command, status = "inProgress", extra = {}) => ({
@@ -117,6 +122,13 @@ async function verify(browser, width) {
     const height = (await row.boundingBox()).height;
     assert(!calls.includes("thread/resume"));
     assert.equal(calls.filter((x) => x === "thread/items/list").length, 1);
+    for (const [offset, minutes] of [[59, 8], [60, 9], [0, 8]]) {
+      await p.evaluate(timestamp => {
+        Date.now = () => timestamp;
+        window.pollCatalog();
+      }, (now + offset) * 1000);
+      await live.getByText(`Running tests · turn started ${minutes}m ago`, {exact: true}).waitFor();
+    }
     // Streaming bytes do not allocate another catalog row or query the rest of the transcript.
     await live.evaluate((el) => (window.activityLabel = el));
     emit("item/commandExecution/outputDelta", {
