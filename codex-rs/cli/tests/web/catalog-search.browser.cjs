@@ -437,6 +437,36 @@ async function clearButtonLayout(browser, width, font) {
   }
 }
 
+async function verifyRenamedSavedMatch(browser) {
+  const page = await browser.newPage();
+  try {
+    let socket;
+    const current = threads[0];
+    await fixture([current.id], ({ peer, id, method, params }) => {
+      socket = peer;
+      if (method !== "thread/list") return false;
+      const row = params.searchTerm ? { ...current, name: "Earlier title" } : current;
+      const data = params.sectionId || params.sourceKinds.length ? [] : [row];
+      peer.send(JSON.stringify({ id, result: { data, nextCursor: null, readStates: {} } }));
+      return true;
+    })(page);
+    await page.goto(origin + "/#token=test");
+    const row = page.locator(`#session-entry-${current.id}`);
+    await row.waitFor();
+    await page.locator("#query").fill("Earlier title");
+    await page.locator("#catalog-lookup").click();
+    await row.waitFor();
+    assert.equal(await page.locator("#catalog-match-count").textContent(), "1 match");
+    socket.send(JSON.stringify({
+      method: "thread/name/updated", params: { threadId: current.id, threadName: current.name },
+    }));
+    await row.waitFor({ state: "detached", timeout: 2000 });
+    assert.equal(await page.locator("#catalog-match-count").textContent(), "0 matches");
+  } finally {
+    await page.close();
+  }
+}
+
 async function verifyLiveResultActivation(browser, width) {
   const phone = width === 320;
   const page = await browser.newPage({
@@ -807,6 +837,7 @@ if (require.main === module)
       process.argv.includes("--webkit") ? webkit : chromium
     ).launch();
     try {
+      await verifyRenamedSavedMatch(browser);
       for (const width of [1360, 320]) {
         await verifyLiveResultActivation(browser, width);
         await verify(browser, width);
