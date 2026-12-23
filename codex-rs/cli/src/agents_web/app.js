@@ -9388,7 +9388,7 @@ function reviewFollowup(control) {
   preview.dir = "auto";
   const cancel = button("Cancel", "secondary", () => modal.close());
   const add = button("Add to draft", "primary", () => {
-    if (!current() || !canCompose() || sending.has(id)) return;
+    if (!current() || !canCompose(true) || sending.has(id)) return;
     try {
       appendToDraft(id, prompt, [], MAX_WEB_FRAME_BYTES);
       modal.close();
@@ -9404,7 +9404,7 @@ function reviewFollowup(control) {
   dialog("Suggested follow-up", preview, [cancel, add], owner);
   refreshDialog = () => {
     if (!current()) modal.close();
-    else add.disabled = !canCompose() || sending.has(id);
+    else add.disabled = !canCompose(true) || sending.has(id);
   };
   refreshDialog();
 }
@@ -14997,7 +14997,7 @@ function completionAtCaret() {
     !state?.thread ||
     state.loadingThread ||
     state.connection !== "connected" ||
-    state.thread.canAcceptDirectInput === false
+    (state.thread.canAcceptDirectInput === false && !client.queueDuringDrain)
   )
     return null;
   const start = messageBox.selectionStart,
@@ -17339,7 +17339,7 @@ function addImages(files, replacementId) {
     accountResetting ||
     !files.length ||
     !thread ||
-    thread.canAcceptDirectInput === false ||
+    (thread.canAcceptDirectInput === false && !client.queueDuringDrain) ||
     state.loadingThread
   )
     return;
@@ -17578,10 +17578,10 @@ function canCompose(queueOnly = false) {
     Boolean(state.thread) &&
     !state.creatingSide &&
     !state.loadingThread &&
-    (state.thread.canAcceptDirectInput !== false || (queueOnly && client.queueDuringDrain))
+    (queueOnly && client.serverDraining ? client.queueDuringDrain : state.thread.canAcceptDirectInput !== false)
   );
 }
-function terminalDraftTarget(writable = state && canCompose()) {
+function terminalDraftTarget(writable = state && canCompose(true)) {
   const id = state?.selectedId;
   if (!writable || !id || state.sessionUnavailable || state.thread?.id !== id ||
       selected !== id || sending.has(id)) return null;
