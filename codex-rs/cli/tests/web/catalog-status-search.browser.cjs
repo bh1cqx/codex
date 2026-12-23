@@ -317,6 +317,8 @@ async function verifyScheduledSearch(browser, phone) {
         result = { data: [], nextCursor: null };
       } else if (method === "web/scheduledWakes") {
         result = { wakes: { [scheduled.id]: wake } };
+      } else if (method === "thread/read" || method === "thread/resume") {
+        result = { thread: scheduled, initialTurnsPage: { data: [], nextCursor: null } };
       } else if (method === "thread/search") {
         searches.push(params.searchTerm);
         result = {
@@ -371,6 +373,21 @@ async function verifyScheduledSearch(browser, phone) {
     await row.waitFor({ state: "detached" });
     assert.deepEqual(searches, ["Jan 1", "Checks at"]);
     assert.equal(catalogReads, readsBeforeMidnight);
+    if (phone) {
+      await query.fill("");
+      await page.clock.setSystemTime(wake.atMs - 2000);
+      await row.tap();
+      await page.clock.runFor(100);
+      assert(await page.locator("#catalog").isHidden());
+      await page.keyboard.press("Control+k");
+      await field.fill("Checks at");
+      await page.clock.runFor(400);
+      assert.equal(await option.locator(".pill mark").textContent(), "Checks at");
+      const reads = searches.length;
+      await page.clock.runFor(1600);
+      assert.equal(await option.count(), 0);
+      assert.equal(searches.length, reads);
+    }
   } finally {
     await page.close();
   }
