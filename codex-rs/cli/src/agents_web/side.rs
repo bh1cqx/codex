@@ -651,6 +651,7 @@ async fn saved_chats(
     home: &Path,
     parent: ThreadId,
     details: Read,
+    target: Option<ThreadId>,
 ) -> anyhow::Result<Vec<Chat>> {
     let mut cursor = Value::Null;
     let mut cursors = HashSet::new();
@@ -661,7 +662,7 @@ async fn saved_chats(
         let rows = page["data"]
             .as_array()
             .context("Invalid attached session list")?;
-        let names = if details == Read::Availability {
+        let names = if details == Read::Availability || target.is_some() {
             Default::default()
         } else {
             let named = rows
@@ -680,6 +681,9 @@ async fn saved_chats(
                 continue;
             }
             let id = ThreadId::from_string(row["id"].as_str().context("Missing side chat ID")?)?;
+            if target.is_some_and(|target| target != id) {
+                continue;
+            }
             let Some(path) = row["path"].as_str() else {
                 continue;
             };
@@ -689,7 +693,7 @@ async fn saved_chats(
             let Ok(Some(saved_at)) = checkpoint(home, Path::new(path), parent, id).await else {
                 continue;
             };
-            if details == Read::Availability {
+            if details == Read::Availability || target.is_some() {
                 return Ok(vec![Chat {
                     id,
                     name: None,
@@ -799,7 +803,7 @@ pub(super) async fn read_saved_roster(
         catalog_membership::has_main(&mut peer, parent).await?,
         "The saved session is unavailable."
     );
-    let chats = saved_chats(&mut peer, home, parent, kind).await?;
+    let chats = saved_chats(&mut peer, home, parent, kind, None).await?;
     Ok(ResultView::Reply(match kind {
         Read::Availability => json!({"sideThreadId": chats.first().map(|chat| chat.id)}),
         Read::List => json!({"storage":"attached","chats":chats}),
@@ -933,23 +937,27 @@ pub(super) async fn run(
     {
         return Ok(ResultView::Reply(json!({"sideThreadId": chat.id})));
     }
+    let target = match &request {
+        Request::Open(open) => open.side_thread_id,
+        _ => None,
+    };
+    if let Some(child) = target
+        && temporary.as_ref().is_some_and(|chat| chat.id == child)
+    {
+        return Ok(ResultView::Reply(opened(child, true)));
+    }
     let attached = supports_attached(&mut peer, parent, meta).await?;
-    if let Request::Open(Open {
-        side_thread_id: Some(child),
-        ..
-    }) = &request
+    if let Some(child) = target
         && peer.account_lookup == super::catalog_membership::AccountLookup::Indexed
     {
-        let local = temporary.as_ref().is_some_and(|chat| chat.id == *child);
         ensure!(
-            local
-                || (attached
-                    && saved_side(&mut peer, &home, parent, *child, SavedSideQuery::Link)
-                        .await?
-                        .is_some()),
+            attached
+                && saved_side(&mut peer, &home, parent, child, SavedSideQuery::Link)
+                    .await?
+                    .is_some(),
             "This side conversation is no longer available."
         );
-        return Ok(ResultView::Reply(opened(*child, local)));
+        return Ok(ResultView::Reply(opened(child, false)));
     }
     let discover = !matches!(
         &request,
@@ -959,7 +967,7 @@ pub(super) async fn run(
         })
     );
     let (mut chats, attached) = if attached && discover {
-        match saved_chats(&mut peer, &home, parent, details).await {
+        match saved_chats(&mut peer, &home, parent, details, target).await {
             Err(e)
                 if e.downcast_ref::<DaemonError>().is_some_and(|d| {
                     d.code == -32601 && d.message == "attached threads is not supported yet"
@@ -977,6 +985,13 @@ pub(super) async fn run(
             json!({"sideThreadId": chats.first().map(|chat| chat.id)}),
         ));
     }
+    if let Some(id) = target {
+        ensure!(
+            !chats.is_empty(),
+            "This side conversation is no longer available."
+        );
+        return Ok(ResultView::Reply(opened(id, false)));
+    }
     if let Some(ref saved) = temporary {
         chats.push(saved.clone());
     }
@@ -985,16 +1000,6 @@ pub(super) async fn run(
             json!({"storage":if attached{"attached"}else{"temporary"},"chats":chats}),
         ));
     };
-    if let Some(id) = open.side_thread_id {
-        ensure!(
-            chats.iter().any(|c| c.id == id),
-            "This side conversation is no longer available."
-        );
-        return Ok(ResultView::Reply(opened(
-            id,
-            temporary.as_ref().is_some_and(|t| t.id == id),
-        )));
-    }
     ensure!(
         meta["canAcceptDirectInput"] == true,
         "This session cannot start a side conversation."
