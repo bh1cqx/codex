@@ -14182,7 +14182,11 @@ let contextPlan,
   contextOwner,
   contextTurns,
   contextHistoryTurn,
-  contextCwd;
+  contextCwd,
+  contextUnread,
+  contextHasOlder,
+  contextLegacy,
+  contextSaved;
 function renderOutline() {
   reconcile(
     $("context-outline-list"),
@@ -14220,13 +14224,24 @@ function renderSessionContext() {
     contextTurns = undefined;
     return;
   }
+  const unread = firstUnreadFor(state.selectedId);
+  const legacy = state.thread.historyMode === "legacy";
+  const saved = client.showingSavedHistory;
   if (
-    contextTurns === state.turns &&
+    (contextTurns === state.turns || continuedReply(contextTurns, state.turns)) &&
     contextHistoryTurn === state.historyTurn &&
     contextCwd === state.thread.cwd &&
-    contextOwner === state.selectedId
+    contextOwner === state.selectedId &&
+    contextUnread === unread &&
+    contextHasOlder === state.hasOlderTurns &&
+    contextLegacy === legacy &&
+    contextSaved === saved
   )
     return;
+  contextUnread = unread;
+  contextHasOlder = state.hasOlderTurns;
+  contextLegacy = legacy;
+  contextSaved = saved;
   contextTurns = state.turns;
   contextHistoryTurn = state.historyTurn;
   contextCwd = state.thread.cwd;
