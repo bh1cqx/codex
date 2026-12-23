@@ -2690,6 +2690,7 @@ export function createAgentClient({
   let details = new Map();
   const liveCatalogTurns = new Map();
   let catalogPreviewUnsupported = false;
+  let catalogItemPageSupported = false;
   let catalogMessageExcerptsSupported = false;
   let itemTypesSupported = false;
   let userSearchEditsSupported = false;
@@ -3441,9 +3442,12 @@ export function createAgentClient({
         sortDirection: "desc",
         itemsView: legacy ? "full" : "notLoaded",
         ...(legacy && { webCatalogPreview: catalogMessageProjection(row.id) }),
+        ...(!legacy && !turnCursor && catalogItemPageSupported && row.id === exactSessionId(row.id) &&
+          { webCatalogItemPage: expandedCatalogMessageIds?.(row.id) ?? [] }),
         cursor: turnCursor,
       });
       firstPage = null;
+      const firstItems = !turnCursor && turns.data.length === 1 ? turns.catalogItemPage : null;
       for (const turn of turns.data) {
         if (!current()) return null;
         const latest = !job.latestTurn;
@@ -3454,10 +3458,7 @@ export function createAgentClient({
           if (!current()) return null;
           const page = legacy
             ? { data: turn.items.toReversed().map((item) => ({ item })) }
-            : await read(
-                "thread/items/list",
-                catalogItemPageParams(row.id, turn.id, cursor),
-              );
+            : ((!cursor && firstItems) || await read("thread/items/list", catalogItemPageParams(row.id, turn.id, cursor)));
           // Limit operation discovery to the page already needed for the newest turn.
           if (
             latest &&
@@ -11721,6 +11722,7 @@ export function createAgentClient({
           clientInfo: { name: "codex_agents_web", version: "1" },
           capabilities: { experimentalApi: true, requiredHumanApproval: true },
           webCatalogMessageExcerpts: true,
+          webCatalogItemPage: true,
           webItemTypes: true,
           webUserSearchEdits: true,
           webArchiveOccurrences: true,
@@ -11732,6 +11734,7 @@ export function createAgentClient({
         if (peer !== socket) return;
         // Earlier daemons silently ignore these request filters.
         catalogMessageExcerptsSupported = initialized?.webCatalogMessageExcerpts === true;
+        catalogItemPageSupported = initialized?.webCatalogItemPage === true;
         itemTypesSupported = initialized?.webItemTypes === true;
         userSearchEditsSupported = initialized?.webUserSearchEdits === true;
         archiveOccurrencesSupported = initialized?.webArchiveOccurrences === true;
