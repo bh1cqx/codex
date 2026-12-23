@@ -2622,7 +2622,7 @@ kbd {
   }
 }
 #side-conversations[aria-expanded="true"],
-#conversation:has(#side-context:not([hidden])) #side-conversations {
+.conversation-heading:has(> #side-context:not([hidden])) #side-conversations {
   color: var(--accent);
 }
 #recent-side-chats {
@@ -2632,7 +2632,7 @@ kbd {
   overscroll-behavior-inline: contain;
   padding-block: 3px;
 }
-#conversation:has(#side-chooser:not([hidden])) #recent-side-chats {
+#conversation:has(> #side-chooser:not([hidden])) #recent-side-chats {
   display: none;
 }
 #recent-side-chats button {
@@ -6042,7 +6042,7 @@ approval-command[data-wrap] code {
 }
 :root[data-duo] .appbar #rename-title { min-width: 44px; min-height: 44px; }
 :root[data-duo] #conversation #session-details-toggle { display: inline-flex; min-height: 44px; }
-:root[data-duo] #conversation:has(#session-details-toggle[aria-expanded="false"]) #session-info { display: none; }
+:root[data-duo] .conversation-heading:has(#session-details-toggle[aria-expanded="false"]) #session-info { display: none; }
 :root[data-duo] #conversation .conversation-heading { padding: 0 6px 2px; }
 :root[data-duo] #conversation .conversation-nav { gap: 2px; }
 :root[data-duo] #conversation .conversation-nav button { min-height: 44px; }
