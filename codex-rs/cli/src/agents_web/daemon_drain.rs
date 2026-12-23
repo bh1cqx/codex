@@ -19,16 +19,40 @@ use tokio_tungstenite::tungstenite::http::HeaderValue;
 use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
 use uuid::Uuid;
 
-pub(super) struct Observer {
+#[derive(Default)]
+pub(super) struct Monitors(std::sync::Mutex<std::sync::Weak<Monitor>>);
+
+struct Monitor {
     path: PathBuf,
     state: tokio::sync::watch::Receiver<DrainState>,
     _watcher: tokio_util::task::AbortOnDropHandle<()>,
 }
 
-impl Observer {
-    pub(super) fn new(path: PathBuf) -> Self {
-        let (state_tx, mut state) = tokio::sync::watch::channel(DrainState::default());
+pub(super) struct Observer {
+    monitor: std::sync::Arc<Monitor>,
+    state: tokio::sync::watch::Receiver<DrainState>,
+}
+
+impl Monitors {
+    pub(super) fn subscribe(&self, path: &Path) -> Observer {
+        let mut slot = self
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let monitor = slot.upgrade().unwrap_or_else(|| {
+            let monitor = std::sync::Arc::new(Monitor::new(path.to_owned()));
+            *slot = std::sync::Arc::downgrade(&monitor);
+            monitor
+        });
+        let mut state = monitor.state.clone();
         state.mark_changed();
+        Observer { monitor, state }
+    }
+}
+
+impl Monitor {
+    fn new(path: PathBuf) -> Self {
+        let (state_tx, state) = tokio::sync::watch::channel(DrainState::default());
         let endpoint = path.clone();
         let watcher = tokio::spawn(async move {
             loop {
@@ -52,10 +76,12 @@ impl Observer {
             _watcher: tokio_util::task::AbortOnDropHandle::new(watcher),
         }
     }
+}
 
+impl Observer {
     pub(super) fn endpoint_for(&self, id: Uuid) -> Option<PathBuf> {
         let state = self.state.borrow();
-        (state.can_force && state.drain_id == Some(id)).then(|| self.path.clone())
+        (state.can_force && state.drain_id == Some(id)).then(|| self.monitor.path.clone())
     }
 
     pub(super) async fn next(&mut self) -> anyhow::Result<DrainState> {
@@ -128,5 +154,27 @@ async fn read_json<T: serde::de::DeserializeOwned>(
             Message::Ping(_) | Message::Pong(_) => {}
             _ => anyhow::bail!("The daemon disconnected."),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn tabs_share_one_observer_until_the_last_tab_closes() -> anyhow::Result<()> {
+        let directory = tempfile::tempdir()?;
+        let path = directory.path().join("daemon.sock");
+        let monitors = Monitors::default();
+        let mut first = monitors.subscribe(&path);
+        let second = monitors.subscribe(&path);
+        assert!(std::sync::Arc::ptr_eq(&first.monitor, &second.monitor));
+        assert_eq!(first.next().await?, DrainState::default());
+        let watcher = std::sync::Arc::downgrade(&second.monitor);
+        drop(first);
+        assert!(watcher.upgrade().is_some());
+        drop(second);
+        assert!(watcher.upgrade().is_none());
+        Ok(())
     }
 }
