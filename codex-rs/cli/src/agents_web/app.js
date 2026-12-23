@@ -15,6 +15,7 @@ import {
   catalogOperationLabel,
   checkpointPrompt,
   conversationBlock,
+  continuedReply,
   commandSummary,
   goalBudgetValue,
   goalTokenCount,
@@ -14352,9 +14353,8 @@ function renderHistory(changedThread) {
     client.historyAvailability(state.selectedId) === "online";
   $("catchup-tools").hidden = !state.thread || !state.turns.length;
   $("first-unread").hidden = !unread;
-  if (
+  const sameContext =
     !changedThread &&
-    previousTurns === state.turns &&
     previousHooks === state.hookRuns &&
     previousCheckpointAccess === checkpoints &&
     previousForkAccess === forkAccess &&
@@ -14370,9 +14370,8 @@ function renderHistory(changedThread) {
     previousGroupMode === groupMode &&
     previousPinPrompt === pinPrompt &&
     previousLiveTurn === liveTurn &&
-    $("older").hidden === !canLoadEarlier
-  )
-    return;
+    $("older").hidden === !canLoadEarlier;
+  if (sameContext && previousTurns === state.turns) return;
   if (changedThread)
     followingLatest =
       openingUnread?.id !== state.selectedId &&
@@ -14380,13 +14379,28 @@ function renderHistory(changedThread) {
       pendingTurnLink?.owner !== state.selectedId;
   const anchor =
     !followingLatest && historyReadingAnchor(renderedUnread !== unreadKey);
+  if (sameContext && liveTurn && continuedReply(previousTurns, state.turns)) {
+    const turn = state.turns.at(-1);
+    const item = turn.items.at(-1);
+    const record = renderedLists.get($("messages"))?.get(`${turnViewId(turn)}/${item.id}`);
+    if (
+      record?.version === previousTurns.at(-1).items.at(-1) &&
+      patchReply(record.node, record.version, item)
+    ) {
+      record.version = item;
+      previousTurns = state.turns;
+      syncReadingMarkers(pinPrompt);
+      finishHistoryScroll(anchor);
+      return;
+    }
+  }
   const first = turnViewId(state.turns[0]);
   const prepended =
     !changedThread &&
     !followingLatest &&
     first !== previousFirst &&
     state.turns.some((turn) => turnViewId(turn) === previousFirst);
-  const oldHeight = prepended ? scroller.scrollHeight : 0;
+  const oldHeight = prepended ? scroller.scrollHeight : undefined;
   $("older").hidden = !canLoadEarlier;
   previousTurns = state.turns;
   previousHooks = state.hookRuns;
@@ -14739,8 +14753,11 @@ function renderHistory(changedThread) {
         build: () => renderRequest(r),
       })),
   );
+  finishHistoryScroll(anchor, oldHeight);
+}
+function finishHistoryScroll(anchor, oldHeight) {
   if (followingLatest) alignHistoryBottom();
-  else if (!restoreHistoryReadingAnchor(anchor) && prepended)
+  else if (!restoreHistoryReadingAnchor(anchor) && oldHeight !== undefined)
     scroller.scrollTop += scroller.scrollHeight - oldHeight;
   updateNewMessageNotice();
 }
