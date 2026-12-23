@@ -653,8 +653,8 @@ pub(crate) struct ThreadRequestProcessor {
     pub(super) sample_responses: Arc<crate::thread_sample::SampleResponseRegistry>,
     pub(super) skills_watcher: Arc<SkillsWatcher>,
     pub(super) turn_cost_worker: Option<crate::turn_cost_worker::TurnCostWorkerHandle>,
-    pub(super) pending_daemon_turns:
-        Arc<std::sync::Mutex<HashMap<ThreadId, super::daemon_snapshot::SavedDaemonTurn>>>,
+    pending_daemon_turns:
+        Arc<std::sync::Mutex<HashMap<ThreadId, daemon_snapshot::SavedDaemonTurn>>>,
     pub(super) initial_config_warnings: Arc<Vec<ConfigWarningNotification>>,
 }
 
