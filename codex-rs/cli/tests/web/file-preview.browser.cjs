@@ -975,11 +975,15 @@ async function verify(browser, width, capture = async () => {}) {
       }, [start, end]);
     };
     const share = detached.getByRole("button", { name: "Copy preview link", exact: true });
-    const copySelected = async (start, end) => {
-      await selectSource(start, end);
+    const copySourceLink = async () => {
+      await detached.evaluate(() => { window.copiedSourceLink = null; });
       await open(share);
       await detached.waitForFunction(() => window.copiedSourceLink);
       return new URL(await detached.evaluate(() => window.copiedSourceLink));
+    };
+    const copySelected = async (start, end) => {
+      await selectSource(start, end);
+      return copySourceLink();
     };
     // A selection made in an existing Git line link keeps its physical-file requirement.
     await detached.reload();
@@ -1011,6 +1015,17 @@ async function verify(browser, width, capture = async () => {}) {
     await detached.goto(picked.href);
     await marked.waitFor();
     assert.equal(await marked.textContent(), "north,12\nsouth,8");
+    await open(detached.getByRole("button", { name: "Find in file", exact: true }));
+    const query = detached.getByRole("textbox", { name: "Find in file", exact: true });
+    await query.fill("th,");
+    await query.press("Enter");
+    const matchLink = await copySourceLink();
+    assert.equal(matchLink.searchParams.get("sourceLines"), "3." + createHash("sha256").update("south,8").digest("hex"));
+    const selectedLink = await copySelected(csv.indexOf("north"), csv.indexOf("south") - 1);
+    assert.equal(selectedLink.searchParams.get("sourceLines"), "2." + createHash("sha256").update("north,12").digest("hex"));
+    await detached.goto(matchLink.href);
+    await marked.waitFor();
+    assert.equal(await marked.textContent(), "south,8");
     const offlineReads = [];
     const previewRoute = "**/local-file/preview";
     await detached.route(previewRoute, (route) => {
@@ -1062,12 +1077,15 @@ async function verify(browser, width, capture = async () => {}) {
     assert(await truncatedNotice.isVisible());
     await open(detached.getByRole("button", { name: "Find in file", exact: true }));
     const partialLines = detached.getByRole("button", { name: "Download matching lines in preview", exact: true });
-    const query = detached.getByRole("textbox", { name: "Find in file", exact: true });
     await query.fill("line");
     await download(detached, () => open(partialLines), "large.txt-preview-matches.txt", "Complete first line\n");
     await query.fill("Partial");
     assert(await partialLines.isDisabled());
     assert(await detached.getByRole("button", { name: "Next match", exact: true }).isEnabled());
+    await detached.evaluate(() => { window.copiedSourceLink = null; });
+    await open(share);
+    await detached.getByRole("alert").filter({ hasText: "The matching line is incomplete" }).waitFor();
+    assert.equal(await detached.evaluate(() => window.copiedSourceLink), null);
     const longUrl = new URL("/", origin);
     longUrl.search = new URLSearchParams({ view: "file", file: longFile, line: "2" });
     await detached.goto(longUrl.href);
