@@ -33,7 +33,7 @@ pub(crate) async fn finish_queue_handoff(
     path: PathBuf,
     processor: std::sync::Arc<crate::message_processor::MessageProcessor>,
 ) {
-    let queued = processor.shared_drain_queue_ids().await;
+    let queued = processor.legacy_drain_queue_ids().await;
     if queued.is_empty() {
         return;
     }
@@ -44,12 +44,8 @@ pub(crate) async fn finish_queue_handoff(
         .spawn(move || {
             let result = (|| {
                 let mut snapshot = daemon_recovery::read_snapshot(&path)?;
-                let previous = snapshot.queue_only.clone();
-                snapshot.queue_only = queued
-                    .into_iter()
-                    .filter(|id| !snapshot.loaded.contains(id))
-                    .collect();
-                if previous != snapshot.queue_only {
+                snapshot.include_queued_threads(queued);
+                if !snapshot.queue_only.is_empty() || !snapshot.owner_checked.is_empty() {
                     daemon_recovery::write_snapshot(&path, &snapshot)?;
                 }
                 Ok::<_, io::Error>(())

@@ -17,6 +17,9 @@ pub struct RecoverySnapshot {
     /// Compatibility hints for older daemons. Current daemons consult the live queue instead.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub queue_only: BTreeSet<String>,
+    /// Loaded threads with owner-restricted pending input require a matching successor login.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub owner_checked: BTreeSet<String>,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
@@ -55,9 +58,26 @@ pub fn read_snapshot(path: &Path) -> io::Result<RecoverySnapshot> {
         }
     });
     snapshot.queue_only.retain(|id| loaded.remove(id));
-    snapshot.interrupted.retain(|id, _| loaded.contains(id));
+    snapshot
+        .interrupted
+        .retain(|id, _| loaded.contains(id) || snapshot.owner_checked.contains(id));
     snapshot.loaded = loaded;
     Ok(snapshot)
+}
+
+impl RecoverySnapshot {
+    /// Only shared drain submissions can safely wake a thread on a legacy successor.
+    pub fn include_queued_threads(&mut self, queued: impl IntoIterator<Item = (String, bool)>) {
+        for (id, shared) in queued {
+            if shared {
+                if !self.loaded.contains(&id) {
+                    self.queue_only.insert(id);
+                }
+            } else if self.loaded.remove(&id) {
+                self.owner_checked.insert(id);
+            }
+        }
+    }
 }
 
 pub fn read_candidates(path: &Path) -> io::Result<BTreeSet<String>> {
@@ -77,7 +97,10 @@ pub fn write_candidates(path: &Path, candidates: &BTreeSet<String>) -> io::Resul
 pub fn write_snapshot(path: &Path, snapshot: &RecoverySnapshot) -> io::Result<()> {
     let mut saved = snapshot.loaded.clone();
     saved.extend(snapshot.queue_only.iter().cloned());
-    if !snapshot.interrupted.is_empty() || !snapshot.queue_only.is_empty() {
+    if !snapshot.interrupted.is_empty()
+        || !snapshot.queue_only.is_empty()
+        || !snapshot.owner_checked.is_empty()
+    {
         saved.insert(format!(
             "{INTERRUPTION_PREFIX}{}",
             serde_json::to_string(snapshot).map_err(io::Error::other)?
@@ -87,4 +110,32 @@ pub fn write_snapshot(path: &Path, snapshot: &RecoverySnapshot) -> io::Result<()
         path,
         &serde_json::to_string(&saved).map_err(io::Error::other)?,
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn rollback_includes_only_safe_queue_hints_and_preserves_loaded_provenance() -> io::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let file = dir.path().join("threads.json");
+        let mut saved = RecoverySnapshot {
+            loaded: BTreeSet::from(["loaded".into(), "warm-private".into()]),
+            ..Default::default()
+        };
+        saved.include_queued_threads([
+            ("warm-private".into(), false),
+            ("cold-private".into(), false),
+            ("shared".into(), true),
+        ]);
+        write_snapshot(&file, &saved)?;
+        let legacy: BTreeSet<String> = serde_json::from_slice(&std::fs::read(&file)?)?;
+        assert!(legacy.contains("loaded") && legacy.contains("shared"));
+        assert!(!legacy.contains("warm-private") && !legacy.contains("cold-private"));
+        assert_eq!(read_snapshot(&file)?, saved);
+        assert_eq!(saved.loaded, BTreeSet::from(["loaded".into()]));
+        assert_eq!(saved.owner_checked, BTreeSet::from(["warm-private".into()]));
+        assert_eq!(saved.queue_only, BTreeSet::from(["shared".into()]));
+        Ok(())
+    }
 }
