@@ -530,6 +530,8 @@ const client = createAgentClient({
     preferenceEditor?.reconnected();
     void restorePendingPreferences();
   },
+  // Recheck the time zone on a poll even when the tab never loses focus.
+  onCatalogRefresh: stopCalendarTimer,
   connect: connectConsole,
   scheduleHistory(read) {
     const route = new URLSearchParams(location.search);
@@ -876,17 +878,22 @@ function catalogIsShown() {
       !phoneHeader.matches && !$("workspace").hasAttribute("data-conversation-maximized"));
 }
 
-let catalogClock, lastCatalogTick, catalogClockFormat;
+let catalogClock, lastCatalogTick, nextCatalogTick = Infinity, catalogClockFormat;
+let catalogWakesFrom = -Infinity, catalogWakesUntil = Infinity;
 function refreshCatalogTimes(calendarChanged = false) {
   clearTimeout(catalogClock);
   if (document.hidden || !catalogIsShown()) return;
   const now = Date.now();
+  if (now < catalogWakesFrom || now >= catalogWakesUntil) {
+    schedule();
+    return;
+  }
   const today = new Date(now);
   calendarChanged ||= catalogClockFormat !== calendarFormat ||
     (lastCatalogTick !== undefined && lastCatalogTick < calendarStart);
   catalogClockFormat = calendarFormat;
   const day = today.toDateString();
-  let next = Infinity;
+  let next = catalogWakesUntil;
   for (const time of $("session-list").querySelectorAll(
     ".row-time[datetime]",
   )) {
@@ -918,6 +925,7 @@ function refreshCatalogTimes(calendarChanged = false) {
     next = Math.min(next, time.nextLabelAt);
   }
   lastCatalogTick = now;
+  nextCatalogTick = next;
   if (Number.isFinite(next))
     catalogClock = setTimeout(
       refreshCatalogTimes,
@@ -8591,6 +8599,7 @@ function renderCatalog(calendarChanged = false) {
     draftAtDate,
     catalogDirectory,
     catalogColor,
+    catalogColor === "none" && !state.preferences && (state.preferencesError ? "unavailable" : "loading"),
     state.connection,
     state.catalogStatus,
     state.mainId,
@@ -8613,16 +8622,29 @@ function renderCatalog(calendarChanged = false) {
     state.catalogMetadataRevision,
   ]);
   const now = Date.now();
+  const wakesChanged = now < catalogWakesFrom || now >= catalogWakesUntil;
   if (
     catalogThreads === threads &&
     now >= catalogOperationsFrom && now < catalogOperationsUntil &&
+    !wakesChanged &&
     catalogOptions === options &&
     catalogColors === colors &&
     catalogRecentSideChats === state.recentSideChats
-  )
+  ) {
+    if (catalogShown && !document.hidden && (now < lastCatalogTick || now >= nextCatalogTick))
+      refreshCatalogTimes();
     return;
+  }
   catalogOperationsFrom = -Infinity;
   catalogOperationsUntil = Infinity;
+  catalogWakesFrom = -Infinity;
+  catalogWakesUntil = Infinity;
+  for (const wake of Object.values(state.wakes)) {
+    const at = wake?.atMs;
+    if (!Number.isFinite(at)) continue;
+    if (at <= now) catalogWakesFrom = Math.max(catalogWakesFrom, at);
+    else catalogWakesUntil = Math.min(catalogWakesUntil, at);
+  }
   const list = $("session-list");
   if (catalogOwner !== undefined && catalogOwner !== state.catalogAccount) {
     const ownedFocus =
@@ -8643,7 +8665,7 @@ function renderCatalog(calendarChanged = false) {
     }
     if (ownedFocus) $("catalog-title").focus({ preventScroll: true });
   }
-  refreshScopedSessions(selectedRuntime?.[1], calendarChanged, agentRevision);
+  refreshScopedSessions(selectedRuntime?.[1], calendarChanged || wakesChanged, agentRevision);
   catalogOwner = state.catalogAccount;
   catalogThreads = threads;
   catalogOptions = options;
