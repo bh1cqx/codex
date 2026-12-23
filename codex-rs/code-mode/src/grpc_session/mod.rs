@@ -401,10 +401,8 @@ impl CodeModeSession for GrpcCodeModeSession {
             let request = self.inner.request(grpc::GetSessionRetentionRequest {
                 session_id: self.inner.id.clone(),
             });
-            let response = deadline::request(
-                &self.inner,
+            let response = deadline::startup(
                 "get session retention",
-                Duration::ZERO,
                 client.get_session_retention(request),
             )
             .await?;
