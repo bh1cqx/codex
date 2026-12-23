@@ -677,6 +677,38 @@ enum RunningThreadResumeResult {
     NeedsExclusive,
 }
 
+fn saved_resume_workspaces(
+    thread_history: &InitialHistory,
+) -> (Option<PathBuf>, Option<(&Path, Vec<&Path>)>) {
+    let history_settings = thread_history.resumed_thread_settings();
+    let history_cwd = history_settings
+        .map(|settings| settings.cwd.to_path_buf())
+        .or_else(|| thread_history.session_cwd());
+    let saved_workspaces: Option<(&Path, Vec<&Path>)> = match history_settings {
+        Some(settings) => settings.runtime_workspace_roots.as_ref().map(|roots| {
+            (
+                settings.cwd.as_path(),
+                roots.iter().map(AbsolutePathBuf::as_path).collect(),
+            )
+        }),
+        None => {
+            if let InitialHistory::Resumed(resumed) = &thread_history
+                && let Some(RolloutItem::SessionMeta(meta)) = resumed.history.first()
+                && meta.meta.id == resumed.conversation_id
+                && let Some(roots) = &meta.meta.runtime_workspace_roots
+            {
+                Some((
+                    meta.meta.cwd.as_path(),
+                    roots.iter().map(PathBuf::as_path).collect(),
+                ))
+            } else {
+                None
+            }
+        }
+    };
+    (history_cwd, saved_workspaces)
+}
+
 impl ThreadRequestProcessor {
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn new(
@@ -5333,38 +5365,13 @@ impl ThreadRequestProcessor {
         permit.finish_probe();
         // Copied or referenced history can contain another thread's settings. Only snapshots
         // explicitly owned by this thread can restore its cwd and workspace folders.
-        let history_settings = thread_history.resumed_thread_settings();
-        let history_cwd = history_settings
-            .map(|settings| settings.cwd.to_path_buf())
-            .or_else(|| thread_history.session_cwd());
+        let (history_cwd, saved_workspaces) = saved_resume_workspaces(&thread_history);
         let mut runtime_workspace_roots = runtime_workspace_roots
             .map(native_runtime_workspace_roots)
             .transpose()?;
         if runtime_workspace_roots.is_none() {
             // A retained owned snapshot is authoritative. Only use startup metadata when
             // no such snapshot exists; missing roots do not resurrect an older selection.
-            let saved_workspaces: Option<(&Path, Vec<&Path>)> = match history_settings {
-                Some(settings) => settings.runtime_workspace_roots.as_ref().map(|roots| {
-                    (
-                        settings.cwd.as_path(),
-                        roots.iter().map(AbsolutePathBuf::as_path).collect(),
-                    )
-                }),
-                None => {
-                    if let InitialHistory::Resumed(resumed) = &thread_history
-                        && let Some(RolloutItem::SessionMeta(meta)) = resumed.history.first()
-                        && meta.meta.id == resumed.conversation_id
-                        && let Some(roots) = &meta.meta.runtime_workspace_roots
-                    {
-                        Some((
-                            meta.meta.cwd.as_path(),
-                            roots.iter().map(PathBuf::as_path).collect(),
-                        ))
-                    } else {
-                        None
-                    }
-                }
-            };
             if let Some((saved_cwd, saved_roots)) = saved_workspaces {
                 let resume_cwd = resolve_request_cwd(cwd.as_ref().map(PathBuf::from))?;
                 // Retarget before validation so an explicit cwd can replace a
