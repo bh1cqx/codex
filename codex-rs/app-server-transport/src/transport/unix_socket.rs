@@ -6,6 +6,7 @@ use std::io::Result as IoResult;
 use std::path::Path;
 
 use super::TransportEvent;
+use crate::daemon_drain;
 use crate::transport::websocket::run_websocket_connection;
 use crate::websocket_compression::WEBSOCKET_COMPRESSION_HEADER;
 use crate::websocket_compression::WebSocketCompression;
@@ -37,10 +38,11 @@ const CONTROL_SOCKET_MODE: u32 = 0o600;
 const MAX_UNFRAGMENTED_MESSAGE_BYTES_HEADER: &str =
     "x-codex-websocket-max-unfragmented-message-bytes";
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub enum DaemonShutdownAccess {
     Disabled,
     Managed,
+    ManagedDrain(daemon_drain::DrainControl),
 }
 
 pub async fn start_control_socket_acceptor(
@@ -179,8 +181,11 @@ async fn run_control_socket_acceptor(
         };
 
         let transport_event_tx = transport_event_tx.clone();
+        let daemon_shutdown_access = daemon_shutdown_access.clone();
+        let shutdown = shutdown_token.clone();
         tokio::spawn(async move {
             let mut shutdown_request = false;
+            let mut drain_request = false;
             let mut negotiated_compression = WebSocketCompression::Plain;
             let websocket_config = WebSocketConfig::default();
             let max_unfragmented_message_bytes = [
@@ -194,8 +199,41 @@ async fn run_control_socket_acceptor(
                 stream,
                 |request: &tokio_tungstenite::tungstenite::handshake::server::Request,
                  mut response: HandshakeResponse| {
-                    if request.uri().path() == "/daemon/shutdown" {
-                        if !matches!(daemon_shutdown_access, DaemonShutdownAccess::Managed) {
+                    if let DaemonShutdownAccess::ManagedDrain(_) = &daemon_shutdown_access {
+                        response.headers_mut().insert(
+                            daemon_drain::CAPABILITY_HEADER,
+                            HeaderValue::from_static("1"),
+                        );
+                    }
+                    if request.uri().path() == daemon_drain::PATH {
+                        if !matches!(
+                            daemon_shutdown_access,
+                            DaemonShutdownAccess::ManagedDrain(_)
+                        ) || request
+                            .headers()
+                            .get("sec-websocket-protocol")
+                            .and_then(|h| h.to_str().ok())
+                            != Some(daemon_drain::PROTOCOL)
+                        {
+                            let mut rejection =
+                                Response::new(Some("drain control unavailable".to_string()));
+                            *rejection.status_mut() = StatusCode::FORBIDDEN;
+                            return Err(rejection);
+                        }
+                        response.headers_mut().insert(
+                            "sec-websocket-protocol",
+                            HeaderValue::from_static(daemon_drain::PROTOCOL),
+                        );
+                        drain_request = true;
+                    } else if request.uri().path() == "/daemon/shutdown" {
+                        if !matches!(daemon_shutdown_access, DaemonShutdownAccess::Managed)
+                            && !(cfg!(windows)
+                                && std::env::var_os(crate::DAEMON_SHUTDOWN_SOCKET_ENV).is_some()
+                                && matches!(
+                                    daemon_shutdown_access,
+                                    DaemonShutdownAccess::ManagedDrain(_)
+                                ))
+                        {
                             let mut rejection = Response::new(Some("unmanaged server".to_string()));
                             *rejection.status_mut() = StatusCode::FORBIDDEN;
                             return Err(rejection);
@@ -231,6 +269,12 @@ async fn run_control_socket_acceptor(
                     return;
                 }
             };
+            if drain_request
+                && let DaemonShutdownAccess::ManagedDrain(control) = daemon_shutdown_access
+            {
+                let _ = control.serve(websocket_stream, shutdown).await;
+                return;
+            }
             if shutdown_request {
                 run_daemon_shutdown(websocket_stream, transport_event_tx).await;
                 return;

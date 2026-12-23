@@ -2403,6 +2403,29 @@ fn queue_reorder_requires_the_current_writable_session() -> anyhow::Result<()> {
 }
 
 #[test]
+fn force_restart_requires_a_negotiated_drain_and_its_identifier() {
+    let id = uuid::Uuid::now_v7();
+    let request =
+        json!({"id":1,"method":"web/daemon/forceRestart","params":{"drainId":id}}).to_string();
+    let mut tab = BrowserTab::default();
+    assert!(client_message(&request, &mut tab, "/workspace").is_err());
+    tab.home = Some(PathBuf::from("/workspace"));
+    tab.requested_drain = true;
+    assert!(client_message(&request, &mut tab, "/workspace").is_err());
+    tab.supports_drain = true;
+    assert!(matches!(client_message(&request, &mut tab, "/workspace"),
+        Ok(Some(BrowserRequest::ForceRestart(_, params))) if params.drain_id == id));
+    assert!(
+        client_message(
+            &request.replace(&id.to_string(), ""),
+            &mut tab,
+            "/workspace"
+        )
+        .is_err()
+    );
+}
+
+#[test]
 fn only_outstanding_browser_approval_requests_can_be_answered() {
     let mut tab = BrowserTab::default();
     let approval =
