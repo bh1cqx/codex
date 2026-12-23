@@ -11100,7 +11100,11 @@ export function createAgentClient({
     if (state.activeTurnId || state.waitingForResponse || (saved && state.thread.status?.type === "active"))
       return "turn";
     if (state.queued.length || state.queueStartingId) return "queue";
-    if ((saved && state.thread.status?.type !== "idle") || pending.size) return "session";
+    if (saved && state.thread.status?.type !== "idle") return "session";
+    for (const { method } of pending.values()) {
+      if (method !== "thread/list" && method !== "thread/loaded/list" &&
+          method !== "web/catalog/loadedMembership") return "session";
+    }
     return "";
   }
 
@@ -11162,6 +11166,13 @@ export function createAgentClient({
       if (daemonDrainSupported && typeof p.draining === "boolean") {
         const id = typeof p.drainId === "string" && p.drainId.trim() ? p.drainId : null;
         setDaemonDrain(p.draining, id, Boolean(id) && p.canForce === true);
+      }
+      return;
+    }
+    if (method === "web/restart/waiting") {
+      if (["opening", "request", "side", "unsaved"].includes(p.reason) && state.restartWaiting !== p.reason) {
+        state.restartWaiting = p.reason;
+        changed();
       }
       return;
     }
