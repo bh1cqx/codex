@@ -7281,11 +7281,8 @@ export function createAgentClient({
           state.catalogMetadataRevision++;
         }
         const ordered = mergeCatalogSearchRows(rows, state.threads, pinnedIds);
-        // Polling advances elapsed labels even when the daemon returns the same active tool.
         const unchanged = recentOnly && sameCatalogIds(previousMembership, listed) &&
-          sameCatalogIds(previousSharedPins, sharedPinIds) &&
-          !ordered.some(row => row.status.type === "active" && row.latestTurn?.status === "inProgress" && row.latestTurn.startedAt) &&
-          sameCatalogData(state.threads, ordered);
+          sameCatalogIds(previousSharedPins, sharedPinIds) && sameCatalogData(state.threads, ordered);
         if (!unchanged) replaceCatalogRows(ordered, batch.previous);
         const parent = rows.get(state.mainId);
         if (state.mainThread && parent && state.selectedId !== state.mainId)
