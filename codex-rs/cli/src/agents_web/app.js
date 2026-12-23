@@ -518,6 +518,7 @@ const client = createAgentClient({
   // Recheck the time zone on a poll even when the tab never loses focus.
   onCatalogRefresh: stopCalendarTimer,
   connect: () => ccxBoot.takeSocket(token),
+  handshake: ccxBoot.handshake,
   scheduleHistory(read) {
     const route = new URLSearchParams(location.search);
     if (route.has("diff") && route.has("worktree")) return;
