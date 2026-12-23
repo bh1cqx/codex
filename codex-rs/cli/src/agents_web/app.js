@@ -2692,6 +2692,7 @@ function fileThread(url) {
   return url.searchParams.get("side") ?? url.searchParams.get("thread");
 }
 let openedFileRoute;
+let fileCellTimer;
 let closingFileHistory = false;
 function fileHref(target) {
   const url = new URL(location.href);
@@ -2738,6 +2739,19 @@ function openFile(target, replace = false) {
   const selected = { ...target, threadId: fileThread(new URL(url)) };
   openedFileRoute = { href: location.href, target: selected };
   filePreview.show(selected);
+}
+function stepFileCell(target) {
+  const href = fileHref(target);
+  const route = { href: location.href, target };
+  openedFileRoute = route;
+  filePreview.show(target);
+  // Save the last cell of a keyboard sequence in the current history entry.
+  clearTimeout(fileCellTimer);
+  fileCellTimer = setTimeout(() => {
+    if (openedFileRoute !== route || location.href !== route.href || route.href === href) return;
+    history.replaceState(history.state, "", href);
+    route.href = href;
+  }, 200);
 }
 function openFileTab(target, popup = false) {
   const url = new URL(fileHref(target));
@@ -2908,6 +2922,7 @@ const filePreview = installFilePreview({
   copyPath: (path) => copyText(path, "Path copied", "Copy this path"),
   copyLink: copyPreviewLink,
   navigate: openFile,
+  stepCell: stepFileCell,
   hrefFor: fileHref,
   onClose: closeFile,
   onPopOut: (target) => openFileTab(target, true),
@@ -5270,6 +5285,9 @@ const {
   restorePrompt,
 });
 window.addEventListener("popstate", () => {
+  // Read the destination entry even when two file entries share a cell URL.
+  clearTimeout(fileCellTimer);
+  openedFileRoute = null;
   if (closingFileHistory && !history.state?.fileDepth) {
     closingFileHistory = false;
     // A direct file link can still name the preview after unwinding its history.
