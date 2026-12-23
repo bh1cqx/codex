@@ -112,9 +112,14 @@ impl CodeModeService {
         }
     }
 
-    /// Prewarming alone creates no state. An executed cell can leave store() values behind.
-    pub(crate) fn has_executed(&self) -> bool {
-        self.executed.load(Ordering::Relaxed)
+    pub(crate) async fn requires_resident_runtime(&self) -> bool {
+        if !self.executed.load(Ordering::Relaxed) {
+            return false;
+        }
+        match self.session.get() {
+            Some(session) => !session.may_release().await.unwrap_or(false),
+            None => true,
+        }
     }
 
     pub(crate) fn is_available(&self) -> bool {
