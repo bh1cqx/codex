@@ -2536,45 +2536,58 @@ export function createAgentClient({
   }
 
   let creating = null;
-  let queueRevision = 0;
+  let queueRead = null;
   let queueMove = null;
-  async function refreshQueue(threadId) {
+  function refreshQueue(threadId) {
     if (threadId !== state.selectedId) return;
-    const revision = ++queueRevision;
-    const peer = socket;
-    const account = catalogAccount;
-    const current = () =>
-      revision === queueRevision &&
-      peer === socket &&
-      account === catalogAccount &&
-      threadId === state.selectedId;
-    const rows = [];
-    const cursors = new Set();
-    let cursor, startingId;
+    if (queueRead?.current()) {
+      queueRead.invalidated = true;
+      return queueRead.promise;
+    }
+    const read = { current: sessionVisit(threadId), invalidated: false };
+    queueRead = read;
+    read.promise = readQueue(threadId, read);
+    return read.promise;
+  }
+
+  async function readQueue(threadId, read) {
     try {
       do {
-        const page = await request("thread/queue/list", {
-          threadId,
-          limit: 50,
-          ...(cursor ? { cursor } : {}),
-        });
-        if (!current()) return;
-        if (!Array.isArray(page?.data))
-          throw new Error("The daemon returned an invalid queue.");
-        if (!cursor) startingId = page.webStartingId ?? null;
-        rows.push(...page.data);
-        cursor = page.nextCursor;
-        if (cursor && cursors.has(cursor))
-          throw new Error("The daemon returned a repeated queue cursor.");
-        cursors.add(cursor);
-      } while (cursor);
-      state.queued = rows;
-      state.queueStartingId = startingId;
-      onQueueSnapshot(threadId, rows);
-      changed();
-      return rows;
+        read.invalidated = false;
+        const rows = [];
+        const cursors = new Set();
+        let cursor, startingId;
+        do {
+          const page = await request("thread/queue/list", {
+            threadId,
+            limit: 50,
+            ...(cursor ? { cursor } : {}),
+          }).catch(error => {
+            if (!read.invalidated) throw error;
+          });
+          if (!read.current()) return;
+          // An offset cursor belongs to the queue order on the page that issued it.
+          if (read.invalidated) break;
+          if (!Array.isArray(page?.data))
+            throw new Error("The daemon returned an invalid queue.");
+          if (!cursor) startingId = page.webStartingId ?? null;
+          rows.push(...page.data);
+          cursor = page.nextCursor;
+          if (cursor && cursors.has(cursor))
+            throw new Error("The daemon returned a repeated queue cursor.");
+          cursors.add(cursor);
+        } while (cursor);
+        if (read.invalidated) continue;
+        state.queued = rows;
+        state.queueStartingId = startingId;
+        onQueueSnapshot(threadId, rows);
+        changed();
+        return rows;
+      } while (read.current());
     } catch {
-      if (current()) onQueueSnapshot(threadId, null);
+      if (read.current()) onQueueSnapshot(threadId, null);
+    } finally {
+      if (queueRead === read) queueRead = null;
     }
   }
 
@@ -8565,7 +8578,6 @@ export function createAgentClient({
 
   function unavailable(reason, removal = null) {
     selection++;
-    queueRevision++;
     clearThread();
     removed = removal;
     if (subscription && socket?.readyState === 1)
