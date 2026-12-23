@@ -11,6 +11,43 @@ use codex_thread_store::ReadThreadParams;
 use tracing::warn;
 
 impl ThreadRequestProcessor {
+    pub(crate) async fn pause_saved_daemon_turns(&self, snapshot: RecoverySnapshot) {
+        for (id, saved) in snapshot.interrupted {
+            let Ok(id) = ThreadId::from_string(&id) else {
+                continue;
+            };
+            let Ok(thread) = self.thread_manager.get_thread(id).await else {
+                continue;
+            };
+            let Some((turn_id, _, environment)) = thread.interrupted_turn().await else {
+                continue;
+            };
+            let config = thread.configured_snapshot().await;
+            // Unnamed per-turn grants can be absent from cold-resume settings.
+            let default_permissions = self
+                .config
+                .permissions
+                .permission_profile()
+                .clone()
+                .materialize_project_roots_with_workspace_roots(&config.workspace_roots);
+            let restorable = config.active_permission_profile.is_some()
+                || config.permission_profile
+                    == codex_protocol::models::PermissionProfile::read_only()
+                || config.permission_profile == default_permissions;
+            if restorable
+                && turn_id == saved.turn_id
+                && saved.local_environment.as_ref()
+                    == Some(&codex_app_server_protocol::ThreadEnvironment::from(
+                        &environment,
+                    ))
+            {
+                thread
+                    .pause_after_step_for_daemon_restart(&turn_id, environment)
+                    .await;
+            }
+        }
+    }
+
     pub(crate) async fn queued_drain_threads(&self) -> Vec<ThreadId> {
         let Some(db) = &self.state_db else {
             return Vec::new();
