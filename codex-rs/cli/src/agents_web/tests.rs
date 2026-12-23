@@ -357,7 +357,13 @@ async fn browser_assets_report_the_same_revision_in_each_window() -> anyhow::Res
     for location in ["/", "/?view=session", "/?view=diff", "/?view=file"] {
         let response = static_asset(location.parse()?, HeaderMap::new()).await;
         let bytes = axum::body::to_bytes(response.into_body(), 1 << 20).await?;
-        assert!(std::str::from_utf8(&bytes)?.contains(&meta));
+        let html = std::str::from_utf8(&bytes)?;
+        assert!(html.contains(&meta));
+        let panel = &ASSET_MANIFEST.urls["/diff-panel.js"];
+        assert_eq!(
+            html.contains(&format!(r#"<link rel="modulepreload" href="{panel}">"#)),
+            location == "/?view=diff"
+        );
     }
     Ok(())
 }
