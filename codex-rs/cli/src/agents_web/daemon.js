@@ -9024,7 +9024,7 @@ export function createAgentClient({
             for (const live of state.turns) {
               const i = snapshot.findLastIndex((turn) => turn.id === live.id);
               if (i === -1) snapshot.push(live);
-              else snapshot[i] = mergeTurn(snapshot[i], live);
+              else snapshot[i] = mergeSavedTurn(snapshot[i], live);
             }
             state.turns = state.thread?.historyMode === "legacy" ? markLegacyAttempts(snapshot, legacySearchAnchors) : snapshot;
             olderCursor = page.nextCursor;
@@ -9840,6 +9840,17 @@ export function createAgentClient({
     return savedItemPages.get(turn?.items)?.inclusive ?? undefined;
   }
 
+  function keepSavedPage(before, items) {
+    const location = savedItemPages.get(before);
+    if (location) savedItemPages.set(items, location);
+  }
+
+  function mergeSavedTurn(before, update) {
+    const merged = mergeTurn(before, update);
+    keepSavedPage(before?.items, merged.items);
+    return merged;
+  }
+
   function loadedSearchTurn({ turnId, turnCursor }) {
     const matches = turn => turn?.id === turnId && (state.thread?.historyMode !== "legacy" ||
       (turnCursor && searchTurnCursor(turn) === turnCursor));
@@ -10225,8 +10236,7 @@ export function createAgentClient({
       )
         return turn;
       const items = turn.items.map((item) => replacements.get(item) ?? item);
-      const location = savedItemPages.get(turn.items);
-      if (location) savedItemPages.set(items, location);
+      keepSavedPage(turn.items, items);
       return { ...turn, items };
     }
     state.turns = state.turns.map(replace);
@@ -10890,8 +10900,7 @@ export function createAgentClient({
   function safeTurnWithQuestions(turn, observedTurnId) {
     if (!turn.items?.some(isQuestionOutput)) return turn;
     const items = turn.items.map((item) => safeQuestionItem(item, observedTurnId));
-    const location = savedItemPages.get(turn.items);
-    if (location) savedItemPages.set(items, location);
+    keepSavedPage(turn.items, items);
     return { ...turn, items };
   }
 
@@ -11612,7 +11621,7 @@ export function createAgentClient({
           prior && prior.status !== "inProgress") {
         state.turns = markLegacyAttempts([...state.turns, turn], legacySearchAnchors);
       } else {
-        state.turns = replaceById(state.turns, mergeTurn(prior, turn));
+        state.turns = replaceById(state.turns, mergeSavedTurn(prior, turn));
       }
       if (state.historyTurn?.id === turn.id) {
         const anchor = searchTurnCursor(state.historyTurn);
@@ -11702,6 +11711,7 @@ export function createAgentClient({
         ? positions.get(item.id)?.last ?? -1
         : turn.items.findLastIndex((old) => old.id === item.id);
       const items = replaceAt(turn.items, itemIndex, item);
+      keepSavedPage(turn.items, items);
       if (positions) {
         // Only the new snapshot can reuse the index after an append.
         streamedItemPositions.delete(turn.items);
