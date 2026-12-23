@@ -1635,6 +1635,7 @@ export function createAgentClient({
   const state = {
     connection: "disconnected",
     restartWaiting: "",
+    daemonDrain: null,
     runtimeBuilds: null,
     get movingQueue() {
       return Boolean(queueMove && queueMove.id === state.selectedId);
@@ -1836,6 +1837,7 @@ export function createAgentClient({
   const receiptReads = new Map();
   let frozenReceipt = false;
   let drainingPeer = null;
+  let daemonDrainSupported = false;
   let canCheckDrainWriter = false;
   let drainQueueVisit = null;
   let writerRetry = null;
@@ -11115,7 +11117,54 @@ export function createAgentClient({
     }
   }
 
+  function setDaemonDrain(draining, id = null, canForce = false) {
+    const previous = state.daemonDrain;
+    if (draining) {
+      if (drainingPeer !== socket || previous?.id !== id) {
+        state.daemonDrain = { id, canForce };
+        if (id && previous?.id === id && previous.force === "accepted")
+          state.daemonDrain.force = "accepted";
+      } else {
+        if (previous.canForce === canForce) return;
+        previous.canForce = canForce;
+      }
+      drainingPeer = socket;
+    } else {
+      if (!previous) return;
+      state.daemonDrain = null;
+      drainingPeer = null;
+      canCheckDrainWriter = false;
+      drainQueueVisit = null;
+    }
+    changed();
+  }
+
+  async function forceDaemonRestart(drain) {
+    if (!daemonDrainSupported || !drain?.canForce || drain !== state.daemonDrain ||
+        drain.force || drainingPeer !== socket || socket?.readyState !== 1) return;
+    const peer = socket;
+    drain.force = "sending";
+    drain.error = "";
+    changed();
+    try {
+      const result = await request("web/daemon/forceRestart", { drainId: drain.id });
+      if (result?.accepted !== true) throw new Error("The daemon did not confirm the restart.");
+      drain.force = "accepted";
+    } catch (error) {
+      drain.force = "";
+      drain.error = error.message || "The daemon did not confirm the restart.";
+    }
+    if (peer === socket && drain === state.daemonDrain) changed();
+  }
+
   function notify(method, p, local = false) {
+    if (method === "web/daemon/drainState") {
+      if (daemonDrainSupported && typeof p.draining === "boolean") {
+        const id = typeof p.drainId === "string" && p.drainId.trim() ? p.drainId : null;
+        setDaemonDrain(p.draining, id, Boolean(id) && p.canForce === true);
+      }
+      return;
+    }
     if (method === "web/restart/check" || method === "web/restart/close") {
       if (socket?.readyState !== 1 || !Number.isInteger(p.round)) return;
       const check = method === "web/restart/check";
@@ -11939,10 +11988,7 @@ export function createAgentClient({
       if (message.error) {
         if (serverDraining(message.error)) {
           canCheckDrainWriter ||= message.error.data?.queueDuringDrain === true;
-          if (drainingPeer !== socket) {
-            drainingPeer = socket;
-            changed();
-          }
+          if (drainingPeer !== socket) setDaemonDrain(true);
         }
         waiter.reject(
           Object.assign(new Error(message.error.message), {
@@ -11968,6 +12014,12 @@ export function createAgentClient({
 
   function disconnected(peer) {
     if (peer !== socket) return;
+    daemonDrainSupported = false;
+    const drain = state.daemonDrain;
+    state.daemonDrain = drain?.force ? {
+      id: drain.id, canForce: false,
+      force: drain.force === "sending" ? "unconfirmed" : drain.force,
+    } : null;
     drainingPeer = null;
     canCheckDrainWriter = false;
     drainQueueVisit = null;
@@ -12111,10 +12163,12 @@ export function createAgentClient({
           webArchivePreview: true,
           webTurnLocation: true,
           webSideLinkOpen: true,
+          webDaemonDrain: true,
           webModelLaunchDefaults: true,
           webIdleRestart: true,
-        });
+        }, result => { daemonDrainSupported = result?.webDaemonDrain === true; });
         if (peer !== socket) return;
+        if (!daemonDrainSupported && drainingPeer !== socket) state.daemonDrain = null;
         // Earlier daemons silently ignore these request filters.
         catalogMessageExcerptsSupported = initialized?.webCatalogMessageExcerpts === true;
         catalogItemPageSupported = initialized?.webCatalogItemPage === true;
@@ -12701,6 +12755,7 @@ export function createAgentClient({
   return {
     state,
     recheckRestart,
+    forceDaemonRestart,
     sessionVisit,
     resolveThreadLink,
     watchFilePreview,
