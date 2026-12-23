@@ -85,6 +85,60 @@ fn side_operations_require_the_confirmed_main_or_its_verified_child() -> anyhow:
 }
 
 #[test]
+fn saved_history_can_request_a_scoped_side_roster_without_a_writer() -> anyhow::Result<()> {
+    let parent = ThreadId::new();
+    let mut tab = BrowserTab {
+        home: Some("/test".into()),
+        ..Default::default()
+    };
+    let send = |tab: &mut BrowserTab, method: &str, params: Value| {
+        client_message(
+            &json!({"id":3,"method":method,"params":params}).to_string(),
+            tab,
+            "/test",
+        )
+    };
+    send(&mut tab, "thread/resume", json!({"threadId":parent})).map_err(anyhow::Error::msg)?;
+    forward_daemon(
+        r#"{"id":3,"error":{"code":-32600,"message":"Server is draining; retry after reconnecting"}}"#,
+        &mut tab,
+    );
+    send(
+        &mut tab,
+        "thread/read",
+        json!({"threadId":parent,"includeTurns":false}),
+    )
+    .map_err(anyhow::Error::msg)?;
+    forward_daemon(
+        &json!({"id":3,"result":{"thread":{"id":parent,"cwd":"/test","ephemeral":false}}})
+            .to_string(),
+        &mut tab,
+    );
+    assert!(
+        matches!(send(&mut tab, "web/sideConversation/list", json!({"threadId":parent})),
+        Ok(Some(BrowserRequest::Side(_, Request::Read(Read::List, seen), _))) if seen == parent)
+    );
+    assert!(
+        send(
+            &mut tab,
+            "web/sideConversation/open",
+            json!({"threadId":parent,"mode":"new"})
+        )
+        .is_err()
+    );
+    forward_daemon(r#"{"method":"account/updated","params":{}}"#, &mut tab);
+    assert!(
+        send(
+            &mut tab,
+            "web/sideConversation/list",
+            json!({"threadId":parent})
+        )
+        .is_err()
+    );
+    Ok(())
+}
+
+#[test]
 fn side_reads_require_a_current_account_attachment_but_allow_read_only_parents()
 -> anyhow::Result<()> {
     let parent = ThreadId::new();
