@@ -1750,6 +1750,8 @@ export function createAgentClient({
   let visible = THREAD_PAGE;
   let catalogCreationOrder = null;
   let listing, catalogPeer, sessionBatch;
+  // Loaded attached sessions stay out of the main catalog.
+  let attachedReadUntil = new Map();
   let catalogAgents;
   const projectNames = new Map();
   let projectLookup, projectListing;
@@ -7049,6 +7051,15 @@ export function createAgentClient({
           if (stored.has(id) && fresh.has(id))
             candidates.set(id, stored.get(id));
         const missing = loaded.filter((id) => !fresh.has(id));
+        const attachedUntil = new Map();
+        if (recentOnly && attachedReadUntil.size) {
+          const now = Date.now();
+          for (const id of missing) {
+            const until = attachedReadUntil.get(id);
+            if (now < until && until <= now + CATALOG_PAGE_TTL_MS) attachedUntil.set(id, until);
+          }
+        }
+        attachedReadUntil = attachedUntil;
         const ownerChanged = batch.account > 0;
         const listed = new Set(stored.keys());
         if (tryCombinedCatalog || ownerChanged || missing.length > METADATA_READ_CONCURRENCY) {
@@ -7084,7 +7095,7 @@ export function createAgentClient({
         // A first connection can also inherit loaded sessions from a different owner.
         const excluded = new Set();
         if (!ownerChanged && verifyLoadedMembership) {
-          const unknown = missing.filter((id) => !listed.has(id));
+          const unknown = missing.filter((id) => !listed.has(id) && !attachedUntil.has(id));
           for (
             let offset = 0;
             offset < unknown.length;
@@ -7103,6 +7114,7 @@ export function createAgentClient({
           (id) =>
             !fresh.has(id) &&
             !excluded.has(id) &&
+            (!attachedUntil.has(id) || listed.has(id)) &&
             (!ownerChanged || listed.has(id)),
         );
         for (
@@ -7111,14 +7123,16 @@ export function createAgentClient({
           offset += METADATA_READ_CONCURRENCY
         ) {
           if (!currentListing()) return;
-          const reads = await Promise.allSettled(
-            unresolved
-              .slice(offset, offset + METADATA_READ_CONCURRENCY)
-              .map((threadId) => readThread(threadId)),
-          );
-          for (const read of reads)
+          const ids = unresolved.slice(offset, offset + METADATA_READ_CONCURRENCY);
+          const reads = await Promise.allSettled(ids.map(readThread));
+          for (const [i, read] of reads.entries())
             if (read.status === "fulfilled") {
               const { thread, readState } = read.value;
+              const parent = thread.attachedToThreadId;
+              if (thread.id === ids[i] && parent && parent === exactSessionId(parent) &&
+                  parent !== thread.id && !thread.ephemeral)
+                attachedUntil.set(thread.id, Date.now() + CATALOG_PAGE_TTL_MS);
+              else attachedUntil.delete(ids[i]);
               candidates.set(thread.id, {
                 ...thread,
                 readState: readReceipt(readState),
@@ -11001,6 +11015,7 @@ export function createAgentClient({
       previousAttachedId = unavailableParent = null;
       cancelOriginLookup();
       catalogAccount++;
+      attachedReadUntil = new Map();
       drainQueueVisit = null;
       stopWriterRetry();
       state.waitingForResponse = false;
@@ -11086,6 +11101,9 @@ export function createAgentClient({
       return;
     }
     const id = p.threadId;
+    if (method === "thread/closed" || method === "thread/unarchived" || method === "thread/deleted")
+      attachedReadUntil.delete(id);
+    if (method === "thread/started") attachedReadUntil.delete(p.thread?.id);
     recentSideEvent(method, p);
     if (id && method === "serverRequest/resolved") onRequestResolved?.(id, p.requestId);
     if (id && (method === "thread/archived" || method === "thread/deleted")) {
@@ -11789,6 +11807,7 @@ export function createAgentClient({
     legacySearchUnavailable = false;
     projectListing = null;
     confirmedCatalogIds = null;
+    attachedReadUntil = new Map();
     clearCatalogSearch(false);
     filterPage = newFilterPage(filterPage.ids);
     state.hostResources = null;
