@@ -221,8 +221,9 @@ impl PidBackend {
             {
                 let cooperative = restart
                     && matches!(self.command_kind, PidCommandKind::AppServer { .. })
-                    && crate::client::supports_cooperative_restart(self.socket_path()?.as_path())
-                        .await;
+                    && crate::client::probe(self.socket_path()?.as_path())
+                        .await
+                        .is_ok_and(|info| info.cooperative_restart);
                 if !self.record_is_active(&record).await? {
                     continue;
                 }

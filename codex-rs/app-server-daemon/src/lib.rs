@@ -1354,6 +1354,7 @@ mod tests {
     #[test]
     fn restart_decision_preserves_forced_refreshes() {
         let current_info = ProbeInfo {
+            cooperative_restart: false,
             app_server_version: "0.1.0".to_string(),
         };
 
