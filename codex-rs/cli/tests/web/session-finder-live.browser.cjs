@@ -2,6 +2,37 @@ const assert = require("node:assert/strict");
 const { chromium, webkit } = require("playwright");
 const { fixture, origin } = require("./row-actions.browser.cjs");
 
+async function verifySavedResultRename(browser) {
+  const page = await browser.newPage();
+  try {
+    const listed = { id: "a2000000-0000-4000-8000-000000000001", name: "Project", source: "cli",
+      cwd: "/project", updatedAt: 10, status: { type: "idle" }, historyMode: "paginated" };
+    const saved = { ...listed, id: "a2000000-0000-4000-8000-000000000002", name: "Distant coast" };
+    let socket;
+    await fixture([listed.id], ({ peer, id, method, params }) => {
+      socket = peer;
+      const send = data => peer.send(JSON.stringify({ id, result: { data, nextCursor: null } }));
+      if (method === "initialize") peer.send(JSON.stringify({ id, result: { userAgent: "codex/0.177.0" } }));
+      else if (method === "thread/list") send(params.sectionId || params.sourceKinds.length ? [] : [listed]);
+      else if (method === "thread/search") send([{ thread: saved, snippet: "Notes from the coast." }]);
+      else return false;
+      return true;
+    })(page);
+    await page.goto(origin + "/#token=test");
+    await page.locator(`#session-entry-${listed.id}`).waitFor();
+    assert.equal(await page.locator(`#session-entry-${saved.id}`).count(), 0);
+    await page.locator("#switch-session").click();
+    await page.locator("#navigator-search").fill("coast");
+    const title = page.locator(`#navigator-session-${saved.id} strong`);
+    await title.filter({ hasText: "Distant coast" }).waitFor();
+    socket.send(JSON.stringify({ method: "thread/name/updated",
+      params: { threadId: saved.id, threadName: "Renamed coast" } }));
+    await title.filter({ hasText: "Renamed coast" }).waitFor({ timeout: 2000 });
+  } finally {
+    await page.close();
+  }
+}
+
 async function verify(browser, phone) {
   const viewer = await browser.newPage({
     viewport: { width: phone ? 320 : 1280, height: 800 },
@@ -296,6 +327,7 @@ async function verify(browser, phone) {
     process.argv.includes("--webkit") ? webkit : chromium
   ).launch();
   try {
+    await verifySavedResultRename(browser);
     for (const phone of [false, true]) {
       try {
         await verify(browser, phone);
