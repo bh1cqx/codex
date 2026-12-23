@@ -6137,6 +6137,8 @@ function reconcile(container, entries) {
   renderedLists.set(container, remaining);
   return structureChanged;
 }
+// Reuse rendered operation ages until their minute or hour changes.
+let catalogOperationsFrom = -Infinity, catalogOperationsUntil = Infinity;
 function catalogOperation(thread, status, selectedTool) {
   if (status !== "working" || state.connection !== "connected") return null;
   let turn = thread.latestTurn,
@@ -6156,14 +6158,22 @@ function catalogOperation(thread, status, selectedTool) {
     text = check.label;
   }
   const now = Date.now();
-  const start = turn.startedAt,
-    valid = Number.isFinite(start) && start > 0 && start * 1000 <= now;
-  if (!valid) return text;
-  const when = new Date(start * 1000);
+  const start = turn.startedAt;
+  if (!Number.isFinite(start) || start <= 0) return text;
+  const at = start * 1000;
+  if (at > now) {
+    catalogOperationsUntil = Math.min(catalogOperationsUntil, at);
+    return text;
+  }
+  const when = new Date(at);
   const today = new Date(now);
   if (when.toDateString() !== today.toDateString())
     return `${text} · turn started ${localTimeLabel(when, today)}`;
-  const minutes = Math.floor((now / 1000 - start) / 60);
+  const minutes = Math.floor((now - at) / 60_000);
+  const unit = minutes < 60 ? 60_000 : 3_600_000;
+  const since = at + Math.floor((now - at) / unit) * unit;
+  catalogOperationsFrom = Math.max(catalogOperationsFrom, since);
+  catalogOperationsUntil = Math.min(catalogOperationsUntil, since + unit);
   const age =
     minutes < 1
       ? "just now"
@@ -8602,13 +8612,17 @@ function renderCatalog(calendarChanged = false) {
     state.catalogAccount,
     state.catalogMetadataRevision,
   ]);
+  const now = Date.now();
   if (
     catalogThreads === threads &&
+    now >= catalogOperationsFrom && now < catalogOperationsUntil &&
     catalogOptions === options &&
     catalogColors === colors &&
     catalogRecentSideChats === state.recentSideChats
   )
     return;
+  catalogOperationsFrom = -Infinity;
+  catalogOperationsUntil = Infinity;
   const list = $("session-list");
   if (catalogOwner !== undefined && catalogOwner !== state.catalogAccount) {
     const ownedFocus =
