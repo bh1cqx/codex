@@ -707,6 +707,10 @@ static HTML_ASSETS: LazyLock<[StaticAsset; 4]> = LazyLock::new(|| {
         })
         .collect::<String>();
     let html = INDEX_HTML
+        .replace(
+            r#"<script src="/boot.js"></script>"#,
+            &format!("<script>{BOOT_SCRIPT}</script>"),
+        )
         .replace("__CODEX_PINNED_SECTION_ID__", PINNED_THREAD_SECTION_ID)
         .replace("__CODEX_WEB_REVISION__", &UI_REVISION)
         .replace(
@@ -714,9 +718,9 @@ static HTML_ASSETS: LazyLock<[StaticAsset; 4]> = LazyLock::new(|| {
             &format!(r#"href="{}""#, ASSET_MANIFEST.urls["/style.css"]),
         )
         .replace(
-            r#"<script type="module" src="/app.js"></script>"#,
+            r#"<script id="browser-app" type="module" src="/app.js"></script>"#,
             &format!(
-                r#"<script>{BOOT_SCRIPT}</script><script type="importmap">{}</script><script id="browser-app" type="module" src="{}"></script>{preloads}"#,
+                r#"<script type="importmap">{}</script><script id="browser-app" type="module" src="{}"></script>{preloads}"#,
                 ASSET_MANIFEST.import_map, ASSET_MANIFEST.urls["/app.js"]
             ),
         );
