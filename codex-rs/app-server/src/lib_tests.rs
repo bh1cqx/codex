@@ -28,6 +28,7 @@ fn shutdown_waits_for_admitted_requests_but_force_remains_available() {
         connection_count,
         running_turn_count,
         &admission,
+        /*managed_daemon*/ true,
     );
     assert!(matches!(
         shutdown.update(running_turn_count, *active.borrow(), connection_count),
@@ -38,6 +39,7 @@ fn shutdown_waits_for_admitted_requests_but_force_remains_available() {
         connection_count,
         running_turn_count,
         &admission,
+        /*managed_daemon*/ true,
     );
     assert!(shutdown.forced());
     assert!(matches!(
