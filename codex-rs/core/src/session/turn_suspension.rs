@@ -1,3 +1,5 @@
+use super::TurnContext;
+use super::daemon_recovery::RecordedTurnInput;
 use super::handlers;
 use super::input_queue::PendingInputInFlight;
 use super::session::Session;
@@ -14,12 +16,33 @@ use codex_protocol::turn_input::SuspendTurnOutcome;
 use std::sync::Arc;
 use tracing::warn;
 
-pub(super) async fn suspend_turn_and_shutdown(
+pub(super) async fn handle_request(
     session: &Arc<Session>,
     submission_id: String,
+    checkpoint: Option<&Arc<TurnContext>>,
+    reply: tokio::sync::oneshot::Sender<CodexResult<SuspendTurnOutcome>>,
+) -> bool {
+    let result = suspend_turn_and_shutdown(session, submission_id, checkpoint).await;
+    let stopped = matches!(&result, Ok(SuspendTurnOutcome::Suspended { .. }));
+    let _ = reply.send(result);
+    stopped
+}
+
+async fn suspend_turn_and_shutdown(
+    session: &Arc<Session>,
+    submission_id: String,
+    checkpoint: Option<&Arc<TurnContext>>,
 ) -> CodexResult<SuspendTurnOutcome> {
     let runtime = &session.services.local_agent_runtime;
-    // Only the hosted root can defer. Tree suspension already fenced its members.
+    if let Some(context) = checkpoint
+        && (session.has_state_requiring_resident_runtime().await
+            || context.permission_profile()
+                != session.configured_snapshot().await.permission_profile
+            || session.has_outstanding_durable_sleep())
+    {
+        return Ok(SuspendTurnOutcome::UnsupportedTask);
+    }
+    // Tree suspension already fenced its hosted members before reaching this handler.
     let hosted_root = |running: &RunningTurn| {
         running
             .turn_context
@@ -29,6 +52,24 @@ pub(super) async fn suspend_turn_and_shutdown(
             && runtime.suspension_root().is_none()
     };
     let ready = |running: &RunningTurn| {
+        if let Some(context) = checkpoint {
+            return Arc::ptr_eq(context, &running.turn_context)
+                && running.is_recovery_candidate()
+                && running.pending_input.is_empty()
+                && !session.input_queue.has_pending_mailbox_items()
+                && !context
+                    .retained_prompts
+                    .get()
+                    .is_some_and(|hold| *hold.subscribe().borrow())
+                && context
+                    .extension_data
+                    .get::<PendingInputInFlight>()
+                    .is_none()
+                && context
+                    .extension_data
+                    .get::<RecordedTurnInput>()
+                    .is_some_and(|recorded| recorded.matches_environment(session));
+        }
         if !hosted_root(running) {
             return running.kind == TurnKind::Regular;
         }
@@ -73,6 +114,9 @@ pub(super) async fn suspend_turn_and_shutdown(
                 .as_ref()
                 .is_some_and(|context| !Arc::ptr_eq(&running.turn_context, context))
         {
+            return Ok(SuspendTurnOutcome::UnsupportedTask);
+        }
+        if checkpoint.is_some() && !runtime.fence_for_daemon_restart() {
             return Ok(SuspendTurnOutcome::UnsupportedTask);
         }
         let turn = active.take().and_then(ActiveTurn::detach).ok_or_else(|| {
@@ -156,7 +200,7 @@ pub(super) async fn stop_tree_member(session: &Arc<Session>) -> bool {
                     .get_agent_path()
                     .is_some())
     {
-        match suspend_turn_and_shutdown(session, submission_id.clone()).await {
+        match suspend_turn_and_shutdown(session, submission_id.clone(), None).await {
             Ok(SuspendTurnOutcome::Suspended { turn_id }) => {
                 runtime.record_suspended_turn(session.thread_id, turn_id);
                 return true;
