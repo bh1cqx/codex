@@ -87,6 +87,7 @@ async function check(browser, { width, height, touch, popout }) {
       await hit(page.locator("#thread-actions"));
       await hit(page.getByRole("menuitem", { name: "Terminal", exact: true }));
     } else await chat.press("Control+Backquote");
+    await expect(page.locator("#conversation")).toHaveCSS("overflow-y", "auto");
     await expect(rows(1)).toContainText(token);
     await expect(add).toBeHidden();
     await field(1).focus();
@@ -237,6 +238,7 @@ async function check(browser, { width, height, touch, popout }) {
     }
     await hit(panel.locator("#terminal-maximize"));
     await expect(panel).toHaveAttribute("data-maximized", "");
+    await expect(page.locator("#workspace")).toHaveCSS("visibility", "hidden");
     await search(secondLine);
     await expect(panel.locator(".terminal-toolbar #terminal-add-draft")).toBeVisible();
     await hit(add);
@@ -244,6 +246,7 @@ async function check(browser, { width, height, touch, popout }) {
     await expect(chat).toHaveValue(expected);
     await expect(chat).toBeFocused();
     await expect(panel).not.toHaveAttribute("data-maximized");
+    await expect(page.locator("#workspace")).toHaveCSS("visibility", "visible");
     await expect(page.locator("#attachments")).toContainText("sample.png");
     assert.deepEqual(await page.evaluate(() => window.clipboardCalls), []);
     assert.deepEqual(modelRequests, []);
