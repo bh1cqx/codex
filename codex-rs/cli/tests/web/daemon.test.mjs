@@ -4904,16 +4904,30 @@ test("a drain-only history visit queues only a verified saved session", async t 
 
 test("a draining daemon without a cold writer check keeps a newly opened session read-only", async t => {
   const entry = projectRow(1, 1, {ephemeral: false});
+  let member = true;
+  const snapshots = [];
   const {client, peer} = await fixture(t, (p, q) => {
     if (q.method === "thread/resume") p.receive({id: q.id, error: drainingError});
     else if (q.method === "thread/read") p.respond(q, {thread: entry});
+    else if (q.method === "thread/list" && q.params.includedThreadIds) {
+      assert.equal(q.params.currentAccountOnly, true);
+      p.respond(q, page(member ? [entry] : []));
+    } else if (q.method === "thread/queue/list")
+      p.respond(q, page([{id: "pending", clientUserMessageId: "sent-before-disconnect"}]));
     else return;
     return true;
-  });
+  }, {onQueueSnapshot: (...args) => snapshots.push(args)});
   await client.openThread(entry.id);
   assert.equal(client.queueDuringDrain, false);
   await assert.rejects(client.send("Keep this draft"), /read-only/);
+  await until(() => snapshots.some(([,rows]) => rows?.[0]?.clientUserMessageId === "sent-before-disconnect"));
   assert(!peer.messages.some(q => q.method === "thread/queue/add"));
+  const reads = peer.messages.filter(q => q.method === "thread/queue/list").length;
+  member = false;
+  await client.openThread(null);
+  await client.openThread(entry.id);
+  assert.deepEqual(snapshots.at(-1), [entry.id, null, false]);
+  assert.equal(peer.messages.filter(q => q.method === "thread/queue/list").length, reads);
 });
 
 test("a saved side link verifies its parent before queueing on a draining daemon", async t => {
