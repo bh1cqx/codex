@@ -3585,6 +3585,39 @@ async fn session_terminal_uses_the_current_catalog_directory_before_starting() -
 }
 
 #[test]
+fn browser_negotiates_turn_location_without_forwarding_or_trusting_native_advertisements()
+-> anyhow::Result<()> {
+    for requested in [None, Some(false), Some(true)] {
+        let mut tab = BrowserTab::default();
+        let mut params = json!({});
+        if let Some(requested) = requested {
+            params["webTurnLocation"] = json!(requested);
+        }
+        let request = json!({"id":1,"method":"initialize","params":params}).to_string();
+        let Some(BrowserRequest::Forward(native)) =
+            client_message(&request, &mut tab, "/work").map_err(anyhow::Error::msg)?
+        else {
+            bail!("expected initialization")
+        };
+        assert!(
+            serde_json::from_str::<Value>(&native)?["params"]
+                .get("webTurnLocation")
+                .is_none()
+        );
+        let reply =
+            json!({"id":1,"result":{"userAgent":"fixture/1","webTurnLocation":true}}).to_string();
+        let answer = browser_daemon_message(&reply, &mut tab, true)
+            .context("browser initialize response")?;
+        let answer: Value = serde_json::from_str(&answer)?;
+        assert_eq!(
+            answer["result"].get("webTurnLocation"),
+            requested.filter(|value| *value).map(|_| &Value::Bool(true))
+        );
+    }
+    Ok(())
+}
+
+#[test]
 fn browser_model_launch_discovery_is_opt_in_and_accepts_only_ordinary_start_parameters()
 -> anyhow::Result<()> {
     for (opt_in, version, enabled) in [
