@@ -3394,12 +3394,13 @@ impl ThreadRequestProcessor {
         }
         let cwd_filters = normalize_thread_cwd_filters(cwd, "thread/list")?;
         if include_attached_threads
+            && included_thread_ids.is_none()
             && search_term
                 .as_ref()
                 .is_none_or(|term| term.trim().is_empty())
         {
             return Err(invalid_request(
-                "includeAttachedThreads requires a non-empty searchTerm",
+                "includeAttachedThreads requires a non-empty searchTerm or includedThreadIds",
             ));
         }
         let relation_filter = match (parent_thread_id, ancestor_thread_id, attached_to_thread_id) {
