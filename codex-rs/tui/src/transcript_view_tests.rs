@@ -2093,9 +2093,9 @@ fn tool_groups_expand_independently_inside_a_completed_turn() {
     assert!(turn_screen(&mut paged, split).contains("Checking stderr."));
     paged.preloaded_cloud = true;
     insta::assert_snapshot!(turn_screen(&mut paged, split).trim(), @r"
-    • The path is valid.
+    ▌ The path is valid.
 
-    • The fixture is missing.
+    ▌ The fixture is missing.
     ");
     assert!(paged.begin_select_mode(split));
     assert!(!paged.needs_history(split));
