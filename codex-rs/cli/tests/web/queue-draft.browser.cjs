@@ -573,6 +573,58 @@ async function run(browser, mobile) {
     await ctx.close();
   }
 }
+async function queueDuringRestart(browser) {
+  const page = await browser.newPage();
+  try {
+    const thread = { id: first, name: "Project", source: "cli", cwd: "/project", ephemeral: false,
+      updatedAt: 10, status: {type: "idle"}, historyMode: "paginated", canAcceptDirectInput: true };
+    const rows = [], starts = [];
+    await fixture([first], ({peer, id, method, params}) => {
+      const reply = result => peer.send(JSON.stringify({id, result}));
+      const reject = error => peer.send(JSON.stringify({id, error}));
+      if (method === "thread/resume" && !starts.length)
+        reply({thread, initialTurnsPage: {data: [], nextCursor: null}});
+      else if (method === "thread/resume" || method === "turn/start") {
+        if (method === "turn/start") starts.push(params);
+        reject({code: -32600, message: "Server is draining; retry after reconnecting", data: {reason: "serverShuttingDown", queueDuringDrain: true}});
+      } else if (method === "thread/read") reply({thread});
+      else if (method === "thread/list" && params.includedThreadIds)
+        reply({data: params.currentAccountOnly && !params.archived ? [thread] : [], nextCursor: null});
+      else if (method === "thread/queue/list") reply({data: rows, nextCursor: null});
+      else if (method === "thread/queue/add") {
+        if (params.input[0].text === "Keep this draft") reject({code: -32000, message: "Queue storage unavailable"});
+        else {
+          const queuedSubmission = {...params, id: "queued-" + rows.length};
+          rows.push(queuedSubmission);
+          reply({queuedSubmission});
+        }
+      } else return false;
+      return true;
+    })(page);
+    await page.goto(origin + "/?thread=" + first + "#token=test");
+    const draft = page.locator("#message:enabled"), send = page.locator("#send");
+    await draft.fill("Continue after restart");
+    await send.click();
+    await send.filter({hasText: "Queue"}).waitFor();
+    await page.locator("#queued-count").filter({hasText: "Queued (1)"}).waitFor();
+    assert.equal(starts.length, 1);
+    assert.equal(starts[0].clientUserMessageId, rows[0].clientUserMessageId);
+    await page.reload();
+    await send.filter({hasText: "Queue"}).waitFor();
+    await draft.fill("Keep this draft");
+    await draft.press("Control+Enter");
+    await page.locator("#notice").filter({hasText: "Queue storage unavailable"}).waitFor();
+    assert.equal(await draft.inputValue(), "Keep this draft");
+    await draft.fill("A second task");
+    await draft.press("Control+Enter");
+    await page.locator("#queued-count").filter({hasText: "Queued (2)"}).waitFor();
+    assert.equal(starts.length, 1);
+    assert.deepEqual(rows.map(row => row.input[0].text), ["Continue after restart", "A second task"]);
+  } finally {
+    await page.close();
+  }
+}
+
 (async () => {
   const browser = process.argv.includes("--webkit")
     ? await webkit.launch()
@@ -580,6 +632,7 @@ async function run(browser, mobile) {
         executablePath: process.env.CHROMIUM_EXECUTABLE_PATH,
       });
   try {
+    await queueDuringRestart(browser);
     for (const mobile of [false, true]) await run(browser, mobile);
   } finally {
     await browser.close();
