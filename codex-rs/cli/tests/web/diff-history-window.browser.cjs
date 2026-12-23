@@ -18,7 +18,7 @@ async function verify(browser, selectedFile, pickLine = true) {
       let text = await fs.readFile(path.join(assets, name), "utf8");
       if (name === "index.html")
         text = text.replace(
-          '<script type="module" src="/app.js"></script>',
+          '<script id="browser-app" type="module" src="/app.js"></script>',
           "",
         );
       await req.fulfill({
