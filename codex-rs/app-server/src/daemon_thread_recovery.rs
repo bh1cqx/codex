@@ -10,7 +10,7 @@ use codex_app_server_transport::daemon_recovery;
 pub(crate) async fn snapshot(
     path: PathBuf,
     saved: daemon_recovery::RecoverySnapshot,
-) -> io::Result<()> {
+) -> io::Result<daemon_recovery::RecoverySnapshot> {
     // A forced exit must not wait for file I/O in Tokio's blocking pool.
     let (result_tx, result_rx) = tokio::sync::oneshot::channel();
     std::thread::Builder::new()
@@ -23,7 +23,7 @@ pub(crate) async fn snapshot(
             {
                 tracing::warn!("failed to clear stale daemon recovery file: {err}");
             }
-            let _ = result_tx.send(result);
+            let _ = result_tx.send(result.map(|()| saved));
         })?;
     result_rx.await.map_err(io::Error::other)?
 }
