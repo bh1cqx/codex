@@ -15,6 +15,10 @@ use tokio::sync::oneshot;
 pub(crate) enum SubmissionOp {
     AttachEnvironment(Box<super::environment_attach::EnvironmentAttach>),
     Protocol(Box<Op>),
+    PauseForDaemonRestart {
+        context: std::sync::Arc<super::TurnContext>,
+        reply: oneshot::Sender<CodexResult<codex_protocol::turn_input::SuspendTurnOutcome>>,
+    },
     Answer(Box<super::prompts::QueuedAnswer>),
     StopWorker(oneshot::Sender<std::sync::Arc<super::worker_stop::WorkerSlots>>),
     TurnInput {
@@ -35,6 +39,7 @@ impl SubmissionOp {
         match self {
             Self::Protocol(op) => Some(op),
             Self::TurnInput { .. }
+            | Self::PauseForDaemonRestart { .. }
             | Self::StopWorker(_)
             | Self::Answer(_)
             | Self::AttachEnvironment(_) => None,
@@ -44,6 +49,7 @@ impl SubmissionOp {
     pub(super) fn kind(&self) -> &'static str {
         match self {
             Self::Protocol(op) => op.kind(),
+            Self::PauseForDaemonRestart { .. } => "pause_for_daemon_restart",
             Self::Answer(reply) => reply.kind(),
             Self::TurnInput { .. } => "turn_input",
             Self::StopWorker(_) => "stop_worker",
@@ -56,6 +62,7 @@ impl std::fmt::Debug for SubmissionOp {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Protocol(op) => std::fmt::Debug::fmt(op, f),
+            Self::PauseForDaemonRestart { .. } => f.write_str("PauseForDaemonRestart"),
             Self::Answer(_) => f.write_str("Answer"),
             Self::StopWorker(_) => f.write_str("StopWorker"),
             Self::AttachEnvironment(_) => f.write_str("AttachEnvironment"),

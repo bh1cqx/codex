@@ -73,6 +73,15 @@ impl ReconnectableSession {
 }
 
 impl CodeModeSession for ReconnectableSession {
+    fn may_release(&self) -> CodeModeSessionResultFuture<'_, bool> {
+        Box::pin(async {
+            let Some(binding) = self.inner.binding() else {
+                return Ok(false);
+            };
+            binding.session.may_release().await
+        })
+    }
+
     fn output_truncation(&self) -> CodeModeOutputTruncation {
         self.inner
             .output_truncation
