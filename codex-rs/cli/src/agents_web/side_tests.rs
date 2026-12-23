@@ -906,7 +906,9 @@ async fn side_recent_ranks_verified_children_and_skips_empty_legacy_parents() ->
             assert_eq!(loaded_lists, 1);
             assert_eq!(
                 scalar_owners.len(),
-                if !scalar_only {
+                if hint.is_some() {
+                    1
+                } else if !scalar_only {
                     0
                 } else if cfg!(target_os = "linux") && !stale_index {
                     1
