@@ -12149,19 +12149,49 @@ function turnOutline(query = "", outcome = "", earlier = []) {
     })
     .reverse();
 }
+let loadedMessageTexts;
+const excludedMessageText = ".byline, button:not(.followup-suggestion), input, textarea, [aria-hidden=true], [hidden], .code-header, .worktree-diff-link";
+function invalidateMessageTexts(records) {
+  if (!loadedMessageTexts) return;
+  for (const { target } of records) {
+    const element = target.nodeType === Node.ELEMENT_NODE ? target : target.parentElement;
+    const article = element?.closest("article.message");
+    if (article) loadedMessageTexts.delete(article);
+  }
+}
+const searchTextObserver = new MutationObserver(invalidateMessageTexts);
+$("navigator").addEventListener("close", () => {
+  searchTextObserver.disconnect();
+  loadedMessageTexts = undefined;
+});
 function loadedMessageText(turnId, itemId) {
   if (renderedThread !== state.selectedId) return;
   if (previousTurns !== state.turns || previousHistoryTurn !== state.historyTurn)
     renderHistory(false);
   const article = renderedLists.get($("messages"))?.get(`${turnId}/${itemId}`)?.node;
-  if (article?.matches("article.message") && article.dataset.turnId === turnId && article.dataset.itemId === itemId)
-    return messageSearchText(article);
+  if (!article?.matches("article.message") || article.dataset.turnId !== turnId || article.dataset.itemId !== itemId)
+    return;
+  if (!$("navigator").open) return messageSearchText(article);
+  if (article.closest(excludedMessageText)) return "";
+  // Visible text can change in place as a reply streams or a question is answered.
+  if (!loadedMessageTexts) {
+    loadedMessageTexts = new WeakMap();
+    searchTextObserver.observe($("messages"), {
+      subtree: true, childList: true, characterData: true,
+      attributeFilter: ["class", "hidden", "aria-hidden"],
+    });
+  } else invalidateMessageTexts(searchTextObserver.takeRecords());
+  let text = loadedMessageTexts.get(article);
+  if (text === undefined) {
+    text = messageSearchText(article);
+    loadedMessageTexts.set(article, text);
+  }
+  return text;
 }
 
 function messageSearchText(article, nodes, outline = false, savedUser = false) {
-  const excluded = ".byline, button:not(.followup-suggestion), input, textarea, [aria-hidden=true], [hidden], .code-header, .worktree-diff-link";
   const blockSelector = "p, li, blockquote, pre, td, th, dt, dd, h1, h2, h3, h4, h5, h6";
-  if (article.closest(excluded)) return "";
+  if (article.closest(excludedMessageText)) return "";
   const user = !outline && article.dataset.itemType === "userMessage";
   let text = "", previousBlock;
   function collect(parent, block) {
@@ -12179,7 +12209,7 @@ function messageSearchText(article, nodes, outline = false, savedUser = false) {
         nodes?.push({ node, start: text.length, offset, length: value.length });
         text += value;
         previousBlock = block;
-      } else if (node.nodeType === Node.ELEMENT_NODE && !node.matches(excluded)) {
+      } else if (node.nodeType === Node.ELEMENT_NODE && !node.matches(excludedMessageText)) {
         if (!user && node.tagName === "BR") text += "\n";
         else collect(node, node.matches(blockSelector) ? node : block);
       }
