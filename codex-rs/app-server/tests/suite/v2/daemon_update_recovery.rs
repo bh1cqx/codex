@@ -906,7 +906,7 @@ async fn managed_drain_waits_for_the_tool_then_continues_before_queued_input(
     })
     .await
     .context("shell tool did not start")?;
-    request_shutdown(&server, &socket).await?;
+    signal_server(&server, "-HUP")?;
     let snapshot = daemon_recovery_file_path(home.path());
     timeout(DEFAULT_READ_TIMEOUT, async {
         while !snapshot.is_file() {
@@ -1496,9 +1496,14 @@ pub(super) fn spawn_server(home: &Path, socket_path: &Path) -> Result<Child> {
 
 #[cfg(unix)]
 async fn request_shutdown(server: &Child, _socket_path: &Path) -> Result<()> {
+    signal_server(server, "-TERM")
+}
+
+#[cfg(unix)]
+fn signal_server(server: &Child, signal: &str) -> Result<()> {
     let pid = server.id().context("server pid")?;
     let status = StdCommand::new("kill")
-        .arg("-TERM")
+        .arg(signal)
         .arg(pid.to_string())
         .status()?;
     anyhow::ensure!(status.success(), "failed to signal server {pid}: {status}");
