@@ -2849,6 +2849,62 @@ fn mcp_output_deferral_items(thread_id: codex_protocol::ThreadId) -> Result<Vec<
 }
 
 #[tokio::test]
+async fn turn_location_returns_an_inclusive_cursor_for_the_selected_thread() -> Result<()> {
+    let server = create_mock_responses_server_repeating_assistant("Done").await;
+    let home = TempDir::new()?;
+    MockResponsesConfig::new(&server.uri()).write(home.path())?;
+    let id = codex_protocol::ThreadId::new();
+    let store = create_paginated_thread(home.path(), id).await?;
+    store
+        .append_items(AppendThreadItemsParams {
+            thread_id: id,
+            items: vec![
+                paginated_turn_started("one"),
+                paginated_turn_completed("one"),
+                paginated_turn_started("two"),
+                paginated_turn_completed("two"),
+                paginated_turn_started("three"),
+                paginated_turn_completed("three"),
+            ],
+        })
+        .await?;
+    let mut reader = TestAppServer::builder()
+        .with_codex_home(home.path())
+        .without_auto_env()
+        .build_initialized()
+        .await?;
+    for turn in ["two", "missing"] {
+        let req = reader
+            .send_request(
+                "thread/turns/locate",
+                Some(json!({"threadId":id, "turnId":turn})),
+            )
+            .await?;
+        let response: codex_app_server_protocol::ThreadTurnsLocateResponse =
+            timeout(DEFAULT_READ_TIMEOUT, reader.read_response(req)).await??;
+        if turn == "missing" {
+            assert_eq!(response.turn_cursor, None);
+            continue;
+        }
+        let cursor = response.turn_cursor.expect("existing turn has a cursor");
+        for direction in [SortDirection::Asc, SortDirection::Desc] {
+            let page = read_turns_page(
+                &mut reader,
+                id,
+                Some(cursor.clone()),
+                Some(1),
+                direction,
+                Some(TurnItemsView::Full),
+            )
+            .await?;
+            assert_eq!(page.data.len(), 1);
+            assert_eq!(page.data[0].turn.id, turn);
+        }
+    }
+    Ok(())
+}
+
+#[tokio::test]
 async fn thread_turns_list_ids_filters_final_status_and_keeps_empty_pages() -> Result<()> {
     let server = create_mock_responses_server_repeating_assistant("Done").await;
     let home = TempDir::new()?;

@@ -63,6 +63,8 @@ use codex_app_server_protocol::ThreadTurnsCountByStatusResponse;
 use codex_app_server_protocol::ThreadTurnsListIdsParams;
 use codex_app_server_protocol::ThreadTurnsListIdsResponse;
 use codex_app_server_protocol::ThreadTurnsListTurn;
+use codex_app_server_protocol::ThreadTurnsLocateParams;
+use codex_app_server_protocol::ThreadTurnsLocateResponse;
 use codex_config::types::WindowsSandboxModeToml;
 use codex_core::ExplicitSessionInstructions;
 use codex_extension_api::SessionIsolation;
@@ -1116,6 +1118,25 @@ impl ThreadRequestProcessor {
             .await
             .map(Some)
             .map_err(|_| internal_error("history projection worker failed"))
+    }
+
+    pub(crate) async fn thread_turns_locate(
+        &self,
+        params: ThreadTurnsLocateParams,
+    ) -> Result<Option<ClientResponsePayload>, JSONRPCErrorError> {
+        let thread_id = ThreadId::from_string(&params.thread_id)
+            .map_err(|err| invalid_request(format!("invalid thread id: {err}")))?;
+        if params.turn_id.trim().is_empty() {
+            return Err(invalid_params("turnId must not be empty"));
+        }
+        let store = self
+            .local_store()
+            .ok_or_else(|| unsupported_thread_store_operation("thread/turns/locate"))?;
+        let turn_cursor = store
+            .locate_turn_cursor(thread_id, &params.turn_id)
+            .await
+            .map_err(paginated_history_list_error)?;
+        Ok(Some(ThreadTurnsLocateResponse { turn_cursor }.into()))
     }
 
     pub(crate) async fn thread_turns_list_ids(

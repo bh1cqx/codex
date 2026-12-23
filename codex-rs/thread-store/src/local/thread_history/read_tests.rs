@@ -2829,6 +2829,21 @@ async fn lineage_reads_nested_forks() -> Result<(), Box<dyn std::error::Error>> 
         ))
         .await?;
     assert_eq!(turn_ids(&second_descending_page), vec!["shared", "root"]);
+    for (target, expected) in [("shared", Some("causal-root")), ("root", None)] {
+        let cursor = store.locate_turn_cursor(child_id, target).await?;
+        assert!(cursor.is_some());
+        let located = store
+            .list_turns(turn_params(
+                child_id,
+                cursor,
+                1,
+                SortDirection::Desc,
+                StoredTurnItemsView::NotLoaded,
+            ))
+            .await?;
+        assert_eq!(turn_ids(&located), vec![target]);
+        assert_eq!(located.turns[0].root_turn_id.as_deref(), expected);
+    }
     assert_eq!(
         second_descending_page.turns[0].root_turn_id.as_deref(),
         Some("causal-root")
