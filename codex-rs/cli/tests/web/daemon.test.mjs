@@ -7215,6 +7215,69 @@ test("an account change drops an outstanding saved history reopen", async (t) =>
   assert.throws(() => client.reopenSavedHistory(), /connected saved session/);
 });
 
+test("a burst of queue changes discards obsolete pages and publishes the latest ordered snapshot", async (t) => {
+  let hold = false;
+  const reads = [], snapshots = [];
+  const { client, peer } = await fixture(t, (p, q) => {
+    if (q.method === "thread/resume") {
+      p.respond(q, { thread: row(q.params.threadId), initialTurnsPage: page() });
+    } else if (q.method === "thread/queue/list") {
+      if (hold) reads.push(q);
+      else p.respond(q, page([]));
+    } else return;
+    return true;
+  }, { onQueueSnapshot: (id, rows) => snapshots.push([id, rows?.map(row => row.id)]) });
+  await client.openThread("a");
+  await until(() => snapshots.length > 0);
+  snapshots.length = 0;
+  hold = true;
+  const checking = client.refreshQueue("a");
+  await until(() => reads.length === 1);
+  for (let n = 0; n < 20; n++) peer.notify("thread/queue/changed", { threadId: "a" });
+  assert.equal(reads.length, 1);
+  peer.respond(reads[0], page([{ id: "obsolete" }], "outdated-cursor"));
+  await until(() => reads.length === 2);
+  assert.equal(reads[1].params.cursor, undefined);
+  assert.deepEqual(snapshots, []);
+  peer.notify("thread/queue/changed", { threadId: "a" });
+  peer.receive({ id: reads[1].id, error: { code: -32603, message: "Queue changed" } });
+  await until(() => reads.length === 3);
+  peer.respond(reads[2], { ...page([{ id: "first" }], "next"), webStartingId: "first" });
+  await until(() => reads.length === 4);
+  assert.equal(reads[3].params.cursor, "next");
+  peer.respond(reads[3], page([{ id: "second" }]));
+  assert.deepEqual((await checking).map(item => item.id), ["first", "second"]);
+  assert.deepEqual(client.state.queued.map(item => item.id), ["first", "second"]);
+  assert.equal(client.state.queueStartingId, "first");
+  assert.deepEqual(snapshots, [["a", ["first", "second"]]]);
+});
+
+test("a held queue read does not delay another chat or overwrite it after navigation", async (t) => {
+  const reads = [];
+  let hold = false;
+  const { client, peer } = await fixture(t, (p, q) => {
+    if (q.method === "thread/resume") {
+      p.respond(q, { thread: row(q.params.threadId), initialTurnsPage: page() });
+    } else if (q.method === "thread/queue/list") {
+      if (hold && q.params.threadId === "a") reads.push(q);
+      else p.respond(q, page([{ id: q.params.threadId }]));
+    } else return;
+    return true;
+  });
+  await client.openThread("a");
+  await until(() => client.state.queued[0]?.id === "a");
+  hold = true;
+  const prior = client.refreshQueue("a");
+  await until(() => reads.length === 1);
+  peer.notify("thread/queue/changed", { threadId: "a" });
+  await client.openThread("b");
+  await until(() => client.state.queued[0]?.id === "b");
+  peer.respond(reads[0], page([{ id: "stale" }]));
+  assert.equal(await prior, undefined);
+  assert.equal(reads.length, 1);
+  assert.deepEqual(client.state.queued.map(item => item.id), ["b"]);
+});
+
 test("moves queued IDs across pages while preserving hidden slots and rejecting stale ownership", async (t) => {
   const retryId = "00000000-0000-4000-8000-000000000001";
   const rowFor = (id, text = id) => ({
