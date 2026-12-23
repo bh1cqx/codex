@@ -444,7 +444,9 @@ const client = createAgentClient({
           recordDraftDelivery({ id: draft.id, status: "queueUnavailable" });
         continue;
       }
-      const queued = rows.some((row) => row.id === draft.queuedSubmissionId);
+      const queued = rows.some(row => draft.queuedSubmissionId
+        ? row.id === draft.queuedSubmissionId
+        : row.clientUserMessageId === draft.id);
       recordDraftDelivery({
         id: draft.id,
         status: queued ? "settled" : "recover",
@@ -1089,7 +1091,7 @@ try {
       draftDeliveries.set(draft.id, {
         ...draft,
         status:
-          draft.queuedSubmissionId && draft.target !== "temporary"
+          (draft.queuedSubmissionId || draft.queueUnconfirmed) && draft.target !== "temporary"
             ? "checking"
             : "recover",
       });
@@ -2285,7 +2287,7 @@ async function useRecoveredDraft(draft) {
     if (
       state.selectedId !== draft.sideId ||
       state.thread?.id !== draft.sideId ||
-      state.thread.canAcceptDirectInput === false
+      (state.thread.canAcceptDirectInput === false && !client.queueDuringDrain)
     )
       return;
     appendToDraft(draft.sideId, draft.text, draft.images, MAX_WEB_FRAME_BYTES, draft.plugins);
@@ -2347,6 +2349,7 @@ function renderUnconfirmedDrafts() {
         state.creatingSide,
         state.thread?.id,
         state.thread?.canAcceptDirectInput,
+        client.queueDuringDrain,
       ],
       build() {
         const row = el("li");
@@ -2400,7 +2403,7 @@ function renderUnconfirmedDrafts() {
             (!draft.text && !draft.images.length) ||
             (draft.target === "composer" &&
               (state.thread?.id !== draft.sideId ||
-                state.thread.canAcceptDirectInput === false));
+                (state.thread.canAcceptDirectInput === false && !client.queueDuringDrain)));
         actions.append(
           restore,
           button("Dismiss", "secondary", () =>
@@ -17565,7 +17568,7 @@ function renderTurnStatus() {
     turnClock = undefined;
   }
 }
-function canCompose() {
+function canCompose(queueOnly = false) {
   return (
     !accountResetting &&
     !draftScope.pending &&
@@ -17573,7 +17576,7 @@ function canCompose() {
     Boolean(state.thread) &&
     !state.creatingSide &&
     !state.loadingThread &&
-    state.thread.canAcceptDirectInput !== false
+    (state.thread.canAcceptDirectInput !== false || (queueOnly && client.queueDuringDrain))
   );
 }
 function terminalDraftTarget(writable = state && canCompose()) {
@@ -17605,7 +17608,7 @@ function addTerminalSelection(id, text, { beforeFocus, onError = showError } = {
   }
 }
 function renderDraftActions(
-  writable = canCompose(),
+  writable = canCompose(true),
   images = attachmentsFor(state.selectedId),
 ) {
   const terminalTarget = terminalDraftTarget(writable);
@@ -17623,7 +17626,9 @@ function renderDraftActions(
   );
   updatePicker();
   const sideCommand = !sideSelected() && /^\/(?:side|btw)(?:\s|$)/i.test(text);
-  const [action, glyph] = sideCommand
+  const [action, glyph] = client.queueDuringDrain
+    ? ["Queue", "queue-icon"]
+    : sideCommand
     ? ["Side chat", "side-chat-icon"]
     : state.activeTurnId
       ? ["Steer", "steer-icon"]
@@ -17638,9 +17643,10 @@ function composerState() {
   syncSlackShareAvailability();
   const readOnly = state.thread?.canAcceptDirectInput === false;
   const online = state.connection === "connected";
-  const writable = canCompose();
+  const writable = canCompose(true);
+  const queueOnly = client.queueDuringDrain;
   $("message").disabled =
-    readOnly || !state.selectedId || (sideSelected() && !state.thread);
+    (readOnly && !queueOnly) || !state.selectedId || (sideSelected() && !state.thread);
   messageBox.readOnly = draftScope.pending || sending.get(state.selectedId) === "retained";
   if (composerEdit && !composerEdit.available()) clearComposerEdit();
   messageBox.placeholder = sideSelected()
@@ -17652,7 +17658,7 @@ function composerState() {
   );
   $("parent-session").hidden = !readOnly || !client.sessionOrigin("parent");
   const reopen = $("reopen-session");
-  reopen.hidden = !client.showingSavedHistory;
+  reopen.hidden = !client.showingSavedHistory || queueOnly;
   reopen.disabled = !online || state.loadingThread || pendingButtons.has(reopen);
   const images = attachmentsFor(state.selectedId);
   renderAttachments(images);
@@ -17680,7 +17686,7 @@ function composerState() {
   $("file-trigger").disabled = messageBox.readOnly;
   $("file-trigger").hidden = !writable || !state.thread.cwd;
   const modelTrigger = $("model-trigger");
-  modelTrigger.hidden = !writable || sideSelected();
+  modelTrigger.hidden = !writable || readOnly || sideSelected();
   const modelChoice =
     [state.thread?.model, state.thread?.reasoningEffort]
       .filter(Boolean)
@@ -17690,7 +17696,7 @@ function composerState() {
     modelLabel.textContent = modelChoice;
     modelTrigger.title = `Choose model and reasoning effort · ${modelChoice}`;
   }
-  $("queue-message").hidden = !state.activeTurnId || readOnly;
+  $("queue-message").hidden = !state.activeTurnId || readOnly || queueOnly;
   $("stop").hidden = !state.activeTurnId || readOnly;
   $("stop").disabled =
     !writable || !state.activeTurnId || pendingButtons.has($("stop"));
@@ -17704,7 +17710,8 @@ function composerState() {
         : finePointer.matches && $("turn-status").hidden
           ? "Shift + Enter for a new line"
           : "";
-  if (client.waitingForWriter) hint = "Waiting for write access. Retrying automatically.";
+  if (queueOnly) hint = "Server restarting. Prompts will be queued.";
+  if (!queueOnly && client.waitingForWriter) hint = "Waiting for write access. Retrying automatically.";
   if (messageBox.readOnly) hint = "Sending…";
   else if (
     !readOnly &&
@@ -17785,7 +17792,7 @@ $("message").onkeydown = (event) => {
   }
 };
 async function deliverDraft(id, text, images, dispatch) {
-  if (!canCompose() || id !== state.selectedId) return;
+  if (!canCompose(true) || id !== state.selectedId) return;
   rememberReconnectOwner(id);
   if (removedAttachment?.threadId === id) removedAttachment = null;
   const temporary = sideSelected() && state.sideStorage === "temporary";
@@ -17822,8 +17829,11 @@ async function deliverDraft(id, text, images, dispatch) {
       if (!stored && sending.get(id) === "retained" && !temporary) {
         // The original is still in the composer when the recovery copy could not be saved.
         recordDraftDelivery({ id: key, status: "settled" });
-      } else if (draftDeliveries.has(key))
-        recordDraftDelivery({ id: key, status: "recover" });
+      } else if (draftDeliveries.has(key)) {
+        recordDraftDelivery(error.queueUnconfirmed
+          ? { id: key, queueUnconfirmed: true, status: "checking" }
+          : { id: key, status: "recover" });
+      }
     } else {
       if (stored || sending.get(id) !== "retained") {
         const restored = [text, readDraft(id)].filter(Boolean).join("\n\n");
@@ -17855,8 +17865,9 @@ function clearSubmittedText(id, text) {
 }
 $("composer").onsubmit = async (event) => {
   event.preventDefault();
-  const queue = event.submitter === $("queue-message");
-  if (!canCompose() || $("send").disabled || (queue && $("queue-message").disabled))
+  const queueButton = event.submitter === $("queue-message");
+  const queue = queueButton || client.queueDuringDrain;
+  if (!canCompose(true) || $("send").disabled || (queueButton && $("queue-message").disabled))
     return;
   if (composerEdit) clearComposerEdit();
   const id = state.selectedId;
