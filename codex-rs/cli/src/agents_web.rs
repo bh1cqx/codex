@@ -1524,12 +1524,20 @@ async fn relay(
                             browser.send(BrowserMessage::text(rpc_error(Some(&id), -32000, "A parent lookup is in progress."))).await?;
                         }
                     }
-                    Ok(Some(BrowserRequest::RecentSides(id, parents, home))) => {
+                    Ok(Some(BrowserRequest::RecentSides(id, scope, home))) => {
                         if recent_side_lookup.is_none() {
                             let socket = state.socket.clone();
+                            let (parents, active) = match &scope {
+                                side_recent::Scope::Parents(parents) => (parents.clone(), None),
+                                side_recent::Scope::Active(child) => {
+                                    let now = tokio::time::Instant::now();
+                                    let watched = recent_side_owners.iter().filter_map(|(id, until)| (*until > now).then_some(*id)).collect();
+                                    (watched, Some(*child))
+                                }
+                            };
                             let local = temporary.as_ref().filter(|side| parents.contains(&side.parent)).map(side::Temporary::recent_chat);
-                            recent_side_lookup = Some(side_recent::Lookup { id, requested: parents.iter().copied().collect(), changed: HashSet::new(), result: Box::pin(async move {
-                                side_recent::list(&socket, &home, parents, local).await
+                            recent_side_lookup = Some(side_recent::Lookup { id, scope, changed: HashSet::new(), result: Box::pin(async move {
+                                side_recent::list(&socket, &home, parents, active, local).await
                             }) });
                         } else {
                             browser.send(BrowserMessage::text(rpc_error(Some(&id), -32000, "A recent side chat lookup is in progress."))).await?;
@@ -1848,11 +1856,15 @@ async fn relay(
             result = async { recent_side_lookup.as_mut().expect("pending recent side lookup").result.as_mut().await }, if recent_side_lookup.is_some() => {
                 let lookup = recent_side_lookup.take().expect("pending recent side lookup");
                 let now = tokio::time::Instant::now();
-                recent_side_owners.retain(|parent, until| *until > now && !lookup.requested.contains(parent));
+                recent_side_owners.retain(|parent, until| *until > now && !lookup.scope.requests(parent));
                 match result {
                     Ok(page) => {
                         let until = now + side_recent::WATCH_TTL;
-                        browser.send(BrowserMessage::text(json!({"id":lookup.id,"result":{"chats":page.chats}}).to_string())).await?;
+                        let result = match lookup.scope {
+                            side_recent::Scope::Parents(_) => json!({"chats":page.chats}),
+                            side_recent::Scope::Active(_) => json!({"chats":page.chats,"threadIds":page.owners}),
+                        };
+                        browser.send(BrowserMessage::text(json!({"id":lookup.id,"result":result}).to_string())).await?;
                         for parent in page.owners {
                             recent_side_owners.insert(parent, until);
                             if lookup.changed.contains(&parent) {
@@ -2067,7 +2079,7 @@ async fn relay(
                 let parent = match change {
                     Ok(parent) if selected == Some(parent) || recent_side_owners.get(&parent).is_some_and(|until| *until > tokio::time::Instant::now()) => parent,
                     Ok(parent) => {
-                        if let Some(lookup) = recent_side_lookup.as_mut() && lookup.requested.contains(&parent) {
+                        if let Some(lookup) = recent_side_lookup.as_mut() && lookup.scope.requests(&parent) {
                             lookup.changed.insert(parent);
                         }
                         continue;
@@ -2315,7 +2327,7 @@ enum BrowserRequest {
     ModelStart(JSONRPCRequest, PathBuf),
     CatalogViews(RequestId, catalog_views::Operation, PathBuf),
     LinkedSide(RequestId, ThreadId, ThreadId, PathBuf, bool),
-    RecentSides(RequestId, Vec<ThreadId>, PathBuf),
+    RecentSides(RequestId, side_recent::Scope, PathBuf),
     AgentParent(RequestId, agent_parent::Relation),
 }
 
@@ -3463,11 +3475,11 @@ fn client_message(
             return Ok(Some(BrowserRequest::AgentParent(req.id.clone(), relation)));
         }
         JSONRPCMessage::Request(req) if req.method == "web/sideConversation/recent" => {
-            let ids = side_recent::parents(req.params.as_ref()).ok_or_else(|| {
+            let scope = side_recent::scope(req.params.as_ref()).ok_or_else(|| {
                 rpc_error(
                     Some(&req.id),
                     -32602,
-                    "Expected up to 100 distinct main session IDs.",
+                    "Expected up to 100 distinct main session IDs or an active session ID.",
                 )
             })?;
             let home = tab
@@ -3477,7 +3489,11 @@ fn client_message(
                 .ok_or_else(|| {
                     rpc_error(Some(&req.id), -32601, "Recent side chats are unavailable.")
                 })?;
-            return Ok(Some(BrowserRequest::RecentSides(req.id.clone(), ids, home)));
+            return Ok(Some(BrowserRequest::RecentSides(
+                req.id.clone(),
+                scope,
+                home,
+            )));
         }
         JSONRPCMessage::Request(req) if req.method == "web/catalog/linkedSide" => {
             let parse = || {
