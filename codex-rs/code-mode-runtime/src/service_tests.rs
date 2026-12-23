@@ -80,6 +80,12 @@ async fn interrupt_yields_execute_and_wait_without_stopping_the_cell() {
         .unwrap();
     let response = tokio::spawn(started.initial_response());
     wait_until_tool_started(&delegate).await.unwrap();
+    assert!(
+        !service
+            .may_release()
+            .await
+            .expect("live tool still owns the cell")
+    );
     execute_signal.cancel();
     assert_eq!(
         response.await.unwrap().unwrap(),
@@ -859,6 +865,7 @@ async fn stored_values_are_shared_between_cells_but_not_sessions() {
     let first_session = InProcessCodeModeSession::new();
     let second_session = InProcessCodeModeSession::new();
 
+    assert!(first_session.may_release().await.expect("empty session"));
     let write_response = execute(
         &first_session,
         ExecuteRequest {
@@ -869,6 +876,12 @@ async fn stored_values_are_shared_between_cells_but_not_sessions() {
     )
     .await;
 
+    assert!(
+        !first_session
+            .may_release()
+            .await
+            .expect("session has stored data")
+    );
     let same_session = execute(
         &first_session,
         ExecuteRequest {
@@ -888,6 +901,12 @@ async fn stored_values_are_shared_between_cells_but_not_sessions() {
     )
     .await;
 
+    assert!(
+        second_session
+            .may_release()
+            .await
+            .expect("read-only cell finished")
+    );
     assert_eq!(
         write_response,
         RuntimeResponse::Result {
