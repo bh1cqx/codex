@@ -859,16 +859,14 @@ impl MessageProcessor {
         self.thread_processor.daemon_recovery_snapshot().await
     }
 
-    pub(crate) async fn shared_drain_queue_ids(&self) -> Vec<String> {
+    pub(crate) async fn legacy_drain_queue_ids(&self) -> Vec<(String, bool)> {
         let mut threads = Vec::new();
-        for thread in self.thread_processor.queued_drain_threads().await {
-            if self
+        for id in self.thread_processor.queued_drain_threads().await {
+            let shared = self
                 .thread_processor
-                .can_recover_queued_thread(thread, /*shared_only*/ true)
-                .await
-            {
-                threads.push(thread.to_string());
-            }
+                .can_recover_queued_thread(id, /*shared_only*/ true)
+                .await;
+            threads.push((id.to_string(), shared));
         }
         threads
     }
@@ -877,13 +875,14 @@ impl MessageProcessor {
         &self,
         mut snapshot: codex_app_server_transport::daemon_recovery::RecoverySnapshot,
     ) {
-        let queued: std::collections::BTreeSet<_> = self
+        let mut queued: std::collections::BTreeSet<_> = self
             .thread_processor
             .queued_drain_threads()
             .await
             .into_iter()
             .map(|id| id.to_string())
             .collect();
+        queued.extend(snapshot.owner_checked.iter().cloned());
         for thread_id in snapshot.loaded.union(&queued) {
             let Ok(_permit) = self.turn_admission.admit_recovery().await else {
                 break;
@@ -893,8 +892,9 @@ impl MessageProcessor {
                     continue;
                 };
                 let marked = self.thread_processor.has_drain_queue(id).await;
-                if (!marked && !snapshot.loaded.contains(thread_id))
-                    || (marked
+                let owner_checked = snapshot.owner_checked.contains(thread_id);
+                if (!marked && !snapshot.loaded.contains(thread_id) && !owner_checked)
+                    || ((marked || owner_checked)
                         && !self
                             .thread_processor
                             .can_recover_queued_thread(id, /*shared_only*/ false)
