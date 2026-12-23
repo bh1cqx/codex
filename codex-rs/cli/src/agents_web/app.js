@@ -54,7 +54,6 @@ import {
   sessionDiff,
   worktreeComparisons,
 } from "./diff.js";
-import { installDiffPanel } from "./diff-panel.js";
 import { installImageSize, revealViewerRange } from "./viewer-display.js";
 import {
   caretAt,
@@ -483,7 +482,7 @@ const client = createAgentClient({
     pendingDraftIdentity = null;
     draftScope.interrupted();
     closeCatalogPreview(false);
-    diffPanel.resetReviewOwner();
+    diffPanel?.resetReviewOwner();
     pendingLinkedTab?.finish();
     if (reconnectSelectionOwner) {
       // This socket never verified the owner of newly checked rows.
@@ -542,7 +541,7 @@ const client = createAgentClient({
           syncFileRoute();
         }
         rowMenu.dismissPending(false);
-        diffPanel.resetReviewOwner();
+        diffPanel?.resetReviewOwner();
       }
       diffReviewAccount = next.catalogAccount;
     }
@@ -1201,7 +1200,7 @@ mobileActivityLayout.addEventListener("change", schedule);
 const phoneHeader = matchMedia("(max-width: 760px)");
 const duoLayout = installDuoLayout({
   enabled: !sessionWindow && !diffWindow && !fileWindow,
-  onDiff: (active) => diffPanel.setDuoVisible?.(active),
+  onDiff: setDuoDiffVisible,
   onChange: schedule,
 });
 const maximizeConversation = $("maximize-conversation");
@@ -3108,23 +3107,23 @@ function addWorktreeLink(anchor) {
 }
 function openWorktreeDiff(path, mode = "branch", file = null) {
   if (!state?.selectedId || !path) return;
-  if (diffPanel.isInline()) {
-    diffPanel.show(file, null, null, { root: path, mode });
+  if (diffPanel?.isInline()) {
+    showDiffPanel(file, null, null, { root: path, mode });
     return;
   }
   const url = worktreeDiffUrl(path, mode, file);
   if (url.href !== location.href && !writeDiffRoute(url)) return;
-  diffPanel.show(file, null, null, { root: path, mode });
+  showDiffPanel(file, null, null, { root: path, mode });
 }
 function openDiff(path = null, turnId = null, scope = null) {
   if (!state?.selectedId) return;
-  if (diffPanel.isInline()) {
-    diffPanel.show(path, turnId, scope);
+  if (diffPanel?.isInline()) {
+    showDiffPanel(path, turnId, scope);
     return;
   }
   const url = diffUrl(path, turnId, scope);
   if (url.href !== location.href && !writeDiffRoute(url)) return;
-  diffPanel.show(path, turnId, scope);
+  showDiffPanel(path, turnId, scope);
 }
 
 function writeDiffRoute(url) {
@@ -3139,7 +3138,7 @@ function writeDiffRoute(url) {
 }
 
 function closeConversationDiff() {
-  diffPanel.close();
+  closeDiffPanel();
   if (history.state?.fromConversation) history.back();
   else updateUrl(state.mainId, true, sideSelected() ? state.selectedId : null);
 }
@@ -3211,12 +3210,12 @@ async function askAboutDiff({
     location.replace(url);
     return;
   }
-  if (!diffPanel.isInline()) closeConversationDiff();
+  if (!diffPanel?.isInline()) closeConversationDiff();
   appendToDraft(threadId, note, []);
 }
 
 const canReviewRecordedRows = () => !accountResetting && canLinkTurn();
-const diffPanel = installDiffPanel({
+const diffPanelOptions = {
   getState: () => state,
   copyText,
   readReviewOwner: () => client.catalogViewOwner(),
@@ -3255,8 +3254,53 @@ const diffPanel = installDiffPanel({
     }
     closeConversationDiff();
   },
-});
-$("show-diff").onclick = () => diffPanel.isInline() ? diffPanel.expand() : openDiff();
+};
+
+let diffPanel;
+let loadingDiffPanel;
+let diffVisit = 0;
+let duoDiffVisible = false;
+
+function loadDiffPanel() {
+  if (!loadingDiffPanel) {
+    loadingDiffPanel = import("./diff-panel.js")
+      .then(({ installDiffPanel }) => {
+        diffPanel = installDiffPanel(diffPanelOptions);
+        diffPanel.setDuoVisible(duoDiffVisible);
+        return diffPanel;
+      })
+      .catch(error => {
+        loadingDiffPanel = undefined;
+        throw error;
+      });
+  }
+  return loadingDiffPanel;
+}
+
+function showDiffPanel(...selection) {
+  if (diffPanel) return diffPanel.show(...selection);
+  const visit = ++diffVisit;
+  const owner = state?.selectedId;
+  loadDiffPanel().then(panel => {
+    if (visit === diffVisit && state?.selectedId === owner) panel.show(...selection);
+  }, error => {
+    if (visit === diffVisit && state?.selectedId === owner) showError(error);
+  });
+}
+
+function closeDiffPanel() {
+  ++diffVisit;
+  diffPanel?.close();
+}
+
+function setDuoDiffVisible(active) {
+  duoDiffVisible = active;
+  if (diffPanel) diffPanel.setDuoVisible(active);
+  else if (active) loadDiffPanel().catch(error => {
+    if (duoDiffVisible) showError(error);
+  });
+}
+$("show-diff").onclick = () => diffPanel?.isInline() ? diffPanel.expand() : openDiff();
 installDiffNavigation();
 $("diff-panel").addEventListener("close", schedule);
 
@@ -3265,14 +3309,14 @@ function syncDiffRoute() {
   if (previewWithoutHistory(params) !== filePreviewOnly) return;
   diffRouteWaiting = sideSelected() && !state.thread && params.has("diff");
   if (state?.sessionUnavailable || (sideSelected() && !state.thread))
-    return diffPanel.close();
+    return closeDiffPanel();
   if (
     diffWindow ||
     (state?.mainId === params.get("thread") &&
       state?.selectedId === (params.get("side") ?? state?.mainId) &&
       params.has("diff"))
   ) {
-    diffPanel.show(
+    showDiffPanel(
       params.get("diff") || null,
       params.has("worktree") ? null : params.get("turn"),
       params.get("scope") === "turn" && params.get("turn") ? "turn" : null,
@@ -3287,8 +3331,8 @@ function syncDiffRoute() {
         ? (params.getAll("pick").length === 1 ? params.get("pick") : "")
         : null,
     );
-  } else if (diffPanel.alongsideChat()) diffPanel.sync();
-  else diffPanel.close();
+  } else if (diffPanel?.alongsideChat()) diffPanel.sync();
+  else closeDiffPanel();
 }
 
 function diffLink(path, turnId, label, literal = false, scope = null) {
@@ -23065,7 +23109,7 @@ function showWindowStatus(message) {
   $("session-window-message").textContent = message;
   $("session-window-empty").hidden = false;
   setTabTitle("Session unavailable");
-  diffPanel.close();
+  closeDiffPanel();
   $("dialog").close();
   $("navigator").close();
 }
@@ -23340,7 +23384,7 @@ function render() {
   if (changedThread || (diffRouteWaiting && state.thread)) {
     syncDiffRoute();
     syncFileRoute();
-  } else diffPanel.sync();
+  } else diffPanel?.sync();
   if (launchLink && online) {
     const target = launchLink;
     launchLink = null;
