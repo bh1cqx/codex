@@ -345,6 +345,20 @@ async function verify(browser, mobile) {
       .waitFor();
     const button = trigger(p),
       panel = menu(p);
+    const quiet = await p.evaluateHandle(() => {
+      let writes = 0;
+      const monitor = new MutationObserver((records) => { writes += records.length; });
+      monitor.observe(document.querySelector("#thread-actions-menu"), { subtree: true, attributes: true });
+      for (const id of ["conversation-empty", "child-agents-more", "child-progress", "child-outcomes", "queued-count"])
+        monitor.observe(document.getElementById(id), { childList: true });
+      return () => {
+        monitor.disconnect();
+        return writes;
+      };
+    });
+    rpc.notify("item/agentMessage/delta", { threadId: first, turnId: `turn-${first}`, itemId: "reply", delta: " More notes." });
+    await p.locator('[data-item-id="reply"]').getByText(/More notes\./).waitFor();
+    assert.equal(await quiet.evaluate(count => count()), 0, "An incoming reply leaves the closed menu and unchanged labels alone");
     const pencil = await titleAction(p, mobile);
     const rename = p.getByRole("dialog", {
       name: "Rename session",
