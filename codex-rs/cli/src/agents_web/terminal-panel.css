@@ -52,7 +52,7 @@
   color: var(--ink);
 }
 /* The composer can be taller than the space above a docked terminal. */
-body:has(#workspace-terminal:not([hidden])) #conversation {
+body:has(> #terminal-dock > #workspace-terminal:not([hidden])) #conversation {
   overflow-y: auto;
 }
 #workspace-terminal[data-maximized] {
@@ -64,7 +64,7 @@ body:has(#workspace-terminal:not([hidden])) #conversation {
   padding-left: env(safe-area-inset-left);
   padding-right: env(safe-area-inset-right);
 }
-body:has(#workspace-terminal[data-maximized]) > :is(#workspace, #workspace-bar, #reconnect-review) {
+body:has(> #terminal-dock > #workspace-terminal[data-maximized]) > :is(#workspace, #workspace-bar, #reconnect-review) {
   visibility: hidden;
 }
 #terminal-divider {
