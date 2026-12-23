@@ -1795,6 +1795,7 @@ export function createAgentClient({
   const receiptReads = new Map();
   let frozenReceipt = false;
   let drainingPeer = null;
+  let canCheckDrainWriter = false;
   let drainQueueVisit = null;
   let writerRetry = null;
   let pendingRead = null;
@@ -8137,22 +8138,30 @@ export function createAgentClient({
       sideOpen === operation && parent === state.mainId && peer === socket &&
       account === catalogAccount;
     const job = (async () => {
+      const savedDuringDrain = () => mode === "reuse" && requested && canCheckDrainWriter &&
+        drainingPeer === peer && current() && generation === selection;
+      let side;
       if (restoring) {
         // The bridge requires an attached parent. Request metadata only and never select its transcript.
-        const { thread } = await request("thread/resume", {
-          threadId: parent,
-          excludeTurns: true,
-        });
+        let thread, resumed = false;
+        try {
+          ({thread} = await request("thread/resume", {threadId: parent, excludeTurns: true}));
+          resumed = true;
+        } catch (error) {
+          if (!serverDraining(error) || !savedDuringDrain()) throw error;
+          ({thread} = await readThread(parent));
+          thread = {...thread, canAcceptDirectInput: false};
+        }
         if (!current() || generation !== selection) {
           if (
-            peer === socket &&
+            resumed && peer === socket &&
             state.mainId !== parent &&
             state.selectedId !== parent
           )
             request("thread/unsubscribe", { threadId: parent }).catch(() => {});
           throw new Error("Session selection changed.");
         }
-        subscription = parent;
+        if (resumed) subscription = parent;
         if (thread.id !== parent || thread.attachedToThreadId)
           throw new Error("The daemon returned a different main session.");
         if (
@@ -8165,7 +8174,13 @@ export function createAgentClient({
         }
         state.mainThread = thread;
       }
-      const side = await request("web/sideConversation/open", {
+      if (savedDuringDrain()) {
+        const linked = await request("web/catalog/linkedSide", {threadId: parent, sideThreadId: requested});
+        if (linked?.side?.id !== requested || linked.side.attachedToThreadId !== parent)
+          throw new Error("The saved side conversation is unavailable.");
+        side = {threadId: requested, storage: "attached"};
+      }
+      side ??= await request("web/sideConversation/open", {
         threadId: parent,
         mode,
         ...(requested ? { sideThreadId: requested } : {}),
@@ -11610,9 +11625,12 @@ export function createAgentClient({
       waiter.cleanup?.();
       pending.delete(message.id);
       if (message.error) {
-        if (serverDraining(message.error) && drainingPeer !== socket) {
-          drainingPeer = socket;
-          changed();
+        if (serverDraining(message.error)) {
+          canCheckDrainWriter ||= message.error.data?.queueDuringDrain === true;
+          if (drainingPeer !== socket) {
+            drainingPeer = socket;
+            changed();
+          }
         }
         waiter.reject(
           Object.assign(new Error(message.error.message), {
@@ -11639,6 +11657,7 @@ export function createAgentClient({
   function disconnected(peer) {
     if (peer !== socket) return;
     drainingPeer = null;
+    canCheckDrainWriter = false;
     drainQueueVisit = null;
     stopWriterRetry();
     restartRound = undefined;
