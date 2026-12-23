@@ -1198,10 +1198,18 @@ async fn relay(
                             continue;
                         }
                         side_read_ids.insert(kind, id.clone());
-                        let local = temporary.as_ref().filter(|side| side.parent == parent).map(|side| side.chat());
+                        let saved_only = !tab.interactive_attachment;
+                        let local = temporary.as_ref().filter(|side| !saved_only && side.parent == parent).map(|side| side.chat());
                         let local_id = local.as_ref().map(|side| side.id);
                         let service = Arc::clone(&state);
-                        side_reads.spawn(async move { (id, kind, scope, local_id, side::run(service, home, request, local, None).await) });
+                        side_reads.spawn(async move {
+                            let reply = if saved_only {
+                                side::read_saved_roster(&service.socket, &home, parent, kind).await
+                            } else {
+                                side::run(service, home, request, local, None).await
+                            };
+                            (id, kind, scope, local_id, reply)
+                        });
                     }
                     Ok(Some(BrowserRequest::Side(id,request,home)))=>{
                         if side_mutation.is_some() {
@@ -1952,9 +1960,9 @@ async fn relay(
                 if side_read_scope != Some(scope) || side_read_ids.get(&kind) != Some(&id) { continue; }
                 side_read_ids.remove(&kind);
                 let (selection, account, parent) = scope;
-                let message = if selection != tab.selection_generation || account != account_generation || tab.side_parent() != Some(parent.to_string().as_str()) {
+                let message = if selection != tab.selection_generation || account != account_generation || tab.side_read_parent() != Some(parent.to_string().as_str()) {
                     rpc_error(Some(&id), -32000, "The selected session changed.")
-                } else if local_id != temporary.as_ref().filter(|side| side.parent == parent).map(|side| side.id) {
+                } else if local_id != temporary.as_ref().filter(|side| tab.interactive_attachment && side.parent == parent).map(|side| side.id) {
                     rpc_error(Some(&id), -32000, "The temporary side conversation changed.")
                 } else {
                     match result {
@@ -2918,7 +2926,12 @@ fn client_message(
                 rpc_error(Some(&req.id), -32602, "Invalid side conversation request.")
             })?;
             let id = side.parent().to_string();
-            if tab.side_parent() != Some(id.as_str()) {
+            let selected = if matches!(&side, side::Request::Read(..)) {
+                tab.side_read_parent()
+            } else {
+                tab.side_parent()
+            };
+            if selected != Some(id.as_str()) {
                 return Err(rpc_error(
                     Some(&req.id),
                     -32602,
@@ -4190,11 +4203,11 @@ impl BrowserTab {
                 && t.cwd.is_absolute()
         })
     }
-    fn side_parent(&self) -> Option<&str> {
-        if self.opening.is_some() || !self.interactive_attachment || !self.account_attached {
+    fn side_read_parent(&self) -> Option<&str> {
+        let thread = self.thread.as_ref()?;
+        if !self.owns_readable_thread(&thread.id) {
             return None;
         }
-        let thread = self.thread.as_ref()?;
         if let Some((child, parent)) = &self.temporary_owner
             && &thread.id == child
         {
@@ -4204,6 +4217,13 @@ impl BrowserTab {
             return (thread.source.as_deref() == Some(side::SOURCE)).then_some(parent.as_str());
         }
         Some(&thread.id)
+    }
+    fn side_parent(&self) -> Option<&str> {
+        if self.interactive_attachment && self.account_attached {
+            self.side_read_parent()
+        } else {
+            None
+        }
     }
     fn permission_thread(&self, id: &str) -> Option<&ThreadDirectory> {
         self.thread.as_ref().filter(|t| {
