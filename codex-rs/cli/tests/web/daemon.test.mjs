@@ -10378,6 +10378,37 @@ test("catalog pre-tool checks distinguish the subscribed session from its last o
   assert.equal(check(), null);
 });
 
+test("catalog previews consume the bounded first item page and keep native continuations", async (t) => {
+  for (const mode of ["bundled", "missing", "older gateway"]) await t.test(mode, async (t) => {
+    const rec = projectRow(19);
+    const itemReads = [];
+    const { client } = await fixture(t, (peer, q) => {
+      if (q.method === "initialize") {
+        assert.equal(q.params.webCatalogItemPage, true);
+        peer.respond(q, { webCatalogItemPage: mode !== "older gateway", webCatalogMessageExcerpts: true });
+      } else if (q.method === "thread/list") {
+        peer.respond(q, page(q.params.sectionId || q.params.sourceKinds.length ? [] : [rec]));
+      } else if (q.method === "thread/turns/list") {
+        assert.deepEqual(q.params.webCatalogItemPage, mode === "older gateway" ? undefined : ["reply"]);
+        peer.respond(q, {
+          ...page([turn("latest")], "other-turn"),
+          ...(mode === "bundled" && {catalogItemPage: page([{ item: assistant("reply", "Saved answer") }], "previous-item")}),
+        });
+      } else if (q.method === "thread/items/list") {
+        const { cursor, turnId } = q.params;
+        assert.equal(turnId, "latest");
+        itemReads.push(cursor);
+        peer.respond(q, cursor ? page([{item: user("prompt", "Saved prompt")}]) :
+          page([{item: assistant("reply", "Saved answer")}], "previous-item"));
+      } else return;
+      return true;
+    }, { expandedCatalogMessageIds: () => ["reply"] });
+    await until(() => client.state.threads[0]?.latestPrompt === "Saved prompt");
+    assert.equal(client.state.threads[0].lastMessage, "Saved answer");
+    assert.deepEqual(itemReads, mode === "bundled" ? ["previous-item"] : [undefined, "previous-item"]);
+  });
+});
+
 test("catalog excerpts request full text for the chosen message and preserve an open reader on refresh", async (t) => {
   const rec = row("00000000-0000-4000-8000-000000045679");
   const text = "A long report with a saved ending. ".repeat(24);
