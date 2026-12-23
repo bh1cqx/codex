@@ -462,6 +462,21 @@ async function verify(browser, touch) {
     text = "sample\r\nomitted reading";
     watch.peer.send(JSON.stringify({ method: "web/filePreview/changed", params: { watchId: watch.id } }));
     await count.filter({ hasText: "1 of 1 · A2" }).waitFor();
+    if (!touch) {
+      await hit(panel.getByRole("button", { name: "Source", exact: true }));
+      assert.equal(await count.textContent(), "1 of 1");
+      await pane.focus();
+      await pane.locator("pre code").evaluate(code => {
+        getSelection().setBaseAndExtent(code.firstChild, 0, code.firstChild, "sample".length);
+      });
+      const stops = await tabTo(page.locator("#file-preview-copy-link"));
+      assert(stops.includes("file-preview-query"));
+      await page.evaluate(() => { delete window.copiedCell; });
+      await page.keyboard.press("Enter");
+      await page.waitForFunction(() => window.copiedCell);
+      const copied = new URL(await page.evaluate(() => window.copiedCell));
+      assert.match(copied.searchParams.get("sourceLines"), /^1\./);
+    }
 
     text = denseTable + "\r\n" + "x".repeat(initial);
     url.searchParams.set("cell", "A501");
