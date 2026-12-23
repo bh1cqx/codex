@@ -1268,6 +1268,12 @@ function indexTurnItems(items) {
   return positions;
 }
 
+// A render frame may cover several consecutive text deltas on the same reply.
+const priorReplyTurns = new WeakMap();
+export function continuedReply(before, after) {
+  return priorReplyTurns.get(after)?.has(before) ?? false;
+}
+
 // A turn notification can omit its items even after the server has streamed them.
 function mergeTurn(old, next) {
   const items = new Map((old?.items ?? []).map((item) => [item.id, item]));
@@ -11686,6 +11692,7 @@ export function createAgentClient({
             ? safeQuestionItem(item, p.turnId)
             : { ...item, output: undefined };
       }
+      const before = state.turns;
       // Parallel tools can finish or stream output after a later row has appeared.
       item[activityOrder] = ++nextActivityOrder;
       const itemIndex = positions
@@ -11700,6 +11707,18 @@ export function createAgentClient({
         streamedItemPositions.set(items, positions);
       }
       state.turns = replaceAt(state.turns, turnIndex, { ...turn, items });
+      if (
+        method === "item/agentMessage/delta" && typeof p.delta === "string" && p.delta &&
+        turn === before.at(-1) && turn.id === state.activeTurnId && turn.status === "inProgress" &&
+        previous?.type === "agentMessage" && previous === turn.items.at(-1) &&
+        previous[itemLifecycle] !== "item/completed" && !previous.questions?.length &&
+        typeof previous.text === "string" && /\S/.test(previous.text)
+      ) {
+        const prior = priorReplyTurns.get(before) ?? new WeakSet();
+        priorReplyTurns.delete(before);
+        prior.add(before);
+        priorReplyTurns.set(state.turns, prior);
+      }
       if (item.type === "agentMessage" && !previous?.text && item.text)
         onAgentMessage?.(id, turn.id, item.id);
     } else if (method === "error" && !p.willRetry) {
