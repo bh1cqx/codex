@@ -61,6 +61,10 @@ impl DrainControl {
         });
     }
 
+    pub fn is_draining(&self) -> bool {
+        self.state.borrow().draining
+    }
+
     pub async fn force_requested(&self) {
         self.force.cancelled().await;
     }

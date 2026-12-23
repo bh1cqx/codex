@@ -297,7 +297,11 @@ async fn run_daemon_shutdown(
     transport_event_tx: mpsc::Sender<TransportEvent>,
 ) {
     let pid = std::process::id().to_string();
-    if !matches!(websocket.next().await, Some(Ok(Message::Text(request))) if request == pid) {
+    let Some(Ok(Message::Text(request))) = websocket.next().await else {
+        return;
+    };
+    let restart = request.strip_prefix("restart ") == Some(pid.as_str());
+    if !restart && request != pid {
         return;
     }
     if websocket.send(Message::Text(pid.into())).await.is_err() {
@@ -306,7 +310,7 @@ async fn run_daemon_shutdown(
     // Let the manager receive the acknowledgment before the main loop closes connections.
     let _ = tokio::time::timeout(Duration::from_secs(2), websocket.next()).await;
     let _ = transport_event_tx
-        .send(TransportEvent::DaemonShutdown)
+        .send(TransportEvent::DaemonShutdown { restart })
         .await;
 }
 
