@@ -9838,16 +9838,16 @@ export function createAgentClient({
     }
     const head = loadOlderTurns(undefined, current);
     const next = cursors.slice(start + 1, start + Math.min(READING_PAGE_CONCURRENCY, remaining));
-    const requests = Promise.allSettled(next.map(cursor =>
-      readOlderPage(state.selectedId, cursor, activeSideStorage)));
+    const requests = next.map(cursor =>
+      readOlderPage(state.selectedId, cursor, activeSideStorage).catch(() => null));
     await head;
-    const pages = await requests;
     let loaded = 1;
-    for (const [i, result] of pages.entries()) {
-      // Follow only the links in the fresh pages. A changed history can invalidate an old cursor.
-      if (!current() || olderRequest || olderCursor !== next[i] ||
-          result.status === "rejected" || state.turns.some(turn => turn.id === turnId)) break;
-      await loadOlderTurns(undefined, current, Promise.resolve(result.value));
+    for (const [i, cursor] of next.entries()) {
+      // A fresh page can reach the bookmark early or invalidate the next saved cursor.
+      if (!current() || olderRequest || olderCursor !== cursor || state.turns.some(turn => turn.id === turnId)) break;
+      const page = await requests[i];
+      if (!page || !current() || olderRequest || olderCursor !== cursor) break;
+      await loadOlderTurns(undefined, current, Promise.resolve(page));
       loaded++;
     }
     return loaded;
