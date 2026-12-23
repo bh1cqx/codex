@@ -1089,8 +1089,11 @@ async fn suspension_prevents_a_wake_while_joining_the_worker() {
         .clone();
 
     // Poll only until suspension has taken the task. Hold the join open while mail arrives.
-    let suspension =
-        crate::session::turn_suspension::suspend_turn_and_shutdown(&session, "suspend".into());
+    let suspension = crate::session::turn_suspension::suspend_turn_and_shutdown(
+        &session,
+        "suspend".into(),
+        None,
+    );
     tokio::pin!(suspension);
     tokio::select! {
         biased;
