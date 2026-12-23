@@ -617,6 +617,8 @@ const client = createAgentClient({
     if (!diffWindow && selected !== next.selectedId) {
       rowMenu.dismissPending(false);
       catalogReturnInteraction = null;
+      // Rendering can wait a frame. Conceal the departing transcript before switching the draft.
+      $("history").hidden = Boolean(selected && next.selectedId && disclosureThread !== next.selectedId);
       selected = next.selectedId;
       messageBox.value = readDraft(selected);
       composerState();
@@ -1300,7 +1302,7 @@ function updateUrl(id, replace = false, side = null, turn = null) {
   }
 }
 let linkActivation = 0;
-let pendingLinkedTab;
+let pendingLinkedTab, pendingSideRoute;
 function openThread(id, push = true, side = null, turn = null) {
   reconnectFilter = null;
   if (push) reloadedSelection = null;
@@ -1342,11 +1344,29 @@ function openThread(id, push = true, side = null, turn = null) {
     pendingTurnLink = transcriptTurnTarget(
       new URLSearchParams(location.search),
     );
+  pendingSideRoute = null;
   if (sameTurnOwner) {
     schedule();
     return Promise.resolve();
   }
-  return client.openThread(id, side).catch(reportRouteError);
+  if (!side || state?.mainId !== id || state.selectedId === side)
+    return client.openThread(id, side).catch(reportRouteError);
+
+  // Browser history can name the destination while its side membership is still being verified.
+  const visit = linkActivation, previous = state.selectedId, account = state.catalogAccount;
+  pendingSideRoute = side;
+  composerState();
+  return client.openThread(id, side).catch(error => {
+    if (visit === linkActivation && state.mainId === id && state.selectedId === previous &&
+        state.catalogAccount === account && state.connection === "connected")
+      updateUrl(id, true, previous === id ? null : previous);
+    reportRouteError(error);
+  }).finally(() => {
+    if (visit === linkActivation) {
+      pendingSideRoute = null;
+      composerState();
+    }
+  });
 }
 
 function sessionUrl(thread, side, turn = null) {
@@ -14412,6 +14432,7 @@ function renderHistory(changedThread) {
   if (disclosureThread !== state.selectedId) {
     disclosureThread = state.selectedId;
     reconcile($("messages"), []);
+    $("history").hidden = false;
     toolChoices.clear();
     groupChoices.clear();
   }
@@ -17763,6 +17784,7 @@ function renderTurnStatus() {
 }
 function canCompose(queueOnly = false) {
   return (
+    (!pendingSideRoute || pendingSideRoute === state.selectedId) &&
     !accountResetting &&
     !draftScope.pending &&
     state.connection === "connected" &&
@@ -17840,6 +17862,7 @@ function composerState() {
   const writable = canCompose(true);
   const queueOnly = client.queueDuringDrain;
   $("message").disabled =
+    (pendingSideRoute && pendingSideRoute !== state.selectedId) ||
     (readOnly && !queueOnly) || !state.selectedId || (sideSelected() && !state.thread);
   messageBox.readOnly = draftScope.pending || sending.get(state.selectedId) === "retained";
   if (composerEdit && !composerEdit.available()) clearComposerEdit();
