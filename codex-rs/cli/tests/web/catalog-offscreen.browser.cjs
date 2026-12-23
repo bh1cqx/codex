@@ -98,9 +98,18 @@ async function check(browser, touch) {
       );
       return true;
     })(page);
+    await page.addInitScript(() => {
+      window.catalogInsertions = [];
+      new MutationObserver((changes) => {
+        for (const change of changes)
+          if (change.target.id === "session-list" && change.addedNodes.length)
+            window.catalogInsertions.push(change.addedNodes.length);
+      }).observe(document, { childList: true, subtree: true });
+    });
     await page.goto(origin + "/#token=test");
     const last = page.locator(`#session-entry-${ids.at(-1)}`);
     await last.waitFor({ state: "attached" });
+    assert.deepEqual(await page.evaluate(() => window.catalogInsertions), [rows.length]);
     if (
       !touch &&
       (await page.evaluate(() => CSS.supports("content-visibility", "auto")))
