@@ -1207,9 +1207,6 @@ export function installStatusFilters() {
     const focusedOverflow = focused === more && more.value === active;
     const current = activeButton();
     for (const button of buttons) button.hidden = !eligible.includes(button);
-    more.hidden = false;
-    for (const option of options) option.hidden = false;
-    more.value = "";
     const style = getComputedStyle(bar);
     const available =
       width - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight);
@@ -1221,7 +1218,10 @@ export function installStatusFilters() {
     let shown = eligible.length;
     const limit = phone.matches ? 3 : shown;
     const overflow = used > available || shown > limit;
+    more.hidden = !overflow;
     if (overflow) {
+      for (const option of options) option.hidden = false;
+      more.value = "";
       used += more.getBoundingClientRect().width + gap;
       const trim = () => {
         while (shown && (used > available || shown > limit))
@@ -1235,7 +1235,6 @@ export function installStatusFilters() {
         trim();
       }
     }
-    more.hidden = !overflow;
     for (const [index, button] of buttons.entries()) {
       const visible = eligible.indexOf(button);
       button.hidden = visible < 0 || visible >= shown;
