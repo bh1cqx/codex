@@ -28,12 +28,12 @@ pub(crate) async fn snapshot(
     result_rx.await.map_err(io::Error::other)?
 }
 
-/// Older successors discover queued cold roots through the same snapshot as loaded roots.
+/// Older successors discover queued threads through the same snapshot as loaded roots.
 pub(crate) async fn finish_queue_handoff(
     path: PathBuf,
     processor: std::sync::Arc<crate::message_processor::MessageProcessor>,
 ) {
-    let queued = processor.queued_drain_roots().await;
+    let queued = processor.recoverable_drain_queue_ids().await;
     if queued.is_empty() {
         return;
     }
