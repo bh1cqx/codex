@@ -859,12 +859,12 @@ impl MessageProcessor {
         self.thread_processor.daemon_recovery_snapshot().await
     }
 
-    pub(crate) async fn recoverable_drain_queue_ids(&self) -> Vec<String> {
+    pub(crate) async fn shared_drain_queue_ids(&self) -> Vec<String> {
         let mut threads = Vec::new();
         for thread in self.thread_processor.queued_drain_threads().await {
             if self
                 .thread_processor
-                .can_recover_queued_thread(thread)
+                .can_recover_queued_thread(thread, /*shared_only*/ true)
                 .await
             {
                 threads.push(thread.to_string());
@@ -877,28 +877,36 @@ impl MessageProcessor {
         &self,
         mut snapshot: codex_app_server_transport::daemon_recovery::RecoverySnapshot,
     ) {
-        for queued in self.thread_processor.queued_drain_threads().await {
-            let id = queued.to_string();
-            // A legacy-compatible snapshot may already name the queued thread. Recheck
-            // its creator on this daemon even if the login changed between processes.
-            if self
-                .thread_processor
-                .can_recover_queued_thread(queued)
-                .await
-            {
-                snapshot.loaded.insert(id);
-            } else {
-                snapshot.loaded.remove(&id);
-            }
-        }
-        for thread_id in snapshot.loaded {
-            let Ok(_permit) = self.turn_admission.admit() else {
+        let queued: std::collections::BTreeSet<_> = self
+            .thread_processor
+            .queued_drain_threads()
+            .await
+            .into_iter()
+            .map(|id| id.to_string())
+            .collect();
+        for thread_id in snapshot.loaded.union(&queued) {
+            let Ok(_permit) = self.turn_admission.admit_recovery().await else {
                 break;
             };
+            if queued.contains(thread_id) {
+                let Ok(id) = ThreadId::from_string(thread_id) else {
+                    continue;
+                };
+                let marked = self.thread_processor.has_drain_queue(id).await;
+                if (!marked && !snapshot.loaded.contains(thread_id))
+                    || (marked
+                        && !self
+                            .thread_processor
+                            .can_recover_queued_thread(id, /*shared_only*/ false)
+                            .await)
+                {
+                    continue;
+                }
+            }
             if let Err(err) = self
                 .thread_processor
                 .thread_resume(
-                    ThreadResumeTarget::DaemonRecovery(snapshot.interrupted.remove(&thread_id)),
+                    ThreadResumeTarget::DaemonRecovery(snapshot.interrupted.remove(thread_id)),
                     codex_app_server_protocol::ThreadResumeParams {
                         thread_id: thread_id.clone(),
                         exclude_turns: true,
