@@ -5,6 +5,7 @@ use super::ThreadRequestProcessor;
 use codex_app_server_transport::daemon_recovery::InterruptedTurn;
 use codex_app_server_transport::daemon_recovery::RecoverySnapshot;
 use codex_protocol::ThreadId;
+use codex_thread_store::LocalHistoryAccount;
 use codex_thread_store::PersistContext;
 use codex_thread_store::ReadThreadParams;
 use tracing::warn;
@@ -23,8 +24,21 @@ impl ThreadRequestProcessor {
             })
     }
 
+    pub(crate) async fn has_drain_queue(&self, id: ThreadId) -> bool {
+        let Some(db) = &self.state_db else {
+            return false;
+        };
+        match db.thread_queue().has_drain_recovery(id).await {
+            Ok(pending) => pending,
+            Err(err) => {
+                warn!(%err, "failed to check pending drain submission");
+                false
+            }
+        }
+    }
+
     // Queue admission already checked direct input. Normal resume rechecks parent-owned agents.
-    pub(crate) async fn can_recover_queued_thread(&self, id: ThreadId) -> bool {
+    pub(crate) async fn can_recover_queued_thread(&self, id: ThreadId, shared_only: bool) -> bool {
         let Ok(row) = self
             .thread_store
             .read_thread(ReadThreadParams {
@@ -39,7 +53,16 @@ impl ThreadRequestProcessor {
         if row.archived_at.is_some() {
             return false;
         }
-        match self.local_history_account(true) {
+        // Older successors cannot recheck the current login. Only hand them shared queues.
+        let account = if shared_only {
+            Some(LocalHistoryAccount {
+                user_id: None,
+                account_id: None,
+            })
+        } else {
+            self.local_history_account(true)
+        };
+        match account {
             None => true,
             Some(account) => {
                 account

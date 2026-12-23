@@ -69,6 +69,7 @@ impl TurnAdmission {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         state.closed = true;
         state.drain_queue_recovery = drain_queue_recovery;
+        self.resumed_tx.send_replace(());
     }
 
     pub(crate) fn recovering_queues(&self) -> bool {
@@ -76,6 +77,19 @@ impl TurnAdmission {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .drain_queue_recovery
+    }
+
+    /// Recovery can wait through an account switch and validate against the new login.
+    pub(crate) async fn admit_recovery(&self) -> Result<TurnPermit, JSONRPCErrorError> {
+        let mut resumed = self.resumed_tx.subscribe();
+        loop {
+            match self.admit() {
+                Err(error) if error.data.is_none() => {
+                    let _ = resumed.changed().await;
+                }
+                result => return result,
+            }
+        }
     }
 
     pub(crate) fn subscribe_active(&self) -> watch::Receiver<usize> {
