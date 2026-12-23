@@ -85,6 +85,35 @@ async fn interleaved_cloud_replies_keep_their_started_phases() {
 }
 
 #[tokio::test]
+async fn unfinished_cloud_history_restores_the_live_reply_phase() {
+    use codex_app_server_protocol::ThreadItem;
+
+    for late_page in [false, true] {
+        let (mut chat, _rx, _ops) = make_chatwidget_manual(None).await;
+        chat.thread_params_mode = crate::ThreadParamsMode::Cloud;
+        let cloud = &crate::AppServerTarget::Cloud;
+        let snapshot = ReplayKind::ThreadSnapshot;
+        let entry = ThreadItem::untimed(item("msg-1", "", Some(MessagePhase::Commentary)));
+
+        if late_page {
+            chat.replay_backend_thread_turns(Vec::new(), snapshot, cloud);
+            handle_agent_message_delta(&mut chat, "First paragraph\n\nChecking");
+            chat.on_commit_tick();
+            assert!(chat.active_conversation_lines(60).is_some());
+            chat.remember_older_cloud_reply("turn-1", &entry, &TurnStatus::InProgress);
+        } else {
+            let mut turn = app_server_turn("turn-1", TurnStatus::InProgress, None, None);
+            turn.items.push(entry);
+            chat.replay_backend_thread_turns(vec![turn], snapshot, cloud);
+            handle_agent_message_delta(&mut chat, "Checking");
+        }
+
+        assert!(chat.active_cell_transcript_hyperlink_lines(60).is_some());
+        assert!(chat.active_conversation_lines(60).is_none());
+    }
+}
+
+#[tokio::test]
 async fn message_presentation_carries_phase_from_empty_start_through_replay() {
     for (phase, prefix) in [
         (None, "• "),
