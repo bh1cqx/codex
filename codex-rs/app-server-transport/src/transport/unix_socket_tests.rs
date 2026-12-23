@@ -214,6 +214,72 @@ async fn control_socket_acceptor_upgrades_and_forwards_websocket_text_messages_a
 }
 
 #[tokio::test]
+async fn force_restart_requires_the_observed_drain_on_a_managed_socket() -> anyhow::Result<()> {
+    use crate::daemon_drain::DrainControl;
+    use crate::daemon_drain::DrainState;
+    use crate::daemon_drain::ForceRestart;
+    use crate::daemon_drain::PATH;
+    use crate::daemon_drain::PROTOCOL;
+    use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+
+    let directory = tempfile::tempdir()?;
+    let path = test_socket_path(directory.path());
+    let control = DrainControl::default();
+    let shutdown = CancellationToken::new();
+    let (tx, _rx) = mpsc::channel(CHANNEL_CAPACITY);
+    let acceptor = start_control_socket_acceptor(
+        path.clone(),
+        tx,
+        shutdown.clone(),
+        DaemonShutdownAccess::ManagedDrain(control.clone()),
+        WebSocketCompression::Plain,
+    )
+    .await?;
+    let connect = || async {
+        let mut request = format!("ws://localhost{PATH}")
+            .into_client_request()
+            .expect("request");
+        request.headers_mut().insert(
+            "sec-websocket-protocol",
+            PROTOCOL.parse().expect("protocol"),
+        );
+        let socket = connect_to_socket(path.as_path()).await.expect("connect");
+        client_async(request, socket).await.expect("upgrade").0
+    };
+    let mut observer = connect().await;
+    let read = |msg: WebSocketMessage| -> anyhow::Result<DrainState> {
+        Ok(serde_json::from_str(msg.to_text()?)?)
+    };
+    assert_eq!(
+        read(observer.next().await.expect("initial status")?)?,
+        DrainState::default()
+    );
+    control.begin();
+    let active = read(observer.next().await.expect("drain started")?)?;
+    assert!(active.draining && active.can_force);
+    let id = active.drain_id.expect("current drain id");
+    control.begin();
+    for (drain_id, expected) in [(uuid::Uuid::nil(), false), (id, true)] {
+        let mut command = connect().await;
+        assert_eq!(read(command.next().await.expect("current state")?)?, active);
+        command
+            .send(WebSocketMessage::text(serde_json::to_string(
+                &ForceRestart { drain_id },
+            )?))
+            .await?;
+        let reply = command.next().await.expect("acknowledgment")?;
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(reply.to_text()?)?,
+            serde_json::json!({"accepted": expected})
+        );
+    }
+    timeout(Duration::from_secs(2), control.force_requested()).await?;
+    shutdown.cancel();
+    acceptor.await?;
+    Ok(())
+}
+
+#[tokio::test]
 async fn shutdown_is_only_accepted_on_managed_local_socket_for_its_own_pid() {
     let temp_dir = tempfile::TempDir::new().expect("temp dir");
     let socket_path = test_socket_path(temp_dir.path());
