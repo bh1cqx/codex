@@ -356,7 +356,33 @@ async fn shutdown_is_only_accepted_on_managed_local_socket_for_its_own_pid() {
     websocket.close(None).await.expect("confirm receipt");
     assert!(matches!(
         timeout(Duration::from_secs(2), rx.recv()).await,
-        Ok(Some(TransportEvent::DaemonShutdown))
+        Ok(Some(TransportEvent::DaemonShutdown { restart: false }))
+    ));
+    let stream = connect_to_socket(socket_path.as_path())
+        .await
+        .expect("connect");
+    let (mut command, _) = client_async("ws://localhost/daemon/shutdown", stream)
+        .await
+        .expect("upgrade");
+    let pid = std::process::id().to_string();
+    command
+        .send(WebSocketMessage::text(format!("restart {pid}")))
+        .await
+        .expect("restart");
+    assert_eq!(
+        command
+            .next()
+            .await
+            .expect("response")
+            .expect("ack")
+            .to_text()
+            .expect("pid"),
+        pid
+    );
+    command.close(None).await.expect("close");
+    assert!(matches!(
+        timeout(Duration::from_secs(2), rx.recv()).await,
+        Ok(Some(TransportEvent::DaemonShutdown { restart: true }))
     ));
     shutdown.cancel();
     acceptor.await.expect("acceptor shutdown");
