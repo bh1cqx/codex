@@ -1,5 +1,6 @@
 import { highlightToolText } from "./tool-syntax.js";
 import { lineRange } from "./diff.js";
+import { compactLabel } from "./daemon.js";
 import { installFindSelection, installImageSize, installViewerDisplay, revealViewerRange } from "./viewer-display.js";
 import {
   compileLiteralSearch,
@@ -289,6 +290,12 @@ function columnLetters(column) {
     column = Math.floor(column / 26);
   }
   return letters;
+}
+
+function columnLabel(column, firstValue) {
+  const letters = columnLetters(column);
+  const sample = compactLabel(firstValue, 32);
+  return sample ? `${sample} (${letters})` : `Column ${letters}`;
 }
 
 function tableCellAddress(range) {
@@ -1264,7 +1271,7 @@ export function installFilePreview({
     findCount = $("find-count").appendChild(document.createTextNode(""));
   const sourceSelector = ":scope > pre.preview-source:not([data-formatted])";
   const readFindSelection = installFindSelection(pane, find);
-  let searchBody, groupUnit,
+  let searchBody, groupUnit, listedFirstRow,
     matches = { starts: [], ends: [] },
     matchIndex = 0,
     matchedCell, matchedSourceRange;
@@ -1290,10 +1297,19 @@ export function installFilePreview({
     findColumn.hidden = !count && !selected;
     if (findColumn.lastElementChild.disabled) findColumn.lastElementChild.remove();
     if (findColumn.length > count + 1) findColumn.length = count + 1;
+    const firstRow = table?.rows[0];
+    if (firstRow !== listedFirstRow) {
+      for (let i = 1; i < findColumn.length; i++) {
+        const value = firstRow?.[i - 1];
+        if (value !== listedFirstRow?.[i - 1])
+          findColumn.options[i].text = columnLabel(i, value);
+      }
+      listedFirstRow = firstRow;
+    }
     if (findColumn.length <= count) {
       const options = document.createDocumentFragment();
       for (let i = findColumn.length; i <= count; i++)
-        options.append(new Option(`Column ${columnLetters(i)}`, String(i)));
+        options.append(new Option(columnLabel(i, firstRow[i - 1]), String(i)));
       findColumn.append(options);
     }
     if (selected > count) {
@@ -1421,6 +1437,7 @@ export function installFilePreview({
       $("prev").disabled = $("next").disabled = !matches.starts.length;
     } else {
       searchBody = null;
+      listedFirstRow = undefined;
       findColumn.length = 1;
       findJson.value = "";
       query.value = "";
