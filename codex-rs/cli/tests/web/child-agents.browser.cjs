@@ -448,6 +448,7 @@ async function verifySavedChildren(browser, phone) {
     held,
     pageReply,
     socket,
+    latestChildStatus = "completed",
     empty = false,
     hold = false;
   const child = (id, label, owner = parent) => ({
@@ -478,7 +479,11 @@ async function verifySavedChildren(browser, phone) {
         peer.send(
           JSON.stringify({ id, result: { userAgent: "codex/0.174.0" } }),
         );
-      else if (method === "thread/list" && params.parentThreadId) {
+      else if (method === "thread/turns/list" && params.threadId === alpha) {
+        assert.equal(params.itemsView, "notLoaded");
+        assert.equal(params.limit, 1);
+        reply([{ id: "saved-child-work", status: latestChildStatus, items: [] }]);
+      } else if (method === "thread/list" && params.parentThreadId) {
         queries.push(params);
         assert.equal(params.parentThreadId, parent);
         assert.equal(params.currentAccountOnly, true);
@@ -542,10 +547,13 @@ async function verifySavedChildren(browser, phone) {
     await hit(find);
     await links.filter({ hasText: "/root/reviewer" }).waitFor();
     assert.equal(await links.count(), 1);
-    assert.equal(
-      await panel.locator(".child-status").first().innerText(),
-      "Saved",
-    );
+    await panel.locator(".child-status").getByText("Completed", { exact: true }).waitFor();
+    assert.equal(await row(alpha).count(), 0);
+    latestChildStatus = "failed";
+    socket.send(JSON.stringify({ method: "turn/completed", params: {
+      threadId: alpha, turn: { id: "saved-child-work", status: latestChildStatus },
+    } }));
+    await panel.locator(".child-status").getByText("Failed", { exact: true }).waitFor();
     assert.equal(await panel.evaluate((e) => e.open), true);
     assert.equal(queries.length, 1);
     await page.locator("#message").fill("Keep my parent draft");
