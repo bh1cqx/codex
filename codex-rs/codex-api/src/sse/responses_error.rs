@@ -38,10 +38,19 @@ pub(super) fn parse_error_event(
     }
     let error = error?;
     let code = error.get("code")?.as_str()?;
+    let retry_after =
+        || retry_after_header(error.get("headers")).or_else(|| retry_after_header(headers));
     match code {
+        "rate_limit_exceeded" | "slow_down" => Some(rate_limit(
+            error
+                .get("message")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_owned(),
+            retry_after(),
+        )),
         "policy_capacity_unavailable" | "server_is_overloaded" => {
-            let retry_after =
-                retry_after_header(error.get("headers")).or_else(|| retry_after_header(headers));
+            let retry_after = retry_after();
             Some(if code == "policy_capacity_unavailable" {
                 ApiError::PolicyCapacityUnavailable { retry_after }
             } else {
@@ -78,12 +87,7 @@ pub(super) fn parse_failed_response(response: Option<&Value>) -> ApiError {
             retry_after: retry_after_header,
         },
         Some("rate_limit_exceeded" | "slow_down") => {
-            let retry_after = retry_after_header
-                .or_else(|| try_parse_retry_delay(&error).and_then(RetryAfter::from_delay));
-            ApiError::RateLimitExceeded {
-                message: error.message.unwrap_or_default(),
-                retry_after,
-            }
+            rate_limit(error.message.unwrap_or_default(), retry_after_header)
         }
         _ => ApiError::Retryable {
             message: error.message.unwrap_or_default(),
@@ -92,26 +96,26 @@ pub(super) fn parse_failed_response(response: Option<&Value>) -> ApiError {
     }
 }
 
-fn try_parse_retry_delay(err: &Error) -> Option<Duration> {
-    let re = rate_limit_regex();
-    if let Some(message) = &err.message
-        && let Some(captures) = re.captures(message)
-    {
-        let seconds = captures.get(1);
-        let unit = captures.get(2);
-
-        if let (Some(value), Some(unit)) = (seconds, unit) {
-            let value = value.as_str().parse::<f64>().ok()?;
-            let unit = unit.as_str().to_ascii_lowercase();
-
-            if unit == "s" || unit.starts_with("second") {
-                return Duration::try_from_secs_f64(value).ok();
-            } else if unit == "ms" {
-                return Some(Duration::from_millis(value as u64));
-            }
-        }
+fn rate_limit(message: String, headers: Option<RetryAfter>) -> ApiError {
+    let retry_after =
+        headers.or_else(|| try_parse_retry_delay(&message).and_then(RetryAfter::from_delay));
+    ApiError::RateLimitExceeded {
+        message,
+        retry_after,
     }
-    None
+}
+
+fn try_parse_retry_delay(message: &str) -> Option<Duration> {
+    let captures = rate_limit_regex().captures(message)?;
+    let value = captures.get(1)?.as_str().parse::<f64>().ok()?;
+    let unit = captures.get(2)?.as_str().to_ascii_lowercase();
+    if unit == "s" || unit.starts_with("second") {
+        Duration::try_from_secs_f64(value).ok()
+    } else if unit == "ms" {
+        Some(Duration::from_millis(value as u64))
+    } else {
+        None
+    }
 }
 
 fn rate_limit_regex() -> &'static regex_lite::Regex {
