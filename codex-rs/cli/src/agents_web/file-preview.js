@@ -562,30 +562,30 @@ function samePreview(a, b) {
 }
 
 // Preserve inline formatting boundaries but keep separate paragraphs, cells and code blocks apart.
-function previewSearchText(pane, column) {
+function previewSearchText(pane, tableRows) {
   const parts = [];
   if (pane.firstElementChild?.classList.contains("preview-empty")) return { text: "", parts };
-  let text = "",
-    previousBlock;
-  function append(node, block) {
-    if (block !== previousBlock && parts.length) text += "\n";
-    parts.push({ node, start: text.length });
-    text += node.data;
-    previousBlock = block;
-  }
-  const table = pane.querySelector(":scope > .preview-table table");
-  if (table) {
-    const groupStarts = [];
-    for (const row of table.rows) {
+  let text = "";
+  if (tableRows) {
+    // Every column uses offsets in the same row-major text.
+    const groupStarts = [], columns = [];
+    for (let row = 0; row < tableRows.length; row++) {
+      const fields = tableRows[row];
       const first = parts.length;
-      const cells = column ? [row.cells[column - 1]] : row.cells;
-      for (const cell of cells) {
-        if (cell?.firstChild) append(cell.firstChild, cell);
+      for (let column = 0; column < fields.length; column++) {
+        const value = fields[column];
+        if (!value) continue;
+        if (parts.length) text += "\n";
+        const part = { row, column, start: text.length, text: value };
+        parts.push(part);
+        (columns[column] ??= []).push(part);
+        text += value;
       }
       if (first < parts.length) groupStarts.push(parts[first].start);
     }
-    return { text, parts, groupStarts };
+    return { text, parts, groupStarts, columns, table: pane.querySelector(".preview-table table") };
   }
+  let previousBlock;
   const walker = document.createTreeWalker(
     pane,
     NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT,
@@ -606,7 +606,10 @@ function previewSearchText(pane, column) {
     const block = node.parentElement.closest(
       "p, blockquote, li, pre, th, td, h1, h2, h3, h4, h5, h6",
     );
-    append(node, block);
+    if (block !== previousBlock && parts.length) text += "\n";
+    parts.push({ node, start: text.length });
+    text += node.data;
+    previousBlock = block;
   }
   return { text, parts };
 }
@@ -627,18 +630,17 @@ function jsonSearchTokens(text, scope) {
   return tokens;
 }
 
-function jsonSearchRanges(body, scope, query, options, groupStarts) {
+function scopedSearchRanges(tokens, query, options, groupStarts) {
   const starts = [], ends = [];
   const search = compileLiteralSearch(query, options);
-  body[scope] ??= jsonSearchTokens(body.text, scope);
   let resumeAt = 0;
-  for (const token of body[scope]) {
+  for (const token of tokens) {
     if (token.start < resumeAt) continue;
     search(token.text, (start, end) => {
       starts.push(token.start + start);
       ends.push(token.start + end);
       if (groupStarts) {
-        resumeAt = groupStarts[lowerBound(groupStarts, token.start + end)] ?? body.text.length;
+        resumeAt = groupStarts[lowerBound(groupStarts, token.start + end)] ?? Infinity;
         return false;
       }
     });
@@ -1308,9 +1310,10 @@ export function installFilePreview({
       end = matches.ends[matchIndex];
     const first = searchTextPart(searchBody.parts, start);
     const last = searchTextPart(searchBody.parts, end - 1);
+    const textNode = part => part.node ?? searchBody.table.rows[part.row].cells[part.column].firstChild;
     const range = new Range();
-    range.setStart(first.node, start - first.start);
-    range.setEnd(last.node, end - last.start);
+    range.setStart(textNode(first), start - first.start);
+    range.setEnd(textNode(last), end - last.start);
     return range;
   }
 
@@ -1341,10 +1344,11 @@ export function installFilePreview({
 
   function searchPreview(reveal, anchor, previousText) {
     const term = query.value;
-    const limit = term && !currentTable()?.limited && nextTextLimit(source, maxTextBytes);
+    const table = currentTable();
+    const limit = term && !table?.limited && nextTextLimit(source, maxTextBytes);
     findMore.hidden = !limit;
     if (limit) findMore.title = `Search up to ${byteSize(limit)}`;
-    if (term) searchBody ??= previewSearchText(pane, Number(findColumn.value));
+    if (term) searchBody ??= previewSearchText(pane, table?.rows);
     const unit = groupMatches.checked ? groupUnit : undefined;
     let groupStarts;
     if (term && unit) {
@@ -1353,8 +1357,15 @@ export function installFilePreview({
         : lineStartOffsets(searchBody.text);
     }
     const options = { caseSensitive: matchCase.checked, wholeWords: wholeWords.checked };
-    const { starts, ends } = term && findJson.value
-      ? jsonSearchRanges(searchBody, findJson.value, term, options, groupStarts)
+    let tokens;
+    if (term && findColumn.value) {
+      tokens = searchBody.columns?.[Number(findColumn.value) - 1] ?? [];
+    } else if (term && findJson.value) {
+      const scope = findJson.value;
+      tokens = searchBody[scope] ??= jsonSearchTokens(searchBody.text, scope);
+    }
+    const { starts, ends } = tokens
+      ? scopedSearchRanges(tokens, term, options, groupStarts)
       : literalSearchRanges(searchBody?.text ?? "", term, options, groupStarts);
     if (anchor !== undefined && previousText !== undefined)
       anchor = updatedTextOffset(previousText, searchBody.text, anchor);
@@ -1387,8 +1398,15 @@ export function installFilePreview({
       syncFindScopes();
       if (selection) {
         const { text, range } = selection;
-        searchBody ??= previewSearchText(pane, Number(findColumn.value));
-        const part = searchBody.parts.find(({ node }) => node === range.startContainer);
+        searchBody ??= previewSearchText(pane, currentTable()?.rows);
+        let part;
+        if (searchBody.table) {
+          const cell = range.startContainer.parentElement;
+          const row = cell?.parentElement?.rowIndex;
+          part = searchBody.columns[cell?.cellIndex]?.find(field => field.row === row);
+        } else {
+          part = searchBody.parts.find(({ node }) => node === range.startContainer);
+        }
         const at = part && part.start + range.startOffset;
         if (at !== undefined && searchBody.text.startsWith(text, at)) {
           query.value = text;
@@ -1438,7 +1456,7 @@ export function installFilePreview({
     readMoreText(nextTextLimit(source, maxTextBytes));
   };
   findDownload.onclick = () => {
-    if (findDownload.disabled || !source || !pane.contains(searchBody.parts[0].node)) return;
+    if (findDownload.disabled || !source || !pane.contains(searchBody.table ?? searchBody.parts[0].node)) return;
     const table = currentTable();
     const jsonLines = renderedJsonLines.get(pane.firstElementChild);
     const suffix = source.truncated || table?.limited ? "-preview-matches" : "-matches";
@@ -1465,13 +1483,11 @@ export function installFilePreview({
       let previousRow;
       for (let hit = 0; hit < matches.starts.length;) {
         const part = searchTextPart(searchBody.parts, matches.starts[hit]);
-        const row = part.node.parentElement.closest("tr");
-        if (row !== previousRow) {
-          const index = row.rowIndex;
-          records.push(table.data.text.slice(table.rowOffsets[index], table.rowOffsets[index + 1]));
-          previousRow = row;
+        if (part.row !== previousRow) {
+          records.push(table.data.text.slice(table.rowOffsets[part.row], table.rowOffsets[part.row + 1]));
+          previousRow = part.row;
         }
-        hit = lowerBound(matches.starts, part.start + part.node.length);
+        hit = lowerBound(matches.starts, part.start + part.text.length);
       }
     } else return;
     const filename = source.name.replace(/(\.(?:csv|tsv|jsonl|ndjson))$/i, suffix + "$1");
@@ -1482,9 +1498,7 @@ export function installFilePreview({
   findJson.onchange = () => searchPreview(true, matches.starts[matchIndex] ?? matches.anchor);
   findColumn.onchange = () => {
     syncFindScopes();
-    searchBody = null;
-    matchIndex = 0;
-    searchPreview(true);
+    searchPreview(true, matches.starts[matchIndex] ?? matches.anchor);
   };
   query.oninput = wholeWords.onchange = matchCase.onchange = groupMatches.onchange = () => {
     const anchor = relatedSearchQueries(matches.query, query.value, matchCase.checked)
@@ -2127,7 +2141,7 @@ export function installFilePreview({
       : "This host cannot filter folder names. Showing unfiltered entries.");
     if (unsupportedKind) notes.push("This host did not apply the entry type filter.");
     if (table?.limited) {
-      const count = cachedTable?.recordCount ?? table.rows.length;
+      const count = table.rows.length;
       const records = count === 1 ? "1 record" : `${count.toLocaleString()} records`;
       notes.push(`Showing ${records} in Table view (${tableCellLimit.toLocaleString()}-field limit). Switch to Source to read further.`);
     } else if (section) {
@@ -2293,7 +2307,7 @@ export function installFilePreview({
     }
     if (showTable && !cachedTable) {
       renderedTables.set(pane.firstElementChild, {
-        data, rowOffsets: table.rowOffsets, recordCount: table.rows.length, partial: table.partial, limited: table.limited,
+        data, ...table,
         columnCount: table.rows.reduce((widest, row) => Math.max(widest, row.length), 0),
       });
     }
