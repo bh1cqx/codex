@@ -8133,6 +8133,7 @@ export function createAgentClient({
     if (state.mainThread?.canAcceptDirectInput === false && !requested)
       return Promise.reject(new Error("This session is read-only."));
     const operation = { mode, id: requested, prompt, images };
+    sideOpen = operation;
     const account = catalogAccount;
     const current = () =>
       sideOpen === operation && parent === state.mainId && peer === socket &&
@@ -8254,7 +8255,6 @@ export function createAgentClient({
         }
       });
     operation.job = job;
-    sideOpen = operation;
     state.creatingSide = true;
     state.sideError = null;
     changed();
