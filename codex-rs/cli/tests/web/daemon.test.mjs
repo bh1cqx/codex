@@ -12765,6 +12765,14 @@ test("coalesced reply appends belong to one uninterrupted live item in one sessi
   notify("item/started", { item: { ...assistant("question", "Choose."), questions: [{ title: "Which?" }] } });
   const question = client.state.turns;
   assert(!continuedReply(question, append("question")));
+  notify("item/started", { item: assistant("blank", " ") });
+  const blank = client.state.turns;
+  notify("item/agentMessage/delta", { itemId: "blank", delta: "\t" });
+  const spaces = client.state.turns;
+  assert(!continuedReply(blank, spaces));
+  const visible = append("blank");
+  assert(!continuedReply(spaces, visible));
+  assert(continuedReply(visible, append("blank")));
   await client.openThread("two");
   const other = client.state.turns;
   const later = append("reply");
