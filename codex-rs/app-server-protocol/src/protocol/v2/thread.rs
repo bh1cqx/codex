@@ -1634,7 +1634,7 @@ pub struct ThreadSectionDeleteResponse {}
 #[serde(rename_all = "camelCase")]
 #[ts(export_to = "v2/")]
 pub struct ThreadListParams {
-    /// Include persistent threads attached to a parent when searching by title.
+    /// Include persistent attached threads when searching by title or listing specific IDs.
     #[experimental("thread/list.includeAttachedThreads")]
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub include_attached_threads: bool,
