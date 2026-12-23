@@ -1097,18 +1097,13 @@ pub async fn run_main_with_transport_options(
         let transport_shutdown_token = transport_shutdown_token.clone();
         async move {
             let recovery_task = if managed_daemon {
-                match daemon_thread_recovery::start_recovery(
-                    recovery_file.clone(),
-                    Arc::clone(&processor),
+                Some(
+                    daemon_thread_recovery::start_recovery(
+                        recovery_file.clone(),
+                        Arc::clone(&processor),
+                    )
+                    .await,
                 )
-                .await
-                {
-                    Ok(task) => Some(task),
-                    Err(err) => {
-                        warn!("failed to consume daemon recovery snapshot: {err}");
-                        None
-                    }
-                }
             } else {
                 None
             };
