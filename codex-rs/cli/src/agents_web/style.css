@@ -1347,6 +1347,13 @@ kbd {
     contain-intrinsic-block-size: auto 64px;
   }
 }
+@media screen and (max-width: 760px) {
+  /* A group header must stay under the finger from touchstart through click. */
+  #session-list:not(:has(> .group-row)) > :nth-child(n + 26 of .session-entry:not([hidden])) > .session-face {
+    content-visibility: auto;
+    contain-intrinsic-block-size: auto 72px;
+  }
+}
 .session-face:has(> .session-row > .pill[data-status="working"]) {
   background-color: color-mix(in srgb, var(--working-badge) 8%, var(--surface));
 }
