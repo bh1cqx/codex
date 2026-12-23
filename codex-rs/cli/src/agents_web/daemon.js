@@ -8653,22 +8653,20 @@ export function createAgentClient({
           let member = false;
           if (draining && sideStorage !== "temporary") {
             const owner = sideStorage === "attached" ? parent : null;
-            const indexed = await listIdPage([id], peer, CATALOG_SOURCES, undefined, request, false, owner);
+            member = await drainQueueMember(id, peer, owner);
             if (!current() || account !== catalogAccount) return;
-            member = indexed?.data?.some(row => row.id === id && !row.ephemeral &&
-              row.archived !== true && (row.attachedToThreadId ?? null) === owner) === true;
             if (!member) {
               onQueueSnapshot(id, null, false);
               throw new Error("This saved session is unavailable for the current account.");
             }
           }
           const metadata = await readThread(id);
-          if (!current() || (fromOrigin && !fromOrigin.current())) return;
+          if (!current() || (draining && account !== catalogAccount) || (fromOrigin && !fromOrigin.current())) return;
           verify(metadata.thread);
           const page = filePreviewOnly
             ? null
             : await request("thread/turns/list", { threadId: id, ...conversationPage(history, sideStorage) });
-          if (!current() || (fromOrigin && !(await fromOrigin.verifyRead())))
+          if (!current() || (draining && account !== catalogAccount) || (fromOrigin && !(await fromOrigin.verifyRead())))
             return;
           show(
             {
@@ -11974,6 +11972,12 @@ export function createAgentClient({
     if (isRepeatedTurn(turnId)) throw new Error(repeatedTurnNotice + " Choose another turn.");
   }
 
+  async function drainQueueMember(id, peer, parent) {
+    const indexed = await listIdPage([id], peer, CATALOG_SOURCES, undefined, request, false, parent);
+    return indexed?.data?.some(row => row.id === id && !row.ephemeral &&
+      row.archived !== true && (row.attachedToThreadId ?? null) === parent) === true;
+  }
+
   function canQueueDuringDrain() {
     const id = state.selectedId;
     return drainingPeer != null && drainingPeer === socket && !filePreviewOnly &&
@@ -12345,6 +12349,13 @@ export function createAgentClient({
     }
     if (!activeTurn && !canQueueDuringDrain())
       throw new Error("The turn finished. Use Send to start a turn.");
+    if (drainingPeer === peer && !canCheckDrainWriter && !hasCatalogMembership(threadId)) {
+      const owner = activeSideStorage === "attached" ? state.mainId : null;
+      const member = await drainQueueMember(threadId, peer, owner);
+      if (!member || peer !== socket || generation !== selection || account !== catalogAccount ||
+          !canQueueDuringDrain())
+        throw new Error("Could not verify this saved session for the current account. Your prompt was not queued.");
+    }
     const temporary = activeSideStorage === "temporary";
     const key = params.clientUserMessageId;
     const draft = {
