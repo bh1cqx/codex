@@ -3458,7 +3458,10 @@ fn client_message(
         JSONRPCMessage::Request(req)
             if matches!(
                 req.method.as_str(),
-                "thread/searchOccurrences" | "thread/items/read" | "thread/turns/countByStatus"
+                "thread/searchOccurrences"
+                    | "thread/items/read"
+                    | "thread/turns/countByStatus"
+                    | "thread/turns/locate"
             ) && (tab.opening.is_some()
                 || tab.thread.as_ref().is_none_or(|thread| {
                     req.params
@@ -3471,10 +3474,10 @@ fn client_message(
             return Err(rpc_error(
                 Some(&req.id),
                 -32602,
-                if req.method == "thread/turns/countByStatus" {
-                    "Open the session before counting its turns."
-                } else {
-                    "Open the session before searching its messages."
+                match req.method.as_str() {
+                    "thread/turns/locate" => "Open the session before locating a turn.",
+                    "thread/turns/countByStatus" => "Open the session before counting its turns.",
+                    _ => "Open the session before searching its messages.",
                 },
             ));
         }
@@ -3734,6 +3737,7 @@ fn allow_client_request(req: &JSONRPCRequest) -> bool {
         "thread/compact/start" => &["threadId"],
         "thread/name/set" => &["threadId", "name"],
         "thread/turns/countByStatus" => &["threadId"],
+        "thread/turns/locate" => &["threadId", "turnId"],
         "thread/searchOccurrences" => {
             if let Some(role) = req.params.as_ref().and_then(|p| p.get("role"))
                 && !role.is_null()
@@ -4835,6 +4839,7 @@ fn browser_daemon_message<'a>(
             .get_mut("result")
             .and_then(serde_json::Value::as_object_mut)
     {
+        result.insert("webTurnLocation".to_owned(), true.into());
         if tab.requested_archive_preview {
             result.insert("webArchivePreview".to_owned(), true.into());
         } else {
