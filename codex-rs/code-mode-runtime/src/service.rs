@@ -378,6 +378,10 @@ impl Default for InProcessCodeModeSession {
 }
 
 impl CodeModeSession for InProcessCodeModeSession {
+    fn may_release(&self) -> CodeModeSessionResultFuture<'_, bool> {
+        Box::pin(async { Ok(self.runtime.may_release().await) })
+    }
+
     fn output_truncation(&self) -> CodeModeOutputTruncation {
         self.options.output_truncation
     }
