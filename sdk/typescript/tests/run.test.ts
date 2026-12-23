@@ -945,6 +945,33 @@ describe("Codex", () => {
       await close();
     }
   });
+  it("reports an explicit stream rate limit after reconnecting an incomplete stream", async () => {
+    const message = "rate limit exceeded";
+    const { url, close, requests } = await startResponsesTestProxy({
+      responseBodies: [
+        sse(responseStarted("response_1")),
+        sse({ type: "error", error: { code: "rate_limit_exceeded", message } }),
+      ],
+    });
+    const { client, cleanup } = createTestClient({
+      baseUrl: url,
+      configOverrides: ["model_providers.mock.stream_max_retries=0"],
+    });
+    const { children, restore } = appServerSpy();
+    try {
+      await expect(
+        client.startThread().run("fail", { signal: AbortSignal.timeout(10000) }),
+      ).rejects.toThrow(message);
+      expect(requests).toHaveLength(2);
+      expect(children).toHaveLength(1);
+      expect(children[0]!.exitCode ?? children[0]!.signalCode).not.toBeNull();
+    } finally {
+      restore();
+      cleanup();
+      await close();
+    }
+  }, 15000);
+
   it("waits for App Server to exit before reporting a failed turn", async () => {
     const message = "The provider rejected this prompt.";
     const { url, close, requests } = await startResponsesTestProxy({
