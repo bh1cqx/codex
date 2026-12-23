@@ -397,6 +397,7 @@ pub(crate) struct PreviousMcpConnections<'a> {
 
 /// A published view over a set of running MCP server connections.
 pub(crate) struct McpConnectionSet {
+    used_stdio: std::sync::atomic::AtomicBool,
     config: Option<Arc<crate::McpConfig>>,
     network_policy_metadata: Option<Arc<dyn NetworkPolicyMetadataProvider>>,
     servers: HashMap<McpServerKey, McpServerView>,
@@ -411,6 +412,21 @@ pub(crate) struct McpConnectionSet {
 }
 
 impl McpConnectionSet {
+    pub(crate) fn note_server_use(&self, server: &McpServerKey) {
+        if self.server(server).is_some_and(|view| {
+            matches!(
+                view.metadata.origin,
+                Some(crate::server::McpServerOrigin::Stdio)
+            )
+        }) {
+            self.used_stdio.store(true, Ordering::Release);
+        }
+    }
+
+    pub(crate) fn has_used_stdio(&self) -> bool {
+        self.used_stdio.load(Ordering::Acquire)
+    }
+
     pub(crate) fn has_due_http_retry(&self) -> bool {
         self.servers.values().any(McpServerView::retry_due)
     }
@@ -1294,6 +1310,7 @@ impl McpConnectionSet {
         }
         let summary_config = Arc::clone(&config);
         let manager = Self {
+            used_stdio: Default::default(),
             config: Some(config),
             network_policy_metadata,
             servers,
@@ -1387,6 +1404,7 @@ impl McpConnectionSet {
 
     pub fn empty(prefix_mcp_tool_names: bool) -> Self {
         Self {
+            used_stdio: Default::default(),
             config: None,
             network_policy_metadata: None,
             servers: HashMap::new(),

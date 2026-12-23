@@ -924,11 +924,6 @@ pub(crate) async fn run_turn(
                 .await?;
                 // Self-stop suppresses the tool follow-up. Fresh input still runs after compaction.
                 let model_needs_follow_up = model_needs_follow_up && !worker_self_stop;
-                if model_needs_follow_up && !has_pending_input {
-                    recorded_input
-                        .pause_if_requested(&turn_context, &cancellation_token)
-                        .await?;
-                }
                 let needs_follow_up = model_needs_follow_up || has_pending_input || resume_prompt;
                 let token_limit_reached = token_status.token_limit_reached;
 
@@ -1059,6 +1054,12 @@ pub(crate) async fn run_turn(
                             return Ok(None);
                         }
                     }
+                }
+
+                if model_needs_follow_up && !has_pending_input {
+                    recorded_input
+                        .pause_if_requested(&turn_context, &cancellation_token)
+                        .await?;
                 }
 
                 if !needs_follow_up {
