@@ -592,18 +592,29 @@ pub(super) async fn first_prompt(
     peer: &mut super::DaemonRpc,
     id: ThreadId,
 ) -> anyhow::Result<String> {
-    let page=peer.call("thread/items/list",json!({"threadId":id,"limit":16,"sortDirection":"asc","deferOutput":{"commandExecution":true,"mcpToolCall":true}})).await?;
-    for entry in page["data"]
-        .as_array()
-        .context("Invalid side chat item page")?
-    {
-        let item = &entry["item"];
-        if item["type"] != "userMessage" {
-            continue;
+    let mut params = json!({
+        "threadId":id, "sortDirection":"asc", "deferImages":true, "omitAudioData":true,
+        "deferOutput":{"commandExecution":true, "mcpToolCall":true}
+    });
+    // Most chats start with a prompt. Look through the first 16 items when they don't.
+    for limit in [1, 15] {
+        params["limit"] = json!(limit);
+        let page = peer.call("thread/items/list", params.clone()).await?;
+        for entry in page["data"]
+            .as_array()
+            .context("Invalid side chat item page")?
+        {
+            let item = &entry["item"];
+            if item["type"] == "userMessage"
+                && let Some(text) = prompt_preview(item)
+            {
+                return Ok(text);
+            }
         }
-        if let Some(text) = prompt_preview(item) {
-            return Ok(text);
-        }
+        let Some(cursor) = page["nextCursor"].as_str() else {
+            break;
+        };
+        params["cursor"] = json!(cursor);
     }
     Ok(String::new())
 }
