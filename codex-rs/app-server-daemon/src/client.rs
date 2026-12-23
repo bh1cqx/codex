@@ -28,6 +28,7 @@ const INITIALIZE_REQUEST_ID: RequestId = RequestId::Integer(1);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct ProbeInfo {
+    pub(crate) cooperative_restart: bool,
     pub(crate) app_server_version: String,
 }
 
@@ -43,8 +44,7 @@ pub(crate) async fn probe(socket_path: &Path) -> Result<ProbeInfo> {
 }
 
 async fn probe_inner(socket_path: &Path) -> Result<ProbeInfo> {
-    let mut websocket = connect(socket_path).await?;
-
+    let (mut websocket, response) = connect_at(socket_path, "ws://localhost/").await?;
     let initialize_response = initialize(&mut websocket, /*experimental_api*/ false).await?;
     let initialized = JSONRPCMessage::Notification(JSONRPCNotification {
         method: "initialized".to_string(),
@@ -56,6 +56,7 @@ async fn probe_inner(socket_path: &Path) -> Result<ProbeInfo> {
     websocket.close(None).await.ok();
 
     Ok(ProbeInfo {
+        cooperative_restart: supports_restart(&response),
         app_server_version: parse_version_from_user_agent(&initialize_response.user_agent)?,
     })
 }
@@ -86,18 +87,6 @@ fn supports_restart(
         .headers()
         .get(codex_app_server_transport::daemon_drain::CAPABILITY_HEADER)
         .is_some_and(|value| value == "1")
-}
-
-#[cfg(unix)]
-pub(crate) async fn supports_cooperative_restart(socket_path: &Path) -> bool {
-    timeout(CONTROL_SOCKET_RESPONSE_TIMEOUT, async {
-        let (mut socket, response) = connect_at(socket_path, "ws://localhost/rpc").await?;
-        let supported = supports_restart(&response);
-        let _ = socket.close(None).await;
-        anyhow::Ok(supported)
-    })
-    .await
-    .is_ok_and(|result| result.unwrap_or(false))
 }
 
 #[cfg(windows)]
