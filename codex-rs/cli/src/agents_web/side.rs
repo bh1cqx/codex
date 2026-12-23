@@ -815,17 +815,34 @@ pub(super) async fn linked_side(
     home: &Path,
     parent: ThreadId,
     child: ThreadId,
+    for_open: bool,
 ) -> anyhow::Result<Value> {
     let mut peer = DaemonRpc::new(socket, "codex_agents_web_catalog").await?;
     if !catalog_membership::has_main(&mut peer, parent).await? {
         return Ok(Value::Null);
+    }
+    if for_open {
+        let read = peer
+            .call(
+                "thread/read",
+                json!({"threadId":parent,"includeTurns":false}),
+            )
+            .await?;
+        let meta = &read["thread"];
+        if meta["id"] != parent.to_string()
+            || !meta["attachedToThreadId"].is_null()
+            || meta["threadSource"] == SOURCE
+            || !supports_attached(&mut peer, parent, meta).await?
+        {
+            return Ok(Value::Null);
+        }
     }
     let Some((row, saved_at)) =
         saved_side(&mut peer, home, parent, child, SavedSideQuery::Link).await?
     else {
         return Ok(Value::Null);
     };
-    let name = if row["name"].is_string() {
+    let name = if !for_open && row["name"].is_string() {
         let names =
             codex_rollout::find_thread_name_entries_by_ids(home, &HashSet::from([child])).await?;
         saved_name(
