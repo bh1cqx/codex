@@ -200,10 +200,10 @@ export function exec_command_call(): SseEvent {
   };
 }
 
-export function responseFailed(errorMessage: string): SseEvent {
+export function responseFailed(code: string, message: string): SseEvent {
   return {
-    type: "error",
-    error: { code: "rate_limit_exceeded", message: errorMessage },
+    type: "response.failed",
+    response: { id: DEFAULT_RESPONSE_ID, status: "failed", error: { code, message } },
   };
 }
 
