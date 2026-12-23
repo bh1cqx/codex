@@ -174,11 +174,33 @@ impl PidBackend {
         bail!("pid-managed app-server startup is unsupported on this platform")
     }
 
+    #[cfg(any(unix, windows))]
+    fn socket_path(&self) -> Result<PathBuf> {
+        let home = self
+            .pid_file
+            .parent()
+            .and_then(Path::parent)
+            .context("daemon pid path has no Codex home")?;
+        Ok(
+            codex_app_server_transport::app_server_control_socket_path(home)?
+                .as_path()
+                .to_owned(),
+        )
+    }
+
     pub(crate) async fn stop(&self) -> Result<()> {
         self.stop_with_grace(DEFAULT_SHUTDOWN_GRACE_SECONDS).await
     }
 
     pub(crate) async fn stop_with_grace(&self, grace_seconds: u32) -> Result<()> {
+        self.stop_process(grace_seconds, false).await
+    }
+
+    pub(crate) async fn stop_for_restart(&self, grace_seconds: u32) -> Result<()> {
+        self.stop_process(grace_seconds, true).await
+    }
+
+    async fn stop_process(&self, grace_seconds: u32, restart: bool) -> Result<()> {
         loop {
             let Some(record) = self.wait_for_pid_start().await? else {
                 return Ok(());
@@ -196,7 +218,20 @@ impl PidBackend {
             let force_after = Duration::from_secs(grace_seconds.into());
             let deadline = started_at + force_after + STOP_FORCE_TIMEOUT;
             #[cfg(unix)]
-            self.terminate_process(pid)?;
+            {
+                let cooperative = restart
+                    && matches!(self.command_kind, PidCommandKind::AppServer { .. })
+                    && crate::client::supports_cooperative_restart(self.socket_path()?.as_path())
+                        .await;
+                if !self.record_is_active(&record).await? {
+                    continue;
+                }
+                if cooperative {
+                    signal_process(pid, libc::SIGHUP)?;
+                } else {
+                    self.terminate_process(pid)?;
+                }
+            }
             #[cfg(windows)]
             let process = {
                 let Some(process) = super::windows::Process::open(pid)? else {
@@ -207,15 +242,10 @@ impl PidBackend {
                 }
                 match self.command_kind {
                     PidCommandKind::AppServer { .. } => {
-                        let codex_home = self
-                            .pid_file
-                            .parent()
-                            .and_then(Path::parent)
-                            .context("daemon pid path has no Codex home")?;
-                        let socket_path =
-                            codex_app_server_transport::app_server_control_socket_path(codex_home)?;
+                        let socket_path = self.socket_path()?;
                         if let Err(err) =
-                            crate::client::request_shutdown(socket_path.as_path(), pid).await
+                            crate::client::request_shutdown(socket_path.as_path(), pid, restart)
+                                .await
                         {
                             tracing::warn!(%pid, %err, "managed app-server shutdown request failed; waiting for force deadline");
                         }
@@ -547,9 +577,14 @@ fn process_exists(pid: u32) -> bool {
 
 #[cfg(unix)]
 fn terminate_process(pid: u32) -> Result<()> {
+    signal_process(pid, libc::SIGTERM)
+}
+
+#[cfg(unix)]
+fn signal_process(pid: u32, signal: libc::c_int) -> Result<()> {
     let raw_pid = libc::pid_t::try_from(pid)
         .with_context(|| format!("pid-managed app server pid {pid} is out of range"))?;
-    let result = unsafe { libc::kill(raw_pid, libc::SIGTERM) };
+    let result = unsafe { libc::kill(raw_pid, signal) };
     if result == 0 {
         return Ok(());
     }
@@ -880,12 +915,12 @@ fn force_terminate_process(pid: u32) -> Result<()> {
 }
 
 #[cfg(windows)]
-use force_terminate_process as terminate_process;
-
-#[cfg(windows)]
 #[path = "pid_windows.rs"]
 mod windows;
 
 #[cfg(any(unix, windows))]
 #[path = "pid_start.rs"]
 mod start;
+
+#[cfg(windows)]
+use force_terminate_process as terminate_process;
