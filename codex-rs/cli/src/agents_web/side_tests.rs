@@ -25,6 +25,34 @@ fn side_operations_require_the_confirmed_main_or_its_verified_child() -> anyhow:
     assert!(req(&mut tab, open, side(parent)).is_err());
     req(&mut tab, "thread/resume", json!({"threadId":parent})).map_err(anyhow::Error::msg)?;
     forward_daemon(&json!({"id":1,"result":{"thread":{"id":parent,"cwd":"/work","canAcceptDirectInput":true}}}).to_string(),&mut tab);
+    let resume = "web/sideConversation/resume";
+    assert!(req(&mut tab, resume, target(parent, child)).is_err());
+    tab.requested_side_resume = true;
+    let Some(BrowserRequest::Side(_, Request::Open(_), _, Some(saved))) = req(
+        &mut tab,
+        resume,
+        json!({"threadId":parent,"sideThreadId":child,"projectItems":true}),
+    )
+    .expect("authorized saved side") else {
+        panic!("missing side resume");
+    };
+    let request = saved.request(RequestId::Integer(1));
+    assert_eq!(request.method, "thread/resume");
+    assert_eq!(
+        request.params,
+        Some(json!({"threadId":child,"excludeTurns":true,
+        "initialTurnsPage":{"limit":1,"itemsView":"full","sortDirection":"desc","webToolOutput":true,"webSavedImages":true}}))
+    );
+    assert!(req(&mut tab, resume, target(child, parent)).is_err());
+    assert!(req(&mut tab, resume, target(parent, parent)).is_err());
+    assert!(
+        req(
+            &mut tab,
+            resume,
+            json!({"threadId":parent,"sideThreadId":child,"cwd":"/elsewhere"})
+        )
+        .is_err()
+    );
     assert!(matches!(
         req(&mut tab, open, side(parent)),
         Ok(Some(BrowserRequest::Side(..)))
@@ -116,7 +144,7 @@ fn saved_history_can_request_a_scoped_side_roster_without_a_writer() -> anyhow::
     );
     assert!(
         matches!(send(&mut tab, "web/sideConversation/list", json!({"threadId":parent})),
-        Ok(Some(BrowserRequest::Side(_, Request::Read(Read::List, seen), _))) if seen == parent)
+        Ok(Some(BrowserRequest::Side(_, Request::Read(Read::List, seen), _, None))) if seen == parent)
     );
     assert!(
         send(
@@ -163,7 +191,7 @@ fn side_reads_require_a_current_account_attachment_but_allow_read_only_parents()
     forward_daemon(&attach, &mut tab);
     assert!(request(&mut tab, list, root.clone()).is_ok());
     assert!(
-        matches!(request(&mut tab, availability, root.clone()), Ok(Some(BrowserRequest::Side(_, Request::Read(Read::Availability, owner), _))) if owner == parent)
+        matches!(request(&mut tab, availability, root.clone()), Ok(Some(BrowserRequest::Side(_, Request::Read(Read::Availability, owner), _, None))) if owner == parent)
     );
     for params in [
         json!({"threadId":child}),
