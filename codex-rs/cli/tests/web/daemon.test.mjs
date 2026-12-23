@@ -4844,7 +4844,10 @@ for (const running of [false, true]) {
         queued.push(item);
         p.respond(q, {queuedSubmission: item});
       } else if (q.method === "thread/queue/list") p.respond(q, page(queued));
-      else return;
+      else if (q.method === "thread/list" && q.params.includedThreadIds) {
+        assert.equal(q.params.currentAccountOnly, true);
+        p.respond(q, page([row(id, 1, {ephemeral:false})]));
+      } else return;
       return true;
     });
     await client.openThread(id);
@@ -4878,6 +4881,22 @@ test("only a definitive drain rejection changes Send to Queue", async t => {
   await client.openThread(id);
   await assert.rejects(client.send("Keep my draft"), {code: -32600});
   assert.equal(client.queueDuringDrain, false);
+  assert(!peer.messages.some(q => q.method === "thread/queue/add"));
+});
+
+test("a warm session outside the current account cannot fall back to an older daemon's queue", async t => {
+  const entry = projectRow(1, 10, {ephemeral: false});
+  const {client, peer} = await fixture(t, (p,q) => {
+    if (q.method === "thread/resume") p.respond(q, {thread:entry, initialTurnsPage:page()});
+    else if (q.method === "turn/start") p.receive({id:q.id, error:drainingError});
+    else if (q.method === "thread/list" && q.params.includedThreadIds) {
+      assert.equal(q.params.currentAccountOnly, true);
+      p.respond(q,page());
+    } else return;
+    return true;
+  });
+  await client.openThread(entry.id);
+  await assert.rejects(client.send("Keep this prompt"), /current account/);
   assert(!peer.messages.some(q => q.method === "thread/queue/add"));
 });
 
