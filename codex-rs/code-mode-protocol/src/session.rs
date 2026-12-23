@@ -210,6 +210,11 @@ pub trait CodeModeSession: Send + Sync {
         CodeModeOutputTruncation::Client
     }
 
+    /// Whether this session has finished every cell and holds no data needed by later cells.
+    fn may_release(&self) -> CodeModeSessionResultFuture<'_, bool> {
+        Box::pin(async { Ok(false) })
+    }
+
     /// Executes a cell, yielding its foreground observation if `preempt` is signaled.
     /// The cell continues running after its observation yields.
     fn execute<'a>(
