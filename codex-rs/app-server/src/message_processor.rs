@@ -880,9 +880,16 @@ impl MessageProcessor {
         threads
     }
 
+    pub(crate) fn reserve_daemon_turns(
+        &self,
+        snapshot: &mut codex_app_server_transport::daemon_recovery::RecoverySnapshot,
+    ) {
+        self.thread_processor.reserve_daemon_turns(snapshot);
+    }
+
     pub(crate) async fn restore_daemon_threads(
         &self,
-        mut snapshot: codex_app_server_transport::daemon_recovery::RecoverySnapshot,
+        snapshot: codex_app_server_transport::daemon_recovery::RecoverySnapshot,
     ) {
         let mut queued: std::collections::BTreeSet<_> = self
             .thread_processor
@@ -915,7 +922,7 @@ impl MessageProcessor {
             if let Err(err) = self
                 .thread_processor
                 .thread_resume(
-                    ThreadResumeTarget::DaemonRecovery(snapshot.interrupted.remove(thread_id)),
+                    ThreadResumeTarget::DaemonRecovery,
                     codex_app_server_protocol::ThreadResumeParams {
                         thread_id: thread_id.clone(),
                         exclude_turns: true,
