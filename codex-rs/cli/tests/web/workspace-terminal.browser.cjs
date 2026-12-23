@@ -145,11 +145,25 @@ async function check(browser, touch) {
       .poll(() => Buffer.concat(first.writes).toString().endsWith(paste))
       .toBe(true);
     assert(first.writes.every((chunk) => chunk.length <= 8192));
+    const dimensionRule = active.locator(".xterm-rows").evaluate(rows => {
+      const cell = rows.querySelector("span");
+      for (const sheet of document.adoptedStyleSheets) {
+        const rule = sheet.cssRules[0];
+        if (sheet.cssRules.length === 1 && rule?.style?.verticalAlign === "top" && cell.matches(rule.selectorText)) {
+          window.terminalCellRule = rule;
+          return true;
+        }
+      }
+      return false;
+    });
+    assert(await dimensionRule);
     const previousRows = first.sizes.at(-1).rows;
     await panel.getByRole("separator").press("ArrowUp");
     await expect
       .poll(() => first.sizes.at(-1).rows)
       .toBeGreaterThan(previousRows);
+    assert(await page.evaluate(() => window.terminalCellRule.parentStyleSheet?.cssRules[0] === window.terminalCellRule),
+      "Resizing retains the terminal’s unchanged cell rule");
     await activate(panel.getByRole("button", { name: "Hide terminal panel" }));
     await expect(panel).toBeHidden();
     assert.equal(first.closed, false);
