@@ -868,7 +868,7 @@ async fn static_asset(uri: http::Uri, headers: HeaderMap) -> Response {
         AssetEncoding::Identity => (&asset.body, &asset.identity_etag),
     };
     let mut response = body.clone().into_response();
-    if uri.path() != "/" && uri.query().is_none() {
+    if path == "/" || uri.query().is_none() {
         let etag = etag.get_or_init(|| format!(r#""{:x}""#, Sha256::digest(body)));
         if headers.contains_key(header::IF_MATCH) && !matches_etag(&headers, header::IF_MATCH, etag)
         {
