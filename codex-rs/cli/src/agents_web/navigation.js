@@ -1490,8 +1490,9 @@ export function installHeaderActions({
   }
   function sync() {
     const thread = getThread();
-    const focused = menu.hidden ? null : document.activeElement;
-    trigger.disabled = !thread;
+    trigger.toggleAttribute("disabled", !thread);
+    if (menu.hidden) return;
+    const focused = document.activeElement;
     for (const item of items) {
       const action = item.dataset.action;
       if (action === "workspace-terminal") {
@@ -1629,12 +1630,13 @@ export function installHeaderActions({
   window.visualViewport?.addEventListener("resize", fitMenu);
   window.visualViewport?.addEventListener("scroll", fitMenu);
   function open(last = false) {
-    sync();
-    if (trigger.disabled) return;
+    const thread = getThread();
+    if (!thread) return;
     resetTypeahead();
     colors?.group.remove();
-    openedFor = getThread().id;
+    openedFor = thread.id;
     menu.hidden = false;
+    sync();
     stopSizeWatch?.();
     stopSizeWatch = watchOpenMenuSize(menu, fitMenu);
     if (!linkOnly()) {
