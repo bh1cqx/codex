@@ -3183,17 +3183,18 @@ export function createAgentClient({
         if (row) rows.set(id, patchTitleResult(search, row, fields));
       }
     }
-    state.threads = state.threads.map((row) => {
-      if (row.id !== id) return row;
-      if (
-        (Object.hasOwn(fields, "pendingQuestionTitles") &&
-          questionTitlesChanged(row.pendingQuestionTitles, fields.pendingQuestionTitles)) ||
-        (Object.hasOwn(fields, "pendingQuestionStartedAtMs") &&
-          row.pendingQuestionStartedAtMs !== fields.pendingQuestionStartedAtMs)
-      )
-        state.catalogMetadataRevision++;
-      return { ...row, ...fields };
-    });
+    const index = state.threads.findIndex(row => row.id === id);
+    if (index < 0) return;
+    const row = state.threads[index];
+    if (Object.keys(fields).every(key => Object.hasOwn(row, key) && row[key] === fields[key])) return;
+    if (
+      (Object.hasOwn(fields, "pendingQuestionTitles") &&
+        questionTitlesChanged(row.pendingQuestionTitles, fields.pendingQuestionTitles)) ||
+      (Object.hasOwn(fields, "pendingQuestionStartedAtMs") &&
+        row.pendingQuestionStartedAtMs !== fields.pendingQuestionStartedAtMs)
+    )
+      state.catalogMetadataRevision++;
+    state.threads = state.threads.with(index, { ...row, ...fields });
   }
 
   function needsPreview(row) {
