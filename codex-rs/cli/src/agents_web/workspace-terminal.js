@@ -319,7 +319,14 @@ function installTerminalActions(panel, currentSession, placeControls) {
   });
   popover.addEventListener("toggle", () => { if (owner && !popover.matches(":popover-open")) close(); });
   document.addEventListener("visibilitychange", () => { if (document.hidden) close(); });
-  const resize = new ResizeObserver(update);
+  let resizeFrame;
+  const resize = new ResizeObserver(() => {
+    // Showing the overflow button changes the observed slot's width.
+    resizeFrame ??= requestAnimationFrame(() => {
+      resizeFrame = undefined;
+      update();
+    });
+  });
   resize.observe(slot);
   for (const control of group.children) resize.observe(control);
   window.visualViewport?.addEventListener("resize", update);
