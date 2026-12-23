@@ -1,6 +1,8 @@
 //! Drain observation and escalation on the private managed daemon socket.
 
 use std::io;
+use std::time::SystemTime;
+use std::time::UNIX_EPOCH;
 
 use codex_uds::UnixStream;
 use futures::SinkExt;
@@ -16,6 +18,8 @@ use uuid::Uuid;
 pub const PATH: &str = "/daemon/drain";
 pub const PROTOCOL: &str = "codex-daemon-drain-v1";
 pub const CAPABILITY_HEADER: &str = "x-codex-daemon-drain";
+/// Only observers request progress. A one-shot force client expects the next frame to be its reply.
+pub const PROGRESS_HEADER: &str = "x-codex-drain-progress";
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -23,6 +27,11 @@ pub struct DrainState {
     pub draining: bool,
     pub drain_id: Option<Uuid>,
     pub can_force: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub running_turns: Option<usize>,
+    /// Unix seconds when this daemon entered managed restart.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub started_at: Option<u64>,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -47,7 +56,7 @@ impl Default for DrainControl {
 }
 
 impl DrainControl {
-    pub fn begin(&self) {
+    pub fn begin(&self, running_turns: usize) {
         self.state.send_if_modified(|state| {
             if state.draining {
                 return false;
@@ -56,7 +65,22 @@ impl DrainControl {
                 draining: true,
                 drain_id: Some(Uuid::now_v7()),
                 can_force: true,
+                running_turns: Some(running_turns),
+                started_at: SystemTime::now()
+                    .duration_since(UNIX_EPOCH)
+                    .ok()
+                    .map(|d| d.as_secs()),
             };
+            true
+        });
+    }
+
+    pub fn set_running_turns(&self, running_turns: usize) {
+        self.state.send_if_modified(|state| {
+            if !state.draining || state.running_turns == Some(running_turns) {
+                return false;
+            }
+            state.running_turns = Some(running_turns);
             true
         });
     }
@@ -73,15 +97,24 @@ impl DrainControl {
         &self,
         mut socket: WebSocketStream<UnixStream>,
         shutdown: CancellationToken,
+        progress: bool,
     ) -> io::Result<()> {
         let mut state = self.state.subscribe();
+        let mut sent = None;
         loop {
-            let current = *state.borrow_and_update();
-            let update = serde_json::to_string(&current)?;
-            socket
-                .send(Message::text(update))
-                .await
-                .map_err(io::Error::other)?;
+            let mut current = *state.borrow_and_update();
+            if !progress {
+                current.running_turns = None;
+                current.started_at = None;
+            }
+            if sent != Some(current) {
+                let update = serde_json::to_string(&current)?;
+                socket
+                    .send(Message::text(update))
+                    .await
+                    .map_err(io::Error::other)?;
+                sent = Some(current);
+            }
             loop {
                 tokio::select! {
                     _ = shutdown.cancelled() => return Ok(()),
