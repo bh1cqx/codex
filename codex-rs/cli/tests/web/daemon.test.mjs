@@ -7204,6 +7204,66 @@ function pinStore() {
   return current;
 }
 
+test("shared pins use one ordered source list and preserve the native cursor across pages", async t => {
+  const pins = Array.from({ length: 103 }, (_, i) => projectRow(i + 1, 200 - i, {
+    source: ["cli", "exec", { custom: "atlas" }, { subAgent: "review" }][i % 4],
+    section: { id: "pins" },
+    ...(i === 99 && { attachedToThreadId: "parent" }),
+  }));
+  const reads = [];
+  let duplicate = false, wrongSection = false;
+  const { client } = await fixture(t, (peer, q) => {
+    if (q.method === "initialize") peer.respond(q, { userAgent: "codex/0.181.0" });
+    else if (q.method === "thread/list" && q.params.sectionId) {
+      const { cursor, limit } = q.params;
+      reads.push(cursor);
+      assert.equal(q.params.sectionId, "pins");
+      assert.equal(q.params.sortKey, "section_position");
+      assert.equal(q.params.sortDirection, "asc");
+      assert(q.params.currentAccountOnly && q.params.useStateDbOnly);
+      assert.deepEqual(q.params.sourceKinds, ["interactive", "exec", "appServer", "subAgent"]);
+      const data = cursor ? pins.slice(100) : pins.slice(0, limit);
+      if (cursor && duplicate) data[0] = pins[0];
+      if (cursor && wrongSection) data[0] = { ...data[0], section: { id: "other" } };
+      peer.respond(q, page(data, cursor ? null : "next-pins"));
+    } else return;
+    return true;
+  }, { pinnedSectionId: "pins", visiblePreviewIds: new Set() });
+  await until(() => client.state.catalogStatus === "ready");
+  const order = () => client.state.threads.filter(row => row.isPinned).map(row => row.id);
+  const visible = pins.filter(row => !row.attachedToThreadId).map(row => row.id);
+  assert.deepEqual(order(), visible);
+  assert.deepEqual(reads, [null, "next-pins"]);
+  duplicate = true;
+  await assert.rejects(client.refresh(), /Pinned sessions changed/);
+  duplicate = false;
+  wrongSection = true;
+  await assert.rejects(client.refresh(), /Pinned sessions changed/);
+  assert.deepEqual(order(), visible);
+});
+
+test("a daemon rejecting the interactive source group falls back to ordered pin pages", async t => {
+  const store = pinStore(), groups = [];
+  const { client } = await fixture(t, (peer, q) => {
+    if (q.method === "initialize") {
+      peer.respond(q, { userAgent: "codex/0.181.0" });
+      return true;
+    }
+    if (q.method === "thread/list" && q.params.sourceKinds.includes("interactive")) {
+      groups.push(q.params.sectionId);
+      peer.receive({id:q.id, error:{code:-32600, message:"unknown variant `interactive`, expected `cli`"}});
+      return true;
+    }
+    return store.handle(peer, q);
+  }, {pinnedSectionId:"pins"});
+  await until(() => client.state.catalogStatus === "ready");
+  assert.deepEqual(client.state.threads.filter(row => row.isPinned).map(row => row.id), store.pins);
+  assert(groups.includes("pins"));
+  const count = groups.length;
+  await client.refresh();
+  assert.equal(groups.length, count);
+});
+
 test("pinned moves use global source order, confirm relative placement, and skip stale or no-op writes", async (t) => {
   const store = pinStore();
   const { client, peer } = await fixture(t, store.handle, {
