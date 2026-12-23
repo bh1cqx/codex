@@ -1270,6 +1270,7 @@ function indexTurnItems(items) {
 
 // A render frame may cover several consecutive text deltas on the same reply.
 const priorReplyTurns = new WeakMap();
+const replyHasText = new WeakMap();
 export function continuedReply(before, after) {
   return priorReplyTurns.get(after)?.has(before) ?? false;
 }
@@ -11712,12 +11713,16 @@ export function createAgentClient({
         turn === before.at(-1) && turn.id === state.activeTurnId && turn.status === "inProgress" &&
         previous?.type === "agentMessage" && previous === turn.items.at(-1) &&
         previous[itemLifecycle] !== "item/completed" && !previous.questions?.length &&
-        typeof previous.text === "string" && /\S/.test(previous.text)
+        typeof previous.text === "string"
       ) {
-        const prior = priorReplyTurns.get(before) ?? new WeakSet();
-        priorReplyTurns.delete(before);
-        prior.add(before);
-        priorReplyTurns.set(state.turns, prior);
+        const hadText = replyHasText.get(previous) ?? /\S/.test(previous.text);
+        replyHasText.set(item, hadText || /\S/.test(p.delta));
+        if (hadText) {
+          const prior = priorReplyTurns.get(before) ?? new WeakSet();
+          priorReplyTurns.delete(before);
+          prior.add(before);
+          priorReplyTurns.set(state.turns, prior);
+        }
       }
       if (item.type === "agentMessage" && !previous?.text && item.text)
         onAgentMessage?.(id, turn.id, item.id);
