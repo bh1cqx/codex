@@ -252,8 +252,16 @@ document.documentElement.toggleAttribute("data-diff-window", diffWindow);
 document.documentElement.toggleAttribute("data-file-window", fileWindow);
 const terminalEnabled = Boolean(token) && !diffWindow && !fileWindow;
 const browsedTerminalOwners = new Map();
-const workspaceTerminal = installWorkspaceTerminal({
+let workspaceTerminal = installWorkspaceTerminal({
   enabled: terminalEnabled,
+  onReady(terminal) {
+    workspaceTerminal = terminal;
+    const id = terminalDraftTarget();
+    terminal.setDraftTarget(id, id ? threadTitle(state.thread) : "");
+    terminal.setSessionCreationEnabled(state?.connection === "connected" && !accountResetting && !draftScope.pending);
+  },
+  onError: showError,
+  currentVisit: () => client.sessionVisit(state.selectedId),
   connect: () => ccxBoot.connect(token),
   prepareSession: id => client.prepareTerminalSession(id),
   beforeOpen: keepCatalogSessionVisible,
