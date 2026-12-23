@@ -447,9 +447,11 @@ const client = createAgentClient({
       const queued = rows.some(row => draft.queuedSubmissionId
         ? row.id === draft.queuedSubmissionId
         : row.clientUserMessageId === draft.id);
+      const delivered = draft.queueUnconfirmed && state.thread?.id === threadId &&
+        state.turns.some(turn => turn.items?.some(item => item.type === "userMessage" && item.clientId === draft.id));
       recordDraftDelivery({
         id: draft.id,
-        status: queued ? "settled" : "recover",
+        status: queued || delivered ? "settled" : "recover",
       });
     }
   },
@@ -17630,10 +17632,10 @@ function renderDraftActions(
   const [action, glyph] = queuePrompt
     ? ["Queue", "queue-icon"]
     : sideCommand
-    ? ["Side chat", "side-chat-icon"]
-    : state.activeTurnId
-      ? ["Steer", "steer-icon"]
-      : ["Send", "arrow-up"];
+      ? ["Side chat", "side-chat-icon"]
+      : state.activeTurnId
+        ? ["Steer", "steer-icon"]
+        : ["Send", "arrow-up"];
   if ($("send-label").textContent !== action) {
     $("send-label").textContent = action;
     $("send").title = action;
