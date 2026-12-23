@@ -24,6 +24,14 @@ fn encode(out: &Path, name: &str, body: &[u8]) -> io::Result<()> {
     gzip.write_all(body)?;
     gzip.finish()?;
 
+    let params = brotli::enc::BrotliEncoderParams {
+        quality: 11,
+        mode: brotli::enc::backward_references::BrotliEncoderMode::BROTLI_MODE_TEXT,
+        ..Default::default()
+    };
+    let mut br = fs::File::create(out.join(format!("{name}.br")))?;
+    brotli::BrotliCompress(&mut &body[..], &mut br, &params)?;
+
     let mut zstd =
         zstd::stream::write::Encoder::new(fs::File::create(out.join(format!("{name}.zst")))?, 18)?;
     // RFC 8878 limits the HTTP decoding window to 8 MiB.
