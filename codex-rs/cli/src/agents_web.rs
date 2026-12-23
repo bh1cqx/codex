@@ -1309,7 +1309,7 @@ async fn relay(
                         let owner = auto_answer_owner.clone();
                         auto_answer_jobs.spawn(async move { (id, generation, op.prepare(&service, owner).await) });
                     }
-                    Ok(Some(BrowserRequest::Side(id, request @ side::Request::Read(kind, parent), home))) => {
+                    Ok(Some(BrowserRequest::Side(id, request @ side::Request::Read(kind, parent), home, None))) => {
                         let scope = (tab.selection_generation, account_generation, parent);
                         if side_read_scope != Some(scope) {
                             side_reads.abort_all();
@@ -1340,7 +1340,7 @@ async fn relay(
                             (id, kind, scope, local_id, reply)
                         });
                     }
-                    Ok(Some(BrowserRequest::Side(id,request,home)))=>{
+                    Ok(Some(BrowserRequest::Side(id,request,home,resume)))=>{
                         if side_mutation.is_some() {
                             browser.send(BrowserMessage::text(json!({"id":id,"error":{"code":-32000,"message":"A side conversation operation is already in progress."}}).to_string())).await?;
                         }else{
@@ -1352,7 +1352,7 @@ async fn relay(
                             let service=Arc::clone(&state);
                             let archive=matches!(request,side::Request::Archive{..});
                             // Dropping a JoinHandle detaches it. A disconnect must not interrupt a fork between creation and its boundary or rollback.
-                            side_mutation=Some(tasks.spawn(async move{(id,selected,generation,account_generation,archive,side::run(service,home,request,local,settings).await)}));
+                            side_mutation=Some(tasks.spawn(async move{(id,selected,generation,account_generation,archive,resume,side::run(service,home,request,local,settings).await)}));
                         }
                     }
                     Ok(Some(BrowserRequest::StatusLine(id, request))) => {
@@ -2116,11 +2116,34 @@ async fn relay(
             }
             reply=async { side_mutation.as_mut().expect("guarded side mutation").await }, if side_mutation.is_some()=>{
                 side_mutation=None;
-                let (id,selected,generation,account,archive,result)=reply?;
+                let (id,selected,generation,account,archive,resume,result)=reply?;
                 // A selected child's archive/close notification can precede its acknowledgement.
                 let result = if account != account_generation || (!archive && (tab.selection_generation!=generation || tab.thread.as_ref().map(|t|&t.id)!=selected.as_ref())){
                     Err(anyhow::anyhow!("The selected session changed before opening the side conversation."))
                 }else{result};
+                if let Some(resume) = resume {
+                    let error = match &result {
+                        Ok(side::ResultView::Reply(value)) if *value == side::opened(resume.child(),false) => None,
+                        Ok(_) => Some("This side conversation is no longer available.".to_owned()),
+                        Err(error) => Some(format!("{error:#}")),
+                    };
+                    if let Some(message) = error {
+                        browser.send(BrowserMessage::text(rpc_error(Some(&id), -32000, &message))).await?;
+                        continue;
+                    }
+                    let mut request = resume.request(id.clone());
+                    if let Err(message) = tab.prepare_request(&mut request) {
+                        browser.send(BrowserMessage::text(rpc_error(Some(&id), -32602, message))).await?;
+                        continue;
+                    }
+                    // Only a verified side may use the normal read-only fallback if native resume fails.
+                    browser.send(BrowserMessage::text(json!({
+                        "method":"web/sideConversation/attaching",
+                        "params":{"requestId":id,"threadId":resume.parent(),"sideThreadId":resume.child()}
+                    }).to_string())).await?;
+                    daemon.send(DaemonMessage::text(serde_json::to_string(&request)?)).await?;
+                    continue;
+                }
                 let reply=match result {
                     Ok(side::ResultView::Reply(value))=>json!({"id":id,"result":value}),
                     Ok(side::ResultView::Temporary(temp))=>{
@@ -2301,7 +2324,7 @@ enum BrowserRequest {
     FilePreview(RequestId, local_files::watch::Request),
     AsyncAnswer(async_replies::Submission),
     AutoAnswer(RequestId, auto_answer_control::Operation),
-    Side(RequestId, side::Request, PathBuf),
+    Side(RequestId, side::Request, PathBuf, Option<side::Resume>),
     PermissionModes(RequestId, ThreadScope, PermissionRequest),
     ModelRead(RequestId, String, ModelRead),
     ModelDefault(RequestId, String, model_defaults::Request),
@@ -3078,6 +3101,38 @@ fn client_message(
             op.just_created = tab.started_here;
             return Ok(Some(BrowserRequest::AutoAnswer(req.id.clone(), op)));
         }
+        JSONRPCMessage::Request(req) if req.method == "web/sideConversation/resume" => {
+            let resume: side::Resume = req
+                .params
+                .take()
+                .and_then(|value| serde_json::from_value(value).ok())
+                .ok_or_else(|| {
+                    rpc_error(Some(&req.id), -32602, "Invalid saved side conversation.")
+                })?;
+            if resume.parent() == resume.child()
+                || tab.side_parent() != Some(resume.parent().to_string().as_str())
+                || !tab.requested_side_resume
+            {
+                return Err(rpc_error(
+                    Some(&req.id),
+                    -32602,
+                    "Open the main conversation first.",
+                ));
+            }
+            let home = tab.home.clone().ok_or_else(|| {
+                rpc_error(
+                    Some(&req.id),
+                    -32602,
+                    "The daemon did not provide its Codex home.",
+                )
+            })?;
+            return Ok(Some(BrowserRequest::Side(
+                req.id.clone(),
+                resume.open(),
+                home,
+                Some(resume),
+            )));
+        }
         JSONRPCMessage::Request(req)
             if matches!(
                 req.method.as_str(),
@@ -3110,7 +3165,7 @@ fn client_message(
                     "The daemon did not provide its Codex home.",
                 )
             })?;
-            return Ok(Some(BrowserRequest::Side(req.id.clone(), side, home)));
+            return Ok(Some(BrowserRequest::Side(req.id.clone(), side, home, None)));
         }
         JSONRPCMessage::Request(req) if req.method == "web/modelTrial/defaultPreview" => {
             let request = req
@@ -3428,6 +3483,10 @@ fn client_message(
                 .params
                 .as_ref()
                 .is_some_and(|params| params["webItemTypes"] == true);
+            tab.requested_side_resume = req
+                .params
+                .as_ref()
+                .is_some_and(|p| p["webSideResume"] == true);
             tab.requested_side_link_open = req
                 .params
                 .as_ref()
@@ -4107,6 +4166,7 @@ struct BrowserTab {
     requested_catalog_occurrence_search: bool,
     requested_turn_location: bool,
     requested_side_link_open: bool,
+    requested_side_resume: bool,
     requested_archive_preview: bool,
     requested_model_launch: bool,
     default_ticket: Option<model_defaults::Ticket>,
@@ -5036,7 +5096,10 @@ fn browser_daemon_message<'a>(
     main_connection: bool,
 ) -> Option<Cow<'a, str>> {
     let envelope: DaemonEnvelope<'_> = serde_json::from_str(text).ok()?;
-    if envelope.method == Some("web/daemon/drainState") {
+    if matches!(
+        envelope.method,
+        Some("web/daemon/drainState" | "web/sideConversation/attaching")
+    ) {
         return None;
     }
     if envelope.method.is_none()
@@ -5084,6 +5147,11 @@ fn browser_daemon_message<'a>(
             result.insert("webDaemonDrain".to_owned(), true.into());
         } else {
             result.remove("webDaemonDrain");
+        }
+        if tab.requested_side_resume {
+            result.insert("webSideResume".into(), true.into());
+        } else {
+            result.remove("webSideResume");
         }
         if tab.requested_side_link_open
             && tab.account_lookup == catalog_membership::AccountLookup::Indexed

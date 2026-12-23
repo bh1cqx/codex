@@ -2742,7 +2742,7 @@ export function createAgentClient({
   const savedImages = new WeakMap();
   const outputReads = new WeakMap();
   let checkLegacyTail = false, matchingBuilds = false;
-  let turnLocationSupported = false, sideLinkOpenSupported = false;
+  let turnLocationSupported = false, sideLinkOpenSupported = false, sideResumeSupported = false;
   const visitedHistoryCursors = new Set();
   let details = new Map();
   const liveCatalogTurns = new Map();
@@ -2915,6 +2915,7 @@ export function createAgentClient({
       if (socket?.readyState !== 1) throw new Error("Disconnected from Codex.");
       const id = adoptId ?? `web-${++serial}`;
       pending.set(id, { method, resolve, reject, applyResult });
+      if (method === "web/sideConversation/resume") sideOpen.requestId = id;
       if (signal) {
         const peer = socket;
         const abort = () => {
@@ -6185,7 +6186,7 @@ export function createAgentClient({
     }
   }
 
-  async function restoreOriginChild(child, peer, visit, wasAttached) {
+  async function restoreOriginChild(child, peer, visit, wasAttached, sideParent = null) {
     const account = catalogAccount;
     function restore(reply, attached) {
       if (!visit()) {
@@ -6198,7 +6199,7 @@ export function createAgentClient({
           request("thread/unsubscribe", { threadId: child }).catch(() => {});
         return;
       }
-      if (reply?.thread?.id !== child || !activeOriginSession(reply.thread))
+      if (reply?.thread?.id !== child || (sideParent ? reply.thread.attachedToThreadId !== sideParent : !activeOriginSession(reply.thread)))
         throw new Error("The original session is no longer available.");
       state.thread = {
         ...state.thread,
@@ -8369,7 +8370,27 @@ export function createAgentClient({
           throw new Error("The saved side conversation is unavailable.");
         return attached;
       };
-      if (restoring) {
+      const warm = mode === "reuse" && requested && !restoring && sideResumeSupported &&
+        !filePreviewOnly && drainingPeer !== peer && subscription === state.selectedId && !frozenReceipt &&
+        activeSideStorage !== "temporary" && requested !== state.temporarySideId && state.thread?.id === subscription;
+      if (warm) {
+        Object.assign(operation, {
+          kind: "side", previous: subscription, wasAttached: true, opened: false,
+          current: () => current() && !archivedSides.has(requested),
+        });
+        try {
+          await attach(requested, generation, peer, "attached", INITIAL_HISTORY, operation);
+        } catch (error) {
+          if (operation.checked && !operation.opened && current() && selection === generation &&
+              state.selectedId === operation.previous && subscription === operation.previous)
+            await restoreOriginChild(operation.previous, peer,
+              () => current() && selection === generation && state.selectedId === operation.previous,
+              true, operation.previous !== parent ? parent : null);
+          throw error;
+        }
+        if (!operation.current() || !operation.opened || state.selectedId !== requested)
+          throw new Error("Session selection changed.");
+      } else if (restoring) {
         // A saved link can be verified while the main session attaches. Temporary sides still need its tab.
         const saved = requested && sideLinkOpenSupported && !savedDuringDrain() && requested !== state.temporarySideId
           ? request("web/catalog/linkedSide", { threadId: parent, sideThreadId: requested, forOpen: true })
@@ -8416,13 +8437,14 @@ export function createAgentClient({
           if (verified) side = attached;
         }
       }
+      if (warm) side = attached;
       if (!side && savedDuringDrain()) side = await verifySavedSide();
       side ??= await request("web/sideConversation/open", {
         threadId: parent,
         mode,
         ...(requested ? { sideThreadId: requested } : {}),
       });
-      if (!current() || generation !== selection)
+      if (!current() || (!warm && generation !== selection))
         throw new Error("Session selection changed.");
       if (
         !uuid.test(side.threadId) ||
@@ -8450,7 +8472,7 @@ export function createAgentClient({
           ...state.sideChats,
           { id, name: null, preview: "" },
         ];
-      await selectThread(id, side.storage);
+      if (!warm) await selectThread(id, side.storage);
       if (!current() || state.selectedId !== id || state.thread?.id !== id)
         throw new Error("Session selection changed.");
       if (mode === "new") {
@@ -8630,7 +8652,7 @@ export function createAgentClient({
       if (fromOrigin?.destinationCwd !== undefined &&
           (thread.cwd !== fromOrigin.destinationCwd || thread.canAcceptDirectInput !== true))
         throw new Error("The new session did not confirm the reviewed working directory.");
-      if (fromOrigin && (fromOrigin.removed || !activeOriginSession(thread)))
+      if (fromOrigin && (fromOrigin.removed || (fromOrigin.kind !== "side" && !activeOriginSession(thread))))
         throw new Error(
           `The ${fromOrigin.kind} session is no longer available.`,
         );
@@ -8692,12 +8714,14 @@ export function createAgentClient({
               );
           }
           if (fromOrigin) {
+            if (fromOrigin.kind === "side") rememberDepartingPreToolCheck();
             generation = ++selection;
-            setMain(id);
+            if (fromOrigin.kind !== "side") setMain(id);
             clearThread();
             state.selectedId = id;
             subscription = readOnlyNotice ? null : id;
-            activeSideStorage = null;
+            activeSideStorage = sideStorage;
+            if (sideStorage) state.sideStorage = sideStorage;
             state.error = state.sessionUnavailable = null;
             fromOrigin.opened = true;
             if (fromOrigin.wasAttached && fromOrigin.previous !== id)
@@ -8790,16 +8814,20 @@ export function createAgentClient({
         let resumed = false;
         try {
           // Install the snapshot at its frame boundary, before dispatching any subsequent delta.
+          const warmSide = fromOrigin?.kind === "side";
+          const projection = conversationPage(history, sideStorage);
           await request(
-            "thread/resume",
-            {
+            warmSide ? "web/sideConversation/resume" : "thread/resume",
+            warmSide ? {
+              threadId: parent, sideThreadId: id,
+              projectItems: projection.webSavedImages === true,
+            } : {
               threadId: id,
               excludeTurns: true,
-              ...(!filePreviewOnly && { initialTurnsPage: conversationPage(history, sideStorage) }),
+              ...(!filePreviewOnly && { initialTurnsPage: projection }),
             },
             (result) => {
-              if (socket !== peer || ((fromOrigin || reopening) && account !== catalogAccount))
-                return;
+              if (socket !== peer || ((fromOrigin || reopening) && account !== catalogAccount)) return;
               if (!current() || (fromOrigin && !fromOrigin.current())) {
                 // A successful resume subscribes even when the user has already selected another thread.
                 if (
@@ -8815,6 +8843,8 @@ export function createAgentClient({
                   );
                 return;
               }
+              if (warmSide && !fromOrigin.checked)
+                throw new Error("The side conversation was not confirmed.");
               if (!fromOrigin) subscription = id;
               resumed = true;
               if (!filePreviewOnly && !result.initialTurnsPage)
@@ -8855,11 +8885,12 @@ export function createAgentClient({
             throw error;
           if (
             sideStorage === "temporary" ||
-            (fromOrigin &&
+            (fromOrigin && !(fromOrigin.kind === "side" && fromOrigin.checked) &&
               (fromOrigin.kind !== "parent" || !unloadedManagedAgent(error)))
           )
             throw error;
-          if (fromOrigin && !(await fromOrigin.verifyRead())) return;
+          if (fromOrigin && !fromOrigin.current()) return;
+          if (fromOrigin?.verifyRead && !(await fromOrigin.verifyRead())) return;
           if (
             singleThreadId &&
             !sideStorage &&
@@ -8898,7 +8929,7 @@ export function createAgentClient({
           const page = filePreviewOnly
             ? null
             : await request("thread/turns/list", { threadId: id, ...conversationPage(history, sideStorage) });
-          if (!current() || (draining && account !== catalogAccount) || (fromOrigin && !(await fromOrigin.verifyRead())))
+          if (!current() || (draining && account !== catalogAccount) || (fromOrigin && (!fromOrigin.current() || (fromOrigin.verifyRead && !(await fromOrigin.verifyRead())))))
             return;
           show(
             {
@@ -9003,9 +9034,13 @@ export function createAgentClient({
       activeOriginSession(state.thread)
         ? state.selectedId
         : null;
+    const warmSide = sideId && uuid.test(sideId) && sideId !== id && sideResumeSupported &&
+      socket?.readyState === 1 && state.mainId === id && subscription === state.selectedId &&
+      state.thread?.id === subscription && !state.loadingThread && !frozenReceipt;
     setMain(id);
     sideOpen = null;
     state.creatingSide = false;
+    if (warmSide) return openSide("reuse", sideId);
     if (sideId !== null) {
       selection++;
       clearThread();
@@ -11985,6 +12020,13 @@ export function createAgentClient({
 
   function receive(data) {
     const message = JSON.parse(data);
+    if (message.method === "web/sideConversation/attaching" && message.id === undefined) {
+      const { requestId, threadId, sideThreadId } = message.params ?? {};
+      if (sideOpen?.kind === "side" && sideOpen.requestId === requestId &&
+          state.mainId === threadId && sideOpen.id === sideThreadId && sideOpen.current())
+        sideOpen.checked = true;
+      return;
+    }
     if (message.method && message.id !== undefined) {
       if (
         !filePreviewOnly &&
@@ -12214,6 +12256,7 @@ export function createAgentClient({
         matchingBuilds = Boolean(daemonCommit && daemonCommit === structuredCommit(initialized?.webServerBuildCommit));
         turnLocationSupported = initialized?.webTurnLocation === true;
         sideLinkOpenSupported = initialized?.webSideLinkOpen === true;
+        sideResumeSupported = initialized?.webSideResume === true;
         state.runtimeBuilds = {
           daemon: reportedBuild(initialized?.serverVersion, initialized?.buildCommit, legacyDaemonVersion(agent)),
           web: reportedBuild(initialized?.webServerVersion, initialized?.webServerBuildCommit),
