@@ -8654,14 +8654,14 @@ export function createAgentClient({
           if (!current() || (fromOrigin && !(await fromOrigin.verifyRead())))
             return;
           const thread = metadata.thread;
-          let queueable = false;
-          if (serverDraining(error) && error.data?.queueDuringDrain === true && !writerRetry &&
-              sideStorage !== "temporary" && !filePreviewOnly &&
+          const draining = serverDraining(error);
+          let member = false;
+          if (draining && sideStorage !== "temporary" && !filePreviewOnly &&
               thread.ephemeral === false && thread.archived !== true && canAcceptCatalogInput(thread)) {
             const owner = sideStorage === "attached" ? parent : null;
-            const member = await listIdPage([id], peer, CATALOG_SOURCES, undefined, request, false, owner);
+            const indexed = await listIdPage([id], peer, CATALOG_SOURCES, undefined, request, false, owner);
             if (!current() || account !== catalogAccount) return;
-            queueable = member?.data?.some(row => row.id === id && !row.ephemeral &&
+            member = indexed?.data?.some(row => row.id === id && !row.ephemeral &&
               row.archived !== true && (row.attachedToThreadId ?? null) === owner &&
               canAcceptCatalogInput(row)) === true;
           }
@@ -8673,10 +8673,16 @@ export function createAgentClient({
             page,
             busyWriter ? ACTIVE_WRITER_NOTICE : `Opened read-only. ${error.message || "Live session access is unavailable."}`,
           );
-          if (queueable && !state.sessionUnavailable && state.thread?.id === id) {
-            drainQueueVisit = { id, account };
-            state.error = null;
-            void refreshQueue(id);
+          if (draining && !state.sessionUnavailable && state.thread?.id === id) {
+            if (member) {
+              if (error.data?.queueDuringDrain === true && !writerRetry) {
+                drainQueueVisit = { id, account };
+                state.error = null;
+              }
+              void refreshQueue(id);
+            } else {
+              onQueueSnapshot(id, null, false);
+            }
           }
         }
       })
