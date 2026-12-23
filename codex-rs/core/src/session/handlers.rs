@@ -858,6 +858,9 @@ pub(super) async fn submission_loop(
                     SamplingInterrupt::request(&sess, Some(reply)).await;
                     return false;
                 }
+                SubmissionOp::PauseForDaemonRestart { context, reply } => {
+                    return super::turn_suspension::handle_request(&sess, sub.id, Some(&context), reply).await;
+                }
                 SubmissionOp::Protocol(op) => *op,
             };
             match op {
@@ -968,17 +971,7 @@ pub(super) async fn submission_loop(
                     false
                 }
                 Op::SuspendTurnAndShutdown { reply } => {
-                    let result =
-                        super::turn_suspension::suspend_turn_and_shutdown(&sess, sub.id.clone())
-                            .await;
-                    // Exit only after history is durable and its writer has closed; an error
-                    // must leave responsibility for the thread with the current worker.
-                    let should_exit = matches!(
-                        &result,
-                        Ok(codex_protocol::turn_input::SuspendTurnOutcome::Suspended { .. })
-                    );
-                    let _ = reply.send(result);
-                    should_exit
+                    super::turn_suspension::handle_request(&sess, sub.id.clone(), None, reply).await
                 }
                 Op::ThreadSettings {
                     thread_settings,

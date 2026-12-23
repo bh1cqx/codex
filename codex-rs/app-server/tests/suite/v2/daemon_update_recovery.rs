@@ -756,6 +756,217 @@ async fn managed_restart_preserves_child_result_received_during_drain() -> Resul
     Ok(())
 }
 
+#[test_case::test_case(false; "final answer")]
+#[test_case::test_case(true; "user cancellation")]
+#[tokio::test]
+async fn terminal_outcome_during_drain_supersedes_the_saved_continuation(
+    cancel: bool,
+) -> Result<()> {
+    let home = TempDir::new()?;
+    let (release, gate) = oneshot::channel();
+    let (mock, _) =
+        start_streaming_sse_server(vec![vec![stream_chunk(Some(gate), "Work complete")?]]).await;
+    create_config_toml(home.path(), mock.uri(), "never")?;
+    let socket = home.path().join("control/server.sock");
+    let mut first = spawn_server(home.path(), &socket)?;
+    let mut client = connect_default_daemon_client(&socket).await?;
+    let thread = start_thread(&mut client, 2, json!({})).await?.thread;
+    let turn = request(
+        &mut client,
+        3,
+        "turn/start",
+        json!({
+            "threadId":thread.id, "input":[{"type":"text","text":"Finish this work"}]
+        }),
+    )
+    .await?;
+    wait_for_requests(&mock, 1).await?;
+    request_shutdown(&first, &socket).await?;
+    let snapshot = daemon_recovery_file_path(home.path());
+    timeout(DEFAULT_READ_TIMEOUT, async {
+        while !snapshot.is_file() {
+            sleep(Duration::from_millis(25)).await;
+        }
+    })
+    .await?;
+    assert!(
+        daemon_recovery::read_snapshot(&snapshot)?
+            .interrupted
+            .contains_key(&thread.id)
+    );
+    if cancel {
+        request(
+            &mut client,
+            4,
+            "turn/interrupt",
+            json!({"threadId":thread.id, "turnId":turn["turn"]["id"]}),
+        )
+        .await?;
+    } else {
+        release.send(()).expect("initial response is waiting");
+    }
+    wait_success(&mut first).await?;
+    drop(client);
+    let mut successor = spawn_server(home.path(), &socket)?;
+    let mut client = connect_default_daemon_client(&socket).await?;
+    request(
+        &mut client,
+        2,
+        "thread/resume",
+        json!({"threadId":thread.id,"excludeTurns":true}),
+    )
+    .await?;
+    let read = request(
+        &mut client,
+        3,
+        "thread/read",
+        json!({"threadId":thread.id,"includeTurns":true}),
+    )
+    .await?;
+    let turns = read["thread"]["turns"].as_array().context("turns")?;
+    assert_eq!(turns.len(), 1);
+    assert_eq!(
+        turns[0]["status"],
+        if cancel { "interrupted" } else { "completed" }
+    );
+    request_shutdown(&successor, &socket).await?;
+    wait_success(&mut successor).await?;
+    assert_eq!(mock.requests().await.len(), 1);
+    Ok(())
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn managed_drain_waits_for_the_tool_then_continues_before_queued_input() -> Result<()> {
+    use core_test_support::responses;
+
+    let home = TempDir::new()?;
+    let workspace = TempDir::new()?;
+    let (release_continuation, continuation_gate) = oneshot::channel();
+    let tool_args = json!({
+        "cmd": "echo started > started; while ! test -f release; do sleep 0.05; done; echo once >> receipts; echo checkpoint-output",
+        "yield_time_ms": 10_000
+    });
+    let (mock, _completions) = start_streaming_sse_server(vec![
+        vec![StreamingSseChunk {
+            gate: None,
+            body: responses::sse(vec![
+                responses::ev_function_call("held-tool", "exec_command", &tool_args.to_string()),
+                responses::ev_completed("tool-step"),
+            ]),
+        }],
+        vec![stream_chunk(
+            Some(continuation_gate),
+            "Original work finished",
+        )?],
+        vec![stream_chunk(None, "Queued work finished")?],
+    ])
+    .await;
+    create_config_toml(home.path(), mock.uri(), "never")?;
+    let config_path = home.path().join("config.toml");
+    let config = std::fs::read_to_string(&config_path)?.replace(
+        "sandbox_mode = \"read-only\"",
+        "sandbox_mode = \"danger-full-access\"",
+    );
+    std::fs::write(
+        config_path,
+        format!("{config}\n[features]\ncode_mode = false\ncode_mode_only = false\n"),
+    )?;
+    let socket = home.path().join("control/server.sock");
+    let mut server = spawn_server(home.path(), &socket)?;
+    let mut client = connect_daemon_client(
+        &socket,
+        InitializeCapabilities {
+            experimental_api: true,
+            ..Default::default()
+        },
+    )
+    .await?;
+    let thread = start_thread(&mut client, 2, json!({"cwd":workspace.path()}))
+        .await?
+        .thread;
+    start_turn(&mut client, 3, &thread.id).await?;
+    let started = workspace.path().join("started");
+    timeout(DEFAULT_READ_TIMEOUT, async {
+        while !started.is_file() {
+            sleep(Duration::from_millis(25)).await;
+        }
+    })
+    .await
+    .context("shell tool did not start")?;
+    request_shutdown(&server, &socket).await?;
+    let snapshot = daemon_recovery_file_path(home.path());
+    timeout(DEFAULT_READ_TIMEOUT, async {
+        while !snapshot.is_file() {
+            sleep(Duration::from_millis(25)).await;
+        }
+    })
+    .await
+    .context("shutdown snapshot was not written")?;
+    assert!(
+        daemon_recovery::read_snapshot(&snapshot)?
+            .interrupted
+            .contains_key(&thread.id)
+    );
+    request(
+        &mut client,
+        4,
+        "thread/queue/add",
+        json!({
+            "threadId":thread.id, "clientUserMessageId":"queued-after-checkpoint",
+            "input":[{"type":"text","text":"A separate queued task"}]
+        }),
+    )
+    .await?;
+    assert_still_running(&mut server, "the shell is still using the workspace").await;
+    std::fs::write(workspace.path().join("release"), "")?;
+    wait_success(&mut server).await?;
+    assert_eq!(mock.requests().await.len(), 1);
+    let (history, ..) =
+        RolloutRecorder::load_rollout_items(thread.path.as_deref().context("rollout path")?)
+            .await?;
+    assert!(!history.iter().any(|item| matches!(
+        item.event_msg(),
+        Some(EventMsg::TurnAborted(_) | EventMsg::TurnComplete(_))
+    )));
+    drop(client);
+    let mut successor = spawn_server(home.path(), &socket)?;
+    wait_for_requests(&mock, 2).await?;
+    let requests = mock.requests().await;
+    let resume: serde_json::Value = serde_json::from_slice(&requests[1])?;
+    let resumed_input = resume["input"].to_string();
+    assert!(
+        resumed_input.contains("Continue the unfinished work"),
+        "{resumed_input}"
+    );
+    assert!(
+        resumed_input.contains("checkpoint-output"),
+        "{resumed_input}"
+    );
+    assert!(
+        !resumed_input.contains("A separate queued task"),
+        "{resumed_input}"
+    );
+    release_continuation
+        .send(())
+        .expect("continuation is waiting");
+    wait_for_requests(&mock, 3).await?;
+    let queued: serde_json::Value = serde_json::from_slice(&mock.requests().await[2])?;
+    assert!(
+        queued["input"]
+            .to_string()
+            .contains("A separate queued task")
+    );
+    assert_eq!(
+        std::fs::read_to_string(workspace.path().join("receipts"))?,
+        "once\n"
+    );
+    request_shutdown(&successor, &socket).await?;
+    wait_success(&mut successor).await?;
+    assert_eq!(mock.requests().await.len(), 3);
+    Ok(())
+}
+
 async fn wait_success(server: &mut Child) -> Result<()> {
     anyhow::ensure!(
         timeout(Duration::from_secs(10), server.wait())
