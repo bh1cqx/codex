@@ -4,10 +4,59 @@
 use super::ThreadRequestProcessor;
 use codex_app_server_transport::daemon_recovery::InterruptedTurn;
 use codex_app_server_transport::daemon_recovery::RecoverySnapshot;
+use codex_protocol::ThreadId;
 use codex_thread_store::PersistContext;
+use codex_thread_store::ReadThreadParams;
 use tracing::warn;
 
 impl ThreadRequestProcessor {
+    pub(crate) async fn queued_drain_threads(&self) -> Vec<ThreadId> {
+        let Some(db) = &self.state_db else {
+            return Vec::new();
+        };
+        db.thread_queue()
+            .drain_recovery_threads()
+            .await
+            .unwrap_or_else(|err| {
+                warn!(%err, "failed to read drain-time queued threads");
+                Vec::new()
+            })
+    }
+
+    pub(crate) async fn can_recover_queued_thread(&self, id: ThreadId) -> bool {
+        let Ok(row) = self
+            .thread_store
+            .read_thread(ReadThreadParams {
+                thread_id: id,
+                include_archived: false,
+                include_history: false,
+            })
+            .await
+        else {
+            return false;
+        };
+        if row.archived_at.is_some()
+            || row.parent_thread_id.is_some()
+            || row.source.is_non_root_agent()
+        {
+            return false;
+        }
+        match self.local_history_account(true) {
+            None => true,
+            Some(account) => {
+                account
+                    .includes(
+                        &self.config.codex_home,
+                        id,
+                        row.rollout_path.as_deref(),
+                        &[id],
+                        &mut None,
+                    )
+                    .await
+            }
+        }
+    }
+
     #[expect(
         clippy::await_holding_invalid_type,
         reason = "snapshot selection must be serialized against pending unloads"

@@ -859,10 +859,38 @@ impl MessageProcessor {
         self.thread_processor.daemon_recovery_snapshot().await
     }
 
+    pub(crate) async fn queued_drain_roots(&self) -> Vec<String> {
+        let mut roots = Vec::new();
+        for thread in self.thread_processor.queued_drain_threads().await {
+            if self
+                .thread_processor
+                .can_recover_queued_thread(thread)
+                .await
+            {
+                roots.push(thread.to_string());
+            }
+        }
+        roots
+    }
+
     pub(crate) async fn restore_daemon_threads(
         &self,
         mut snapshot: codex_app_server_transport::daemon_recovery::RecoverySnapshot,
     ) {
+        for queued in self.thread_processor.queued_drain_threads().await {
+            let id = queued.to_string();
+            // A legacy-compatible snapshot may already name the queued thread. Recheck
+            // its creator on this daemon even if the login changed between processes.
+            if self
+                .thread_processor
+                .can_recover_queued_thread(queued)
+                .await
+            {
+                snapshot.loaded.insert(id);
+            } else {
+                snapshot.loaded.remove(&id);
+            }
+        }
         for thread_id in snapshot.loaded {
             let Ok(_permit) = self.turn_admission.admit() else {
                 break;
@@ -1084,6 +1112,9 @@ impl MessageProcessor {
         );
 
         let (turn_admission, recheck_turn_admission) = match &codex_request {
+            ClientRequest::ThreadQueueAdd { .. } => {
+                (Some(self.turn_admission.admit_queue_write()?), false)
+            }
             ClientRequest::ThreadStart { .. }
             | ClientRequest::ThreadFork { .. }
             | ClientRequest::ThreadDirectoryContinue { .. }
@@ -1574,7 +1605,12 @@ impl MessageProcessor {
             }
             ClientRequest::ThreadQueueAdd { params, .. } => self
                 .thread_queue_processor
-                .add(params)
+                .add(
+                    params,
+                    self.turn_admission
+                        .recovering_queues()
+                        .then_some(&self.thread_processor),
+                )
                 .await
                 .map(|response| Some(response.into())),
             ClientRequest::ThreadQueueList { params, .. } => self

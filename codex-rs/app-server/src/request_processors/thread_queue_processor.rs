@@ -41,6 +41,7 @@ use codex_thread_store::ReadThreadParams;
 use codex_thread_store::ThreadStore;
 use codex_thread_store::ThreadStoreError;
 
+use super::ThreadRequestProcessor;
 use super::TurnRequestProcessor;
 use super::config_load_error;
 use super::thread_input::DIRECT_INPUT_TO_MULTI_AGENT_V2_SUBAGENT_ERROR;
@@ -92,24 +93,52 @@ impl ThreadQueueRequestProcessor {
     pub(crate) async fn add(
         &self,
         params: ThreadQueueAddParams,
+        drain: Option<&ThreadRequestProcessor>,
     ) -> Result<ThreadQueueAddResponse, JSONRPCErrorError> {
         validate_user_input_image_urls(&params.input)?;
         let (thread_id, loaded_thread, source, cwd) =
             self.require_thread(&params.thread_id).await?;
         ensure_direct_input_allowed(loaded_thread.as_deref(), &source)?;
+        let mut request = EnqueueRequest::new(
+            thread_id,
+            submission_into_turn_input(params.input, Some(params.client_user_message_id), &cwd)?,
+        )
+        .with_responses_metadata(params.responsesapi_client_metadata);
+        let _writer = if let Some(drain) = drain
+            && loaded_thread.is_none()
+        {
+            let store = self
+                .thread_store
+                .as_any()
+                .downcast_ref::<codex_thread_store::LocalThreadStore>()
+                .ok_or_else(|| {
+                    invalid_request(
+                        "cannot queue to an unloaded thread on this store during restart",
+                    )
+                })?;
+            let writer = store
+                .lock_unloaded_queue(thread_id)
+                .await
+                .map_err(|err| match err {
+                    ThreadStoreError::Conflict { message } => invalid_request(message),
+                    other => internal_error(other.to_string()),
+                })?;
+            if !drain.can_recover_queued_thread(thread_id).await {
+                return Err(invalid_request(
+                    "cannot queue to this saved thread during restart",
+                ));
+            }
+            request = request.with_drain_recovery();
+            Some(writer)
+        } else {
+            if drain.is_some() && !source.is_non_root_agent() {
+                request = request.with_drain_recovery();
+            }
+            None
+        };
         let queued_item = self
             .service()?
-            .enqueue_item(
-                EnqueueRequest::new(
-                    thread_id,
-                    submission_into_turn_input(
-                        params.input,
-                        Some(params.client_user_message_id),
-                        &cwd,
-                    )?,
-                )
-                .with_responses_metadata(params.responsesapi_client_metadata),
-            )
+            .enqueue_item(request)
             .await
             .map_err(queue_error)?;
         Ok(ThreadQueueAddResponse {
