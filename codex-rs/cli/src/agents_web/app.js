@@ -23097,10 +23097,10 @@ function showDaemonDrain() {
   else if (drain.force === "unconfirmed") text = "Connection lost before the daemon confirmed the restart. Reconnecting…";
   else if (drain.force === "sending") text = "Requesting a force restart…";
   else if (drain.error) text = drain.error;
-  else if (drain.canForce) text += " Forcing a restart interrupts active work.";
+  else if (drain.canForce) text += " Forcing a restart interrupts active work and can lose unsaved progress.";
   setText($("daemon-drain-status"), text);
-  drainAction.toggleAttribute("hidden", !drain.canForce);
-  drainAction.toggleAttribute("disabled", Boolean(drain.force));
+  drainAction.toggleAttribute("hidden", !drain.id);
+  drainAction.toggleAttribute("disabled", !drain.canForce || Boolean(drain.force));
 }
 function recheckRestart() {
   if (!state?.restartWaiting) return;
