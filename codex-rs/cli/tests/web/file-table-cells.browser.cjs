@@ -25,6 +25,7 @@ async function verify(browser, touch) {
     rows[1][2] = rows[1][27] = "";
     rows[2] = ["short"];
     rows[3] = [""];
+    rows[4].push("");
     rows[5][26] = "coast coast";
     rows[82][29] = "Southernmost pier 🌊";
     let text = rows.map(row => row.join(sep)).join("\r\n");
@@ -160,16 +161,23 @@ async function verify(browser, touch) {
       ["ArrowRight", "B2", `north${sep}west\r\n"coast"`], ["ArrowRight", "C2", ""],
       ["ArrowDown", "C5", rows[4][2]], ["ArrowUp", "C2", ""], ["ArrowUp", "C1", rows[0][2]],
       ["ArrowUp", "C1", rows[0][2]],
+      ["End", "AC1", rows[0][28]], ["Home", "A1", rows[0][0]],
+      ["Control+End", "AD83", rows[82][29]], ["Meta+Home", "A1", rows[0][0]],
+      ["ArrowRight", "B1", rows[0][1]], ["ArrowRight", "C1", rows[0][2]],
     ]) {
       await page.keyboard.press(key);
       assert.equal(await marked.getAttribute("data-cell-target"), cell, key);
       await expectCell(cell, value);
     }
-    await page.keyboard.press("Shift+ArrowRight");
-    assert.equal(await marked.getAttribute("data-cell-target"), "C1");
-    await marked.evaluate(cell => getSelection().selectAllChildren(cell));
-    await page.keyboard.press("ArrowLeft");
-    assert.equal(await marked.getAttribute("data-cell-target"), "C1");
+    for (const key of ["Control+ArrowDown", "Shift+End", "Shift+ArrowRight"]) {
+      await page.keyboard.press(key);
+      assert.equal(await marked.getAttribute("data-cell-target"), "C1", key);
+    }
+    for (const key of ["ArrowLeft", "Control+End"]) {
+      await marked.evaluate(cell => getSelection().selectAllChildren(cell));
+      await page.keyboard.press(key);
+      assert.equal(await marked.getAttribute("data-cell-target"), "C1", key);
+    }
     await page.evaluate(() => getSelection().removeAllRanges());
     assert.equal(limits.length, beforeSteps);
     await expectLink("C1");
@@ -550,6 +558,12 @@ async function verify(browser, touch) {
     for (let i = 0; i < 120; i++) await page.keyboard.down("ArrowUp");
     await page.keyboard.up("ArrowUp");
     await expectCell("A380", "0");
+    const readsBeforeJump = limits.length;
+    await page.keyboard.press("Control+Home");
+    await expectCell("A1", "0");
+    await page.keyboard.press("Meta+End");
+    await expectCell("T500", "0");
+    assert.equal(limits.length, readsBeforeJump);
     await hit(find);
     await query.fill("omitted reading");
     assert.equal(await count.textContent(), "No matches in preview");
