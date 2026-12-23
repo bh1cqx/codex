@@ -3413,7 +3413,7 @@ export function createAgentClient({
     return current;
   }
 
-  async function latestExchange(row, current, job, read = request) {
+  async function latestExchange(row, current, job, read, includeFirstItems = false) {
     const legacy = row.historyMode === "legacy";
     // Legacy rollouts support turn reads but do not have a paginated item index.
     const scan = catalogQuestionScan(legacy);
@@ -3442,12 +3442,18 @@ export function createAgentClient({
         sortDirection: "desc",
         itemsView: legacy ? "full" : "notLoaded",
         ...(legacy && { webCatalogPreview: catalogMessageProjection(row.id) }),
-        ...(!legacy && !turnCursor && catalogItemPageSupported && row.id === exactSessionId(row.id) &&
+        ...(!legacy && !turnCursor && includeFirstItems && row.id === exactSessionId(row.id) &&
           { webCatalogItemPage: expandedCatalogMessageIds?.(row.id) ?? [] }),
         cursor: turnCursor,
       });
       firstPage = null;
-      const firstItems = !turnCursor && turns.data.length === 1 ? turns.catalogItemPage : null;
+      let firstItems = includeFirstItems && !turnCursor && turns.data.length === 1 && turns.catalogItemPage;
+      if (firstItems) {
+        const expanded = expandedCatalogMessageIds?.(row.id);
+        // A message may have been expanded while its excerpt was in flight.
+        if (expanded?.length && firstItems.data.some(({ item }) => item.webCatalogTextDeferred && expanded.includes(item.id)))
+          firstItems = null;
+      }
       for (const turn of turns.data) {
         if (!current()) return null;
         const latest = !job.latestTurn;
@@ -3458,7 +3464,9 @@ export function createAgentClient({
           if (!current()) return null;
           const page = legacy
             ? { data: turn.items.toReversed().map((item) => ({ item })) }
-            : ((!cursor && firstItems) || await read("thread/items/list", catalogItemPageParams(row.id, turn.id, cursor)));
+            : (!cursor && firstItems) || await read(
+                "thread/items/list", catalogItemPageParams(row.id, turn.id, cursor),
+              );
           // Limit operation discovery to the page already needed for the newest turn.
           if (
             latest &&
@@ -3974,7 +3982,7 @@ export function createAgentClient({
         return request(method, params);
       });
     }
-    latestExchange(row, current, job, readPage)
+    latestExchange(row, current, job, readPage, catalogItemPageSupported)
       .then((exchange) => {
         if (!exchange || !current()) return;
         if (job.operationFields) {
