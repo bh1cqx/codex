@@ -46,13 +46,16 @@ async function verify(browser, phone) {
                 {
                   id: "older",
                   status: "completed",
-                  items: ["one", "two"].map((id) => ({
-                    type: "commandExecution",
-                    id,
-                    command: "echo sample",
-                    status: "completed",
-                    aggregatedOutput: "sample",
-                  })),
+                  items: [
+                    { id: "prior-prompt", type: "userMessage", content: [{ type: "text", text: "Check the sample." }] },
+                    ...["one", "two"].map((id) => ({
+                      type: "commandExecution",
+                      id,
+                      command: "echo sample",
+                      status: "completed",
+                      aggregatedOutput: "sample",
+                    })),
+                  ],
                 },
               ],
               nextCursor: null,
@@ -98,6 +101,32 @@ async function verify(browser, phone) {
     append(" once");
     await page.locator(rich).getByText(/text here once/).waitFor();
     await worktree.waitFor();
+    const group = page.locator("#messages .activity-group");
+    if (!(await group.evaluate((node) => node.open))) await group.locator(":scope > summary").click();
+    const command = group.locator('[data-item-id="one"]');
+    await command.locator(":scope > summary").click();
+    const output = command.locator(".command-output");
+    await output.evaluate((pre) => getSelection().setBaseAndExtent(pre.firstChild, 1, pre.firstChild, 5));
+    await page.locator('[data-item-id="prior-prompt"]').evaluate((row) => {
+      window.priorPromptReads = 0;
+      const query = row.querySelector.bind(row);
+      row.querySelector = (selector) => {
+        window.priorPromptReads++;
+        return query(selector);
+      };
+    });
+    append(" more");
+    append(" samples");
+    await page.locator(rich).getByText(/more samples/).waitFor();
+    assert.equal(await page.evaluate(() => window.priorPromptReads), 0);
+    assert.equal(await page.evaluate(() => getSelection().toString()), "ampl");
+    assert(await command.evaluate((node) => node.open));
+    notify("item/completed", {
+      turnId: "older",
+      item: { id: "one", type: "commandExecution", command: "echo sample", status: "completed", aggregatedOutput: "prefix sample" },
+    });
+    await output.getByText("prefix sample", { exact: true }).waitFor();
+    assert.equal(await page.evaluate(() => getSelection().toString()), "ampl");
     const reading = page.locator(rich).getByRole("heading", { name: "Section 30", exact: true });
     await reading.evaluate(async (node) => {
       await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
@@ -133,7 +162,7 @@ async function verify(browser, phone) {
     append(" grows");
     await page
       .locator(rich)
-      .getByText(/text here once grows/)
+      .getByText(/more samples grows/)
       .waitFor();
     assert.equal(await page.evaluate(() => window.newHeadings), 0);
     assert(Math.abs((await readingY()) - before) <= 1);
@@ -198,6 +227,9 @@ async function verify(browser, phone) {
       .getByText("Final replacement.", { exact: true })
       .waitFor();
     assert.equal(await page.locator(rich).getByRole("link").count(), 0);
+    notify("turn/completed", { turn: { id: turnId, status: "completed" } });
+    await page.locator('[data-item-id="reply"].turn-final-answer').waitFor();
+    await page.locator(`.turn-recap[data-turn-id="${turnId}"]`).waitFor();
   } finally {
     await context.close();
   }
