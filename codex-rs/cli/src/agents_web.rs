@@ -728,6 +728,7 @@ static HTML_ASSETS: LazyLock<[StaticAsset; 4]> = LazyLock::new(|| {
             !matches!(
                 *path,
                 "/app.js"
+                    | "/diff-panel.js"
                     | "/diff-patch.js"
                     | "/workspace-terminal.js"
                     | "/xterm.js"
@@ -764,7 +765,17 @@ static HTML_ASSETS: LazyLock<[StaticAsset; 4]> = LazyLock::new(|| {
         "<html data-session-window data-diff-window ",
         "<html data-session-window data-file-window ",
     ]
-    .map(|root| StaticAsset::new(html.replacen("<html ", root, 1)))
+    .map(|root| {
+        let mut page = html.replacen("<html ", root, 1);
+        if root.contains("data-diff-window") {
+            let panel = &ASSET_MANIFEST.urls["/diff-panel.js"];
+            page = page.replace(
+                "</head>",
+                &format!(r#"<link rel="modulepreload" href="{panel}"></head>"#),
+            );
+        }
+        StaticAsset::new(page)
+    })
 });
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum AssetEncoding {
