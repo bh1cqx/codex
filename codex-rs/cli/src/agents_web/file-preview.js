@@ -1622,14 +1622,24 @@ export function installFilePreview({
   $("line-cancel").onclick = () => setLineForm(false, true);
   pane.addEventListener("keydown", (event) => {
     const field = event.target;
+    const wholeTable = event.ctrlKey || event.metaKey;
     if (!field.matches("td[data-cell-target]") || !findForm.hidden || !lineForm.hidden ||
-        event.defaultPrevented || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey ||
+        event.defaultPrevented || event.altKey || event.shiftKey ||
+        (wholeTable && event.key !== "Home" && event.key !== "End") ||
         isCompositionKey(event) || document.getSelection()?.isCollapsed === false) return;
     const rows = currentTable()?.rows;
     if (!rows) return;
     let row = field.parentElement.rowIndex;
     let column = field.cellIndex;
     switch (event.key) {
+      case "Home":
+        if (wholeTable) row = 0;
+        column = 0;
+        break;
+      case "End":
+        if (wholeTable) row = rows.length - 1;
+        column = rows[row].length - 1;
+        break;
       case "ArrowLeft":
         column--;
         break;
@@ -1648,8 +1658,9 @@ export function installFilePreview({
         return;
     }
     event.preventDefault();
-    if (rows[row]?.[column] !== undefined)
-      stepCell({ ...current, cell: columnLetters(column + 1) + (row + 1) });
+    if (rows[row]?.[column] === undefined) return;
+    const cell = columnLetters(column + 1) + (row + 1);
+    if (cell !== field.dataset.cellTarget) stepCell({ ...current, cell });
   });
   lineForm.onsubmit = (event) => {
     event.preventDefault();
@@ -2326,7 +2337,7 @@ export function installFilePreview({
           field.tabIndex = -1;
           field.dataset.cellTarget = coordinate.cell;
           field.setAttribute("aria-description", `Cell ${coordinate.cell}`);
-          notes.push(`Cell ${coordinate.cell}. Use the arrow keys to move between cells.`);
+          notes.push(`Cell ${coordinate.cell}. Use the arrow keys to move. Home and End jump across the row. Add Ctrl or Cmd to jump across the table.`);
         } else notes.push(error);
       }
     } else if (markdown && mode === "rendered") {
