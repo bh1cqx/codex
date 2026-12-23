@@ -6454,6 +6454,45 @@ test("stops a cycle in earlier history and resumes from the same page on retry",
   );
 });
 
+test("reading-position prefetch only applies pages linked by the current session history", async t => {
+  const pages = new Map([
+    ["one", page([turn("third")], "two")],
+    ["two", page([turn("second")], "three")],
+    ["three", page([turn("first")])],
+  ]);
+  const held = new Map();
+  let hold = false;
+  const {client, peer} = await fixture(t, (p, q) => {
+    if (q.method === "thread/resume")
+      p.respond(q, {thread: row(q.params.threadId), initialTurnsPage: page([turn("last")], "one")});
+    else if (q.method === "thread/turns/list" && pages.has(q.params.cursor)) {
+      if (hold) held.set(q.params.cursor, q);
+      else p.respond(q, pages.get(q.params.cursor));
+    } else return;
+    return true;
+  }, {scheduleHistory() {}});
+  await client.openThread("parent");
+  for (let i = 0; i < 3; i++) await client.loadOlderTurns();
+  const cursors = client.readingPageCursors(client.state.turns, "first");
+  assert.deepEqual(cursors, ["one", "two", "three"]);
+  await client.openThread("other");
+  await client.openThread("parent");
+  hold = true;
+  const restoring = client.restoreReadingPages("first", cursors, 3, client.sessionVisit("parent"));
+  await until(() => held.size === 3);
+  peer.respond(held.get("three"), pages.get("three"));
+  peer.respond(held.get("two"), pages.get("two"));
+  assert.deepEqual(client.state.turns.map(turn => turn.id), ["last"]);
+  peer.respond(held.get("one"), page([turn("replacement")], "new-cursor"));
+  assert.equal(await restoring, 1);
+  assert.deepEqual(client.state.turns.map(turn => turn.id), ["replacement", "last"]);
+  assert(client.state.hasOlderTurns);
+  pages.set("new-cursor", page([turn("earliest")]));
+  hold = false;
+  await client.loadOlderTurns();
+  assert.deepEqual(client.state.turns.map(turn => turn.id), ["earliest", "replacement", "last"]);
+});
+
 test("live MCP progress belongs to the attached session and its current account", async (t) => {
   const item = { id: "read", type: "mcpToolCall", server: "reports", tool: "read", status: "inProgress" };
   const live = turn("report", [item], "inProgress");
