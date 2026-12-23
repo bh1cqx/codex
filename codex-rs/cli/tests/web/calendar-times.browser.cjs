@@ -253,6 +253,40 @@ async function check(browser, phone) {
   }
 }
 
+async function checkClockChanges(browser) {
+  const chromium = browser.browserType().name() === "chromium";
+  const page = await browser.newPage({ locale: "en-US", timezoneId: chromium ? undefined : "UTC" });
+  const hour = 3_600_000;
+  const at = Date.UTC(2027, 0, 1, 2, 0);
+  const row = { ...threads[0], updatedAt: at / 1000 };
+  try {
+    const cdp = chromium && await page.context().newCDPSession(page);
+    if (cdp) await cdp.send("Emulation.setTimezoneOverride", { timezoneId: "UTC" });
+    await page.clock.install({ time: new Date(at + 3 * hour + 120_000) });
+    await fixture([], ({ peer, id, method, params }) => {
+      if (method !== "thread/list") return false;
+      const data = params.sectionId || params.archived || params.sourceKinds?.length ? [] : [row];
+      peer.send(JSON.stringify({ id, result: { data, nextCursor: null } }));
+      return true;
+    })(page);
+    await page.goto(origin + "/#token=test");
+    const label = page.locator(".session-row .row-time");
+    await label.filter({ hasText: /^3h ago$/ }).waitFor();
+    for (const hours of [1, 5]) {
+      await page.clock.setSystemTime(new Date(at + hours * hour + 120_000));
+      await page.clock.runFor(4100);
+      await label.filter({ hasText: hours + "h ago" }).waitFor();
+    }
+    if (cdp) {
+      await cdp.send("Emulation.setTimezoneOverride", { timezoneId: "America/New_York" });
+      await page.clock.runFor(4100);
+      await label.filter({ hasText: /^Dec 31, 2026$/ }).waitFor();
+    }
+  } finally {
+    await page.close();
+  }
+}
+
 async function checkFinder(browser, phone) {
   const zone = phone ? "Asia/Tokyo" : "America/Los_Angeles";
   const before = phone ? Date.UTC(2026, 11, 31, 14, 59) : epoch;
@@ -320,6 +354,7 @@ async function checkFinder(browser, phone) {
     process.argv.includes("--webkit") ? webkit : chromium
   ).launch();
   try {
+    await checkClockChanges(browser);
     for (const phone of [false, true]) {
       await check(browser, phone);
       await checkFinder(browser, phone);
