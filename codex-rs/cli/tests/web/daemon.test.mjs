@@ -7736,6 +7736,35 @@ test("busy catalogs read older loaded sessions in bounded lists and keep live me
   );
 });
 
+test("loaded session batches share the catalog read limit and keep recency order", async t => {
+  const rows = Array.from({ length: 1026 }, (_, i) => row(`loaded-${i}`, 1026 - i));
+  const ids = rows.map(row => row.id);
+  const pending = [], sizes = [];
+  let peak = 0;
+  const { client } = await fixture(t, (p, q) => {
+    if (q.method === "thread/loaded/list") p.respond(q, page(ids));
+    else if (q.method === "thread/list" && q.params.includedThreadIds) {
+      const batch = q.params.includedThreadIds;
+      sizes.push(batch.length);
+      pending.push(() => p.respond(q, { ...page(rows.filter(row => batch.includes(row.id))), readStates: {} }));
+      peak = Math.max(peak, pending.length);
+    } else if (q.method === "thread/list")
+      p.respond(q, page(q.params.sectionId || q.params.sourceKinds.length ? [] : rows.slice(0, 25)));
+    else return;
+    return true;
+  }, { visiblePreviewIds: new Set() });
+  await until(() => pending.length === 8);
+  for (let i = 0; i < 3; i++) {
+    pending.pop()();
+    await until(() => pending.length === 8);
+  }
+  for (const respond of pending.reverse()) respond();
+  await until(() => client.state.catalogStatus === "ready");
+  assert.equal(peak, 8);
+  assert.deepEqual(sizes, [...Array(10).fill(100), 1]);
+  assert.deepEqual(client.state.threads.map(row => row.id), ids);
+});
+
 test("quiet polls skip attached metadata while discovering new and newly saved loaded sessions", async t => {
   t.mock.timers.enable({ apis: ["Date"], now: new Date("2026-06-12T12:00:00Z") });
   const parent = projectRow(1), attached = projectRow(2), scratch = projectRow(3), added = projectRow(4);
