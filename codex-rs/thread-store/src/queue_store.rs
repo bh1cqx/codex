@@ -28,6 +28,20 @@ pub trait QueueStore: Send + Sync {
         payload: String,
     ) -> ThreadStoreFuture<'_, QueuedUserSubmissionRecord>;
 
+    /// Persist a message for managed restart, returning its existing entry when retried.
+    fn enqueue_during_drain(
+        &self,
+        _thread_id: ThreadId,
+        _client_id: String,
+        _payload: String,
+    ) -> ThreadStoreFuture<'_, QueuedUserSubmissionRecord> {
+        Box::pin(async {
+            Err(ThreadStoreError::InvalidRequest {
+                message: "queue recovery is unavailable".to_string(),
+            })
+        })
+    }
+
     fn list_page(
         &self,
         thread_id: ThreadId,
@@ -100,6 +114,29 @@ where
     })
 }
 
+fn enqueue_local<'a>(
+    queue: &'a SqliteQueueStore,
+    thread_id: ThreadId,
+    payload: String,
+    restart_client_id: Option<String>,
+) -> ThreadStoreFuture<'a, QueuedUserSubmissionRecord> {
+    Box::pin(async move {
+        queue
+            .enqueue_with_recovery(thread_id, &payload, restart_client_id.as_deref())
+            .await
+            .map_err(|error| match error.downcast_ref::<sqlx::Error>() {
+                Some(sqlx::Error::RowNotFound) => ThreadStoreError::InvalidRequest {
+                    message: format!(
+                        "queue cannot contain more than {MAX_QUEUE_ITEMS} submissions"
+                    ),
+                },
+                _ => ThreadStoreError::Internal {
+                    message: format!("queue storage failed: {error}"),
+                },
+            })
+    })
+}
+
 impl QueueStore for LocalQueueStore {
     fn change_version(&self) -> ThreadStoreFuture<'_, i64> {
         queue_future(self.queue().change_version())
@@ -118,21 +155,16 @@ impl QueueStore for LocalQueueStore {
         thread_id: ThreadId,
         payload: String,
     ) -> ThreadStoreFuture<'_, QueuedUserSubmissionRecord> {
-        Box::pin(async move {
-            self.queue()
-                .enqueue(thread_id, &payload)
-                .await
-                .map_err(|error| match error.downcast_ref::<sqlx::Error>() {
-                    Some(sqlx::Error::RowNotFound) => ThreadStoreError::InvalidRequest {
-                        message: format!(
-                            "queue cannot contain more than {MAX_QUEUE_ITEMS} submissions"
-                        ),
-                    },
-                    _ => ThreadStoreError::Internal {
-                        message: format!("queue storage failed: {error}"),
-                    },
-                })
-        })
+        enqueue_local(self.queue(), thread_id, payload, None)
+    }
+
+    fn enqueue_during_drain(
+        &self,
+        thread_id: ThreadId,
+        client_id: String,
+        payload: String,
+    ) -> ThreadStoreFuture<'_, QueuedUserSubmissionRecord> {
+        enqueue_local(self.queue(), thread_id, payload, Some(client_id))
     }
 
     fn list_page(
