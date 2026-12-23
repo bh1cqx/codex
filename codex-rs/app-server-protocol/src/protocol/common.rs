@@ -1039,6 +1039,13 @@ client_request_definitions! {
         stable_schema: v2::ThreadTurnsListResponse,
         experimental_schema: v2::ThreadTurnsListPage<Vec<v2::ThreadListTurn>>,
     },
+    #[experimental("thread/turns/locate")]
+    /// Locate a visible turn in a paginated thread's saved history.
+    ThreadTurnsLocate => "thread/turns/locate" {
+        params: v2::ThreadTurnsLocateParams,
+        serialization: None,
+        response: v2::ThreadTurnsLocateResponse,
+    },
     #[experimental("thread/turns/listIds")]
     /// List matching saved turn IDs from one page of turn headers.
     ThreadTurnsListIds => "thread/turns/listIds" {
