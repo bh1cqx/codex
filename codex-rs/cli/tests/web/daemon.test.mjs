@@ -121,6 +121,24 @@ const projectRow = (n, time = n, fields = {}) =>
     ...fields,
   });
 
+test("metadata notifications only replace catalog rows when a displayed field changes", async (t) => {
+  const entry = projectRow(1);
+  const { client, peer } = await fixture(t, (p, q) => {
+    if (q.method !== "thread/list") return;
+    p.respond(q, page(q.params.sectionId || q.params.sourceKinds.length ? [] : [entry]));
+    return true;
+  }, { visiblePreviewIds: new Set() });
+  await until(() => client.state.catalogStatus === "ready");
+  const initial = client.state.threads;
+  const rename = (id, name) => peer.notify("thread/name/updated", { threadId: id, threadName: name });
+  rename(projectRow(2).id, "Another session");
+  rename(entry.id, entry.name);
+  assert.equal(client.state.threads, initial);
+  rename(entry.id, "Renamed session");
+  assert.equal(client.state.threads[0].name, "Renamed session");
+  assert.equal(initial[0].name, entry.name);
+});
+
 test("a recent catalog pages interactive, exec and agent sessions together", async (t) => {
   const sources = ["cli", "exec", {subAgent: "review"}, {custom: "atlas"}, "appServer"];
   const rows = Array.from({length: 55}, (_, i) => projectRow(i + 1, 300 - i, {source: sources[i % sources.length]}));
