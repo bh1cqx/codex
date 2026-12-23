@@ -8142,6 +8142,13 @@ export function createAgentClient({
       const savedDuringDrain = () => mode === "reuse" && requested && canCheckDrainWriter &&
         drainingPeer === peer && current() && generation === selection;
       let side;
+      const verifySavedSide = async () => {
+        const linked = await request("web/catalog/linkedSide", { threadId: parent, sideThreadId: requested });
+        if (!current() || generation !== selection) throw new Error("Session selection changed.");
+        if (linked?.side?.id !== requested || linked.side.attachedToThreadId !== parent)
+          throw new Error("The saved side conversation is unavailable.");
+        return { threadId: requested, storage: "attached" };
+      };
       if (restoring) {
         // The bridge requires an attached parent. Request metadata only and never select its transcript.
         let thread, resumed = false;
@@ -8150,6 +8157,8 @@ export function createAgentClient({
           resumed = true;
         } catch (error) {
           if (!serverDraining(error) || !savedDuringDrain()) throw error;
+          state.mainThread = null;
+          side = await verifySavedSide();
           ({ thread } = await readThread(parent));
           thread = { ...thread, canAcceptDirectInput: false };
         }
@@ -8175,12 +8184,7 @@ export function createAgentClient({
         }
         state.mainThread = thread;
       }
-      if (savedDuringDrain()) {
-        const linked = await request("web/catalog/linkedSide", { threadId: parent, sideThreadId: requested });
-        if (linked?.side?.id !== requested || linked.side.attachedToThreadId !== parent)
-          throw new Error("The saved side conversation is unavailable.");
-        side = { threadId: requested, storage: "attached" };
-      }
+      if (!side && savedDuringDrain()) side = await verifySavedSide();
       side ??= await request("web/sideConversation/open", {
         threadId: parent,
         mode,
@@ -8645,6 +8649,19 @@ export function createAgentClient({
           // A separate daemon may hold the writer lease while the saved transcript remains readable.
           receiptReads.delete(id);
           // Freeze the receipt before loading history so it cannot describe a later, unseen result.
+          const draining = serverDraining(error);
+          let member = false;
+          if (draining && sideStorage !== "temporary") {
+            const owner = sideStorage === "attached" ? parent : null;
+            const indexed = await listIdPage([id], peer, CATALOG_SOURCES, undefined, request, false, owner);
+            if (!current() || account !== catalogAccount) return;
+            member = indexed?.data?.some(row => row.id === id && !row.ephemeral &&
+              row.archived !== true && (row.attachedToThreadId ?? null) === owner) === true;
+            if (!member) {
+              onQueueSnapshot(id, null, false);
+              throw new Error("This saved session is unavailable for the current account.");
+            }
+          }
           const metadata = await readThread(id);
           if (!current() || (fromOrigin && !fromOrigin.current())) return;
           verify(metadata.thread);
@@ -8653,18 +8670,6 @@ export function createAgentClient({
             : await request("thread/turns/list", { threadId: id, ...conversationPage(history, sideStorage) });
           if (!current() || (fromOrigin && !(await fromOrigin.verifyRead())))
             return;
-          const thread = metadata.thread;
-          const draining = serverDraining(error);
-          let member = false;
-          if (draining && sideStorage !== "temporary" && !filePreviewOnly &&
-              thread.ephemeral === false && thread.archived !== true && canAcceptCatalogInput(thread)) {
-            const owner = sideStorage === "attached" ? parent : null;
-            const indexed = await listIdPage([id], peer, CATALOG_SOURCES, undefined, request, false, owner);
-            if (!current() || account !== catalogAccount) return;
-            member = indexed?.data?.some(row => row.id === id && !row.ephemeral &&
-              row.archived !== true && (row.attachedToThreadId ?? null) === owner &&
-              canAcceptCatalogInput(row)) === true;
-          }
           show(
             {
               ...sessionMetadata(metadata),
@@ -8673,16 +8678,14 @@ export function createAgentClient({
             page,
             busyWriter ? ACTIVE_WRITER_NOTICE : `Opened read-only. ${error.message || "Live session access is unavailable."}`,
           );
-          if (draining && !state.sessionUnavailable && state.thread?.id === id) {
-            if (member) {
-              if (error.data?.queueDuringDrain === true && !writerRetry) {
-                drainQueueVisit = { id, account };
-                state.error = null;
-              }
-              void refreshQueue(id);
-            } else {
-              onQueueSnapshot(id, null, false);
+          if (member && !state.sessionUnavailable && state.thread?.id === id) {
+            if (error.data?.queueDuringDrain === true && !writerRetry && !filePreviewOnly &&
+                metadata.thread.ephemeral === false && metadata.thread.archived !== true &&
+                canAcceptCatalogInput(metadata.thread)) {
+              drainQueueVisit = { id, account };
+              state.error = null;
             }
+            void refreshQueue(id);
           }
         }
       })
@@ -11981,7 +11984,11 @@ export function createAgentClient({
   }
 
   function promptThread() {
-    return canQueueDuringDrain() ? state.selectedId : writableThread();
+    if (drainingPeer && drainingPeer === socket) {
+      if (!canQueueDuringDrain()) throw new Error("This session is read-only during restart.");
+      return state.selectedId;
+    }
+    return writableThread();
   }
 
   function writableThread() {
@@ -12689,6 +12696,7 @@ export function createAgentClient({
       return usesFilterPage() ? filterPage.status : null;
     },
     openThread,
+    get serverDraining() { return drainingPeer != null && drainingPeer === socket; },
     get queueDuringDrain() { return canQueueDuringDrain(); },
     get showingSavedHistory() {
       return frozenReceipt && hasLoadedHistory(state.selectedId);
