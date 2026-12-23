@@ -7167,34 +7167,30 @@ export function createAgentClient({
         const ownerChanged = batch.account > 0;
         const listed = new Set(stored.keys());
         if (tryCombinedCatalog || ownerChanged || missing.length > METADATA_READ_CONCURRENCY) {
-          for (
-            let offset = 0;
-            acceptsListIds && offset < missing.length;
-            offset += THREAD_LIST_ID_LIMIT
-          ) {
-            if (!currentListing()) return;
-            const ids = missing.slice(offset, offset + THREAD_LIST_ID_LIMIT);
-            const kinds = tryCombinedCatalog ? CATALOG_SOURCES : NAMED_SOURCES;
-            const rows = await listLoadedMetadata(ids, peer, listed, kinds);
-            if (!currentListing()) return;
-            // The legacy named source filter omits custom interactive sessions.
-            if (ownerChanged && !tryCombinedCatalog && acceptsListIds) {
-              const unmatched = ids.filter((id) => !listed.has(id));
-              if (unmatched.length)
-                rows.push(
-                  ...(await listLoadedMetadata(
-                    unmatched,
-                    peer,
-                    listed,
-                    SOURCES[0],
-                  )),
-                );
+          let offset = 0;
+          const readRemaining = async () => {
+            while (currentListing() && acceptsListIds && offset < missing.length) {
+              const ids = missing.slice(offset, offset + THREAD_LIST_ID_LIMIT);
+              offset += ids.length;
+              const kinds = tryCombinedCatalog ? CATALOG_SOURCES : NAMED_SOURCES;
+              const rows = await listLoadedMetadata(ids, peer, listed, kinds);
+              if (!currentListing()) return;
+              // The legacy named source filter omits custom interactive sessions.
+              if (ownerChanged && !tryCombinedCatalog && acceptsListIds) {
+                const unmatched = ids.filter((id) => !listed.has(id));
+                if (unmatched.length)
+                  rows.push(...await listLoadedMetadata(unmatched, peer, listed, SOURCES[0]));
+              }
+              for (const row of rows) {
+                candidates.set(row.id, row);
+                fresh.add(row.id);
+              }
             }
-            for (const row of rows) {
-              candidates.set(row.id, row);
-              fresh.add(row.id);
-            }
-          }
+          };
+          const batches = Math.ceil(missing.length / THREAD_LIST_ID_LIMIT);
+          const workers = Math.min(batches, METADATA_READ_CONCURRENCY);
+          await Promise.all(Array.from({ length: workers }, readRemaining));
+          if (!currentListing()) return;
         }
         // A first connection can also inherit loaded sessions from a different owner.
         const excluded = new Set();
