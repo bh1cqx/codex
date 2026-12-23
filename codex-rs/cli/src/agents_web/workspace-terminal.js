@@ -7,8 +7,11 @@ import { downloadTextFile, exactTerminalNumber, installDialogMenu, isComposition
 class TerminalStylesheet extends HTMLElement {
   #sheet = new CSSStyleSheet();
   #root;
+  #css;
   set textContent(css) {
+    if (this.#css === css) return;
     this.#sheet.replaceSync(css);
+    this.#css = css;
   }
   connectedCallback() {
     this.#root = this.getRootNode();
