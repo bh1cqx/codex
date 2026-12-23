@@ -601,12 +601,22 @@ pub(crate) struct StreamController {
     emitted_cells: usize,
     pub(crate) file_environment: Option<crate::terminal_hyperlinks::FileEnvironment>,
     pub(crate) phase: Option<MessagePhase>,
+    phase_changed_after_emit: bool,
 }
 
 impl StreamController {
     pub(crate) fn with_phase(mut self, phase: Option<MessagePhase>) -> Self {
         self.phase = phase;
         self
+    }
+
+    pub(crate) fn restore_phase(&mut self, phase: &MessagePhase) -> bool {
+        if self.phase.is_some() {
+            return false;
+        }
+        self.phase_changed_after_emit = self.emitted_cells > 0;
+        self.phase = Some(phase.clone());
+        true
     }
 
     /// Select spacing before the first delta; final source-backed cells choose their own layout.
@@ -641,6 +651,7 @@ impl StreamController {
             emitted_cells: 0,
             file_environment: None,
             phase: None,
+            phase_changed_after_emit: false,
         }
     }
 
@@ -723,8 +734,11 @@ impl StreamController {
         )
     }
 
-    /// Completion must repair emitted rows when reference definitions can change earlier blocks.
+    /// Reflow rows whose Markdown or message phase changed after emission.
     pub(crate) fn needs_scrollback_reflow(&self) -> bool {
+        if self.phase_changed_after_emit {
+            return true;
+        }
         // Tables are held in full. Consolidation checks all fragments against
         // the final render before letting the table append to scrollback.
         let held_table = matches!(
