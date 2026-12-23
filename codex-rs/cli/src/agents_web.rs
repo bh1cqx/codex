@@ -84,6 +84,9 @@ const TOKEN_PREFIX: &str = "codex-token.";
 // Match the maximum response accepted by the native remote app-server client.
 const MAX_DAEMON_MESSAGE: usize = 128 << 20;
 
+#[path = "agents_web/daemon_drain.rs"]
+mod daemon_drain;
+
 #[path = "agents_web/workspace_terminal.rs"]
 mod workspace_terminal;
 
@@ -224,6 +227,7 @@ const TAB_WAITING: &str = "a browser tab asked to stay connected";
 
 struct WebState {
     socket: PathBuf,
+    host_drain_socket: Option<PathBuf>,
     requests: std::sync::Mutex<TaskTracker>,
     restarts: tokio::sync::broadcast::Sender<Restart>,
     restart_retry: tokio::sync::Notify,
@@ -360,6 +364,9 @@ impl WebState {
         Ok(Self {
             statusline_changes: tokio::sync::watch::channel(()).0,
             socket: socket.to_owned(),
+            host_drain_socket: std::env::var_os("CCX_DAEMON_DRAIN_SOCKET")
+                .map(PathBuf::from)
+                .filter(|path| path.is_absolute()),
             requests: std::sync::Mutex::default(),
             restarts: tokio::sync::broadcast::channel(2).0,
             restart_retry: tokio::sync::Notify::new(),
@@ -487,23 +494,39 @@ async fn connect_daemon_with_limit(
     path: &Path,
     max_message: usize,
 ) -> anyhow::Result<WebSocketStream<UnixStream>> {
+    Ok(connect_daemon_handshake(path, max_message).await?.0)
+}
+
+async fn connect_owned_socket(path: &Path) -> anyhow::Result<UnixStream> {
+    let socket = UnixStream::connect(path).await?;
+    #[cfg(unix)]
+    anyhow::ensure!(
+        // SAFETY: geteuid has no preconditions.
+        socket.peer_cred()?.uid() == unsafe { libc::geteuid() },
+        "the daemon must belong to the current user"
+    );
+    #[cfg(windows)]
+    socket.ensure_non_elevated_peer()?;
+    Ok(socket)
+}
+
+async fn connect_daemon_handshake(
+    path: &Path,
+    max_message: usize,
+) -> anyhow::Result<(WebSocketStream<UnixStream>, bool)> {
     tokio::time::timeout(Duration::from_secs(10), async {
-        let socket = UnixStream::connect(path).await?;
-        #[cfg(unix)]
-        anyhow::ensure!(
-            // SAFETY: geteuid has no preconditions.
-            socket.peer_cred()?.uid() == unsafe { libc::geteuid() },
-            "the daemon must belong to the current user"
-        );
-        #[cfg(windows)]
-        socket.ensure_non_elevated_peer()?;
+        let socket = connect_owned_socket(path).await?;
         let config = WebSocketConfig::default()
             .max_frame_size(Some(max_message))
             .max_message_size(Some(max_message));
-        let (daemon, _) =
+        let (daemon, response) =
             tokio_tungstenite::client_async_with_config("ws://localhost/rpc", socket, Some(config))
                 .await?;
-        anyhow::Ok(daemon)
+        let has_drain = response
+            .headers()
+            .get(codex_app_server_transport::daemon_drain::CAPABILITY_HEADER)
+            .is_some_and(|value| value == "1");
+        anyhow::Ok((daemon, has_drain))
     })
     .await?
 }
@@ -1007,7 +1030,8 @@ async fn upgrade(
         )
             .into_response();
     }
-    let Ok(daemon) = connect_daemon(&state.socket).await else {
+    let Ok((daemon, has_drain)) = connect_daemon_handshake(&state.socket, MAX_DAEMON_MESSAGE).await
+    else {
         return (
             StatusCode::SERVICE_UNAVAILABLE,
             "The shared Codex daemon is unavailable.",
@@ -1019,7 +1043,7 @@ async fn upgrade(
     };
     ws.protocols([PROTOCOL])
         .on_upgrade(move |browser| async move {
-            if let Err(error) = relay(browser, daemon, state, connection).await {
+            if let Err(error) = relay(browser, daemon, state, connection, has_drain).await {
                 tracing::debug!(%error, "browser connection closed");
             }
         })
@@ -1030,10 +1054,19 @@ async fn relay(
     mut daemon: WebSocketStream<UnixStream>,
     state: Arc<WebState>,
     connection: TaskTrackerToken,
+    has_drain: bool,
 ) -> anyhow::Result<()> {
+    let drain_path = if has_drain {
+        Some(&state.socket)
+    } else {
+        state.host_drain_socket.as_ref()
+    };
+    let mut drain = None;
+    let mut force_restarts = tokio::task::JoinSet::new();
     let tasks = connection.task_tracker();
     let mut tab = BrowserTab {
         terminal_registry: state.fresh_terminals.clone(),
+        supports_drain: drain_path.is_some(),
         ..BrowserTab::default()
     };
     let mut directory_checks = tokio::task::JoinSet::new();
@@ -1093,7 +1126,17 @@ async fn relay(
     let mut approved = None;
     let mut retry_round = None;
     loop {
+        if tab.requested_drain && tab.home.is_some() && drain.is_none() {
+            drain = drain_path.cloned().map(daemon_drain::Observer::new);
+        }
         tokio::select! {
+            status = async { drain.as_mut().expect("observer present").next().await }, if drain.is_some() => {
+                let status = status?;
+                browser.send(BrowserMessage::text(json!({"method":"web/daemon/drainState","params":status}).to_string())).await?;
+            }
+            Some(reply) = force_restarts.join_next() => {
+                browser.send(BrowserMessage::text(reply?)).await?;
+            }
             Ok(step) = restarts.recv() => {
                 let eligible = tab.restartable() && temporary.is_none();
                 match step {
@@ -1148,6 +1191,21 @@ async fn relay(
                         if retry_round == Some(round) {
                             retry_round = None;
                             state.restart_retry.notify_one();
+                        }
+                    }
+                    Ok(Some(BrowserRequest::ForceRestart(id, request))) => {
+                        if let Some(path) = drain.as_ref().and_then(|observer| observer.endpoint_for(request.drain_id))
+                            && force_restarts.is_empty()
+                        {
+                            force_restarts.spawn(async move {
+                                match daemon_drain::force(path, request.drain_id).await {
+                                    Ok(()) => json!({"id":id,"result":{"accepted":true}}).to_string(),
+                                    Err(err) => rpc_error(Some(&id), -32000, &format!("Restart could not be confirmed: {err}")),
+                                }
+                            });
+                        } else {
+                            let reply = rpc_error(Some(&id), -32600, "This drain cannot accept a restart request.");
+                            browser.send(BrowserMessage::text(reply)).await?;
                         }
                     }
                     Ok(Some(BrowserRequest::WorkspaceTerminal(open))) => {
@@ -2158,6 +2216,10 @@ enum BrowserRequest {
     RestartVote(u32, bool),
     RestartRetry(u32),
     WorkspaceTerminal(workspace_terminal::Open),
+    ForceRestart(
+        RequestId,
+        codex_app_server_transport::daemon_drain::ForceRestart,
+    ),
     PrepareTerminal(RequestId, ThreadId),
     QueueEdit(RequestId, queue_edit::Edit),
     Goal(RequestId, goal_actions::Change),
@@ -2771,6 +2833,23 @@ fn client_message(
     let mut msg: JSONRPCMessage = serde_json::from_str(text)
         .map_err(|_| rpc_error(None, -32600, "Invalid browser request"))?;
     match &mut msg {
+        JSONRPCMessage::Request(req) if req.method == "web/daemon/forceRestart" => {
+            if !tab.requested_drain || !tab.supports_drain || tab.home.is_none() {
+                return Err(rpc_error(
+                    Some(&req.id),
+                    -32600,
+                    "Daemon restart is unavailable.",
+                ));
+            }
+            let params = req
+                .params
+                .take()
+                .and_then(|p| serde_json::from_value(p).ok())
+                .ok_or_else(|| {
+                    rpc_error(Some(&req.id), -32602, "Expected the current drain ID.")
+                })?;
+            return Ok(Some(BrowserRequest::ForceRestart(req.id.clone(), params)));
+        }
         JSONRPCMessage::Request(req) if first && req.method == "web/terminal/open" => {
             return workspace_terminal::Open::parse(req)
                 .map(|open| Some(BrowserRequest::WorkspaceTerminal(open)))
@@ -3256,6 +3335,10 @@ fn client_message(
         }
         JSONRPCMessage::Request(req) if req.method == "initialize" => {
             tab.initializing = Some(req.id.clone());
+            tab.requested_drain = req
+                .params
+                .as_ref()
+                .is_some_and(|p| p["webDaemonDrain"] == true);
             tab.requested_idle_restart = req
                 .params
                 .as_ref()
@@ -3935,6 +4018,8 @@ struct BrowserTab {
     catalog_item_pages: catalog_preview::FirstItemPages,
     requested_catalog_items: bool,
     requested_idle_restart: bool,
+    requested_drain: bool,
+    supports_drain: bool,
     requested_catalog_excerpts: bool,
     requested_item_types: bool,
     requested_user_search_edits: bool,
@@ -4864,6 +4949,11 @@ fn browser_daemon_message<'a>(
             .get_mut("result")
             .and_then(serde_json::Value::as_object_mut)
     {
+        if tab.requested_drain && tab.supports_drain {
+            result.insert("webDaemonDrain".to_owned(), true.into());
+        } else {
+            result.remove("webDaemonDrain");
+        }
         if tab.requested_side_link_open
             && tab.account_lookup == catalog_membership::AccountLookup::Indexed
         {
