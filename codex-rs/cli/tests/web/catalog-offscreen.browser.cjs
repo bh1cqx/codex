@@ -130,6 +130,21 @@ async function check(browser, touch) {
         { timeout: 4000 },
       );
     }
+    if (touch && (await page.evaluate(() => CSS.supports("content-visibility", "auto")))) {
+      const face = last.locator(":scope > .session-face");
+      const layout = () => face.evaluate(node => getComputedStyle(node).contentVisibility);
+      const select = page.locator("#select-sessions");
+      await select.tap();
+      assert.equal(await layout(), "visible");
+      await select.tap();
+      assert.equal(await layout(), "auto");
+      const query = page.locator("#query");
+      await query.fill("Review");
+      await page.waitForFunction(() => !document.querySelector("#session-list[data-default-page]"));
+      assert.equal(await layout(), "visible");
+      await query.fill("");
+      await page.locator("#session-list[data-default-page]").waitFor();
+    }
     const sessions = page.locator("#session-list .session-row");
     const catalog = page.locator("#catalog");
     const focusId = () =>
