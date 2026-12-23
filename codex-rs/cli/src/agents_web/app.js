@@ -17788,7 +17788,7 @@ function composerState() {
         : finePointer.matches && $("turn-status").hidden
           ? "Shift + Enter for a new line"
           : "";
-  if (queueOnly) hint = "Server restarting. Prompts will be queued.";
+  if (queueOnly) hint = "Finishing active turns. Queued prompts run after restart.";
   if (!queueOnly && client.waitingForWriter) hint = "Waiting for write access. Retrying automatically.";
   if (messageBox.readOnly) hint = "Sending…";
   else if (
