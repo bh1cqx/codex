@@ -5255,6 +5255,7 @@ const {
   agentOutcomes: catalogAgentOutcomes,
   jumpToTurn,
   turnOutline,
+  firstUnreadOutlineTurn,
   outlineTurns,
   loadedMessageText,
   readComposerSelection,
@@ -12110,10 +12111,13 @@ function outlineTurns(earlier = []) {
   const selected = state.historyTurn && turns[0];
   return mergeOutlineTurns(selected ? turns.slice(1) : turns, selected, earlier.map(transcriptTurn));
 }
+function firstUnreadOutlineTurn() {
+  return unreadTurnViewId(firstUnreadFor(state.selectedId));
+}
 function turnOutline(query = "", outcome = "", earlier = []) {
   const turns = outlineTurns(earlier);
   const questions = earlier.length ? questionProjection(turns) : historyWithQuestions().questions;
-  const first = unreadTurnViewId(firstUnreadFor(state.selectedId));
+  const first = firstUnreadOutlineTurn();
   const today = new Date(Date.now());
   return turns
     .flatMap((turn) => {
