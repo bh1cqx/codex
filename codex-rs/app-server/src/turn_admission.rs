@@ -13,6 +13,7 @@ use crate::error_code::server_draining_error;
 #[derive(Debug, Default)]
 struct AdmissionState {
     closed: bool,
+    drain_queue_recovery: bool,
     paused: bool,
     active: usize,
 }
@@ -61,11 +62,20 @@ impl TurnAdmission {
         Ok(pause)
     }
 
-    pub(crate) fn begin_drain(&self) {
+    pub(crate) fn begin_drain(&self, drain_queue_recovery: bool) {
+        let mut state = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        state.closed = true;
+        state.drain_queue_recovery = drain_queue_recovery;
+    }
+
+    pub(crate) fn recovering_queues(&self) -> bool {
         self.state
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .closed = true;
+            .drain_queue_recovery
     }
 
     pub(crate) fn subscribe_active(&self) -> watch::Receiver<usize> {
@@ -75,12 +85,27 @@ impl TurnAdmission {
     // Admit and close take the same short lock. The permit keeps shutdown from
     // finishing while an earlier request is still preparing or submitting work.
     pub(crate) fn admit(&self) -> Result<TurnPermit, JSONRPCErrorError> {
+        self.permit(false)
+    }
+
+    /// Queue persistence must finish before a graceful shutdown disconnects the request.
+    pub(crate) fn admit_queue_write(&self) -> Result<TurnPermit, JSONRPCErrorError> {
+        self.permit(true)
+    }
+
+    fn permit(&self, queue_write: bool) -> Result<TurnPermit, JSONRPCErrorError> {
         let mut state = self
             .state
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if state.closed {
-            return Err(server_draining_error());
+        if state.closed && !queue_write {
+            let mut error = server_draining_error();
+            if state.drain_queue_recovery {
+                error.data = Some(
+                    serde_json::json!({"reason":"serverShuttingDown","queueDuringDrain":true}),
+                );
+            }
+            return Err(error);
         }
         if state.paused {
             return Err(invalid_request(

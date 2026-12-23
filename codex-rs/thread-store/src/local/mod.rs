@@ -532,6 +532,19 @@ impl LocalThreadStore {
             .map_err(std::io::Error::other)?
     }
 
+    /// Hold the ordinary writer lease while queueing to an unloaded local thread during restart.
+    pub async fn lock_unloaded_queue(
+        &self,
+        thread_id: ThreadId,
+    ) -> ThreadStoreResult<Arc<codex_rollout::WriterLockGuard>> {
+        let store = self.clone();
+        tokio::task::spawn_blocking(move || store.acquire_writer_lock(thread_id))
+            .await
+            .map_err(|err| ThreadStoreError::Internal {
+                message: err.to_string(),
+            })?
+    }
+
     fn acquire_writer_lock(&self, thread_id: ThreadId) -> ThreadStoreResult<WriterLockGuard> {
         self.writer_lock_coordinator
             .acquire(thread_id)
