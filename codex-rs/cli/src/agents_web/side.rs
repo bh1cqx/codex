@@ -307,6 +307,7 @@ impl Temporary {
                 | "thread/items/read"
                 | "thread/turns/countByStatus",
             ) => {
+                let id = tab.interrupted_read_id(&id).unwrap_or(id);
                 browser.send(BrowserMessage::text(json!({"id":id,"error":{"code":-32600,"message":"Temporary side conversations have no stored history pages."}}).to_string())).await?;
             }
             _ => {
