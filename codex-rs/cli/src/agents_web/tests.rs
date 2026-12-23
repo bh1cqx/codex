@@ -2413,6 +2413,10 @@ fn force_restart_requires_a_negotiated_drain_and_its_identifier() {
     tab.requested_drain = true;
     assert!(client_message(&request, &mut tab, "/workspace").is_err());
     tab.supports_drain = true;
+    assert!(!forward_daemon(
+        r#"{"method":"web/daemon/drainState","params":{"draining":false}}"#,
+        &mut tab
+    ));
     assert!(matches!(client_message(&request, &mut tab, "/workspace"),
         Ok(Some(BrowserRequest::ForceRestart(_, params))) if params.drain_id == id));
     assert!(
