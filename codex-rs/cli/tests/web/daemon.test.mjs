@@ -4916,6 +4916,34 @@ test("a draining daemon without a cold writer check keeps a newly opened session
   assert(!peer.messages.some(q => q.method === "thread/queue/add"));
 });
 
+test("a saved side link verifies its parent before queueing on a draining daemon", async t => {
+  const parent = projectRow(1, 9, {ephemeral:false});
+  const child = projectRow(2, 8, {ephemeral:false, attachedToThreadId:parent.id, threadSource:"tui_side_chat"});
+  let hasLink = true;
+  const {client,peer} = await fixture(t, (p,q) => {
+    if (q.method === "thread/resume")
+      p.receive({id:q.id,error:{...drainingError,data:{...drainingError.data,queueDuringDrain:true}}});
+    else if (q.method === "thread/read") p.respond(q,{thread:q.params.threadId===parent.id ? parent : child});
+    else if (q.method === "web/catalog/linkedSide")
+      p.respond(q,{side:hasLink ? {id:child.id,attachedToThreadId:parent.id,name:null} : null});
+    else if (q.method === "thread/list" && q.params.includedThreadIds) {
+      assert.equal(q.params.currentAccountOnly,true);
+      assert.equal(q.params.attachedToThreadId,parent.id);
+      p.respond(q,page([child]));
+    } else if (q.method === "thread/queue/add") p.respond(q,{queuedSubmission:{id:"side-queued",...q.params}});
+    else return;
+    return true;
+  });
+  await client.openThread(parent.id, child.id);
+  assert.equal(client.state.sideStorage, "attached");
+  assert.equal(client.queueDuringDrain, true);
+  await client.queue("Follow up here");
+  assert.deepEqual(peer.messages.filter(q=>q.method==="thread/queue/add").map(q=>q.params.threadId), [child.id]);
+  hasLink = false;
+  await assert.rejects(client.openThread(parent.id,child.id),/unavailable/);
+  assert.equal(client.queueDuringDrain, false);
+});
+
 test("queues a follow-up separately from steering and forks the selected history", async (t) => {
   let queue = [];
   const active = turn("running", [user("old", "original")], "inProgress");
