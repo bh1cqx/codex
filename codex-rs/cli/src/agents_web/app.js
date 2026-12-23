@@ -13938,6 +13938,7 @@ function captureReadingPosition() {
   return {
     turn,
     ...(cursor && { nativeTurnId: earlier.id, turnCursor: cursor }),
+    pageCursors: client.readingPageCursors(previousTurns, turn),
     item: anchor.row.dataset.itemId,
     disclosure: anchor.row.dataset.disclosureKey,
     expanded: anchor.row.open,
@@ -14117,24 +14118,21 @@ async function restoreReadingPosition() {
       saved = { ...saved, turn: view };
     }
     // Read contiguous history when the bookmark has no exact saved attempt.
-    for (
-      let page = 0;
-      !saved.turnCursor && !state.turns.some((turn) => turnViewId(turn) === saved.turn);
-      page++
-    ) {
+    let pages = 0;
+    while (!saved.turnCursor && !state.turns.some((turn) => turnViewId(turn) === saved.turn)) {
       if (
         !state.hasOlderTurns ||
         client.historyAvailability(owner.id) !== "online"
       )
         return;
-      if (page === readingPagesPerBatch) {
+      if (pages >= readingPagesPerBatch) {
         pending.paused = true;
         $("jump").hidden = false;
         $("continue-reading").hidden = false;
         return;
       }
       try {
-        await client.loadOlderTurns(undefined, current);
+        pages += await client.restoreReadingPages(saved.turn, saved.pageCursors, readingPagesPerBatch - pages, current);
       } catch {
         return;
       }
