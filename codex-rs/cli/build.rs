@@ -25,7 +25,7 @@ fn encode(out: &Path, name: &str, body: &[u8]) -> io::Result<()> {
     gzip.finish()?;
 
     let mut zstd =
-        zstd::stream::write::Encoder::new(fs::File::create(out.join(format!("{name}.zst")))?, 13)?;
+        zstd::stream::write::Encoder::new(fs::File::create(out.join(format!("{name}.zst")))?, 18)?;
     // RFC 8878 limits the HTTP decoding window to 8 MiB.
     zstd.window_log(23)?;
     zstd.set_pledged_src_size(Some(body.len() as u64))?;
