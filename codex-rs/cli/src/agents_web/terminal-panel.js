@@ -79,6 +79,11 @@ export function installWorkspaceTerminal(options) {
   }
   async function open(opener, args, togglePanel = false) {
     const request = visit;
+    const interaction = new AbortController();
+    let focus = true;
+    const keepFocus = () => { focus = false; };
+    for (const event of ["focusin", "pointerdown", "keydown", "input"])
+      document.addEventListener(event, keepFocus, { capture: true, signal: interaction.signal });
     const current = args?.threadId || args?.terminalPair ? options.currentVisit() : null;
     try {
       loading ??= import("./workspace-terminal.js");
@@ -92,9 +97,11 @@ export function installWorkspaceTerminal(options) {
       loading = undefined;
       if (visit === request && (!current || current())) options.onError(error);
       return false;
+    } finally {
+      interaction.abort();
     }
-    if (togglePanel) return active.toggle(opener);
-    return active.show(opener, args);
+    if (togglePanel && !panel.hidden) return active.toggle(opener);
+    return active.show(opener, { ...args, focus });
   }
   function show(opener, args) {
     if (active) return active.show(opener, args);
