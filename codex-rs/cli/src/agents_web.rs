@@ -3263,6 +3263,10 @@ fn client_message(
                 .params
                 .as_ref()
                 .is_some_and(|params| params["webItemTypes"] == true);
+            tab.requested_turn_location = req
+                .params
+                .as_ref()
+                .is_some_and(|params| params["webTurnLocation"] == true);
             tab.requested_archive_preview = req
                 .params
                 .as_ref()
@@ -3917,6 +3921,7 @@ struct BrowserTab {
     requested_user_search_edits: bool,
     requested_archive_occurrences: bool,
     requested_catalog_occurrence_search: bool,
+    requested_turn_location: bool,
     requested_archive_preview: bool,
     requested_model_launch: bool,
     default_ticket: Option<model_defaults::Ticket>,
@@ -4839,7 +4844,11 @@ fn browser_daemon_message<'a>(
             .get_mut("result")
             .and_then(serde_json::Value::as_object_mut)
     {
-        result.insert("webTurnLocation".to_owned(), true.into());
+        if tab.requested_turn_location {
+            result.insert("webTurnLocation".to_owned(), true.into());
+        } else {
+            result.remove("webTurnLocation");
+        }
         if tab.requested_archive_preview {
             result.insert("webArchivePreview".to_owned(), true.into());
         } else {
