@@ -157,7 +157,7 @@ async fn interrupt_reply_waits_for_the_requested_turn(
             client_user_message_id: "queued-first".into(),
             responsesapi_client_metadata: None,
         };
-        queue.add(add).await.expect("enqueue");
+        queue.add(add, None).await.expect("enqueue");
         let params = ThreadQueueStartParams {
             thread_id: turn.thread_id,
             queued_submission_id: None,

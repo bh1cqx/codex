@@ -7215,7 +7215,10 @@ impl ThreadRequestProcessor {
 
     /// Local discovery matches each recorded creator ID to the current login. Threads with
     /// no creator IDs or predating enforcement are shared; API-key logins see all local history.
-    fn local_history_account(&self, current_account_only: bool) -> Option<LocalHistoryAccount> {
+    pub(super) fn local_history_account(
+        &self,
+        current_account_only: bool,
+    ) -> Option<LocalHistoryAccount> {
         if !current_account_only || !self.thread_store.as_any().is::<LocalThreadStore>() {
             return None;
         }
