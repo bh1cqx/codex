@@ -272,8 +272,8 @@ async function accountChange(browser) {
 async function sideChats(browser, touch) {
   const page = await browser.newPage({ viewport: { width: touch ? 390 : 1200, height: 780 }, hasTouch: touch, isMobile: touch });
   const parents = [31, 32].map(n => ({
-    id: id(n), name: "Session " + n, cwd: "/workspace", updatedAt: 100, source: "cli",
-    historyMode: "paginated", status: { type: "idle" },
+    id: id(n), name: n === 32 ? "Release planning" : "Session " + n, cwd: "/workspace", updatedAt: 100, source: "cli",
+    historyMode: "paginated", status: { type: "idle" }, canAcceptDirectInput: true,
   }));
   const sides = [
     { parentId: id(31), id: id(33), name: "Index notes", active: true },
@@ -282,7 +282,9 @@ async function sideChats(browser, touch) {
     { parentId: id(32), id: id(36), preview: "Release checklist\nSecond line" },
   ].map((chat, index) => ({ active: false, storage: "attached", preview: "", updatedAt: Math.floor(Date.now() / 1000) - index, ...chat }));
   const opens = [];
+  const draft = "Review the agenda.";
   try {
+    await page.addInitScript(({ parent, draft }) => sessionStorage.setItem("codex-draft:" + parent, draft), { parent: id(31), draft });
     await fixture([], ({ id: seq, method, params, peer }) => {
       const send = result => peer.send(JSON.stringify({ id: seq, result }));
       if (method === "initialize") send({ userAgent: "codex/0.178.0" });
@@ -312,7 +314,8 @@ async function sideChats(browser, touch) {
     await expect(pick(33)).toHaveAccessibleName(/Index notes · 00000033 Active/);
     await expect(pick(34)).toHaveAccessibleName("Index notes · 00000034");
     await expect(pick(35)).toHaveAccessibleName("Side chat · 00000035");
-    await expect(entry(32).getByRole("button", { name: "Release checklist", exact: true })).toBeVisible();
+    const releaseChat = entry(32).getByRole("button", { name: "Release checklist", exact: true });
+    await expect(releaseChat).toBeVisible();
     assert.deepEqual(opens, []);
     if (touch) assert((await pick(33).boundingBox()).height >= 44);
     await row.press("ArrowRight");
@@ -321,17 +324,84 @@ async function sideChats(browser, touch) {
     await expect(pick(34)).toBeFocused();
     await pick(34).press("ArrowLeft");
     await expect(row).toBeFocused();
-    const query = page.locator("#query");
+    const query = page.locator("#query"), count = page.locator("#catalog-match-count:visible");
+    const oneMatch = /^1 (match|found)$/, twoMatches = /^2 (matches|found)$/;
     await query.fill("Index notes");
+    await expect(count).toHaveText(twoMatches);
     await expect(pick(34).locator("mark")).toHaveText("Index notes");
     await expect(pick(35)).toHaveCount(0);
     await expect(entry(32)).toHaveCount(0);
+    const selectSessions = page.locator("#select-sessions");
+    await selectSessions.click();
+    await expect(count).toHaveText(oneMatch);
+    await query.press("ArrowDown");
+    await expect(row).toBeFocused();
+    await query.press("ArrowUp");
+    await expect(row).toBeFocused();
+    await query.press("Enter");
+    await expect(row).toHaveAttribute("aria-pressed", "true");
+    await expect(page.locator("#session-selection-count")).toHaveText("1 selected");
+    assert.deepEqual(opens, []);
+    await selectSessions.click();
+    await expect(count).toHaveText(twoMatches);
+
+    const drafts = page.locator('[data-filter="drafts"]');
+    if (await drafts.isVisible()) await drafts.click();
+    else await page.locator("#more-filters").selectOption("drafts");
+    await expect(count).toHaveText(oneMatch);
+    await query.press("ArrowDown");
+    await expect(row).toBeFocused();
+    await query.press("Enter");
+    const composer = page.locator("#message");
+    await expect(composer).toBeFocused();
+    await expect(composer).toHaveValue(draft);
+    assert.equal(new URL(page.url()).searchParams.get("side"), null);
+    assert.deepEqual(opens, []);
+    await page.locator("#back").click();
+    await page.locator('[data-filter="all"]').click();
+    await expect(count).toHaveText(twoMatches);
+
+    await query.press("ArrowDown");
+    await expect(pick(33)).toBeFocused();
+    await query.press("ArrowUp");
+    await expect(pick(34)).toBeFocused();
     if (touch) await pick(34).tap(); else await pick(34).press("Enter");
     await expect(page.locator("#side-context")).toBeVisible();
     assert.deepEqual(opens, [{ threadId: id(31), mode: "reuse", sideThreadId: id(34) }]);
     const route = new URL(page.url()).searchParams;
     assert.equal(route.get("thread"), id(31));
     assert.equal(route.get("side"), id(34));
+
+    await page.locator("#back").click();
+    await query.fill("Release");
+    await expect(count).toHaveText(twoMatches);
+    const releaseRow = entry(32).locator(".session-row");
+    await query.press("ArrowDown");
+    await expect(releaseRow).toBeFocused();
+    await releaseRow.press("ArrowDown");
+    await expect(releaseChat).toBeFocused();
+    await query.press("Enter");
+    await expect(page.locator("#conversation-title")).toHaveText("Release planning");
+    assert.equal(new URL(page.url()).searchParams.get("thread"), id(32));
+    assert.equal(new URL(page.url()).searchParams.get("side"), null);
+
+    await page.locator("#back").click();
+    await query.fill("checklist");
+    await expect(count).toHaveText(oneMatch);
+    await page.locator("#grouping").selectOption("directory");
+    await list.locator(".group-toggle").click();
+    await expect(releaseChat).toBeHidden();
+    await query.press("Enter");
+    await expect(releaseChat).toBeFocused();
+    await query.press("Enter");
+    await expect(page.locator("#side-context")).toBeVisible();
+    const sideRoute = new URL(page.url()).searchParams;
+    assert.equal(sideRoute.get("thread"), id(32));
+    assert.equal(sideRoute.get("side"), id(36));
+    assert.deepEqual(opens, [
+      { threadId: id(31), mode: "reuse", sideThreadId: id(34) },
+      { threadId: id(32), mode: "reuse", sideThreadId: id(36) },
+    ]);
   } finally { await page.close(); }
 }
 
