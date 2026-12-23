@@ -4825,6 +4825,97 @@ test("Slack sharing submits one literal request to the selected session and queu
   assert.equal(peer.messages.some((q) => q.method === "skills/list"), false);
 });
 
+const drainingError = { code: -32600, message: "Server is draining; retry after reconnecting",
+  data: { reason: "serverShuttingDown" } };
+
+for (const running of [false, true]) {
+  test(`a refused ${running ? "steer" : "start"} queues the original input once during shutdown`, async t => {
+    const id = projectRow(1).id;
+    const calls = [], queued = [];
+    const {client, peer} = await fixture(t, (p, q) => {
+      if (q.method === "thread/resume") p.respond(q, { thread: row(id, 1, { ephemeral: false }),
+        initialTurnsPage: page(running ? [turn("active", [], "inProgress")] : []) });
+      else if (q.method === "turn/start" || q.method === "turn/steer") {
+        calls.push(q);
+        p.receive({ id: q.id, error: running ? drainingError : {code: -32600, message: drainingError.message} });
+      } else if (q.method === "thread/queue/add") {
+        calls.push(q);
+        const item = {id: "queued-" + queued.length, ...q.params};
+        queued.push(item);
+        p.respond(q, {queuedSubmission: item});
+      } else if (q.method === "thread/queue/list") p.respond(q, page(queued));
+      else return;
+      return true;
+    });
+    await client.openThread(id);
+    const attachment = {type: "image", url: "data:image/png;base64,YQ=="};
+    await client.send("Next prompt", [attachment], "original");
+    await until(() => client.state.queued.length === 1);
+    assert.deepEqual(calls.map(q => q.method), [running ? "turn/steer" : "turn/start", "thread/queue/add"]);
+    assert.deepEqual(calls[1].params, {threadId: id, input: calls[0].params.input, clientUserMessageId: "original"});
+    assert.deepEqual(calls[1].params.input.at(-1), attachment);
+    assert.equal(client.queueDuringDrain, true);
+    await client.queue("One more", [], "second");
+    assert.equal(calls.length, 3);
+    assert.equal(calls[2].method, "thread/queue/add");
+    peer.close();
+    assert.equal(client.queueDuringDrain, false);
+  });
+}
+
+test("only a definitive drain rejection changes Send to Queue", async t => {
+  const id = projectRow(1).id;
+  const {client, peer} = await fixture(t, (p, q) => {
+    if (q.method === "thread/resume") p.respond(q, { thread: row(id, 1, { ephemeral: false }), initialTurnsPage: page() });
+    else if (q.method === "turn/start")
+      p.receive({id: q.id, error: {...drainingError, data: {reason: "anotherReason"}}});
+    else return;
+    return true;
+  });
+  await client.openThread(id);
+  await assert.rejects(client.send("Keep my draft"), {code: -32600});
+  assert.equal(client.queueDuringDrain, false);
+  assert(!peer.messages.some(q => q.method === "thread/queue/add"));
+});
+
+test("a drain-only history visit queues only a verified saved session", async t => {
+  const allowed = projectRow(1, 100, {ephemeral: false}), other = projectRow(2, 99, {ephemeral: false});
+  const {client, peer} = await fixture(t, (p, q) => {
+    if (q.method === "thread/resume") p.receive({id: q.id, error: {...drainingError, data: {...drainingError.data, queueDuringDrain: true}}});
+    else if (q.method === "thread/read") p.respond(q, {thread: q.params.threadId === allowed.id ? allowed : other});
+    else if (q.method === "thread/list" && q.params.includedThreadIds) {
+      assert.equal(q.params.currentAccountOnly, true);
+      assert.equal(q.params.archived, false);
+      p.respond(q, page(q.params.includedThreadIds.includes(allowed.id) ? [allowed] : []));
+    } else if (q.method === "thread/queue/add") p.respond(q, {queuedSubmission: {id:"queued", ...q.params}});
+    else return;
+    return true;
+  });
+  await client.openThread(allowed.id);
+  assert.equal(client.state.thread.canAcceptDirectInput, false);
+  assert.equal(client.queueDuringDrain, true);
+  await client.send("Later");
+  assert.equal(peer.messages.filter(q => q.method === "thread/queue/add").length, 1);
+  await client.openThread(other.id);
+  assert.equal(client.queueDuringDrain, false);
+  await assert.rejects(client.send("Wrong owner"), /read-only/);
+  assert.equal(peer.messages.filter(q => q.method === "thread/queue/add").length, 1);
+});
+
+test("a draining daemon without a cold writer check keeps a newly opened session read-only", async t => {
+  const entry = projectRow(1, 1, {ephemeral: false});
+  const {client, peer} = await fixture(t, (p, q) => {
+    if (q.method === "thread/resume") p.receive({id: q.id, error: drainingError});
+    else if (q.method === "thread/read") p.respond(q, {thread: entry});
+    else return;
+    return true;
+  });
+  await client.openThread(entry.id);
+  assert.equal(client.queueDuringDrain, false);
+  await assert.rejects(client.send("Keep this draft"), /read-only/);
+  assert(!peer.messages.some(q => q.method === "thread/queue/add"));
+});
+
 test("queues a follow-up separately from steering and forks the selected history", async (t) => {
   let queue = [];
   const active = turn("running", [user("old", "original")], "inProgress");
