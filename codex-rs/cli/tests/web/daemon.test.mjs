@@ -6186,6 +6186,38 @@ test("loads a deferred legacy output from an ordinary older gateway turn page", 
   assert.equal(client.state.turns[0].items[0].webOutputDeferred, undefined);
 });
 
+test("a saved legacy attempt keeps its inclusive cursor through live deltas and completion", async t => {
+  const build = "a".repeat(40);
+  const current = turn("repeat", [assistant("reply", "First")], "inProgress");
+  const { client, peer } = await fixture(t, (p, q) => {
+    if (q.method === "initialize") p.respond(q, { buildCommit: build, webServerBuildCommit: build });
+    else if (q.method === "thread/resume") p.respond(q, {
+      thread: row("one", 1, { historyMode: "legacy" }),
+      initialTurnsPage: { ...page([current]), backwardsCursor: "saved-attempt" },
+    });
+    else return false;
+    return true;
+  });
+  await client.openThread("one");
+  const cursor = () => client.searchTurnCursor(client.state.turns.at(-1));
+  const event = (method, params) => peer.notify(method, { threadId: "one", turnId: "repeat", ...params });
+  assert.equal(cursor(), "saved-attempt");
+  event("turn/started", { turn: turn("repeat", [], "inProgress") });
+  assert.equal(cursor(), "saved-attempt");
+  event("item/agentMessage/delta", { itemId: "reply", delta: " reply." });
+  assert.equal(cursor(), "saved-attempt");
+  event("item/completed", { item: assistant("reply", "First reply.") });
+  assert.equal(cursor(), "saved-attempt");
+  event("turn/completed", { turn: turn("repeat") });
+  assert.equal(cursor(), "saved-attempt");
+  event("turn/started", { turn: turn("repeat", [], "inProgress") });
+  assert.equal(client.searchTurnCursor(client.state.turns[0]), "saved-attempt");
+  assert.equal(cursor(), undefined);
+  peer.close();
+  assert.equal(await client.locateTurn("one", "repeat", "saved-attempt", () => true, "reply", "assistant"),
+    turnViewId(client.state.turns[0]));
+});
+
 test("keeps separate legacy attempts across pages, saved output reads and live updates", async t => {
   const id = "reused";
   const deferred = () => ({ type: "commandExecution", id: "tool", aggregatedOutput: null, completedAtMs: 3, webOutputDeferred: true });
