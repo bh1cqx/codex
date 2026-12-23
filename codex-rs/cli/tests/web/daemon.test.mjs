@@ -4929,6 +4929,113 @@ for (const running of [false, true]) {
   });
 }
 
+test("managed drain control follows the connected daemon and only forces the current drain", async t => {
+  const id = projectRow(1).id, commands = [];
+  const {client, peer} = await fixture(t, (p, q) => {
+    if (q.method === "initialize") {
+      assert.equal(q.params.webDaemonDrain, true);
+      p.respond(q, {webDaemonDrain: true});
+    } else if (q.method === "web/daemon/forceRestart") commands.push(q);
+    else if (q.method === "thread/resume") p.respond(q, {thread: row(id, 1, {ephemeral:false}), initialTurnsPage:page()});
+    else if (q.method === "thread/list" && q.params.includedThreadIds)
+      p.respond(q, page([row(id, 1, {ephemeral:false})]));
+    else if (q.method === "thread/queue/add")
+      p.respond(q, {queuedSubmission: {id:"queued", ...q.params}});
+    else return false;
+    return true;
+  });
+  const update = (drainId, canForce, draining = true) =>
+    peer.notify("web/daemon/drainState", {draining, drainId, canForce});
+  assert.equal(client.state.daemonDrain, null);
+  await client.openThread(id);
+  update(null, true);
+  assert(client.queueDuringDrain);
+  assert.equal(client.state.daemonDrain.canForce, false);
+  await client.forceDaemonRestart(client.state.daemonDrain);
+  assert.equal(commands.length, 0);
+  update("first", true);
+  const first = client.state.daemonDrain;
+  const sending = client.forceDaemonRestart(first);
+  await client.forceDaemonRestart(first);
+  assert.deepEqual(commands.map(q => q.params), [{drainId:"first"}]);
+  update("second", true);
+  await client.forceDaemonRestart(first);
+  peer.respond(commands[0], {accepted:true});
+  await sending;
+  const second = client.state.daemonDrain;
+  assert.equal(second.id, "second");
+  assert(!second.force);
+  const retry = client.forceDaemonRestart(second);
+  peer.receive({id:commands[1].id, error:{code:-32600, message:"This drain ended."}});
+  await retry;
+  assert.equal(second.error, "This drain ended.");
+  const last = client.forceDaemonRestart(second);
+  peer.respond(commands[2], {accepted:true});
+  await last;
+  assert.equal(second.force, "accepted");
+  await client.forceDaemonRestart(second);
+  assert.equal(commands.length, 3);
+  await client.send("After restart", [], "once");
+  assert(!peer.messages.some(q => q.method === "turn/start"));
+  assert.deepEqual(peer.messages.filter(q => q.method === "thread/queue/add").map(q => q.params.clientUserMessageId), ["once"]);
+  update(null, false, false);
+  assert.equal(client.state.daemonDrain, null);
+  assert.equal(client.queueDuringDrain, false);
+});
+
+test("a daemon without negotiated controls can report a drain without offering force", async t => {
+  const id = projectRow(1).id;
+  const {client, peer} = await fixture(t, (p, q) => {
+    if (q.method === "thread/resume") p.respond(q, {thread:row(id), initialTurnsPage:page()});
+    else if (q.method === "turn/start") p.receive({id:q.id, error:drainingError});
+    else return false;
+    return true;
+  });
+  peer.notify("web/daemon/drainState", {draining:true, drainId:"unverified", canForce:true});
+  assert.equal(client.state.daemonDrain, null);
+  await client.openThread(id);
+  await assert.rejects(client.send("Keep this draft"), {code:-32600});
+  assert.deepEqual(client.state.daemonDrain, {id:null, canForce:false});
+  await client.forceDaemonRestart(client.state.daemonDrain);
+  assert(!peer.messages.some(q => q.method === "web/daemon/forceRestart"));
+});
+
+test("a dropped force reply stays unconfirmed until the reconnected peer reports its drain", async t => {
+  const op = "web/daemon/forceRestart", status = "web/daemon/drainState";
+  let remote = {draining:true, drainId:"first", canForce:true};
+  const {client, peer, peers} = await fixture(t, (p, q) => {
+    if (q.method === "initialize") {
+      p.respond(q, {webDaemonDrain:true});
+      p.notify(status, remote);
+    } else if (q.method !== op) return;
+    return true;
+  });
+  const first = client.state.daemonDrain;
+  const lost = client.forceDaemonRestart(first);
+  peer.close();
+  await lost;
+  assert.equal(client.state.daemonDrain.force, "unconfirmed");
+  assert(!client.state.daemonDrain.canForce);
+  assert(!client.serverDraining);
+  client.retryConnection();
+  await until(() => client.state.connection === "connected");
+  assert(!client.state.daemonDrain.force);
+  assert(client.state.daemonDrain.canForce);
+  assert(!peers[1].messages.some(q => q.method === op));
+  const accepted = client.forceDaemonRestart(client.state.daemonDrain);
+  peers[1].respond(peers[1].messages.find(q => q.method === op), {accepted:true});
+  await accepted;
+  peers[1].close();
+  client.retryConnection();
+  await until(() => client.state.connection === "connected");
+  assert.equal(client.state.daemonDrain.force, "accepted");
+  await client.forceDaemonRestart(client.state.daemonDrain);
+  assert(!peers[2].messages.some(q => q.method === op));
+  remote = {draining:false, drainId:null, canForce:false};
+  peers[2].notify(status, remote);
+  assert.equal(client.state.daemonDrain, null);
+});
+
 test("only a definitive drain rejection changes Send to Queue", async t => {
   const id = projectRow(1).id;
   const {client, peer} = await fixture(t, (p, q) => {
