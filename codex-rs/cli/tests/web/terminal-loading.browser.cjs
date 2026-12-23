@@ -7,7 +7,11 @@ async function check(browser, mode) {
   const page = await browser.newPage({ viewport: { width: 1400, height: 800 } });
   const draft = page.locator("#message"), launch = page.locator("#toggle-workspace-terminal");
   const release = Promise.withResolvers();
-  const shells = [], writes = [];
+  const shells = [], writes = [], assets = [];
+  page.on("request", request => {
+    const path = new URL(request.url()).pathname;
+    if (path.startsWith("/xterm") && path.endsWith(".js")) assets.push(path);
+  });
   let loads = 0, accountChanged = false, socket;
   const refreshed = Promise.withResolvers();
   try {
@@ -37,6 +41,7 @@ async function check(browser, mode) {
     await page.goto(origin + "/?thread=" + ids[0] + "#token=test");
     await expect(draft).toBeEnabled();
     assert.equal(loads, 0);
+    assert.deepEqual(assets, []);
     if (mode === "account") {
       await page.locator("#thread-actions").click();
       await page.getByRole("menuitem", { name: "New terminal here", exact: true }).click();
@@ -49,6 +54,9 @@ async function check(browser, mode) {
       await draft.focus();
       await page.keyboard.press("Control+Backquote");
       await expect.poll(() => loads).toBe(1);
+      await expect.poll(() => assets.toSorted())
+        .toEqual(["/xterm-fit.js", "/xterm.js"]);
+      assert.deepEqual(shells, []);
       await page.keyboard.type(" typed before");
       await draft.press("ArrowLeft");
       release.resolve();
@@ -61,6 +69,7 @@ async function check(browser, mode) {
       await expect(draft).toHaveValue("Draft text typed befor latere");
       assert.deepEqual(writes, []);
       assert.equal(shells.length, 1);
+      assert.deepEqual(assets.toSorted(), ["/xterm-fit.js", "/xterm.js"]);
       return;
     } else {
       await draft.fill("/terminal here");
