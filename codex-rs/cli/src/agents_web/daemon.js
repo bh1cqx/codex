@@ -11849,7 +11849,7 @@ export function createAgentClient({
     peer.addEventListener("message", ({ data }) => {
       if (peer === socket) receive(data);
     });
-    peer.addEventListener("open", async () => {
+    const initialize = async () => {
       try {
         const initialized = await request("initialize", {
           clientInfo: { name: "codex_agents_web", version: "1" },
@@ -11932,7 +11932,9 @@ export function createAgentClient({
           peer.close();
         }
       }
-    });
+    };
+    if (peer.readyState === 1) void initialize();
+    else peer.addEventListener("open", initialize, { once: true });
   }
 
   function listSkills() {
