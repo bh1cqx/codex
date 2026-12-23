@@ -14080,8 +14080,10 @@ test("paginated turn links locate an older ID, validate hydration and remember u
   const old = turn("old"), latest = turn("latest");
   let located, hydrated, headers;
   const { client, peer } = await fixture(t, (p, q) => {
-    if (q.method === "initialize") p.respond(q, { webTurnLocation: true });
-    else if (q.method === "thread/resume") p.respond(q, {
+    if (q.method === "initialize") {
+      assert.equal(q.params.webTurnLocation, true);
+      p.respond(q, { webTurnLocation: true });
+    } else if (q.method === "thread/resume") p.respond(q, {
       thread: row(q.params.threadId), initialTurnsPage: { data: [latest], nextCursor: "older" },
     });
     else if (q.method === "thread/turns/locate") located = q;
