@@ -300,12 +300,13 @@ export function installDuoLayout({ enabled, onDiff, onChange }) {
     if (saved && typeof saved === "object") choices = saved;
   } catch {}
   function sync(reading) {
-    const width = root.clientWidth, height = root.clientHeight;
     const vertical = columns.matches;
     const horizontal = rows.matches;
     const segments = vertical || horizontal;
     // A software keyboard can change both viewport height and its reported orientation.
     const manualTouch = enabled && manual && coarse.matches && !segments;
+    if (!active && (!enabled || (!segments && !manualTouch))) return;
+    const width = root.clientWidth, height = root.clientHeight;
     const editor = document.activeElement;
     const editing = editor?.matches("textarea:read-write, input:read-write") || editor?.isContentEditable;
     if (manualTouch && width === observedWidth && height < postureHeight &&
@@ -568,17 +569,13 @@ export function installSessionDivider({ getState, save, onError }) {
   });
   observer.observe(workspace);
   observer.observe(catalog);
-  let lastSaved, wasAllowed, wasSplit;
+  observer.observe(divider);
   return () => {
-    const width = getState()?.preferences?.sessionListWidth;
-    const enabled = allowed();
-    const split = workspace.classList.contains("reading");
-    if (width !== lastSaved || enabled !== wasAllowed || split !== wasSplit) {
-      lastSaved = width;
-      wasAllowed = enabled;
-      wasSplit = split;
-      sync();
-    }
+    const disabled = !allowed();
+    if (drag && disabled) finish(false);
+    if (!drag) show(desired !== undefined ? desired : getState()?.preferences?.sessionListWidth);
+    if (divider.getAttribute("aria-disabled") !== String(disabled))
+      divider.setAttribute("aria-disabled", String(disabled));
   };
 }
 
@@ -1210,6 +1207,9 @@ export function installStatusFilters() {
     const focusedOverflow = focused === more && more.value === active;
     const current = activeButton();
     for (const button of buttons) button.hidden = !eligible.includes(button);
+    more.hidden = false;
+    for (const option of options) option.hidden = false;
+    more.value = "";
     const style = getComputedStyle(bar);
     const available =
       width - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight);
@@ -1221,10 +1221,7 @@ export function installStatusFilters() {
     let shown = eligible.length;
     const limit = phone.matches ? 3 : shown;
     const overflow = used > available || shown > limit;
-    more.hidden = !overflow;
     if (overflow) {
-      for (const option of options) option.hidden = false;
-      more.value = "";
       used += more.getBoundingClientRect().width + gap;
       const trim = () => {
         while (shown && (used > available || shown > limit))
@@ -1238,6 +1235,7 @@ export function installStatusFilters() {
         trim();
       }
     }
+    more.hidden = !overflow;
     for (const [index, button] of buttons.entries()) {
       const visible = eligible.indexOf(button);
       button.hidden = visible < 0 || visible >= shown;
