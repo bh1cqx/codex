@@ -1118,11 +1118,20 @@ pub async fn run_main_with_transport_options(
                 // Run independently: snapshot locks can require the event loop to make progress.
                 let task = tokio::spawn(async move {
                     let saved = processor.daemon_recovery_snapshot().await;
-                    if let Err(err) = daemon_thread_recovery::snapshot(recovery_file, saved).await {
-                        warn!("failed to save threads during daemon shutdown: {err}");
+                    match daemon_thread_recovery::snapshot(recovery_file, saved).await {
+                        Ok(saved) => {
+                            processor.pause_saved_daemon_turns(saved).await;
+                            true
+                        }
+                        Err(err) => {
+                            warn!("failed to save threads during daemon shutdown: {err}");
+                            false
+                        }
                     }
                 });
-                let _ = tokio_util::task::AbortOnDropHandle::new(task).await;
+                tokio_util::task::AbortOnDropHandle::new(task)
+                    .await
+                    .unwrap_or(false)
             });
             let mut snapshot_finished = !managed_daemon;
             let mut queue_handoff = Box::pin(daemon_thread_recovery::finish_queue_handoff(
