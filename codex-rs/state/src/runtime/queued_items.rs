@@ -76,33 +76,69 @@ impl SqliteQueueStore {
             .collect()
     }
 
+    /// Threads explicitly queued for successor delivery, excluding rows removed before restart.
+    pub async fn drain_recovery_threads(&self) -> anyhow::Result<Vec<ThreadId>> {
+        let ids: Vec<String> = sqlx::query_scalar(
+            "SELECT DISTINCT thread_id FROM queued_items
+             WHERE restart_client_id IS NOT NULL",
+        )
+        .fetch_all(self.pool.as_ref())
+        .await?;
+        ids.into_iter()
+            .map(|id| ThreadId::try_from(id).map_err(Into::into))
+            .collect()
+    }
+
     pub async fn enqueue(
         &self,
         thread_id: ThreadId,
         payload_json: &str,
     ) -> anyhow::Result<QueuedUserSubmissionRecord> {
+        self.enqueue_with_recovery(thread_id, payload_json, None)
+            .await
+    }
+
+    pub async fn enqueue_with_recovery(
+        &self,
+        thread_id: ThreadId,
+        payload_json: &str,
+        restart_client_id: Option<&str>,
+    ) -> anyhow::Result<QueuedUserSubmissionRecord> {
         let now_ms = datetime_to_epoch_millis(Utc::now());
+        let id = thread_id.to_string();
         let row = sqlx::query(
             "INSERT INTO queued_items (
                 id, thread_id, payload_json, queue_order,
-                created_at_ms, updated_at_ms
+                created_at_ms, updated_at_ms, restart_client_id
              )
              SELECT ?, ?, ?,
                     COALESCE((SELECT MAX(queue_order) FROM queued_items WHERE thread_id = ?), -1) + 1,
-                    ?, ?
+                    ?, ?, ?
              WHERE (SELECT COUNT(*) FROM queued_items WHERE thread_id = ?) < ?
+             ON CONFLICT (thread_id, restart_client_id) WHERE restart_client_id IS NOT NULL DO NOTHING
              RETURNING id, thread_id, payload_json",
         )
         .bind(Uuid::now_v7().to_string())
-        .bind(thread_id.to_string())
+        .bind(&id)
         .bind(payload_json)
-        .bind(thread_id.to_string())
+        .bind(&id)
         .bind(now_ms)
         .bind(now_ms)
-        .bind(thread_id.to_string())
+        .bind(restart_client_id)
+        .bind(&id)
         .bind(i64::try_from(MAX_QUEUE_ITEMS)?)
         .fetch_one_write(self.pool.as_ref())
-        .await?;
+        .await;
+        let row = match (row, restart_client_id) {
+            (Ok(row), _) => row,
+            (Err(sqlx::Error::RowNotFound), Some(client_id)) => {
+                sqlx::query("SELECT id, thread_id, payload_json FROM queued_items WHERE thread_id = ? AND restart_client_id = ?")
+                    .bind(&id)
+                    .bind(client_id)
+                    .fetch_one(self.pool.as_ref()).await?
+            }
+            (Err(error), _) => return Err(error.into()),
+        };
         QueuedUserSubmissionRecord::try_from_row(&row)
     }
 
