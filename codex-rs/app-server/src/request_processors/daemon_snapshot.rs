@@ -23,6 +23,7 @@ impl ThreadRequestProcessor {
             })
     }
 
+    // Queue admission already checked direct input. Normal resume rechecks parent-owned agents.
     pub(crate) async fn can_recover_queued_thread(&self, id: ThreadId) -> bool {
         let Ok(row) = self
             .thread_store
@@ -35,10 +36,7 @@ impl ThreadRequestProcessor {
         else {
             return false;
         };
-        if row.archived_at.is_some()
-            || row.parent_thread_id.is_some()
-            || row.source.is_non_root_agent()
-        {
+        if row.archived_at.is_some() {
             return false;
         }
         match self.local_history_account(true) {
