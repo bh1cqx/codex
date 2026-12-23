@@ -56,6 +56,25 @@ impl ChatWidget {
             && crate::stream_retry::is_stream_eof(error)
     }
 
+    pub(super) fn restore_cloud_reply_phase(
+        &mut self,
+        key: &(String, String),
+        phase: &MessagePhase,
+    ) {
+        let phase = self
+            .transcript
+            .agent_message_phases
+            .entry(key.clone())
+            .or_insert_with(|| phase.clone());
+        if self.transcript.active_streamed_agent_message.as_ref() == Some(key)
+            && let Some(controller) = &mut self.stream_controller
+            && controller.restore_phase(phase)
+            && self.sync_active_stream_tail()
+        {
+            self.request_redraw();
+        }
+    }
+
     /// Record replies newest-to-oldest before the loaded response window, without replay effects.
     pub(crate) fn remember_older_cloud_reply(
         &mut self,
@@ -77,8 +96,15 @@ impl ChatWidget {
             ((!finished).then(String::new), position),
         );
         let binding = if finished {
+            self.transcript.agent_message_phases.remove(&key);
             self.transcript.file_environments.remove(&key)
         } else {
+            if let ThreadItemPayload::AgentMessage {
+                phase: Some(phase), ..
+            } = &entry.payload
+            {
+                self.restore_cloud_reply_phase(&key, phase);
+            }
             Some(self.transcript.file_environment(key.clone()))
         };
         if let Some(slot) = &binding
