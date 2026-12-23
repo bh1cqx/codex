@@ -10409,6 +10409,34 @@ test("catalog previews consume the bounded first item page and keep native conti
   });
 });
 
+test("a message expanded during a catalog header read receives its full text", async (t) => {
+  const rec = projectRow(24);
+  const full = "Shared prefix ".repeat(40) + "latest ending";
+  let expanded = [], release, observed;
+  const {client} = await fixture(t, (peer, q) => {
+    if (q.method === "initialize") peer.respond(q, {webCatalogItemPage: true, webCatalogMessageExcerpts: true});
+    else if (q.method === "thread/list") peer.respond(q, page(q.params.sectionId || q.params.sourceKinds.length ? [] : [rec]));
+    else if (q.method === "thread/turns/list") {
+      assert.deepEqual(q.params.webCatalogItemPage, []);
+      release = () => peer.respond(q, {...page([turn("latest")]), catalogItemPage: page([
+        {item: {...assistant("reply", full.slice(0, 256)), webCatalogTextDeferred: true}},
+        {item: user("prompt", "Read report")},
+      ])});
+    } else if (q.method === "thread/items/list") {
+      assert.deepEqual(q.params.webCatalogPreview.fullMessageIds, ["reply"]);
+      peer.respond(q, page([{item: assistant("reply", full)}, {item: user("prompt", "Read report")}]));
+    } else return;
+    return true;
+  }, {expandedCatalogMessageIds: () => expanded, observeCatalogMessage: (_owner, _turn, item) => {
+    if (item.id === "reply") observed = item.text;
+  }});
+  await until(() => release);
+  expanded = ["reply"];
+  release();
+  await until(() => client.state.threads[0]?.latestPrompt === "Read report");
+  assert.equal(observed, full);
+});
+
 test("catalog excerpts request full text for the chosen message and preserve an open reader on refresh", async (t) => {
   const rec = row("00000000-0000-4000-8000-000000045679");
   const text = "A long report with a saved ending. ".repeat(24);
@@ -15100,7 +15128,8 @@ test("one failed visible history can be retried even after the catalog is exhaus
   let failed = true,
     ownerVisible = true;
   const { client } = await fixture(t, (p, q) => {
-    if (q.method === "thread/list")
+    if (q.method === "initialize") p.respond(q, { webCatalogItemPage: true });
+    else if (q.method === "thread/list")
       p.respond(
         q,
         page(
@@ -15110,6 +15139,8 @@ test("one failed visible history can be retried even after the catalog is exhaus
         ),
       );
     else if (q.method === "thread/turns/list") {
+      // A decision scan gives the header and its items independent request timeouts.
+      assert.equal(Array.isArray(q.params.webCatalogItemPage), failed);
       if (failed)
         p.receive({
           id: q.id,
