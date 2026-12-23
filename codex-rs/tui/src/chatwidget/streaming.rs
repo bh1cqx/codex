@@ -203,7 +203,6 @@ impl ChatWidget {
         }
         if completed_message.is_some() {
             self.transcript.active_streamed_agent_message = None;
-            self.transcript.agent_message_phase = None;
             self.transcript.last_flushed_agent_message = None;
         }
     }
@@ -320,10 +319,10 @@ impl ChatWidget {
     pub(super) fn on_agent_message_delta(&mut self, delta: String) {
         let phase = self
             .transcript
-            .agent_message_phase
+            .active_streamed_agent_message
             .as_ref()
-            .filter(|(key, _)| self.transcript.active_streamed_agent_message.as_ref() == Some(key))
-            .map(|(_, phase)| phase.clone());
+            .and_then(|key| self.transcript.agent_message_phases.get(key))
+            .cloned();
         self.handle_streaming_delta(delta, phase);
     }
 
@@ -757,6 +756,7 @@ impl ChatWidget {
         }
         if completing {
             self.transcript.file_environments.remove(&key);
+            self.transcript.agent_message_phases.remove(&key);
         }
         if self.transcript.last_flushed_agent_message.as_ref() == Some(&key) {
             self.transcript.last_flushed_agent_message = None;
