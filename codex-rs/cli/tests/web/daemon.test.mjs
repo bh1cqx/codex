@@ -14076,6 +14076,60 @@ test("only distinct search cursors mark a legacy turn ID ambiguous in its own se
   assert.equal(repeatedTurn(client.state.turns[0]), false);
 });
 
+test("paginated turn links locate an older ID, validate hydration and remember unsupported peers", async (t) => {
+  const old = turn("old"), latest = turn("latest");
+  let located, hydrated, headers;
+  const { client, peer } = await fixture(t, (p, q) => {
+    if (q.method === "initialize") p.respond(q, { webTurnLocation: true });
+    else if (q.method === "thread/resume") p.respond(q, {
+      thread: row(q.params.threadId), initialTurnsPage: { data: [latest], nextCursor: "older" },
+    });
+    else if (q.method === "thread/turns/locate") located = q;
+    else if (q.method === "thread/turns/list" && q.params.cursor === "located") hydrated = q;
+    else if (q.method === "thread/turns/list" && q.params.cursor === "older") {
+      if (q.params.itemsView === "notLoaded") headers = q;
+      p.respond(q, { data: [old], nextCursor: null });
+    } else return;
+    return true;
+  }, { scheduleHistory() {} });
+  await client.openThread("one");
+  assert(await client.locateTurn("one", "latest"));
+  assert.equal(located, undefined);
+
+  const absent = client.locateTurn("one", "missing");
+  assert.deepEqual(located.params, { threadId: "one", turnId: "missing" });
+  peer.respond(located, { turnCursor: null });
+  assert.equal(await absent, false);
+  assert.equal(headers, undefined);
+
+  const stale = client.locateTurn("one", "old");
+  peer.respond(located, { turnCursor: "located" });
+  await until(() => hydrated);
+  peer.respond(hydrated, { data: [turn("other")], nextCursor: null });
+  assert.equal(await stale, false);
+  assert.equal(client.state.historyTurn, null);
+
+  const cancelled = client.locateTurn("one", "old");
+  await client.openThread("two");
+  peer.respond(located, { turnCursor: "located" });
+  await assert.rejects(cancelled, /session changed/i);
+  assert.equal(client.state.historyTurn, null);
+
+  const denied = client.locateTurn("two", "old");
+  peer.receive({ id: located.id, error: { code: -32600, message: "Not permitted" } });
+  await assert.rejects(denied, /Not permitted/);
+  assert.equal(headers, undefined);
+
+  const fallback = client.locateTurn("two", "old");
+  peer.receive({ id: located.id, error: { code: -32600, message: "Invalid request: unknown variant `thread/turns/locate`, expected a method" } });
+  assert(await fallback);
+  assert.equal(client.state.historyTurn.id, "old");
+  assert.equal(headers.params.cursor, "older");
+  const last = located;
+  assert.equal(await client.locateTurn("two", "another"), false);
+  assert.equal(located, last);
+});
+
 test("historical search jumps validate the inclusive cursor, preserve the live suffix, and discard stale owners", async (t) => {
   const old = turn("old", [assistant("match", "old match")]),
     latest = turn("latest", [user("latest-u", "Latest")]);
