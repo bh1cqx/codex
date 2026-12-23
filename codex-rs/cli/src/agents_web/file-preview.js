@@ -1267,7 +1267,7 @@ export function installFilePreview({
   let searchBody, groupUnit,
     matches = { starts: [], ends: [] },
     matchIndex = 0,
-    matchedCell;
+    matchedCell, matchedSourceRange;
 
   function syncFindScopes() {
     const rawSource = pane.querySelector(sourceSelector);
@@ -1320,7 +1320,9 @@ export function installFilePreview({
   function paintFind(reveal) {
     const range = findMatchRange();
     const cell = tableCellAddress(range);
-    if (cell !== matchedCell) {
+    const hadSourceMatch = Boolean(matchedSourceRange);
+    matchedSourceRange = matches.sourceLines ? range : undefined;
+    if (cell !== matchedCell || Boolean(matchedSourceRange) !== hadSourceMatch) {
       matchedCell = cell;
       updateLinkLabel();
     }
@@ -1932,6 +1934,7 @@ export function installFilePreview({
     else if (current?.textPage) locationTitle = "Copy link to this file section";
     else if (excerptPosition(current) && source?.truncated) locationTitle = "Copy link to the live end of this file";
     else if (table) locationTitle = tableSelectionHint;
+    else if (matchedSourceRange) locationTitle = "Copy link to selected source lines or the current Find match";
     const defaultTitle = source?.kind === "audio" ? "Copy link to the current playback position" : linkTitle;
     linkButton.title = locationTitle ?? defaultTitle;
     linkButton.setAttribute("aria-description", locationTitle ?? linkDescription);
@@ -1939,10 +1942,12 @@ export function installFilePreview({
   document.addEventListener("selectionchange", () => {
     if (panel.open && !$("goto-cell").hidden) updateLinkLabel();
   });
+  const linkContent = `${sourceSelector}, :scope > .preview-table`;
+  const readLinkSelection = installFindSelection(pane, linkButton, null, { source: linkContent });
   const fileActions = linkButton.closest(".file-preview-tools");
   let tabRange;
   panel.addEventListener("keydown", ({ key }) => {
-    if (key === "Tab") tabRange ??= tableRange;
+    if (key === "Tab") tabRange ??= tableRange ?? readLinkSelection(false)?.range;
     else if (key !== "Shift") tabRange = null;
   }, true);
   panel.addEventListener("pointerdown", () => { tabRange = null; }, true);
@@ -1959,17 +1964,14 @@ export function installFilePreview({
     tabRange = null;
     if (!range || range.collapsed) return;
     const selection = document.getSelection();
-    const table = pane.querySelector(":scope > .preview-table");
-    if (selection && table?.contains(range.commonAncestorContainer) &&
-        (selection.isCollapsed || !table.contains(selection.anchorNode))) {
+    const content = pane.querySelector(linkContent);
+    if (selection && content?.contains(range.commonAncestorContainer) &&
+        (selection.isCollapsed || !content.contains(selection.anchorNode))) {
       selection.removeAllRanges();
       selection.addRange(range.cloneRange());
     }
   });
   linkButton.hidden = !copyLink;
-  const readLinkSelection = installFindSelection(pane, linkButton, null, {
-    source: `${sourceSelector}, :scope > .preview-table`,
-  });
   linkButton.onclick = async (event) => {
     const attempt = beginCopy();
     const target = current;
@@ -1983,18 +1985,21 @@ export function installFilePreview({
       return copyLink(previewLinkTarget(target, cell), () =>
         attempt === linkAttempt && panel.open && current === target && source === data && pane.contains(picked.anchor));
     }
-    if (!picked || target.textPage || (target.previewPosition === "end" && data?.truncated))
+    if ((!picked && !matchedSourceRange) || target.textPage || (target.previewPosition === "end" && data?.truncated))
       return copyLink(previewLinkTarget(target), () => current === target && panel.open);
     const pre = pane.querySelector(sourceSelector);
-    if (picked.stale || !pre?.contains(picked.range.commonAncestorContainer))
+    const selection = picked ? picked.range : matchedSourceRange;
+    if (!selection || selection.collapsed || !pre?.contains(selection.commonAncestorContainer))
       return showCopyError("The source changed. Select the lines again.");
-    const prefix = picked.range.cloneRange();
+    const prefix = selection.cloneRange();
     prefix.selectNodeContents(pre);
-    prefix.setEnd(picked.range.startContainer, picked.range.startOffset);
+    prefix.setEnd(selection.startContainer, selection.startOffset);
     const line = prefix.toString().split("\n").length;
-    const endLine = line + picked.text.replace(/\n$/, "").split("\n").length - 1;
+    const text = picked?.text ?? selection.toString();
+    const endLine = line + text.replace(/\n$/, "").split("\n").length - 1;
     const range = previewSourceRange(data, { line, endLine });
-    if (!range) return showCopyError("The selection includes an incomplete preview line.");
+    if (!range) return showCopyError(picked ? "The selection includes an incomplete preview line."
+      : "The matching line is incomplete in this preview.");
     const selected = { ...childTarget(target, target.path), line };
     if (endLine !== line) selected.endLine = endLine;
     if (target.lineHash === undefined || target.fromPreview) selected.fromPreview = true;
