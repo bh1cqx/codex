@@ -7626,6 +7626,49 @@ test("busy catalogs read older loaded sessions in bounded lists and keep live me
   );
 });
 
+test("quiet polls skip attached metadata while discovering new and newly saved loaded sessions", async t => {
+  t.mock.timers.enable({ apis: ["Date"], now: new Date("2026-06-12T12:00:00Z") });
+  const parent = projectRow(1), attached = projectRow(2), scratch = projectRow(3), added = projectRow(4);
+  const loaded = [attached.id, scratch.id], reads = [];
+  let saved = false, attachedTo = parent.id;
+  const { client, peer } = await fixture(t, (p, q) => {
+    if (q.method === "thread/loaded/list") p.respond(q, page(loaded));
+    else if (q.method === "thread/list")
+      p.respond(q, page(q.params.sectionId || q.params.sourceKinds.length ? [] : [parent]));
+    else if (q.method === "thread/read") {
+      const id = q.params.threadId;
+      reads.push(id);
+      const thread = id === attached.id ? { ...attached, attachedToThreadId: attachedTo }
+        : id === scratch.id ? { ...scratch, ephemeral: !saved } : added;
+      p.respond(q, { thread });
+    } else return;
+    return true;
+  });
+  await until(() => client.state.catalogStatus === "ready");
+  assert.deepEqual(reads.splice(0), [attached.id, scratch.id]);
+  saved = true;
+  loaded.push(added.id);
+  await client.refresh(true);
+  assert.deepEqual(reads.splice(0), [scratch.id, added.id]);
+  assert.deepEqual(new Set(client.state.threads.map(row => row.id)), new Set([parent.id, scratch.id, added.id]));
+  t.mock.timers.tick(60_001);
+  await client.refresh(true);
+  assert.deepEqual(reads.splice(0), [attached.id, scratch.id, added.id]);
+  peer.notify("thread/closed", { threadId: attached.id });
+  attachedTo = null;
+  await client.refresh(true);
+  assert(client.state.threads.some(row => row.id === attached.id));
+
+  attachedTo = parent.id;
+  await client.refresh();
+  assert(!client.state.threads.some(row => row.id === attached.id));
+  attachedTo = null;
+  peer.close();
+  client.retryConnection();
+  await until(() => client.state.catalogStatus === "ready");
+  assert(client.state.threads.some(row => row.id === attached.id));
+});
+
 test("a daemon that ignores the loaded ID filter falls back to targeted metadata reads", async (t) => {
   const ids = Array.from({ length: 12 }, (_, index) => `live-${index}`);
   const attempts = [],
