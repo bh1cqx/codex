@@ -115,9 +115,12 @@ impl FirstItemPages {
             ));
         };
         if let Some(mut turns) = page.turns.take() {
-            // An item-page failure leaves the validated turn header available for the ordinary read.
-            if let Some(mut reply) = project(&id, text, Projection::ItemPage, Some(&page.full))
-                && let Some(items) = reply.get_mut("result")
+            let Some(mut reply) = project(&id, text, Projection::ItemPage, Some(&page.full)) else {
+                return Some(FirstItemReply::Response(turns));
+            };
+            if let Some(error) = reply.get_mut("error") {
+                turns["result"]["catalogItemError"] = error.take();
+            } else if let Some(items) = reply.get_mut("result")
                 && items.get("nextCursor").is_some_and(|cursor| {
                     cursor.is_null() || cursor.as_str().is_some_and(|s| !s.is_empty())
                 })
@@ -560,7 +563,8 @@ mod tests {
                 assert_eq!(reply["error"]["code"], -32000);
                 assert!(reply.get("result").is_none());
             } else if items {
-                assert_eq!(reply["result"], header);
+                assert_eq!(reply["result"]["data"], header["data"]);
+                assert_eq!(reply["result"]["catalogItemError"], error);
             } else {
                 assert_eq!(reply["error"], error);
             }
