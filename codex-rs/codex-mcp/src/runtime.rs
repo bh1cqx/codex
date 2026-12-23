@@ -1220,6 +1220,18 @@ impl McpRuntime {
         statuses
     }
 
+    /// A tool or resource used a subprocess that may own handles referenced by this thread.
+    pub fn has_used_stdio(&self) -> bool {
+        self.latest_connections().has_used_stdio()
+            || self
+                .superseded_connections
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .iter()
+                .filter_map(Weak::upgrade)
+                .any(|connections| connections.has_used_stdio())
+    }
+
     pub(crate) fn latest_connections(&self) -> Arc<McpConnectionSet> {
         Arc::clone(&self.current.load().connections)
     }
