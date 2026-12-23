@@ -28,19 +28,28 @@ pub(super) async fn handle_request(
     stopped
 }
 
-async fn suspend_turn_and_shutdown(
+pub(super) async fn suspend_turn_and_shutdown(
     session: &Arc<Session>,
     submission_id: String,
     checkpoint: Option<&Arc<TurnContext>>,
 ) -> CodexResult<SuspendTurnOutcome> {
     let runtime = &session.services.local_agent_runtime;
-    if let Some(context) = checkpoint
-        && (session.has_state_requiring_resident_runtime().await
-            || context.permission_profile()
-                != session.configured_snapshot().await.permission_profile
-            || session.has_outstanding_durable_sleep())
-    {
-        return Ok(SuspendTurnOutcome::UnsupportedTask);
+    if let Some(context) = checkpoint {
+        let config = session.configured_snapshot().await;
+        let settings = context.next_step_settings();
+        if context.has_turn_grants()
+            || context.permission_profile() != config.permission_profile
+            || context.approval_policy() != config.approval_policy
+            || context.config.approvals_reviewer != config.approvals_reviewer
+            || settings.approval_policy() != config.approval_policy
+            || settings.approvals_reviewer() != config.approvals_reviewer
+            || session.conversation.try_hold_inactive().is_none()
+            || session.services.mcp_runtime.has_used_stdio()
+            || session.has_outstanding_durable_sleep()
+            || session.has_state_requiring_resident_runtime().await
+        {
+            return Ok(SuspendTurnOutcome::UnsupportedTask);
+        }
     }
     // Tree suspension already fenced its hosted members before reaching this handler.
     let hosted_root = |running: &RunningTurn| {
