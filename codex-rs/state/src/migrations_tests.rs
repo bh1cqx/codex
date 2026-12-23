@@ -511,6 +511,31 @@ INSERT INTO threads (
 }
 
 #[tokio::test]
+async fn message_page_index_orders_typed_and_legacy_items_without_tool_output() -> anyhow::Result<()>
+{
+    let pool = sqlx::SqlitePool::connect("sqlite::memory:").await?;
+    THREAD_HISTORY_MIGRATOR.run(&pool).await?;
+    sqlx::query(
+        "INSERT INTO thread_items (thread_id, turn_id, item_id, rollout_ordinal, created_at_ms, item_json, item_type) VALUES
+         ('t', 'a', 'user', 1, 0, '{}', 'userMessage'),
+         ('t', 'a', 'tool', 2, 0, '{}', 'commandExecution'),
+         ('t', 'a', 'reply', 3, 0, '{}', 'agentMessage'),
+         ('t', 'b', 'legacy', 4, 0, '{}', '')",
+    )
+    .execute(&pool)
+    .await?;
+    let items: Vec<String> = sqlx::query_scalar(
+        "SELECT item_id FROM thread_items INDEXED BY idx_thread_items_message_page
+         WHERE thread_id = 't' AND item_type IN ('userMessage', 'agentMessage', '')
+         ORDER BY rollout_ordinal DESC",
+    )
+    .fetch_all(&pool)
+    .await?;
+    assert_eq!(items, ["legacy", "reply", "user"]);
+    Ok(())
+}
+
+#[tokio::test]
 async fn thread_item_update_ordinals_allow_older_writers() {
     let sqlite_home = crate::runtime::test_support::unique_temp_dir();
     tokio::fs::create_dir_all(&sqlite_home)
