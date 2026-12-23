@@ -8592,6 +8592,7 @@ function renderCatalog(calendarChanged = false) {
     filter === "attention" && calendarFormat,
     selectedOperation,
     agentRevision,
+    state.hasMoreThreads,
     client.hasMoreCatalogThreads,
     filter === "unread" && client.unreadCoverage?.status === "unavailable",
     filterStatus,
