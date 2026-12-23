@@ -3096,6 +3096,22 @@ kbd {
     min-height: 44px;
   }
 }
+#daemon-drain {
+  flex: none;
+  grid-column: 1 / -1;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 4px 12px;
+  padding: 6px 12px;
+  background: var(--attention-bg);
+  color: var(--attention);
+  font-size: var(--other-font-size, 14px);
+}
+@media (pointer: coarse) {
+  #force-daemon-restart { min-height: 44px; }
+}
 #web-restart-waiting {
   flex: none;
   padding: 4px 0;
