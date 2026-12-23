@@ -223,23 +223,8 @@ $("notice").querySelector('[aria-label="Dismiss notice"]').onclick = () => {
   $("notice").hidden = true;
 };
 
-// Session storage is scoped to this tab and origin. A copied launch link opens a second client.
-function launchToken() {
-  const token = new URLSearchParams(location.hash.slice(1)).get("token");
-  if (token !== null)
-    history.replaceState(
-      history.state,
-      "",
-      location.pathname + location.search,
-    );
-  try {
-    if (token !== null) sessionStorage.setItem("codex-web-token", token);
-    return token || sessionStorage.getItem("codex-web-token");
-  } catch {
-    return token;
-  }
-}
-const token = launchToken();
+const { params: launchParams, view, sessionWindow, singleThreadId, sessionIdPattern } = ccxBoot;
+const token = ccxBoot.launchToken();
 const hostDirectoryPicker = installDirectoryPicker({
   list: (path, signal, nearestParent) =>
     fileRequest("directories", { path, nearestParent }, { signal }),
@@ -251,32 +236,21 @@ $("dialog").addEventListener("close", () => {
   if (!$("dialog").open) hostDirectoryPicker.close(false);
 });
 
-const launchParams = new URLSearchParams(location.search);
-const view = launchParams.get("view");
 const diffWindow = view === "diff";
 const fileWindow = view === "file";
-const sessionWindow = view === "session" || diffWindow || fileWindow;
 const launchThread = launchParams.get("thread");
 const launchSide = launchParams.get("side");
 let launchLink = !sessionWindow && linkedThreadParam(launchParams);
 let draftHandoffFocus =
   sessionWindow && !diffWindow && location.hash === "#message";
-const sessionIdPattern = /^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/i;
-const singleThreadId =
-  sessionWindow && sessionIdPattern.test(launchThread ?? "")
-    ? launchThread.toLowerCase()
-    : null;
 document.documentElement.toggleAttribute("data-session-window", sessionWindow);
 document.documentElement.toggleAttribute("data-diff-window", diffWindow);
 document.documentElement.toggleAttribute("data-file-window", fileWindow);
-const socketUrl = new URL("/rpc", location.href);
-socketUrl.protocol = location.protocol === "https:" ? "wss:" : "ws:";
-const connectConsole = () => new WebSocket(socketUrl, ["codex-web", `codex-token.${token}`]);
 const terminalEnabled = Boolean(token) && !diffWindow && !fileWindow;
 const browsedTerminalOwners = new Map();
 const workspaceTerminal = installWorkspaceTerminal({
   enabled: terminalEnabled,
-  connect: connectConsole,
+  connect: () => ccxBoot.connect(token),
   prepareSession: id => client.prepareTerminalSession(id),
   beforeOpen: keepCatalogSessionVisible,
   captureReturnFocus: captureTerminalCatalogFocus,
@@ -532,7 +506,7 @@ const client = createAgentClient({
   },
   // Recheck the time zone on a poll even when the tab never loses focus.
   onCatalogRefresh: stopCalendarTimer,
-  connect: connectConsole,
+  connect: () => ccxBoot.takeSocket(token),
   scheduleHistory(read) {
     const route = new URLSearchParams(location.search);
     if (route.has("diff") && route.has("worktree")) return;
@@ -23324,7 +23298,7 @@ function render() {
 if (sessionWindow && !fileWindow && !singleThreadId) {
   $("connection-label").textContent = "Disconnected";
   showWindowStatus("This window needs a valid session link.");
-} else if (token && /^[a-zA-Z0-9_-]+$/.test(token)) {
+} else if (ccxBoot.canConnect(token)) {
   syncFileRoute();
   if (launchThread && !sessionWindow && !launchLink)
     openThread(launchThread, false, launchSide);
