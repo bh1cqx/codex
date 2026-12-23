@@ -859,6 +859,15 @@ impl MessageProcessor {
         self.thread_processor.daemon_recovery_snapshot().await
     }
 
+    pub(crate) async fn pause_saved_daemon_turns(
+        &self,
+        snapshot: codex_app_server_transport::daemon_recovery::RecoverySnapshot,
+    ) {
+        self.thread_processor
+            .pause_saved_daemon_turns(snapshot)
+            .await;
+    }
+
     pub(crate) async fn legacy_drain_queue_ids(&self) -> Vec<(String, bool)> {
         let mut threads = Vec::new();
         for id in self.thread_processor.queued_drain_threads().await {
