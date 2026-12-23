@@ -3115,6 +3115,7 @@ export function installNavigator({
   restorePrompt,
   jumpToTurn,
   turnOutline,
+  firstUnreadOutlineTurn,
   outlineTurns,
   loadedMessageText,
 }) {
@@ -3357,7 +3358,7 @@ export function installNavigator({
   let messageReturn, messageHistory, messagePageError, messageTurn, ownerVisit;
   let recallSelection, openedFromSearchAction, searchDirectory, searchBranch;
   let historyAvailability;
-  let outlineRecent, outlineEarlier, outlineReturn, outlineScan;
+  let outlineRecent, outlineEarlier, outlineUnread, outlineReturn, outlineScan;
   let countingOutcomes;
   function availableHistory() {
     if (mode === "messages" || mode === "outline" || mode === "recall")
@@ -5616,6 +5617,7 @@ export function installNavigator({
   function drawOutline(selectedId) {
     outlineRecent = client.state.turns;
     outlineEarlier = client.state.historyTurn;
+    outlineUnread = firstUnreadOutlineTurn();
     const turns = turnOutline(input.value.trim().toLocaleLowerCase(), outcome.value, outlineScan?.turns);
     const offline = historyAvailability === "offline";
     more.hidden = offline || !client.state.hasOlderTurns || outlineScan?.more === false;
@@ -6749,7 +6751,7 @@ export function installNavigator({
       }
     }
     recallSelection = null;
-    outlineRecent = outlineEarlier = undefined;
+    outlineRecent = outlineEarlier = outlineUnread = undefined;
     if (archivePreview) closeArchivePreview(false);
     if (mode === "archived") client.closeArchived();
     if (mode === "project") client.closeProjectSessions();
@@ -7020,7 +7022,8 @@ export function installNavigator({
         !more.disabled &&
         (calendarChanged ||
           outlineRecent !== client.state.turns ||
-          outlineEarlier !== client.state.historyTurn)
+          outlineEarlier !== client.state.historyTurn ||
+          outlineUnread !== firstUnreadOutlineTurn())
       )
         drawOutline();
     },
