@@ -8325,16 +8325,20 @@ export function createAgentClient({
       const savedDuringDrain = () => mode === "reuse" && requested && canCheckDrainWriter &&
         drainingPeer === peer && current() && generation === selection;
       let side;
+      const attached = { threadId: requested, storage: "attached" };
+      const ensureCurrent = () => {
+        if (!current() || generation !== selection) throw new Error("Session selection changed.");
+      };
       const verifySavedSide = async () => {
         const linked = await request("web/catalog/linkedSide", { threadId: parent, sideThreadId: requested });
-        if (!current() || generation !== selection) throw new Error("Session selection changed.");
+        ensureCurrent();
         if (linked?.side?.id !== requested || linked.side.attachedToThreadId !== parent)
           throw new Error("The saved side conversation is unavailable.");
-        return { threadId: requested, storage: "attached" };
+        return attached;
       };
       if (restoring) {
         // A saved link can be verified while the main session attaches. Temporary sides still need its tab.
-        const saved = requested && sideLinkOpenSupported && requested !== state.temporarySideId
+        const saved = requested && sideLinkOpenSupported && !savedDuringDrain() && requested !== state.temporarySideId
           ? request("web/catalog/linkedSide", { threadId: parent, sideThreadId: requested, forOpen: true })
               .then(reply => reply?.side?.id === requested && reply.side.attachedToThreadId === parent, () => false)
           : null;
@@ -8346,7 +8350,9 @@ export function createAgentClient({
         } catch (error) {
           if (!serverDraining(error) || !savedDuringDrain()) throw error;
           state.mainThread = null;
-          side = await verifySavedSide();
+          const confirmed = await saved;
+          ensureCurrent();
+          side = confirmed ? attached : await verifySavedSide();
           ({ thread } = await readThread(parent));
           thread = { ...thread, canAcceptDirectInput: false };
         }
@@ -8373,8 +8379,8 @@ export function createAgentClient({
         state.mainThread = thread;
         if (resumed && saved) {
           const verified = await saved;
-          if (!current() || generation !== selection) throw new Error("Session selection changed.");
-          if (verified) side = { threadId: requested, storage: "attached" };
+          ensureCurrent();
+          if (verified) side = attached;
         }
       }
       if (!side && savedDuringDrain()) side = await verifySavedSide();
