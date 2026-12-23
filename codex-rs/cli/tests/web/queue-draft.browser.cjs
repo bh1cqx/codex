@@ -613,7 +613,7 @@ async function queueDuringRestart(browser) {
     await send.click();
     await send.filter({hasText: "Queue"}).waitFor();
     await page.locator("#queued-count").filter({hasText: "Queued (1)"}).waitFor();
-    const restartHint = page.locator("#composer-status").getByText("Finishing active turns. Queued prompts run after restart.", { exact: true });
+    const restartHint = page.locator("#composer-status").getByText("Finishing active turns. You can queue prompts here.", { exact: true });
     await restartHint.waitFor();
     assert.equal(starts.length, 1);
     assert.equal(starts[0].clientUserMessageId, rows[0].clientUserMessageId);
