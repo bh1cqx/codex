@@ -653,13 +653,15 @@ pub(crate) struct ThreadRequestProcessor {
     pub(super) sample_responses: Arc<crate::thread_sample::SampleResponseRegistry>,
     pub(super) skills_watcher: Arc<SkillsWatcher>,
     pub(super) turn_cost_worker: Option<crate::turn_cost_worker::TurnCostWorkerHandle>,
+    pub(super) pending_daemon_turns:
+        Arc<std::sync::Mutex<HashMap<ThreadId, super::daemon_snapshot::SavedDaemonTurn>>>,
     pub(super) initial_config_warnings: Arc<Vec<ConfigWarningNotification>>,
 }
 
 /// Whether resume attaches a client or restores a cold runtime during daemon startup.
 pub(crate) enum ThreadResumeTarget {
     Client(ConnectionRequestId),
-    DaemonRecovery(Option<codex_app_server_transport::daemon_recovery::InterruptedTurn>),
+    DaemonRecovery,
 }
 
 /// Outcome of trying to satisfy a resume request from an already loaded thread.
@@ -699,6 +701,7 @@ impl ThreadRequestProcessor {
     ) -> Self {
         Self {
             turn_cache: TurnCache::start(config.sqlite_config(), &thread_store),
+            pending_daemon_turns: Arc::default(),
             auth_manager,
             thread_manager,
             outgoing,
@@ -5098,7 +5101,7 @@ impl ThreadRequestProcessor {
             should_redact_thread_resume_payloads(app_server_client_name.as_deref());
 
         let exclusive =
-            retry.force_exclusive || matches!(target, ThreadResumeTarget::DaemonRecovery(_));
+            retry.force_exclusive || matches!(target, ThreadResumeTarget::DaemonRecovery);
         let mut permit = match retry.held_permit.take() {
             Some(permit) => permit,
             None => ResumePermit::acquire(self, params, exclusive).await?,
@@ -5130,15 +5133,12 @@ impl ThreadRequestProcessor {
                     return Ok(ControlFlow::Continue(()));
                 }
             },
-            ThreadResumeTarget::DaemonRecovery(saved) => {
+            ThreadResumeTarget::DaemonRecovery => {
                 let thread_id = ThreadId::from_string(&params.thread_id)
                     .map_err(|err| invalid_request(format!("invalid thread id: {err}")))?;
                 // Recheck under the same permit as client resume, including after config loading.
-                if self.thread_manager.get_thread(thread_id).await.is_ok() {
-                    if let Some(saved) = saved {
-                        self.continue_daemon_turn(&params.thread_id, saved.clone())
-                            .await;
-                    }
+                if let Ok(thread) = self.thread_manager.get_thread(thread_id).await {
+                    self.finish_daemon_turn_restore(thread_id, &thread).await;
                     return Ok(ControlFlow::Break(()));
                 }
                 None
@@ -5518,18 +5518,20 @@ impl ThreadRequestProcessor {
         }
         let response_history = thread_history.clone();
 
+        let has_saved_turn = matches!(&thread_history, InitialHistory::Resumed(history)
+            if self.has_saved_daemon_turn(history.conversation_id));
         let mut options = StartThreadOptions {
             initial_history: thread_history,
             parent_trace: match target {
                 ThreadResumeTarget::Client(request_id) => {
                     self.request_trace_context(request_id).await
                 }
-                ThreadResumeTarget::DaemonRecovery(_) => None,
+                ThreadResumeTarget::DaemonRecovery => None,
             },
             client_mcp_extensions,
             ..StartThreadOptions::new(config)
         };
-        if matches!(target, ThreadResumeTarget::DaemonRecovery(Some(_))) {
+        if has_saved_turn {
             options
                 .thread_extension_init
                 .insert(codex_core::PendingDaemonContinuation);
@@ -5541,18 +5543,15 @@ impl ThreadRequestProcessor {
                 session_configured,
                 ..
             }) => {
+                if has_saved_turn {
+                    self.finish_daemon_turn_restore(thread_id, &codex_thread)
+                        .await;
+                }
                 let ThreadResumeTarget::Client(request_id) = target else {
                     // Observe lifecycle events without attaching a client subscription.
                     self.thread_watch_manager
                         .upsert_thread(&thread_id.to_string())
                         .await;
-                    if let ThreadResumeTarget::DaemonRecovery(Some(saved)) = target {
-                        self.continue_daemon_turn(&thread_id.to_string(), saved.clone())
-                            .await;
-                        codex_thread
-                            .thread_extension_data()
-                            .remove::<codex_core::PendingDaemonContinuation>();
-                    }
                     // Resume the saved turn before offering the idle slot to queue and goal hooks.
                     codex_thread
                         .emit_thread_idle_lifecycle_if_idle(ThreadIdleCause::Completed)
@@ -5983,6 +5982,10 @@ impl ThreadRequestProcessor {
                 .check_thread_model_provider(existing_thread.config().await.as_ref())
                 .await
                 .map_err(|err| config_load_error(&err))?;
+            if self.has_saved_daemon_turn(existing_thread_id) {
+                self.finish_daemon_turn_restore(existing_thread_id, &existing_thread)
+                    .await;
+            }
             let redact_resume_payloads =
                 should_redact_thread_resume_payloads(app_server_client_name.as_deref());
             let include_turns = !params.exclude_turns;
