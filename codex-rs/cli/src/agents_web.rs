@@ -228,6 +228,8 @@ const TAB_WAITING: &str = "a browser tab asked to stay connected";
 struct WebState {
     socket: PathBuf,
     host_drain_socket: Option<PathBuf>,
+    native_drain_monitors: daemon_drain::Monitors,
+    host_drain_monitors: daemon_drain::Monitors,
     requests: std::sync::Mutex<TaskTracker>,
     restarts: tokio::sync::broadcast::Sender<Restart>,
     restart_retry: tokio::sync::Notify,
@@ -364,6 +366,8 @@ impl WebState {
         Ok(Self {
             statusline_changes: tokio::sync::watch::channel(()).0,
             socket: socket.to_owned(),
+            native_drain_monitors: Default::default(),
+            host_drain_monitors: Default::default(),
             host_drain_socket: std::env::var_os("CCX_DAEMON_DRAIN_SOCKET")
                 .map(PathBuf::from)
                 .filter(|path| path.is_absolute()),
@@ -1056,17 +1060,20 @@ async fn relay(
     connection: TaskTrackerToken,
     has_drain: bool,
 ) -> anyhow::Result<()> {
-    let drain_path = if has_drain {
-        Some(&state.socket)
+    let drain_source = if has_drain {
+        Some((&state.socket, &state.native_drain_monitors))
     } else {
-        state.host_drain_socket.as_ref()
+        state
+            .host_drain_socket
+            .as_ref()
+            .map(|path| (path, &state.host_drain_monitors))
     };
     let mut drain = None;
     let mut force_restarts = tokio::task::JoinSet::new();
     let tasks = connection.task_tracker();
     let mut tab = BrowserTab {
         terminal_registry: state.fresh_terminals.clone(),
-        supports_drain: drain_path.is_some(),
+        supports_drain: drain_source.is_some(),
         ..BrowserTab::default()
     };
     let mut directory_checks = tokio::task::JoinSet::new();
@@ -1127,7 +1134,7 @@ async fn relay(
     let mut retry_round = None;
     loop {
         if tab.requested_drain && tab.home.is_some() && drain.is_none() {
-            drain = drain_path.cloned().map(daemon_drain::Observer::new);
+            drain = drain_source.map(|(path, monitors)| monitors.subscribe(path));
         }
         tokio::select! {
             status = async { drain.as_mut().expect("observer present").next().await }, if drain.is_some() => {
@@ -4908,6 +4915,9 @@ fn browser_daemon_message<'a>(
     main_connection: bool,
 ) -> Option<Cow<'a, str>> {
     let envelope: DaemonEnvelope<'_> = serde_json::from_str(text).ok()?;
+    if envelope.method == Some("web/daemon/drainState") {
+        return None;
+    }
     if envelope.method.is_none()
         && let Some(wire_id @ RequestId::String(raw)) = &envelope.id
         && raw.starts_with(mcp_inventory::PREFIX)
