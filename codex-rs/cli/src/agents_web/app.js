@@ -23083,6 +23083,25 @@ const restartMessages = {
 };
 const restartNotice = $("web-restart-waiting");
 const restartNoticeHome = restartNotice.previousElementSibling;
+const drainNotice = $("daemon-drain"), drainAction = $("force-daemon-restart");
+activateOnEnterRelease(drainAction, () => client.forceDaemonRestart(state.daemonDrain), () => state.daemonDrain);
+function showDaemonDrain() {
+  const drain = state.daemonDrain;
+  drainNotice.toggleAttribute("hidden", !drain);
+  if (!drain) return;
+  const modal = document.activeElement?.closest("dialog:modal") ?? [...document.querySelectorAll("dialog:modal")].at(-1);
+  if (modal && drainNotice.parentElement !== modal) modal.prepend(drainNotice);
+  else if (!modal && drainNotice.parentElement !== document.body) $("workspace").before(drainNotice);
+  let text = "The daemon is draining before restart.";
+  if (drain.force === "accepted") text = "The daemon accepted the force restart.";
+  else if (drain.force === "unconfirmed") text = "Connection lost before the daemon confirmed the restart. Reconnecting…";
+  else if (drain.force === "sending") text = "Requesting a force restart…";
+  else if (drain.error) text = drain.error;
+  else if (drain.canForce) text += " Forcing a restart interrupts active work.";
+  setText($("daemon-drain-status"), text);
+  drainAction.toggleAttribute("hidden", !drain.canForce);
+  drainAction.toggleAttribute("disabled", Boolean(drain.force));
+}
 function recheckRestart() {
   if (!state?.restartWaiting) return;
   queueMicrotask(() => {
@@ -23114,6 +23133,10 @@ function showRestartStatus() {
 }
 for (const type of ["toggle", "input", "change", "cancel"])
   document.addEventListener(type, recheckRestart, true);
+for (const type of ["toggle", "close"])
+  document.addEventListener(type, ({ target }) => {
+    if (state?.daemonDrain && target.tagName === "DIALOG") schedule();
+  }, true);
 
 function render() {
   browserStatusLine.sync();
@@ -23121,6 +23144,7 @@ function render() {
   scheduleSlackPicker();
   if (!state || accountResetting) return;
   client.recheckRestart();
+  showDaemonDrain();
   showRestartStatus();
   if (draftScope.pending) {
     $("connection").dataset.state = state.connection;

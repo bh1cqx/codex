@@ -1,0 +1,118 @@
+const assert = require("node:assert/strict");
+const { chromium, expect, webkit } = require("playwright/test");
+const { fixture, origin } = require("./row-actions.browser.cjs");
+
+const id = "00000000-0000-4000-8000-000000000082";
+
+async function check(browser, popout) {
+  const page = await browser.newPage({
+    viewport: {width: popout ? 360 : 1280, height: 780},
+    isMobile: popout, hasTouch: popout,
+  });
+  const errors = [], forces = [], queued = [], starts = [];
+  const thread = {id, cwd:"/notes", name:"Observations", source:"cli", ephemeral:false,
+    historyMode:"paginated", canAcceptDirectInput:true, status:{type:"idle"}};
+  let socket, connections = 0, current = {draining:false, drainId:null, canForce:false};
+  if (popout) current = {draining:true, drainId:"first", canForce:true};
+  const publish = () => socket.send(JSON.stringify({method:"web/daemon/drainState", params:current}));
+  try {
+    page.on("pageerror", error => errors.push(error.message));
+    await fixture([id], ({peer, method, id:request, params}) => {
+      const reply = result => peer.send(JSON.stringify({id:request,result}));
+      if (method === "initialize") {
+        assert.equal(params.webDaemonDrain, true);
+        socket = peer;
+        connections++;
+        reply({userAgent:"codex/0.181.0", webDaemonDrain:true});
+      } else if (method === "thread/read" || method === "thread/resume") {
+        reply({thread, initialTurnsPage:{data:[], nextCursor:null}});
+      } else if (method === "thread/list") {
+        reply({data: params.sectionId || params.archived ? [] : [thread], nextCursor:null});
+      } else if (method === "thread/queue/add") {
+        const queuedSubmission = {...params, id:"queued-" + queued.length};
+        queued.push(queuedSubmission);
+        reply({queuedSubmission});
+      } else if (method === "thread/queue/list") {
+        reply({data:queued,nextCursor:null});
+      } else if (method === "turn/start") {
+        starts.push(params);
+        reply({turn:{id:"new"}});
+      } else if (method === "web/daemon/forceRestart") {
+        forces.push({params, reply, reject:message=>peer.send(JSON.stringify({id:request,error:{code:-32000,message}}))});
+      } else return false;
+      return true;
+    }, origin, method => { if (method === "initialized") publish(); })(page);
+    await page.goto(origin + (popout ? "/?view=session&thread=" + id : "/") + "#token=test");
+    if (popout) await expect(page.locator("#message")).toBeEnabled();
+    else await expect(page.locator(".session-row").first()).toBeVisible();
+    const banner = page.locator("#daemon-drain"), status = banner.getByRole("status");
+    const button = banner.getByRole("button", {name:"Force restart now"});
+    const hit = target => popout ? target.tap() : target.click();
+    if (!popout) {
+      await expect(banner).toBeHidden();
+      current = {draining:true, drainId:null, canForce:false};
+      publish();
+      await expect(status).toContainText("draining");
+      await expect(button).toBeHidden();
+      current = {draining:true, drainId:"first", canForce:true};
+      publish();
+    }
+    await expect(button).toBeEnabled();
+    await expect(status).toContainText("interrupts active work");
+    if (popout) {
+      const draft = page.locator("#message");
+      await draft.fill("Continue after restart");
+      await expect(page.locator("#send-label")).toHaveText("Queue");
+      await hit(page.locator("#send"));
+      await expect(page.locator("#queued-count")).toHaveText("Queued (1)");
+      assert.equal(queued[0].input[0].text, "Continue after restart");
+      assert.deepEqual(starts, []);
+      await draft.fill("Keep this draft");
+      await draft.focus();
+      current = {...current, canForce:false};
+      publish();
+      await expect(button).toBeHidden();
+      await expect(draft).toBeFocused();
+      current = {...current, canForce:true};
+      publish();
+      await expect(button).toBeEnabled();
+    }
+    if (popout) await hit(button);
+    else {
+      await button.focus();
+      await page.keyboard.down("Enter");
+      current = {...current, drainId:"second"};
+      publish();
+      await page.evaluate(() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done))));
+      await page.keyboard.up("Enter");
+      assert.equal(forces.length, 0);
+      await button.press("Enter");
+    }
+    await expect(button).toBeDisabled();
+    await expect(status).toHaveText("Requesting a force restart…");
+    await expect.poll(() => forces.length).toBe(1);
+    assert.deepEqual(forces[0].params, {drainId:current.drainId});
+    forces[0].reject("Restart was rejected.");
+    await expect(status).toHaveText("Restart was rejected.");
+    await expect(button).toBeEnabled();
+    await hit(button);
+    await expect.poll(() => forces.length).toBe(2);
+    forces[1].reply({accepted:true});
+    await expect(status).toContainText("accepted");
+    await expect(button).toBeDisabled();
+    current = {draining:false, drainId:null, canForce:false};
+    socket.close();
+    await expect.poll(() => connections).toBe(2);
+    await expect(banner).toBeHidden();
+    assert.equal(forces.length, 2);
+    if (popout) await expect(page.locator("#message")).toHaveValue("Keep this draft");
+    assert.deepEqual(errors, []);
+  } finally { await page.close(); }
+}
+
+(async () => {
+  const engine = process.argv.includes("--webkit") ? webkit : chromium;
+  const browser = await engine.launch();
+  try { for (const popout of [false,true]) await check(browser, popout); }
+  finally { await browser.close(); }
+})().catch(error => { console.error(error); process.exitCode = 1; });
