@@ -708,6 +708,28 @@ async fn warm_plugins_and_skills_for_session_init(
 }
 
 impl Session {
+    /// Session-local work and permissions that cannot be reconstructed from the rollout.
+    pub(crate) async fn has_state_requiring_resident_runtime(&self) -> bool {
+        let paused = *self.services.elicitations.tool_results.subscribe().borrow();
+        paused
+            || !self.services.network_approval.can_discard_session_policy()
+            || !self.services.tool_approvals.lock().await.is_empty()
+            || !self
+                .services
+                .granted_permissions_by_environment_id
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .is_empty()
+            || self.services.unified_exec_manager.has_processes().await
+            || self.hooks().has_pending_async_tasks()
+            || !self.async_hook_results.is_empty()
+            || self
+                .services
+                .code_mode_service
+                .requires_resident_runtime()
+                .await
+    }
+
     pub(crate) fn turn_starts_closed(&self) -> bool {
         self.shutting_down.is_cancelled()
             || self.conversation.history_recovery_required()
