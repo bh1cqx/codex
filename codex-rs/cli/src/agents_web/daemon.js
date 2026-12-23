@@ -7860,19 +7860,24 @@ export function createAgentClient({
     }
   }
 
-  function setRecentSides(parent, chats) {
+  function updateRecentSides(map, parent, chats) {
     const cutoff = Math.floor(Date.now() / 1000) - 24 * 60 * 60;
     const next = chats.filter(chat => chat.active || chat.updatedAt >= cutoff)
       .sort((a, b) => Number(b.active) - Number(a.active) || b.updatedAt - a.updatedAt || b.id.localeCompare(a.id))
       .slice(0, 3);
-    const previous = state.recentSideChats.get(parent) ?? [];
+    const previous = map.get(parent) ?? [];
     if (previous.length === next.length && previous.every((chat, i) =>
-      ["id", "name", "preview", "active", "updatedAt", "storage"].every(field => chat[field] === next[i][field]))) return false;
-    const map = new Map(state.recentSideChats);
+      ["id", "name", "preview", "active", "updatedAt", "storage"].every(field => chat[field] === next[i][field]))) return map;
+    if (map === state.recentSideChats) map = new Map(map);
     if (next.length) map.set(parent, next);
     else map.delete(parent);
+    return map;
+  }
+
+  function publishRecentSides(map) {
+    if (map === state.recentSideChats) return;
     state.recentSideChats = map;
-    return true;
+    changed();
   }
 
   function resetRecentSides() {
@@ -7891,29 +7896,29 @@ export function createAgentClient({
     if (!focused) {
       for (const row of state.threads)
         if (hasCatalogMembership(row.id) && row.id === exactSessionId(row.id) && activeOriginSession(row)) owners.add(row.id);
-      let removed = false;
+      let kept = state.recentSideChats;
       for (const parent of new Set([...recentSideChecks.keys(), ...state.recentSideChats.keys()])) {
         if (owners.has(parent)) continue;
         recentSideRequest?.ids.delete(parent);
         recentSideChecks.delete(parent);
-        if (setRecentSides(parent, [])) removed = true;
+        kept = updateRecentSides(kept, parent, []);
       }
-      if (removed) changed();
+      publishRecentSides(kept);
     }
     if (recentSideRequest) return;
     const now = Date.now();
     const ids = [...owners].filter(id => (recentSideChecks.get(id) ?? 0) <= now).slice(0, THREAD_LIST_ID_LIMIT);
     if (!ids.length) return;
     const next = now + SIDE_AVAILABILITY_REFRESH_MS;
-    let expired = false;
+    let unexpired = state.recentSideChats;
     for (const id of ids) {
       recentSideChecks.set(id, next);
       const known = state.recentSideChats.get(id);
-      if (known && setRecentSides(id, known)) expired = true;
+      if (known) unexpired = updateRecentSides(unexpired, id, known);
     }
-    if (expired) changed();
+    publishRecentSides(unexpired);
     if (recentSidesUnsupported) return;
-    const batch = recentSideRequest = { ids: new Set(ids), controller: new AbortController(), removed: new Set() };
+    const batch = recentSideRequest = { ids: new Set(ids), controller: new AbortController(), removed: new Set(), updated: new Set() };
     request("web/sideConversation/recent", { threadIds: ids }, undefined, batch.controller.signal)
       .then(result => {
         if (recentSideRequest !== batch || !Array.isArray(result?.chats)) return;
@@ -7931,11 +7936,21 @@ export function createAgentClient({
           const known = state.recentSideChats.get(chat.parentId)?.find(item => item.id === chat.id);
           rows.get(chat.parentId).push(!chat.preview && known?.preview ? { ...chat, preview: known.preview } : chat);
         }
-        let updated = false;
+        let nextSides = state.recentSideChats;
         for (const parent of batch.ids) {
-          if (recentSideChecks.get(parent) === next && setRecentSides(parent, rows.get(parent) ?? [])) updated = true;
+          if (recentSideChecks.get(parent) !== next) continue;
+          let chats = rows.get(parent) ?? [];
+          const current = nextSides.get(parent);
+          if (batch.updated.size && current?.some(chat => batch.updated.has(chat.id))) {
+            // A live sibling can change which three chats qualify during a lookup.
+            chats = [
+              ...current.filter(chat => batch.updated.has(chat.id) || !chats.some(row => row.id === chat.id)),
+              ...chats.filter(chat => !batch.updated.has(chat.id)),
+            ];
+          }
+          nextSides = updateRecentSides(nextSides, parent, chats);
         }
-        if (updated) changed();
+        publishRecentSides(nextSides);
       })
       .catch(error => {
         if (recentSideRequest === batch && error.code === -32601) recentSidesUnsupported = true;
@@ -7990,9 +8005,8 @@ export function createAgentClient({
         { active: start || (status && p.status?.type === "active"), updatedAt: Math.floor(Date.now() / 1000) };
       siblings.push({ ...chat, ...fields });
     }
-    // A response started before this notification must not restore older status or membership.
-    recentSideRequest?.ids.delete(parent);
-    if (setRecentSides(parent, siblings)) changed();
+    if (recentSideRequest?.ids.has(parent)) recentSideRequest.updated.add(id);
+    publishRecentSides(updateRecentSides(state.recentSideChats, parent, siblings));
     if (removed || closed) invalidateRecentSides(parent);
   }
 
@@ -8112,7 +8126,7 @@ export function createAgentClient({
           state.sideChats = state.sideChats.map(chat => !chat.preview && previous.get(chat.id)?.preview
             ? { ...chat, preview: previous.get(chat.id).preview } : chat);
           const listed = new Map(state.sideChats.map(chat => [chat.id, chat]));
-          setRecentSides(parent, known.filter(chat => listed.has(chat.id)).map(chat =>
+          state.recentSideChats = updateRecentSides(state.recentSideChats, parent, known.filter(chat => listed.has(chat.id)).map(chat =>
             ({ ...chat, name: listed.get(chat.id).name, preview: listed.get(chat.id).preview ?? "" })));
         }
         return state.sideChats;
@@ -8278,7 +8292,7 @@ export function createAgentClient({
         const known = state.recentSideChats.get(parent) ?? [];
         if (!known.some(chat => chat.id === id)) {
           const listed = state.sideChats.find(chat => chat.id === id);
-          setRecentSides(parent, [...known, {
+          state.recentSideChats = updateRecentSides(state.recentSideChats, parent, [...known, {
             id, name: listed?.name ?? null, preview: listed?.preview ?? "", updatedAt: Math.floor(Date.now() / 1000),
             active: Boolean(state.activeTurnId), storage: side.storage,
           }]);

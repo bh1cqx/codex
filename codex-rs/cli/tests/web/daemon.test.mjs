@@ -12867,6 +12867,35 @@ test("recent side chats stay scoped to the verified owner, connection and accoun
   assert(!peer.messages.some(q => q.method === "thread/resume" && q.params.threadId !== sideParent));
 });
 
+test("live side-chat activity preserves new siblings from an in-flight discovery", async t => {
+  const calls = [], fallback = sideResponses();
+  const { client, peer } = await fixture(t, (p, q) => {
+    if (q.method !== "web/sideConversation/recent") return fallback(p, q);
+    calls.push(q);
+    return true;
+  });
+  await client.openThread(sideParent);
+  await until(() => calls.length === 1);
+  const sibling = projectRow(310).id, now = Math.floor(Date.now() / 1000);
+  const chat = (id, active) => ({
+    parentId: sideParent, id, name: null, preview: "", active, updatedAt: now, storage: "attached",
+  });
+  peer.respond(calls[0], { chats: [chat(sideChild, false)] });
+  await until(() => client.state.recentSideChats.has(sideParent));
+  peer.notify("web/sideConversation/changed", { threadId: sideParent });
+  await until(() => calls.length === 2);
+  peer.notify("turn/started", { threadId: sideChild, turn: turn("next", [], "inProgress") });
+  peer.notify("thread/name/updated", { threadId: sideChild, threadName: "New title" });
+  const beforeReply = client.state.recentSideChats;
+  peer.respond(calls[1], { chats: [chat(sibling, true), chat(sideChild, false)] });
+  await setImmediate();
+  const chats = client.state.recentSideChats.get(sideParent);
+  assert(chats.some(item => item.id === sibling && item.active));
+  assert(chats.some(item => item.id === sideChild && item.active && item.name === "New title"));
+  assert.deepEqual(beforeReply.get(sideParent).map(item => item.id), [sideChild]);
+  assert.equal(calls.length, 2);
+});
+
 test("recent side chat batches cover loaded catalog parents without overlapping or blocking pagination", async t => {
   const rows = Array.from({ length: 126 }, (_, i) => projectRow(1000 + i));
   const calls = [];
@@ -12892,8 +12921,16 @@ test("recent side chat batches cover loaded catalog parents without overlapping 
   await until(() => calls.length === 2);
   assert.deepEqual(client.state.recentSideChats.get(parentId).map(c => c.id), [2004, 2000, 2001].map(n => projectRow(n).id));
   assert.equal(calls[1].params.threadIds.length, 100);
-  peer.respond(calls[1], { chats: [] });
+  const firstPage = client.state.recentSideChats;
+  const secondPage = calls[1].params.threadIds.map((id, i) => ({
+    parentId: id, id: projectRow(3000 + i).id, name: "Side", preview: "", active: false,
+    storage: "attached", updatedAt: now,
+  }));
+  peer.respond(calls[1], { chats: secondPage });
   await until(() => calls.length === 3);
+  assert.equal(firstPage.size, 1);
+  assert.equal(client.state.recentSideChats.size, 1 + secondPage.length);
+  assert.equal(client.state.recentSideChats.get(parentId), firstPage.get(parentId));
   assert.equal(calls[2].params.threadIds.length, 1);
   assert.equal(new Set(calls.flatMap(q => q.params.threadIds)).size, 126);
   peer.close();
