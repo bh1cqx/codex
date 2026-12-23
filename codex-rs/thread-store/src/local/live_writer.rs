@@ -320,6 +320,34 @@ pub(super) async fn persist_thread(
     write_and_project(store, thread_id, RolloutWriteOp::Persist).await
 }
 
+pub(super) async fn lock_drain_queue(
+    store: &LocalThreadStore,
+    thread_id: ThreadId,
+) -> ThreadStoreResult<super::WriterLockGuard> {
+    let mut cursor = store.live_writer_locks.lock(thread_id).await;
+    let live = store
+        .live_recorders
+        .lock()
+        .await
+        .get(&thread_id)
+        .map(|entry| entry.writer_lock.clone());
+    match live {
+        Some(writer) => {
+            write_and_project_locked(store, thread_id, RolloutWriteOp::Persist, &mut cursor)
+                .await?;
+            Ok(writer)
+        }
+        None => {
+            let store = store.clone();
+            tokio::task::spawn_blocking(move || store.acquire_writer_lock(thread_id))
+                .await
+                .map_err(|err| ThreadStoreError::Internal {
+                    message: err.to_string(),
+                })?
+        }
+    }
+}
+
 pub(super) async fn flush_thread(
     store: &LocalThreadStore,
     thread_id: ThreadId,
@@ -537,6 +565,15 @@ async fn write_and_project(
     // shutdown/discard/delete removes it. Keep the lookup defensive so late writes fail after
     // teardown.
     let mut cursor = store.live_writer_locks.lock(thread_id).await;
+    write_and_project_locked(store, thread_id, write_op, &mut cursor).await
+}
+
+async fn write_and_project_locked(
+    store: &LocalThreadStore,
+    thread_id: ThreadId,
+    write_op: RolloutWriteOp,
+    cursor: &mut u64,
+) -> ThreadStoreResult<()> {
     let (recorder, rollout_id, history_mode) = live_writer_parts(store, thread_id).await?;
     let sync_rollout_path = matches!(&write_op, RolloutWriteOp::Persist | RolloutWriteOp::Flush);
     let is_flush = matches!(&write_op, RolloutWriteOp::Flush);
