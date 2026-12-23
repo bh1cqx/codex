@@ -1249,9 +1249,23 @@ function markLegacyAttempts(turns, searchAnchors) {
   });
 }
 
-function replaceById(items, item) {
-  const index = items.findLastIndex((old) => old.id === item.id);
+function replaceAt(items, index, item) {
   return index === -1 ? [...items, item] : items.with(index, item);
+}
+
+function replaceById(items, item) {
+  return replaceAt(items, items.findLastIndex((old) => old.id === item.id), item);
+}
+
+function indexTurnItems(items) {
+  const positions = new Map();
+  for (let i = 0; i < items.length; i++) {
+    const id = items[i].id;
+    const prior = positions.get(id);
+    if (prior) prior.last = i;
+    else positions.set(id, { first: i, last: i });
+  }
+  return positions;
 }
 
 // A turn notification can omit its items even after the server has streamed them.
@@ -2706,6 +2720,7 @@ export function createAgentClient({
     }
   }
   let olderCursor, olderRequest, initialHistory;
+  const streamedItemPositions = new WeakMap();
   const savedItemPages = new WeakMap();
   const userEdits = new WeakMap();
   const legacySearchAnchors = new Map();
@@ -11639,12 +11654,15 @@ export function createAgentClient({
       p.turnId &&
       (p.itemId || p.item?.id)
     ) {
-      const turn = state.turns.findLast((t) => t.id === p.turnId) ?? {
-        id: p.turnId,
-        status: "inProgress",
-        items: [],
-      };
-      const previous = turn.items.find((old) => old.id === (p.itemId ?? p.item?.id));
+      const turnIndex = state.turns.findLastIndex((t) => t.id === p.turnId);
+      const turn = state.turns[turnIndex] ?? { id: p.turnId, status: "inProgress", items: [] };
+      const itemId = p.itemId ?? p.item?.id;
+      const positions = turn.items.length > 1
+        ? streamedItemPositions.get(turn.items) ?? indexTurnItems(turn.items)
+        : null;
+      const previous = positions
+        ? turn.items[positions.get(itemId)?.first]
+        : turn.items.find((old) => old.id === itemId);
       let item = updateItem(method, p, previous);
       if (!item) return;
       if (method === "item/completed" && p.turnId === state.activeTurnId)
@@ -11670,10 +11688,18 @@ export function createAgentClient({
       }
       // Parallel tools can finish or stream output after a later row has appeared.
       item[activityOrder] = ++nextActivityOrder;
-      state.turns = replaceById(state.turns, {
-        ...turn,
-        items: replaceById(turn.items, item),
-      });
+      const itemIndex = positions
+        ? positions.get(item.id)?.last ?? -1
+        : turn.items.findLastIndex((old) => old.id === item.id);
+      const items = replaceAt(turn.items, itemIndex, item);
+      if (positions) {
+        // Only the new snapshot can reuse the index after an append.
+        streamedItemPositions.delete(turn.items);
+        if (itemIndex === -1)
+          positions.set(item.id, { first: turn.items.length, last: turn.items.length });
+        streamedItemPositions.set(items, positions);
+      }
+      state.turns = replaceAt(state.turns, turnIndex, { ...turn, items });
       if (item.type === "agentMessage" && !previous?.text && item.text)
         onAgentMessage?.(id, turn.id, item.id);
     } else if (method === "error" && !p.willRetry) {
