@@ -1,10 +1,14 @@
 //! Selects persistent root threads for managed daemon recovery using normal resume semantics.
 //! Only threads successfully persisted through the existing thread store become candidates.
 
+use super::PersistedResumeSettings;
 use super::ThreadRequestProcessor;
+use super::saved_resume_workspaces;
 use codex_app_server_transport::daemon_recovery::InterruptedTurn;
 use codex_app_server_transport::daemon_recovery::RecoverySnapshot;
 use codex_protocol::ThreadId;
+use codex_rollout::InitialHistory;
+use codex_rollout::ResumedHistory;
 use codex_thread_store::LocalHistoryAccount;
 use codex_thread_store::PersistContext;
 use codex_thread_store::ReadThreadParams;
@@ -86,17 +90,69 @@ impl ThreadRequestProcessor {
                 .permission_profile()
                 .clone()
                 .materialize_project_roots_with_workspace_roots(&config.workspace_roots);
-            let restorable = config.active_permission_profile.is_some()
-                || config.permission_profile
-                    == codex_protocol::models::PermissionProfile::read_only()
-                || config.permission_profile == default_permissions;
-            if restorable
-                && turn_id == saved.turn_id
-                && saved.local_environment.as_ref()
-                    == Some(&codex_app_server_protocol::ThreadEnvironment::from(
+            if turn_id != saved.turn_id
+                || config.environment_selections() != std::slice::from_ref(&environment)
+                || saved.local_environment.as_ref()
+                    != Some(&codex_app_server_protocol::ThreadEnvironment::from(
                         &environment,
                     ))
             {
+                continue;
+            }
+            let Some(path) = thread.rollout_path() else {
+                continue;
+            };
+            let Some(history) = resume_metadata(&path, id).await else {
+                continue;
+            };
+            let settings = PersistedResumeSettings::from_history(history.get_rollout_items(), id);
+            let Some(settings) = settings else { continue };
+            let default_permissions = self
+                .config
+                .permissions
+                .permission_profile()
+                .clone()
+                .materialize_project_roots_with_workspace_roots(&config.workspace_roots);
+            let same_profile = match &settings.active_permission_profile {
+                // A named profile may have been defined only in the original request.
+                Some(profile) => {
+                    self.config.permissions.active_permission_profile().as_ref() == Some(profile)
+                        && config.permission_profile == default_permissions
+                }
+                None => {
+                    settings
+                        .unnamed_permission_profile
+                        .as_ref()
+                        .unwrap_or(&default_permissions)
+                        == &config.permission_profile
+                }
+            };
+            if !same_profile
+                || settings.approval_policy != config.approval_policy
+                || settings.approvals_reviewer != Some(config.approvals_reviewer)
+            {
+                continue;
+            }
+            let (cwd, roots) = saved_resume_workspaces(&history);
+            let same_cwd = environment
+                .cwd
+                .to_abs_path()
+                .ok()
+                .is_some_and(|local| Some(local.as_path()) == cwd.as_deref());
+            let same_roots = roots.is_some_and(|(_, roots)| {
+                environment.workspace_roots.len() == roots.len()
+                    && environment
+                        .workspace_roots
+                        .iter()
+                        .zip(roots)
+                        .all(|(selected, saved)| {
+                            selected
+                                .to_abs_path()
+                                .ok()
+                                .is_some_and(|path| path.as_path() == saved)
+                        })
+            });
+            if same_cwd && same_roots {
                 thread
                     .pause_after_step_for_daemon_restart(&turn_id, environment)
                     .await;
@@ -217,4 +273,86 @@ impl ThreadRequestProcessor {
         }
         snapshot
     }
+}
+
+/// Reads one line at a time and retains only metadata used by cold resume.
+async fn resume_metadata(path: &std::path::Path, id: ThreadId) -> Option<InitialHistory> {
+    #[derive(serde::Deserialize)]
+    struct Kind<'a> {
+        #[serde(rename = "type")]
+        kind: &'a str,
+    }
+    #[derive(serde::Deserialize)]
+    struct LineType<'a> {
+        #[serde(rename = "type")]
+        kind: &'a str,
+        #[serde(borrow)]
+        payload: &'a serde_json::value::RawValue,
+    }
+    codex_rollout::read_rollout_lines(path, move |lines| {
+        let mut header = None;
+        let mut owned_settings = None;
+        let mut latest_context = None;
+        let mut uncertain_owner = false;
+        for line in lines {
+            let line = line?;
+            if line.trim().is_empty() {
+                continue;
+            }
+            let envelope: LineType<'_> = serde_json::from_str(&line)?;
+            match envelope.kind {
+                "session_meta" if header.is_none() => {
+                    let meta: codex_protocol::protocol::SessionMetaLine =
+                        serde_json::from_str(envelope.payload.get())?;
+                    if meta.meta.id != id {
+                        return Ok(None);
+                    }
+                    header = Some(codex_rollout::RolloutItem::SessionMeta(Box::new(meta)));
+                }
+                "turn_context" => {
+                    latest_context = Some(codex_rollout::RolloutItem::TurnContext(
+                        serde_json::from_str(envelope.payload.get())?,
+                    ));
+                }
+                "event_msg"
+                    if serde_json::from_str::<Kind<'_>>(envelope.payload.get())?.kind
+                        == "thread_settings_applied" =>
+                {
+                    let event: codex_protocol::protocol::EventMsg =
+                        serde_json::from_str(envelope.payload.get())?;
+                    if let codex_protocol::protocol::EventMsg::ThreadSettingsApplied(event) = &event
+                    {
+                        uncertain_owner = event.thread_id != Some(id);
+                        if !uncertain_owner {
+                            owned_settings = Some(codex_rollout::RolloutItem::EventMsg(
+                                codex_protocol::protocol::EventMsg::ThreadSettingsApplied(
+                                    event.clone(),
+                                ),
+                            ));
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        let Some(header) = header else {
+            return Ok(None);
+        };
+        if uncertain_owner {
+            return Ok(None);
+        }
+        let items = std::iter::once(header)
+            .chain(owned_settings)
+            .chain(latest_context)
+            .collect();
+        Ok(Some(InitialHistory::Resumed(ResumedHistory {
+            conversation_id: id,
+            history: std::sync::Arc::new(items),
+            history_revision: None,
+            rollout_path: None,
+        })))
+    })
+    .await
+    .ok()
+    .flatten()
 }

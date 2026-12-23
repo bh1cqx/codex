@@ -180,6 +180,7 @@ impl McpConnectionSet {
         server: &McpServerKey,
         params: ReadResourceRequestParams,
     ) -> Result<ReadResourceResult> {
+        self.note_server_use(server);
         let (managed, timeout) = self.client(server).await?;
         let uri = params.uri.clone();
         managed
