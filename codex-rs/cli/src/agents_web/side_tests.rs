@@ -782,8 +782,21 @@ async fn side_recent_ranks_verified_children_and_skips_empty_legacy_parents() ->
                     }
                     Some("thread/items/list") => {
                         assert_eq!(p["threadId"], newest.to_string());
+                        assert_eq!(p["deferImages"], true);
+                        assert_eq!(p["omitAudioData"], true);
                         preview_reads += 1;
-                        json!({"data":[{"item":{"type":"userMessage","content":[{"type":"text","text":"Newest note"}]}}]})
+                        if p["cursor"].is_null() {
+                            assert_eq!(p["limit"], 1);
+                            if scalar_only {
+                                json!({"data":[{"item":{"type":"agentMessage","text":"Earlier reply"}}],"nextCursor":"next-item"})
+                            } else {
+                                json!({"data":[{"item":{"type":"userMessage","content":[{"type":"text","text":"Newest note"}]}}],"nextCursor":"unused"})
+                            }
+                        } else {
+                            assert_eq!(p["cursor"], "next-item");
+                            assert_eq!(p["limit"], 15);
+                            json!({"data":[{"item":{"type":"userMessage","content":[{"type":"text","text":"Newest note"}]}}]})
+                        }
                     }
                     other => anyhow::bail!("unexpected recent side chat request {other:?}"),
                 };
@@ -803,7 +816,7 @@ async fn side_recent_ranks_verified_children_and_skips_empty_legacy_parents() ->
                     owners.len()
                 }
             );
-            assert_eq!(preview_reads, 1);
+            assert_eq!(preview_reads, if scalar_only { 2 } else { 1 });
         }
         anyhow::Ok(())
     });
