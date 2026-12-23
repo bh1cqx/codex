@@ -80,7 +80,7 @@ async function verify(browser, touch) {
       assert.equal(await target.textContent(), value);
       assert(await target.evaluate(el => el === document.activeElement));
       assert.equal(await target.getAttribute("aria-description"), `Cell ${cell}`);
-      assert.equal(new URL(page.url()).searchParams.get("cell"), cell);
+      await page.waitForURL(url => url.searchParams.get("cell") === cell);
     }
     async function tabTo(control, key = "Shift+Tab") {
       const stops = [];
@@ -154,7 +154,46 @@ async function verify(browser, touch) {
     await expectPopout("AD83");
     await page.goBack();
     await expectCell("A4", "");
+    const beforeSteps = limits.length;
+    for (const [key, cell, value] of [
+      ["ArrowLeft", "A4", ""], ["ArrowUp", "A3", "short"], ["ArrowUp", "A2", ""],
+      ["ArrowRight", "B2", `north${sep}west\r\n"coast"`], ["ArrowRight", "C2", ""],
+      ["ArrowDown", "C5", rows[4][2]], ["ArrowUp", "C2", ""], ["ArrowUp", "C1", rows[0][2]],
+      ["ArrowUp", "C1", rows[0][2]],
+    ]) {
+      await page.keyboard.press(key);
+      assert.equal(await marked.getAttribute("data-cell-target"), cell, key);
+      await expectCell(cell, value);
+    }
+    await page.keyboard.press("Shift+ArrowRight");
+    assert.equal(await marked.getAttribute("data-cell-target"), "C1");
+    await marked.evaluate(cell => getSelection().selectAllChildren(cell));
+    await page.keyboard.press("ArrowLeft");
+    assert.equal(await marked.getAttribute("data-cell-target"), "C1");
+    await page.evaluate(() => getSelection().removeAllRanges());
+    assert.equal(limits.length, beforeSteps);
+    await expectLink("C1");
+    await page.goBack();
+    await expectCell("AB2", "");
     await page.goForward();
+    await expectCell("C1", rows[0][2]);
+    await page.goForward();
+    await expectCell("AD83", rows[82][29]);
+    await openGoTo();
+    await submit("AC83");
+    await expectCell("AC83", rows[82][28]);
+    await page.keyboard.press("ArrowRight");
+    await expectCell("AD83", rows[82][29]);
+    // Both entries now link to AD83. Traverse before the next cell reaches the address bar.
+    const cells = await marked.evaluate(async field => {
+      const traversed = new Promise(resolve => window.addEventListener("popstate", resolve, { once: true }));
+      field.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowLeft", bubbles: true, cancelable: true }));
+      const pending = document.activeElement.dataset.cellTarget;
+      history.back();
+      await traversed;
+      return [pending, document.activeElement.dataset.cellTarget];
+    });
+    assert.deepEqual(cells, ["AC83", "AD83"]);
     await expectCell("AD83", rows[82][29]);
     const find = page.locator("#file-preview-find"), query = page.locator("#file-preview-query");
     const count = page.locator("#file-preview-find-count");
@@ -508,6 +547,9 @@ async function verify(browser, touch) {
     await error.filter({ hasText: "Cell A501 is beyond the records shown" }).waitFor();
     await submit("A500");
     await expectCell("A500", "last visible");
+    for (let i = 0; i < 120; i++) await page.keyboard.down("ArrowUp");
+    await page.keyboard.up("ArrowUp");
+    await expectCell("A380", "0");
     await hit(find);
     await query.fill("omitted reading");
     assert.equal(await count.textContent(), "No matches in preview");
