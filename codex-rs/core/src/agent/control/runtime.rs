@@ -377,6 +377,23 @@ impl LocalAgentRuntime {
         Ok(membership)
     }
 
+    pub(crate) fn fence_for_daemon_restart(&self) -> bool {
+        let children = self
+            .shutdown_state
+            .children
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if children.values().any(|children| !children.is_empty())
+            || self.unconfirmed_results.load(Ordering::Acquire) != 0
+            || !self.registry.live_agents().is_empty()
+        {
+            return false;
+        }
+        // Serialize the last child check with admission before canceling this root.
+        self.request_shutdown();
+        true
+    }
+
     pub(crate) fn request_shutdown(&self) -> Arc<AgentTreeShutdownState> {
         let disposition = self
             .shutdown_state
