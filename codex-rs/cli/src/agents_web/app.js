@@ -17626,7 +17626,8 @@ function renderDraftActions(
   );
   updatePicker();
   const sideCommand = !sideSelected() && /^\/(?:side|btw)(?:\s|$)/i.test(text);
-  const [action, glyph] = client.queueDuringDrain
+  const queuePrompt = client.queueDuringDrain && !/^\/[a-z][a-z0-9-]*(?:\s|$)/i.test(text);
+  const [action, glyph] = queuePrompt
     ? ["Queue", "queue-icon"]
     : sideCommand
     ? ["Side chat", "side-chat-icon"]
@@ -17865,9 +17866,8 @@ function clearSubmittedText(id, text) {
 }
 $("composer").onsubmit = async (event) => {
   event.preventDefault();
-  const queueButton = event.submitter === $("queue-message");
-  const queue = queueButton || client.queueDuringDrain;
-  if (!canCompose(true) || $("send").disabled || (queueButton && $("queue-message").disabled))
+  const queue = event.submitter === $("queue-message");
+  if (!canCompose(true) || $("send").disabled || (queue && $("queue-message").disabled))
     return;
   if (composerEdit) clearComposerEdit();
   const id = state.selectedId;
