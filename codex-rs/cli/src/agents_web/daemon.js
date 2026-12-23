@@ -2737,7 +2737,7 @@ export function createAgentClient({
   const savedImages = new WeakMap();
   const outputReads = new WeakMap();
   let checkLegacyTail = false, matchingBuilds = false;
-  let turnLocationSupported = false;
+  let turnLocationSupported = false, sideLinkOpenSupported = false;
   const visitedHistoryCursors = new Set();
   let details = new Map();
   const liveCatalogTurns = new Map();
@@ -8333,6 +8333,11 @@ export function createAgentClient({
         return { threadId: requested, storage: "attached" };
       };
       if (restoring) {
+        // A saved link can be verified while the main session attaches. Temporary sides still need its tab.
+        const saved = requested && sideLinkOpenSupported && requested !== state.temporarySideId
+          ? request("web/catalog/linkedSide", { threadId: parent, sideThreadId: requested, forOpen: true })
+              .then(reply => reply?.side?.id === requested && reply.side.attachedToThreadId === parent, () => false)
+          : null;
         // The bridge requires an attached parent. Request metadata only and never select its transcript.
         let thread, resumed = false;
         try {
@@ -8366,6 +8371,11 @@ export function createAgentClient({
           throw new Error(state.sessionUnavailable);
         }
         state.mainThread = thread;
+        if (resumed && saved) {
+          const verified = await saved;
+          if (!current() || generation !== selection) throw new Error("Session selection changed.");
+          if (verified) side = { threadId: requested, storage: "attached" };
+        }
       }
       if (!side && savedDuringDrain()) side = await verifySavedSide();
       side ??= await request("web/sideConversation/open", {
@@ -12094,6 +12104,7 @@ export function createAgentClient({
           webCatalogOccurrenceSearch: true,
           webArchivePreview: true,
           webTurnLocation: true,
+          webSideLinkOpen: true,
           webModelLaunchDefaults: true,
           webIdleRestart: true,
         });
@@ -12113,6 +12124,7 @@ export function createAgentClient({
         tryCombinedCatalog = Boolean(daemonVersion && (+daemonVersion[1] > 0 || +daemonVersion[2] >= 180));
         matchingBuilds = Boolean(daemonCommit && daemonCommit === structuredCommit(initialized?.webServerBuildCommit));
         turnLocationSupported = initialized?.webTurnLocation === true;
+        sideLinkOpenSupported = initialized?.webSideLinkOpen === true;
         state.runtimeBuilds = {
           daemon: reportedBuild(initialized?.serverVersion, initialized?.buildCommit, legacyDaemonVersion(agent)),
           web: reportedBuild(initialized?.webServerVersion, initialized?.webServerBuildCommit),
