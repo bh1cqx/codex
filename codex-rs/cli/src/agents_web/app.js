@@ -8643,6 +8643,8 @@ function renderCatalog(calendarChanged = false) {
     catalogMatch = link ? null : sessionSearchPattern(query);
   }
   const grouping = catalogGrouping;
+  $("session-list").toggleAttribute("data-default-page", grouping === "recent" && filter === "all" &&
+    !query && !catalogColor && !catalogDirectory && client.catalogPageLimit === THREAD_PAGE);
   const byCreation = creationOrder(grouping) !== null;
   const timeLabel = byCreation ? "Created" : "Last active";
   const timeHeading = $("session-time-heading");
