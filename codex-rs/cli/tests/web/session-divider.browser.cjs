@@ -49,9 +49,21 @@ async function verifyResizedSearch(browser) {
     desktopFontSizes: { other: 24 },
   });
   try {
-    await fixture([id], prefs.handle)(page);
+    let connect;
+    await fixture([id], (request) => {
+      if (request.method !== "initialize") return prefs.handle(request);
+      connect = () => request.peer.send(JSON.stringify({ id: request.id, result: {} }));
+      return true;
+    })(page);
     await page.goto(`${origin}/?thread=${id}#token=test`);
+    const composer = page.locator("#message");
+    const divider = splitter(page);
+    await divider.and(page.locator('[aria-disabled="true"]')).waitFor();
+    await composer.fill("Draft before connection");
+    connect();
     await expectWidth(page, 520);
+    await divider.and(page.locator('[aria-valuenow="520"][aria-disabled="false"]')).waitFor();
+    assert.equal(await composer.inputValue(), "Draft before connection");
     const query = page.locator("#query");
     const options = page.getByRole("button", { name: "More search options" });
     const titles = page.locator("#catalog-lookup");
