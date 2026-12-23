@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import { setImmediate } from "node:timers/promises";
 import test from "node:test";
+import { readFileSync } from "node:fs";
+import { runInNewContext } from "node:vm";
 import {
   activityOrder,
   checkpointPrompt,
@@ -36,6 +38,11 @@ const user = (id, text) => ({
   id,
   content: [{ type: "text", text }],
 });
+
+const handshake = runInNewContext(
+  readFileSync(new URL("../../src/agents_web/boot.js", import.meta.url), "utf8") + "\nccxBoot.handshake",
+  { URL, URLSearchParams, location: new URL("http://localhost/"), window: new EventTarget() },
+);
 
 class Peer extends EventTarget {
   readyState = 0;
@@ -96,6 +103,7 @@ async function until(check) {
 async function fixture(t, handler = () => {}, options = {}) {
   const peers = [];
   const client = createAgentClient({
+    handshake,
     scheduleHistory: (read) => setImmediate().then(read),
     ...options,
     connect() {
@@ -111,6 +119,34 @@ async function fixture(t, handler = () => {}, options = {}) {
   await until(() => client.state.connection === "connected");
   return { client, peer: peers[0], peers };
 }
+
+test("adopting a boot socket preserves notifications and approval ordering", async t => {
+  const threadId = "00000000-0000-4000-8000-000000000001";
+  const approval = id => ({ id, method: "item/commandExecution/requestApproval", params: { threadId } });
+  const frames = [
+    { id: handshake.id, result: { webDaemonDrain: true } },
+    { method: "web/daemon/drainState", params: { draining: true, drainId: "saved", canForce: true } },
+    approval(70),
+    { method: "serverRequest/resolved", params: { threadId, requestId: 70 } },
+    approval(71),
+  ].map(frame => JSON.stringify(frame));
+  const peer = new Peer(() => {});
+  peer.open();
+  const client = createAgentClient({
+    connect: () => peer,
+    handshake: { ...handshake, takeFrames: () => frames },
+    singleThreadId: threadId,
+    onChange() {},
+  });
+  t.after(() => client.close());
+  client.start();
+  await until(() => client.state.connection === "connected");
+  await until(() => client.state.requests.some(request => request.id === 71));
+  assert.deepEqual(client.state.requests.map(request => request.id), [71]);
+  assert.equal(client.state.daemonDrain.id, "saved");
+  assert.equal(peer.messages.filter(message => message.method === "initialize").length, 0);
+  assert.equal(peer.messages.filter(message => message.method === "initialized").length, 1);
+});
 
 const projectRow = (n, time = n, fields = {}) =>
   row(`00000000-0000-4000-8000-${String(n).padStart(12, "0")}`, time, {
@@ -317,6 +353,7 @@ test("network recovery starts one attempt and retains the timer if that attempt 
   const peers = [];
   let fail = false, attempts = 0;
   const client = createAgentClient({
+    handshake,
     connect() {
       attempts++;
       if (fail) throw new Error("Connection unavailable");
@@ -2809,6 +2846,7 @@ test("a direct session paints history before its background catalog, unless the 
       return true;
     });
     const client = createAgentClient({
+    handshake,
       connect: () => peer, onChange() {},
       scheduleHistory(read) { afterPaint = read; },
     });
