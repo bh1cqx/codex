@@ -13865,6 +13865,96 @@ test("main and side use separate snapshots, writers and pending requests", async
   assert.deepEqual(client.state.sideChats, []);
 });
 
+test("a warm saved side resumes on the selected socket before releasing its parent", async t => {
+  const fallback = sideResponses();
+  let offered;
+  const {client,peer} = await fixture(t,(p,q) => {
+    if (q.method === "initialize") p.respond(q,{userAgent:"codex/0.181.0",webSideResume:true});
+    else if (q.method === "web/sideConversation/resume") offered=q;
+    else return fallback(p,q);
+    return true;
+  });
+  await client.openThread(sideParent);
+  const start=peer.messages.length;
+  const opening=client.openSideChat(sideChild);
+  await until(() => offered);
+  assert.deepEqual(offered.params,{threadId:sideParent,sideThreadId:sideChild,projectItems:true});
+  assert.equal(client.state.selectedId,sideParent);
+  assert(!peer.messages.slice(start).some(q=>q.method==="thread/unsubscribe"));
+  peer.notify("web/sideConversation/attaching",{requestId:offered.id,threadId:sideParent,sideThreadId:sideChild});
+  const child=row(sideChild,2,{attachedToThreadId:sideParent,canAcceptDirectInput:true});
+  peer.respond(offered,{thread:child,initialTurnsPage:page([{id:"fresh",status:"inProgress",items:[]}])});
+  peer.notify("item/agentMessage/delta",{threadId:sideChild,turnId:"fresh",itemId:"reply",delta:"live side reply"});
+  assert.equal(await opening,sideChild);
+  assert.equal(client.state.selectedId,sideChild);
+  assert.equal(client.state.mainId,sideParent);
+  assert.equal(client.state.thread.canAcceptDirectInput,true);
+  assert.equal(client.state.turns[0].items[0].text,"live side reply");
+  assert(!peer.messages.slice(start).some(q=>q.method==="thread/resume" || q.method==="web/sideConversation/open"));
+  assert.deepEqual(peer.messages.slice(start).filter(q=>q.method==="thread/unsubscribe").map(q=>q.params.threadId),[sideParent]);
+  await client.openMain();
+  offered=null;
+  const back=peer.messages.length;
+  const fromHistory=client.openThread(sideParent,sideChild);
+  await until(()=>offered);
+  peer.notify("web/sideConversation/attaching",{requestId:offered.id,threadId:sideParent,sideThreadId:sideChild});
+  peer.respond(offered,{thread:child,initialTurnsPage:page()});
+  await fromHistory;
+  assert.equal(client.state.selectedId,sideChild);
+  assert(!peer.messages.slice(back).some(q=>q.method==="thread/resume" && q.params.threadId===sideParent));
+});
+
+test("a rejected warm side never reads an unverified transcript or releases the parent", async t => {
+  const fallback=sideResponses();
+  let offered;
+  const {client,peer}=await fixture(t,(p,q)=>{
+    if(q.method==="initialize") p.respond(q,{userAgent:"codex/0.181.0",webSideResume:true});
+    else if(q.method==="web/sideConversation/resume") offered=q;
+    else return fallback(p,q);
+    return true;
+  });
+  await client.openThread(sideParent);
+  const start=peer.messages.length;
+  const opening=client.openSideChat(sideChild);
+  await until(()=>offered);
+  peer.receive({id:offered.id,error:{message:"This side conversation is no longer available."}});
+  await assert.rejects(opening,/no longer available/);
+  assert.equal(client.state.selectedId,sideParent);
+  assert.equal(client.state.thread?.canAcceptDirectInput,true);
+  assert(!peer.messages.slice(start).some(q=>q.method==="thread/unsubscribe" ||
+    q.params?.threadId===sideChild && ["thread/read","thread/turns/list","thread/resume"].includes(q.method)));
+});
+
+test("a verified side with an external writer stays readable, and a late open cannot replace another selection", async t => {
+  const fallback=sideResponses();
+  let offered;
+  const {client,peer}=await fixture(t,(p,q)=>{
+    if (q.method==="initialize") p.respond(q,{userAgent:"codex/0.181.0",webSideResume:true});
+    else if (q.method==="web/sideConversation/resume") offered=q;
+    else if (q.method==="thread/turns/list" && q.params.threadId===sideChild) p.respond(q,page());
+    else return fallback(p,q);
+    return true;
+  });
+  await client.openThread(sideParent);
+  const opening=client.openSideChat(sideChild);
+  await until(()=>offered);
+  const signal=()=>peer.notify("web/sideConversation/attaching",{requestId:offered.id,threadId:sideParent,sideThreadId:sideChild});
+  signal();
+  peer.receive({id:offered.id,error:{code:-32600,message:`thread ${sideChild} already has an active writer`}});
+  assert.equal(await opening,sideChild);
+  assert.equal(client.state.thread.canAcceptDirectInput,false);
+  assert.match(client.state.error,/read-only/);
+  await client.openMain();
+  offered=null;
+  const changing=client.openSideChat(sideChild);
+  await until(()=>offered);
+  await client.openThread(otherMain);
+  signal();
+  peer.respond(offered,{thread:row(sideChild,2,{attachedToThreadId:sideParent}),initialTurnsPage:page()});
+  await assert.rejects(changing,/selection changed/);
+  assert.equal(client.state.thread.id,otherMain);
+});
+
 test("a saved side link checks membership while the main attaches and reuses only a confirmed match", async t => {
   for (const match of [true, false]) {
     let verify, resume, switched = false;
