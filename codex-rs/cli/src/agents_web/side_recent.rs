@@ -26,7 +26,7 @@ pub(super) const WATCH_TTL: std::time::Duration = std::time::Duration::from_secs
 
 pub(super) struct Lookup {
     pub(super) id: super::RequestId,
-    pub(super) requested: HashSet<ThreadId>,
+    pub(super) scope: Scope,
     pub(super) changed: HashSet<ThreadId>,
     pub(super) result: futures::future::BoxFuture<'static, anyhow::Result<Page>>,
 }
@@ -59,14 +59,31 @@ pub(super) fn changed(parent: ThreadId) -> String {
     json!({"method":"web/sideConversation/changed","params":{"threadId":parent}}).to_string()
 }
 
-pub(super) fn parents(params: Option<&Value>) -> Option<Vec<ThreadId>> {
+pub(super) enum Scope {
+    Parents(Vec<ThreadId>),
+    Active(ThreadId),
+}
+
+impl Scope {
+    pub(super) fn requests(&self, parent: &ThreadId) -> bool {
+        matches!(self, Self::Parents(parents) if parents.contains(parent))
+    }
+}
+
+pub(super) fn scope(params: Option<&Value>) -> Option<Scope> {
     let fields = params?.as_object()?;
+    if fields.len() != 1 {
+        return None;
+    }
+    if let Some(child) = fields.get("activeThreadId") {
+        return id(child).map(Scope::Active);
+    }
     let values = fields.get("threadIds")?.as_array()?;
-    if fields.len() != 1 || values.is_empty() || values.len() > MAX_IDS {
+    if values.is_empty() || values.len() > MAX_IDS {
         return None;
     }
     let ids: Vec<_> = values.iter().map(id).collect::<Option<_>>()?;
-    (ids.iter().collect::<HashSet<_>>().len() == ids.len()).then_some(ids)
+    (ids.iter().collect::<HashSet<_>>().len() == ids.len()).then_some(Scope::Parents(ids))
 }
 
 async fn saved_parents(
@@ -412,10 +429,35 @@ async fn saved_recent(
     Ok(kept.into_values().flatten().collect())
 }
 
+/// The metadata read is only a routing hint. Both account-scoped lists and the
+/// saved checkpoint still have to agree before any child reaches the browser.
+async fn active_parent(
+    peer: &mut DaemonRpc,
+    child: ThreadId,
+    watched: &[ThreadId],
+) -> Option<ThreadId> {
+    let reply = peer
+        .call(
+            "thread/read",
+            json!({"threadId":child,"includeTurns":false}),
+        )
+        .await
+        .ok()?;
+    let row = &reply["thread"];
+    let parent = id(&row["attachedToThreadId"])?;
+    (id(&row["id"]) == Some(child)
+        && row["threadSource"] == side::SOURCE
+        && row["ephemeral"] == false
+        && parent != child
+        && watched.contains(&parent))
+    .then_some(parent)
+}
+
 pub(super) async fn list(
     socket: &Path,
     home: &Path,
-    requested: Vec<ThreadId>,
+    mut requested: Vec<ThreadId>,
+    active: Option<ThreadId>,
     temporary: Option<Chat>,
 ) -> anyhow::Result<Page> {
     let (mut peer, info) =
@@ -427,9 +469,26 @@ pub(super) async fn list(
                 .is_some_and(|path| Path::new(path) == home),
         "Session home changed"
     );
+    if let Some(child) = active {
+        let Some(parent) = active_parent(&mut peer, child, &requested).await else {
+            return Ok(Page {
+                owners: vec![],
+                chats: vec![],
+            });
+        };
+        requested = vec![parent];
+    }
     let since = chrono::Utc::now().timestamp() - RECENT_SECONDS;
     let owners = saved_parents(&mut peer, &requested).await?;
     let kept = saved_recent(&mut peer, home, &owners, since).await?;
+    if let Some(child) = active
+        && !kept.iter().any(|row| row.chat.id == child)
+    {
+        return Ok(Page {
+            owners: vec![],
+            chats: vec![],
+        });
+    }
     let named = kept
         .iter()
         .filter(|s| s.row["name"].is_string())
