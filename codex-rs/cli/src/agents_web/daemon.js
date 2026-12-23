@@ -833,6 +833,21 @@ function version(thread) {
   return `${thread.updatedAt}/${recency(thread)}/${thread.status.type}/${canAcceptCatalogInput(thread)}`;
 }
 
+// Refreshes combine plain RPC records with symbol-keyed activity and creation order.
+function sameCatalogData(left, right) {
+  if (Object.is(left, right)) return true;
+  if (!left || !right || typeof left !== "object" || typeof right !== "object" ||
+      Array.isArray(left) !== Array.isArray(right)) return false;
+  const keys = Reflect.ownKeys(left);
+  return keys.length === Reflect.ownKeys(right).length &&
+    keys.every(key => Object.hasOwn(right, key) && sameCatalogData(left[key], right[key]));
+}
+
+function sameCatalogIds(left, right) {
+  return left === right || (left != null && right != null && left.size === right.size &&
+    [...left].every(id => right.has(id)));
+}
+
 function questionTitlesChanged(before, after) {
   return (
     before !== after &&
@@ -7003,7 +7018,6 @@ export function createAgentClient({
     ])
       .then(async ([pages, loaded, sharedRows, schedules]) => {
         if (!currentListing()) return;
-        state.wakes = schedules.wakes ?? {};
         const stored = new Map(
           pages.flatMap((page) => page.rows.map((row) => [row.id, row])),
         );
@@ -7162,6 +7176,7 @@ export function createAgentClient({
           if (patch.isPinned === false) pinnedIds.delete(id);
           if (patch.isPinned === true) pinnedIds.add(id);
         }
+        const previousSharedPins = sharedPinIds;
         if (batch.pinRevision === pinRevision) {
           pinOrder = [...pinnedIds];
           sharedPinIds = sharedRows ? shared : null;
@@ -7255,13 +7270,23 @@ export function createAgentClient({
         for (const page of filterPage.directoryPages.values())
           for (const id of page.rows.keys()) listed.add(id);
         for (const id of batch.archived) listed.delete(id);
+        const previousMembership = confirmedCatalogIds;
         confirmedCatalogIds = listed;
         catalogPeer = peer;
         state.catalogStatus = "ready";
-        replaceCatalogRows(
-          mergeCatalogSearchRows(rows, state.threads, pinnedIds),
-          batch.previous,
-        );
+        const now = Date.now();
+        const wakes = Object.fromEntries(Object.entries(schedules.wakes ?? {}).filter(([, wake]) => wake?.atMs > now));
+        if (!sameCatalogData(state.wakes, wakes)) {
+          state.wakes = wakes;
+          state.catalogMetadataRevision++;
+        }
+        const ordered = mergeCatalogSearchRows(rows, state.threads, pinnedIds);
+        // Polling advances elapsed labels even when the daemon returns the same active tool.
+        const unchanged = recentOnly && sameCatalogIds(previousMembership, listed) &&
+          sameCatalogIds(previousSharedPins, sharedPinIds) &&
+          !ordered.some(row => row.status.type === "active" && row.latestTurn?.status === "inProgress" && row.latestTurn.startedAt) &&
+          sameCatalogData(state.threads, ordered);
+        if (!unchanged) replaceCatalogRows(ordered, batch.previous);
         const parent = rows.get(state.mainId);
         if (state.mainThread && parent && state.selectedId !== state.mainId)
           state.mainThread = { ...state.mainThread, ...parent };
