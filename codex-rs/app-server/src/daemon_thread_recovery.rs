@@ -28,6 +28,40 @@ pub(crate) async fn snapshot(
     result_rx.await.map_err(io::Error::other)?
 }
 
+/// Older successors discover queued cold roots through the same snapshot as loaded roots.
+pub(crate) async fn finish_queue_handoff(
+    path: PathBuf,
+    processor: std::sync::Arc<crate::message_processor::MessageProcessor>,
+) {
+    let queued = processor.queued_drain_roots().await;
+    if queued.is_empty() {
+        return;
+    }
+    // A second signal can still force exit without joining a blocked filesystem operation.
+    let (sender, receiver) = tokio::sync::oneshot::channel();
+    let job = std::thread::Builder::new()
+        .name("daemon-queue-snapshot".into())
+        .spawn(move || {
+            let result = (|| {
+                let mut snapshot = daemon_recovery::read_snapshot(&path)?;
+                let previous = snapshot.loaded.len();
+                snapshot.loaded.extend(queued);
+                if previous != snapshot.loaded.len() {
+                    daemon_recovery::write_snapshot(&path, &snapshot)?;
+                }
+                Ok::<_, io::Error>(())
+            })();
+            let _ = sender.send(result);
+        });
+    let result = match job {
+        Ok(_) => receiver.await.map_err(io::Error::other).and_then(|r| r),
+        Err(err) => Err(err),
+    };
+    if let Err(err) = result {
+        tracing::warn!(%err, "failed to include queued threads in the shutdown snapshot");
+    }
+}
+
 /// Consume the handoff before serving requests, then restore runtimes in the background.
 pub(crate) async fn start_recovery(
     path: PathBuf,
