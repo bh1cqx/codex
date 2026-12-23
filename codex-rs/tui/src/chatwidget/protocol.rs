@@ -813,7 +813,13 @@ impl ChatWidget {
                         .file_environment(key.clone())
                         .get_or_init(|| environment);
                 }
-                self.transcript.agent_message_phase = phase.map(|phase| (key.clone(), phase));
+                if let Some(phase) = phase {
+                    self.transcript
+                        .agent_message_phases
+                        .insert(key.clone(), phase);
+                } else {
+                    self.transcript.agent_message_phases.remove(&key);
+                }
                 // A tool can interrupt this item and cause a second start before completion.
                 if !text.is_empty()
                     && self.transcript.active_streamed_agent_message.as_ref() != Some(&key)
