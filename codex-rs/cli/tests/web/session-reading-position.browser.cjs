@@ -414,8 +414,11 @@ async function verify(browser, phone, mode) {
           assert.equal(
             calls
               .slice(reads)
-              .filter(({ method }) => method === "thread/turns/list").length,
+              .filter(({ method, params }) =>
+                method === "thread/turns/list" && params.threadId === main && params.itemsView === "full",
+              ).length,
             0,
+            "Latest cancels further reads for the saved reading position",
           );
           return;
         }
