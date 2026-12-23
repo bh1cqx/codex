@@ -572,6 +572,15 @@ impl TurnContext {
         }
     }
 
+    pub(super) fn has_turn_grants(&self) -> bool {
+        let grants = self
+            .turn_grants
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        grants.strict_auto_review_enabled
+            || !grants.granted_permissions_by_environment_id.is_empty()
+    }
+
     /// Returns current session and turn grants for this environment.
     #[expect(
         clippy::expect_used,
