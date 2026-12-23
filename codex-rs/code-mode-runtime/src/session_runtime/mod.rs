@@ -140,6 +140,11 @@ impl SessionRuntime {
             .map_err(|error| actor_error(cell_id, error))
     }
 
+    pub(crate) async fn may_release(&self) -> bool {
+        // A cell commits store() writes before removing itself from the cell map.
+        self.inner.cells.lock().await.is_empty() && self.inner.stored_values.lock().await.is_empty()
+    }
+
     pub(crate) async fn shutdown(&self) -> Result<(), Error> {
         self.begin_shutdown();
         // Taking the registry lock ensures every cell that passed the shutdown
