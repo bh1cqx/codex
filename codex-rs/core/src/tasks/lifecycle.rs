@@ -68,7 +68,13 @@ impl Session {
                 cause
             }
         };
-        if self.input_queue.has_trigger_turn_mailbox_items() {
+        if self
+            .services
+            .thread_extension_data
+            .get::<crate::PendingDaemonContinuation>()
+            .is_some()
+            || self.input_queue.has_trigger_turn_mailbox_items()
+        {
             return;
         }
 

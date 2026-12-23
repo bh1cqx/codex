@@ -447,6 +447,28 @@ impl CodeModeHost for GrpcCodeModeHost {
         )
     }
 
+    fn get_session_retention<'a, 'async_trait>(
+        &'a self,
+        request: Request<proto::GetSessionRetentionRequest>,
+    ) -> GrpcFuture<'async_trait, proto::GetSessionRetentionResponse>
+    where
+        'a: 'async_trait,
+        Self: 'async_trait,
+    {
+        Box::pin(async move {
+            let _permit = self.state.request_permit()?;
+            let session = self.state.session(&request.get_ref().session_id)?;
+            let may_release = session
+                .runtime
+                .may_release()
+                .await
+                .map_err(Status::internal)?;
+            Ok(Response::new(proto::GetSessionRetentionResponse {
+                may_release,
+            }))
+        })
+    }
+
     fn close_session<'a, 'async_trait>(
         &'a self,
         request: Request<proto::CloseSessionRequest>,

@@ -67,33 +67,10 @@ impl ThreadManagerState {
         }
         // Check under the residency gate, after turn admission has stopped. A hook
         // publishes its result before exiting, so check the producer before the queue.
-        if policy == ThreadEvictionPolicy::PreserveSessionState {
-            let session = &thread.session;
-            let paused = *session
-                .services
-                .elicitations
-                .tool_results
-                .subscribe()
-                .borrow();
-            if paused
-                || session.services.code_mode_service.has_executed()
-                || !session
-                    .services
-                    .network_approval
-                    .can_discard_session_policy()
-                || !session.services.tool_approvals.lock().await.is_empty()
-                || !session
-                    .services
-                    .granted_permissions_by_environment_id
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .is_empty()
-                || session.services.unified_exec_manager.has_processes().await
-                || session.hooks().has_pending_async_tasks()
-                || !session.async_hook_results.is_empty()
-            {
-                return Ok(ThreadEvictionOutcome::Busy);
-            }
+        if policy == ThreadEvictionPolicy::PreserveSessionState
+            && thread.session.has_state_requiring_resident_runtime().await
+        {
+            return Ok(ThreadEvictionOutcome::Busy);
         }
         let manager = Arc::clone(self);
         let teardown = membership

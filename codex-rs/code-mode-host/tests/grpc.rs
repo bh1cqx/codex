@@ -331,12 +331,14 @@ async fn tcp_session_persists_values_and_forwards_tools_notifications_and_closur
         .await
         .map_err(anyhow::Error::msg)?;
 
+    assert!(session.may_release().await.map_err(anyhow::Error::msg)?);
     let actual = execute(
         &session,
         request(r#"store("key", "persisted");"#),
         first_delegate.clone(),
     )
     .await?;
+    assert!(!session.may_release().await.map_err(anyhow::Error::msg)?);
     assert_eq!(
         actual,
         RuntimeResponse::Result {
