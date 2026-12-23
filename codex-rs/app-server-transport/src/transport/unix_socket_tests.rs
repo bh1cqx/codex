@@ -219,6 +219,7 @@ async fn force_restart_requires_the_observed_drain_on_a_managed_socket() -> anyh
     use crate::daemon_drain::DrainState;
     use crate::daemon_drain::ForceRestart;
     use crate::daemon_drain::PATH;
+    use crate::daemon_drain::PROGRESS_HEADER;
     use crate::daemon_drain::PROTOCOL;
     use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 
@@ -235,18 +236,26 @@ async fn force_restart_requires_the_observed_drain_on_a_managed_socket() -> anyh
         WebSocketCompression::Plain,
     )
     .await?;
-    let connect = || async {
-        let mut request = format!("ws://localhost{PATH}")
-            .into_client_request()
-            .expect("request");
-        request.headers_mut().insert(
-            "sec-websocket-protocol",
-            PROTOCOL.parse().expect("protocol"),
-        );
-        let socket = connect_to_socket(path.as_path()).await.expect("connect");
-        client_async(request, socket).await.expect("upgrade").0
+    let connect = |progress: bool| {
+        let path = &path;
+        async move {
+            let mut request = format!("ws://localhost{PATH}")
+                .into_client_request()
+                .expect("request");
+            request.headers_mut().insert(
+                "sec-websocket-protocol",
+                PROTOCOL.parse().expect("protocol"),
+            );
+            if progress {
+                request
+                    .headers_mut()
+                    .insert(PROGRESS_HEADER, "1".parse().expect("header"));
+            }
+            let socket = connect_to_socket(path.as_path()).await.expect("connect");
+            client_async(request, socket).await.expect("upgrade").0
+        }
     };
-    let mut observer = connect().await;
+    let mut observer = connect(true).await;
     let read = |msg: WebSocketMessage| -> anyhow::Result<DrainState> {
         Ok(serde_json::from_str(msg.to_text()?)?)
     };
@@ -254,14 +263,34 @@ async fn force_restart_requires_the_observed_drain_on_a_managed_socket() -> anyh
         read(observer.next().await.expect("initial status")?)?,
         DrainState::default()
     );
-    control.begin();
+    control.set_running_turns(3);
+    control.begin(2);
     let active = read(observer.next().await.expect("drain started")?)?;
     assert!(active.draining && active.can_force);
+    assert_eq!(active.running_turns, Some(2));
+    assert!(active.started_at.is_some());
     let id = active.drain_id.expect("current drain id");
-    control.begin();
-    for (drain_id, expected) in [(uuid::Uuid::nil(), false), (id, true)] {
-        let mut command = connect().await;
-        assert_eq!(read(command.next().await.expect("current state")?)?, active);
+    control.begin(3);
+    let mut reconnected = connect(true).await;
+    assert_eq!(
+        read(reconnected.next().await.expect("same drain")?)?,
+        active
+    );
+    for (remaining, drain_id, expected) in [(1, uuid::Uuid::nil(), false), (0, id, true)] {
+        let mut command = connect(false).await;
+        let legacy = command.next().await.expect("current state")?;
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(legacy.to_text()?)?,
+            serde_json::json!({"draining":true,"drainId":id,"canForce":true})
+        );
+        control.set_running_turns(remaining);
+        assert_eq!(
+            read(observer.next().await.expect("progress")?)?,
+            DrainState {
+                running_turns: Some(remaining),
+                ..active
+            }
+        );
         command
             .send(WebSocketMessage::text(serde_json::to_string(
                 &ForceRestart { drain_id },
