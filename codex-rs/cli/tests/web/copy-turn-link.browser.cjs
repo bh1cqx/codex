@@ -16,7 +16,7 @@ const makeUrl = (turn, sideId) => {
   return url;
 };
 
-function backend({ holdHeaders, temporary, longReplies = false, running } = {}) {
+function backend({ holdHeaders, locate = false, temporary, longReplies = false, running } = {}) {
   const records = [main, side, other].map((id) => ({
     id,
     name: "Field report",
@@ -102,7 +102,7 @@ function backend({ holdHeaders, temporary, longReplies = false, running } = {}) 
     setup: fixture([], ({ peer, id, method, params }) => {
       calls.push({ method, params });
       const send = (result) => peer.send(JSON.stringify({ id, result }));
-      if (method === "initialize") send({ userAgent: "codex/0.174.0" });
+      if (method === "initialize") send({ userAgent: "codex/0.174.0", webTurnLocation: locate });
       else if (method === "thread/list")
         send({
           data:
@@ -127,6 +127,9 @@ function backend({ holdHeaders, temporary, longReplies = false, running } = {}) 
             params.initialTurnsPage || { itemsView: "full", limit: 8 },
           ),
         });
+      } else if (method === "thread/turns/locate") {
+        const index = all.indexOf(params.turnId);
+        send({ turnCursor: index < 0 ? null : "offset/" + index });
       } else if (method === "thread/turns/list") {
         const reply = () => send(pageOfTurns(params.threadId, params));
         if (
@@ -276,7 +279,7 @@ async function run(browser, { phone, sideId } = {}) {
       sideId ? ["side", "thread"] : ["thread"],
     );
     const fresh = await context.newPage();
-    const second = backend();
+    const second = backend({ locate: !sideId });
     await second.setup(fresh);
     await fresh.goto(origin + "/#token=fixture");
     const query = fresh.locator("#query");
@@ -289,13 +292,19 @@ async function run(browser, { phone, sideId } = {}) {
     await act(result, phone);
     await focused(fresh, target, recent);
     const bookmarked = makeUrl(older, sideId);
+    second.calls.length = 0;
     await fresh.goto(bookmarked.href);
     await focused(fresh, target, older);
     const fetches = second.calls.filter(
       ({ method, params }) =>
         method === "thread/turns/list" && params.threadId === target,
     );
-    assert(fetches.some(({ params }) => params.itemsView === "notLoaded"));
+    if (sideId) assert(fetches.some(({ params }) => params.itemsView === "notLoaded"));
+    else {
+      assert(second.calls.some(({ method, params }) =>
+        method === "thread/turns/locate" && params.threadId === target && params.turnId === older));
+      assert(!fetches.some(({ params }) => params.itemsView === "notLoaded" && params.cursor && params.limit === 32), JSON.stringify(fetches.map(q => q.params)));
+    }
     assert(
       fetches.some(
         ({ params }) => params.itemsView === "full" && params.limit === 1,
