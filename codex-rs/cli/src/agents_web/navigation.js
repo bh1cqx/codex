@@ -3090,6 +3090,7 @@ export function installNavigator({
   isRenderedSession,
   canShowOutline,
   catalogQueryText,
+  catalogQueryTargetsSessions,
   selectedDirectory,
   directoryPathText,
   headerHasOutline,
@@ -6852,6 +6853,8 @@ export function installNavigator({
     if (fromQuery && (paging || event.key === "End")) return;
     const list = byId("session-list");
     const sessions = ".session-entry:not([hidden]) .session-row";
+    const queryControl = catalogQueryTargetsSessions() ? ".session-row" : "[data-query-result]";
+    const queryResult = `${queryControl}:enabled:not([hidden] *, [inert] *)`;
     const foldedGroups = '.group-toggle[aria-expanded="false"]';
     const lookup = byId("catalog-lookup");
     if (event.key === "Enter") {
@@ -6861,7 +6864,7 @@ export function installNavigator({
       }
       if (!fromQuery || !event.target.value.trim()) return;
       event.preventDefault();
-      const first = list.querySelector(sessions);
+      const first = list.querySelector(queryResult);
       const exactId = exactSessionId(event.target.value);
       const drafts = byId("filters").querySelector(
         '[data-filter="drafts"][aria-pressed="true"]',
@@ -6893,8 +6896,7 @@ export function installNavigator({
       const group = list.querySelector(foldedGroups);
       if (group) {
         group.click();
-        const firstId = group.getAttribute("aria-controls").split(" ", 1)[0];
-        byId(firstId)?.querySelector(".session-row")?.focus();
+        list.querySelector(queryResult)?.focus();
       } else if (!selectedDirectory() && !byId("search-all-sessions").disabled)
         byId("search-all-sessions").click();
       else if (!lookup.hidden && !drafts) lookup.click();
@@ -6902,7 +6904,7 @@ export function installNavigator({
     }
     let rows = [
       ...list.querySelectorAll(
-        fromQuery ? sessions : `.group-toggle, ${sessions}, .session-entry:not([hidden]) > .catalog-side-chats button:enabled`,
+        fromQuery ? queryResult : `.group-toggle, ${sessions}, .session-entry:not([hidden]) > .catalog-side-chats button:enabled`,
       ),
     ];
     if (fromQuery && !rows.length) {
