@@ -191,6 +191,112 @@ async fn managed_restart_resumes_loaded_threads_and_goal_without_client() -> Res
 }
 
 #[tokio::test]
+async fn managed_restart_starts_only_drain_time_queues() -> Result<()> {
+    let home = TempDir::new()?;
+    let (finish_guard, guard) = oneshot::channel();
+    let (finish_delivery, delivery) = oneshot::channel();
+    let (mock, _completions) = start_streaming_sse_server(vec![
+        vec![stream_chunk(Some(guard), "Guard done")?],
+        vec![stream_chunk(Some(delivery), "Queue delivered")?],
+    ])
+    .await;
+    create_config_toml(home.path(), mock.uri(), "never")?;
+    let socket = home.path().join("control/server.sock");
+    let snapshot = daemon_recovery_file_path(home.path());
+    let caps = || InitializeCapabilities {
+        experimental_api: true,
+        ..Default::default()
+    };
+    let mut first = spawn_server(home.path(), &socket)?;
+    let mut client = connect_daemon_client(&socket, caps()).await?;
+    let target = start_thread(&mut client, 2, json!({})).await?.thread.id;
+    let ordinary = start_thread(&mut client, 3, json!({})).await?.thread.id;
+    request_shutdown(&first, &socket).await?;
+    wait_success(&mut first).await?;
+    drop(client);
+    // This generation starts with both saved roots unloaded.
+    std::fs::remove_file(&snapshot)?;
+    let mut draining = spawn_server(home.path(), &socket)?;
+    let mut client = connect_daemon_client(&socket, caps()).await?;
+    let add = |thread: &str| {
+        json!({"threadId":thread, "clientUserMessageId":"stable",
+        "input":[{"type":"text","text":"queued from a saved conversation"}],
+        "responsesapiClientMetadata":{"client_type":"queue-test"}})
+    };
+    request(&mut client, 2, "thread/queue/add", add(&ordinary)).await?;
+    let guard = start_thread(&mut client, 3, json!({})).await?.thread.id;
+    start_turn(&mut client, 4, &guard).await?;
+    wait_for_requests(&mock, 1).await?;
+    request_shutdown(&draining, &socket).await?;
+    // The initial snapshot is deliberately captured before the queue addition.
+    timeout(DEFAULT_READ_TIMEOUT, async {
+        while !snapshot.exists() {
+            sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await?;
+    assert!(!daemon_recovery::read_candidates(&snapshot)?.contains(&target));
+    let lease = std::sync::Arc::new(codex_rollout::WriterLockCoordinator::new(home.path()))
+        .acquire(codex_protocol::ThreadId::from_string(&target)?)?;
+    let conflict = request(&mut client, 5, "thread/queue/add", add(&target))
+        .await
+        .unwrap_err();
+    assert!(
+        conflict
+            .to_string()
+            .contains("already has an active writer"),
+        "{conflict}"
+    );
+    drop(lease);
+    let queued = request(&mut client, 6, "thread/queue/add", add(&target)).await?;
+    assert_eq!(
+        request(&mut client, 7, "thread/queue/add", add(&target)).await?,
+        queued
+    );
+    assert_eq!(queued["queuedSubmission"]["clientUserMessageId"], "stable");
+    assert_eq!(
+        queued["queuedSubmission"]["responsesapiClientMetadata"]["client_type"],
+        "queue-test"
+    );
+    drop(client);
+    finish_guard.send(()).expect("guard response");
+    wait_success(&mut draining).await?;
+    assert_eq!(mock.requests().await.len(), 1);
+    let candidates = daemon_recovery::read_candidates(&snapshot)?;
+    assert!(candidates.contains(&target));
+    assert!(!candidates.contains(&ordinary));
+    // A current successor also discovers a committed drain submission if the old daemon
+    // exits before its final snapshot is published.
+    std::fs::remove_file(&snapshot)?;
+    let mut successor = spawn_server(home.path(), &socket)?;
+    wait_for_requests(&mock, 2).await?;
+    let body: serde_json::Value = serde_json::from_slice(&mock.requests().await[1])?;
+    assert!(
+        body["input"]
+            .to_string()
+            .contains("queued from a saved conversation")
+    );
+    let mut client = connect_daemon_client(&socket, caps()).await?;
+    let loaded = request(&mut client, 2, "thread/loaded/list", json!({})).await?;
+    let loaded = loaded["data"].as_array().context("loaded roots")?;
+    assert!(loaded.contains(&json!(target)));
+    assert!(!loaded.contains(&json!(ordinary)));
+    let remaining = request(
+        &mut client,
+        3,
+        "thread/queue/list",
+        json!({"threadId":ordinary}),
+    )
+    .await?;
+    assert_eq!(remaining["data"].as_array().context("queue")?.len(), 1);
+    request_shutdown(&successor, &socket).await?;
+    finish_delivery.send(()).expect("queued response");
+    wait_success(&mut successor).await?;
+    assert_eq!(mock.requests().await.len(), 2);
+    Ok(())
+}
+
+#[tokio::test]
 async fn managed_force_shutdown_exits_with_active_work() -> Result<()> {
     let home = TempDir::new()?;
     let (_release_response, response_gate) = oneshot::channel();

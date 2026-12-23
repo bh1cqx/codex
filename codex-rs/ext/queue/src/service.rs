@@ -48,6 +48,7 @@ pub struct EnqueueRequest {
     input: TurnInput,
     responsesapi_client_metadata: Option<HashMap<String, String>>,
     client_turn_id: Option<String>,
+    resume_after_drain: bool,
 }
 
 impl EnqueueRequest {
@@ -57,7 +58,14 @@ impl EnqueueRequest {
             input,
             responsesapi_client_metadata: None,
             client_turn_id: None,
+            resume_after_drain: false,
         }
+    }
+
+    /// Resume the persisted thread on managed daemon startup while this submission remains queued.
+    pub fn with_drain_recovery(mut self) -> Self {
+        self.resume_after_drain = true;
+        self
     }
 
     /// Carries Responses client metadata through to the turn started by this message.
@@ -340,6 +348,7 @@ impl QueuedItemService {
             input,
             responsesapi_client_metadata,
             client_turn_id,
+            resume_after_drain,
         } = request;
         // Unloaded threads have no live account to bind. Never infer a choice at dispatch.
         let daybreak = if let Some(manager) = self.thread_manager.upgrade()
@@ -358,7 +367,21 @@ impl QueuedItemService {
         )?;
         let item = {
             let _dispatch_guard = self.dispatch_guard(thread_id).await;
-            let item = QueuedItem::try_from(self.queue.enqueue(thread_id, payload).await?)?;
+            let stored = if resume_after_drain {
+                let TurnInput::UserInput {
+                    client_id: Some(client_id),
+                    ..
+                } = &input
+                else {
+                    return Err(QueueServiceError::InvalidInput);
+                };
+                self.queue
+                    .enqueue_during_drain(thread_id, client_id.clone(), payload)
+                    .await?
+            } else {
+                self.queue.enqueue(thread_id, payload).await?
+            };
+            let item = QueuedItem::try_from(stored)?;
             self.emit_changed(thread_id);
             item
         };
