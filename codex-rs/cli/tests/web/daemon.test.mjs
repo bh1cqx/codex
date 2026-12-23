@@ -4,6 +4,7 @@ import test from "node:test";
 import {
   activityOrder,
   checkpointPrompt,
+  continuedReply,
   catalogOperationLabel,
   createAgentClient,
   earlyStreamClose,
@@ -12729,6 +12730,47 @@ function sideResponses({
     return true;
   };
 }
+
+test("coalesced reply appends belong to one uninterrupted live item in one session", async (t) => {
+  const { client, peer } = await fixture(t, (p, q) => {
+    if (q.method !== "thread/resume") return false;
+    const id = q.params.threadId;
+    p.respond(q, {
+      thread: row(id, 1, { status: { type: "active" } }),
+      initialTurnsPage: page([turn("current", [assistant("earlier", "First."), assistant("reply", "Next.")], "inProgress")]),
+    });
+    return true;
+  });
+  const notify = (method, params) =>
+    peer.notify(method, { threadId: client.state.selectedId, turnId: "current", ...params });
+  const append = (itemId) => {
+    notify("item/agentMessage/delta", { itemId, delta: " More." });
+    return client.state.turns;
+  };
+  await client.openThread("one");
+  const initial = client.state.turns;
+  const first = append("reply");
+  const second = append("reply");
+  assert(continuedReply(initial, second));
+  assert(continuedReply(first, second));
+  assert(!continuedReply(second, second));
+  const parallel = append("earlier");
+  assert(!continuedReply(second, parallel));
+  const next = append("reply");
+  assert(continuedReply(parallel, next));
+  assert(!continuedReply(second, next));
+  notify("item/completed", { item: assistant("reply", "Final.") });
+  assert(!continuedReply(next, client.state.turns));
+  assert(!continuedReply(next, append("reply")));
+  notify("item/started", { item: { ...assistant("question", "Choose."), questions: [{ title: "Which?" }] } });
+  const question = client.state.turns;
+  assert(!continuedReply(question, append("question")));
+  await client.openThread("two");
+  const other = client.state.turns;
+  const later = append("reply");
+  assert(continuedReply(other, later));
+  assert(!continuedReply(initial, later));
+});
 
 test("response waiting belongs to the live selected turn and only responds to assistant output", async (t) => {
   const { client, peer } = await fixture(t, sideResponses());
