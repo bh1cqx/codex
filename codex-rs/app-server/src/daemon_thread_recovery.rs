@@ -66,7 +66,7 @@ pub(crate) async fn start_recovery(
     path: PathBuf,
     processor: std::sync::Arc<crate::message_processor::MessageProcessor>,
 ) -> tokio::task::JoinHandle<()> {
-    let candidates = tokio::task::spawn_blocking(move || {
+    let mut candidates = tokio::task::spawn_blocking(move || {
         let candidates = daemon_recovery::read_snapshot(&path);
         // Even malformed or temporarily unreadable snapshots belong to this generation only.
         match std::fs::remove_file(&path) {
@@ -82,6 +82,7 @@ pub(crate) async fn start_recovery(
         tracing::warn!(%err, "failed to consume daemon recovery snapshot; checking the durable queue");
         Default::default()
     });
+    processor.reserve_daemon_turns(&mut candidates);
     tokio::spawn(async move {
         processor.restore_daemon_threads(candidates).await;
     })
