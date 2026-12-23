@@ -5666,7 +5666,7 @@ export function installNavigator({
   }
 
   let compositionStartValue;
-  function update(note = "", restoreId, refreshPages = 0, firstMessagePage) {
+  function update(note = "", restoreId, refreshPages = 0, firstMessagePage, { typing = false } = {}) {
     if (compositionStartValue !== undefined) return;
     resultTab?.finish();
     if (archivePreview) closeArchivePreview(false);
@@ -5747,10 +5747,8 @@ export function installNavigator({
       more.hidden = true;
       draw([], messageTurn ? "Searching turn…" : "Searching conversation…");
       if (firstMessagePage) return void findMessages(current, term, null, firstMessagePage);
-      timer = setTimeout(
-        () => findMessages(current, term, null),
-        160,
-      );
+      if (typing) timer = setTimeout(() => findMessages(current, term, null), 160);
+      else void findMessages(current, term, null);
       return;
     }
     if (mode === "archived") {
@@ -6572,7 +6570,8 @@ export function installNavigator({
   input.oninput = (event) => {
     if (compositionStartValue !== undefined || event.isComposing) return;
     if (!searchDirectory && !searchBranch) searchingArchiveMessages = author.value !== "all";
-    update();
+    const typing = !["insertFromPaste", "insertFromDrop", "insertReplacementText"].includes(event.inputType);
+    update("", undefined, 0, undefined, { typing });
   };
   dialog.addEventListener("keydown", (event) => {
     if (isCompositionKey(event) || event.target !== keyboardTarget) return;
