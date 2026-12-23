@@ -859,18 +859,18 @@ impl MessageProcessor {
         self.thread_processor.daemon_recovery_snapshot().await
     }
 
-    pub(crate) async fn queued_drain_roots(&self) -> Vec<String> {
-        let mut roots = Vec::new();
+    pub(crate) async fn recoverable_drain_queue_ids(&self) -> Vec<String> {
+        let mut threads = Vec::new();
         for thread in self.thread_processor.queued_drain_threads().await {
             if self
                 .thread_processor
                 .can_recover_queued_thread(thread)
                 .await
             {
-                roots.push(thread.to_string());
+                threads.push(thread.to_string());
             }
         }
-        roots
+        threads
     }
 
     pub(crate) async fn restore_daemon_threads(
