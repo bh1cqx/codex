@@ -676,7 +676,10 @@ fn side_recent_requests_accept_one_catalog_page_of_distinct_canonical_ids() {
     assert!(request(&mut tab, good.clone()).is_err());
     tab.account_lookup = catalog_membership::AccountLookup::Indexed;
     assert!(
-        matches!(request(&mut tab, good), Ok(Some(BrowserRequest::RecentSides(_, parents, _))) if parents == ids)
+        matches!(request(&mut tab, good), Ok(Some(BrowserRequest::RecentSides(_, side_recent::Scope::Parents(parents), _))) if parents == ids)
+    );
+    assert!(
+        matches!(request(&mut tab, json!({"activeThreadId": ids[0]})), Ok(Some(BrowserRequest::RecentSides(_, side_recent::Scope::Active(id), _))) if id == ids[0])
     );
     let mut overflow = ids.clone();
     overflow.push(ThreadId::new());
@@ -759,7 +762,13 @@ async fn side_recent_ranks_verified_children_and_skips_empty_legacy_parents() ->
     let listener = tokio::net::UnixListener::bind(&socket)?;
     let daemon_home = home.clone();
     let fake = tokio::spawn(async move {
-        for (scalar_only, stale_index) in [(false, false), (true, false), (true, true)] {
+        for (scalar_only, stale_index, hint) in [
+            (false, false, None),
+            (true, false, None),
+            (true, true, None),
+            (false, false, Some(running)),
+            (false, false, Some(hidden)),
+        ] {
             if stale_index {
                 sqlx::query("DELETE FROM threads WHERE attached_thread_parent_id IS NOT NULL")
                     .execute(&pool)
@@ -778,6 +787,11 @@ async fn side_recent_ranks_verified_children_and_skips_empty_legacy_parents() ->
                         json!({"userAgent":"codex/0.180.0","codexHome":daemon_home})
                     }
                     Some("initialized") => continue,
+                    Some("thread/read") => {
+                        let child = hint.context("unexpected read")?;
+                        assert_eq!(*p, json!({"threadId":child,"includeTurns":false}));
+                        json!({"thread":{"id":child,"threadSource":SOURCE,"attachedToThreadId":parent,"ephemeral":false}})
+                    }
                     Some("thread/loaded/list") => {
                         loaded_lists += 1;
                         json!({"data":[running, newest, parent],"nextCursor":null})
@@ -872,11 +886,26 @@ async fn side_recent_ranks_verified_children_and_skips_empty_legacy_parents() ->
                     owners.len()
                 }
             );
-            assert_eq!(preview_reads, if scalar_only { 2 } else { 1 });
+            assert_eq!(
+                preview_reads,
+                if hint == Some(hidden) {
+                    0
+                } else if scalar_only {
+                    2
+                } else {
+                    1
+                }
+            );
         }
         anyhow::Ok(())
     });
-    for temporary in [false, true, false] {
+    for (temporary, hint) in [
+        (false, None),
+        (true, None),
+        (false, None),
+        (false, Some(running)),
+        (false, Some(hidden)),
+    ] {
         let local = temporary.then(|| side_recent::Chat {
             parent_id: parent,
             id: temp,
@@ -886,9 +915,13 @@ async fn side_recent_ranks_verified_children_and_skips_empty_legacy_parents() ->
             active: true,
             storage: "temporary",
         });
-        let chats = side_recent::list(&socket, &home, parents.clone(), local)
-            .await?
-            .chats;
+        let page = side_recent::list(&socket, &home, parents.clone(), hint, local).await?;
+        if hint == Some(hidden) {
+            // The routing hint alone cannot expose a parent for an unverified child.
+            assert!(page.owners.is_empty() && page.chats.is_empty());
+            continue;
+        }
+        let chats = page.chats;
         let ids: Vec<_> = chats.iter().map(|chat| chat.id).collect();
         assert_eq!(
             ids,
