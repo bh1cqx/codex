@@ -66,6 +66,8 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::LazyLock;
 use std::sync::OnceLock;
+use std::sync::atomic::AtomicBool;
+use std::sync::atomic::Ordering;
 use std::time::Duration;
 use tokio::net::TcpListener;
 use tokio_tungstenite::WebSocketStream;
@@ -222,7 +224,6 @@ enum Restart {
 }
 
 type RestartVote = Result<(), &'static str>;
-const RELAY_BUSY: &str = "a browser connection is still busy";
 const TAB_WAITING: &str = "a browser tab asked to stay connected";
 
 struct WebState {
@@ -233,6 +234,7 @@ struct WebState {
     requests: std::sync::Mutex<TaskTracker>,
     restarts: tokio::sync::broadcast::Sender<Restart>,
     restart_retry: tokio::sync::Notify,
+    restart_requested: AtomicBool,
     statusline_changes: tokio::sync::watch::Sender<()>,
     cwd: String,
     authority: String,
@@ -374,6 +376,7 @@ impl WebState {
             requests: std::sync::Mutex::default(),
             restarts: tokio::sync::broadcast::channel(2).0,
             restart_retry: tokio::sync::Notify::new(),
+            restart_requested: false.into(),
             cwd: cwd
                 .to_str()
                 .context("session directory must be UTF-8")?
@@ -461,7 +464,6 @@ pub(crate) async fn run(
     let server = axum::serve(listener, routes(Arc::clone(&state)));
     #[cfg(unix)]
     let server = server.with_graceful_shutdown(async move {
-        let mut requested = false;
         let mut last_reason = None;
         loop {
             tokio::select! {
@@ -469,9 +471,9 @@ pub(crate) async fn run(
                     if signal.is_none() {
                         break;
                     }
-                    requested = true;
+                    state.restart_requested.store(true, Ordering::Relaxed);
                 }
-                () = state.restart_retry.notified(), if requested => (),
+                () = state.restart_retry.notified(), if state.restart_requested.load(Ordering::Relaxed) => (),
             }
             match state.restart_if_idle(web_token_stdin).await {
                 Ok(()) => return,
@@ -1058,8 +1060,13 @@ async fn upgrade(
     };
     ws.protocols([PROTOCOL])
         .on_upgrade(move |browser| async move {
-            if let Err(error) = relay(browser, daemon, state, connection, has_drain).await {
+            if let Err(error) =
+                relay(browser, daemon, Arc::clone(&state), connection, has_drain).await
+            {
                 tracing::debug!(%error, "browser connection closed");
+            }
+            if state.restart_requested.load(Ordering::Relaxed) {
+                state.restart_retry.notify_one();
             }
         })
 }
@@ -1143,7 +1150,13 @@ async fn relay(
     let mut ballot: Option<(u32, tokio::sync::mpsc::UnboundedSender<RestartVote>)> = None;
     let mut approved = None;
     let mut retry_round = None;
+    let mut retry_when_ready = false;
     loop {
+        if retry_when_ready && tab.restart_blocker(temporary.is_some()).is_none() {
+            retry_when_ready = false;
+            state.restart_retry.notify_one();
+        }
+
         if tab.requested_drain && tab.home.is_some() && drain.is_none() {
             drain = drain_source.map(|(path, monitors)| monitors.subscribe(path));
         }
@@ -1156,20 +1169,24 @@ async fn relay(
                 browser.send(BrowserMessage::text(reply?)).await?;
             }
             Ok(step) = restarts.recv() => {
-                let eligible = tab.restartable() && temporary.is_none();
+                let blocker = tab.restart_blocker(temporary.is_some());
                 match step {
                     Restart::Check(round, vote) => {
                         approved = None;
                         retry_round = None;
                         ballot = None;
-                        if eligible {
+                        retry_when_ready = blocker.is_some();
+                        if let Some((reason, detail)) = blocker {
+                            let _ = vote.send(Err(reason));
+                            if tab.requested_idle_restart && tab.home.is_some() {
+                                browser.send(BrowserMessage::text(json!({"method":"web/restart/waiting","params":{"reason":detail}}).to_string())).await?;
+                            }
+                        } else {
                             ballot = Some((round, vote));
                             browser.send(BrowserMessage::text(json!({"method":"web/restart/check","params":{"round":round}}).to_string())).await?;
-                        } else {
-                            let _ = vote.send(Err(RELAY_BUSY));
                         }
                     }
-                    Restart::Close(round) if approved == Some(round) && eligible => {
+                    Restart::Close(round) if approved == Some(round) && blocker.is_none() => {
                         approved = None;
                         retry_round = Some(round);
                         browser.send(BrowserMessage::text(json!({"method":"web/restart/close","params":{"round":round}}).to_string())).await?;
@@ -1187,8 +1204,9 @@ async fn relay(
                 Some(BrowserMessage::Text(text)) => match client_message(&text, &mut tab, &state.cwd) {
                     Ok(Some(BrowserRequest::RestartVote(round, ready))) => {
                         if let Some((_, vote)) = ballot.take_if(|(current, _)| *current == round) {
-                            let reply = if !tab.restartable() || temporary.is_some() {
-                                Err(RELAY_BUSY)
+                            let reply = if let Some((reason, _)) = tab.restart_blocker(temporary.is_some()) {
+                                retry_when_ready = true;
+                                Err(reason)
                             } else if ready {
                                 Ok(())
                             } else {
@@ -2110,11 +2128,14 @@ async fn relay(
             }
             message = daemon.next() => match message.transpose()? {
                 Some(DaemonMessage::Text(text)) => {
-                    if (ballot.is_some() || approved.is_some()) && unrelated_restart_notification(&text, &tab) {
-                        continue;
-                    }
-                    if let Some(round) = ballot.take().map(|(round, _)| round).or(approved.take()) {
-                        retry_round = Some(round);
+                    if ballot.is_some() || approved.is_some() {
+                        if unrelated_restart_notification(&text, &tab) { continue; }
+                        let catalog_reply = serde_json::from_str::<DaemonEnvelope<'_>>(&text).is_ok_and(|envelope|
+                            envelope.method.is_none() && envelope.id.is_some() &&
+                            (envelope.id == tab.catalog_refresh || envelope.id == tab.loaded_refresh));
+                        if !catalog_reply && let Some(round) = ballot.take().map(|(round, _)| round).or(approved.take()) {
+                            retry_round = Some(round);
+                        }
                     }
                     if text.contains(session_directory::INTERNAL_ID_PREFIX)
                         && let Ok(reply)=serde_json::from_str::<serde_json::Value>(&text)
@@ -4026,6 +4047,7 @@ struct BrowserTab {
     confirmed_agent_parent: Option<agent_parent::Relation>,
     started_here: bool,
     resumed_here: bool,
+    restartable_root: bool,
     fresh_terminal: Option<Arc<fresh_terminal::Directory>>,
     terminal_registry: fresh_terminal::Directories,
     terminal_start_generation: u64,
@@ -4036,6 +4058,8 @@ struct BrowserTab {
     catalog_item_pages: catalog_preview::FirstItemPages,
     requested_catalog_items: bool,
     requested_idle_restart: bool,
+    catalog_refresh: Option<RequestId>,
+    loaded_refresh: Option<RequestId>,
     requested_drain: bool,
     supports_drain: bool,
     requested_catalog_excerpts: bool,
@@ -4205,22 +4229,42 @@ fn prefixed_browser_id(wire_id: &RequestId, prefix: &str) -> Option<RequestId> {
 }
 
 impl BrowserTab {
-    fn restartable(&self) -> bool {
-        self.requested_idle_restart
-            && self.home.is_some()
-            && self.initializing.is_none()
-            && self.opening.is_none()
-            && self.reading.is_none()
-            && self.resume_selection.is_none()
-            && self.pending.is_empty()
-            && self.temporary_owner.is_none()
-            && self.thread.as_ref().is_none_or(|thread| {
-                self.resumed_here
-                    && self.owns_readable_thread(&thread.id)
-                    && !thread.ephemeral
-                    && thread.attached_to.is_none()
-                    && thread.path.is_some()
-            })
+    fn restart_blocker(&self, temporary: bool) -> Option<(&'static str, &'static str)> {
+        if self.initializing.is_some() || self.home.is_none() {
+            return Some(("a browser connection is initializing", "opening"));
+        }
+        if !self.requested_idle_restart {
+            return Some((
+                "a browser connection does not support managed updates",
+                "session",
+            ));
+        }
+        if self.opening.is_some() || self.reading.is_some() || self.resume_selection.is_some() {
+            return Some(("a browser tab is opening a session", "opening"));
+        }
+        if !self.pending.is_empty() {
+            return Some(("a browser tab has a pending request", "request"));
+        }
+        if temporary
+            || self.temporary_owner.is_some()
+            || self
+                .thread
+                .as_ref()
+                .is_some_and(|thread| thread.ephemeral || thread.attached_to.is_some())
+        {
+            return Some(("a browser tab has a side or temporary session open", "side"));
+        }
+        if self.thread.as_ref().is_some_and(|thread| {
+            !self.restartable_root
+                || !self.owns_readable_thread(&thread.id)
+                || thread.path.is_none()
+        }) {
+            return Some((
+                "a browser tab has a session that cannot yet be reopened",
+                "unsaved",
+            ));
+        }
+        None
     }
 
     fn interrupted_read_id(&mut self, wire_id: &RequestId) -> Option<RequestId> {
@@ -4395,6 +4439,7 @@ impl BrowserTab {
         self.account_attached = false;
         self.started_here = false;
         self.resumed_here = false;
+        self.restartable_root = false;
         self.default_ticket = None;
         self.fresh_terminal = None;
         self.goal_owner = None;
@@ -4482,7 +4527,15 @@ impl BrowserTab {
             "thread/search" if self.daemon_release >= Some((0, 171, 0, true)) => {
                 self.saved_searches.insert(req.id.clone());
             }
-            "thread/loaded/list" => self.catalog_membership.listing(req),
+            "thread/list" if self.requested_idle_restart => {
+                self.catalog_refresh = Some(req.id.clone())
+            }
+            "thread/loaded/list" => {
+                if self.requested_idle_restart {
+                    self.loaded_refresh = Some(req.id.clone());
+                }
+                self.catalog_membership.listing(req);
+            }
             "thread/backgroundTerminals/list" => {
                 let params: ThreadBackgroundTerminalsListParams =
                     serde_json::from_value(req.params.clone().ok_or("Missing list parameters.")?)
@@ -4560,6 +4613,8 @@ impl BrowserTab {
                 self.reading = None;
                 self.started_here = req.method == "thread/start";
                 self.resumed_here = req.method == "thread/resume";
+                self.restartable_root =
+                    matches!(req.method.as_str(), "thread/resume" | "thread/fork");
                 if self.started_here {
                     self.terminal_start_generation = self.terminal_registry.generation();
                 }
@@ -4639,6 +4694,23 @@ impl BrowserTab {
     }
 
     fn observe_directory(&mut self, envelope: &DaemonEnvelope<'_>, text: &str) {
+        if let Some(id) = envelope.id.as_ref().filter(|_| envelope.method.is_none()) {
+            self.catalog_refresh.take_if(|request| request == id);
+            self.loaded_refresh.take_if(|request| request == id);
+        }
+        if envelope.method == Some("turn/completed")
+            && !self.restartable_root
+            && self.interactive_attachment
+            && let Some(thread) = &self.thread
+            && thread.path.is_some()
+            && !thread.ephemeral
+            && thread.attached_to.is_none()
+            && serde_json::from_str::<WithParams<ThreadReference>>(text)
+                .is_ok_and(|note| note.params.thread_id == thread.id)
+        {
+            // A new thread's path can be allocated before its first turn materializes it.
+            self.restartable_root = true;
+        }
         if matches!(
             envelope.method,
             Some("turn/started" | "thread/queue/changed" | "thread/reverted")
