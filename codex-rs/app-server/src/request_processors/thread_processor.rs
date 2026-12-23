@@ -5518,21 +5518,23 @@ impl ThreadRequestProcessor {
         }
         let response_history = thread_history.clone();
 
-        match self
-            .thread_manager
-            .start_thread(StartThreadOptions {
-                initial_history: thread_history,
-                parent_trace: match target {
-                    ThreadResumeTarget::Client(request_id) => {
-                        self.request_trace_context(request_id).await
-                    }
-                    ThreadResumeTarget::DaemonRecovery(_) => None,
-                },
-                client_mcp_extensions,
-                ..StartThreadOptions::new(config)
-            })
-            .await
-        {
+        let mut options = StartThreadOptions {
+            initial_history: thread_history,
+            parent_trace: match target {
+                ThreadResumeTarget::Client(request_id) => {
+                    self.request_trace_context(request_id).await
+                }
+                ThreadResumeTarget::DaemonRecovery(_) => None,
+            },
+            client_mcp_extensions,
+            ..StartThreadOptions::new(config)
+        };
+        if matches!(target, ThreadResumeTarget::DaemonRecovery(Some(_))) {
+            options
+                .thread_extension_init
+                .insert(codex_core::PendingDaemonContinuation);
+        }
+        match self.thread_manager.start_thread(options).await {
             Ok(NewThread {
                 thread_id,
                 thread: codex_thread,
@@ -5544,14 +5546,17 @@ impl ThreadRequestProcessor {
                     self.thread_watch_manager
                         .upsert_thread(&thread_id.to_string())
                         .await;
-                    // Invoke idle work before arming subscriber-based unloading.
-                    codex_thread
-                        .emit_thread_idle_lifecycle_if_idle(ThreadIdleCause::Completed)
-                        .await;
                     if let ThreadResumeTarget::DaemonRecovery(Some(saved)) = target {
                         self.continue_daemon_turn(&thread_id.to_string(), saved.clone())
                             .await;
+                        codex_thread
+                            .thread_extension_data()
+                            .remove::<codex_core::PendingDaemonContinuation>();
                     }
+                    // Resume the saved turn before offering the idle slot to queue and goal hooks.
+                    codex_thread
+                        .emit_thread_idle_lifecycle_if_idle(ThreadIdleCause::Completed)
+                        .await;
                     let state = self.thread_state_manager.thread_state(thread_id).await;
                     self.ensure_listener_task_running(thread_id, Arc::clone(&codex_thread), state)
                         .await?;

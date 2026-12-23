@@ -18,6 +18,8 @@ service CodeModeHost {
   // this stream closes the session and terminates its active cells.
   rpc OpenSession(OpenSessionRequest) returns (stream SessionEvent);
   rpc CloseSession(CloseSessionRequest) returns (CloseSessionResponse);
+  // Reports whether a restart would discard cells or session store values.
+  rpc GetSessionRetention(GetSessionRetentionRequest) returns (GetSessionRetentionResponse);
 
   // Each subscription owns an independent stream of matching invocations. An
   // empty tool_names filter matches every tool. Each invocation is routed to
@@ -108,6 +110,14 @@ message CloseSessionRequest {
 }
 
 message CloseSessionResponse {}
+
+message GetSessionRetentionRequest {
+  string session_id = 1;
+}
+
+message GetSessionRetentionResponse {
+  bool may_release = 1;
+}
 
 message SubscribeToToolCallsRequest {
   string session_id = 1;
