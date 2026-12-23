@@ -6494,7 +6494,6 @@ test("reading-position prefetch only applies pages linked by the current session
   hold = true;
   const restoring = client.restoreReadingPages("first", cursors, 3, client.sessionVisit("parent"));
   await until(() => held.size === 3);
-  peer.respond(held.get("three"), pages.get("three"));
   peer.respond(held.get("two"), pages.get("two"));
   assert.deepEqual(client.state.turns.map(turn => turn.id), ["last"]);
   peer.respond(held.get("one"), page([turn("replacement")], "new-cursor"));
@@ -6504,6 +6503,8 @@ test("reading-position prefetch only applies pages linked by the current session
   pages.set("new-cursor", page([turn("earliest")]));
   hold = false;
   await client.loadOlderTurns();
+  assert.deepEqual(client.state.turns.map(turn => turn.id), ["earliest", "replacement", "last"]);
+  peer.respond(held.get("three"), pages.get("three"));
   assert.deepEqual(client.state.turns.map(turn => turn.id), ["earliest", "replacement", "last"]);
 });
 
