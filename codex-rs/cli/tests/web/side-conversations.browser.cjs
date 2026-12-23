@@ -379,7 +379,15 @@ async function check(browser, mobile) {
         .map((r) => r.params),
       [{ threadId: saved, name: "Clarifications" }],
     );
+    await click(chooser(p));
+    const sideOption = p.locator(`#side-chat-list [data-side-id="${saved}"]`);
+    await sideOption.waitFor();
     await input(p).fill("Unsent side draft");
+    await sideOption.locator(".draft-marker").waitFor();
+    await input(p).fill("");
+    await sideOption.locator(".draft-marker").waitFor({ state: "detached" });
+    await input(p).fill("Unsent side draft");
+    await click(p.locator("#close-side-chooser"));
     await click(goMain(p));
     await route(p, main, null);
     await body(p, "Parent reference only");
