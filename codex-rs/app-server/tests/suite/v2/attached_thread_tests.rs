@@ -79,6 +79,26 @@ async fn saved_attached_thread_upgrade_restart_and_delete(recovery: Recovery) ->
         assert_eq!(fork.thread.attached_to_thread_id.as_ref(), Some(&parent));
         children.push(fork.thread.id);
     }
+    let id = mcp
+        .send_raw_request(
+            "thread/list",
+            Some(json!({
+                "includeAttachedThreads": true,
+                "includedThreadIds": [parent, children[0]],
+                "useStateDbOnly": true
+            })),
+        )
+        .await?;
+    let indexed: ThreadListResponse = mcp.read_response(id).await?;
+    assert_eq!(indexed.next_cursor, None);
+    assert_eq!(indexed.data.len(), 2);
+    assert!(
+        indexed
+            .data
+            .iter()
+            .any(|row| row.id == parent && row.attached_to_thread_id.is_none())
+    );
+    assert!(indexed.data.iter().any(|row| row.id == children[0] && row.attached_to_thread_id.as_ref() == Some(&parent)));
     // Newer attached threads fill the raw scan page. Listing must refill across hidden
     // results, with and without title filters and in both scan directions.
     for (params, expected) in [
@@ -384,6 +404,11 @@ async fn saved_attached_thread_rejects_conflicting_fork_and_discovery_filters() 
             "thread/fork",
             json!({"threadId": parent, "attachToSource": true, "ephemeral": true}),
             "attachToSource cannot be combined",
+        ),
+        (
+            "thread/list",
+            json!({"includeAttachedThreads":true}),
+            "includeAttachedThreads requires a non-empty searchTerm or includedThreadIds",
         ),
         (
             "thread/list",
