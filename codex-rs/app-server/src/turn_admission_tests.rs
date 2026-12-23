@@ -11,7 +11,7 @@ fn drain_rejects_new_work_without_waiting_for_admitted_work() {
     let automatic = admission
         .admit_turn_start()
         .expect("automatic start admitted");
-    admission.begin_drain();
+    admission.begin_drain(false);
     assert_eq!(*active.borrow(), 2);
     assert!(admission.admit_turn_start().is_none());
 
@@ -64,9 +64,26 @@ async fn workspace_pause_waits_for_admitted_work_and_preserves_shutdown_drain() 
     drop(in_flight);
 
     let pause = admission.pause().await.unwrap();
-    admission.begin_drain();
+    admission.begin_drain(false);
     drop(pause);
     assert!(admission.admit().is_err());
     assert!(admission.admit_turn_start().is_none());
     assert!(!resumed.has_changed().unwrap());
+}
+
+#[test]
+fn managed_restart_advertises_durable_drain_queues() {
+    let admission = TurnAdmission::default();
+    admission.begin_drain(true);
+    assert_eq!(
+        admission.admit().err().unwrap().data,
+        Some(serde_json::json!({"reason":"serverShuttingDown","queueDuringDrain":true}))
+    );
+    assert!(admission.recovering_queues());
+    let active = admission.subscribe_active();
+    let enqueue = admission.admit_queue_write().unwrap();
+    assert_eq!(*active.borrow(), 1);
+    drop(enqueue);
+    assert_eq!(*active.borrow(), 0);
+    assert!(admission.admit_turn_start().is_none());
 }
