@@ -162,6 +162,7 @@ const PREVIEW_WORKERS = 3;
 const MAX_PREVIEW_SCANS = PREVIEW_WORKERS * 2;
 export const RECENT_DIRECTORY_LIMIT = 8;
 const HISTORY = { limit: 8, itemsView: "full", sortDirection: "desc" };
+const READING_PAGE_CONCURRENCY = 3;
 const INITIAL_HISTORY = { ...HISTORY, limit: 1 };
 export const ACTIVE_WRITER_NOTICE = "Opened read-only. Another process has this session open.";
 function serverDraining(error) {
@@ -9712,7 +9713,11 @@ export function createAgentClient({
     return operation.job;
   }
 
-  function loadOlderTurns(limit = HISTORY.limit, isCurrent) {
+  function readOlderPage(threadId, cursor, storage, limit = HISTORY.limit) {
+    return request("thread/turns/list", { threadId, cursor, ...conversationPage(HISTORY, storage), limit });
+  }
+
+  function loadOlderTurns(limit = HISTORY.limit, isCurrent, prefetchedPage) {
     if (olderRequest) {
       // A manual page request can adopt an in-flight reading-position page.
       if (!isCurrent) olderRequest.isCurrent = null;
@@ -9726,9 +9731,9 @@ export function createAgentClient({
     const job = { isCurrent };
     const current = () => generation === selection && peer === socket && account === catalogAccount &&
       state.selectedId === owner && state.thread?.id === owner && job.isCurrent?.() !== false;
-    job.promise = (checkLegacyTail ? Promise.resolve({ data: [], nextCursor: null }) : request("thread/turns/list", {
-      threadId: owner, cursor, ...conversationPage(HISTORY, storage), limit,
-    }))
+    const pageRequest = checkLegacyTail ? Promise.resolve({ data: [], nextCursor: null })
+      : (prefetchedPage ?? readOlderPage(owner, cursor, storage, limit));
+    job.promise = pageRequest
       .then(async (page) => {
         if (!current()) return;
         const repeated = page.nextCursor && (page.nextCursor === cursor || visitedHistoryCursors.has(page.nextCursor));
@@ -9796,6 +9801,40 @@ export function createAgentClient({
       });
     olderRequest = job;
     return job.promise;
+  }
+
+  function readingPageCursors(turns, turnId) {
+    if (state.thread?.historyMode === "legacy") return;
+    const cursors = [];
+    for (let i = (turns?.length ?? 0) - 1; i >= 0; i--) {
+      const turn = turns[i], page = savedItemPages.get(turn.items);
+      if (page?.sortDirection === "desc" && page.cursor && cursors.at(-1) !== page.cursor)
+        cursors.push(page.cursor);
+      if (turnViewId(turn) === turnId) return cursors;
+    }
+  }
+
+  async function restoreReadingPages(turnId, cursors, remaining, current) {
+    const start = cursors?.indexOf(olderCursor) ?? -1;
+    if (olderRequest || start < 0 || state.thread.historyMode !== "paginated") {
+      await loadOlderTurns(undefined, current);
+      return 1;
+    }
+    const head = loadOlderTurns(undefined, current);
+    const next = cursors.slice(start + 1, start + Math.min(READING_PAGE_CONCURRENCY, remaining));
+    const requests = Promise.allSettled(next.map(cursor =>
+      readOlderPage(state.selectedId, cursor, activeSideStorage)));
+    await head;
+    const pages = await requests;
+    let loaded = 1;
+    for (const [i, result] of pages.entries()) {
+      // Follow only the links in the fresh pages. A changed history can invalidate an old cursor.
+      if (!current() || olderRequest || olderCursor !== next[i] ||
+          result.status === "rejected" || state.turns.some(turn => turn.id === turnId)) break;
+      await loadOlderTurns(undefined, current, Promise.resolve(result.value));
+      loaded++;
+    }
+    return loaded;
   }
 
   function legacyHasLiveTurn() {
@@ -13018,6 +13057,8 @@ export function createAgentClient({
     get initialHistory() {
       return initialHistory;
     },
+    readingPageCursors,
+    restoreReadingPages,
     locateStart,
     historyAvailability,
     supportsIndexedHistory,
