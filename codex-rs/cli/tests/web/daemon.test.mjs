@@ -5936,6 +5936,43 @@ test("tracks the latest activity without reordering parallel tools", async (t) =
   });
 });
 
+test("keeps streamed item positions local to each resumed history", async (t) => {
+  const firstReplies = [];
+  const command = { id: "command", type: "commandExecution", aggregatedOutput: "" };
+  const { client, peer } = await fixture(t, (p, q) => {
+    if (q.method !== "thread/resume") return;
+    const owner = q.params.threadId;
+    const items = owner === "one"
+      ? [assistant("first", ""), command, assistant("last", "")]
+      : [assistant("last", "saved "), command, assistant("first", "new ")];
+    p.respond(q, { thread: row(owner), initialTurnsPage: page([turn("t", items, "inProgress")]) });
+    return true;
+  }, { onAgentMessage: (...args) => firstReplies.push(args) });
+  const delta = (itemId, text) => peer.notify("item/agentMessage/delta", {
+    threadId: client.state.selectedId, turnId: "t", itemId, delta: text,
+  });
+
+  await client.openThread("one");
+  const original = client.state.turns;
+  delta("last", "A");
+  delta("extra", "B");
+  delta("last", "C");
+  peer.notify("item/commandExecution/outputDelta", {
+    threadId: "one", turnId: "t", itemId: "command", delta: "output",
+  });
+  assert.deepEqual(client.state.turns[0].items.map(item => item.text ?? item.aggregatedOutput),
+    ["", "output", "AC", "B"]);
+  assert.deepEqual(original[0].items.map(item => item.text ?? item.aggregatedOutput), ["", "", ""]);
+  assert.equal(client.state.turns[0].items[0], original[0].items[0]);
+  assert.deepEqual(firstReplies, [["one", "t", "last"], ["one", "t", "extra"]]);
+
+  await client.openThread("two");
+  delta("last", "reply");
+  delta("first", "answer");
+  assert.deepEqual(client.state.turns[0].items.map(item => item.text ?? item.aggregatedOutput),
+    ["saved reply", "", "new answer"]);
+});
+
 test("loads the requested image once and checks its attachment slot on older gateways", async (t) => {
   const ref = {
     turnId: "t",
