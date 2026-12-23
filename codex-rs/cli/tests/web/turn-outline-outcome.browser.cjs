@@ -25,11 +25,12 @@ async function check(browser, touch) {
   page.setDefaultTimeout(8000);
   const calls = [];
   const hit = el => touch ? el.tap() : el.click();
-  let failHeader = false;
+  let failHeader = false, socket;
   let countMode = "native", countRequests = 0, countError, releaseCount;
   const savedCounts = { completed: 71, failed: 2, interrupted: 3, inProgress: 1 };
   try {
     await fixture([id], ({id: request, method, params, peer}) => {
+      socket = peer;
       const send = result => peer.send(JSON.stringify({id: request, result}));
       const rows = (p) => {
         const offset = p.cursor ? Number(p.cursor.slice("row/".length)) : 0;
@@ -69,7 +70,24 @@ async function check(browser, touch) {
     const outcome = outline.getByRole("combobox", {name:"Outcome",exact:true});
     const earlier = outline.getByRole("button", {name:"Find earlier turns"});
     const results = outline.getByRole("listbox").getByRole("option");
+    const markUnread = (turnId) => socket.send(JSON.stringify({
+      method: "thread/readState/changed", params: {
+        threadId: id, readState: { revision: turnId, firstUnread: { type: "turn", turnId } },
+      },
+    }));
     await open();
+    await query.fill("Sample");
+    await query.press("ArrowDown");
+    const activeOption = await query.getAttribute("aria-activedescendant");
+    markUnread("survey-2");
+    await expect(results.filter({hasText: "Sample 2"})).toContainText("First unread");
+    markUnread("survey-3");
+    await expect(results.filter({hasText: "Sample 3"})).toContainText("First unread");
+    await expect(results.filter({hasText: "Sample 2"})).not.toContainText("First unread");
+    await expect(query).toBeFocused();
+    await expect(query).toHaveAttribute("aria-activedescendant", activeOption);
+    await expect(query).toHaveValue("Sample");
+    await query.fill("");
     const count = page.locator("#navigator-count-outcomes"), totals = page.locator("#navigator-outcome-counts");
     assert.equal(countRequests, 0);
     await hit(count);
@@ -145,6 +163,9 @@ async function check(browser, touch) {
     await hit(earlier);
     await expect(results).toHaveCount(1);
     await expect(results).toContainText("Inspect sandstone specimen");
+    markUnread("survey-67");
+    await expect(results).toContainText("First unread");
+    await expect(query).toHaveValue("sandstone");
     assert(calls.slice(beforeSearch).filter(q => q.full).flatMap(q => q.ids)
       .every(turn => ["survey-46","survey-67"].includes(turn)));
     await query.press("Enter");
