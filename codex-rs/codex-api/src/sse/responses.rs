@@ -1269,6 +1269,43 @@ mod tests {
         }
     }
 
+    #[tokio::test(start_paused = true)]
+    async fn statusless_rate_limits_keep_the_message_and_retry_advice() {
+        let message = "Try again in 3 seconds.";
+        for code in ["rate_limit_exceeded", "slow_down"] {
+            for (nested, outer, seconds) in [
+                (json!({}), json!({}), 3),
+                (json!({}), json!({ "retry-after": "5" }), 5),
+                (
+                    json!({ "retry-after": "7" }),
+                    json!({ "retry-after": "5" }),
+                    7,
+                ),
+            ] {
+                let event = json!({
+                    "type": "error", "headers": outer,
+                    "error": { "code": code, "message": message, "headers": nested },
+                });
+                let sse = format!("event: error\ndata: {event}\n\n");
+                let events = collect_events(&[sse.as_bytes()]).await;
+                let [
+                    Err(ApiError::RateLimitExceeded {
+                        message: actual,
+                        retry_after,
+                    }),
+                ] = events.as_slice()
+                else {
+                    panic!("unexpected events for {code}: {events:?}");
+                };
+                assert_eq!(actual, message);
+                assert_eq!(
+                    retry_after.map(RetryAfter::remaining_delay),
+                    Some(Duration::from_secs(seconds))
+                );
+            }
+        }
+    }
+
     #[tokio::test]
     async fn failed_response_classification_uses_error_code() {
         for (code, message) in [
