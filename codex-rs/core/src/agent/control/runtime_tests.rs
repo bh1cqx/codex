@@ -15,6 +15,30 @@ fn runtime() -> LocalAgentRuntime {
     )
 }
 
+#[test]
+fn daemon_checkpoint_keeps_charged_native_budget_with_its_tree() {
+    let runtime = runtime();
+    runtime.rollout_budget.configure(RolloutBudgetConfig {
+        enforce_limit: true,
+        limit_budget: 10.0,
+        reminder_at_context_start: false,
+        reminder_at_remaining_tokens: vec![],
+        sampling_token_weight: 1.0,
+        prefill_token_weight: 1.0,
+    });
+    runtime
+        .rollout_budget
+        .record_usage(None, 6.0)
+        .expect("first charge");
+    assert!(!runtime.fence_for_daemon_restart());
+    assert!(!runtime.shutdown.is_cancelled());
+    runtime
+        .rollout_budget
+        .record_usage(None, 6.0)
+        .expect("second charge");
+    assert!(runtime.rollout_budget.is_exhausted());
+}
+
 #[tokio::test]
 async fn aborted_teardown_reports_operation_and_thread() {
     let runtime = runtime();
