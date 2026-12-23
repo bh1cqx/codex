@@ -440,6 +440,7 @@ async fn document_pins_its_stylesheet_and_module_graph() -> anyhow::Result<()> {
         let url = format!("/assets/{digest}-{name}");
         if path.ends_with(".js") {
             let expected = match path {
+                "/workspace-terminal.js" => "/assets/workspace-terminal.js",
                 "/xterm.js" | "/xterm-fit.js" | "/xterm-search.js" => path,
                 _ => &url,
             };
@@ -496,6 +497,10 @@ async fn serves_javascript_modules_at_their_exact_paths() -> anyhow::Result<()> 
         (
             "/terminal-panel.js",
             include_bytes!("terminal-panel.js").as_slice(),
+        ),
+        (
+            "/assets/workspace-terminal.js",
+            include_bytes!("workspace-terminal.js").as_slice(),
         ),
         ("/xterm.js", include_bytes!("xterm.js").as_slice()),
         ("/xterm-fit.js", include_bytes!("xterm-fit.js").as_slice()),
