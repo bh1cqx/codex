@@ -13334,6 +13334,46 @@ test("live side-chat activity preserves new siblings from an in-flight discovery
   assert.equal(calls.length, 2);
 });
 
+test("activity discovers an unlisted sibling, coalesces repeated status, and keeps the owning catalog scope", async t => {
+  const calls = [], extra = projectRow(310).id, unrelated = projectRow(311).id;
+  const summary = (id, active = false) => ({ parentId: sideParent, id, name: id, preview: "", active,
+    updatedAt: Math.floor(Date.now() / 1000), storage: "attached" });
+  const fallback = sideResponses();
+  const { client, peer } = await fixture(t, (p, q) => {
+    if (q.method !== "web/sideConversation/recent") return fallback(p, q);
+    calls.push(q); return true;
+  });
+  await client.openThread(sideParent);
+  await until(() => calls.length === 1);
+  peer.respond(calls[0], {chats:[summary(sideChild)]});
+  await until(() => client.state.recentSideChats.get(sideParent)?.length === 1);
+  const active = threadId => peer.notify("thread/status/changed", {threadId,status:{type:"active",activeFlags:[]}});
+  active(sideParent); active(sideChild);
+  assert.equal(calls.length, 1);
+  active(extra); active(extra);
+  await until(() => calls.length === 2);
+  assert.deepEqual(calls[1].params, {activeThreadId:extra});
+  active(unrelated); active(unrelated);
+  peer.respond(calls[1], {threadIds:[sideParent],chats:[summary(extra,true),summary(sideChild,true)]});
+  await until(() => calls.length === 3);
+  assert.deepEqual(calls[2].params, {activeThreadId:unrelated});
+  const shortcuts = client.state.recentSideChats.get(sideParent);
+  assert(shortcuts.some(row => row.id === extra && row.active));
+  peer.respond(calls[2], {threadIds:[otherMain],chats:[{...summary(unrelated,true),parentId:otherMain}]});
+  await setImmediate();
+  assert.equal(client.state.recentSideChats.get(sideParent),shortcuts);
+  assert.equal(client.state.recentSideChats.has(otherMain),false);
+  assert.equal(calls.length,3);
+  const finished = projectRow(312).id;
+  active(finished);
+  await until(() => calls.length === 4);
+  peer.notify("thread/status/changed", {threadId:finished,status:{type:"idle"}});
+  peer.respond(calls[3], {threadIds:[sideParent],chats:[summary(finished,true)]});
+  await until(() => client.state.recentSideChats.get(sideParent)?.some(row => row.id === finished));
+  assert.equal(client.state.recentSideChats.get(sideParent)[0].active,false);
+
+});
+
 test("recent side chat batches cover loaded catalog parents without overlapping or blocking pagination", async t => {
   const rows = Array.from({ length: 126 }, (_, i) => projectRow(1000 + i));
   const calls = [];
