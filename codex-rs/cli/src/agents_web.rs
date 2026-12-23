@@ -566,6 +566,7 @@ web_modules! {
     "/tool-syntax.js" => "tool-syntax.js",
     "/questions.js" => "questions.js",
     "/terminal-panel.js" => "terminal-panel.js",
+    "/workspace-terminal.js" => "workspace-terminal.js",
     "/xterm.js" => "xterm.js",
     "/xterm-fit.js" => "xterm-fit.js",
     "/xterm-search.js" => "xterm-search.js",
@@ -596,6 +597,7 @@ static ASSET_MANIFEST: LazyLock<AssetManifest> = LazyLock::new(|| {
         if path.ends_with(".js") {
             // A tab can open its first terminal after the web server restarts.
             let target = match path {
+                "/workspace-terminal.js" => "/assets/workspace-terminal.js",
                 "/xterm.js" | "/xterm-fit.js" | "/xterm-search.js" => path,
                 _ => &url,
             };
@@ -698,7 +700,12 @@ static HTML_ASSETS: LazyLock<[StaticAsset; 4]> = LazyLock::new(|| {
         .filter(|(path, _)| {
             !matches!(
                 *path,
-                "/app.js" | "/diff-patch.js" | "/xterm.js" | "/xterm-fit.js" | "/xterm-search.js"
+                "/app.js"
+                    | "/diff-patch.js"
+                    | "/workspace-terminal.js"
+                    | "/xterm.js"
+                    | "/xterm-fit.js"
+                    | "/xterm-search.js"
             )
         })
         .map(|(path, _)| {
@@ -837,7 +844,9 @@ fn matches_etag(headers: &HeaderMap, name: header::HeaderName, etag: &str) -> bo
 async fn static_asset(uri: http::Uri, headers: HeaderMap) -> Response {
     let path = uri.path();
     let bundled = ASSET_MANIFEST.paths.get(path).copied();
-    let (asset, content_type) = match bundled.unwrap_or(path) {
+    // Keep the lazy controller in /assets so its imports use the open tab's module map.
+    let module = (path == "/assets/workspace-terminal.js").then_some("/workspace-terminal.js");
+    let (asset, content_type) = match bundled.or(module).unwrap_or(path) {
         "/" => {
             let view = url::form_urlencoded::parse(uri.query().unwrap_or_default().as_bytes())
                 .find(|(name, _)| name == "view");
