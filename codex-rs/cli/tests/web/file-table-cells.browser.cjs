@@ -16,6 +16,10 @@ async function verify(browser, touch) {
     const name = touch ? "counts.tsv" : "counts.csv", sep = touch ? "\t" : ",";
     const rows = Array.from({ length: 83 }, (_, row) =>
       Array.from({ length: 30 }, (_, col) => `field ${col + 1} of record ${row + 1}`));
+    rows[0][2] = "  ";
+    rows[0][3] = '"Surface\r\ntemperature"';
+    rows[0][26] = rows[0][27] = "Region";
+    rows[0].pop();
     rows[1][0] = "";
     rows[1][1] = `"north${sep}west\r\n""coast"""`;
     rows[1][2] = rows[1][27] = "";
@@ -164,6 +168,15 @@ async function verify(browser, touch) {
     const reads = limits.length;
     await hit(find);
     assert(await downloadRows.isDisabled());
+    for (const [value, label] of [
+      ["3", "Column C"], ["4", "Surface temperature (D)"], ["27", "Region (AA)"],
+      ["28", "Region (AB)"], ["30", "Column AD"],
+    ]) assert.equal(await column.getByRole("option", { name: label, exact: true }).getAttribute("value"), value);
+    if (!touch) {
+      await column.press("r");
+      assert.equal(await column.inputValue(), "27");
+      await column.selectOption("");
+    }
     await query.fill("coast");
     assert.equal(await column.inputValue(), "");
     assert.equal(await count.textContent(), "1 of 3 · B2");
@@ -242,7 +255,7 @@ async function verify(browser, touch) {
       const rect = el.getBoundingClientRect();
       return rect.width >= 44 && rect.height >= 44 && rect.left >= 0 && rect.right <= innerWidth;
     }));
-    await column.selectOption({ label: "Column AA" });
+    await column.selectOption({ label: "Region (AA)" });
     assert.equal(await count.textContent(), "1 of 2 · AA6");
     await hit(perRow);
     assert.equal(await count.textContent(), "1 of 1 row · AA6");
@@ -255,23 +268,23 @@ async function verify(browser, touch) {
     assert.equal(await count.textContent(), "3 of 3 · AA6");
     await column.selectOption({ label: "Column C" });
     assert.equal(await count.textContent(), "No matches");
-    await column.selectOption({ label: "Column AA" });
+    await column.selectOption({ label: "Region (AA)" });
     assert.equal(await count.textContent(), "2 of 2 · AA6");
-    await column.selectOption({ label: "Column B" });
+    await column.selectOption("2");
     assert.equal(await count.textContent(), "1 of 1 · B2");
 
     await query.fill("field");
     await query.press("Shift+Enter");
     assert.match(await count.textContent(), / · B83$/);
     await hit(perRow);
-    await column.selectOption({ label: "Column A" });
+    await column.selectOption("1");
     assert.match(await count.textContent(), / rows · A83$/);
     await hit(perRow);
-    await column.selectOption({ label: "Column B" });
+    await column.selectOption("2");
     assert.match(await count.textContent(), / · B83$/);
-    await column.selectOption({ label: "Column A" });
+    await column.selectOption("1");
     assert.match(await count.textContent(), /^1 of \d+ · A1$/);
-    await column.selectOption({ label: "Column B" });
+    await column.selectOption("2");
     await query.fill("Coast");
     await panel.getByLabel("Match case").check();
     assert.equal(await count.textContent(), "No matches");
@@ -321,6 +334,7 @@ async function verify(browser, touch) {
     await query.fill("coast");
     await hit(page.locator("#file-preview-find-more"));
     await count.getByText("1 of 1 row · A1", { exact: true }).waitFor();
+    assert.equal(await column.locator('[value="1"]').textContent(), "coast " + "x".repeat(25) + "… (A)");
     await expectDownload(text);
     await query.press("Escape");
 
@@ -332,7 +346,7 @@ async function verify(browser, touch) {
     await hit(perRow);
     assert.equal(await count.textContent(), "1 of 1 row in preview · A1");
     await expectDownload(`coast${sep}label\r\n`, true);
-    await column.selectOption({ label: "Column B" });
+    await column.selectOption({ label: "label (B)" });
     assert.equal(await count.textContent(), "No matching rows in preview");
     await hit(perRow);
     assert.equal(await count.textContent(), "No matches in preview");
@@ -341,6 +355,11 @@ async function verify(browser, touch) {
     await count.getByText("1 of 1 · B2", { exact: true }).waitFor();
     await expectDownload(text.slice(text.indexOf("\r\n") + 2));
     await expectLink("B2");
+    text = `coast${sep}City\r\nother${sep}coast`;
+    watch.peer.send(JSON.stringify({ method: "web/filePreview/changed", params: { watchId: watch.id } }));
+    await pane.getByRole("cell", { name: "City", exact: true }).waitFor();
+    assert.equal(await column.locator(":checked").textContent(), "City (B)");
+    assert.equal(await count.textContent(), "1 of 1 · B2");
     text = "coast";
     watch.peer.send(JSON.stringify({ method: "web/filePreview/changed", params: { watchId: watch.id } }));
     await count.getByText("No matches", { exact: true }).waitFor();
@@ -348,7 +367,7 @@ async function verify(browser, touch) {
     text = `coast${sep}coast`;
     watch.peer.send(JSON.stringify({ method: "web/filePreview/changed", params: { watchId: watch.id } }));
     await count.getByText("1 of 1 · B1", { exact: true }).waitFor();
-    assert.equal(await column.locator(":checked").textContent(), "Column B");
+    assert.equal(await column.locator(":checked").textContent(), "coast (B)");
     await expectDownload(text);
     await hit(panel.getByRole("button", { name: "Source", exact: true }));
     assert(await column.isHidden());

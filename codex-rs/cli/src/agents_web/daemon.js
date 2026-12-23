@@ -1208,12 +1208,12 @@ export function catalogOperationLabel(item) {
       sleep: "Waiting",
     }[item.type];
   }
-  return compactOperationLabel(text);
+  return compactLabel(text);
 }
 
-function compactOperationLabel(text) {
+export function compactLabel(text, limit = 88) {
   const clean = text?.replace(/\s+/g, " ").trim();
-  return clean?.length > 88 ? `${catalogPrefix(clean, 87)}…` : clean;
+  return clean?.length > limit ? `${catalogPrefix(clean, limit - 1)}…` : clean;
 }
 
 const legacyAttempt = Symbol("legacy turn occurrence");
@@ -3409,7 +3409,7 @@ export function createAgentClient({
   function preToolCheckLabel(check, lastObserved) {
     const message = check.statusMessage.trim();
     if (!message) return lastObserved ? "Last observed pre-tool check" : "Running pre-tool check";
-    return compactOperationLabel(`${lastObserved ? "Last observed check" : "Pre-tool check"} · ${message}`);
+    return compactLabel(`${lastObserved ? "Last observed check" : "Pre-tool check"} · ${message}`);
   }
 
   function catalogPreToolCheck(id, turnId) {
