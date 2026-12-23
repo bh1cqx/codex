@@ -1873,6 +1873,9 @@ impl MessageProcessor {
                     .thread_turns_list(params, session.experimental_api_enabled())
                     .await
             }
+            ClientRequest::ThreadTurnsLocate { params, .. } => {
+                self.thread_processor.thread_turns_locate(params).await
+            }
             ClientRequest::ThreadTurnsListIds { params, .. } => {
                 self.thread_processor.thread_turns_list_ids(params).await
             }
