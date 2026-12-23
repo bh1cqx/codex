@@ -1200,13 +1200,19 @@ export function installStatusFilters() {
     signature;
   const activeButton = () =>
     buttons.find((button) => button.dataset.filter === active);
+  let fitFrame;
+  function scheduleFit() {
+    if (fitFrame === undefined) fitFrame = requestAnimationFrame(fit);
+  }
   function fit() {
+    fitFrame = undefined;
+    if (!eligible.length) return;
     const width = space.getBoundingClientRect().width;
     if (!width) return;
     const focused = document.activeElement;
     const focusedOverflow = focused === more && more.value === active;
     const current = activeButton();
-    for (const button of buttons) button.hidden = !eligible.includes(button);
+    for (const button of buttons) button.toggleAttribute("hidden", !eligible.includes(button));
     const style = getComputedStyle(bar);
     const available =
       width - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight);
@@ -1218,27 +1224,27 @@ export function installStatusFilters() {
     let shown = eligible.length;
     const limit = phone.matches ? 3 : shown;
     const overflow = used > available || shown > limit;
-    more.hidden = !overflow;
+    more.toggleAttribute("hidden", !overflow);
     if (overflow) {
-      for (const option of options) option.hidden = false;
+      for (const option of options) option.removeAttribute("hidden");
       more.value = "";
-      used += more.getBoundingClientRect().width + gap;
+      const defaultWidth = more.getBoundingClientRect().width;
+      used += defaultWidth + gap;
       const trim = () => {
         while (shown && (used > available || shown > limit))
           used -= widths[--shown];
       };
       trim();
       if (eligible.indexOf(current) >= shown) {
-        const oldWidth = more.getBoundingClientRect().width;
         more.value = active;
-        used += more.getBoundingClientRect().width - oldWidth;
+        used += more.getBoundingClientRect().width - defaultWidth;
         trim();
       }
     }
     for (const [index, button] of buttons.entries()) {
       const visible = eligible.indexOf(button);
-      button.hidden = visible < 0 || visible >= shown;
-      options[index].hidden = !button.hidden || visible < 0;
+      button.toggleAttribute("hidden", visible < 0 || visible >= shown);
+      options[index].toggleAttribute("hidden", !button.hidden || visible < 0);
       // Native type-ahead can select a hidden option unless it is disabled.
       options[index].disabled = options[index].hidden;
     }
@@ -1255,10 +1261,10 @@ export function installStatusFilters() {
       });
   }
   // Showing More can change the height of the observed filter row.
-  const observer = new ResizeObserver(() => requestAnimationFrame(fit));
+  const observer = new ResizeObserver(scheduleFit);
   observer.observe(space);
   observer.observe(buttons[0]);
-  phone.addEventListener("change", fit);
+  phone.addEventListener("change", scheduleFit);
   function sync(filter, draftAvailable, counts, draftHint, hasTerminals, hasRinging) {
     const next = JSON.stringify([filter, draftAvailable, counts, draftHint, hasTerminals, hasRinging]);
     if (signature === next) return;
@@ -1299,10 +1305,10 @@ export function installStatusFilters() {
       previousEligible.length !== eligible.length ||
       eligible.some((button, i) => previousEligible[i] !== button)
     )
-      fit();
+      scheduleFit();
   }
   return {
-    fit,
+    fit: scheduleFit,
     sync,
     isAvailable: (key) =>
       eligible.some((button) => button.dataset.filter === key),
