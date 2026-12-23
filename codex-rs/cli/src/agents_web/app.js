@@ -163,6 +163,9 @@ function el(tag, cls, text) {
   if (text != null) node.textContent = text;
   return node;
 }
+function setText(node, text) {
+  if (node.textContent !== text) node.textContent = text;
+}
 function icon(name) {
   const ns = "http://www.w3.org/2000/svg";
   const svg = document.createElementNS(ns, "svg");
@@ -13468,18 +13471,21 @@ function renderChildAgents(reset) {
   const hadFocus = document.activeElement === more;
   more.hidden =
     !savedChildren || (!savedChildren.cursor && !savedChildren.error);
-  more.textContent = savedChildren?.error ? "Retry" : "Load more child agents";
+  setText(more, savedChildren?.error ? "Retry" : "Load more child agents");
   more.setAttribute("aria-disabled", String(Boolean(savedChildren?.loading)));
   if (hadFocus && more.hidden)
     $("child-agents-summary").focus({ preventScroll: true });
   const counts = new Map();
   for (const { status } of rows)
     counts.set(status, (counts.get(status) || 0) + 1);
-  $("child-progress").textContent = rows.length
-    ? `${counts.get("Completed") || 0} of ${rows.length} ${rows.length === 1 ? "agent" : "agents"} completed`
-    : "Child agents";
+  setText(
+    $("child-progress"),
+    rows.length
+      ? `${counts.get("Completed") || 0} of ${rows.length} ${rows.length === 1 ? "agent" : "agents"} completed`
+      : "Child agents",
+  );
   const outcomes = $("child-outcomes");
-  outcomes.textContent = agentOutcomeText(counts);
+  setText(outcomes, agentOutcomeText(counts));
   outcomes.toggleAttribute("data-failed", counts.has("Failed"));
   reconcile(
     $("child-agent-list"),
@@ -22852,7 +22858,7 @@ function renderQueue() {
     !draftScope.pending && !accountResetting && !$("workspace").inert &&
     !document.querySelector("dialog[open]");
   $("queued").hidden = !queued.length;
-  $("queued-count").textContent = `Queued (${queued.length})`;
+  setText($("queued-count"), `Queued (${queued.length})`);
   reconcile(
     list,
     queued.map((item, index) => {
@@ -23294,7 +23300,9 @@ function render() {
   $("diff-popout").title = temporarySide
     ? "Temporary side chats stay in this tab"
     : "Open this diff in a separate window";
-  $("conversation-empty").hidden =
+  const empty = $("conversation-empty");
+  empty.toggleAttribute(
+    "hidden",
     state.turns.some((turn) => turn.items?.length || turn.error) ||
     state.hookRuns.some(
       (r) =>
@@ -23303,8 +23311,9 @@ function render() {
           state.turns.some((t) => t.id === r.turnId) ||
           state.historyTurn?.id === r.turnId),
     ) ||
-    state.requests.length > 0;
-  $("conversation-empty").textContent = sideSelected()
+    state.requests.length > 0,
+  );
+  const emptyMessage = sideSelected()
     ? state.sideError && !state.thread
       ? state.sideError
       : state.loadingThread
@@ -23313,6 +23322,7 @@ function render() {
     : state.loadingThread
       ? "Opening conversation…"
       : "No messages yet.";
+  setText(empty, emptyMessage);
   if (!$("diff-panel").open) {
     const reset = changedThread || disclosureThread !== id;
     renderChildAgents(reset);
