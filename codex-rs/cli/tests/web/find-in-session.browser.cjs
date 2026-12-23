@@ -967,6 +967,23 @@ async function reopenOfflineSearch(browser) {
     await author.selectOption("agentMessage");
     await query.fill("hiddenOnly");
     await dialog.getByText("Offline · No matches in loaded messages.").waitFor();
+    const refreshed = await query.evaluate(input => {
+      const body = document.querySelector('[data-item-id="answer-first"] > .rich p');
+      const original = body.firstChild.data;
+      function search(value) {
+        input.value = value;
+        input.dispatchEvent(new Event("input", { bubbles: true }));
+        return document.querySelectorAll("#navigator-list .navigator-option").length;
+      }
+      body.firstChild.data = "Revised entry.";
+      const revised = search("Revised entry");
+      body.hidden = true;
+      const hidden = search("Revised");
+      body.hidden = false;
+      body.replaceChildren(document.createTextNode(original));
+      return [revised, hidden, search("Revised")];
+    });
+    assert.deepEqual(refreshed, [1, 0, 0]);
     await page.locator('[data-item-id="answer-second"] > .rich').evaluate(body => {
       const source = body.textContent;
       window.messageSegmentCalls = 0;
@@ -1340,6 +1357,23 @@ async function literalOptions(browser, phone) {
     await activate(control);
     assert.equal(await exact.isChecked(), false);
     assert.equal(await words.isChecked(), false);
+    await field.evaluate(input => {
+      // Hold the typing debounce while dispatching a second edit and a paste.
+      const timeout = window.setTimeout;
+      window.setTimeout = (callback, delay, ...args) =>
+        timeout(callback, delay === 160 ? 60_000 : delay, ...args);
+      try {
+        for (const [inputType, value] of [["insertText", "a"], ["insertText", "ab"], ["insertFromPaste", "pasted"]]) {
+          input.value = value;
+          input.dispatchEvent(new InputEvent("input", { bubbles: true, inputType }));
+        }
+      } finally {
+        window.setTimeout = timeout;
+      }
+    });
+    await dialog.getByText("No matching messages.", { exact: true }).waitFor();
+    assert.deepEqual(calls.map(call => call.searchTerm), ["pasted"]);
+    await field.fill("");
     await author.selectOption("agentMessage");
     await activate(exact);
     if (phone) assert(await words.evaluate(n => n.parentElement.getBoundingClientRect().height >= 44));
