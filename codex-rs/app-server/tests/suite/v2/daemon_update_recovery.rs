@@ -781,7 +781,7 @@ async fn terminal_outcome_during_drain_supersedes_the_saved_continuation(
     )
     .await?;
     wait_for_requests(&mock, 1).await?;
-    request_shutdown(&first, &socket).await?;
+    request_restart(&first, &socket).await?;
     let snapshot = daemon_recovery_file_path(home.path());
     timeout(DEFAULT_READ_TIMEOUT, async {
         while !snapshot.is_file() {
@@ -832,6 +832,92 @@ async fn terminal_outcome_during_drain_supersedes_the_saved_continuation(
     request_shutdown(&successor, &socket).await?;
     wait_success(&mut successor).await?;
     assert_eq!(mock.requests().await.len(), 1);
+    Ok(())
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn managed_drain_finishes_an_overridden_local_cwd_in_the_original_daemon() -> Result<()> {
+    use core_test_support::responses;
+
+    let home = TempDir::new()?;
+    let original = TempDir::new()?;
+    let turn_cwd = TempDir::new()?;
+    let (release, gate) = oneshot::channel();
+    let (mock, _) = start_streaming_sse_server(vec![
+        vec![StreamingSseChunk {
+            gate: Some(gate),
+            body: responses::sse(vec![
+                responses::ev_function_call("cwd", "exec_command", r#"{"cmd":"pwd"}"#),
+                responses::ev_completed("first-step"),
+            ]),
+        }],
+        vec![stream_chunk(None, "Work done in the requested directory")?],
+    ])
+    .await;
+    create_config_toml(home.path(), mock.uri(), "never")?;
+    let config_path = home.path().join("config.toml");
+    let config = std::fs::read_to_string(&config_path)?;
+    std::fs::write(
+        config_path,
+        format!("{config}\n[features]\ncode_mode = false\ncode_mode_only = false\n"),
+    )?;
+    let socket = home.path().join("control/server.sock");
+    let mut server = spawn_server(home.path(), &socket)?;
+    let mut client = connect_daemon_client(
+        &socket,
+        InitializeCapabilities {
+            experimental_api: true,
+            ..Default::default()
+        },
+    )
+    .await?;
+    let thread = start_thread(&mut client, 2, json!({"cwd":original.path()}))
+        .await?
+        .thread;
+    let local = thread
+        .environments
+        .as_ref()
+        .and_then(|env| env.first())
+        .context("local environment")?;
+    request(
+        &mut client,
+        3,
+        "turn/start",
+        json!({
+            "threadId":thread.id, "input":[{"type":"text","text":"Report the directory"}],
+            "environments":[{"environmentId":local.environment_id,"cwd":turn_cwd.path()}]
+        }),
+    )
+    .await?;
+    wait_for_requests(&mock, 1).await?;
+    request_restart(&server, &socket).await?;
+    let snapshot = daemon_recovery_file_path(home.path());
+    timeout(DEFAULT_READ_TIMEOUT, async {
+        while !snapshot.is_file() {
+            sleep(Duration::from_millis(25)).await;
+        }
+    })
+    .await?;
+    let saved = daemon_recovery::read_snapshot(&snapshot)?;
+    assert_eq!(
+        saved.interrupted[&thread.id]
+            .local_environment
+            .as_ref()
+            .context("turn environment")?
+            .cwd
+            .to_string(),
+        turn_cwd.path().display().to_string()
+    );
+    release.send(()).expect("original response is waiting");
+    wait_success(&mut server).await?;
+    assert_eq!(mock.requests().await.len(), 2);
+    let second: serde_json::Value = serde_json::from_slice(&mock.requests().await[1])?;
+    assert!(
+        second["input"]
+            .to_string()
+            .contains(&turn_cwd.path().display().to_string())
+    );
     Ok(())
 }
 
@@ -906,7 +992,7 @@ async fn managed_drain_waits_for_the_tool_then_continues_before_queued_input(
     })
     .await
     .context("shell tool did not start")?;
-    signal_server(&server, "-HUP")?;
+    request_restart(&server, &socket).await?;
     let snapshot = daemon_recovery_file_path(home.path());
     timeout(DEFAULT_READ_TIMEOUT, async {
         while !snapshot.is_file() {
@@ -1510,13 +1596,33 @@ fn signal_server(server: &Child, signal: &str) -> Result<()> {
     Ok(())
 }
 
+#[cfg(unix)]
+async fn request_restart(server: &Child, _socket_path: &Path) -> Result<()> {
+    signal_server(server, "-HUP")
+}
+
 #[cfg(windows)]
 async fn request_shutdown(server: &Child, socket_path: &Path) -> Result<()> {
+    request_manager_exit(server, socket_path, false).await
+}
+
+#[cfg(windows)]
+async fn request_restart(server: &Child, socket_path: &Path) -> Result<()> {
+    request_manager_exit(server, socket_path, true).await
+}
+
+#[cfg(windows)]
+async fn request_manager_exit(server: &Child, socket_path: &Path, restart: bool) -> Result<()> {
     let pid = server.id().context("server pid")?.to_string();
+    let command = if restart {
+        format!("restart {pid}")
+    } else {
+        pid.clone()
+    };
     timeout(DEFAULT_READ_TIMEOUT, async {
         let stream = UnixStream::connect(socket_path).await?;
         let (mut websocket, _) = client_async("ws://localhost/daemon/shutdown", stream).await?;
-        websocket.send(Message::Text(pid.clone().into())).await?;
+        websocket.send(Message::Text(command.into())).await?;
         let reply = websocket
             .next()
             .await
