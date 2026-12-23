@@ -6840,7 +6840,7 @@ export function createAgentClient({
       !row.preview?.includes(search.query)
     ) {
       search.removed.set(row.id, { name: fields.name ?? null });
-      search.ids.delete(row.id);
+      if (search.ids.delete(row.id)) state.catalogMetadataRevision++;
     }
     return { ...row, ...fields };
   }
