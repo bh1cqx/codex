@@ -2772,6 +2772,10 @@ export function installWorkspaceTerminal({ connect, prepareSession, beforeOpen, 
   async function connectSession(session, surface) {
     const { number, threadId } = session;
     try {
+      const socket = (session.socket = connect());
+      socket.onclose = () => {
+        if (sessions.has(number) && !session.finished) end(session, "Terminal disconnected.");
+      };
       modules ??= Promise.all([
         import("./xterm.js"),
         import("./xterm-fit.js"),
@@ -2782,7 +2786,7 @@ export function installWorkspaceTerminal({ connect, prepareSession, beforeOpen, 
       const [[{ Terminal }, { FitAddon }], ticket] = await Promise.all([
         modules, threadId ? prepareSession?.(threadId) : null,
       ]);
-      if (!sessions.has(number)) return;
+      if (!sessions.has(number) || session.finished) return;
       const term = (session.term = new Terminal({
         // The pinned search addon uses xterm's decoration API to highlight scrollback matches.
         allowProposedApi: true,
@@ -2840,8 +2844,7 @@ export function installWorkspaceTerminal({ connect, prepareSession, beforeOpen, 
           Uint8Array.from(text, (char) => char.charCodeAt(0)),
         ),
       );
-      const socket = (session.socket = connect());
-      socket.onopen = () => {
+      const open = () => {
         session.cols = term.cols;
         session.rows = term.rows;
         send(session, {
@@ -2858,12 +2861,11 @@ export function installWorkspaceTerminal({ connect, prepareSession, beforeOpen, 
           socket.close();
         }
       };
-      socket.onclose = () => {
-        if (!sessions.has(number) || session.finished) return;
-        end(session, "Terminal disconnected.");
-      };
+      if (socket.readyState === WebSocket.OPEN) open();
+      else socket.onopen = open;
     } catch (error) {
-      if (sessions.has(number))
+      session.socket?.close();
+      if (sessions.has(number) && !session.finished)
         end(session, error.message || "Could not open the terminal.");
     }
   }
