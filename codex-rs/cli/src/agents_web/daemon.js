@@ -11255,8 +11255,10 @@ export function createAgentClient({
               : {
                   isPinned: sharedPin || Boolean(devicePins?.ready && devicePins.ids.has(id) && hasCatalogMembership(id)),
                 };
-      if (method === "thread/name/updated")
-        savedSearchRenames?.set(id, fields.name);
+      if (method === "thread/name/updated" && savedSearchRenames && savedSearchRenames.get(id) !== fields.name) {
+        savedSearchRenames.set(id, fields.name);
+        state.catalogMetadataRevision++;
+      }
       if (fields.status && childAgentVisit?.current()) {
         childAgentVisit.pendingStatuses?.set(id, fields.status);
         const child = childAgentVisit.rows.get(id);
