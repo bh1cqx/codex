@@ -14,6 +14,9 @@ pub struct RecoverySnapshot {
     #[serde(skip)]
     pub loaded: BTreeSet<String>,
     pub interrupted: BTreeMap<String, InterruptedTurn>,
+    /// Compatibility hints for older daemons. Current daemons consult the live queue instead.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub queue_only: BTreeSet<String>,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
@@ -51,6 +54,7 @@ pub fn read_snapshot(path: &Path) -> io::Result<RecoverySnapshot> {
             true
         }
     });
+    snapshot.queue_only.retain(|id| loaded.remove(id));
     snapshot.interrupted.retain(|id, _| loaded.contains(id));
     snapshot.loaded = loaded;
     Ok(snapshot)
@@ -72,7 +76,8 @@ pub fn write_candidates(path: &Path, candidates: &BTreeSet<String>) -> io::Resul
 
 pub fn write_snapshot(path: &Path, snapshot: &RecoverySnapshot) -> io::Result<()> {
     let mut saved = snapshot.loaded.clone();
-    if !snapshot.interrupted.is_empty() {
+    saved.extend(snapshot.queue_only.iter().cloned());
+    if !snapshot.interrupted.is_empty() || !snapshot.queue_only.is_empty() {
         saved.insert(format!(
             "{INTERRUPTION_PREFIX}{}",
             serde_json::to_string(snapshot).map_err(io::Error::other)?
