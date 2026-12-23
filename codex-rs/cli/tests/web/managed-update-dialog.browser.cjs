@@ -16,7 +16,11 @@ async function check(browser, touch) {
   page.on("pageerror", error => errors.push(error.message));
   try {
     await fixture([id], request => {
-      if (request.method === "initialize") peer = request.peer;
+      if (request.method === "initialize") {
+        peer = request.peer;
+        peer.send(JSON.stringify({id: request.id, result:{webDaemonDrain:true}}));
+        return true;
+      }
       if (request.method !== "thread/resume" && request.method !== "thread/read") return false;
       request.peer.send(JSON.stringify({ id: request.id, result: {
         thread: { id, name: "Field survey", cwd: "/project", source: "cli", ephemeral: false,
@@ -48,7 +52,13 @@ async function check(browser, touch) {
     await until("web/restart/vote", 1);
     const status = outline.getByRole("status").filter({hasText: notice});
     await expect(status).toBeVisible();
+    const force = outline.getByRole("button", {name:"Force restart now"});
+    await expect(force).toBeHidden();
+    peer.send(JSON.stringify({method:"web/daemon/drainState", params:{draining:true, drainId:"managed", canForce:true}}));
+    await expect(force).toBeEnabled();
     assert.equal(await page.evaluate(() => document.activeElement.id), focused);
+    peer.send(JSON.stringify({method:"web/daemon/drainState", params:{draining:false, drainId:null, canForce:false}}));
+    await expect(force).toBeHidden();
     const box = await status.boundingBox();
     assert(box.y >= 0 && box.x >= 0 && box.x + box.width <= (touch ? 360 : 1200));
     await page.evaluate(() => {
