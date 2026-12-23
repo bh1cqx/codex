@@ -304,7 +304,7 @@ impl ShutdownState {
         if self.forced || (running_turn_count == 0 && active_admissions == 0) {
             if self.forced {
                 info!(
-                    "received second shutdown signal; forcing restart with {running_turn_count} running assistant turn(s) and {connection_count} connection(s)"
+                    "forcing restart with {running_turn_count} running assistant turn(s) and {connection_count} connection(s)"
                 );
             } else {
                 info!(
@@ -545,6 +545,7 @@ pub async fn run_main_with_transport_options(
     let _registered_core = codex_windows_sandbox::registered_core_requested();
     let managed_daemon = matches!(&transport, AppServerTransport::UnixSocket { .. })
         && runtime_options.managed_daemon;
+    let drain_control = codex_app_server_transport::daemon_drain::DrainControl::default();
     #[cfg(unix)]
     let nofile_limit_result = managed_daemon.then(managed_daemon::raise_nofile_limit);
     let loader_overrides = loader_overrides_with_test_user_config_file(
@@ -881,7 +882,9 @@ pub async fn run_main_with_transport_options(
                 socket_path.clone(),
                 transport_event_tx.clone(),
                 transport_shutdown_token.clone(),
-                if cfg!(windows)
+                if managed_daemon {
+                    DaemonShutdownAccess::ManagedDrain(drain_control.clone())
+                } else if cfg!(windows)
                     && std::env::var_os(codex_app_server_transport::DAEMON_SHUTDOWN_SOCKET_ENV)
                         .is_some()
                 {
@@ -1127,6 +1130,7 @@ pub async fn run_main_with_transport_options(
                 Arc::clone(&processor),
             ));
             let mut queue_handoff_finished = !managed_daemon;
+            let mut force_deadline = None;
             let mut clients_disconnected = false;
             let mut shutdown_state = ShutdownState::default();
             let mut shutdown_signal_future = Box::pin(shutdown_signal());
@@ -1135,6 +1139,12 @@ pub async fn run_main_with_transport_options(
                 // releasing its permit, and shutdown must observe that new turn.
                 let active_admissions = *active_admissions_rx.borrow_and_update();
                 let running_turn_count = *running_turn_count_rx.borrow_and_update();
+                if let Some(deadline) = force_deadline
+                    && ((snapshot_finished && queue_handoff_finished && active_admissions == 0)
+                        || tokio::time::Instant::now() >= deadline)
+                {
+                    shutdown_state.forced = true;
+                }
                 let ready_to_exit = matches!(
                     shutdown_state.update(running_turn_count, active_admissions, connections.len()),
                     ShutdownAction::Finish
@@ -1168,10 +1178,16 @@ pub async fn run_main_with_transport_options(
                 }
 
                 tokio::select! {
+                    _ = drain_control.force_requested(), if managed_daemon && shutdown_state.requested() && force_deadline.is_none() && !shutdown_state.forced() => {
+                        // Give admitted writes a bounded chance to finish even on an immediate click.
+                        force_deadline = Some(tokio::time::Instant::now() + std::time::Duration::from_secs(2));
+                    }
+                    _ = async { tokio::time::sleep_until(force_deadline.expect("force requested")).await }, if force_deadline.is_some() => {
+                    }
                     _ = &mut snapshot, if shutdown_state.requested() && active_admissions == 0 && !snapshot_finished => {
                         snapshot_finished = true;
                     }
-                    _ = &mut queue_handoff, if ready_to_exit && snapshot_finished && !queue_handoff_finished => {
+                    _ = &mut queue_handoff, if (ready_to_exit || force_deadline.is_some() && active_admissions == 0) && snapshot_finished && !queue_handoff_finished => {
                         queue_handoff_finished = true;
                     }
                     shutdown_signal_result = &mut shutdown_signal_future, if graceful_signal_restart_enabled && !shutdown_state.forced() => {
@@ -1185,6 +1201,7 @@ pub async fn run_main_with_transport_options(
                         };
                         let running_turn_count = *running_turn_count_rx.borrow();
                         shutdown_state.on_signal(signal, connections.len(), running_turn_count, &processor.turn_admission, managed_daemon);
+                        if managed_daemon { drain_control.begin(); }
                     }
                     changed = running_turn_count_rx.changed(), if shutdown_state.requested() => {
                         if changed.is_err() {
@@ -1209,6 +1226,7 @@ pub async fn run_main_with_transport_options(
                         match event {
                             TransportEvent::DaemonShutdown => {
                                 shutdown_state.on_signal(ShutdownSignal::Forceable, connections.len(), *running_turn_count_rx.borrow(), &processor.turn_admission, managed_daemon);
+                                if managed_daemon { drain_control.begin(); }
                             }
                             TransportEvent::ConnectionOpened {
                                 connection_id,
