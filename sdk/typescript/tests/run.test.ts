@@ -12,7 +12,6 @@ import {
   sse,
   responseFailed,
   startResponsesTestProxy,
-  SseResponseBody,
 } from "./responsesProxy";
 import { createMockClient, createTestClient, isBubblewrapWarning } from "./testCodex";
 
@@ -947,21 +946,18 @@ describe("Codex", () => {
     }
   });
   it("waits for App Server to exit before reporting a failed turn", async () => {
-    const { url, close } = await startResponsesTestProxy({
-      statusCode: 200,
-      responseBodies: (function* (): Generator<SseResponseBody> {
-        yield sse(responseStarted("response_1"));
-        while (true) {
-          yield sse(responseFailed("rate limit exceeded"));
-        }
-      })(),
+    const message = "The provider rejected this prompt.";
+    const { url, close, requests } = await startResponsesTestProxy({
+      responseBodies: [sse(responseStarted(), responseFailed("invalid_prompt", message))],
     });
     const { client, cleanup } = createMockClient(url);
     const { children, restore } = appServerSpy();
 
     try {
       const thread = client.startThread();
-      await expect(thread.run("fail")).rejects.toThrow("stream disconnected before completion:");
+      const signal = AbortSignal.timeout(10000);
+      await expect(thread.run("fail", { signal })).rejects.toThrow(message);
+      expect(requests).toHaveLength(1);
       expect(children).toHaveLength(1);
       expect(children[0]!.exitCode ?? children[0]!.signalCode).not.toBeNull();
     } finally {
@@ -969,7 +965,7 @@ describe("Codex", () => {
       cleanup();
       await close();
     }
-  }, 10000); // TODO(pakrym): remove timeout
+  }, 15000);
 });
 
 /**
