@@ -6,6 +6,7 @@ use anyhow::Context;
 use codex_app_server_transport::daemon_drain::DrainState;
 use codex_app_server_transport::daemon_drain::ForceRestart;
 use codex_app_server_transport::daemon_drain::PATH;
+use codex_app_server_transport::daemon_drain::PROGRESS_HEADER;
 use codex_app_server_transport::daemon_drain::PROTOCOL;
 use futures::SinkExt;
 use futures::StreamExt;
@@ -56,7 +57,7 @@ impl Monitor {
         let endpoint = path.clone();
         let watcher = tokio::spawn(async move {
             loop {
-                if let Ok(mut socket) = connect(&endpoint).await {
+                if let Ok(mut socket) = connect(&endpoint, true).await {
                     while let Ok(update) = read_state(&mut socket).await {
                         state_tx.send_if_modified(|previous| {
                             let changed = *previous != update;
@@ -66,7 +67,7 @@ impl Monitor {
                     }
                 }
                 // Keep queueing through a lost observer until the RPC connection changes.
-                state_tx.send_if_modified(|state| std::mem::take(&mut state.can_force));
+                state_tx.send_if_modified(observer_disconnected);
                 tokio::time::sleep(Duration::from_secs(1)).await;
             }
         });
@@ -76,6 +77,11 @@ impl Monitor {
             _watcher: tokio_util::task::AbortOnDropHandle::new(watcher),
         }
     }
+}
+
+fn observer_disconnected(state: &mut DrainState) -> bool {
+    let could_force = std::mem::take(&mut state.can_force);
+    state.running_turns.take().is_some() || could_force
 }
 
 impl Observer {
@@ -92,7 +98,7 @@ impl Observer {
 
 pub(super) async fn force(path: PathBuf, id: Uuid) -> anyhow::Result<()> {
     tokio::time::timeout(Duration::from_secs(5), async {
-        let mut socket = connect(&path).await?;
+        let mut socket = connect(&path, false).await?;
         let state = read_state(&mut socket).await?;
         anyhow::ensure!(
             state.can_force && state.drain_id == Some(id),
@@ -114,11 +120,16 @@ pub(super) async fn force(path: PathBuf, id: Uuid) -> anyhow::Result<()> {
     .context("The restart request timed out.")?
 }
 
-async fn connect(path: &Path) -> anyhow::Result<WebSocketStream<UnixStream>> {
+async fn connect(path: &Path, progress: bool) -> anyhow::Result<WebSocketStream<UnixStream>> {
     let mut request = format!("ws://localhost{PATH}").into_client_request()?;
     request
         .headers_mut()
         .insert("sec-websocket-protocol", HeaderValue::from_static(PROTOCOL));
+    if progress {
+        request
+            .headers_mut()
+            .insert(PROGRESS_HEADER, HeaderValue::from_static("1"));
+    }
     let socket = connect_owned_socket(path).await?;
     let config = WebSocketConfig::default()
         .max_frame_size(Some(4096))
@@ -160,6 +171,31 @@ async fn read_json<T: serde::de::DeserializeOwned>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn disconnected_observer_withdraws_only_live_progress_and_force() -> anyhow::Result<()> {
+        let id = Uuid::now_v7();
+        let legacy = serde_json::json!({"draining": true, "canForce": true, "drainId": id});
+        let old: DrainState = serde_json::from_value(legacy.clone())?;
+        assert_eq!(serde_json::to_value(old)?, legacy);
+        let mut state = DrainState {
+            running_turns: Some(0),
+            started_at: Some(100),
+            ..old
+        };
+        assert!(observer_disconnected(&mut state));
+        assert_eq!(
+            state,
+            DrainState {
+                can_force: false,
+                running_turns: None,
+                started_at: Some(100),
+                ..old
+            }
+        );
+        assert!(!observer_disconnected(&mut state));
+        Ok(())
+    }
 
     #[tokio::test]
     async fn tabs_share_one_observer_until_the_last_tab_closes() -> anyhow::Result<()> {
