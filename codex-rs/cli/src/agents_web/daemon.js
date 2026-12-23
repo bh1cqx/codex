@@ -2703,6 +2703,7 @@ export function createAgentClient({
   let previewQueue = [];
   const previewChildren = new Map();
   let visiblePreviewFamily;
+  let scrolledPreviews = false;
   let scanAllPreviews = false, backgroundPreviews = false;
   let preferredPreviewIds,
     focusedPreviewId,
@@ -3721,7 +3722,7 @@ export function createAgentClient({
     previewQueue = [];
     previewChildren.clear();
     visiblePreviewFamily = undefined;
-    scanAllPreviews = backgroundPreviews = false;
+    scanAllPreviews = backgroundPreviews = scrolledPreviews = false;
     preferredPreviewIds = focusedPreviewId = null;
     preferFilteredPreview = true;
     for (const job of previewJobs.values()) job.stale = true;
@@ -3908,7 +3909,9 @@ export function createAgentClient({
 
   function loadPreviews() {
     // A scan waiting on its next page keeps its cursor without occupying a worker.
-    while (previewJobs.size - previewContinuations.length < PREVIEW_WORKERS) {
+    const visibleBurst = catalogItemPageSupported && scrolledPreviews && visiblePreviewIds?.size;
+    while (previewJobs.size - previewContinuations.length < (visibleBurst ? MAX_PREVIEW_SCANS : PREVIEW_WORKERS)) {
+      const visibleOnly = previewJobs.size - previewContinuations.length >= PREVIEW_WORKERS;
       let index = -1;
       if (
         previewQueue.length &&
@@ -3918,10 +3921,10 @@ export function createAgentClient({
         const all = !visiblePreviewIds || scanAllPreviews || backgroundPreviews;
         if (focusedPreviewId)
           index = previewQueue.findIndex((row) => row.id === focusedPreviewId);
-        if (index < 0 && (preferFilteredPreview || !all)) {
+        if (index < 0 && (visibleOnly || preferFilteredPreview || !all)) {
           if (visiblePreviewIds?.size) {
             index = previewQueue.findIndex((row) => visiblePreviewIds.has(row.id));
-            if (index < 0 && previewChildren.size) {
+            if (index < 0 && !visibleOnly && previewChildren.size) {
               if (!visiblePreviewFamily) {
                 // Iterate newly added descendants once, including nested waiting agents.
                 visiblePreviewFamily = new Set(visiblePreviewIds);
@@ -3931,10 +3934,10 @@ export function createAgentClient({
               index = previewQueue.findIndex((row) => visiblePreviewFamily.has(row.id));
             }
           }
-          if (index < 0 && all && preferredPreviewIds?.size)
+          if (index < 0 && !visibleOnly && all && preferredPreviewIds?.size)
             index = previewQueue.findIndex((row) => preferredPreviewIds.has(row.id));
         }
-        if (index < 0 && all) index = 0;
+        if (index < 0 && !visibleOnly && all) index = 0;
       }
       if (index >= 0) {
         const row =
@@ -3949,7 +3952,7 @@ export function createAgentClient({
         preferFilteredPreview = index <= 0;
         preferNewPreview = false;
         startPreview(row);
-      } else if (previewContinuations.length) {
+      } else if (!visibleOnly && previewContinuations.length) {
         preferNewPreview = true;
         previewContinuations.shift()();
       } else return;
@@ -12567,7 +12570,8 @@ export function createAgentClient({
     get catalogPageLimit() {
       return usesFilterPage() ? filterPage.limit : visible;
     },
-    loadVisiblePreviews() {
+    loadVisiblePreviews(scrolled = false) {
+      scrolledPreviews = scrolled;
       visiblePreviewFamily = undefined;
       loadPreviews();
     },
