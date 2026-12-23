@@ -65,6 +65,7 @@ async fn workspace_pause_waits_for_admitted_work_and_preserves_shutdown_drain() 
 
     let pause = admission.pause().await.unwrap();
     admission.begin_drain(false);
+    resumed.changed().await.unwrap();
     drop(pause);
     assert!(admission.admit().is_err());
     assert!(admission.admit_turn_start().is_none());
@@ -86,4 +87,22 @@ fn managed_restart_advertises_durable_drain_queues() {
     drop(enqueue);
     assert_eq!(*active.borrow(), 0);
     assert!(admission.admit_turn_start().is_none());
+}
+
+#[tokio::test]
+async fn queue_recovery_waits_for_a_workspace_switch_and_stops_when_draining() {
+    let admission = TurnAdmission::default();
+    let pause = admission.pause().await.unwrap();
+    let pending = admission.admit_recovery();
+    tokio::pin!(pending);
+    assert!(futures::poll!(&mut pending).is_pending());
+    drop(pause);
+    drop(pending.await.unwrap());
+    let pause = admission.pause().await.unwrap();
+    let pending = admission.admit_recovery();
+    tokio::pin!(pending);
+    assert!(futures::poll!(&mut pending).is_pending());
+    admission.begin_drain(true);
+    assert!(pending.await.is_err());
+    drop(pause);
 }
