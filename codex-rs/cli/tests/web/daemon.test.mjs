@@ -5186,6 +5186,32 @@ test("catalog previews follow the viewport and finish offscreen discovery on ref
   assert.equal(q.peak, 3);
 });
 
+test("scrolling admits extra preview reads only for the newly visible catalog rows", async (t) => {
+  const rows = Array.from({ length: 18 }, (_, i) => projectRow(i + 1, 100 - i));
+  const visible = new Set(rows.slice(0, 6).map(r => r.id)), held = [];
+  const { client } = await fixture(t, (peer, q) => {
+    if (q.method === "initialize") peer.respond(q, { webCatalogItemPage: true });
+    else if (q.method === "thread/list") peer.respond(q, page(q.params.sourceKinds.length || q.params.sectionId ? [] : rows));
+    else if (q.method === "thread/turns/list") {
+      assert(Array.isArray(q.params.webCatalogItemPage));
+      held.push({ id: q.params.threadId, finish: () => peer.respond(q, page([])) });
+    } else return;
+    return true;
+  }, { visiblePreviewIds: visible });
+  await until(() => held.length === 3);
+  assert.deepEqual(held.map(q => q.id), rows.slice(0, 3).map(row => row.id));
+  visible.clear();
+  for (const row of rows.slice(8, 14)) visible.add(row.id);
+  client.loadVisiblePreviews(true);
+  assert.deepEqual(held.map(q => q.id), [...rows.slice(0, 3), ...rows.slice(8, 11)].map(row => row.id));
+  for (const q of held.splice(0)) q.finish();
+  await until(() => held.length === 3);
+  assert.deepEqual(held.map(q => q.id), rows.slice(11, 14).map(row => row.id));
+  for (const q of held.splice(0)) q.finish();
+  await setImmediate();
+  assert.deepEqual(held, []);
+});
+
 test("a collapsed visible parent loads outcomes for every generation before the background poll", async (t) => {
   const ids = [1, 2, 3, 4, 5, 6, 7].map(n => `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`);
   const [parent, other, child, grandchild, leaf, cycleA, cycleB] = ids;
