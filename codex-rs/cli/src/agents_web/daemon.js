@@ -164,6 +164,12 @@ export const RECENT_DIRECTORY_LIMIT = 8;
 const HISTORY = { limit: 8, itemsView: "full", sortDirection: "desc" };
 const INITIAL_HISTORY = { ...HISTORY, limit: 1 };
 export const ACTIVE_WRITER_NOTICE = "Opened read-only. Another process has this session open.";
+function serverDraining(error) {
+  return error.code === -32600 && (error.data == null
+    ? error.message === "Server is draining; retry after reconnecting"
+    : error.data.reason === "serverShuttingDown");
+}
+
 const GOAL_STATUSES = new Set([
   "active",
   "paused",
@@ -1788,6 +1794,8 @@ export function createAgentClient({
   let receiptVersion = 0;
   const receiptReads = new Map();
   let frozenReceipt = false;
+  let drainingPeer = null;
+  let drainQueueVisit = null;
   let writerRetry = null;
   let pendingRead = null;
   const catalogMarks = new Map();
@@ -5352,11 +5360,13 @@ export function createAgentClient({
     directory,
     read = request,
     archived = false,
+    parent = null,
   ) {
     let page;
     try {
       page = await read("thread/list", {
         includedThreadIds: ids,
+        ...(parent && { attachedToThreadId: parent }),
         sourceKinds,
         ...(directory && { cwd: directory }),
         archived,
@@ -8253,6 +8263,7 @@ export function createAgentClient({
     state.autoAnswer = null;
     pendingRead = null;
     frozenReceipt = false;
+    drainQueueVisit = null;
     holdUnread = false;
     state.readConflictRevision = null;
     permissionCatalog = null;
@@ -8608,7 +8619,7 @@ export function createAgentClient({
           }
           const busyWriter = error.message === `thread ${id} already has an active writer`;
           if (writerProbe && !writerProbe.refresh) {
-            if (busyWriter) return;
+            if (busyWriter || serverDraining(error)) return;
             throw error;
           }
           // A separate daemon may hold the writer lease while the saved transcript remains readable.
@@ -8622,6 +8633,18 @@ export function createAgentClient({
             : await request("thread/turns/list", { threadId: id, ...conversationPage(history, sideStorage) });
           if (!current() || (fromOrigin && !(await fromOrigin.verifyRead())))
             return;
+          const thread = metadata.thread;
+          let queueable = false;
+          if (serverDraining(error) && error.data?.queueDuringDrain === true && !writerRetry &&
+              sideStorage !== "temporary" && !filePreviewOnly &&
+              thread.ephemeral === false && thread.archived !== true && canAcceptCatalogInput(thread)) {
+            const owner = sideStorage === "attached" ? parent : null;
+            const member = await listIdPage([id], peer, CATALOG_SOURCES, undefined, request, false, owner);
+            if (!current() || account !== catalogAccount) return;
+            queueable = member?.data?.some(row => row.id === id && !row.ephemeral &&
+              row.archived !== true && (row.attachedToThreadId ?? null) === owner &&
+              canAcceptCatalogInput(row)) === true;
+          }
           show(
             {
               ...sessionMetadata(metadata),
@@ -8630,6 +8653,11 @@ export function createAgentClient({
             page,
             busyWriter ? ACTIVE_WRITER_NOTICE : `Opened read-only. ${error.message || "Live session access is unavailable."}`,
           );
+          if (queueable && !state.sessionUnavailable && state.thread?.id === id) {
+            drainQueueVisit = { id, account };
+            state.error = null;
+            void refreshQueue(id);
+          }
         }
       })
       .catch((error) => {
@@ -10879,6 +10907,7 @@ export function createAgentClient({
       previousAttachedId = unavailableParent = null;
       cancelOriginLookup();
       catalogAccount++;
+      drainQueueVisit = null;
       stopWriterRetry();
       state.waitingForResponse = false;
       respondingTurnId = null;
@@ -11580,7 +11609,11 @@ export function createAgentClient({
       const waiter = pending.get(message.id);
       waiter.cleanup?.();
       pending.delete(message.id);
-      if (message.error)
+      if (message.error) {
+        if (serverDraining(message.error) && drainingPeer !== socket) {
+          drainingPeer = socket;
+          changed();
+        }
         waiter.reject(
           Object.assign(new Error(message.error.message), {
             code: message.error.code,
@@ -11591,7 +11624,7 @@ export function createAgentClient({
                 "The temporary side conversation disconnected.",
           }),
         );
-      else {
+      } else {
         try {
           waiter.applyResult?.(message.result);
           waiter.resolve(message.result);
@@ -11605,6 +11638,8 @@ export function createAgentClient({
 
   function disconnected(peer) {
     if (peer !== socket) return;
+    drainingPeer = null;
+    drainQueueVisit = null;
     stopWriterRetry();
     restartRound = undefined;
     deferredRestartRound = undefined;
@@ -11904,6 +11939,19 @@ export function createAgentClient({
     if (count > 1) throw new Error(repeatedTurnNotice + " Choose another turn.");
     if (!count) throw new Error("The turn is no longer in saved history.");
     if (isRepeatedTurn(turnId)) throw new Error(repeatedTurnNotice + " Choose another turn.");
+  }
+
+  function canQueueDuringDrain() {
+    const id = state.selectedId;
+    return drainingPeer != null && drainingPeer === socket && !filePreviewOnly &&
+      historyAvailability(id) === "online" && !state.sessionUnavailable &&
+      state.thread.ephemeral === false && activeSideStorage !== "temporary" &&
+      (subscription === id && !frozenReceipt && canAcceptCatalogInput(state.thread) ||
+        drainQueueVisit?.id === id && drainQueueVisit.account === catalogAccount);
+  }
+
+  function promptThread() {
+    return canQueueDuringDrain() ? state.selectedId : writableThread();
   }
 
   function writableThread() {
@@ -12211,7 +12259,7 @@ export function createAgentClient({
     bindMentions = true,
     plugins = [],
   ) {
-    const threadId = writableThread();
+    const threadId = promptThread();
     const peer = socket,
       account = catalogAccount,
       generation = selection,
@@ -12231,8 +12279,8 @@ export function createAgentClient({
       peer !== socket ||
       account !== catalogAccount ||
       generation !== selection ||
-      writableThread() !== threadId ||
-      activeTurn !== state.activeTurnId
+      promptThread() !== threadId ||
+      (!canQueueDuringDrain() && activeTurn !== state.activeTurnId)
     )
       throw new Error(
         "The session changed before delivery. Check the current turn and send again.",
@@ -12247,39 +12295,52 @@ export function createAgentClient({
       ],
       clientUserMessageId,
     };
-    if (queue) {
-      if (!activeTurn)
-        throw new Error("The turn finished. Use Send to start a turn.");
-      const temporary = activeSideStorage === "temporary";
-      const key = params.clientUserMessageId;
-      const draft = {
-        mainId: state.mainId,
-        sideId: threadId,
-        id: key,
-        text,
-        images: [...attachments],
-        plugins,
-      };
-      if (temporary) {
-        temporaryDrafts.set(key, draft);
-        onSideDraft({ ...draft, status: "queued" });
-      }
+    if (!queue && !canQueueDuringDrain()) {
       try {
-        return await request("thread/queue/add", params);
+        return activeTurn
+          ? await request("turn/steer", { ...params, expectedTurnId: activeTurn })
+          : await request("turn/start", params);
       } catch (error) {
-        // A rejected add remains in the composer's draft. Loss of confirmation is recovered on disconnect.
-        if (temporary && peer === socket) {
-          finishSideDraft(key, error.connectionClosed ? "recover" : "settled");
-        }
-        throw error;
+        // A shutdown refusal confirms this prompt did not start or steer a turn.
+        if (!serverDraining(error) || peer !== socket || account !== catalogAccount ||
+            generation !== selection || threadId !== state.selectedId || !canQueueDuringDrain()) throw error;
       }
     }
-    return state.activeTurnId
-      ? request("turn/steer", {
-          ...params,
-          expectedTurnId: state.activeTurnId,
-        })
-      : request("turn/start", params);
+    if (!activeTurn && !canQueueDuringDrain())
+      throw new Error("The turn finished. Use Send to start a turn.");
+    const temporary = activeSideStorage === "temporary";
+    const key = params.clientUserMessageId;
+    const draft = {
+      mainId: state.mainId,
+      sideId: threadId,
+      id: key,
+      text,
+      images: [...attachments],
+      plugins,
+    };
+    if (temporary) {
+      temporaryDrafts.set(key, draft);
+      onSideDraft({ ...draft, status: "queued" });
+    }
+    try {
+      const result = await request("thread/queue/add", params);
+      if (drainingPeer === peer && peer === socket && account === catalogAccount && generation === selection)
+        void refreshQueue(threadId);
+      return result;
+    } catch (error) {
+      if (error.deliveryUnconfirmed && !temporary) error.queueUnconfirmed = true;
+      if (peer === socket && generation === selection && account === catalogAccount &&
+          drainQueueVisit?.id === threadId && error.message === `thread ${threadId} already has an active writer`) {
+        drainQueueVisit = null;
+        state.error = ACTIVE_WRITER_NOTICE;
+        changed();
+      }
+      // A rejected add remains in the composer's draft. Loss of confirmation is recovered on disconnect.
+      if (temporary && peer === socket) {
+        finishSideDraft(key, error.connectionClosed ? "recover" : "settled");
+      }
+      throw error;
+    }
   }
 
   return {
@@ -12598,6 +12659,7 @@ export function createAgentClient({
       return usesFilterPage() ? filterPage.status : null;
     },
     openThread,
+    get queueDuringDrain() { return canQueueDuringDrain(); },
     get showingSavedHistory() {
       return frozenReceipt && hasLoadedHistory(state.selectedId);
     },
@@ -13048,8 +13110,8 @@ export function createAgentClient({
       ].join("\n");
       const queue = Boolean(state.activeTurnId);
       // Mentions in quoted content must not attach skills to the request.
-      await deliver(text, queue, [], deliveryId, false);
-      return queue ? "Slack request queued" : "Slack delivery requested";
+      const result = await deliver(text, queue, [], deliveryId, false);
+      return queue || result?.queuedSubmission ? "Slack request queued" : "Slack delivery requested";
     },
     moveQueued,
     editQueued,
