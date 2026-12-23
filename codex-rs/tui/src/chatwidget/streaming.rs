@@ -614,6 +614,9 @@ impl ChatWidget {
         let questions = item.questions.as_deref().unwrap_or_default();
         let cloud = self.transcript.replayed_cloud_text.is_some();
         let completing = !cloud || !from_replay || self.transcript.recording_finished_cloud_text;
+        if !completing && let Some(phase) = &item.phase {
+            self.restore_cloud_reply_phase(&key, phase);
+        }
         self.transcript.response_order += 1;
         let mut order = self
             .transcript
