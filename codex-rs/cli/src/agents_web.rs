@@ -4083,7 +4083,9 @@ impl BrowserTab {
             Some(id)
         } else {
             self.catalog_message_excerpts.remove(wire_id);
-            catalog_preview::browser_id(wire_id).map(|(id, _)| id)
+            self.catalog_item_pages
+                .interrupted(wire_id)
+                .or_else(|| catalog_preview::browser_id(wire_id).map(|(id, _)| id))
         }
     }
 
