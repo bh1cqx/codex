@@ -13657,6 +13657,55 @@ test("main and side use separate snapshots, writers and pending requests", async
   assert.deepEqual(client.state.sideChats, []);
 });
 
+test("a saved side link checks membership while the main attaches and reuses only a confirmed match", async t => {
+  for (const match of [true, false]) {
+    let verify, resume, switched = false;
+    const fallback = sideResponses();
+    const {client, peer} = await fixture(t, (p,q) => {
+      if (q.method === "initialize") {
+        assert.equal(q.params.webSideLinkOpen, true);
+        p.respond(q, {userAgent:"codex/0.181.0",webSideLinkOpen:true});
+      } else if (q.method === "thread/resume" && q.params.threadId === sideParent) resume=q;
+      else if (q.method === "web/catalog/linkedSide") verify=q;
+      else {
+        if (q.method === "web/sideConversation/open") switched=true;
+        return fallback(p,q);
+      }
+      return true;
+    }, {singleThreadId:sideParent,initialSideId:sideChild});
+    await until(() => verify && resume);
+    assert.deepEqual(verify.params, {threadId:sideParent,sideThreadId:sideChild,forOpen:true});
+    assert.deepEqual(resume.params, {threadId:sideParent,excludeTurns:true});
+    peer.respond(verify, {side:{id:sideChild,attachedToThreadId:match ? sideParent : otherMain}});
+    await setImmediate();
+    assert(!peer.messages.some(q => q.method === "thread/resume" && q.params.threadId === sideChild));
+    peer.respond(resume, {thread:row(sideParent)});
+    await until(() => client.state.thread?.id === sideChild);
+    assert.equal(switched, !match);
+    assert.equal(client.state.sideStorage, "attached");
+    assert.equal(client.state.mainThread.id, sideParent);
+  }
+});
+
+test("an outstanding saved-side lookup cannot open a new selection", async t => {
+  let verify;
+  const fallback = sideResponses();
+  const {client,peer} = await fixture(t,(p,q) => {
+    if (q.method === "initialize") p.respond(q,{userAgent:"codex/0.181.0",webSideLinkOpen:true});
+    else if (q.method === "web/catalog/linkedSide") verify=q;
+    else return fallback(p,q);
+    return true;
+  });
+  const opening=client.openThread(sideParent,sideChild);
+  await until(() => verify && client.state.mainThread?.id === sideParent);
+  await client.openThread(otherMain);
+  const start=peer.messages.length;
+  peer.respond(verify,{side:null});
+  await assert.rejects(opening,/selection changed/i);
+  assert.equal(client.state.selectedId,otherMain);
+  assert(!peer.messages.slice(start).some(q => q.method === "web/sideConversation/open" || q.method === "thread/resume"));
+});
+
 test("focused side links resolve the correct parent before native resume and never fall back to a writable main", async (t) => {
   const handler = sideResponses({ wrongParent: true });
   const { client, peer } = await fixture(t, handler, {
