@@ -42,7 +42,9 @@ async function check(browser, touch) {
     const page = await context.newPage();
     const rows = Array.from({ length: 320 }, (_, index) => ({
       id: `00000000-0000-4000-8000-${String(index + 1).padStart(12, "0")}`,
-      name: `Review ${index}`,
+      name: touch && index > 25 && index % 3 === 0
+        ? `Review ${index} with a long title that wraps over several lines on a phone`
+        : `Review ${index}`,
       updatedAt: 1700000000 - index,
       cwd: index < 280 ? "/project" : "/review",
       status: { type: "idle" },
@@ -107,13 +109,11 @@ async function check(browser, touch) {
       }).observe(document, { childList: true, subtree: true });
     });
     await page.goto(origin + "/#token=test");
+    if (touch) await page.addStyleTag({ content: ":root { --other-font-size: 18px !important; }" });
     const last = page.locator(`#session-entry-${ids.at(-1)}`);
     await last.waitFor({ state: "attached" });
     assert.deepEqual(await page.evaluate(() => window.catalogInsertions), [rows.length]);
-    if (
-      !touch &&
-      (await page.evaluate(() => CSS.supports("content-visibility", "auto")))
-    ) {
+    if (await page.evaluate(() => CSS.supports("content-visibility", "auto"))) {
       // The last row stays mounted and contributes height while its contents skip layout.
       await page.waitForFunction(
         () => {
@@ -346,6 +346,13 @@ async function check(browser, touch) {
     );
     await page.locator("#grouping").selectOption("directory");
     const heading = page.getByRole("button", { name: "/review, 40 sessions" });
+    await heading.waitFor({ state: "attached" });
+    if (touch && (await page.evaluate(() => CSS.supports("content-visibility", "auto")))) {
+      const visibility = await last.locator(":scope > .session-face").evaluate(
+        face => getComputedStyle(face).contentVisibility,
+      );
+      assert.equal(visibility, "visible");
+    }
     await activate(heading);
     await page
       .locator('#session-list .group-toggle[aria-expanded="false"]')
