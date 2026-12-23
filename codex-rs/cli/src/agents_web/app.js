@@ -1924,6 +1924,7 @@ function popOut(targetView, ...review) {
 $("pop-out-session").onclick = () => popOut("session");
 
 let sideChooserFor = null;
+let sideChooserVersion;
 const sideFilter = $("side-chat-filter");
 let sideFilterOwner, sideCompositionStart;
 function sideFilterText() {
@@ -1959,6 +1960,7 @@ function selectedSideTitle() {
 }
 function closeSideChooser(focus = false) {
   sideChooserFor = null;
+  sideChooserVersion = null;
   sideFilterOwner = null;
   sideChoiceLost = false;
   sideCompositionStart = undefined;
@@ -2157,6 +2159,17 @@ function renderSideNavigation(checkAvailability = true) {
     (chats.length > 1 || Boolean(sideFilterText()) || focused === sideFilter);
   const showFilter = sideFilter.hidden && filterable;
   sideFilter.hidden = !filterable;
+  const term = filterable ? sideFilterText().trim().toLocaleLowerCase() : "";
+  const canCreate = Boolean(state.thread) && parent?.canAcceptDirectInput !== false;
+  const version = [
+    chats, term, filterable, state.mainId, state.selectedId, state.sideStorage, state.sideError,
+    state.creatingSide, state.sideLoading, online, canCreate,
+  ];
+  if (sameRowVersion(sideChooserVersion, version)) {
+    sideRowMenu.sync();
+    return;
+  }
+  sideChooserVersion = version;
   const titleCounts = new Map(), tailCounts = new Map();
   for (const chat of chats) {
     const label = sideTitle(chat).toLocaleLowerCase();
@@ -2164,7 +2177,6 @@ function renderSideNavigation(checkAvailability = true) {
     titleCounts.set(label, (titleCounts.get(label) ?? 0) + 1);
     tailCounts.set(tail, (tailCounts.get(tail) ?? 0) + 1);
   }
-  const term = filterable ? sideFilterText().trim().toLocaleLowerCase() : "";
   const matches = term ? chats.filter((chat) => sideMatches(chat, term)) : chats;
   const error = state.sideError;
   const busy = state.creatingSide || state.sideLoading;
@@ -2192,8 +2204,7 @@ function renderSideNavigation(checkAvailability = true) {
     state.sideStorage === "temporary" && chats.length
       ? "Open side chat"
       : "New side chat";
-  create.disabled =
-    !online || busy || !state.thread || parent?.canAcceptDirectInput === false;
+  create.disabled = !online || busy || !canCreate;
   reconcile(
     list,
     matches.map((chat) => ({
@@ -6441,6 +6452,9 @@ function updateCatalogSideChats(entry, parent, title, siblings, matchingChats, m
   }
   const listName = "Recent side chats for " + title;
   if (list.ariaLabel !== listName) list.ariaLabel = listName;
+  const version = [siblings, match, state.selectedId, state.connection];
+  if (sameRowVersion(list.sideVersion, version)) return false;
+  list.sideVersion = version;
   return reconcile(list, chats.map(chat => ({
     key: chat.id,
     build() {
@@ -14719,6 +14733,7 @@ function catalogDraftIds() {
 }
 function updateDraftCatalog(id, hadDraft, excerptChanged = false) {
   if (hadDraft !== hasDraft(id)) {
+    sideChooserVersion = null;
     draftSessionIds = null;
     if (hadDraft) {
       emptyDrafts.delete(id);
