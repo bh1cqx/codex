@@ -473,6 +473,7 @@ pub(super) async fn outside_catalog(
         return Ok(Vec::new());
     }
     let mut excluded = Vec::new();
+    let mut include_attached = true;
     // The empty source filter includes native interactive sources with no named filter variant.
     for sources in [
         &["cli", "vscode", "exec", "appServer", "subAgent", "unknown"][..],
@@ -481,7 +482,29 @@ pub(super) async fn outside_catalog(
         if ids.is_empty() {
             break;
         }
-        let Ok(indexed) = indexed_ids(&mut peer, &ids, sources, false).await else {
+        let page = if include_attached {
+            let mut params = indexed_params(&ids, sources, false);
+            params["includeAttachedThreads"] = Value::Bool(true);
+            match peer.call("thread/list", params).await {
+                Err(error)
+                    if error
+                        .downcast_ref::<super::DaemonError>()
+                        .is_some_and(|rpc| {
+                            rpc.code == -32600
+                                && rpc.message
+                                    == "includeAttachedThreads requires a non-empty searchTerm"
+                        }) =>
+                {
+                    include_attached = false;
+                    indexed_page(&mut peer, &ids, sources, false).await
+                }
+                result => result,
+            }
+        } else {
+            indexed_page(&mut peer, &ids, sources, false).await
+        };
+        let Ok(page) = page else { break };
+        let Ok(indexed) = listed_ids(&page, &ids) else {
             break;
         };
         if !indexed.is_empty() {
@@ -490,7 +513,7 @@ pub(super) async fn outside_catalog(
                 .copied()
                 .filter(|id| indexed.contains(id))
                 .collect();
-            // An indexed session needs a confirmed account match before its metadata is read.
+            // Only a saved root in the current account can appear in the catalog.
             let current = indexed_ids(&mut peer, &matched, sources, true)
                 .await
                 .unwrap_or_default();
@@ -519,26 +542,53 @@ mod tests {
         let current = ThreadId::new();
         let foreign = ThreadId::new();
         let live = ThreadId::new();
+        let attached = ThreadId::new();
         let dir = tempfile::tempdir()?;
         let path = dir.path().join("catalog.sock");
         let listener = tokio::net::UnixListener::bind(&path)?;
         let daemon = tokio::spawn(async move {
-            for scoped in [
-                json!({"error":{"code":-32000,"message":"Unavailable"}}),
-                json!({"result":{"data":[{"id":current}],"nextCursor":"more"}}),
-                json!({"result":{"data":[{"id":current}],"nextCursor":null}}),
+            for (legacy, scoped) in [
+                (
+                    true,
+                    json!({"error":{"code":-32000,"message":"Unavailable"}}),
+                ),
+                (
+                    false,
+                    json!({"result":{"data":[{"id":current}],"nextCursor":"more"}}),
+                ),
+                (
+                    false,
+                    json!({"result":{"data":[{"id":current}],"nextCursor":null}}),
+                ),
             ] {
                 let (stream, _) = listener.accept().await?;
                 let mut peer = tokio_tungstenite::accept_async(stream).await?;
-                for mut reply in [
-                    json!({"result":{"userAgent":"codex/0.174.0"}}),
-                    Value::Null,
-                    json!({"result":{"data":[{"id":current},{"id":foreign}],"nextCursor":null}}),
+                let mut replies =
+                    vec![json!({"result":{"userAgent":"codex/0.174.0"}}), Value::Null];
+                if legacy {
+                    replies.push(json!({"error":{"code":-32600,"message":"includeAttachedThreads requires a non-empty searchTerm"}}));
+                }
+                let mut all = vec![json!({"id":current}), json!({"id":foreign})];
+                if !legacy {
+                    all.push(json!({"id":attached,"attachedToThreadId":current}));
+                }
+                replies.extend([
+                    json!({"result":{"data":all,"nextCursor":null}}),
                     scoped,
                     json!({"result":{"data":[],"nextCursor":null}}),
-                ] {
+                ]);
+                let mut first = true;
+                for mut reply in replies {
                     let frame = peer.next().await.context("Expected a catalog request")??;
                     let request: Value = serde_json::from_str(frame.to_text()?)?;
+                    if request["method"] == "thread/list" {
+                        let scoped = request["params"]["currentAccountOnly"] == true;
+                        assert_eq!(
+                            request["params"]["includeAttachedThreads"] == true,
+                            !scoped && (first || !legacy)
+                        );
+                        first = false;
+                    }
                     if reply.is_null() {
                         assert_eq!(request["method"], "initialized");
                         continue;
@@ -551,11 +601,11 @@ mod tests {
         });
         for expected in [
             vec![current, foreign],
-            vec![current, foreign],
-            vec![foreign],
+            vec![current, foreign, attached],
+            vec![foreign, attached],
         ] {
             assert_eq!(
-                outside_catalog(&path, vec![current, foreign, live]).await?,
+                outside_catalog(&path, vec![current, foreign, attached, live]).await?,
                 expected
             );
         }
