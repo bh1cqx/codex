@@ -13353,6 +13353,9 @@ async function findChildAgents(id) {
   await load;
 }
 
+$("child-agents").ontoggle = ({ currentTarget }) => {
+  client.setChildPreviewParent(currentTarget.open && !currentTarget.hidden ? state.selectedId : null);
+};
 $("child-agents-more").onclick = () => savedChildren?.read();
 const goalStatuses = new Map(
   Object.entries({
