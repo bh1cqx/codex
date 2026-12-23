@@ -615,6 +615,7 @@ async function checkLiveStatusCounts(browser) {
     });
     status(0, { type: "active", activeFlags: [] });
     await working.filter({ hasText: /^5$/ }).waitFor();
+    await frame(page);
     assert.equal(
       await more(page).locator('[value="working"]').textContent(),
       "Working 5",
@@ -626,6 +627,7 @@ async function checkLiveStatusCounts(browser) {
     for (let i = 1; i <= 5; i++)
       status(i, { type: "active", activeFlags: [] });
     await working.filter({ hasText: /^10$/ }).waitFor();
+    await frame(page);
     assert((await page.evaluate(() => window.filterWidthsRead)) > firstReads);
     await layout(page, false);
   } finally {
