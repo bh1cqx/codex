@@ -2753,7 +2753,7 @@ export function createAgentClient({
   let legacySearchUnavailable = false;
   let previewQueue = [];
   const previewChildren = new Map();
-  let visiblePreviewFamily;
+  let visiblePreviewFamily, childPreviewParent;
   let scrolledPreviews = false;
   let scanAllPreviews = false, backgroundPreviews = false;
   let preferredPreviewIds,
@@ -3780,7 +3780,7 @@ export function createAgentClient({
     catalogPreviewUnsupported = false;
     previewQueue = [];
     previewChildren.clear();
-    visiblePreviewFamily = undefined;
+    visiblePreviewFamily = childPreviewParent = undefined;
     scanAllPreviews = backgroundPreviews = scrolledPreviews = false;
     preferredPreviewIds = focusedPreviewId = null;
     preferFilteredPreview = true;
@@ -3980,6 +3980,8 @@ export function createAgentClient({
         const all = !visiblePreviewIds || scanAllPreviews || backgroundPreviews;
         if (focusedPreviewId)
           index = previewQueue.findIndex((row) => row.id === focusedPreviewId);
+        if (index < 0 && !visibleOnly && childPreviewParent && childPreviewParent === state.selectedId)
+          index = previewQueue.findIndex((row) => spawnedSessionParent(row) === childPreviewParent);
         if (index < 0 && (visibleOnly || preferFilteredPreview || !all)) {
           if (visiblePreviewIds?.size) {
             index = previewQueue.findIndex((row) => visiblePreviewIds.has(row.id));
@@ -12848,6 +12850,11 @@ export function createAgentClient({
       if (scanAll === scanAllPreviews) return;
       scanAllPreviews = scanAll;
       if (scanAll) loadPreviews();
+    },
+    setChildPreviewParent(id) {
+      if (childPreviewParent === id) return;
+      childPreviewParent = id;
+      if (id) loadPreviews();
     },
     setFocusedPreview(id) {
       if (id === focusedPreviewId) return;
