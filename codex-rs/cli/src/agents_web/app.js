@@ -23115,6 +23115,9 @@ function showWindowStatus(message) {
 }
 
 const restartMessages = {
+  opening: "Web update pending. Waiting for this session to finish opening.",
+  side: "Web update pending. Return to the main conversation to continue.",
+  unsaved: "Web update pending. Waiting until this session can reopen.",
   turn: "Web update pending. This tab stays connected while the turn may need your approval.",
   request: "Web update pending. This tab stays connected for the pending request.",
   queue: "Web update pending. This tab stays connected while messages are queued.",
