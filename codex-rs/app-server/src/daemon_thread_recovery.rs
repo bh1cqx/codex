@@ -33,7 +33,7 @@ pub(crate) async fn finish_queue_handoff(
     path: PathBuf,
     processor: std::sync::Arc<crate::message_processor::MessageProcessor>,
 ) {
-    let queued = processor.recoverable_drain_queue_ids().await;
+    let queued = processor.shared_drain_queue_ids().await;
     if queued.is_empty() {
         return;
     }
@@ -44,9 +44,12 @@ pub(crate) async fn finish_queue_handoff(
         .spawn(move || {
             let result = (|| {
                 let mut snapshot = daemon_recovery::read_snapshot(&path)?;
-                let previous = snapshot.loaded.len();
-                snapshot.loaded.extend(queued);
-                if previous != snapshot.loaded.len() {
+                let previous = snapshot.queue_only.clone();
+                snapshot.queue_only = queued
+                    .into_iter()
+                    .filter(|id| !snapshot.loaded.contains(id))
+                    .collect();
+                if previous != snapshot.queue_only {
                     daemon_recovery::write_snapshot(&path, &snapshot)?;
                 }
                 Ok::<_, io::Error>(())
@@ -66,7 +69,7 @@ pub(crate) async fn finish_queue_handoff(
 pub(crate) async fn start_recovery(
     path: PathBuf,
     processor: std::sync::Arc<crate::message_processor::MessageProcessor>,
-) -> io::Result<tokio::task::JoinHandle<()>> {
+) -> tokio::task::JoinHandle<()> {
     let candidates = tokio::task::spawn_blocking(move || {
         let candidates = daemon_recovery::read_snapshot(&path);
         // Even malformed or temporarily unreadable snapshots belong to this generation only.
@@ -77,8 +80,13 @@ pub(crate) async fn start_recovery(
         }
     })
     .await
-    .map_err(io::Error::other)??;
-    Ok(tokio::spawn(async move {
+    .map_err(io::Error::other)
+    .and_then(|result| result)
+    .unwrap_or_else(|err| {
+        tracing::warn!(%err, "failed to consume daemon recovery snapshot; checking the durable queue");
+        Default::default()
+    });
+    tokio::spawn(async move {
         processor.restore_daemon_threads(candidates).await;
-    }))
+    })
 }

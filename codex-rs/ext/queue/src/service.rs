@@ -367,20 +367,17 @@ impl QueuedItemService {
         )?;
         let item = {
             let _dispatch_guard = self.dispatch_guard(thread_id).await;
-            let stored = if resume_after_drain {
-                let TurnInput::UserInput {
-                    client_id: Some(client_id),
-                    ..
-                } = &input
-                else {
-                    return Err(QueueServiceError::InvalidInput);
-                };
-                self.queue
-                    .enqueue_during_drain(thread_id, client_id.clone(), payload)
-                    .await?
-            } else {
-                self.queue.enqueue(thread_id, payload).await?
+            let TurnInput::UserInput {
+                client_id: Some(client_id),
+                ..
+            } = &input
+            else {
+                return Err(QueueServiceError::InvalidInput);
             };
+            let stored = self
+                .queue
+                .enqueue_with_client_id(thread_id, client_id.clone(), payload, resume_after_drain)
+                .await?;
             let item = QueuedItem::try_from(stored)?;
             self.emit_changed(thread_id);
             item
