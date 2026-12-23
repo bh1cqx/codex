@@ -1,0 +1,132 @@
+//! Relays an observed managed-daemon drain to the authenticated browser tab.
+
+use super::UnixStream;
+use super::connect_owned_socket;
+use anyhow::Context;
+use codex_app_server_transport::daemon_drain::DrainState;
+use codex_app_server_transport::daemon_drain::ForceRestart;
+use codex_app_server_transport::daemon_drain::PATH;
+use codex_app_server_transport::daemon_drain::PROTOCOL;
+use futures::SinkExt;
+use futures::StreamExt;
+use std::path::Path;
+use std::path::PathBuf;
+use std::time::Duration;
+use tokio_tungstenite::WebSocketStream;
+use tokio_tungstenite::tungstenite::Message;
+use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+use tokio_tungstenite::tungstenite::http::HeaderValue;
+use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
+use uuid::Uuid;
+
+pub(super) struct Observer {
+    path: PathBuf,
+    state: tokio::sync::watch::Receiver<DrainState>,
+    _watcher: tokio_util::task::AbortOnDropHandle<()>,
+}
+
+impl Observer {
+    pub(super) fn new(path: PathBuf) -> Self {
+        let (state_tx, mut state) = tokio::sync::watch::channel(DrainState::default());
+        state.mark_changed();
+        let endpoint = path.clone();
+        let watcher = tokio::spawn(async move {
+            loop {
+                if let Ok(mut socket) = connect(&endpoint).await {
+                    while let Ok(update) = read_state(&mut socket).await {
+                        state_tx.send_if_modified(|previous| {
+                            let changed = *previous != update;
+                            *previous = update;
+                            changed
+                        });
+                    }
+                }
+                // Keep queueing through a lost observer until the RPC connection changes.
+                state_tx.send_if_modified(|state| std::mem::take(&mut state.can_force));
+                tokio::time::sleep(Duration::from_secs(1)).await;
+            }
+        });
+        Self {
+            path,
+            state,
+            _watcher: tokio_util::task::AbortOnDropHandle::new(watcher),
+        }
+    }
+
+    pub(super) fn endpoint_for(&self, id: Uuid) -> Option<PathBuf> {
+        let state = self.state.borrow();
+        (state.can_force && state.drain_id == Some(id)).then(|| self.path.clone())
+    }
+
+    pub(super) async fn next(&mut self) -> anyhow::Result<DrainState> {
+        self.state.changed().await?;
+        Ok(*self.state.borrow_and_update())
+    }
+}
+
+pub(super) async fn force(path: PathBuf, id: Uuid) -> anyhow::Result<()> {
+    tokio::time::timeout(Duration::from_secs(5), async {
+        let mut socket = connect(&path).await?;
+        let state = read_state(&mut socket).await?;
+        anyhow::ensure!(
+            state.can_force && state.drain_id == Some(id),
+            "This drain has ended."
+        );
+        socket
+            .send(Message::text(serde_json::to_string(&ForceRestart {
+                drain_id: id,
+            })?))
+            .await?;
+        let reply = read_json::<serde_json::Value>(&mut socket).await?;
+        anyhow::ensure!(
+            reply.get("accepted").and_then(|value| value.as_bool()) == Some(true),
+            "The daemon did not accept this restart."
+        );
+        Ok(())
+    })
+    .await
+    .context("The restart request timed out.")?
+}
+
+async fn connect(path: &Path) -> anyhow::Result<WebSocketStream<UnixStream>> {
+    let mut request = format!("ws://localhost{PATH}").into_client_request()?;
+    request
+        .headers_mut()
+        .insert("sec-websocket-protocol", HeaderValue::from_static(PROTOCOL));
+    let socket = connect_owned_socket(path).await?;
+    let config = WebSocketConfig::default()
+        .max_frame_size(Some(4096))
+        .max_message_size(Some(4096));
+    let (socket, response) =
+        tokio_tungstenite::client_async_with_config(request, socket, Some(config)).await?;
+    anyhow::ensure!(
+        response
+            .headers()
+            .get("sec-websocket-protocol")
+            .and_then(|value| value.to_str().ok())
+            == Some(PROTOCOL),
+        "Unsupported daemon drain socket."
+    );
+    Ok(socket)
+}
+
+async fn read_state(socket: &mut WebSocketStream<UnixStream>) -> anyhow::Result<DrainState> {
+    let state: DrainState = read_json(socket).await?;
+    anyhow::ensure!(
+        state.draining == state.drain_id.is_some() && (!state.can_force || state.draining),
+        "Invalid daemon drain state."
+    );
+    Ok(state)
+}
+
+async fn read_json<T: serde::de::DeserializeOwned>(
+    socket: &mut WebSocketStream<UnixStream>,
+) -> anyhow::Result<T> {
+    loop {
+        match socket.next().await.context("The daemon disconnected.")?? {
+            Message::Text(text) => return Ok(serde_json::from_str(&text)?),
+            Message::Ping(_) | Message::Pong(_) => {}
+            _ => anyhow::bail!("The daemon disconnected."),
+        }
+    }
+}
