@@ -882,8 +882,13 @@ let catalogClock, lastCatalogTick, nextCatalogTick = Infinity, catalogClockForma
 let catalogWakesFrom = -Infinity, catalogWakesUntil = Infinity;
 function refreshCatalogTimes(calendarChanged = false) {
   clearTimeout(catalogClock);
-  if (document.hidden || !catalogIsShown()) return;
+  if (document.hidden) return;
   const now = Date.now();
+  if (!catalogIsShown()) {
+    if ($("navigator").open && Number.isFinite(catalogWakesUntil))
+      catalogClock = setTimeout(schedule, Math.min(catalogWakesUntil - now, 86_400_000));
+    return;
+  }
   if (now < catalogWakesFrom || now >= catalogWakesUntil) {
     schedule();
     return;
@@ -932,6 +937,9 @@ function refreshCatalogTimes(calendarChanged = false) {
       Math.min(next - now, 86_400_000),
     );
 }
+$("navigator").addEventListener("toggle", () => {
+  if (!catalogIsShown()) refreshCatalogTimes();
+});
 function setTime(time, seconds, text, label) {
   const date = Number.isFinite(seconds) ? new Date(seconds * 1000) : null;
   if (date && Number.isFinite(date.getTime())) {
@@ -9032,7 +9040,7 @@ function renderCatalog(calendarChanged = false) {
   if (!catalogShown) {
     client.setCatalogPreviewPriority(null);
     client.setFocusedPreview(null);
-    clearTimeout(catalogClock);
+    refreshCatalogTimes();
     return;
   }
   const focused = document.activeElement;
