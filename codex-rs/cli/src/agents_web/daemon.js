@@ -1598,6 +1598,7 @@ function accountQuotas(request, publish) {
 
 export function createAgentClient({
   connect,
+  handshake,
   onConnected,
   onCatalogRefresh,
   beforeDisconnect,
@@ -2906,11 +2907,11 @@ export function createAgentClient({
     return job;
   }
 
-  function request(method, params, applyResult, signal) {
+  function request(method, params, applyResult, signal, adoptId) {
     return new Promise((resolve, reject) => {
       signal?.throwIfAborted();
       if (socket?.readyState !== 1) throw new Error("Disconnected from Codex.");
-      const id = `web-${++serial}`;
+      const id = adoptId ?? `web-${++serial}`;
       pending.set(id, { method, resolve, reject, applyResult });
       if (signal) {
         const peer = socket;
@@ -2933,6 +2934,7 @@ export function createAgentClient({
           signal.removeEventListener("abort", abort);
       }
       try {
+        if (adoptId !== undefined) return;
         const message = JSON.stringify({ id, method, params });
         if (
           (Array.isArray(params?.input) || method === "web/queue/edit") &&
@@ -12156,28 +12158,15 @@ export function createAgentClient({
       return;
     }
     const peer = socket;
+    const buffered = handshake.takeFrames(peer);
     peer.addEventListener("close", () => disconnected(peer));
     peer.addEventListener("message", ({ data }) => {
       if (peer === socket) receive(data);
     });
     const initialize = async () => {
       try {
-        const initialized = await request("initialize", {
-          clientInfo: { name: "codex_agents_web", version: "1" },
-          capabilities: { experimentalApi: true, requiredHumanApproval: true },
-          webCatalogMessageExcerpts: true,
-          webCatalogItemPage: true,
-          webItemTypes: true,
-          webUserSearchEdits: true,
-          webArchiveOccurrences: true,
-          webCatalogOccurrenceSearch: true,
-          webArchivePreview: true,
-          webTurnLocation: true,
-          webSideLinkOpen: true,
-          webDaemonDrain: true,
-          webModelLaunchDefaults: true,
-          webIdleRestart: true,
-        }, result => { daemonDrainSupported = result?.webDaemonDrain === true; });
+        const initialized = await request("initialize", handshake.params,
+          result => { daemonDrainSupported = result?.webDaemonDrain === true; }, undefined, buffered && handshake.id);
         if (peer !== socket) return;
         if (!daemonDrainSupported && drainingPeer !== socket) state.daemonDrain = null;
         // Earlier daemons silently ignore these request filters.
@@ -12250,8 +12239,19 @@ export function createAgentClient({
         }
       }
     };
-    if (peer.readyState === 1) void initialize();
-    else peer.addEventListener("open", initialize, { once: true });
+    if (peer.readyState === 1) {
+      void initialize();
+      if (buffered) {
+        // Let each reply run its continuation before replaying the next queued event.
+        (async () => {
+          for (const data of buffered) {
+            if (peer !== socket || peer.readyState !== 1) break;
+            receive(data);
+            await Promise.resolve();
+          }
+        })().catch(() => peer.close());
+      }
+    } else peer.addEventListener("open", initialize, { once: true });
   }
 
   function listSkills() {

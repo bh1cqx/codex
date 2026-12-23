@@ -21,24 +21,76 @@ const ccxBoot = (() => {
   url.protocol = location.protocol === "https:" ? "wss:" : "ws:";
   const connect = token => new WebSocket(url, ["codex-web", `codex-token.${token}`]);
 
-  // Leave the fragment for any launcher that runs before app.js takes the socket.
+  const handshake = {
+    id: "web-boot-init",
+    params: {
+      clientInfo: { name: "codex_agents_web", version: "1" },
+      capabilities: { experimentalApi: true, requiredHumanApproval: true },
+      webCatalogMessageExcerpts: true,
+      webCatalogItemPage: true,
+      webItemTypes: true,
+      webUserSearchEdits: true,
+      webArchiveOccurrences: true,
+      webCatalogOccurrenceSearch: true,
+      webArchivePreview: true,
+      webTurnLocation: true,
+      webSideLinkOpen: true,
+      webDaemonDrain: true,
+      webModelLaunchDefaults: true,
+      webIdleRestart: true,
+    },
+    takeFrames(peer) {
+      if (peer !== pending) return;
+      const saved = frames;
+      stopBuffering();
+      return saved;
+    },
+  };
   const initialToken = readToken(fragmentToken());
-  let pending;
+  let pending, frames, frameSize = 0;
+  function buffer({ data }) {
+    // A stalled module download must not accumulate an open-ended broadcast stream.
+    if (typeof data !== "string" || frames.length >= 64 || (frameSize += data.length) > 1024 * 1024) {
+      discard();
+      return;
+    }
+    frames.push(data);
+  }
+  function initialize() {
+    frames = [];
+    pending.addEventListener("message", buffer);
+    try {
+      pending.send(JSON.stringify({ id: handshake.id, method: "initialize", params: handshake.params }));
+    } catch {
+      discard();
+    }
+  }
+  function stopBuffering() {
+    pending?.removeEventListener("open", initialize);
+    pending?.removeEventListener("message", buffer);
+    pending = undefined;
+    frames = undefined;
+    frameSize = 0;
+  }
+  function discard() {
+    const peer = pending;
+    stopBuffering();
+    peer?.close();
+  }
+  // Leave the fragment for any launcher that runs before app.js takes the socket.
   if (canConnect(initialToken)) {
     try {
       pending = connect(initialToken);
+      pending.addEventListener("open", initialize, { once: true });
     } catch {
-      // The client reports connection errors once its UI is ready.
+      discard();
     }
-  }
-  function discard() {
-    pending?.close();
-    pending = undefined;
   }
   window.addEventListener("pagehide", discard, { once: true });
 
   return {
     params, view, sessionWindow, singleThreadId, sessionIdPattern, connect, canConnect, discard,
+    handshake,
     launchToken() {
       const fragment = fragmentToken();
       if (fragment !== null) {
@@ -51,10 +103,9 @@ const ccxBoot = (() => {
     },
     takeSocket(token) {
       const peer = pending;
-      pending = undefined;
       if (peer && peer.readyState < WebSocket.CLOSING && token === initialToken)
         return peer;
-      peer?.close();
+      discard();
       return connect(token);
     },
   };
