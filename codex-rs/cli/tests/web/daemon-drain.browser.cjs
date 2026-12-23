@@ -58,7 +58,7 @@ async function check(browser, popout) {
       publish();
     }
     await expect(button).toBeEnabled();
-    await expect(status).toContainText("interrupts active work");
+    await expect(status).toContainText("interrupts active work and can lose unsaved progress");
     if (popout) {
       const draft = page.locator("#message");
       await draft.fill("Continue after restart");
@@ -71,7 +71,9 @@ async function check(browser, popout) {
       await draft.focus();
       current = {...current, canForce:false};
       publish();
-      await expect(button).toBeHidden();
+      await expect(button).toBeVisible();
+      await expect(button).toBeDisabled();
+      assert.deepEqual(forces, []);
       await expect(draft).toBeFocused();
       current = {...current, canForce:true};
       publish();
