@@ -83,9 +83,12 @@ async function check(browser, touch) {
         },
       }),
     );
+    const requests = [];
+    page.on("request", request => requests.push(new URL(request.url()).pathname));
     await page.goto(origin + "/#token=test");
     await page.locator(".session-row").first().waitFor();
     assert.equal(peers.length, 0);
+    assert(!requests.some(path => /\/(workspace-terminal|xterm(?:-fit|-search)?)\.js$/.test(path)));
     const launch = page.getByRole("button", {
       name: "Toggle workspace terminal",
     });
@@ -93,6 +96,7 @@ async function check(browser, touch) {
     else await page.keyboard.press("Control+Backquote");
     await expect(panel).toBeVisible();
     await expect(active.locator(".xterm-rows")).toContainText("Ready ✓");
+    assert.equal(requests.filter(path => path.endsWith("/workspace-terminal.js")).length, 1);
     const first = peers[0];
     assert(first.sizes[0].rows > 0 && first.sizes[0].cols > 0);
     await input().focus();
