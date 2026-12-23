@@ -5796,7 +5796,6 @@ export function installNavigator({
         revision: client.state.projectListRevision,
         online,
       };
-      if (online) void client.loadProjectNames();
       projectCaption();
       if (refreshPages && document.activeElement === more)
         input.focus({ preventScroll: true });
@@ -5992,6 +5991,7 @@ export function installNavigator({
     if (projectPage.captionRevision === client.state.catalogMetadataRevision)
       return;
     projectPage.captionRevision = client.state.catalogMetadataRevision;
+    if (projectPage.online) void client.loadProjectNames();
     const caption = byId("navigator-project");
     const name = client.projectName(scope);
     const duplicates =
