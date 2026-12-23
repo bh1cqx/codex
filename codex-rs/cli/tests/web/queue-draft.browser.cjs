@@ -579,11 +579,12 @@ async function queueDuringRestart(browser) {
     const thread = { id: first, name: "Project", source: "cli", cwd: "/project", ephemeral: false,
       updatedAt: 10, status: {type: "idle"}, historyMode: "paginated", canAcceptDirectInput: true };
     const rows = [], starts = [];
+    let delivered = null;
     await fixture([first], ({peer, id, method, params}) => {
       const reply = result => peer.send(JSON.stringify({id, result}));
       const reject = error => peer.send(JSON.stringify({id, error}));
-      if (method === "thread/resume" && !starts.length)
-        reply({thread, initialTurnsPage: {data: [], nextCursor: null}});
+      if (method === "thread/resume" && (!starts.length || delivered))
+        reply({thread, initialTurnsPage: {data: delivered ? [delivered] : [], nextCursor: null}});
       else if (method === "thread/resume" || method === "turn/start") {
         if (method === "turn/start") starts.push(params);
         reject({code: -32600, message: "Server is draining; retry after reconnecting", data: {reason: "serverShuttingDown", queueDuringDrain: true}});
@@ -593,7 +594,12 @@ async function queueDuringRestart(browser) {
       else if (method === "thread/queue/list") reply({data: rows, nextCursor: null});
       else if (method === "thread/queue/add") {
         if (params.input[0].text === "Keep this draft") reject({code: -32000, message: "Queue storage unavailable"});
-        else {
+        else if (params.input[0].text === "Delivered before reconnect") {
+          delivered = {id:"delivered",status:"completed",items:[
+            {id:"prompt",type:"userMessage",clientId:params.clientUserMessageId,content:params.input},
+          ]};
+          peer.close();
+        } else {
           const queuedSubmission = {...params, id: "queued-" + rows.length};
           rows.push(queuedSubmission);
           reply({queuedSubmission});
@@ -620,6 +626,12 @@ async function queueDuringRestart(browser) {
     await page.locator("#queued-count").filter({hasText: "Queued (2)"}).waitFor();
     assert.equal(starts.length, 1);
     assert.deepEqual(rows.map(row => row.input[0].text), ["Continue after restart", "A second task"]);
+    await draft.fill("Delivered before reconnect");
+    await draft.press("Control+Enter");
+    await send.filter({hasText:"Send"}).waitFor();
+    await page.locator('[data-item-id="prompt"]').waitFor({state:"attached"});
+    assert(!await page.locator("#side-draft-recovery").isVisible());
+    assert.equal(starts.length, 1);
   } finally {
     await page.close();
   }
