@@ -83,13 +83,6 @@ impl ThreadRequestProcessor {
                 continue;
             };
             let config = thread.configured_snapshot().await;
-            // Unnamed per-turn grants can be absent from cold-resume settings.
-            let default_permissions = self
-                .config
-                .permissions
-                .permission_profile()
-                .clone()
-                .materialize_project_roots_with_workspace_roots(&config.workspace_roots);
             if turn_id != saved.turn_id
                 || config.environment_selections() != std::slice::from_ref(&environment)
                 || saved.local_environment.as_ref()
@@ -134,11 +127,18 @@ impl ThreadRequestProcessor {
                 continue;
             }
             let (cwd, roots) = saved_resume_workspaces(&history);
-            let same_cwd = environment
-                .cwd
-                .to_abs_path()
-                .ok()
-                .is_some_and(|local| Some(local.as_path()) == cwd.as_deref());
+            let Some(codex_rollout::RolloutItem::SessionMeta(header)) =
+                history.get_rollout_items().first()
+            else {
+                continue;
+            };
+            // A turn override can update live settings without changing the thread's original workspace.
+            let same_cwd = cwd.as_deref() == Some(header.meta.cwd.as_path())
+                && environment
+                    .cwd
+                    .to_abs_path()
+                    .ok()
+                    .is_some_and(|local| Some(local.as_path()) == cwd.as_deref());
             let same_roots = roots.is_some_and(|(_, roots)| {
                 environment.workspace_roots.len() == roots.len()
                     && environment
