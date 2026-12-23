@@ -183,6 +183,8 @@ In the picker, **Page Down** and **Page Up** move the highlight one visible page
 
 If the session list fails to load, choose **Retry loading sessions** in the picker to retry the same page. You can still browse previously loaded sessions while the daemon reconnects.
 
+When the daemon restarts, it lets active turns finish. If it declines **Send** or **Steer** in a writable saved session during that wait, the web console saves the prompt in the session’s queue. **Queue** then becomes the primary action. Opening another saved session during a restart also allows queuing when the daemon can verify its writer. You can inspect queued prompts in **Queued**. A prompt whose queue write fails stays in your draft.
+
 When a managed web update is waiting, each tab shows what is keeping it connected. A running turn can still receive approvals. If a dialog is open, finish your work and close it. The tab requests another update check when its work settles. Each open tab confirms its work is ready before the web server restarts.
 
 In a popped-out conversation or saved side chat, open **Session actions** (•••) and choose **Preferences**. A dot on **Preferences**, or on **Session actions** in a popped-out window, means a different web console version is available. Choose **Reload for update** when you’re ready. Reload keeps saved message drafts. If a message is still sending or an unsaved answer or attachment would be lost, the console explains what to do before reloading.
