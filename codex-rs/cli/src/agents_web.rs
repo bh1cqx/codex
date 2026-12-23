@@ -1419,11 +1419,11 @@ async fn relay(
                             browser.send(BrowserMessage::text(rpc_error(Some(&id), -32000, "A recent side chat lookup is in progress."))).await?;
                         }
                     }
-                    Ok(Some(BrowserRequest::LinkedSide(id, parent, child, home))) => {
+                    Ok(Some(BrowserRequest::LinkedSide(id, parent, child, home, for_open))) => {
                         if side_lookups.is_empty() {
                             let socket = state.socket.clone();
                             side_lookups.spawn(async move {
-                                (id, account_generation, side::linked_side(&socket, &home, parent, child).await)
+                                (id, account_generation, side::linked_side(&socket, &home, parent, child, for_open).await)
                             });
                         } else {
                             browser.send(BrowserMessage::text(rpc_error(Some(&id), -32000, "A side chat lookup is in progress."))).await?;
@@ -2191,7 +2191,7 @@ enum BrowserRequest {
     ProjectStart(JSONRPCRequest),
     ModelStart(JSONRPCRequest, PathBuf),
     CatalogViews(RequestId, catalog_views::Operation, PathBuf),
-    LinkedSide(RequestId, ThreadId, ThreadId, PathBuf),
+    LinkedSide(RequestId, ThreadId, ThreadId, PathBuf, bool),
     RecentSides(RequestId, Vec<ThreadId>, PathBuf),
     AgentParent(RequestId, agent_parent::Relation),
 }
@@ -3272,6 +3272,10 @@ fn client_message(
                 .params
                 .as_ref()
                 .is_some_and(|params| params["webItemTypes"] == true);
+            tab.requested_side_link_open = req
+                .params
+                .as_ref()
+                .is_some_and(|p| p["webSideLinkOpen"] == true);
             tab.requested_turn_location = req
                 .params
                 .as_ref()
@@ -3341,9 +3345,14 @@ fn client_message(
                 };
                 let parent = id("threadId")?;
                 let child = id("sideThreadId")?;
-                (params.len() == 2 && parent != child).then_some((parent, child))
+                let for_open = params.get("forOpen").is_some();
+                if for_open && (!tab.requested_side_link_open || params["forOpen"] != true) {
+                    return None;
+                }
+                (params.len() == 2 + usize::from(for_open) && parent != child)
+                    .then_some((parent, child, for_open))
             };
-            let (parent, child) = parse().ok_or_else(|| {
+            let (parent, child, for_open) = parse().ok_or_else(|| {
                 rpc_error(
                     Some(&req.id),
                     -32602,
@@ -3366,6 +3375,7 @@ fn client_message(
                 parent,
                 child,
                 home,
+                for_open,
             )));
         }
         JSONRPCMessage::Request(req)
@@ -3931,6 +3941,7 @@ struct BrowserTab {
     requested_archive_occurrences: bool,
     requested_catalog_occurrence_search: bool,
     requested_turn_location: bool,
+    requested_side_link_open: bool,
     requested_archive_preview: bool,
     requested_model_launch: bool,
     default_ticket: Option<model_defaults::Ticket>,
@@ -4853,6 +4864,13 @@ fn browser_daemon_message<'a>(
             .get_mut("result")
             .and_then(serde_json::Value::as_object_mut)
     {
+        if tab.requested_side_link_open
+            && tab.account_lookup == catalog_membership::AccountLookup::Indexed
+        {
+            result.insert("webSideLinkOpen".into(), true.into());
+        } else {
+            result.remove("webSideLinkOpen");
+        }
         if tab.requested_turn_location {
             result.insert("webTurnLocation".to_owned(), true.into());
         } else {
