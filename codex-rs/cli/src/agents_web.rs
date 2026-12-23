@@ -563,6 +563,7 @@ macro_rules! bundled_asset {
         StaticAsset::bundled(
             $body,
             include_bytes!(concat!(env!("OUT_DIR"), "/", $file, ".gz")),
+            include_bytes!(concat!(env!("OUT_DIR"), "/", $file, ".br")),
             include_bytes!(concat!(env!("OUT_DIR"), "/", $file, ".zst")),
         )
     };
@@ -687,6 +688,8 @@ struct StaticAsset {
     gzip: OnceLock<std::io::Result<Bytes>>,
     identity_etag: OnceLock<String>,
     gzip_etag: OnceLock<String>,
+    br: Option<Bytes>,
+    br_etag: OnceLock<String>,
     zstd: Option<Bytes>,
     zstd_etag: OnceLock<String>,
 }
@@ -698,14 +701,22 @@ impl StaticAsset {
             gzip: OnceLock::new(),
             identity_etag: OnceLock::new(),
             gzip_etag: OnceLock::new(),
+            br: None,
+            br_etag: OnceLock::new(),
             zstd: None,
             zstd_etag: OnceLock::new(),
         }
     }
 
-    fn bundled(body: &'static str, gzip: &'static [u8], zstd: &'static [u8]) -> Self {
+    fn bundled(
+        body: &'static str,
+        gzip: &'static [u8],
+        br: &'static [u8],
+        zstd: &'static [u8],
+    ) -> Self {
         Self {
             gzip: OnceLock::from(Ok(Bytes::from_static(gzip))),
+            br: Some(Bytes::from_static(br)),
             zstd: Some(Bytes::from_static(zstd)),
             ..Self::new(body)
         }
@@ -781,6 +792,7 @@ static HTML_ASSETS: LazyLock<[StaticAsset; 4]> = LazyLock::new(|| {
 });
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum AssetEncoding {
+    Brotli,
     Zstd,
     Gzip,
     Identity,
@@ -810,8 +822,9 @@ fn encoding_quality(parameter: &str) -> Option<u16> {
     }
 }
 
-fn asset_encoding(headers: &HeaderMap, has_zstd: bool) -> Option<AssetEncoding> {
+fn asset_encoding(headers: &HeaderMap, bundled: bool) -> Option<AssetEncoding> {
     let mut gzip = None;
+    let mut br = None;
     let mut zstd = None;
     let mut identity = None;
     let mut wildcard = None;
@@ -828,6 +841,7 @@ fn asset_encoding(headers: &HeaderMap, has_zstd: bool) -> Option<AssetEncoding> 
                 {
                     &mut gzip
                 }
+                name if name.eq_ignore_ascii_case("br") => &mut br,
                 name if name.eq_ignore_ascii_case("zstd") => &mut zstd,
                 name if name.eq_ignore_ascii_case("identity") => &mut identity,
                 "*" => &mut wildcard,
@@ -841,14 +855,17 @@ fn asset_encoding(headers: &HeaderMap, has_zstd: bool) -> Option<AssetEncoding> 
         }
     }
     let gzip = gzip.or(wildcard).unwrap_or(0);
-    let zstd = if has_zstd {
-        zstd.or(wildcard).unwrap_or(0)
+    let (br, zstd) = if bundled {
+        (br.or(wildcard).unwrap_or(0), zstd.or(wildcard).unwrap_or(0))
     } else {
-        0
+        (0, 0)
     };
-    if zstd > 0 && zstd >= gzip && zstd >= identity.unwrap_or(0) {
+    let identity_quality = identity.unwrap_or(0);
+    if br > 0 && br >= zstd && br >= gzip && br >= identity_quality {
+        Some(AssetEncoding::Brotli)
+    } else if zstd > 0 && zstd >= gzip && zstd >= identity_quality {
         Some(AssetEncoding::Zstd)
-    } else if gzip > 0 && gzip >= identity.unwrap_or(0) {
+    } else if gzip > 0 && gzip >= identity_quality {
         Some(AssetEncoding::Gzip)
     } else if identity.map_or(wildcard != Some(0), |quality| quality > 0) {
         Some(AssetEncoding::Identity)
@@ -910,6 +927,10 @@ async fn static_asset(uri: http::Uri, headers: HeaderMap) -> Response {
         return (StatusCode::NOT_ACCEPTABLE, vary).into_response();
     };
     let (body, etag) = match encoding {
+        AssetEncoding::Brotli => (
+            asset.br.as_ref().expect("negotiated a bundled encoding"),
+            &asset.br_etag,
+        ),
         AssetEncoding::Zstd => (
             asset.zstd.as_ref().expect("negotiated a bundled encoding"),
             &asset.zstd_etag,
@@ -951,6 +972,7 @@ async fn static_asset(uri: http::Uri, headers: HeaderMap) -> Response {
             .into_response();
     }
     let coding = match encoding {
+        AssetEncoding::Brotli => Some("br"),
         AssetEncoding::Zstd => Some("zstd"),
         AssetEncoding::Gzip => Some("gzip"),
         AssetEncoding::Identity => None,
