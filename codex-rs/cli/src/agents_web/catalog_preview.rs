@@ -36,6 +36,12 @@ impl FirstItemPages {
         self.0.contains_key(id)
     }
 
+    pub(super) fn interrupted(&mut self, wire: &RequestId) -> Option<RequestId> {
+        let id = prefixed_browser_id(wire, FIRST_ITEMS_PREFIX)?;
+        self.0.remove(&id)?;
+        Some(id)
+    }
+
     pub(super) fn account_changed(&mut self) {
         for page in self.0.values_mut() {
             page.thread = None;
