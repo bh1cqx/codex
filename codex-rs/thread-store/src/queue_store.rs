@@ -28,18 +28,23 @@ pub trait QueueStore: Send + Sync {
         payload: String,
     ) -> ThreadStoreFuture<'_, QueuedUserSubmissionRecord>;
 
-    /// Persist a message for managed restart, returning its existing entry when retried.
-    fn enqueue_during_drain(
+    /// Reuse a pending drain submission with this ID, including retries on a healthy successor.
+    fn enqueue_with_client_id(
         &self,
-        _thread_id: ThreadId,
+        thread_id: ThreadId,
         _client_id: String,
-        _payload: String,
+        payload: String,
+        recover_after_drain: bool,
     ) -> ThreadStoreFuture<'_, QueuedUserSubmissionRecord> {
-        Box::pin(async {
-            Err(ThreadStoreError::InvalidRequest {
-                message: "queue recovery is unavailable".to_string(),
+        if recover_after_drain {
+            Box::pin(async {
+                Err(ThreadStoreError::InvalidRequest {
+                    message: "queue recovery is unavailable".to_string(),
+                })
             })
-        })
+        } else {
+            self.enqueue(thread_id, payload)
+        }
     }
 
     fn list_page(
@@ -118,11 +123,17 @@ fn enqueue_local<'a>(
     queue: &'a SqliteQueueStore,
     thread_id: ThreadId,
     payload: String,
-    restart_client_id: Option<String>,
+    client_id: Option<String>,
+    recover_after_drain: bool,
 ) -> ThreadStoreFuture<'a, QueuedUserSubmissionRecord> {
     Box::pin(async move {
         queue
-            .enqueue_with_recovery(thread_id, &payload, restart_client_id.as_deref())
+            .enqueue_with_recovery(
+                thread_id,
+                &payload,
+                client_id.as_deref(),
+                recover_after_drain,
+            )
             .await
             .map_err(|error| match error.downcast_ref::<sqlx::Error>() {
                 Some(sqlx::Error::RowNotFound) => ThreadStoreError::InvalidRequest {
@@ -155,16 +166,23 @@ impl QueueStore for LocalQueueStore {
         thread_id: ThreadId,
         payload: String,
     ) -> ThreadStoreFuture<'_, QueuedUserSubmissionRecord> {
-        enqueue_local(self.queue(), thread_id, payload, None)
+        enqueue_local(self.queue(), thread_id, payload, None, false)
     }
 
-    fn enqueue_during_drain(
+    fn enqueue_with_client_id(
         &self,
         thread_id: ThreadId,
         client_id: String,
         payload: String,
+        recover_after_drain: bool,
     ) -> ThreadStoreFuture<'_, QueuedUserSubmissionRecord> {
-        enqueue_local(self.queue(), thread_id, payload, Some(client_id))
+        enqueue_local(
+            self.queue(),
+            thread_id,
+            payload,
+            Some(client_id),
+            recover_after_drain,
+        )
     }
 
     fn list_page(
