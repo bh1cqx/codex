@@ -1,3 +1,4 @@
+pub mod daemon_drain;
 pub mod daemon_recovery;
 #[cfg(any(windows, test))]
 mod daemon_shutdown;
