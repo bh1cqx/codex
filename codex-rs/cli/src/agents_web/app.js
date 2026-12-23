@@ -12774,6 +12774,7 @@ function commandOutputPosition(pre) {
   return atEnd ? null : pre.scrollTop;
 }
 function selectedCommandOutput() {
+  if (!$("messages").firstElementChild) return;
   const selection = getSelection();
   const text = selection?.anchorNode;
   if (
