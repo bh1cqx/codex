@@ -61,26 +61,56 @@ async fn probe_inner(socket_path: &Path) -> Result<ProbeInfo> {
 }
 
 pub(crate) async fn connect(socket_path: &Path) -> Result<WebSocketStream<UnixStream>> {
-    connect_at(socket_path, "ws://localhost/").await
+    Ok(connect_at(socket_path, "ws://localhost/").await?.0)
 }
 
-async fn connect_at(socket_path: &Path, url: &str) -> Result<WebSocketStream<UnixStream>> {
+async fn connect_at(
+    socket_path: &Path,
+    url: &str,
+) -> Result<(
+    WebSocketStream<UnixStream>,
+    tokio_tungstenite::tungstenite::handshake::client::Response,
+)> {
     let stream = UnixStream::connect(socket_path)
         .await
         .with_context(|| format!("failed to connect to {}", socket_path.display()))?;
-    let (websocket, _response) = client_async(url, stream)
+    client_async(url, stream)
         .await
-        .with_context(|| format!("failed to upgrade {}", socket_path.display()))?;
-    Ok(websocket)
+        .with_context(|| format!("failed to upgrade {}", socket_path.display()))
+}
+
+fn supports_restart(
+    response: &tokio_tungstenite::tungstenite::handshake::client::Response,
+) -> bool {
+    response
+        .headers()
+        .get(codex_app_server_transport::daemon_drain::CAPABILITY_HEADER)
+        .is_some_and(|value| value == "1")
+}
+
+#[cfg(unix)]
+pub(crate) async fn supports_cooperative_restart(socket_path: &Path) -> bool {
+    timeout(CONTROL_SOCKET_RESPONSE_TIMEOUT, async {
+        let (mut socket, response) = connect_at(socket_path, "ws://localhost/rpc").await?;
+        let supported = supports_restart(&response);
+        let _ = socket.close(None).await;
+        anyhow::Ok(supported)
+    })
+    .await
+    .is_ok_and(|result| result.unwrap_or(false))
 }
 
 #[cfg(windows)]
-pub(crate) async fn request_shutdown(socket_path: &Path, pid: u32) -> Result<()> {
+pub(crate) async fn request_shutdown(socket_path: &Path, pid: u32, restart: bool) -> Result<()> {
     timeout(CONTROL_SOCKET_RESPONSE_TIMEOUT, async {
-        let mut websocket = connect_at(socket_path, "ws://localhost/daemon/shutdown").await?;
-        websocket
-            .send(Message::Text(pid.to_string().into()))
-            .await?;
+        let (mut websocket, response) =
+            connect_at(socket_path, "ws://localhost/daemon/shutdown").await?;
+        let command = if restart && supports_restart(&response) {
+            format!("restart {pid}")
+        } else {
+            pid.to_string()
+        };
+        websocket.send(Message::Text(command.into())).await?;
         let reply = websocket
             .next()
             .await
