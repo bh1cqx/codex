@@ -186,6 +186,7 @@ async fn run_control_socket_acceptor(
         tokio::spawn(async move {
             let mut shutdown_request = false;
             let mut drain_request = false;
+            let mut drain_progress = false;
             let mut negotiated_compression = WebSocketCompression::Plain;
             let websocket_config = WebSocketConfig::default();
             let max_unfragmented_message_bytes = [
@@ -225,6 +226,10 @@ async fn run_control_socket_acceptor(
                             HeaderValue::from_static(daemon_drain::PROTOCOL),
                         );
                         drain_request = true;
+                        drain_progress = request
+                            .headers()
+                            .get(daemon_drain::PROGRESS_HEADER)
+                            .is_some_and(|value| value == "1");
                     } else if request.uri().path() == "/daemon/shutdown" {
                         if !matches!(daemon_shutdown_access, DaemonShutdownAccess::Managed)
                             && !(cfg!(windows)
@@ -272,7 +277,9 @@ async fn run_control_socket_acceptor(
             if drain_request
                 && let DaemonShutdownAccess::ManagedDrain(control) = daemon_shutdown_access
             {
-                let _ = control.serve(websocket_stream, shutdown).await;
+                let _ = control
+                    .serve(websocket_stream, shutdown, drain_progress)
+                    .await;
                 return;
             }
             if shutdown_request {
