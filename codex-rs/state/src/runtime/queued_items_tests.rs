@@ -355,10 +355,10 @@ async fn only_pending_drain_submissions_trigger_recovery_and_retries_keep_the_fi
     assert!(queue.drain_recovery_threads().await.unwrap().is_empty());
     let client = "same client submission";
     let (a, b) = tokio::join!(
-        queue.enqueue_with_recovery(thread, "first payload", Some(client)),
+        queue.enqueue_with_recovery(thread, "first payload", Some(client), true),
         other
             .thread_queue()
-            .enqueue_with_recovery(thread, "second payload", Some(client))
+            .enqueue_with_recovery(thread, "second payload", Some(client), true)
     );
     let row = a.unwrap();
     assert_eq!(row, b.unwrap());
@@ -374,11 +374,18 @@ async fn only_pending_drain_submissions_trigger_recovery_and_retries_keep_the_fi
     assert_eq!(
         "edited payload",
         queue
-            .enqueue_with_recovery(thread, "retried payload", Some(client))
+            .enqueue_with_recovery(thread, "retried payload", Some(client), true)
             .await
             .unwrap()
             .payload
     );
+    let healthy_retry = queue
+        .enqueue_with_recovery(thread, "retried after restart", Some(client), false)
+        .await
+        .unwrap();
+    assert_eq!(row.id, healthy_retry.id);
+    assert_eq!("edited payload", healthy_retry.payload);
+    assert!(queue.has_drain_recovery(thread).await.unwrap());
     queue.delete(thread, &row.id).await.unwrap();
     assert!(queue.drain_recovery_threads().await.unwrap().is_empty());
 }
