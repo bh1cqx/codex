@@ -2753,7 +2753,8 @@ export function createAgentClient({
   let legacySearchUnavailable = false;
   let previewQueue = [];
   const previewChildren = new Map();
-  let visiblePreviewFamily, childPreviewParent;
+  const pendingChildPreviews = new Set();
+  let visiblePreviewFamily, childPreviewParent, preferChildPreview = true;
   let scrolledPreviews = false;
   let scanAllPreviews = false, backgroundPreviews = false;
   let preferredPreviewIds,
@@ -3780,7 +3781,8 @@ export function createAgentClient({
     catalogPreviewUnsupported = false;
     previewQueue = [];
     previewChildren.clear();
-    visiblePreviewFamily = childPreviewParent = undefined;
+    visiblePreviewFamily = undefined;
+    pendingChildPreviews.clear();
     scanAllPreviews = backgroundPreviews = scrolledPreviews = false;
     preferredPreviewIds = focusedPreviewId = null;
     preferFilteredPreview = true;
@@ -3942,7 +3944,17 @@ export function createAgentClient({
     if (job) job.stale = true;
     if (history) {
       const row = state.threads.find((entry) => entry.id === id);
-      if (!row) return;
+      if (!row) {
+        const child = childAgentVisit?.current() && childAgentVisit.rows.get(id);
+        if (child) {
+          childAgentVisit.previewAfter.delete(child);
+          if (childPreviewParent === state.selectedId) {
+            pendingChildPreviews.add(id);
+            loadPreviews();
+          }
+        }
+        return;
+      }
       if (reverted && saved) {
         delete saved.head;
         delete saved.questionSources;
@@ -3966,23 +3978,77 @@ export function createAgentClient({
     }
   }
 
+  function queueChildPreviews() {
+    pendingChildPreviews.clear();
+    if (!childPreviewParent || childPreviewParent !== state.selectedId) return;
+    for (const id of previewChildren.get(childPreviewParent) ?? [])
+      pendingChildPreviews.add(id);
+    if (childAgentVisit?.current())
+      for (const id of childAgentVisit.rows.keys()) pendingChildPreviews.add(id);
+  }
+
+  function nextChildPreview() {
+    for (const id of pendingChildPreviews) {
+      pendingChildPreviews.delete(id);
+      if (previewJobs.has(id) || childPreviewParent !== state.selectedId) continue;
+      const catalog = state.threads.find(row => row.id === id);
+      if (catalog) {
+        if (hasCatalogMembership(id) && spawnedSessionParent(catalog) === childPreviewParent && needsPreview(catalog))
+          return { row: catalog };
+      } else if (childAgentVisit?.current()) {
+        const row = childAgentVisit.rows.get(id);
+        if (row && !(childAgentVisit.previewAfter.get(row) > Date.now()))
+          return { row, visit: childAgentVisit };
+      }
+    }
+  }
+
+  async function readSavedChildPreview(row, visit) {
+    // Off-page child cards need only the latest turn header.
+    const job = {};
+    previewJobs.set(row.id, job);
+    const current = () => childPreviewParent === state.selectedId && !job.stale &&
+      visit.current() && visit.rows.get(row.id) === row;
+    try {
+      const page = await request("thread/turns/list", {
+        threadId: row.id, limit: 1, sortDirection: "desc", itemsView: "notLoaded",
+      });
+      if (!current()) return;
+      const turn = page.data[0];
+      const next = { ...row, latestTurn: turn && catalogTurn(row.id, turn) };
+      visit.previewAfter.set(next, Date.now() + CATALOG_PAGE_TTL_MS);
+      visit.rows.set(row.id, next);
+      visit.revision++;
+      changed();
+    } catch {
+      if (current()) visit.previewAfter.set(row, Date.now() + 60000);
+    } finally {
+      if (previewJobs.get(row.id) === job) {
+        previewJobs.delete(row.id);
+        const latest = childAgentVisit?.current() && childAgentVisit.rows.get(row.id);
+        if (childPreviewParent && latest && !(childAgentVisit.previewAfter.get(latest) > Date.now()))
+          pendingChildPreviews.add(row.id);
+        loadPreviews();
+      }
+    }
+  }
+
   function loadPreviews() {
     // A scan waiting on its next page keeps its cursor without occupying a worker.
     const visibleBurst = catalogItemPageSupported && scrolledPreviews && visiblePreviewIds?.size;
     while (previewJobs.size - previewContinuations.length < (visibleBurst ? MAX_PREVIEW_SCANS : PREVIEW_WORKERS)) {
       const visibleOnly = previewJobs.size - previewContinuations.length >= PREVIEW_WORKERS;
-      let index = -1;
+      let index = -1, child;
       if (
-        previewQueue.length &&
+        (previewQueue.length || pendingChildPreviews.size) &&
         previewJobs.size < MAX_PREVIEW_SCANS &&
         (preferNewPreview || !previewContinuations.length)
       ) {
         const all = !visiblePreviewIds || scanAllPreviews || backgroundPreviews;
         if (focusedPreviewId)
           index = previewQueue.findIndex((row) => row.id === focusedPreviewId);
-        if (index < 0 && !visibleOnly && childPreviewParent && childPreviewParent === state.selectedId)
-          index = previewQueue.findIndex((row) => spawnedSessionParent(row) === childPreviewParent);
-        if (index < 0 && (visibleOnly || preferFilteredPreview || !all)) {
+        if (index < 0 && !visibleOnly && preferChildPreview) child = nextChildPreview();
+        if (!child && index < 0 && (visibleOnly || preferFilteredPreview || !all)) {
           if (visiblePreviewIds?.size) {
             index = previewQueue.findIndex((row) => visiblePreviewIds.has(row.id));
             if (index < 0 && !visibleOnly && previewChildren.size) {
@@ -3998,17 +4064,25 @@ export function createAgentClient({
           if (index < 0 && !visibleOnly && all && preferredPreviewIds?.size)
             index = previewQueue.findIndex((row) => preferredPreviewIds.has(row.id));
         }
-        if (index < 0 && !visibleOnly && all) index = 0;
+        if (!child && index < 0 && !visibleOnly && all && previewQueue.length) index = 0;
+        if (!child && index < 0 && !visibleOnly && !preferChildPreview) child = nextChildPreview();
       }
-      if (index >= 0) {
+      if (child) {
+        preferChildPreview = false;
+        preferNewPreview = false;
+        if (child.visit) void readSavedChildPreview(child.row, child.visit);
+        else startPreview(child.row);
+      } else if (index >= 0) {
         const row =
           index > 0 ? previewQueue.splice(index, 1)[0] : previewQueue.shift();
+        pendingChildPreviews.delete(row.id);
         const pending = previewJobs.get(row.id);
         if (pending) {
           pending.recheck = true;
           continue;
         }
         if (!needsPreview(row)) continue;
+        preferChildPreview = true;
         // A promoted row yields the next start to the ordinary queue head.
         preferFilteredPreview = index <= 0;
         preferNewPreview = false;
@@ -4035,7 +4109,7 @@ export function createAgentClient({
     function readPage(method, params) {
       if (
         !params.cursor ||
-        (!previewQueue.length && !previewContinuations.length)
+        (!previewQueue.length && !pendingChildPreviews.size && !previewContinuations.length)
       )
         return request(method, params);
       return new Promise((resume) => {
@@ -5747,6 +5821,7 @@ export function createAgentClient({
     const visit = {
       rows,
       removed,
+      previewAfter: new WeakMap(),
       revision: 0,
       pendingStatuses: null,
       loading: false,
@@ -5824,7 +5899,11 @@ export function createAgentClient({
           visit.loading = false;
           visit.pendingStatuses = null;
           visit.revision++;
-          if (visit.current()) changed();
+          if (visit.current()) {
+            queueChildPreviews();
+            loadPreviews();
+            changed();
+          }
         }
       },
     };
@@ -7364,6 +7443,7 @@ export function createAgentClient({
           previewChildren.get(parent).push(row.id);
         }
         previewQueue = state.threads.filter(needsPreview);
+        queueChildPreviews();
         loadDevicePinScope(recentOnly);
         onCatalogRefresh?.();
         changed();
@@ -11469,6 +11549,10 @@ export function createAgentClient({
         if (child) {
           childAgentVisit.rows.set(id, { ...child, status: fields.status });
           childAgentVisit.revision++;
+          if (childPreviewParent === state.selectedId && !state.threads.some(row => row.id === id)) {
+            pendingChildPreviews.add(id);
+            loadPreviews();
+          }
         }
       }
       if (listing)
@@ -12864,6 +12948,8 @@ export function createAgentClient({
     setChildPreviewParent(id) {
       if (childPreviewParent === id) return;
       childPreviewParent = id;
+      preferChildPreview = true;
+      queueChildPreviews();
       if (id) loadPreviews();
     },
     setFocusedPreview(id) {

@@ -5415,6 +5415,46 @@ test("catalog previews follow the viewport and finish offscreen discovery on ref
   assert.equal(q.peak, 3);
 });
 
+test("open child previews share workers with visible rows and revalidate after an account change", async t => {
+  const parent = projectRow(11);
+  const child = (n, owner = parent.id) => projectRow(n, n, {
+    parentThreadId: owner, source: { subAgent: { thread_spawn: { parent_thread_id: owner } } },
+  });
+  const children = Array.from({ length: 8 }, (_, i) => child(20 + i));
+  const visible = projectRow(100), visiblePreviewIds = new Set();
+  const held = [], reads = [];
+  let peak = 0, currentChildren = children;
+  const { client, peer } = await fixture(t, (p, q) => {
+    if (q.method === "thread/list") p.respond(q, page(q.params.sectionId ? [] :
+      q.params.sourceKinds.length ? currentChildren : [parent, visible]));
+    else if (q.method === "thread/resume") p.respond(q, { thread: parent, initialTurnsPage: page() });
+    else if (q.method === "thread/turns/list") {
+      reads.push(q.params.threadId);
+      held.push(() => p.respond(q, page([turn("work", [], "completed")])));
+      peak = Math.max(peak, held.length);
+    } else return false;
+    return true;
+  }, { visiblePreviewIds, scheduleHistory() {} });
+  await until(() => client.state.catalogStatus === "ready");
+  await client.openThread(parent.id);
+  visiblePreviewIds.add(visible.id);
+  client.setChildPreviewParent(parent.id);
+  await until(() => held.length === 3);
+  assert.equal(reads[1], visible.id);
+  while (held.length) {
+    held.shift()();
+    await setImmediate();
+  }
+  assert.equal(peak, 3);
+  assert.equal(reads.filter(id => children.some(row => row.id === id)).length, 8);
+  reads.length = 0;
+  currentChildren = [child(31), child(32, projectRow(200).id)];
+  peer.notify("account/updated", {});
+  await until(() => reads.includes(currentChildren[0].id));
+  assert(!reads.includes(currentChildren[1].id));
+  assert(!reads.some(id => children.some(row => id === row.id)));
+});
+
 test("scrolling admits extra preview reads only for the newly visible catalog rows", async (t) => {
   const rows = Array.from({ length: 18 }, (_, i) => projectRow(i + 1, 100 - i));
   const visible = new Set(rows.slice(0, 6).map(r => r.id)), held = [];
