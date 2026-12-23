@@ -395,6 +395,23 @@ impl Drop for OpeningSession {
 }
 
 impl CodeModeSession for GrpcCodeModeSession {
+    fn may_release(&self) -> CodeModeSessionResultFuture<'_, bool> {
+        Box::pin(async {
+            let mut client = self.inner.client()?;
+            let request = self.inner.request(grpc::GetSessionRetentionRequest {
+                session_id: self.inner.id.clone(),
+            });
+            let response = deadline::request(
+                &self.inner,
+                "get session retention",
+                Duration::ZERO,
+                client.get_session_retention(request),
+            )
+            .await?;
+            Ok(response.into_inner().may_release)
+        })
+    }
+
     fn output_truncation(&self) -> CodeModeOutputTruncation {
         self.inner.output_truncation
     }
