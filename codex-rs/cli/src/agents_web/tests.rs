@@ -737,11 +737,16 @@ fn matches_strong_and_weak_validators_across_fields_and_quoted_lists() {
 }
 
 #[tokio::test]
-async fn revalidates_only_query_free_bundled_assets() -> anyhow::Result<()> {
+async fn revalidates_documents_and_query_free_bundled_assets() -> anyhow::Result<()> {
     let dir = tempfile::tempdir()?;
     let addr = start_web(&dir.path().join("unused.sock")).await?;
     let client = reqwest::Client::builder().no_proxy().no_gzip().build()?;
     for path in [
+        "/",
+        "/?thread=sample",
+        "/?view=session&thread=sample",
+        "/?view=diff&thread=sample",
+        "/?view=file&file=notes.txt",
         "/app.js",
         "/style.css",
         ASSET_MANIFEST.urls["/app.js"].as_str(),
@@ -816,8 +821,7 @@ async fn revalidates_only_query_free_bundled_assets() -> anyhow::Result<()> {
         }
     }
     for (path, encoding, status) in [
-        ("/", "gzip", StatusCode::OK),
-        ("/?view=file", "identity", StatusCode::OK),
+        ("/?view=file", "*;q=0", StatusCode::NOT_ACCEPTABLE),
         ("/app.js?thread=sample", "gzip", StatusCode::OK),
         ("/style.css?", "identity", StatusCode::OK),
         ("/missing.js", "identity", StatusCode::NOT_FOUND),
