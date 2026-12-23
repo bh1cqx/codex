@@ -131,6 +131,9 @@ async function verify(browser, touch) {
     await query.fill("Last checkpoint");
     await page.locator("#file-preview-find-case").check();
     await findCount.filter({ hasText: "1 of 1 in preview" }).waitFor();
+    await page.evaluate(() => { window.copiedFileLink = null; });
+    await click(page.locator("#file-preview-copy-link"));
+    await page.waitForFunction(href => window.copiedFileLink === href, shared.href);
     await click(position);
     await code.filter({ hasText: "Trail begins" }).waitFor();
     assert.equal(new URL(page.url()).searchParams.get("previewPosition"), null);
