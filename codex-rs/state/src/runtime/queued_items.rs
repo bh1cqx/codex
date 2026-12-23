@@ -89,12 +89,17 @@ impl SqliteQueueStore {
             .collect()
     }
 
+    pub async fn has_drain_recovery(&self, thread_id: ThreadId) -> anyhow::Result<bool> {
+        Ok(sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM queued_items WHERE thread_id = ? AND restart_client_id IS NOT NULL)")
+            .bind(thread_id.to_string()).fetch_one(self.pool.as_ref()).await?)
+    }
+
     pub async fn enqueue(
         &self,
         thread_id: ThreadId,
         payload_json: &str,
     ) -> anyhow::Result<QueuedUserSubmissionRecord> {
-        self.enqueue_with_recovery(thread_id, payload_json, None)
+        self.enqueue_with_recovery(thread_id, payload_json, None, false)
             .await
     }
 
@@ -102,8 +107,17 @@ impl SqliteQueueStore {
         &self,
         thread_id: ThreadId,
         payload_json: &str,
-        restart_client_id: Option<&str>,
+        client_id: Option<&str>,
+        recover_after_drain: bool,
     ) -> anyhow::Result<QueuedUserSubmissionRecord> {
+        let mut transaction = self.pool.begin_immediate().await?;
+        if let Some(client_id) = client_id && let Some(existing) = sqlx::query(
+            "SELECT id, thread_id, payload_json FROM queued_items WHERE thread_id = ? AND restart_client_id = ?"
+        ).bind(thread_id.to_string()).bind(client_id).fetch_optional(&mut *transaction).await? {
+            let item = QueuedUserSubmissionRecord::try_from_row(&existing)?;
+            transaction.commit().await?;
+            return Ok(item);
+        }
         let now_ms = datetime_to_epoch_millis(Utc::now());
         let id = thread_id.to_string();
         let row = sqlx::query(
@@ -115,7 +129,6 @@ impl SqliteQueueStore {
                     COALESCE((SELECT MAX(queue_order) FROM queued_items WHERE thread_id = ?), -1) + 1,
                     ?, ?, ?
              WHERE (SELECT COUNT(*) FROM queued_items WHERE thread_id = ?) < ?
-             ON CONFLICT (thread_id, restart_client_id) WHERE restart_client_id IS NOT NULL DO NOTHING
              RETURNING id, thread_id, payload_json",
         )
         .bind(Uuid::now_v7().to_string())
@@ -124,22 +137,14 @@ impl SqliteQueueStore {
         .bind(&id)
         .bind(now_ms)
         .bind(now_ms)
-        .bind(restart_client_id)
+        .bind(client_id.filter(|_| recover_after_drain))
         .bind(&id)
         .bind(i64::try_from(MAX_QUEUE_ITEMS)?)
-        .fetch_one_write(self.pool.as_ref())
-        .await;
-        let row = match (row, restart_client_id) {
-            (Ok(row), _) => row,
-            (Err(sqlx::Error::RowNotFound), Some(client_id)) => {
-                sqlx::query("SELECT id, thread_id, payload_json FROM queued_items WHERE thread_id = ? AND restart_client_id = ?")
-                    .bind(&id)
-                    .bind(client_id)
-                    .fetch_one(self.pool.as_ref()).await?
-            }
-            (Err(error), _) => return Err(error.into()),
-        };
-        QueuedUserSubmissionRecord::try_from_row(&row)
+        .fetch_one(&mut *transaction)
+        .await?;
+        let item = QueuedUserSubmissionRecord::try_from_row(&row)?;
+        transaction.commit().await?;
+        Ok(item)
     }
 
     pub async fn list_page(
