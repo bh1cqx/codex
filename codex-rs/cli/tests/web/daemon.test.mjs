@@ -170,7 +170,7 @@ test("unchanged polls retain catalog rows and preserve changes outside the previ
   assert.equal(client.state.threads[0].status[activityOrder], order);
 });
 
-test("a poll refreshes wakes and lets a scheduled badge expire with unchanged session data", async t => {
+test("polls retain the host wake snapshot until the schedule changes", async t => {
   const entry = projectRow(1);
   t.mock.timers.enable({apis: ["Date"], now: new Date("2026-06-12T12:00:00Z")});
   let wake;
@@ -189,6 +189,10 @@ test("a poll refreshes wakes and lets a scheduled badge expire with unchanged se
   await client.refresh(true);
   assert.equal(client.state.catalogMetadataRevision, scheduled);
   t.mock.timers.tick(8_001);
+  await client.refresh(true);
+  assert.equal(client.state.catalogMetadataRevision, scheduled);
+  assert.deepEqual(client.state.wakes, {[entry.id]: wake});
+  wake = null;
   await client.refresh(true);
   assert(client.state.catalogMetadataRevision > scheduled);
   assert.deepEqual(client.state.wakes, {});
