@@ -563,7 +563,7 @@ impl Daemon {
                 eprintln!("warning: failed to clear stale daemon recovery before restart: {err}");
             }
             backend
-                .stop_with_grace(settings.shutdown_grace_seconds)
+                .stop_for_restart(settings.shutdown_grace_seconds)
                 .await?;
         }
 
@@ -657,7 +657,7 @@ impl Daemon {
                         "shutdown",
                         started,
                         backend
-                            .stop_with_grace(settings.shutdown_grace_seconds)
+                            .stop_for_restart(settings.shutdown_grace_seconds)
                             .await,
                     )?;
                     let started = std::time::Instant::now();
@@ -889,7 +889,7 @@ impl Daemon {
                 );
             }
             backend
-                .stop_with_grace(settings.shutdown_grace_seconds)
+                .stop_for_restart(settings.shutdown_grace_seconds)
                 .await?;
             let _ = self.start_managed_backend(&settings).await?;
             let info = self.wait_until_ready().await?;
@@ -948,7 +948,7 @@ impl Daemon {
                 eprintln!("warning: failed to clear stale daemon recovery before bootstrap: {err}");
             }
             backend
-                .stop_with_grace(settings.shutdown_grace_seconds)
+                .stop_for_restart(settings.shutdown_grace_seconds)
                 .await?;
         }
 
