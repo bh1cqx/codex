@@ -2714,6 +2714,7 @@ export function createAgentClient({
   const savedImages = new WeakMap();
   const outputReads = new WeakMap();
   let checkLegacyTail = false, matchingBuilds = false;
+  let turnLocationSupported = false;
   const visitedHistoryCursors = new Set();
   let details = new Map();
   const liveCatalogTurns = new Map();
@@ -10319,6 +10320,14 @@ export function createAgentClient({
     return Object.assign(new Error(message), { historyChanged: true });
   }
 
+  function unavailableHistoryMethod(error, method) {
+    if (error.code === -32601) return true;
+    if (![-32600, -32602].includes(error.code)) return false;
+    const reason = error.message.split(", expected", 1)[0];
+    const rejected = reason.match(/\bunknown (?:method|variant)[:\s]+[`'"]?([\w./-]+)/);
+    return rejected?.[1] === method;
+  }
+
   async function savedOutcomeCounts(threadId, signal) {
     if (historyAvailability(threadId) !== "online" || state.thread.ephemeral || activeSideStorage === "temporary") return null;
     const current = historyAccess(threadId);
@@ -10328,12 +10337,7 @@ export function createAgentClient({
       counts = await request(method, { threadId }, undefined, signal);
     } catch (error) {
       current();
-      if (error.code === -32601) return null;
-      if ([-32600, -32602].includes(error.code)) {
-        const reason = error.message.split(", expected", 1)[0];
-        const rejected = reason.match(/\bunknown (?:method|variant)[:\s]+[`'"]?([\w./-]+)/);
-        if (rejected?.[1] === method) return null;
-      }
+      if (unavailableHistoryMethod(error, method)) return null;
       throw error;
     }
     current();
@@ -10737,6 +10741,20 @@ export function createAgentClient({
     }
     if (earlier) return true;
     if (activeSideStorage === "temporary") return false;
+    if (!turnCursor && olderCursor && turnLocationSupported && state.thread.historyMode === "paginated") {
+      const method = "thread/turns/locate";
+      try {
+        const located = await request(method, { threadId, turnId });
+        if (!current() || located?.turnCursor === null) return false;
+        if (typeof located?.turnCursor !== "string" || !located.turnCursor)
+          throw new Error("Codex returned an invalid turn location.");
+        turnCursor = located.turnCursor;
+      } catch (error) {
+        if (!current()) return false;
+        if (!unavailableHistoryMethod(error, method)) throw error;
+        turnLocationSupported = false;
+      }
+    }
     if (!turnCursor) {
       // Receipts identify a turn but carry no page cursor. Check cheap turn headers first.
       let cursor = olderCursor;
@@ -11912,6 +11930,7 @@ export function createAgentClient({
         // Try the combined interactive group on the releases that introduced it.
         tryCombinedCatalog = Boolean(daemonVersion && (+daemonVersion[1] > 0 || +daemonVersion[2] >= 180));
         matchingBuilds = Boolean(daemonCommit && daemonCommit === structuredCommit(initialized?.webServerBuildCommit));
+        turnLocationSupported = initialized?.webTurnLocation === true;
         state.runtimeBuilds = {
           daemon: reportedBuild(initialized?.serverVersion, initialized?.buildCommit, legacyDaemonVersion(agent)),
           web: reportedBuild(initialized?.webServerVersion, initialized?.webServerBuildCommit),
