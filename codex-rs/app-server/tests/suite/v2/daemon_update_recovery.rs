@@ -847,12 +847,14 @@ async fn managed_drain_waits_for_the_tool_then_continues_before_queued_input(
     let home = TempDir::new()?;
     let workspace = TempDir::new()?;
     let blocker = TempDir::new()?;
+    let (release_guard, guard_gate) = oneshot::channel();
     let (release_continuation, continuation_gate) = oneshot::channel();
     let tool_args = json!({
         "cmd": "echo started > started; while ! test -f release; do sleep 0.05; done; echo once >> receipts; echo checkpoint-output",
         "yield_time_ms": 10_000
     });
     let (mock, _completions) = start_streaming_sse_server(vec![
+        vec![stream_chunk(Some(guard_gate), "Guard completed")?],
         vec![StreamingSseChunk {
             gate: None,
             body: responses::sse(vec![
@@ -887,9 +889,11 @@ async fn managed_drain_waits_for_the_tool_then_continues_before_queued_input(
         },
     )
     .await?;
-    if reconnect_first {
-        start_thread(&mut client, 10, json!({"cwd":blocker.path()})).await?;
-    }
+    let guard = start_thread(&mut client, 10, json!({"cwd":blocker.path()}))
+        .await?
+        .thread;
+    start_turn(&mut client, 11, &guard.id).await?;
+    wait_for_requests(&mock, 1).await?;
     let thread = start_thread(&mut client, 2, json!({"cwd":workspace.path()}))
         .await?
         .thread;
@@ -916,20 +920,50 @@ async fn managed_drain_waits_for_the_tool_then_continues_before_queued_input(
             .interrupted
             .contains_key(&thread.id)
     );
-    request(
-        &mut client,
-        4,
-        "thread/queue/add",
-        json!({
-            "threadId":thread.id, "clientUserMessageId":"queued-after-checkpoint",
-            "input":[{"type":"text","text":"A separate queued task"}]
-        }),
-    )
-    .await?;
     assert_still_running(&mut server, "the shell is still using the workspace").await;
     std::fs::write(workspace.path().join("release"), "")?;
+    timeout(DEFAULT_READ_TIMEOUT, async {
+        loop {
+            let read = request(
+                &mut client,
+                4,
+                "thread/read",
+                json!({"threadId":thread.id, "includeTurns":false}),
+            )
+            .await?;
+            if read["thread"]["status"]["type"] == "notLoaded" {
+                break;
+            }
+            sleep(Duration::from_millis(25)).await;
+        }
+        Ok::<(), anyhow::Error>(())
+    })
+    .await
+    .context("completed tool did not reach the checkpoint")??;
+    let saved = json!({
+        "threadId":thread.id, "clientUserMessageId":"queued-after-checkpoint",
+        "input":[{"type":"text","text":"A separate queued task"}]
+    });
+    let lease = std::sync::Arc::new(codex_rollout::WriterLockCoordinator::new(home.path()))
+        .acquire(codex_protocol::ThreadId::from_string(&thread.id)?)?;
+    let conflict = request(&mut client, 5, "thread/queue/add", saved.clone())
+        .await
+        .unwrap_err();
+    assert!(
+        conflict
+            .to_string()
+            .contains("already has an active writer"),
+        "{conflict:#}"
+    );
+    drop(lease);
+    let queued = request(&mut client, 6, "thread/queue/add", saved.clone()).await?;
+    assert_eq!(
+        request(&mut client, 7, "thread/queue/add", saved).await?,
+        queued
+    );
+    release_guard.send(()).expect("guard turn is waiting");
     wait_success(&mut server).await?;
-    assert_eq!(mock.requests().await.len(), 1);
+    assert_eq!(mock.requests().await.len(), 2);
     let (history, ..) =
         RolloutRecorder::load_rollout_items(thread.path.as_deref().context("rollout path")?)
             .await?;
@@ -984,14 +1018,14 @@ async fn managed_drain_waits_for_the_tool_then_continues_before_queued_input(
             json!({"threadId":thread.id, "excludeTurns":true}),
         )
         .await?;
-        wait_for_requests(&mock, 2).await?;
+        wait_for_requests(&mock, 3).await?;
         // Finish the unrelated config read so background restore can reach the same thread.
         std::fs::remove_file(&catalog)?;
         drop(writer);
     }
-    wait_for_requests(&mock, 2).await?;
+    wait_for_requests(&mock, 3).await?;
     let requests = mock.requests().await;
-    let resume: serde_json::Value = serde_json::from_slice(&requests[1])?;
+    let resume: serde_json::Value = serde_json::from_slice(&requests[2])?;
     let resumed_input = resume["input"].to_string();
     assert!(
         resumed_input.contains("Continue the unfinished work"),
@@ -1008,8 +1042,8 @@ async fn managed_drain_waits_for_the_tool_then_continues_before_queued_input(
     release_continuation
         .send(())
         .expect("continuation is waiting");
-    wait_for_requests(&mock, 3).await?;
-    let queued: serde_json::Value = serde_json::from_slice(&mock.requests().await[2])?;
+    wait_for_requests(&mock, 4).await?;
+    let queued: serde_json::Value = serde_json::from_slice(&mock.requests().await[3])?;
     assert!(
         queued["input"]
             .to_string()
@@ -1021,7 +1055,7 @@ async fn managed_drain_waits_for_the_tool_then_continues_before_queued_input(
     );
     request_shutdown(&successor, &socket).await?;
     wait_success(&mut successor).await?;
-    assert_eq!(mock.requests().await.len(), 3);
+    assert_eq!(mock.requests().await.len(), 4);
     Ok(())
 }
 

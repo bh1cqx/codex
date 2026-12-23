@@ -532,17 +532,13 @@ impl LocalThreadStore {
             .map_err(std::io::Error::other)?
     }
 
-    /// Hold the ordinary writer lease while queueing to an unloaded local thread during restart.
-    pub async fn lock_unloaded_queue(
+    /// Keeps a queued submission under the thread's writer lease across a managed restart.
+    /// A live recorder materializes the creator metadata before ownership is checked.
+    pub async fn lock_drain_queue(
         &self,
         thread_id: ThreadId,
     ) -> ThreadStoreResult<Arc<codex_rollout::WriterLockGuard>> {
-        let store = self.clone();
-        tokio::task::spawn_blocking(move || store.acquire_writer_lock(thread_id))
-            .await
-            .map_err(|err| ThreadStoreError::Internal {
-                message: err.to_string(),
-            })?
+        live_writer::lock_drain_queue(self, thread_id).await
     }
 
     fn acquire_writer_lock(&self, thread_id: ThreadId) -> ThreadStoreResult<WriterLockGuard> {

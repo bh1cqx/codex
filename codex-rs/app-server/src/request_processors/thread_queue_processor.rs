@@ -104,36 +104,33 @@ impl ThreadQueueRequestProcessor {
             submission_into_turn_input(params.input, Some(params.client_user_message_id), &cwd)?,
         )
         .with_responses_metadata(params.responsesapi_client_metadata);
-        let _writer = if drain.is_some() && loaded_thread.is_none() {
-            let store = self
+        let mut _writer = None;
+        if let Some(drain) = drain {
+            if let Some(store) = self
                 .thread_store
                 .as_any()
                 .downcast_ref::<codex_thread_store::LocalThreadStore>()
-                .ok_or_else(|| {
-                    invalid_request(
-                        "cannot queue to an unloaded thread on this store during restart",
-                    )
-                })?;
-            let writer = store
-                .lock_unloaded_queue(thread_id)
-                .await
-                .map_err(|err| match err {
-                    ThreadStoreError::Conflict { message } => invalid_request(message),
-                    other => internal_error(other.to_string()),
-                })?;
-            Some(writer)
-        } else {
-            None
-        };
-        if let Some(drain) = drain {
-            if loaded_thread.is_some() {
-                // A new persistent thread may still hold its only creator record in the writer.
+            {
+                // A parked runtime can still be listed after its writer has closed.
+                _writer = Some(store.lock_drain_queue(thread_id).await.map_err(
+                    |err| match err {
+                        ThreadStoreError::Conflict { message } => invalid_request(message),
+                        other => {
+                            internal_error(format!("failed to prepare queued thread: {other}"))
+                        }
+                    },
+                )?);
+            } else if loaded_thread.is_some() {
                 self.thread_store
                     .persist_thread(thread_id, codex_thread_store::PersistContext::Standard)
                     .await
                     .map_err(|err| {
                         internal_error(format!("failed to persist queued thread: {err}"))
                     })?;
+            } else {
+                return Err(invalid_request(
+                    "cannot queue to an unloaded thread on this store during restart",
+                ));
             }
             if !drain
                 .can_recover_queued_thread(thread_id, /*shared_only*/ false)
