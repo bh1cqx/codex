@@ -2,7 +2,7 @@
 source: tui/src/status/tests.rs
 expression: sanitized
 ---
-  >_ OpenAI Codex (v0.181.0-alpha.10)
+  >_ OpenAI Codex (v0.181.0-alpha.11)
 
   Visit https://chatgpt.com/settings/usage
   for up-to-date
