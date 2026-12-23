@@ -557,6 +557,42 @@ async function checkLateAppearance(browser) {
   }
 }
 
+async function checkBatchedLayout(browser) {
+  const page = await browser.newPage({ viewport: { width: 320, height: 780 } });
+  try {
+    await page.addInitScript(() => {
+      const match = window.matchMedia.bind(window);
+      window.matchMedia = (query) => {
+        const media = match(query);
+        if (query === "(max-width: 480px)") {
+          window.filterPhoneQuery ??= media;
+          return window.filterPhoneQuery;
+        }
+        return media;
+      };
+    });
+    await setup(page);
+    await page.goto(origin + "/#token=test");
+    await button(page, "working").locator(".count").filter({ hasText: /^4$/ }).waitFor();
+    await frame(page);
+    const reads = await page.evaluate(async () => {
+      const space = document.querySelector("#filters").parentElement;
+      const rect = space.getBoundingClientRect.bind(space);
+      let count = 0;
+      space.getBoundingClientRect = () => { count++; return rect(); };
+      const query = window.filterPhoneQuery;
+      query.dispatchEvent(new Event("change"));
+      query.dispatchEvent(new Event("change"));
+      await new Promise(requestAnimationFrame);
+      delete space.getBoundingClientRect;
+      return count;
+    });
+    assert.equal(reads, 1, "Two filter layout notifications share one measurement");
+  } finally {
+    await page.close();
+  }
+}
+
 async function checkLiveStatusCounts(browser) {
   const page = await browser.newPage({
     viewport: { width: 320, height: 780 },
@@ -603,6 +639,7 @@ async function checkLiveStatusCounts(browser) {
   ).launch();
   try {
     await checkLateAppearance(browser);
+    await checkBatchedLayout(browser);
     await checkLiveStatusCounts(browser);
     await checkLargeTextHitTargets(browser);
     await checkStandaloneFilterHeight(browser);
