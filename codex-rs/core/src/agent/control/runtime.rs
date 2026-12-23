@@ -383,7 +383,11 @@ impl LocalAgentRuntime {
             .children
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
-        if children.values().any(|children| !children.is_empty())
+        if self
+            .rollout_budget
+            .config()
+            .is_some_and(|budget| budget.enforce_limit)
+            || children.values().any(|children| !children.is_empty())
             || self.unconfirmed_results.load(Ordering::Acquire) != 0
             || !self.registry.live_agents().is_empty()
         {
