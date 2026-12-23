@@ -306,9 +306,9 @@ async fn side_recent_link_from_read_only_parent_opens_only_its_verified_child() 
     let home = tempfile::tempdir()?;
     let sessions = home.path().join(codex_rollout::SESSIONS_SUBDIR);
     std::fs::create_dir(&sessions)?;
-    let [parent, other, child, foreign] = std::array::from_fn(|_| ThreadId::new());
+    let [parent, other, child, foreign, sibling, local] = std::array::from_fn(|_| ThreadId::new());
     let mut rows = Vec::new();
-    for (owner, id) in [(parent, child), (other, foreign)] {
+    for (owner, id) in [(parent, sibling), (parent, child), (other, foreign)] {
         let path = sessions.join(format!("rollout-2026-01-01T00-00-00-{id}.jsonl"));
         write_side_rollout(
             &path,
@@ -317,7 +317,7 @@ async fn side_recent_link_from_read_only_parent_opens_only_its_verified_child() 
             true,
             SideConversationPolicy::Attached.fork_items(),
         )?;
-        rows.push(json!({"id":id, "attachedToThreadId":owner,"ephemeral":false,"path":path,"name":"Notes"}));
+        rows.push(json!({"id":id,"attachedToThreadId":owner,"ephemeral":false,"path":path}));
     }
     let socket = home.path().join("read-only.sock");
     let listener = tokio::net::UnixListener::bind(&socket)?;
@@ -330,8 +330,9 @@ async fn side_recent_link_from_read_only_parent_opens_only_its_verified_child() 
     )?);
     let fake = tokio::spawn(async move {
         for indexed in [false, true] {
-            for _ in 0..3 {
+            for target in [Some(child), Some(foreign), Some(local), None] {
                 let mut peer = tokio_tungstenite::accept_async(listener.accept().await?.0).await?;
+                let mut pages = 0;
                 while let Some(Ok(DaemonMessage::Text(frame))) = peer.next().await {
                     let req: Value = serde_json::from_str(&frame)?;
                     let params = &req["params"];
@@ -344,6 +345,7 @@ async fn side_recent_link_from_read_only_parent_opens_only_its_verified_child() 
                             json!({"thread":{"id":parent,"ephemeral":false,"historyMode":"paginated","canAcceptDirectInput":false}})
                         }
                         Some("experimentalFeature/list") => {
+                            assert_ne!(target, Some(local));
                             json!({"data":[{"name":"tui_workspace","enabled":true}]})
                         }
                         Some("thread/list") if params.get("parentThreadId").is_some() => {
@@ -354,15 +356,22 @@ async fn side_recent_link_from_read_only_parent_opens_only_its_verified_child() 
                             assert_eq!(params["currentAccountOnly"], true);
                             assert_eq!(params["attachedToThreadId"], parent.to_string());
                             assert_eq!(params["includedThreadIds"].is_array(), indexed);
-                            let filtered: Vec<_> = rows
-                                .iter()
-                                .filter(|r| {
-                                    params["includedThreadIds"]
-                                        .as_array()
-                                        .is_none_or(|ids| ids.contains(&r["id"]))
-                                })
-                                .collect();
-                            json!({"data":filtered,"nextCursor":null})
+                            pages += 1;
+                            if indexed {
+                                assert_eq!(params["includedThreadIds"], json!([target]));
+                                let found = rows
+                                    .iter()
+                                    .filter(|r| r["id"] == json!(target))
+                                    .collect::<Vec<_>>();
+                                json!({"data":found,"nextCursor":null})
+                            } else {
+                                match params["cursor"].as_str() {
+                                    None => json!({"data":[rows[0]],"nextCursor":"second"}),
+                                    Some("second") => json!({"data":[rows[1]],"nextCursor":"last"}),
+                                    Some("last") => json!({"data":[rows[2]],"nextCursor":null}),
+                                    unexpected => anyhow::bail!("unexpected cursor {unexpected:?}"),
+                                }
+                            }
                         }
                         method => anyhow::bail!("unexpected RPC for a read-only parent {method:?}"),
                     };
@@ -371,6 +380,14 @@ async fn side_recent_link_from_read_only_parent_opens_only_its_verified_child() 
                     ))
                     .await?;
                 }
+                let expected = match target {
+                    None => 0,
+                    Some(id) if id == local => 0,
+                    Some(_) if indexed => 1,
+                    Some(id) if id == child => 2,
+                    Some(_) => 3,
+                };
+                assert_eq!(pages, expected);
             }
         }
         anyhow::Ok(())
@@ -379,6 +396,7 @@ async fn side_recent_link_from_read_only_parent_opens_only_its_verified_child() 
         for (mode, target) in [
             (Mode::Reuse, Some(child)),
             (Mode::Reuse, Some(foreign)),
+            (Mode::Reuse, Some(local)),
             (Mode::New, None),
         ] {
             let request = Request::Open(Open {
@@ -390,12 +408,18 @@ async fn side_recent_link_from_read_only_parent_opens_only_its_verified_child() 
                 Arc::clone(&state),
                 home.path().to_owned(),
                 request,
-                None,
+                (target == Some(local)).then(|| Chat {
+                    id: local,
+                    name: None,
+                    preview: String::new(),
+                }),
                 None,
             )
             .await;
             if target == Some(child) {
                 assert!(matches!(result?, ResultView::Reply(data) if data == opened(child, false)));
+            } else if target == Some(local) {
+                assert!(matches!(result?, ResultView::Reply(data) if data == opened(local, true)));
             } else {
                 let error = result.err().context("expected the open to be rejected")?;
                 let expected = if target.is_some() {
