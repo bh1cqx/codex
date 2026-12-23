@@ -432,7 +432,7 @@ const client = createAgentClient({
     if (target?.owner === owner && target.turn === turn && (target.loading || target.text !== undefined))
       target.text = message;
   },
-  onQueueSnapshot(threadId, rows) {
+  onQueueSnapshot(threadId, rows, canRetry = true) {
     for (const draft of draftDeliveries.values()) {
       if (
         draft.sideId !== threadId ||
@@ -440,8 +440,8 @@ const client = createAgentClient({
       )
         continue;
       if (!rows) {
-        if (draft.status !== "queueUnavailable")
-          recordDraftDelivery({ id: draft.id, status: "queueUnavailable" });
+        const status = canRetry ? "queueUnavailable" : "recover";
+        if (draft.status !== status) recordDraftDelivery({ id: draft.id, status });
         continue;
       }
       const queued = rows.some(row => draft.queuedSubmissionId
