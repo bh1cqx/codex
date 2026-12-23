@@ -342,3 +342,43 @@ async fn concurrent_inserts_enforce_the_queue_limit() {
             .len()
     );
 }
+
+#[tokio::test]
+async fn only_pending_drain_submissions_trigger_recovery_and_retries_keep_the_first_row() {
+    let (runtime, thread) = runtime_with_thread().await;
+    let other = StateRuntime::init(runtime.sqlite().clone(), "test-provider".to_owned())
+        .await
+        .unwrap();
+    let queue = runtime.thread_queue();
+    let ordinary = ThreadId::new();
+    queue.enqueue(ordinary, "old-format").await.unwrap();
+    assert!(queue.drain_recovery_threads().await.unwrap().is_empty());
+    let client = "same client submission";
+    let (a, b) = tokio::join!(
+        queue.enqueue_with_recovery(thread, "first payload", Some(client)),
+        other
+            .thread_queue()
+            .enqueue_with_recovery(thread, "second payload", Some(client))
+    );
+    let row = a.unwrap();
+    assert_eq!(row, b.unwrap());
+    assert_eq!(vec![thread], queue.drain_recovery_threads().await.unwrap());
+    assert_eq!(
+        vec![row.clone()],
+        queue.list_page(thread, 0, 2).await.unwrap()
+    );
+    queue
+        .update(thread, &row.id, "edited payload")
+        .await
+        .unwrap();
+    assert_eq!(
+        "edited payload",
+        queue
+            .enqueue_with_recovery(thread, "retried payload", Some(client))
+            .await
+            .unwrap()
+            .payload
+    );
+    queue.delete(thread, &row.id).await.unwrap();
+    assert!(queue.drain_recovery_threads().await.unwrap().is_empty());
+}
