@@ -226,8 +226,7 @@ enum ShutdownAction {
 #[derive(Clone, Copy)]
 enum ShutdownSignal {
     Forceable,
-    #[cfg(unix)]
-    GracefulOnly,
+    Restart,
 }
 
 async fn shutdown_signal() -> IoResult<ShutdownSignal> {
@@ -241,7 +240,7 @@ async fn shutdown_signal() -> IoResult<ShutdownSignal> {
         tokio::select! {
             ctrl_c_result = tokio::signal::ctrl_c() => ctrl_c_result.map(|_| ShutdownSignal::Forceable),
             _ = term.recv() => Ok(ShutdownSignal::Forceable),
-            _ = hangup.recv() => Ok(ShutdownSignal::GracefulOnly),
+            _ = hangup.recv() => Ok(ShutdownSignal::Restart),
         }
     }
 
@@ -1115,12 +1114,15 @@ pub async fn run_main_with_transport_options(
             let mut snapshot = Box::pin(async {
                 let processor = Arc::clone(&processor);
                 let recovery_file = recovery_file.clone();
+                let cooperative = drain_control.is_draining();
                 // Run independently: snapshot locks can require the event loop to make progress.
                 let task = tokio::spawn(async move {
                     let saved = processor.daemon_recovery_snapshot().await;
                     match daemon_thread_recovery::snapshot(recovery_file, saved).await {
                         Ok(saved) => {
-                            processor.pause_saved_daemon_turns(saved).await;
+                            if cooperative {
+                                processor.pause_saved_daemon_turns(saved).await;
+                            }
                             true
                         }
                         Err(err) => {
@@ -1209,8 +1211,10 @@ pub async fn run_main_with_transport_options(
                             }
                         };
                         let running_turn_count = *running_turn_count_rx.borrow();
+                        if managed_daemon && !shutdown_state.requested() && matches!(signal, ShutdownSignal::Restart) {
+                            drain_control.begin();
+                        }
                         shutdown_state.on_signal(signal, connections.len(), running_turn_count, &processor.turn_admission, managed_daemon);
-                        if managed_daemon { drain_control.begin(); }
                     }
                     changed = running_turn_count_rx.changed(), if shutdown_state.requested() => {
                         if changed.is_err() {
@@ -1226,16 +1230,17 @@ pub async fn run_main_with_transport_options(
                         let Some(event) = event else {
                             break "transport_channel_closed";
                         };
-                        if ready_to_exit && !matches!(event, TransportEvent::DaemonShutdown) {
+                        if ready_to_exit && !matches!(event, TransportEvent::DaemonShutdown { .. }) {
                             if let TransportEvent::ConnectionOpened { disconnect_sender: Some(token), .. } = event {
                                 token.cancel();
                             }
                             continue;
                         }
                         match event {
-                            TransportEvent::DaemonShutdown => {
-                                shutdown_state.on_signal(ShutdownSignal::Forceable, connections.len(), *running_turn_count_rx.borrow(), &processor.turn_admission, managed_daemon);
-                                if managed_daemon { drain_control.begin(); }
+                            TransportEvent::DaemonShutdown { restart } => {
+                                let signal = if restart { ShutdownSignal::Restart } else { ShutdownSignal::Forceable };
+                                if managed_daemon && restart && !shutdown_state.requested() { drain_control.begin(); }
+                                shutdown_state.on_signal(signal, connections.len(), *running_turn_count_rx.borrow(), &processor.turn_admission, managed_daemon);
                             }
                             TransportEvent::ConnectionOpened {
                                 connection_id,
