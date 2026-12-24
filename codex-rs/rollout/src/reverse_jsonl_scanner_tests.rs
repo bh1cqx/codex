@@ -84,6 +84,18 @@ fn skips_records_over_the_configured_limit() -> std::io::Result<()> {
 }
 
 #[test]
+fn applies_the_size_limit_across_chunks() -> std::io::Result<()> {
+    let value = "café🌱".repeat(super::READ_CHUNK_SIZE / 4);
+    let exact = serde_json::to_string(&record(&value))?;
+    let short = serde_json::to_string(&record("newest"))?;
+    let input = format!("{exact} \n{exact}\n{exact} \n{short}");
+    let mut scanner =
+        ReverseJsonlScanner::new(Cursor::new(input))?.with_max_record_bytes(exact.len());
+
+    assert_records(&mut scanner, &["newest", &value])
+}
+
+#[test]
 fn accepts_valid_json_at_eof() -> std::io::Result<()> {
     let input = b"{\"value\":\"first\"}\n{\"value\":\"second\"}";
 
@@ -103,6 +115,18 @@ fn scans_from_a_frozen_prefix_end() -> std::io::Result<()> {
         &mut ReverseJsonlScanner::new_at(Cursor::new(input), prefix.len() as u64)?,
         &["second", "first"],
     )
+}
+
+#[test]
+fn retries_the_same_chunk_after_a_short_read() -> std::io::Result<()> {
+    let input = serde_json::to_vec(&record("first"))?;
+    let mut scanner = ReverseJsonlScanner::new(Cursor::new(input))?;
+    let last = scanner.reader.get_mut().pop().expect("nonempty record");
+    let error = scanner.scan_next::<TestRecord>().expect_err("short read");
+    assert_eq!(error.kind(), std::io::ErrorKind::UnexpectedEof);
+    scanner.reader.get_mut().push(last);
+
+    assert_records(&mut scanner, &["first"])
 }
 
 #[test]
