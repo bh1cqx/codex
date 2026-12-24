@@ -225,7 +225,7 @@ $("notice").querySelector('[aria-label="Dismiss notice"]').onclick = () => {
   $("notice").hidden = true;
 };
 
-const { params: launchParams, view, sessionWindow, singleThreadId, sessionIdPattern } = ccxBoot;
+const { params: launchParams, view, sessionWindow, singleThreadId, sessionIdPattern } = ccxBoot.route();
 const token = ccxBoot.launchToken();
 const hostDirectoryPicker = installDirectoryPicker({
   list: (path, signal, nearestParent) =>
