@@ -603,6 +603,7 @@ web_modules! {
     "/navigation.js" => "navigation.js",
     "/directory-picker.js" => "directory-picker.js",
     "/session-tree.js" => "session-tree.js",
+    "/session-finder.js" => "session-finder.js",
     "/row-actions.js" => "row-actions.js",
     "/diff.js" => "diff.js",
     "/diff-panel.js" => "diff-panel.js",
@@ -641,9 +642,9 @@ static ASSET_MANIFEST: LazyLock<AssetManifest> = LazyLock::new(|| {
         let name = path.trim_start_matches('/');
         let url = format!("/assets/{:x}-{name}", Sha256::digest(body.as_bytes()));
         if path.ends_with(".js") {
-            // An open tab can request its first viewer or terminal after the gateway restarts.
+            // An open tab can request its first finder, viewer or terminal after a gateway restart.
             let target = match path {
-                "/file-preview.js" => path,
+                "/file-preview.js" | "/session-finder.js" => path,
                 "/workspace-terminal.js" => "/assets/workspace-terminal.js",
                 "/xterm.js" | "/xterm-fit.js" | "/xterm-search.js" => path,
                 _ => &url,
@@ -760,6 +761,7 @@ static HTML_ASSETS: LazyLock<[StaticAsset; 4]> = LazyLock::new(|| {
                 *path,
                 "/app.js"
                     | "/file-preview.js"
+                    | "/session-finder.js"
                     | "/diff-panel.js"
                     | "/diff-patch.js"
                     | "/workspace-terminal.js"
