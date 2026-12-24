@@ -1156,7 +1156,7 @@ impl LocalThreadStore {
             {
                 return Ok(());
             }
-            let title = distinct_thread_metadata_title(&metadata);
+            let title = distinct_thread_metadata_title(&metadata).map(str::to_owned);
             let indexed_name = legacy_names.get(&thread_id).cloned();
             let legacy_name = if has_guardian_default_title(&metadata) {
                 indexed_name.or(title)
