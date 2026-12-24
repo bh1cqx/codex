@@ -10,6 +10,7 @@ use super::thread_spawn_subagent_hook_context;
 use super::tool_hook_cwd;
 use crate::client::OpenedModelResponse;
 use crate::client_common::SamplingStream;
+use crate::session::daemon_recovery::RecordedTurnInput;
 use crate::session::session::Session;
 use crate::session::step_context::StepContext;
 use codex_hooks::ModelRequestHookEvent;
@@ -84,7 +85,24 @@ impl SamplingRequest {
         let pre_mode = hooks.execution_mode_for_event(HookEventName::PreModelRequest);
         let post_mode = hooks.execution_mode_for_event(HookEventName::PostModelRequest);
         if pre_mode.is_none() && post_mode.is_none() {
-            return send.await?.deliver(&mut None, sampling_turn, settlement);
+            let recorded = sampling_turn
+                .as_ref()
+                .and_then(|turn| turn.extension_data.get::<RecordedTurnInput>());
+            if let Some(recorded) = recorded {
+                tokio::pin!(send);
+                let opened = tokio::select! {
+                    biased;
+                    opened = &mut send => opened?,
+                    () = recorded.requested() => {
+                        recorded.pause_if_requested(&step.turn, owner_cancellation).await?;
+                        send.await?
+                    }
+                };
+                return opened.deliver(&mut None, sampling_turn, settlement, Some(recorded));
+            }
+            return send
+                .await?
+                .deliver(&mut None, sampling_turn, settlement, None);
         }
         let subagent = thread_spawn_subagent_hook_context(session, &step.turn);
         let input = ModelRequestHookInput {
@@ -120,7 +138,7 @@ impl SamplingRequest {
         }
         let stream = send
             .await
-            .and_then(|opened| opened.deliver(&mut attempt, sampling_turn, settlement));
+            .and_then(|opened| opened.deliver(&mut attempt, sampling_turn, settlement, None));
         if let Err(error) = &stream
             && let Some(mut attempt) = attempt
             && let Some(hooks) = attempt.start_post_hooks(ModelRequestHookEvent::failed(error))
