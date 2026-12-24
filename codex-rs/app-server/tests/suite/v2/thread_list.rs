@@ -162,7 +162,7 @@ async fn list_threads_for_relation(
 ) -> Result<ThreadListResponse> {
     let (parent_thread_id, ancestor_thread_id) = match relation {
         ThreadListRelation::DirectChildrenOf(thread_id) => (Some(thread_id.to_string()), None),
-        ThreadListRelation::DescendantsOf(thread_id) => (None, Some(thread_id.to_string())),
+        ThreadListRelation::DescendantsOf(thread_id) => (None, Some(thread_id.to_string().into())),
     };
     mcp.request(|request_id| ClientRequest::ThreadList {
         request_id,
@@ -2128,6 +2128,31 @@ async fn thread_list_relation_filters_read_spawn_graph_from_state_db() -> Result
     let selected: ThreadListResponse =
         timeout(DEFAULT_READ_TIMEOUT, mcp.read_response(request)).await??;
     assert_eq!(selected.data, descendants.data[..1]);
+    let ancestors = [parent_id, newer_child_id, unrelated_id];
+    let request = mcp
+        .send_raw_request(
+            "thread/list",
+            Some(json!({
+                "ancestorThreadId": ancestors, "limit": 1
+            })),
+        )
+        .await?;
+    let first: ThreadListResponse =
+        timeout(DEFAULT_READ_TIMEOUT, mcp.read_response(request)).await??;
+    assert_eq!(first.data, descendants.data[..1]);
+    let request = mcp.send_raw_request("thread/list", Some(json!({
+        "ancestorThreadId": ancestors, "cursor": first.next_cursor.context("expected continuation")?
+    }))).await?;
+    let next: ThreadListResponse =
+        timeout(DEFAULT_READ_TIMEOUT, mcp.read_response(request)).await??;
+    assert_eq!(next.data, descendants.data[2..]);
+    assert_eq!(next.next_cursor, None);
+    let request = mcp
+        .send_raw_request("thread/list", Some(json!({"ancestorThreadId": []})))
+        .await?;
+    let empty: ThreadListResponse =
+        timeout(DEFAULT_READ_TIMEOUT, mcp.read_response(request)).await??;
+    assert!(empty.data.is_empty() && empty.next_cursor.is_none());
     Ok(())
 }
 
@@ -2199,7 +2224,7 @@ async fn thread_list_relation_filters_reject_invalid_requests() -> Result<()> {
             use_state_db_only: false,
             search_term: None,
             parent_thread_id: Some(thread_id.clone()),
-            ancestor_thread_id: Some(thread_id),
+            ancestor_thread_id: Some(thread_id.into()),
         })
         .await?;
     let error = timeout(
@@ -2212,7 +2237,23 @@ async fn thread_list_relation_filters_reject_invalid_requests() -> Result<()> {
         error.error.message,
         "parentThreadId and ancestorThreadId are mutually exclusive"
     );
-
+    for (roots, expected) in [
+        (json!(["invalid"]), "invalid ancestor thread id"),
+        (
+            json!(vec![ThreadId::new().to_string(); 101]),
+            "ancestorThreadId accepts at most 100",
+        ),
+    ] {
+        let request = mcp
+            .send_raw_request("thread/list", Some(json!({"ancestorThreadId":roots})))
+            .await?;
+        let error = timeout(
+            DEFAULT_READ_TIMEOUT,
+            mcp.read_stream_until_error_message(RequestId::Integer(request)),
+        )
+        .await??;
+        assert!(error.error.message.contains(expected), "{error:?}");
+    }
     Ok(())
 }
 
@@ -2519,7 +2560,7 @@ async fn thread_list_reports_loaded_subagent_direct_input_capability() -> Result
                 use_state_db_only: true,
                 search_term: None,
                 parent_thread_id: None,
-                ancestor_thread_id: Some(parent_thread_id.to_string()),
+                ancestor_thread_id: Some(parent_thread_id.to_string().into()),
             },
         })
         .await?;
