@@ -887,6 +887,83 @@ async fn managed_restart_preserves_child_result_received_during_drain() -> Resul
 }
 
 #[cfg(unix)]
+#[cfg(unix)]
+#[tokio::test]
+async fn managed_restart_pauses_another_turn_while_one_history_read_is_blocked() -> Result<()> {
+    use std::io::Write;
+
+    let home = TempDir::new()?;
+    let (_first, first_gate) = oneshot::channel();
+    let (_second, second_gate) = oneshot::channel();
+    let (mock, _) = start_streaming_sse_server(vec![
+        vec![stream_chunk(Some(first_gate), "First reply")?],
+        vec![stream_chunk(Some(second_gate), "Second reply")?],
+    ])
+    .await;
+    create_config_toml(home.path(), mock.uri(), "never")?;
+    let socket = home.path().join("control/server.sock");
+    let mut server = spawn_server(home.path(), &socket)?;
+    let mut client = connect_daemon_client(
+        &socket,
+        InitializeCapabilities {
+            experimental_api: true,
+            ..Default::default()
+        },
+    )
+    .await?;
+    let mut threads = Vec::new();
+    for id in [2, 4] {
+        let thread = start_thread(&mut client, id, json!({"historyMode":"legacy"}))
+            .await?
+            .thread;
+        start_turn(&mut client, id + 1, &thread.id).await?;
+        threads.push(thread);
+    }
+    wait_for_requests(&mock, 2).await?;
+    threads.sort_by(|a, b| a.id.cmp(&b.id));
+    let path = threads[0].path.as_deref().context("first rollout")?;
+    let original = path.with_extension("saved");
+    std::fs::rename(path, &original)?;
+    assert!(StdCommand::new("mkfifo").arg(path).status()?.success());
+    request_restart(&server, &socket).await?;
+    let pipe = timeout(DEFAULT_READ_TIMEOUT, async {
+        loop {
+            if let Ok(writer) = tokio::net::unix::pipe::OpenOptions::new().open_sender(path) {
+                return writer;
+            }
+            sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .context("first history read")?
+    .into_blocking_fd()?;
+    let snapshot = daemon_recovery::read_snapshot(&daemon_recovery_file_path(home.path()))?;
+    assert_eq!(snapshot.interrupted.len(), 2);
+    timeout(DEFAULT_READ_TIMEOUT, async {
+        loop {
+            let other = request(
+                &mut client,
+                6,
+                "thread/read",
+                json!({"threadId": threads[1].id, "includeTurns":false}),
+            )
+            .await?;
+            if other["thread"]["status"]["type"] == "notLoaded" {
+                return anyhow::Ok(());
+            }
+            sleep(Duration::from_millis(25)).await;
+        }
+    })
+    .await
+    .context("second turn did not pause while the first read was blocked")??;
+    std::fs::rename(&original, path)?;
+    let settings = std::fs::read(path)?;
+    std::fs::File::from(pipe).write_all(&settings)?;
+    wait_success(&mut server).await?;
+    assert_eq!(mock.requests().await.len(), 2);
+    Ok(())
+}
+
 #[test_case::test_case(false; "healthy checkpoint file")]
 #[test_case::test_case(true; "checkpoint storage recovers")]
 #[tokio::test]
