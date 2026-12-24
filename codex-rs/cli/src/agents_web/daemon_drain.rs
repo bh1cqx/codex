@@ -81,7 +81,9 @@ impl Monitor {
 
 fn observer_disconnected(state: &mut DrainState) -> bool {
     let could_force = std::mem::take(&mut state.can_force);
-    state.running_turns.take().is_some() || could_force
+    let turns = state.running_turns.take();
+    let requests = state.pending_requests.take();
+    turns.is_some() || requests.is_some() || could_force
 }
 
 impl Observer {
@@ -180,6 +182,7 @@ mod tests {
         assert_eq!(serde_json::to_value(old)?, legacy);
         let mut state = DrainState {
             running_turns: Some(0),
+            pending_requests: Some(1),
             started_at: Some(100),
             ..old
         };
