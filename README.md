@@ -155,7 +155,7 @@ If the connection drops while removing a queued message, the browser checks that
 
 Opening a session loads its latest turn first. You can reply or steer as soon as the daemon confirms the attachment while earlier turns fill in above it. Bookmark the conversation URL to open it directly.
 
-If another process owns a writable session, CCX shows its saved history. When that process releases the session, the visible conversation tab automatically reopens it for writing. Choose **Reopen session** to retry immediately. To start a session you can write to in the browser from its first turn, run `ccx exec --remote unix:// --cd "$PWD" "your prompt"` from the checkout.
+If another process owns a writable session, CCX shows its saved history. The visible conversation retries write access automatically while that process owns the session. Returning to a hidden tab retries immediately. Once the writer is free, CCX reopens the conversation for writing. Choose **Reopen session** to retry immediately. To start a session you can write to in the browser from its first turn, run `ccx exec --remote unix:// --cd "$PWD" "your prompt"` from the checkout.
 
 Choose **Failed** in the session list to see sessions whose latest turn failed, including those currently showing **Error**. Search for text shown under **Failure reason** in the list or in **Find a session**. Starting a retry removes the previous failure from the filter and search results.
 
