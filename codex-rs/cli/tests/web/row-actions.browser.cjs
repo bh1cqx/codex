@@ -62,6 +62,14 @@ function fixture(ids, onRequest, baseUrl = origin, onNotification) {
         }
         const thread = threads.find((row) => row.id === params?.threadId);
         let result = { data: [], nextCursor: null };
+        if (method === "initialize") result = { webSavedOpening: true };
+        if (method === "web/session/opening") {
+          if (!thread) {
+            peer.send(JSON.stringify({ id, error: { code: -32000, message: "Session unavailable." } }));
+            return;
+          }
+          result = { threadId: thread.id, message: null };
+        }
         if (method === "web/permissionModes/list") result = { modes: [] };
         if (method === "web/autoAnswer/get")
           result = { threadId: params.threadId, enabled: false };
