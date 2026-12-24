@@ -11380,7 +11380,9 @@ export function createAgentClient({
       const blocker = restartBlocker();
       if (check) {
         restartRound = blocker ? undefined : p.round;
-        socket.send(JSON.stringify({ method: "web/restart/vote", params: { round: p.round, ready: !blocker } }));
+        socket.send(JSON.stringify({ method: "web/restart/vote", params: {
+          round: p.round, ready: !blocker, ...(blocker && { reason: blocker }),
+        } }));
       } else {
         restartRound = undefined;
         if (!blocker) return socket.close();

@@ -226,6 +226,21 @@ enum Restart {
 type RestartVote = Result<(), &'static str>;
 const TAB_WAITING: &str = "a browser tab asked to stay connected";
 
+fn restart_vote_reason(reason: Option<&str>) -> &'static str {
+    match reason {
+        Some("turn") => "a browser tab is staying connected for an active turn",
+        Some("queue") => "a browser tab is staying connected for a queued prompt",
+        Some("request") => "a browser tab has a pending request",
+        Some("dialog") => "a browser tab has an open dialog",
+        Some("answer") => "a browser tab has an unsubmitted answer",
+        Some("file") => "a browser tab is choosing files",
+        Some("edit") => "a browser tab is editing a message",
+        Some("archive") => "a browser tab can still undo an archive",
+        Some("session") => "a browser tab is waiting for session work to finish",
+        _ => TAB_WAITING,
+    }
+}
+
 struct WebState {
     socket: PathBuf,
     host_drain_socket: Option<PathBuf>,
@@ -1235,22 +1250,20 @@ async fn relay(
             }
             message = browser.recv() => match message.transpose()? {
                 Some(BrowserMessage::Text(text)) => match client_message(&text, &mut tab, &state.cwd) {
-                    Ok(Some(BrowserRequest::RestartVote(round, ready))) => {
+                    Ok(Some(BrowserRequest::RestartVote(round, browser_vote))) => {
                         if let Some((_, vote)) = ballot.take_if(|(current, _)| *current == round) {
                             let reply = if let Some((reason, _)) = tab.restart_blocker(temporary.is_some()) {
                                 retry_when_ready = true;
                                 Err(reason)
-                            } else if ready {
-                                Ok(())
                             } else {
-                                Err(TAB_WAITING)
+                                browser_vote
                             };
                             if vote.send(reply).is_ok() && reply.is_ok() {
                                 approved = Some(round);
                             } else if reply.is_err() {
                                 retry_round = Some(round);
                             }
-                        } else if ready && retry_round == Some(round) {
+                        } else if browser_vote.is_ok() && retry_round == Some(round) {
                             // A daemon event invalidated this vote. Ask every tab again.
                             retry_round = None;
                             state.restart_retry.notify_one();
@@ -2338,7 +2351,7 @@ enum ModelRead {
 }
 
 enum BrowserRequest {
-    RestartVote(u32, bool),
+    RestartVote(u32, RestartVote),
     RestartRetry(u32),
     WorkspaceTerminal(workspace_terminal::Open),
     ForceRestart(
@@ -3855,11 +3868,18 @@ fn client_message(
                 round: u32,
                 ready: bool,
             }
+            let reason =
+                restart_vote_reason(note.params.as_ref().and_then(|p| p["reason"].as_str()));
             return Ok(note
                 .params
                 .take()
                 .and_then(|params| serde_json::from_value::<Vote>(params).ok())
-                .map(|vote| BrowserRequest::RestartVote(vote.round, vote.ready)));
+                .map(|vote| {
+                    BrowserRequest::RestartVote(
+                        vote.round,
+                        if vote.ready { Ok(()) } else { Err(reason) },
+                    )
+                }));
         }
         JSONRPCMessage::Notification(note) if note.method == "web/restart/retry" => {
             return Ok(note

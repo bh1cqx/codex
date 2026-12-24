@@ -125,7 +125,9 @@ async function check(browser, touch) {
     assert.deepEqual(ballots.filter(m => m.method === "web/restart/retry").map(m => m.round), [1]);
     check(2);
     await until("web/restart/vote", 2);
-    assert.deepEqual(ballots.filter(m => m.method === "web/restart/vote").map(m => m.ready), [false,true]);
+    assert.deepEqual(ballots.filter(m => m.method === "web/restart/vote").map(m => [m.ready, m.reason]), [
+      [false, "dialog"], [true, undefined],
+    ]);
     assert.deepEqual(errors, []);
   } finally { await page.close(); }
 }
