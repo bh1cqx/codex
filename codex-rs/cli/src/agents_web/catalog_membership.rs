@@ -170,6 +170,42 @@ pub(super) async fn check_saved_membership(
     }
 }
 
+pub(super) async fn saved_opening(
+    socket: &Path,
+    thread: ThreadId,
+    preview: bool,
+) -> anyhow::Result<Value> {
+    let mut peer =
+        DaemonRpc::new_with_human_approval(socket, "codex_agents_web_catalog", false).await?;
+    check_saved_membership(&mut peer, thread, None, None).await?;
+    let mut message = None;
+    if preview {
+        // Older daemons can still verify and attach without the message projection.
+        let page = peer
+            .call(
+                "thread/turns/messages",
+                json!({
+                    "threadId":thread, "limit":1, "sortDirection":"desc",
+                }),
+            )
+            .await;
+        if let Ok(page) = page {
+            message = page["data"]
+                .as_array()
+                .and_then(|turns| match turns.as_slice() {
+                    [turn] => turn["items"].as_array()?.iter().rev().find_map(|item| {
+                        let text =
+                            (item["type"] == "agentMessage").then(|| item["text"].as_str())??;
+                        Some(text.chars().take(4096).collect::<String>())
+                    }),
+                    _ => None,
+                });
+        }
+        check_saved_membership(&mut peer, thread, None, None).await?;
+    }
+    Ok(json!({"threadId":thread,"message":message}))
+}
+
 async fn paged_saved_member(
     peer: &mut DaemonRpc,
     thread: ThreadId,
