@@ -1060,6 +1060,12 @@ client_request_definitions! {
         serialization: None,
         response: v2::ThreadTurnsCountByStatusResponse,
     },
+    #[experimental("thread/latestReply")]
+    ThreadLatestReply => "thread/latestReply" {
+        params: v2::ThreadLatestReplyParams,
+        serialization: None,
+        response: v2::ThreadLatestReplyResponse,
+    },
     #[experimental("thread/turns/messages")]
     ThreadTurnsMessages => "thread/turns/messages" {
         params: v2::ThreadTurnsMessagesParams,
