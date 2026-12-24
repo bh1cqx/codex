@@ -3,7 +3,6 @@ use std::collections::HashMap;
 use chrono::DateTime;
 use chrono::Utc;
 use codex_protocol::ThreadId;
-use codex_protocol::protocol::ThreadHistoryMode;
 use codex_rollout::RolloutConfig;
 use codex_rollout::RolloutRecorder;
 use codex_rollout::parse_cursor;
@@ -12,6 +11,7 @@ use codex_state::ThreadFilterOptions;
 use super::LocalThreadStore;
 use super::helpers::indexed_thread_names;
 use super::helpers::listed_thread_name;
+use super::helpers::needs_indexed_name;
 use super::helpers::resolve_thread_names;
 use super::helpers::resolve_thread_section_metadata;
 use super::helpers::set_thread_name;
@@ -90,14 +90,14 @@ pub(super) async fn list_threads(
 
     let page = match page {
         LocalThreadsPage::State(page) => {
-            let legacy_thread_ids = page
+            let name_ids = page
                 .items
                 .iter()
-                .filter(|row| row.history_mode == ThreadHistoryMode::Legacy)
+                .filter(|row| needs_indexed_name(row.history_mode, row))
                 .map(|row| row.id)
                 .collect();
             let indexed_names =
-                indexed_thread_names(store, &legacy_thread_ids, params.use_state_db_only).await?;
+                indexed_thread_names(store, &name_ids, params.use_state_db_only).await?;
             return Ok(thread_page_from_state(
                 page,
                 &indexed_names,
@@ -488,6 +488,8 @@ mod tests {
         .with_cwd(home.path().to_path_buf())
         .with_cli_version("test_version".to_string());
         let mut metadata = builder.build(config.default_model_provider_id.as_str());
+        // An authoritative SQLite title can be listed even if the legacy name index is unreadable.
+        fs::create_dir(home.path().join("session_index.jsonl")).expect("unreadable index");
         metadata.title = "needle title".to_string();
         metadata.first_user_message = Some("plain preview".to_string());
         metadata.preview = metadata.first_user_message.clone();
