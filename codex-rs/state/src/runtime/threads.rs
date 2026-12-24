@@ -1428,32 +1428,37 @@ fn push_list_threads_page(
     limit: usize,
     normalize_seconds: bool,
 ) {
+    let ancestors = match relation_filter {
+        Some(crate::ThreadRelationFilter::DescendantsOf(ids)) => Some(ids),
+        _ => None,
+    };
+    if let Some(ids) = ancestors {
+        builder
+            .push("WITH RECURSIVE roots(id) AS (SELECT value FROM json_each(")
+            .push_bind(sqlx::types::Json(ids.to_vec()))
+            .push("))");
+    }
     if let Some(ids) = filters.included_thread_ids {
         // Materialize only the requested primary keys before SQLite considers a scope or sort index.
-        builder.push("WITH threads AS MATERIALIZED (SELECT * FROM main.threads WHERE id IN (");
+        builder.push(if ancestors.is_some() { ", " } else { "WITH " });
+        builder.push("threads AS MATERIALIZED (SELECT * FROM main.threads WHERE id IN (");
         let mut separated = builder.separated(", ");
         for id in ids {
             separated.push_bind(id.to_string());
         }
         builder.push(")) ");
-    } else if let Some(crate::ThreadRelationFilter::DescendantsOf(ancestor_thread_id)) =
-        relation_filter
-    {
+    } else if ancestors.is_some() {
         builder.push(
             r#"
-WITH RECURSIVE subtree(child_thread_id, parent_thread_id) AS (
-    SELECT child_thread_id, parent_thread_id
-    FROM thread_spawn_edges
-    WHERE parent_thread_id =
-"#,
-        );
-        builder.push_bind(ancestor_thread_id.to_string());
-        builder.push(
-            r#"
+, subtree(id) AS (
+    SELECT id FROM roots
     UNION
-    SELECT edge.child_thread_id, edge.parent_thread_id
-    FROM thread_spawn_edges AS edge
-    JOIN subtree ON edge.parent_thread_id = subtree.child_thread_id
+    SELECT edge.child_thread_id FROM subtree
+    CROSS JOIN thread_spawn_edges AS edge ON edge.parent_thread_id = subtree.id
+    UNION
+    SELECT legacy.id FROM subtree
+    CROSS JOIN threads AS legacy ON legacy.spawn_source_parent_id = subtree.id
+    WHERE NOT EXISTS (SELECT 1 FROM thread_spawn_edges AS saved WHERE saved.child_thread_id = legacy.id)
 )
 "#,
         );
@@ -1461,15 +1466,20 @@ WITH RECURSIVE subtree(child_thread_id, parent_thread_id) AS (
     push_thread_select_columns(builder);
     // CROSS JOIN keeps the requested IDs, direct children, or subtree first in the query plan.
     match relation_filter {
-        Some(crate::ThreadRelationFilter::DirectChildrenOf(_) | crate::ThreadRelationFilter::DescendantsOf(_))
-            if filters.included_thread_ids.is_some() => builder.push(
+        Some(crate::ThreadRelationFilter::DirectChildrenOf(_)) if filters.included_thread_ids.is_some() => builder.push(
             ", listed_edge.parent_thread_id AS parent_thread_id\nFROM threads\nCROSS JOIN thread_spawn_edges AS listed_edge ON listed_edge.child_thread_id = threads.id",
         ),
         Some(crate::ThreadRelationFilter::DirectChildrenOf(_)) => builder.push(
             ", listed_edge.parent_thread_id AS parent_thread_id\nFROM thread_spawn_edges AS listed_edge\nCROSS JOIN threads ON threads.id = listed_edge.child_thread_id",
         ),
+        Some(crate::ThreadRelationFilter::DescendantsOf(_)) if filters.included_thread_ids.is_some() => builder.push(
+            ", COALESCE(listed_edge.parent_thread_id, threads.spawn_source_parent_id) AS parent_thread_id
+             FROM threads LEFT JOIN thread_spawn_edges AS listed_edge ON listed_edge.child_thread_id = threads.id",
+        ),
         Some(crate::ThreadRelationFilter::DescendantsOf(_)) => builder.push(
-            ", subtree.parent_thread_id AS parent_thread_id\nFROM subtree\nCROSS JOIN threads ON threads.id = subtree.child_thread_id",
+            ", COALESCE(listed_edge.parent_thread_id, threads.spawn_source_parent_id) AS parent_thread_id
+             FROM subtree CROSS JOIN threads ON threads.id = subtree.id
+             LEFT JOIN thread_spawn_edges AS listed_edge ON listed_edge.child_thread_id = threads.id",
         ),
         Some(crate::ThreadRelationFilter::AttachedThreadsOf(_) | crate::ThreadRelationFilter::IncludeAttached) => {
             builder.push(", NULL AS parent_thread_id\nFROM threads")
@@ -1533,20 +1543,23 @@ WITH RECURSIVE subtree(child_thread_id, parent_thread_id) AS (
             builder.push(" AND listed_edge.parent_thread_id = ");
             builder.push_bind(parent_thread_id.to_string());
         }
-        Some(crate::ThreadRelationFilter::DescendantsOf(ancestor_thread_id)) => {
+        Some(crate::ThreadRelationFilter::DescendantsOf(_)) => {
             if filters.included_thread_ids.is_some() {
                 builder.push(
                     " AND EXISTS (WITH RECURSIVE ancestors(id) AS (
-                        SELECT listed_edge.parent_thread_id
+                        SELECT COALESCE(listed_edge.parent_thread_id, threads.spawn_source_parent_id)
                         UNION
                         SELECT edge.parent_thread_id FROM ancestors
                         JOIN thread_spawn_edges AS edge ON edge.child_thread_id = ancestors.id
-                    ) SELECT 1 FROM ancestors WHERE id = ",
+                        UNION
+                        SELECT legacy.spawn_source_parent_id FROM ancestors
+                        JOIN main.threads AS legacy ON legacy.id = ancestors.id
+                        WHERE legacy.spawn_source_parent_id IS NOT NULL
+                          AND NOT EXISTS (SELECT 1 FROM thread_spawn_edges AS saved WHERE saved.child_thread_id = legacy.id)
+                    ) SELECT 1 FROM ancestors WHERE id IN (SELECT id FROM roots))",
                 );
-                builder.push_bind(ancestor_thread_id.to_string()).push(")");
             }
-            builder.push(" AND threads.id != ");
-            builder.push_bind(ancestor_thread_id.to_string());
+            builder.push(" AND threads.id NOT IN (SELECT id FROM roots)");
         }
         Some(crate::ThreadRelationFilter::AttachedThreadsOf(parents)) => {
             builder.push(" AND threads.attached_thread_parent_id IN (");
@@ -3002,7 +3015,7 @@ mod tests {
         let ids: Vec<_> = (0..100).map(|_| ThreadId::new()).collect();
         for relation in [
             None,
-            Some(crate::ThreadRelationFilter::DescendantsOf(ids[0])),
+            Some(crate::ThreadRelationFilter::DescendantsOf(&ids[..1])),
         ] {
             let mut builder = QueryBuilder::<Sqlite>::new("EXPLAIN QUERY PLAN ");
             push_list_threads_query(
@@ -3432,6 +3445,7 @@ mod tests {
         let second_child_id =
             ThreadId::from_string("00000000-0000-0000-0000-000000000002").expect("valid thread id");
         let grandchild_id = ThreadId::new();
+        let legacy_parent_id = ThreadId::new();
 
         for (thread_id, created_at) in [
             (parent_id, 1_700_000_000),
@@ -3443,6 +3457,11 @@ mod tests {
             metadata.created_at =
                 DateTime::<Utc>::from_timestamp(created_at, 0).expect("valid timestamp");
             metadata.updated_at = metadata.created_at;
+            if thread_id == grandchild_id || thread_id == second_child_id {
+                metadata.source = serde_json::json!({
+                    "subagent": { "thread_spawn": { "parent_thread_id": legacy_parent_id, "depth": 1 } }
+                }).to_string();
+            }
             if thread_id == first_child_id {
                 metadata.preview = None;
                 metadata.first_user_message = None;
@@ -3494,7 +3513,7 @@ mod tests {
                 sort_direction: SortDirection::Desc,
                 search_term: None,
             },
-            Some(crate::ThreadRelationFilter::DescendantsOf(parent_id)),
+            Some(crate::ThreadRelationFilter::DescendantsOf(&[parent_id])),
             /*limit*/ 10,
         );
         let plan_details = builder
@@ -3510,6 +3529,13 @@ mod tests {
                 .iter()
                 .any(|detail| detail.contains("idx_thread_spawn_edges_parent_status")),
             "spawn relationship query did not use the parent index: {plan_details:?}"
+        );
+
+        assert!(
+            plan_details
+                .iter()
+                .any(|detail| detail.contains("idx_threads_spawn_source_parent")),
+            "legacy spawn lookup did not use the parent index: {plan_details:?}"
         );
 
         let filters = |anchor| ThreadFilterOptions {
@@ -3568,7 +3594,7 @@ mod tests {
         let first_descendant_page = runtime
             .list_threads_by_relation(
                 /*page_size*/ 2,
-                crate::ThreadRelationFilter::DescendantsOf(parent_id),
+                crate::ThreadRelationFilter::DescendantsOf(&[parent_id]),
                 filters(None),
             )
             .await
@@ -3576,7 +3602,7 @@ mod tests {
         let second_descendant_page = runtime
             .list_threads_by_relation(
                 /*page_size*/ 2,
-                crate::ThreadRelationFilter::DescendantsOf(parent_id),
+                crate::ThreadRelationFilter::DescendantsOf(&[parent_id]),
                 filters(first_descendant_page.next_anchor.as_ref()),
             )
             .await
@@ -3621,7 +3647,7 @@ mod tests {
         let cyclic_descendants = runtime
             .list_threads_by_relation(
                 /*page_size*/ 10,
-                crate::ThreadRelationFilter::DescendantsOf(parent_id),
+                crate::ThreadRelationFilter::DescendantsOf(&[parent_id]),
                 filters(None),
             )
             .await
@@ -3633,6 +3659,66 @@ mod tests {
                 .map(|item| item.id)
                 .collect::<Vec<_>>(),
             vec![grandchild_id, second_child_id, first_child_id]
+        );
+
+        // Remove the cycle and emulate an older writer that only saved the grandchild's source.
+        sqlx::query("DELETE FROM thread_spawn_edges WHERE child_thread_id IN (?, ?)")
+            .bind(parent_id.to_string())
+            .bind(grandchild_id.to_string())
+            .execute(runtime.pool.as_ref())
+            .await
+            .unwrap();
+        let roots = [
+            legacy_parent_id,
+            parent_id,
+            first_child_id,
+            legacy_parent_id,
+        ];
+        let first = runtime
+            .list_threads_by_relation(
+                1,
+                crate::ThreadRelationFilter::DescendantsOf(&roots),
+                filters(None),
+            )
+            .await
+            .unwrap();
+        assert_eq!(first.items[0].id, grandchild_id);
+        assert_eq!(first.parent_thread_ids[&grandchild_id], legacy_parent_id);
+        let next = runtime
+            .list_threads_by_relation(
+                1,
+                crate::ThreadRelationFilter::DescendantsOf(&roots),
+                filters(first.next_anchor.as_ref()),
+            )
+            .await
+            .unwrap();
+        assert_eq!(next.items[0].id, second_child_id);
+        assert_eq!(next.parent_thread_ids[&second_child_id], parent_id);
+        assert!(next.next_anchor.is_none());
+
+        let included = [second_child_id, grandchild_id];
+        let only_legacy = runtime
+            .list_threads_by_relation(
+                2,
+                crate::ThreadRelationFilter::DescendantsOf(&[legacy_parent_id]),
+                ThreadFilterOptions {
+                    included_thread_ids: Some(&included),
+                    ..filters(None)
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            only_legacy
+                .items
+                .iter()
+                .map(|row| row.id)
+                .collect::<Vec<_>>(),
+            vec![grandchild_id]
+        );
+        assert_eq!(
+            only_legacy.parent_thread_ids[&grandchild_id],
+            legacy_parent_id
         );
     }
 

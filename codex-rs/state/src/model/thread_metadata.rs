@@ -61,8 +61,8 @@ pub enum ThreadRelationFilter<'a> {
     IncludeAttached,
     /// Return only threads whose immediate parent is the given thread.
     DirectChildrenOf(ThreadId),
-    /// Return every thread transitively descended from the given thread.
-    DescendantsOf(ThreadId),
+    /// Return descendants of any requested ancestor, excluding the ancestors themselves.
+    DescendantsOf(&'a [ThreadId]),
     /// Return only saved threads attached to one of these parents.
     AttachedThreadsOf(&'a [ThreadId]),
 }
