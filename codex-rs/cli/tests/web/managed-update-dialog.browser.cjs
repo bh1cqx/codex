@@ -45,6 +45,49 @@ async function check(browser, touch) {
     };
     const check = round => peer.send(JSON.stringify({ method: "web/restart/check", params: {round} }));
     const until = (method, round) => expect.poll(() => ballots.some(m => m.method === method && m.round === round)).toBe(true);
+    const drain = (draining, runningTurns) => peer.send(JSON.stringify({
+      method:"web/daemon/drainState", params:{draining, drainId:draining ? "managed" : null, canForce:draining, runningTurns}
+    }));
+    // Modal changes must also reposition the banner when the app's next render is suspended.
+    await page.evaluate(() => {
+      const raf = window.requestAnimationFrame;
+      window.requestAnimationFrame = callback => raf.call(window, stamp => {
+        if (callback.name === "render" && window.holdRender) window.heldRender = callback;
+        else callback(stamp);
+      });
+    });
+    drain(true, 3);
+    await expect(page.locator("body > #daemon-drain")).toBeVisible();
+    await page.getByRole("button",{name:"Preferences",exact:true}).click();
+    const preferences = page.getByRole("dialog",{name:"Preferences",exact:true});
+    await expect(preferences).toBeVisible();
+    await page.locator("#web-theme").focus();
+    await page.evaluate(() => { window.holdRender = true; });
+    await page.evaluate(() => {
+      const dialog = document.createElement("dialog");
+      dialog.setAttribute("aria-label", "Nested options");
+      dialog.innerHTML = '<button type="button">Close options</button>';
+      dialog.querySelector("button").onclick = () => dialog.close();
+      document.body.append(dialog);
+      dialog.showModal();
+    });
+    const nested = page.getByRole("dialog",{name:"Nested options"});
+    drain(true, 2);
+    await expect(nested.locator("#daemon-drain-progress")).toHaveText("2 active turns");
+    await expect(nested.getByRole("button",{name:"Force restart now"})).toBeEnabled();
+    await expect(nested.getByRole("button",{name:"Close options"})).toBeFocused();
+    await nested.getByRole("button",{name:"Close options"}).click();
+    await expect(preferences.locator("#daemon-drain-progress")).toHaveText("2 active turns");
+    await expect(page.locator("#web-theme")).toBeFocused();
+    await page.evaluate(() => {
+      window.holdRender = false;
+      window.heldRender?.(performance.now());
+      document.querySelector('dialog[aria-label="Nested options"]').remove();
+      document.getElementById("dialog").close();
+    });
+    await expect(page.locator("body > #daemon-drain")).toBeVisible();
+    drain(false);
+    await expect(page.locator("#daemon-drain")).toBeHidden();
     await open();
     const outline = page.getByRole("dialog", { name: "Turn outline" });
     const focused = await page.evaluate(() => document.activeElement.id);
