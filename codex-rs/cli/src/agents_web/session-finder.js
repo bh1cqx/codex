@@ -61,6 +61,8 @@ function appendFinderMatch(node, [before, hit, after]) {
 }
 
 export function installSessionFinder({
+  canOpenFinder,
+  labelFinder,
   canShowOutline,
   visitedIds,
   previousSession,
@@ -133,16 +135,6 @@ export function installSessionFinder({
   }
   refreshFinderDates();
   const createInProject = byId("navigator-create-project-session");
-  const titles = {
-    sessions: "Switch sessions",
-    groups: "Jump to group",
-    project: "Project sessions",
-    recall: "Recall a prompt",
-    outline: "Turn outline",
-    messages: "Search this conversation",
-    working: "Working sessions",
-    attention: "Sessions needing you",
-  };
   const outlineButton = byId("navigator-turn-outline");
   const outcomeLabel = byId("navigator-outcome"), outcome = outcomeLabel.querySelector("select");
   const countOutcomes = byId("navigator-count-outcomes"), outcomeCounts = byId("navigator-outcome-counts");
@@ -2589,7 +2581,7 @@ export function installSessionFinder({
     drawOutline();
   }
 
-  let compositionStartValue;
+  let compositionStartValue, needsInitialResults = false;
   function update(note = "", restoreId, refreshPages = 0, firstMessagePage, { typing = false } = {}) {
     if (compositionStartValue !== undefined) return;
     resultTab?.finish();
@@ -3134,16 +3126,9 @@ export function installSessionFinder({
     }
   }
 
-  function show(next, filter = "", query = "", { linkScope, visit, directory, branch, firstPage, readError, turn, messageAuthor } = {}) {
-    const fromCatalog =
-      next === "sessions" || next === "project" || next === "groups";
-    if (
-      (sessionWindow && fromCatalog) ||
-      document.querySelector("dialog[open]") ||
-      (!fromCatalog && !client.state.thread) ||
-      (next === "recall" && client.state.thread.canAcceptDirectInput === false)
-    )
-      return;
+  function show(next, filter = "", query = "", settings = {}, opening) {
+    if (!opening && !canOpenFinder(next)) return;
+    const { linkScope, visit, directory, branch, firstPage, readError, turn, messageAuthor } = settings;
     const saved =
       next === "messages" &&
       !query &&
@@ -3164,8 +3149,9 @@ export function installSessionFinder({
     retry.textContent = mode === "messages" ? "Search again" : retrySessionsLabel;
     groupNeedsYou.hidden = true;
     groupNeedsYou.setAttribute("aria-pressed", "false");
-    compositionStartValue = undefined;
-    openedFromSearchAction = document.activeElement === byId("search-all-sessions");
+    compositionStartValue = opening?.composition;
+    needsInitialResults = compositionStartValue !== undefined;
+    openedFromSearchAction = (opening?.opener ?? document.activeElement) === byId("search-all-sessions");
     recentlyOpenedFirst = false;
     const initialGroup = mode === "groups" ? filter : null;
     sourceAccount = client.state.catalogAccount;
@@ -3191,7 +3177,7 @@ export function installSessionFinder({
     recallSelection = next === "recall" ? readComposerSelection() : null;
     matches = [];
     input.readOnly = false;
-    input.value = saved?.query ?? outline?.query ?? query;
+    if (!opening) input.value = saved?.query ?? outline?.query ?? query;
     const sessions = mode === "sessions";
     const choosingLink = Boolean(catalogLinkScope);
     keyboardTarget.removeAttribute("aria-activedescendant");
@@ -3216,27 +3202,7 @@ export function installSessionFinder({
     if (!caption.hidden)
       dialog.setAttribute("aria-describedby", "navigator-project");
     else dialog.removeAttribute("aria-describedby");
-    byId("navigator-title").textContent = choosingLink
-      ? (pastedSessionLink(query)?.idsOnly ? "Choose a session by ID" : "Choose a linked session")
-      : searchDirectory
-        ? "Search messages"
-        : messageTurn ? "Search this turn" : titles[sessions && scope ? scope : mode];
-    input.placeholder =
-      mode === "groups"
-        ? "Find a group"
-        : mode === "project"
-          ? "Case-sensitive search"
-          : scope
-            ? "Filter these sessions"
-            : searchDirectory
-              ? "Search saved messages"
-              : sessions
-                ? "Search titles, text, or status"
-                : mode === "outline"
-                  ? "Filter turns"
-                  : mode === "messages"
-                    ? "Search messages"
-                    : "Search this session’s prompts";
+    if (!opening) labelFinder(mode, scope, query, { linkScope, directory, turn: messageTurn });
     if (mode === "project") {
       input.title =
         "Search saved titles and previews using their original capitalization.";
@@ -3245,7 +3211,7 @@ export function installSessionFinder({
       input.removeAttribute("title");
       input.removeAttribute("aria-description");
     }
-    dialog.showModal();
+    if (!opening) dialog.showModal();
     if (saved && !turnNeedsLoadedSearch() && (!saved.page || client.searchHistoryKey(saved.page.history) === client.searchHistoryKey(client.state.turns))) {
       ++generation;
       historyAvailability = availableHistory();
@@ -3263,7 +3229,7 @@ export function installSessionFinder({
       highlightedOption?.scrollIntoView({ block: "nearest" });
     } else update(readError ? `Searching loaded turns. ${readError}` : "",
       outline ? currentMessagePoint(outline.selected)?.turnId : initialGroup, 0, firstPage);
-    keyboardTarget.focus();
+    if (!opening) keyboardTarget.focus();
     if (saved || outline) input.select();
     if (outline || (initialGroup && matches[selected]?.id === initialGroup))
       highlightedOption?.scrollIntoView({ block: "nearest" });
@@ -3381,11 +3347,10 @@ export function installSessionFinder({
     const archived = mode === "archived";
     searchingArchiveMessages = Boolean(archived && (searchDirectory || searchBranch || author.value !== "all") && input.value.trim());
     archive.setAttribute("aria-pressed", String(archived));
-    byId("navigator-title").textContent = archived
-      ? "Archived sessions" : searchDirectory ? "Search messages" : titles.sessions;
-    input.placeholder = archived
-      ? "Search archived sessions"
-      : searchDirectory ? "Search saved messages" : "Search titles, text, or status";
+    if (archived) {
+      byId("navigator-title").textContent = "Archived sessions";
+      input.placeholder = "Search archived sessions";
+    } else labelFinder("sessions", "", "", { directory: searchDirectory });
     matches = [];
     update();
     input.focus();
@@ -3403,7 +3368,6 @@ export function installSessionFinder({
     update();
     input.focus({ preventScroll: true });
   };
-  byId("close-navigator").onclick = () => dialog.close();
   createInProject.onclick = () => {
     if (mode === "project" && projectPage?.online)
       newProjectSession(scope, byId("navigator-project").textContent);
@@ -3414,7 +3378,8 @@ export function installSessionFinder({
   input.addEventListener("compositionend", () => {
     const previous = compositionStartValue;
     compositionStartValue = undefined;
-    if (dialog.open && previous !== undefined && previous !== input.value) {
+    if (dialog.open && previous !== undefined && (previous !== input.value || needsInitialResults)) {
+      needsInitialResults = false;
       if (!searchDirectory && !searchBranch) searchingArchiveMessages = author.value !== "all";
       update();
     }
