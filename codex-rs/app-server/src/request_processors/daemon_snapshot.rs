@@ -154,7 +154,7 @@ impl ThreadRequestProcessor {
             });
             if same_cwd && same_roots {
                 thread
-                    .pause_after_step_for_daemon_restart(&turn_id, environment)
+                    .request_pause_for_daemon_restart(&turn_id, environment)
                     .await;
             }
         }
