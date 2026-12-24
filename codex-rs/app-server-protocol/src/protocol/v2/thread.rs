@@ -1736,20 +1736,19 @@ pub struct ThreadListParams {
     #[experimental("thread/list.parentThreadId")]
     #[ts(optional = nullable)]
     pub parent_thread_id: Option<String>,
-    /// Optional ancestor thread filter. Returns spawned descendants at any depth, excluding the
-    /// ancestor itself. Mutually exclusive with `parentThreadId`.
+    /// Return spawned descendants of any requested ancestor, excluding the ancestors themselves.
+    /// Accepts one ID or up to 100 IDs. An empty list matches no threads.
+    /// Mutually exclusive with `parentThreadId` and `attachedToThreadId`.
     #[experimental("thread/list.ancestorThreadId")]
-    #[ts(optional = nullable)]
-    pub ancestor_thread_id: Option<String>,
+    #[schemars(default, schema_with = "ThreadListParentFilter::nullable_schema")]
+    #[ts(optional = nullable, type = "string | Array<string> | null")]
+    pub ancestor_thread_id: Option<ThreadListParentFilter>,
     /// Return persistent threads attached to any of the given parents, including empty threads.
     /// Accepts one parent ID or up to 100 parent IDs. An empty list matches no threads.
     /// Mutually exclusive with parentThreadId and ancestorThreadId.
     /// Omitting this filter keeps attached threads hidden from ordinary listings.
     #[experimental("thread/list.attachedToThreadId")]
-    #[schemars(
-        default,
-        schema_with = "ThreadListAttachedParentFilter::nullable_schema"
-    )]
+    #[schemars(default, schema_with = "ThreadListParentFilter::nullable_schema")]
     #[ts(optional = nullable, type = "string | Array<string> | null")]
     pub attached_to_thread_id: Option<ThreadListAttachedParentFilter>,
 }
@@ -1830,13 +1829,21 @@ pub enum ThreadListCwdFilter {
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, JsonSchema)]
 #[serde(untagged)]
-pub enum ThreadListAttachedParentFilter {
+pub enum ThreadListParentFilter {
     One(String),
     Many(Vec<String>),
 }
 
+pub type ThreadListAttachedParentFilter = ThreadListParentFilter;
+
+impl From<String> for ThreadListParentFilter {
+    fn from(id: String) -> Self {
+        Self::One(id)
+    }
+}
+
 #[cfg(test)]
-impl ThreadListAttachedParentFilter {
+impl ThreadListParentFilter {
     fn nullable_schema(
         generator: &mut schemars::r#gen::SchemaGenerator,
     ) -> schemars::schema::Schema {
