@@ -74,6 +74,7 @@ pub(crate) struct RequestContext {
     pub(crate) cancellation: tokio_util::sync::CancellationToken,
     cancellation_scope: RequestCancellationScope,
     is_process_request: bool,
+    is_queue_write: bool,
     span: Span,
     parent_trace: Option<W3cTraceContext>,
     _diagnostics_guard: Arc<GaugeGuard>,
@@ -101,6 +102,13 @@ impl RequestContext {
             is_process_request: matches!(
                 method,
                 "process/spawn" | "process/writeStdin" | "process/resizePty" | "process/kill"
+            ),
+            is_queue_write: matches!(
+                method,
+                "thread/queue/add"
+                    | "thread/queue/update"
+                    | "thread/queue/delete"
+                    | "thread/queue/reorder"
             ),
             cancellation_scope: match method {
                 "userVerification/status"
@@ -159,6 +167,7 @@ pub(crate) struct OutgoingMessageSender {
     next_server_request_id: AtomicI64,
     sender: mpsc::Sender<OutgoingEnvelope>,
     process_reply_sender: mpsc::Sender<OutgoingEnvelope>,
+    flush_queue_writes: bool,
     request_id_to_callback: Mutex<HashMap<RequestId, PendingCallbackEntry>>,
     /// Incoming requests that are still waiting on a final response or error.
     /// We keep them here because this is where responses, errors, and
@@ -346,11 +355,17 @@ impl OutgoingMessageSender {
             replay_connections: Mutex::new(HashMap::new()),
             next_server_request_id: AtomicI64::new(0),
             process_reply_sender: sender.clone(),
+            flush_queue_writes: false,
             sender,
             request_id_to_callback: Mutex::new(HashMap::new()),
             request_contexts: Mutex::new(HashMap::new()),
             analytics_events_client,
         }
+    }
+
+    pub(crate) fn with_queue_write_receipts(mut self, enabled: bool) -> Self {
+        self.flush_queue_writes = enabled;
+        self
     }
 
     pub(crate) fn with_process_reply_sender(
@@ -1179,8 +1194,12 @@ impl OutgoingMessageSender {
         } else {
             &self.sender
         };
-        // The spawn reply must reach the embedder before the collectors can publish output.
-        let (written_tx, written_rx) = (!sender.same_channel(&self.sender))
+        // Managed queue writes hold their admission permit until the transport writes the reply.
+        let queue_receipt = self.flush_queue_writes
+            && request_context
+                .as_ref()
+                .is_some_and(|ctx| ctx.is_queue_write);
+        let (written_tx, written_rx) = (queue_receipt || !sender.same_channel(&self.sender))
             .then(oneshot::channel)
             .unzip();
         let send_fut = sender.send(OutgoingEnvelope::ToConnection {
@@ -1669,6 +1688,58 @@ mod tests {
         assert!(!replacement.cancellation.is_cancelled());
         outgoing.connection_closed(ConnectionId(1)).await;
         assert!(replacement.cancellation.is_cancelled());
+    }
+
+    #[tokio::test]
+    async fn managed_queue_reply_waits_for_the_transport_write() {
+        let (tx, mut rx) = mpsc::channel(1);
+        let outgoing = Arc::new(
+            OutgoingMessageSender::new(tx, codex_analytics::AnalyticsEventsClient::disabled())
+                .with_queue_write_receipts(true),
+        );
+        for method in [
+            "thread/queue/add",
+            "thread/queue/update",
+            "thread/queue/delete",
+            "thread/queue/reorder",
+            "thread/queue/list",
+            "thread/queue/start",
+        ] {
+            let id = ConnectionRequestId {
+                connection_id: ConnectionId(42),
+                request_id: RequestId::Integer(7),
+            };
+            outgoing
+                .register_request_context(RequestContext::new(
+                    id.clone(),
+                    method,
+                    Span::none(),
+                    None,
+                ))
+                .await;
+            let writer = Arc::clone(&outgoing);
+            let send = tokio::spawn(async move {
+                writer
+                    .send_response(id, codex_app_server_protocol::ThreadQueueReorderResponse {})
+                    .await;
+            });
+            let Some(OutgoingEnvelope::ToConnection {
+                write_complete_tx, ..
+            }) = rx.recv().await
+            else {
+                panic!("expected a queue response");
+            };
+            if matches!(method, "thread/queue/list" | "thread/queue/start") {
+                assert!(write_complete_tx.is_none());
+            } else {
+                assert!(!send.is_finished());
+                write_complete_tx
+                    .expect("a managed mutation waits for its writer")
+                    .send(())
+                    .expect("open receiver");
+            }
+            send.await.expect("response written");
+        }
     }
 
     #[tokio::test]
