@@ -1112,6 +1112,8 @@ pub async fn run_main_with_transport_options(
             let mut listen_for_threads = true;
             let (checkpoint_tx, mut checkpoint_rx) = mpsc::unbounded_channel();
             let mut changed_threads = Vec::new();
+            let mut retry_threads = Vec::new();
+            let mut retry_at = None::<tokio::time::Instant>;
             // Snapshot work can hold locks that require the event loop to make progress.
             let save_snapshot = |candidates: Option<Vec<codex_protocol::ThreadId>>| {
                 let processor = Arc::clone(&processor);
@@ -1121,7 +1123,7 @@ pub async fn run_main_with_transport_options(
                 tokio_util::task::AbortOnDropHandle::new(tokio::spawn(async move {
                     processor
                         .save_daemon_snapshot(path, cooperative, observer.as_ref(), candidates)
-                        .await;
+                        .await
                 }))
             };
             let mut snapshot = None;
@@ -1205,11 +1207,26 @@ pub async fn run_main_with_transport_options(
                     _ = async { tokio::time::sleep_until(force_deadline.expect("force requested")).await }, if force_deadline.is_some() => {
                     }
                     // Queue writes must finish before exit, but do not change the set of turns to save.
-                    _ = async { snapshot.as_mut().expect("snapshot task").await }, if snapshot.is_some() => {
+                    result = async { snapshot.as_mut().expect("snapshot task").await }, if snapshot.is_some() => {
                         snapshot.take();
+                        if drain_control.is_draining() && let Ok(failed) = result {
+                            retry_threads.extend(failed);
+                            if !retry_threads.is_empty() && retry_at.is_none() {
+                                retry_at = Some(tokio::time::Instant::now() + std::time::Duration::from_secs(1));
+                            }
+                        }
                         snapshot_finished = true;
                     }
-                    _ = checkpoint_rx.recv_many(&mut changed_threads, usize::MAX), if snapshot_finished && !ready_to_exit && force_deadline.is_none() => {
+                    _ = async {
+                        tokio::select! {
+                            _ = checkpoint_rx.recv_many(&mut changed_threads, usize::MAX) => (),
+                            _ = async { tokio::time::sleep_until(retry_at.expect("retry deadline")).await }, if retry_at.is_some() => (),
+                        }
+                    }, if snapshot_finished && !ready_to_exit && force_deadline.is_none() => {
+                        if retry_at.is_some_and(|at| tokio::time::Instant::now() >= at) {
+                            changed_threads.append(&mut retry_threads);
+                            retry_at = None;
+                        }
                         let mut seen = HashSet::new();
                         changed_threads.retain(|id| seen.insert(*id));
                         snapshot = Some(save_snapshot(Some(std::mem::take(&mut changed_threads))));
