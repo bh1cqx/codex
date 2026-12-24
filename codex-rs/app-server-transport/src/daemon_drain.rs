@@ -29,6 +29,8 @@ pub struct DrainState {
     pub can_force: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub running_turns: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pending_requests: Option<usize>,
     /// Unix seconds when this daemon entered managed restart.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub started_at: Option<u64>,
@@ -56,7 +58,7 @@ impl Default for DrainControl {
 }
 
 impl DrainControl {
-    pub fn begin(&self, running_turns: usize) {
+    pub fn begin(&self, running_turns: usize, pending_requests: usize) {
         self.state.send_if_modified(|state| {
             if state.draining {
                 return false;
@@ -66,6 +68,7 @@ impl DrainControl {
                 drain_id: Some(Uuid::now_v7()),
                 can_force: true,
                 running_turns: Some(running_turns),
+                pending_requests: Some(pending_requests),
                 started_at: SystemTime::now()
                     .duration_since(UNIX_EPOCH)
                     .ok()
@@ -75,12 +78,16 @@ impl DrainControl {
         });
     }
 
-    pub fn set_running_turns(&self, running_turns: usize) {
+    pub fn set_progress(&self, running_turns: usize, pending_requests: usize) {
         self.state.send_if_modified(|state| {
-            if !state.draining || state.running_turns == Some(running_turns) {
+            if !state.draining
+                || (state.running_turns == Some(running_turns)
+                    && state.pending_requests == Some(pending_requests))
+            {
                 return false;
             }
             state.running_turns = Some(running_turns);
+            state.pending_requests = Some(pending_requests);
             true
         });
     }
@@ -105,6 +112,7 @@ impl DrainControl {
             let mut current = *state.borrow_and_update();
             if !progress {
                 current.running_turns = None;
+                current.pending_requests = None;
                 current.started_at = None;
             }
             if sent != Some(current) {
