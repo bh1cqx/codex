@@ -32,6 +32,7 @@ use codex_app_server_protocol::ThreadHistoryMode;
 use codex_app_server_protocol::ThreadItemsListCursor;
 use codex_app_server_protocol::ThreadItemsListParams;
 use codex_app_server_protocol::ThreadItemsListResponse;
+use codex_app_server_protocol::ThreadListParentFilter;
 use codex_app_server_protocol::ThreadStatus;
 use codex_context_fragments::side_conversation_boundary;
 use codex_protocol::AgentPath;
@@ -5349,7 +5350,10 @@ pub(super) async fn start_recording_app_server_with_realtime_speech(
                         if let ClientRequest::ThreadList { params, .. } = &request
                             && let Some((root, started, release)) = blocked_thread_list.take()
                         {
-                            assert_eq!(params.ancestor_thread_id, Some(root.to_string()));
+                            assert_eq!(
+                                params.ancestor_thread_id,
+                                Some(ThreadListParentFilter::One(root.to_string()))
+                            );
                             assert_eq!(params.sort_direction, Some(SortDirection::Desc));
                             let _ = started.send(());
                             let _ = release.await;
