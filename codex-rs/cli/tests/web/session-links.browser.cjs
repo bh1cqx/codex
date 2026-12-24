@@ -102,6 +102,7 @@ async function check(browser, touch) {
     await hit(headerMenu.getByRole("menuitem", { name: "Turn outline" }));
     const outline = page.getByRole("dialog", { name: "Turn outline" });
     const options = outline.getByRole("listbox").getByRole("option");
+    await options.first().waitFor();
     assert.deepEqual(
       await options.locator("strong").allTextContents(),
       ["Saved side prompt"],
