@@ -371,8 +371,8 @@ pub enum ThreadRelationFilter {
     IncludeAttached,
     /// Return only threads whose immediate parent is the given thread.
     DirectChildrenOf(ThreadId),
-    /// Return every thread transitively descended from the given thread.
-    DescendantsOf(ThreadId),
+    /// Return descendants of any requested ancestor, excluding the ancestors themselves.
+    DescendantsOf(Vec<ThreadId>),
     /// Saved attached threads, independent of the spawned-agent graph.
     AttachedThreadsOf(Vec<ThreadId>),
 }
