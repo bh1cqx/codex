@@ -2998,19 +2998,32 @@ function pathLink(path) {
   const target = resolveLocalLink(path, state?.thread?.cwd, { literal: true });
   return target ? fileAnchor(target, path) : document.createTextNode(path);
 }
-function linkedFile(anchor) {
+function linkedFile(anchor, previewOnly = false) {
   if (!anchor) return null;
   const route = new URL(anchor.href);
-  return route.origin === location.origin
-    ? (fileTarget(route) ?? { path: anchor.dataset.localPath })
-    : null;
+  if (route.origin !== location.origin || (previewOnly && !route.searchParams.has("file"))) return null;
+  return fileTarget(route) ?? { path: anchor.dataset.localPath };
+}
+function warmFilePreview(event) {
+  if (event.pointerType === "touch" ||
+      !linkedFile(event.target.closest?.("a[data-local-path]"), true)) return;
+  document.removeEventListener("pointerover", warmFilePreview);
+  document.removeEventListener("focusin", warmFilePreview);
+  if (filePreviewLoading) return;
+  const link = document.createElement("link");
+  link.rel = "modulepreload";
+  link.href = "/file-preview.js";
+  document.head.append(link);
+}
+if (token && !fileWindow) {
+  document.addEventListener("pointerover", warmFilePreview);
+  document.addEventListener("focusin", warmFilePreview);
 }
 function followFileLink(event) {
   if (event.defaultPrevented || event.altKey || event.button > 1) return;
   const anchor = event.target.closest?.("a[data-local-path]");
-  const target = linkedFile(anchor);
+  const target = linkedFile(anchor, true);
   if (!target) return;
-  if (!new URL(anchor.href).searchParams.has("file")) return;
   const newTab =
     event.ctrlKey || event.metaKey || event.shiftKey || event.button === 1;
   event.preventDefault();
