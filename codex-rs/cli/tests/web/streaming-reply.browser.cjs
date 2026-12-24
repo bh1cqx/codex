@@ -98,8 +98,19 @@ async function verify(browser, phone) {
     await worktree.waitFor({ state: "detached" });
     notify("thread/settings/updated", { threadSettings: { cwd: "/second/project" } });
     await directory.getByText("/second/project", { exact: true }).waitFor();
+    await page.evaluate(() => {
+      window.hintWrites = 0;
+      window.composerHints = new MutationObserver(records => { window.hintWrites += records.length; });
+      window.composerHints.observe(document.getElementById("message"), {
+        attributes: true, attributeFilter: ["placeholder", "aria-label"],
+      });
+    });
     append(" once");
     await page.locator(rich).getByText(/text here once/).waitFor();
+    assert.equal(await page.evaluate(() => {
+      window.composerHints.disconnect();
+      return window.hintWrites;
+    }), 0);
     await worktree.waitFor();
     const group = page.locator("#messages .activity-group");
     if (!(await group.evaluate((node) => node.open))) await group.locator(":scope > summary").click();
