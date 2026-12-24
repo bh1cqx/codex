@@ -519,9 +519,13 @@ async fn side_reads_skip_mutation_locks_and_availability_stops_at_the_first_comm
     let socket = root.path().join("availability.sock");
     let listener = tokio::net::UnixListener::bind(&socket)?;
     let daemon = tokio::spawn(async move {
-        for (has_saved, has_temporary) in
-            [(false, false), (true, false), (true, true), (false, false)]
-        {
+        for (has_saved, has_temporary, roster, reuse) in [
+            (false, false, false, false),
+            (true, false, false, false),
+            (true, true, false, false),
+            (false, false, true, false),
+            (true, false, false, true),
+        ] {
             let (stream, _) = listener.accept().await?;
             let mut ws = tokio_tungstenite::accept_async(stream).await?;
             let mut pages = 0;
@@ -534,13 +538,13 @@ async fn side_reads_skip_mutation_locks_and_availability_stops_at_the_first_comm
                 let params = &q["params"];
                 let result = match q["method"].as_str() {
                     Some("initialize") => {
-                        assert_eq!(params["capabilities"]["requiredHumanApproval"], false);
+                        assert_eq!(params["capabilities"]["requiredHumanApproval"], reuse);
                         json!({})
                     }
                     Some("initialized") => continue,
                     Some("thread/read") => {
                         assert_eq!(params, &json!({"threadId":parent,"includeTurns":false}));
-                        json!({"thread":{"id":parent,"historyMode":"paginated","ephemeral":false,"canAcceptDirectInput":false}})
+                        json!({"thread":{"id":parent,"historyMode":"paginated","ephemeral":false,"canAcceptDirectInput":reuse}})
                     }
                     Some("experimentalFeature/list") if !has_temporary => {
                         json!({"data":[{"name":"tui_workspace","enabled":true}]})
@@ -556,6 +560,8 @@ async fn side_reads_skip_mutation_locks_and_availability_stops_at_the_first_comm
                         assert_eq!(params["currentAccountOnly"], true);
                         assert_eq!(params["archived"], false);
                         assert_eq!(params["useStateDbOnly"], true);
+                        assert_eq!(params["sortDirection"], if reuse { "desc" } else { "asc" });
+                        assert_eq!(params["limit"], if roster || pages > 0 { 100 } else { 1 });
                         pages += 1;
                         if pages == 1 {
                             assert!(params["cursor"].is_null());
@@ -597,7 +603,7 @@ async fn side_reads_skip_mutation_locks_and_availability_stops_at_the_first_comm
         root.path(),
     )?);
     let mut notices = state.side_changes.subscribe();
-    let _ongoing_mutation = state.side_locks.for_thread(parent).lock_owned().await;
+    let ongoing_mutation = state.side_locks.for_thread(parent).lock_owned().await;
     let local_id = ThreadId::new();
     let local_chat = Chat {
         id: local_id,
@@ -638,6 +644,20 @@ async fn side_reads_skip_mutation_locks_and_availability_stops_at_the_first_comm
     assert!(
         matches!(roster, ResultView::Reply(data) if data == json!({"storage":"attached", "chats":[]}))
     );
+    drop(ongoing_mutation);
+    let reopened = run(
+        Arc::clone(&state),
+        root.path().to_owned(),
+        Request::Open(Open {
+            thread_id: parent,
+            mode: Mode::Reuse,
+            side_thread_id: None,
+        }),
+        None,
+        None,
+    )
+    .await?;
+    assert!(matches!(reopened, ResultView::Reply(value) if value == opened(child, false)));
     daemon.await??;
     assert_eq!(
         notices.try_recv(),
