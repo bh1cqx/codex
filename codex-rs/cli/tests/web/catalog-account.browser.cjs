@@ -201,6 +201,7 @@ async function reconnectFilter(browser, width, outcome) {
   const status = (value) => page.locator(`[data-filter="${value}"][aria-pressed="true"]`).waitFor({ state: "attached" });
   const notify = () => peer.send(JSON.stringify({ method: "account/updated", params: {} }));
   const choose = async (value) => {
+    await paint();
     const button = page.locator(`#filters [data-filter="${value}"]`);
     if (await button.isVisible()) {
       if (width === 320) await button.tap();
