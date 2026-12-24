@@ -375,6 +375,7 @@ const reconnectInputs = installReconnectInputs();
 let activeSearchSources = null;
 const visiblePreviewIds = new Set();
 const client = createAgentClient({
+  onDrainProgress: showDrainProgress,
   async draftThreadIds(checkedAllPages) {
     const ids = checkedAllPages ? new Set([...drafts.keys(), ...attachmentDrafts.keys()]) : emptyDrafts;
     if (!ids.size || accountResetting || !(await draftScope.ready({ waitForCurrentCheck: true }))) return [];
@@ -23158,9 +23159,32 @@ const restartNotice = $("web-restart-waiting");
 const restartNoticeHome = restartNotice.previousElementSibling;
 const drainNotice = $("daemon-drain"), drainAction = $("force-daemon-restart");
 activateOnEnterRelease(drainAction, () => client.forceDaemonRestart(state.daemonDrain), () => state.daemonDrain);
+const drainProgress = $("daemon-drain-progress");
+let drainTick, drainMinute;
+function showDrainProgress() {
+  const { runningTurns, startedAt } = state?.daemonDrain ?? {};
+  const now = Date.now();
+  const minutes = startedAt == null ? null : Math.floor((now - startedAt * 1000) / 60_000);
+  const count = runningTurns == null ? "" : `${runningTurns} active turn${runningTurns === 1 ? "" : "s"}`;
+  const elapsed = minutes == null || minutes < 0 ? "" : minutes ? `${minutes} min elapsed` : "Less than 1 min elapsed";
+  const label = [count, elapsed].filter(Boolean).join(" · ");
+  setText(drainProgress, label);
+  drainProgress.toggleAttribute("hidden", !label);
+  const nextMinute = minutes == null || document.hidden ? null :
+    startedAt * 1000 + (minutes + 1) * 60_000;
+  if (nextMinute !== drainMinute) {
+    clearTimeout(drainTick);
+    drainMinute = nextMinute;
+    if (nextMinute != null) drainTick = setTimeout(showDrainProgress, nextMinute - now);
+  }
+}
+document.addEventListener("visibilitychange", () => {
+  if (state?.daemonDrain?.startedAt != null) showDrainProgress();
+});
 function showDaemonDrain() {
   const drain = state.daemonDrain;
   drainNotice.toggleAttribute("hidden", !drain);
+  if (drain || !drainProgress.hidden || drainMinute != null) showDrainProgress();
   if (!drain) return;
   const modal = document.activeElement?.closest("dialog:modal") ?? [...document.querySelectorAll("dialog:modal")].at(-1);
   if (modal && drainNotice.parentElement !== modal) modal.prepend(drainNotice);

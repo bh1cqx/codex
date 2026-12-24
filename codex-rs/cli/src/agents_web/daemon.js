@@ -1601,6 +1601,7 @@ export function createAgentClient({
   handshake,
   onConnected,
   onCatalogRefresh,
+  onDrainProgress,
   beforeDisconnect,
   restartUiBlocker = () => "",
   onChange,
@@ -11199,16 +11200,21 @@ export function createAgentClient({
     }
   }
 
-  function setDaemonDrain(draining, id = null, canForce = false) {
+  function setDaemonDrain(draining, id = null, canForce = false, runningTurns = null, startedAt = null) {
     const previous = state.daemonDrain;
     if (draining) {
       if (drainingPeer !== socket || previous?.id !== id) {
-        state.daemonDrain = { id, canForce };
+        state.daemonDrain = { id, canForce, runningTurns, startedAt };
         if (id && previous?.id === id && previous.force === "accepted")
           state.daemonDrain.force = "accepted";
       } else {
-        if (previous.canForce === canForce) return;
-        previous.canForce = canForce;
+        const sameAction = previous.canForce === canForce;
+        if (sameAction && previous.runningTurns === runningTurns && previous.startedAt === startedAt) return;
+        Object.assign(previous, { canForce, runningTurns, startedAt });
+        if (sameAction && onDrainProgress) {
+          onDrainProgress();
+          return;
+        }
       }
       drainingPeer = socket;
     } else {
@@ -11243,7 +11249,10 @@ export function createAgentClient({
     if (method === "web/daemon/drainState") {
       if (daemonDrainSupported && typeof p.draining === "boolean") {
         const id = typeof p.drainId === "string" && p.drainId.trim() ? p.drainId : null;
-        setDaemonDrain(p.draining, id, Boolean(id) && p.canForce === true);
+        const runningTurns = id && Number.isSafeInteger(p.runningTurns) && p.runningTurns >= 0 ? p.runningTurns : null;
+        const startedAt = id && Number.isSafeInteger(p.startedAt) && p.startedAt > 0 &&
+          Number.isSafeInteger(p.startedAt * 1000) ? p.startedAt : null;
+        setDaemonDrain(p.draining, id, Boolean(id) && p.canForce === true, runningTurns, startedAt);
       }
       return;
     }

@@ -47,18 +47,41 @@ async function check(browser, popout) {
     else await expect(page.locator(".session-row").first()).toBeVisible();
     const banner = page.locator("#daemon-drain"), status = banner.getByRole("status");
     const button = banner.getByRole("button", {name:"Force restart now"});
+    const progress = banner.locator("#daemon-drain-progress");
     const hit = target => popout ? target.tap() : target.click();
     if (!popout) {
       await expect(banner).toBeHidden();
       current = {draining:true, drainId:null, canForce:false};
       publish();
       await expect(status).toContainText("draining");
+      await expect(progress).toBeHidden();
       await expect(button).toBeHidden();
       current = {draining:true, drainId:"first", canForce:true};
       publish();
     }
     await expect(button).toBeEnabled();
     await expect(status).toContainText("interrupts active work and can lose unsaved progress");
+    await expect(progress).toBeHidden();
+    const start = new Date("2027-01-31T12:00:00Z");
+    await page.clock.install({time:start});
+    current = {...current, runningTurns:2, startedAt:start.getTime() / 1000};
+    publish();
+    await expect(progress).toHaveText("2 active turns · Less than 1 min elapsed");
+    await page.clock.fastForward(4 * 60_000);
+    await expect(progress).toHaveText("2 active turns · 4 min elapsed");
+    current = {...current, runningTurns:1};
+    publish();
+    await expect(progress).toHaveText("1 active turn · 4 min elapsed");
+    current = {...current, runningTurns:0};
+    publish();
+    await expect(progress).toHaveText("0 active turns · 4 min elapsed");
+    current = {...current, runningTurns:null};
+    publish();
+    await expect(progress).toHaveText("4 min elapsed");
+    assert.equal(await progress.locator("xpath=ancestor::*[@role='status' or @aria-live='polite' or @aria-live='assertive']").count(), 0);
+    current = {draining:true, drainId:"first", canForce:true, runningTurns:1};
+    publish();
+    await expect(progress).toHaveText("1 active turn");
     if (popout) {
       const draft = page.locator("#message");
       await draft.fill("Continue after restart");
@@ -83,8 +106,9 @@ async function check(browser, popout) {
     else {
       await button.focus();
       await page.keyboard.down("Enter");
-      current = {...current, drainId:"second"};
+      current = {draining:true, drainId:"second", canForce:true};
       publish();
+      await expect(progress).toBeHidden();
       await page.evaluate(() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done))));
       await page.keyboard.up("Enter");
       assert.equal(forces.length, 0);
