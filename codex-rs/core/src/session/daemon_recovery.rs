@@ -57,6 +57,15 @@ impl CodexThread {
     }
 }
 
+impl TurnContext {
+    pub(crate) async fn daemon_pause_requested(&self) {
+        match self.extension_data.get::<RecordedTurnInput>() {
+            Some(recorded) => recorded.requested().await,
+            None => std::future::pending().await,
+        }
+    }
+}
+
 impl RecordedTurnInput {
     pub(crate) async fn requested(&self) {
         let mut pause = self.pause.subscribe();

@@ -969,6 +969,83 @@ async fn managed_restart_recovers_a_turn_waiting_for_model_output() -> Result<()
     Ok(())
 }
 
+#[test_case::test_case("clock", "sleep", "duration_ms", "Sleep interrupted for a daemon restart"; "sleep")]
+#[test_case::test_case("collaboration", "wait_agent", "timeout_ms", "Wait interrupted for a daemon restart"; "agent wait")]
+#[tokio::test]
+async fn managed_restart_completes_wait_before_recovering_the_turn(
+    namespace: &str,
+    tool: &str,
+    timeout_param: &str,
+    expected_output: &str,
+) -> Result<()> {
+    use core_test_support::responses;
+
+    let home = TempDir::new()?;
+    let (mock, _) = start_streaming_sse_server(vec![
+        vec![StreamingSseChunk {
+            gate: None,
+            body: responses::sse(vec![
+                responses::ev_function_call_with_namespace(
+                    "held-wait",
+                    namespace,
+                    tool,
+                    &json!({timeout_param: 60000}).to_string(),
+                ),
+                responses::ev_completed("wait"),
+            ]),
+        }],
+        vec![stream_chunk(None, "Continued after the wait")?],
+    ])
+    .await;
+    create_config_toml(home.path(), mock.uri(), "never")?;
+    let config = home.path().join("config.toml");
+    let base = std::fs::read_to_string(&config)?;
+    std::fs::write(
+        config,
+        format!(
+            "{base}\n[features.current_time_reminder]\nenabled = true\nsleep_tool = true\n[features.multi_agent_v2]\nenabled = true\ntool_namespace = \"collaboration\"\n"
+        ),
+    )?;
+    let socket = home.path().join("control/server.sock");
+    let mut server = spawn_server(home.path(), &socket)?;
+    let mut client = connect_default_daemon_client(&socket).await?;
+    let thread = start_thread(&mut client, 2, json!({})).await?.thread;
+    start_turn(&mut client, 3, &thread.id).await?;
+    timeout(DEFAULT_READ_TIMEOUT, async {
+        loop {
+            if let JSONRPCMessage::Notification(note) = next_message(&mut client).await?
+                && note.method == "item/started"
+                && note
+                    .params
+                    .as_ref()
+                    .is_some_and(|params| params["item"]["id"] == "held-wait")
+            {
+                return anyhow::Ok(());
+            }
+        }
+    })
+    .await??;
+    request_restart(&server, &socket).await?;
+    wait_success(&mut server).await?;
+    assert_eq!(mock.requests().await.len(), 1);
+
+    let mut successor = spawn_server(home.path(), &socket)?;
+    wait_for_requests(&mock, 2).await?;
+    let body: serde_json::Value = serde_json::from_slice(&mock.requests().await[1])?;
+    let outputs = body["input"]
+        .as_array()
+        .context("continuation input")?
+        .iter()
+        .filter(|item| item["type"] == "function_call_output" && item["call_id"] == "held-wait")
+        .collect::<Vec<_>>();
+    assert_eq!(outputs.len(), 1);
+    assert!(outputs[0]["output"].to_string().contains(expected_output));
+    request_shutdown(&successor, &socket).await?;
+    wait_success(&mut successor).await?;
+    assert_eq!(mock.requests().await.len(), 2);
+    Ok(())
+}
+
 #[test_case::test_case(false; "final answer")]
 #[test_case::test_case(true; "user cancellation")]
 #[tokio::test]
