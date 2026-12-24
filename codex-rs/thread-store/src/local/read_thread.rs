@@ -495,7 +495,7 @@ pub(super) fn stored_thread_from_state_metadata(
 ) -> StoredThread {
     let name = match metadata.history_mode {
         ThreadHistoryMode::Paginated => sqlite_thread_name(&metadata),
-        ThreadHistoryMode::Legacy => distinct_thread_metadata_title(&metadata),
+        ThreadHistoryMode::Legacy => distinct_thread_metadata_title(&metadata).map(str::to_owned),
     };
     let rollout_path = codex_rollout::plain_rollout_path(metadata.rollout_path.as_path());
     let preview = metadata
@@ -561,7 +561,7 @@ async fn thread_name_from_metadata(
     match history_mode {
         ThreadHistoryMode::Paginated => sqlite_thread_name(metadata),
         ThreadHistoryMode::Legacy => {
-            let title = distinct_thread_metadata_title(metadata);
+            let title = distinct_thread_metadata_title(metadata).map(str::to_owned);
             if title.is_some() && !has_guardian_default_title(metadata) {
                 title
             } else {
