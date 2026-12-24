@@ -189,17 +189,22 @@ pub(super) async fn saved_opening(
                 }),
             )
             .await;
-        if let Ok(page) = page {
-            message = page["data"]
-                .as_array()
-                .and_then(|turns| match turns.as_slice() {
-                    [turn] => turn["items"].as_array()?.iter().rev().find_map(|item| {
-                        let text =
-                            (item["type"] == "agentMessage").then(|| item["text"].as_str())??;
-                        Some(text.chars().take(4096).collect::<String>())
-                    }),
-                    _ => None,
-                });
+        if let Ok(page) = page
+            && let Some(turns) = page["data"].as_array()
+            && let [turn] = turns.as_slice()
+            && let Some(items) = turn["items"].as_array()
+            && let Some(item) = items
+                .iter()
+                .rev()
+                .find(|item| item["type"] == "agentMessage")
+            && let Some(text) = item["text"].as_str()
+        {
+            let mut chars = text.chars();
+            let mut excerpt: String = chars.by_ref().take(4096).collect();
+            if chars.next().is_some() {
+                excerpt.push('…');
+            }
+            message = Some(excerpt);
         }
         check_saved_membership(&mut peer, thread, None, None).await?;
     }
