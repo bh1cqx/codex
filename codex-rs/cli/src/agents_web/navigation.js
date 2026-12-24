@@ -3204,7 +3204,17 @@ export function installNavigator(options) {
       if (!request.current()) return dialog.close();
       opening = null;
       empty.hidden = retry.hidden = true;
-      finder.show(request.mode, request.filter, request.query, request.settings, request);
+      if (finder.showOpening) {
+        finder.showOpening(request.mode, request.filter, request.query, request.settings, request);
+      } else {
+        // A rollback can serve the previous finder, which opens its own dialog.
+        const query = input.value;
+        const start = input.selectionStart, end = input.selectionEnd, direction = input.selectionDirection;
+        dialog.close();
+        finder.show(request.mode, request.filter, query, request.settings);
+        if (dialog.open && document.activeElement === input && start !== null && end !== null)
+          input.setSelectionRange(start, end, direction);
+      }
     }, () => {
       if (opening !== request || !dialog.open) return;
       if (!request.current()) return dialog.close();
