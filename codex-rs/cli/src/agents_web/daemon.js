@@ -1607,6 +1607,7 @@ export function createAgentClient({
   onChange,
   pinnedSectionId,
   singleThreadId = null,
+  directThreadId = null,
   initialSideId = null,
   filePreviewOnly = false,
   retrySessionWriter = !filePreviewOnly,
@@ -1816,6 +1817,7 @@ export function createAgentClient({
   let unavailableParent = null;
   let openingOrigin;
   let subscription = null;
+  let savedOpeningSupported = false, bootOpening, scopedDirect = directThreadId;
   let removed = null;
   let archivedRoot = null;
   const modelCatalogs = new Map();
@@ -8534,6 +8536,7 @@ export function createAgentClient({
   }
 
   function clearThread() {
+    state.openingMessage = null;
     stopWriterRetry();
     legacySearchAnchors.clear();
     legacySearchUnavailable = false;
@@ -8654,10 +8657,11 @@ export function createAgentClient({
     writerProbe = null,
   ) {
     const account = catalogAccount;
+    const direct = id && !sideStorage && id === scopedDirect && !fromOrigin;
     const reopening = !fromOrigin && frozenReceipt && hasLoadedHistory(id);
     const sameVisit = () => selection === generation && socket === peer;
     const current = () =>
-      sameVisit() && (!(fromOrigin || reopening) || account === catalogAccount);
+      sameVisit() && (!(direct || fromOrigin || reopening) || account === catalogAccount);
     const parent = state.mainId;
     function verify(thread) {
       if (thread.id !== id)
@@ -8698,8 +8702,17 @@ export function createAgentClient({
           });
         }
         if (!id || !current()) return;
+        if (direct && !reopening) {
+          const message = await savedRootOpening(id, peer, current);
+          if (!current()) return;
+          if (message) {
+            state.openingMessage = message;
+            changed();
+          }
+        }
         function show(thread, page, readOnlyNotice = null) {
           verify(thread);
+          state.openingMessage = null;
           const archivedPath = archivedRoot && thread.path?.replaceAll("\\", "/").startsWith(archivedRoot);
           if (writerProbe && (thread.archived || thread.ephemeral || archivedPath))
             throw new Error("This session is no longer available for writing.");
@@ -8840,7 +8853,7 @@ export function createAgentClient({
               ...(!filePreviewOnly && { initialTurnsPage: projection }),
             },
             (result) => {
-              if (socket !== peer || ((fromOrigin || reopening) && account !== catalogAccount)) return;
+              if (socket !== peer || ((direct || fromOrigin || reopening) && account !== catalogAccount)) return;
               if (!current() || (fromOrigin && !fromOrigin.current())) {
                 // A successful resume subscribes even when the user has already selected another thread.
                 if (
@@ -8966,6 +8979,7 @@ export function createAgentClient({
       .catch((error) => {
         if (!current()) return;
         if (fromOrigin || reopening) throw error;
+        state.openingMessage = null;
         if (!singleThreadId || sideStorage) {
           state.threadLoadError = error.message;
           throw error;
@@ -9030,12 +9044,48 @@ export function createAgentClient({
       });
   }
 
-  function openThread(id, sideId = null) {
+  async function savedRootOpening(id, peer, current) {
+    if (savedOpeningSupported) {
+      const opening = bootOpening?.threadId === id ? bootOpening.promise : null;
+      bootOpening = null;
+      const result = await (opening ?? request("web/session/opening", { threadId: id, preview: false }));
+      if (result?.threadId !== id) throw new Error("This saved session is unavailable for the current account.");
+      return typeof result.message === "string" ? result.message : "";
+    }
+    // Older servers may ignore an unfamiliar filter. Require the release that added account scoping.
+    if (!daemonVersionAtLeast(daemonVersion, 170))
+      throw new Error("This daemon cannot verify the saved session’s account.");
+    for (const sourceKinds of [[], [...NAMED_SOURCES, "unknown"]]) {
+      if (verifyLoadedMembership) {
+        const page = await listIdPage([id], peer, sourceKinds);
+        if (!current()) return;
+        if (page && page.data.some(row => row.id === id && visibleThread(row) && row.archived !== true)) return "";
+        if (page) continue;
+      }
+      const cursors = new Set();
+      let cursor;
+      do {
+        const page = await request("thread/list", { currentAccountOnly: true, archived: false,
+          modelProviders: [], sourceKinds, useStateDbOnly: true, limit: 100, cursor }, undefined,
+          AbortSignal.timeout(READ_TIMEOUT_MS));
+        if (!current()) return;
+        if (!Array.isArray(page?.data)) break;
+        if (page.data.some(row => row.id === id && visibleThread(row) && row.archived !== true)) return "";
+        cursor = page.nextCursor;
+        if (cursor && cursors.has(cursor)) break;
+        cursors.add(cursor);
+      } while (typeof cursor === "string" && cursor.length);
+    }
+    throw new Error("This saved session is unavailable for the current account.");
+  }
+
+  function openThread(id, sideId = null, direct = false) {
     if (singleThreadId && id !== singleThreadId)
       return Promise.reject(new Error(fixedWindow));
     if (removed) return Promise.reject(new Error(state.sessionUnavailable));
     if (decisionCheck?.run) stopDecisionCheck();
     if (unreadCheck?.run) stopUnreadSearch();
+    scopedDirect = (id && !sideId && direct && !filePreviewOnly) ? id : null;
     const previous =
       daemonVersion &&
       !daemonVersionAtLeast(daemonVersion, 168) &&
@@ -11344,6 +11394,14 @@ export function createAgentClient({
       previousAttachedId = unavailableParent = null;
       cancelOriginLookup();
       catalogAccount++;
+      bootOpening = null;
+      const revisit = scopedDirect && state.mainId === scopedDirect && state.selectedId === scopedDirect;
+      if (revisit) {
+        state.mainThread = null;
+        if (subscription) request("thread/unsubscribe", { threadId: subscription }).catch(() => {});
+        subscription = null;
+        clearThread();
+      }
       attachedReadUntil = new Map();
       drainQueueVisit = null;
       stopWriterRetry();
@@ -11386,7 +11444,7 @@ export function createAgentClient({
       state.hasMoreThreads = false;
       state.catalogStatus = "loading";
       state.queued = [];
-      if (!filePreviewOnly && state.selectedId)
+      if (!filePreviewOnly && state.selectedId && !revisit)
         void refreshQueue(state.selectedId);
       modelCatalogs.clear();
       trialEfforts.clear();
@@ -11407,7 +11465,12 @@ export function createAgentClient({
         };
       }
       if (state.thread) resolveDefaultEffort();
-      changed();
+      if (revisit) {
+        const id = scopedDirect;
+        openThread(id, null, true).catch(error => {
+          if (state.selectedId === id && state.threadLoadError === error.message) report(error);
+        });
+      } else changed();
       refresh().catch(report);
       return;
     }
@@ -12119,6 +12182,8 @@ export function createAgentClient({
 
   function disconnected(peer) {
     if (peer !== socket) return;
+    state.openingMessage = null;
+    bootOpening = null;
     daemonDrainSupported = false;
     const drain = state.daemonDrain;
     state.daemonDrain = drain?.force ? {
@@ -12250,7 +12315,14 @@ export function createAgentClient({
       return;
     }
     const peer = socket;
-    const buffered = handshake.takeFrames(peer);
+    const adopted = handshake.takeFrames(peer);
+    const buffered = adopted?.frames;
+    bootOpening = null;
+    if (adopted?.opening) {
+      const promise = request("web/session/opening", null, undefined, undefined, handshake.openingId);
+      promise.catch(() => {});
+      bootOpening = { threadId: adopted.opening, promise };
+    }
     peer.addEventListener("close", () => disconnected(peer));
     peer.addEventListener("message", ({ data }) => {
       if (peer === socket) receive(data);
@@ -12278,6 +12350,7 @@ export function createAgentClient({
         turnLocationSupported = initialized?.webTurnLocation === true;
         sideLinkOpenSupported = initialized?.webSideLinkOpen === true;
         sideResumeSupported = initialized?.webSideResume === true;
+        savedOpeningSupported = initialized?.webSavedOpening === true;
         state.runtimeBuilds = {
           daemon: reportedBuild(initialized?.serverVersion, initialized?.buildCommit, legacyDaemonVersion(agent)),
           web: reportedBuild(initialized?.webServerVersion, initialized?.webServerBuildCommit),
@@ -12302,7 +12375,7 @@ export function createAgentClient({
         if (state.mainId && !removed) {
           const main = state.mainId;
           const side = state.selectedId !== main ? state.selectedId : null;
-          opening = openThread(main, side).catch(reportIfConnected);
+          opening = openThread(main, side, main === scopedDirect).catch(reportIfConnected);
         }
         if (filePreviewOnly) return;
         syncHostResourcePolling();
