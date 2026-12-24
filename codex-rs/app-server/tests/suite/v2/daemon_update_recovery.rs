@@ -333,6 +333,114 @@ async fn check_drain_queue_recovery(malformed_snapshot: bool) -> Result<()> {
 }
 
 #[tokio::test]
+async fn graceful_restart_waits_for_admitted_queue_edits_and_their_replies() -> Result<()> {
+    let home = TempDir::new()?;
+    let (release, gate) = oneshot::channel();
+    let (mock, _) = start_streaming_sse_server(vec![vec![stream_chunk(Some(gate), "Done")?]]).await;
+    create_config_toml(home.path(), mock.uri(), "never")?;
+    let socket = home.path().join("control/server.sock");
+    let mut server = spawn_server(home.path(), &socket)?;
+    let mut client = connect_daemon_client(
+        &socket,
+        InitializeCapabilities {
+            experimental_api: true,
+            ..Default::default()
+        },
+    )
+    .await?;
+    let thread = start_thread(&mut client, 2, json!({})).await?.thread.id;
+    start_turn(&mut client, 3, &thread).await?;
+    wait_for_requests(&mock, 1).await?;
+
+    let input = |text: &str| json!([{"type":"text", "text":text}]);
+    let mut ids = Vec::new();
+    for (i, name) in ["first", "second", "third"].into_iter().enumerate() {
+        let response = request(
+            &mut client,
+            4 + i as i64,
+            "thread/queue/add",
+            json!({"threadId":thread, "clientUserMessageId":name, "input":input(name)}),
+        )
+        .await?;
+        ids.push(
+            response["queuedSubmission"]["id"]
+                .as_str()
+                .context("queued ID")?
+                .to_owned(),
+        );
+    }
+
+    request_restart(&server, &socket).await?;
+    let sqlite = codex_state::SqliteConfig::new_for_testing(home.path().try_into()?);
+    let pool = sqlite.open_read_write_pool(&sqlite.queue_db_path()).await?;
+    let lock = pool.begin_with("BEGIN IMMEDIATE").await?;
+    let requests = [
+        (
+            10,
+            "thread/queue/update",
+            json!({"threadId":thread, "queuedSubmissionId":ids[0], "input":input("edited")}),
+        ),
+        (
+            11,
+            "thread/queue/delete",
+            json!({"threadId":thread, "queuedSubmissionId":ids[1]}),
+        ),
+        (
+            12,
+            "thread/queue/reorder",
+            json!({"threadId":thread, "queuedSubmissionIds":[ids[2],ids[0]]}),
+        ),
+    ];
+    for (id, method, params) in requests {
+        client
+            .send(Message::text(
+                json!({"id":id,"method":method,"params":params}).to_string(),
+            ))
+            .await?;
+    }
+    // An unrelated reply confirms the three blocked writes reached dispatch on this socket.
+    request(
+        &mut client,
+        13,
+        "account/read",
+        json!({"refreshToken":false}),
+    )
+    .await?;
+    release.send(()).expect("held response");
+    timeout(DEFAULT_READ_TIMEOUT, async {
+        loop {
+            if let JSONRPCMessage::Notification(note) = next_message(&mut client).await?
+                && note.method == "thread/status/changed"
+                && note
+                    .params
+                    .as_ref()
+                    .is_some_and(|p| p["threadId"] == thread && p["status"]["type"] == "idle")
+            {
+                return Ok::<_, anyhow::Error>(());
+            }
+        }
+    })
+    .await??;
+    lock.rollback().await?;
+    for (id, method) in [
+        (10, "thread/queue/update"),
+        (11, "thread/queue/delete"),
+        (12, "thread/queue/reorder"),
+    ] {
+        read_reply(&mut client, id, method).await?;
+    }
+    wait_success(&mut server).await?;
+    let order = sqlx::query_scalar::<_, String>(
+        "SELECT id FROM queued_items WHERE thread_id = ? ORDER BY queue_order",
+    )
+    .bind(&thread)
+    .fetch_all(&pool)
+    .await?;
+    assert_eq!(order, vec![ids[2].clone(), ids[0].clone()]);
+    Ok(())
+}
+
+#[tokio::test]
 async fn managed_force_shutdown_exits_with_active_work() -> Result<()> {
     let home = TempDir::new()?;
     let (_release_response, response_gate) = oneshot::channel();
@@ -1680,11 +1788,25 @@ pub(super) async fn request(
                 .into(),
         ))
         .await?;
+    read_reply(websocket, id, method).await
+}
+
+async fn next_message(websocket: &mut WebSocketStream<UnixStream>) -> Result<JSONRPCMessage> {
+    loop {
+        if let Message::Text(text) = websocket.next().await.context("socket closed")?? {
+            return Ok(serde_json::from_str(&text)?);
+        }
+    }
+}
+
+async fn read_reply(
+    websocket: &mut WebSocketStream<UnixStream>,
+    id: i64,
+    method: &str,
+) -> Result<serde_json::Value> {
     timeout(DEFAULT_READ_TIMEOUT, async {
         loop {
-            let frame = websocket.next().await.context("socket closed")??;
-            let Message::Text(text) = frame else { continue };
-            match serde_json::from_str::<JSONRPCMessage>(&text)? {
+            match next_message(websocket).await? {
                 JSONRPCMessage::Response(response) if response.id == RequestId::Integer(id) => {
                     return Ok(response.result);
                 }
