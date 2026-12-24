@@ -3472,34 +3472,20 @@ impl ThreadRequestProcessor {
                     })?,
                 ))
             }
-            (None, Some(ancestor_thread_id), None) => {
-                Some(StoreThreadRelationFilter::DescendantsOf(
-                    ThreadId::from_string(&ancestor_thread_id).map_err(|err| {
-                        invalid_request(format!("invalid ancestor thread id: {err}"))
-                    })?,
-                ))
-            }
+            (None, Some(ancestors), None) => Some(StoreThreadRelationFilter::DescendantsOf(
+                parse_thread_list_parents(ancestors, "ancestorThreadId", "ancestor")?,
+            )),
             (None, None, Some(parents)) => {
                 if self.state_db.is_none() || !self.thread_store.as_any().is::<LocalThreadStore>() {
                     return Err(unsupported_thread_store_operation("attached threads"));
                 }
-                let parents = match parents {
-                    ThreadListAttachedParentFilter::One(parent) => vec![parent],
-                    ThreadListAttachedParentFilter::Many(parents) => parents,
-                };
-                if parents.len() > THREAD_LIST_MAX_FILTER_IDS {
-                    return Err(invalid_params(format!(
-                        "attachedToThreadId accepts at most {THREAD_LIST_MAX_FILTER_IDS} entries"
-                    )));
-                }
-                let parents = parents
-                    .into_iter()
-                    .map(ThreadId::try_from)
-                    .collect::<Result<_, _>>()
-                    .map_err(|err| {
-                        invalid_request(format!("invalid attached thread parent id: {err}"))
-                    })?;
-                Some(StoreThreadRelationFilter::AttachedThreadsOf(parents))
+                Some(StoreThreadRelationFilter::AttachedThreadsOf(
+                    parse_thread_list_parents(
+                        parents,
+                        "attachedToThreadId",
+                        "attached thread parent",
+                    )?,
+                ))
             }
             (_, _, Some(_)) => {
                 return Err(invalid_request(
@@ -7443,6 +7429,27 @@ fn saved_ids_page(
         next_cursor,
         model_provider_filter_applied,
     }
+}
+
+fn parse_thread_list_parents(
+    filter: ThreadListParentFilter,
+    field: &str,
+    kind: &str,
+) -> Result<Vec<ThreadId>, JSONRPCErrorError> {
+    let parents = match filter {
+        ThreadListParentFilter::One(id) => vec![id],
+        ThreadListParentFilter::Many(ids) => ids,
+    };
+    if parents.len() > THREAD_LIST_MAX_FILTER_IDS {
+        return Err(invalid_params(format!(
+            "{field} accepts at most {THREAD_LIST_MAX_FILTER_IDS} entries"
+        )));
+    }
+    parents
+        .into_iter()
+        .map(ThreadId::try_from)
+        .collect::<Result<_, _>>()
+        .map_err(|err| invalid_request(format!("invalid {kind} thread id: {err}")))
 }
 
 fn parse_thread_list_ids<C: FromIterator<ThreadId>>(
