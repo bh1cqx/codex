@@ -1386,7 +1386,14 @@ async fn managed_restart_steers_the_parent_after_a_child_is_admitted() -> Result
     )?;
     let socket = home.path().join("control/server.sock");
     let mut server = spawn_server(home.path(), &socket)?;
-    let mut client = connect_default_daemon_client(&socket).await?;
+    let mut client = connect_daemon_client(
+        &socket,
+        InitializeCapabilities {
+            experimental_api: true,
+            ..Default::default()
+        },
+    )
+    .await?;
     let root = start_thread(&mut client, 2, json!({})).await?.thread;
     start_turn(&mut client, 3, &root.id).await?;
     wait_for_partial_reply(&mut client).await?;
