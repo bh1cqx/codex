@@ -5,22 +5,39 @@ const { fixture, origin } = require("./row-actions.browser.cjs");
 
 const id = "00000000-0000-4000-8000-000000000001";
 const other = "00000000-0000-4000-8000-000000000002";
+const preview = "Saved <b>preview</b>";
 
 async function verify(browser, mode) {
   const page = await browser.newPage();
   let release, opening, savedPeer, freshPeer;
   const held = new Promise(resolve => { release = resolve; });
   const resumes = [];
+  const denied = ["logout", "archive", "new token", "pagehide", "disconnect", "overflow"].includes(mode);
   try {
+    if (mode === "back") await page.addInitScript(id => {
+      history.replaceState(null, "", "/#token=fixture");
+      history.pushState(null, "", "/?thread=" + id + location.hash);
+    }, id);
+    if (mode === "hidden") await page.addInitScript(() => {
+      Object.defineProperty(document, "hidden", { configurable:true, value:true });
+    });
+    if (mode === "no navigation") await page.addInitScript(() => {
+      Object.defineProperty(window, "navigation", { value:undefined });
+    });
     await fixture([id, other], ({ id: requestId, method, params, peer }) => {
       const reply = result => peer.send(JSON.stringify({ id:requestId, result }));
       if (method === "initialize") {
-        if (savedPeer && savedPeer !== peer) freshPeer = peer;
-        reply({userAgent:"ccx/0.181.0", webSavedOpening:true, webBootResume:mode !== "legacy"});
+        savedPeer ??= peer;
+        if (savedPeer !== peer) freshPeer = peer;
+        reply({userAgent:"ccx/0.181.0", webSavedOpening:mode !== "old gateway", webBootResume:mode !== "legacy"});
       } else if (method === "web/session/opening") {
         if (mode === "route" && params.threadId === other) reply({threadId:other, message:""});
-        else if (freshPeer) peer.send(JSON.stringify({id:requestId,error:{code:-32000,message:"Account changed"}}));
-        else { savedPeer = peer; opening = threadId => reply({threadId, message:"Saved preview"}); }
+        else if (freshPeer && denied) peer.send(JSON.stringify({id:requestId,error:{code:-32000,message:"Session unavailable"}}));
+        else if (freshPeer) reply({threadId:id, message:null});
+        else {
+          assert.equal(params.preview, mode !== "turn");
+          opening = threadId => reply({threadId, message:mode === "empty" ? null : preview});
+        }
       } else if (method === "thread/resume") {
         resumes.push(params);
         const result = {
@@ -32,36 +49,81 @@ async function verify(browser, mode) {
       } else return false;
       return true;
     })(page);
-    await page.route("**/app.js", async route => { await held; await route.fallback(); });
-    await page.goto(origin + "/?thread=" + id + "#token=fixture", {waitUntil:"commit"});
+    await page.route("**/app.js", async route => {
+      await held;
+      if (mode === "module failure") await route.abort();
+      else await route.fallback();
+    });
+    const extra = mode === "turn" ? "&focusTurn=t" : mode === "session window" ? "&view=session" : "";
+    await page.goto(origin + "/?thread=" + id + extra + "#token=fixture", {waitUntil:"commit"});
+    const excerpt = page.locator("#opening-message");
+    if (mode === "old gateway") {
+      await expect.poll(() => Boolean(savedPeer)).toBe(true);
+      await page.locator("#opening-message").waitFor({state:"attached"});
+      await expect(excerpt).toBeHidden();
+      assert.equal(resumes.length,0);
+      release();
+      await expect(page.locator("#messages")).toContainText("First reply and more");
+      assert.equal(opening,undefined);
+      assert.equal(resumes.length,1);
+      return;
+    }
     await expect.poll(() => Boolean(opening)).toBe(true);
+    await expect(excerpt).toBeHidden();
     assert.equal(resumes.length, 0);
     opening(mode === "wrong member" ? other : id);
-    if (["valid","logout","route"].includes(mode)) {
+    if (mode !== "wrong member" && mode !== "legacy") {
       await expect.poll(() => resumes.length).toBe(1);
       assert.deepEqual(resumes[0], {threadId:id, excludeTurns:true,
         initialTurnsPage:{limit:1, itemsView:"full", sortDirection:"desc", webToolOutput:true, webSavedImages:true}});
-      if (mode === "route") await page.evaluate(next => history.pushState({}, "", "?thread=" + next + location.hash), other);
-      if (mode === "logout") {
-        savedPeer.send(JSON.stringify({method:"account/updated",params:{reason:"logout"}}));
-        await page.waitForTimeout(30);
-      }
-    } else {
-      await page.waitForTimeout(100);
-      assert.equal(resumes.length,0);
+    }
+    if (["wrong member", "empty", "turn", "no navigation", "hidden"].includes(mode))
+      await expect(excerpt).toBeHidden();
+    if (mode === "hidden") await page.evaluate(() => {
+      delete document.hidden;
+      document.dispatchEvent(new Event("visibilitychange"));
+    });
+    if (!["wrong member", "empty", "turn", "no navigation"].includes(mode)) {
+      await expect(excerpt).toBeVisible();
+      await expect(excerpt).toHaveText(preview);
+      await expect(excerpt.locator("b")).toHaveCount(0);
+      await expect(page.locator("#message")).toBeDisabled();
+    }
+    if (mode === "legacy" || mode === "wrong member") assert.equal(resumes.length, 0);
+    if (mode === "route") await page.evaluate(next => history.pushState({}, "", "?thread=" + next + location.hash), other);
+    if (mode === "new token") await page.evaluate(() => history.replaceState(null, "", location.search + "#token=different"));
+    if (mode === "back") await page.evaluate(() => history.back());
+    if (mode === "logout") savedPeer.send(JSON.stringify({method:"account/updated",params:{reason:"logout"}}));
+    if (mode === "archive") savedPeer.send(JSON.stringify({method:"thread/archived",params:{threadId:id}}));
+    if (mode === "pagehide") await page.evaluate(() => window.dispatchEvent(new PageTransitionEvent("pagehide", {persisted:true})));
+    if (mode === "disconnect") savedPeer.close();
+    if (mode === "overflow") {
+      for (let i=0; i<65; i++) savedPeer.send(JSON.stringify({method:"server/ping"}));
+    }
+    if (mode === "route" || mode === "back" || denied) {
+      await expect(excerpt).toBeHidden();
+      await expect(excerpt).toHaveText("");
     }
     release();
-    if (mode === "wrong member" || mode === "logout") {
-      if (mode === "logout") await expect.poll(() => Boolean(freshPeer)).toBe(true);
-      await expect(page.getByText(/unavailable for the current account|Account changed/i).first()).toBeVisible();
+    if (mode === "module failure") {
+      await expect(page.locator("#boot-error[open]")).toBeVisible();
+      await expect(excerpt).toHaveText("");
+    } else if (mode === "back") {
+      await expect(page.locator('#connection[data-state="connected"]')).toBeVisible();
+      await expect(page.locator("#conversation")).toBeHidden();
+      assert.equal(resumes.length,1);
+    } else if (mode === "wrong member" || denied) {
+      if (denied) await expect.poll(() => Boolean(freshPeer)).toBe(true);
+      await expect(page.getByText(/unavailable for the current account|Session unavailable/i).first()).toBeVisible();
       await expect(page.locator("#messages")).not.toContainText("First reply");
-      assert.equal(resumes.length, mode === "logout" ? 1 : 0);
+      assert.equal(resumes.length, denied ? 1 : 0);
     } else if (mode === "route") {
       await expect(page.locator("#messages")).toContainText("Second session and more");
       await expect(page.locator("#messages")).not.toContainText("First reply");
       assert.deepEqual(resumes.map(req => req.threadId), [id,other]);
     } else {
       await expect(page.locator("#messages")).toContainText("First reply and more");
+      await expect(excerpt).toBeHidden();
       await expect(page.locator("#message")).toBeEnabled();
       assert.equal(resumes.length,1);
     }
@@ -70,6 +132,11 @@ async function verify(browser, mode) {
 
 (async () => {
   const browser = await (process.argv.includes("--webkit") ? webkit : chromium).launch();
-  try { for (const mode of ["valid","legacy","wrong member","logout","route"]) await verify(browser, mode); }
+  try {
+    for (const mode of ["valid", "session window", "legacy", "old gateway", "wrong member", "empty", "turn", "hidden",
+      "no navigation", "logout", "archive", "new token", "route", "back", "pagehide", "disconnect", "overflow", "module failure"]) {
+      try { await verify(browser, mode); } catch (error) { throw new Error(mode, {cause:error}); }
+    }
+  }
   finally { await browser.close(); }
 })().catch(error => { console.error(error); process.exitCode = 1; });
