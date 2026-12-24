@@ -6,7 +6,7 @@ import {
   patchSourceRange,
 } from "./patch-view.js";
 import { resolveLocalLink, worktreeComparisons, worktreeDiff } from "./diff.js";
-import { previewEncodingLabel, previewLineHash, previewSourceRange, updatedTextOffset } from "./file-preview.js";
+import { previewEncodingLabel, previewLineHash, previewSourceRange, updatedTextOffset } from "./file-content.js";
 import {
   compileLiteralSearch,
   downloadTextFile,
