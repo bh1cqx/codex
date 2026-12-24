@@ -1817,7 +1817,7 @@ export function createAgentClient({
   let unavailableParent = null;
   let openingOrigin;
   let subscription = null;
-  let savedOpeningSupported = false, bootOpening;
+  let savedOpeningSupported = false, bootOpening, bootResume;
   let scopedDirect = directThreadId, directAccount = null;
   function checkingDirectSession(id) {
     return Boolean(scopedDirect && id === scopedDirect && directAccount !== catalogAccount);
@@ -8912,6 +8912,11 @@ export function createAgentClient({
           // Install the snapshot at its frame boundary, before dispatching any subsequent delta.
           const warmSide = fromOrigin?.kind === "side";
           const projection = conversationPage(history, sideStorage);
+          const earlyResume = direct && !reopening && bootResume?.threadId === id ? bootResume : null;
+          if (earlyResume) {
+            bootResume = null;
+            earlyResume.resolve();
+          }
           await request(
             warmSide ? "web/sideConversation/resume" : "thread/resume",
             warmSide ? {
@@ -8967,6 +8972,8 @@ export function createAgentClient({
                 }
               }
             },
+            undefined,
+            earlyResume ? handshake.resumeId : undefined,
           );
         } catch (error) {
           if (!current()) return;
@@ -9153,6 +9160,11 @@ export function createAgentClient({
     if (singleThreadId && id !== singleThreadId)
       return Promise.reject(new Error(fixedWindow));
     if (removed) return Promise.reject(new Error(state.sessionUnavailable));
+    if (bootResume && (bootResume.threadId !== id || sideId || !direct)) {
+      bootResume.resolve();
+      bootResume = null;
+      socket?.close();
+    }
     if (decisionCheck?.run) stopDecisionCheck();
     if (unreadCheck?.run) stopUnreadSearch();
     scopedDirect = id && !sideId && direct && !filePreviewOnly ? id : null;
@@ -11472,6 +11484,10 @@ export function createAgentClient({
       cancelOriginLookup();
       catalogAccount++;
       catalogAgents = undefined;
+      if (bootResume) {
+        bootResume.resolve();
+        bootResume = null;
+      }
       bootOpening = null;
       const revisit = scopedDirect && state.mainId === scopedDirect && state.selectedId === scopedDirect;
       if (revisit) {
@@ -12274,7 +12290,8 @@ export function createAgentClient({
     bootCatalog = null;
     state.openingMessage = null;
     directAccount = null;
-    bootOpening = null;
+    if (bootResume) bootResume.resolve();
+    bootResume = bootOpening = null;
     daemonDrainSupported = false;
     const drain = state.daemonDrain;
     state.daemonDrain = drain?.force ? {
@@ -12410,6 +12427,15 @@ export function createAgentClient({
     const peer = socket;
     const adopted = handshake.takeFrames(peer);
     const buffered = adopted?.frames;
+    let resumeRegistered;
+    if (adopted?.resume) {
+      if (adopted.resume !== state.mainId || state.selectedId !== state.mainId || scopedDirect !== state.mainId) {
+        peer.close();
+        disconnected(peer);
+        return;
+      }
+      resumeRegistered = new Promise(resolve => { bootResume = { threadId: adopted.resume, resolve }; });
+    }
     bootCatalog = adopted?.catalog?.map(q => {
       const promise = request(q.method, null, undefined, undefined, q.id);
       promise.catch(() => {});
@@ -12460,7 +12486,7 @@ export function createAgentClient({
           typeof initialized?.codexHome === "string"
             ? `${initialized.codexHome.replaceAll("\\", "/").replace(/\/+$/, "")}/archived_sessions/`
             : null;
-        peer.send(JSON.stringify({ method: "initialized" }));
+        if (!adopted?.resume) peer.send(JSON.stringify({ method: "initialized" }));
         state.connection = "connected";
         onConnected?.();
         subscribeFilePreview();
@@ -12511,7 +12537,10 @@ export function createAgentClient({
           for (const data of buffered) {
             if (peer !== socket || peer.readyState !== 1) break;
             receive(data);
-            await Promise.resolve();
+            // Register the early resume's snapshot callback before replaying its reply and later deltas.
+            if (resumeRegistered && data.includes(handshake.openingId) && JSON.parse(data).id === handshake.openingId)
+              await resumeRegistered;
+            else await Promise.resolve();
           }
         })().catch(() => peer.close());
       }
