@@ -93,6 +93,7 @@ use codex_protocol::auth::AuthMode;
 use codex_protocol::ThreadId;
 use codex_protocol::config_types::ReasoningSummary as ReasoningSummaryConfig;
 use codex_protocol::config_types::Verbosity as VerbosityConfig;
+use codex_protocol::models::ContentItem;
 use codex_protocol::models::ResponseItem;
 use codex_protocol::models::ToolResultBody;
 use codex_protocol::openai_models::ModelInfo;
@@ -3446,6 +3447,42 @@ impl OpenedModelResponse {
     }
 }
 
+fn can_pause_before_response_output(event: &ResponseEvent) -> bool {
+    match event {
+        ResponseEvent::Created { .. }
+        | ResponseEvent::ServerModel(_)
+        | ResponseEvent::ServerReasoningIncluded(_)
+        | ResponseEvent::ModelVerifications(_)
+        | ResponseEvent::RateLimits(_)
+        | ResponseEvent::ModelEtag(_)
+        | ResponseEvent::ModelsEtag(_) => true,
+        // Providers can announce an empty item well before sending the first token.
+        ResponseEvent::OutputItemAdded(ResponseItem::Message {
+            role,
+            content,
+            status,
+            encrypted_content: None,
+            internal_chat_message_metadata_passthrough: None,
+            ..
+        }) => {
+            role == "assistant"
+                && matches!(status.as_deref(), None | Some("in_progress"))
+                && content.iter().all(|part| matches!(
+                    part,
+                    ContentItem::OutputText { text, annotations: None, logprobs: None } if text.is_empty()
+                ))
+        }
+        ResponseEvent::OutputItemAdded(ResponseItem::Reasoning {
+            summary,
+            content,
+            encrypted_content: None,
+            internal_chat_message_metadata_passthrough: None,
+            ..
+        }) => summary.is_empty() && content.as_deref().unwrap_or_default().is_empty(),
+        _ => false,
+    }
+}
+
 fn map_response_events<S>(
     upstream_request_id: Option<String>,
     api_stream: S,
@@ -3508,16 +3545,7 @@ where
                 break;
             };
             if delivery.restart_checkpoint.is_some()
-                && !matches!(
-                    &event,
-                    Ok(ResponseEvent::Created { .. }
-                        | ResponseEvent::ServerModel(_)
-                        | ResponseEvent::ServerReasoningIncluded(_)
-                        | ResponseEvent::ModelVerifications(_)
-                        | ResponseEvent::RateLimits(_)
-                        | ResponseEvent::ModelEtag(_)
-                        | ResponseEvent::ModelsEtag(_))
-                )
+                && !event.as_ref().is_ok_and(can_pause_before_response_output)
             {
                 delivery.restart_checkpoint = None;
             }
