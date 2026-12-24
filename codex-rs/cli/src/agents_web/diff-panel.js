@@ -5,6 +5,7 @@ import {
   patchExcerpt,
   patchSourceRange,
 } from "./patch-view.js";
+import { continuedReply } from "./daemon.js";
 import { resolveLocalLink, worktreeComparisons, worktreeDiff } from "./diff.js";
 import { previewEncodingLabel, previewLineHash, previewSourceRange, updatedTextOffset } from "./file-content.js";
 import {
@@ -2562,7 +2563,8 @@ export function installDiffPanel({
         ? Boolean(gitReview)
         : !state.hasOlderTurns ||
           (turnScope && state.turns.some((turn) => turn.id === turnId)));
-    const inputChanged = !diff || lastTurns !== input || lastCwd !== cwd;
+    const sameInput = lastTurns === input || (!git && continuedReply(lastTurns, input));
+    const inputChanged = !diff || !sameInput || lastCwd !== cwd;
     const next = inputChanged ? (git ? input : getDiff(state, turnScope ? turnId : null)) : diff;
     const changed =
       next !== diff ||
