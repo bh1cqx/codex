@@ -85,23 +85,24 @@ impl Handler {
             .await;
 
         let wait_started = Instant::now();
-        let outcome = tokio::time::timeout(
-            Duration::from_millis(timeout_ms as u64),
-            wait_for_activity(activity_rx, pending_activity),
-        )
-        .await
-        .unwrap_or(WaitOutcome::TimedOut);
-        // A completed wait may wake for a message, user input, or its timeout.
-        // Dropped waits do not have an observed outcome and are not included.
+        let outcome = tokio::select! {
+            biased;
+            outcome = tokio::time::timeout(
+                Duration::from_millis(timeout_ms as u64),
+                wait_for_activity(activity_rx, pending_activity),
+            ) => Some(outcome.unwrap_or(WaitOutcome::TimedOut)),
+            () = turn.daemon_pause_requested() => None,
+        };
         turn.session_telemetry.record_duration(
             "codex.multi_agent.wait.duration_ms",
             wait_started.elapsed(),
             &[(
                 "outcome",
                 match outcome {
-                    WaitOutcome::MailboxActivity => "mailbox",
-                    WaitOutcome::Steered => "steered",
-                    WaitOutcome::TimedOut => "timed_out",
+                    Some(WaitOutcome::MailboxActivity) => "mailbox",
+                    Some(WaitOutcome::Steered) => "steered",
+                    Some(WaitOutcome::TimedOut) => "timed_out",
+                    None => "daemon_restart",
                 },
             )],
         );
@@ -149,14 +150,15 @@ pub(crate) struct WaitAgentResult {
 
 impl WaitAgentResult {
     fn from_outcome(
-        outcome: WaitOutcome,
+        outcome: Option<WaitOutcome>,
         requested_timeout_ms: Option<i64>,
         timeout_ms: i64,
     ) -> Self {
         let message = match outcome {
-            WaitOutcome::MailboxActivity => "Wait completed.",
-            WaitOutcome::Steered => "Wait interrupted by new input.",
-            WaitOutcome::TimedOut => "Wait timed out.",
+            Some(WaitOutcome::MailboxActivity) => "Wait completed.",
+            Some(WaitOutcome::Steered) => "Wait interrupted by new input.",
+            Some(WaitOutcome::TimedOut) => "Wait timed out.",
+            None => "Wait interrupted for a daemon restart.",
         };
         let message = match requested_timeout_ms {
             Some(requested_timeout_ms) if requested_timeout_ms < timeout_ms => format!(
@@ -166,7 +168,7 @@ impl WaitAgentResult {
         };
         Self {
             message,
-            timed_out: outcome == WaitOutcome::TimedOut,
+            timed_out: outcome == Some(WaitOutcome::TimedOut),
         }
     }
 }
