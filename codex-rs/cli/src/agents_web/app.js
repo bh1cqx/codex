@@ -23218,12 +23218,13 @@ activateOnEnterRelease(drainAction, () => client.forceDaemonRestart(state.daemon
 const drainProgress = $("daemon-drain-progress");
 let drainTick, drainMinute;
 function showDrainProgress() {
-  const { runningTurns, startedAt } = state?.daemonDrain ?? {};
+  const { runningTurns, startedAt, pendingRequests } = state?.daemonDrain ?? {};
   const now = Date.now();
   const minutes = startedAt == null ? null : Math.floor((now - startedAt * 1000) / 60_000);
   const count = runningTurns == null ? "" : `${runningTurns} active turn${runningTurns === 1 ? "" : "s"}`;
   const elapsed = minutes == null || minutes < 0 ? "" : minutes ? `${minutes} min elapsed` : "Less than 1 min elapsed";
-  const label = [count, elapsed].filter(Boolean).join(" · ");
+  const requests = pendingRequests > 0 ? `${pendingRequests} pending request${pendingRequests === 1 ? "" : "s"}` : "";
+  const label = [count, requests, elapsed].filter(Boolean).join(" · ");
   setText(drainProgress, label);
   drainProgress.toggleAttribute("hidden", !label);
   const nextMinute = minutes == null || document.hidden ? null :

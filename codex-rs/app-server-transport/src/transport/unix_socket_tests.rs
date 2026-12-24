@@ -263,18 +263,27 @@ async fn force_restart_requires_the_observed_drain_on_a_managed_socket() -> anyh
         read(observer.next().await.expect("initial status")?)?,
         DrainState::default()
     );
-    control.set_running_turns(3);
-    control.begin(2);
+    control.set_progress(3, 1);
+    control.begin(2, 0);
     let active = read(observer.next().await.expect("drain started")?)?;
     assert!(active.draining && active.can_force);
     assert_eq!(active.running_turns, Some(2));
+    assert_eq!(active.pending_requests, Some(0));
     assert!(active.started_at.is_some());
     let id = active.drain_id.expect("current drain id");
-    control.begin(3);
+    control.begin(3, 2);
     let mut reconnected = connect(true).await;
     assert_eq!(
         read(reconnected.next().await.expect("same drain")?)?,
         active
+    );
+    control.set_progress(2, 1);
+    assert_eq!(
+        read(observer.next().await.expect("pending request")?)?,
+        DrainState {
+            pending_requests: Some(1),
+            ..active
+        }
     );
     for (remaining, drain_id, expected) in [(1, uuid::Uuid::nil(), false), (0, id, true)] {
         let mut command = connect(false).await;
@@ -283,7 +292,7 @@ async fn force_restart_requires_the_observed_drain_on_a_managed_socket() -> anyh
             serde_json::from_str::<serde_json::Value>(legacy.to_text()?)?,
             serde_json::json!({"draining":true,"drainId":id,"canForce":true})
         );
-        control.set_running_turns(remaining);
+        control.set_progress(remaining, 0);
         assert_eq!(
             read(observer.next().await.expect("progress")?)?,
             DrainState {
