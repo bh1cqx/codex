@@ -1,12 +1,15 @@
 const ccxBoot = (() => {
-  const params = new URLSearchParams(location.search);
-  const view = params.get("view");
   const sessionIdPattern = /^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/i;
-  const sessionWindow = ["session", "file", "diff"].includes(view);
-  const thread = params.get("thread");
-  const singleThreadId =
-    sessionWindow && sessionIdPattern.test(thread ?? "") ? thread.toLowerCase() : null;
-  const validWindow = !sessionWindow || view === "file" || singleThreadId !== null;
+  function route() {
+    const params = new URLSearchParams(location.search);
+    const view = params.get("view");
+    const sessionWindow = ["session", "file", "diff"].includes(view);
+    const thread = params.get("thread");
+    const singleThreadId = sessionWindow && sessionIdPattern.test(thread ?? "") ? thread.toLowerCase() : null;
+    return { params, view, sessionWindow, singleThreadId, sessionIdPattern, thread };
+  }
+  const initialRoute = route();
+  const { params, view, thread } = initialRoute;
   const fragmentToken = () => new URLSearchParams(location.hash.slice(1)).get("token");
   function readToken(fragment) {
     if (fragment !== null) return fragment;
@@ -16,7 +19,10 @@ const ccxBoot = (() => {
       return null;
     }
   }
-  const canConnect = token => validWindow && /^[a-zA-Z0-9_-]+$/.test(token || "");
+  function canConnect(token) {
+    const { view, sessionWindow, singleThreadId } = location.search === initialSearch ? initialRoute : route();
+    return (!sessionWindow || view === "file" || singleThreadId !== null) && /^[a-zA-Z0-9_-]+$/.test(token || "");
+  }
   const url = new URL("/rpc", location.href);
   url.protocol = location.protocol === "https:" ? "wss:" : "ws:";
   const connect = token => new WebSocket(url, ["codex-web", `codex-token.${token}`]);
@@ -24,6 +30,7 @@ const ccxBoot = (() => {
   const handshake = {
     id: "web-boot-init",
     openingId: "web-boot-opening",
+    resumeId: "web-boot-resume",
     catalogNotice(method) {
       return method.startsWith("account/") || method.startsWith("thread/") || method.startsWith("turn/");
     },
@@ -47,17 +54,18 @@ const ccxBoot = (() => {
     },
     takeFrames(peer) {
       if (peer !== pending) return;
-      const saved = frames && { frames, opening, catalog };
+      const saved = frames && { frames, opening, catalog, resume };
       stopBuffering();
       return saved;
     },
   };
   const initialToken = readToken(fragmentToken());
-  let pending, frames, opening, catalog, frameSize = 0;
+  let pending, frames, opening, catalog, resume, canResume = false, frameSize = 0;
   const ordinaryCatalog = [...params.keys()].every(key => key === "open");
   const direct = (view === null || view === "session") && !params.has("side") &&
     !params.has("linked") && !params.has("diff") && !params.has("file") &&
     params.getAll("thread").length === 1 && sessionIdPattern.test(thread ?? "") && thread.toLowerCase();
+  const initialSearch = location.search;
   function buffer({ data }) {
     // A stalled module download must not accumulate an open-ended broadcast stream.
     if (typeof data !== "string" || frames.length >= 64 || (frameSize += data.length) > 1024 * 1024) {
@@ -76,6 +84,7 @@ const ccxBoot = (() => {
         if (reply.id !== handshake.id) return;
         if (direct && reply.result?.webSavedOpening === true) {
           opening = direct;
+          canResume = reply.result.webBootResume === true;
           pending.send(JSON.stringify({ id: handshake.openingId, method: "web/session/opening",
             params: { threadId: direct, preview: !params.has("focusTurn") } }));
         } else if (ordinaryCatalog && reply.result?.webCatalogBoot === true) {
@@ -91,9 +100,25 @@ const ccxBoot = (() => {
           for (const request of catalog) pending.send(JSON.stringify(request));
         }
       } catch { discard(); }
-    } else if (opening && data.includes('"account/updated"')) {
-      const note = JSON.parse(data);
-      if (note.method === "account/updated" && note.params?.reason !== "workspaceRoutingReady") opening = null;
+    } else if (opening && (data.includes(handshake.openingId) || data.includes('"account/updated"') ||
+                            data.includes('"thread/archived"') || data.includes('"thread/deleted"') ||
+                            data.includes('"thread/closed"'))) {
+      try {
+        const msg = JSON.parse(data);
+        if ((msg.method === "account/updated" && msg.params?.reason !== "workspaceRoutingReady") ||
+            (msg.params?.threadId === direct && ["thread/archived", "thread/deleted", "thread/closed"].includes(msg.method))) {
+          if (resume) return discard();
+          opening = null;
+        } else if (canResume && !resume && msg.id === handshake.openingId && !msg.error && msg.result?.threadId === direct) {
+          if (location.search !== initialSearch || readToken(fragmentToken()) !== initialToken) return discard();
+          resume = direct;
+          pending.send(JSON.stringify({ method: "initialized" }));
+          pending.send(JSON.stringify({ id: handshake.resumeId, method: "thread/resume", params: {
+            threadId: direct, excludeTurns: true,
+            initialTurnsPage: { limit: 1, itemsView: "full", sortDirection: "desc", webToolOutput: true, webSavedImages: true },
+          } }));
+        }
+      } catch { discard(); }
     }
   }
   function initialize() {
@@ -111,7 +136,8 @@ const ccxBoot = (() => {
     pending = undefined;
     frames = undefined;
     frameSize = 0;
-    opening = catalog = undefined;
+    opening = catalog = resume = undefined;
+    canResume = false;
   }
   function discard() {
     const peer = pending;
@@ -130,7 +156,7 @@ const ccxBoot = (() => {
   window.addEventListener("pagehide", discard, { once: true });
 
   return {
-    params, view, sessionWindow, singleThreadId, sessionIdPattern, connect, canConnect, discard,
+    route: () => location.search === initialSearch ? initialRoute : route(), connect, canConnect, discard,
     handshake,
     launchToken() {
       const fragment = fragmentToken();
@@ -144,7 +170,8 @@ const ccxBoot = (() => {
     },
     takeSocket(token) {
       const peer = pending;
-      if (peer && peer.readyState < WebSocket.CLOSING && token === initialToken)
+      if (peer && peer.readyState < WebSocket.CLOSING && token === initialToken &&
+          (!resume || location.search === initialSearch))
         return peer;
       discard();
       return connect(token);
