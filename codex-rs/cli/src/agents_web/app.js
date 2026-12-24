@@ -59,7 +59,6 @@ import {
   caretAt,
   inlineImagePreview,
   initialTextBytes,
-  installFilePreview,
   maxTextBytes,
   parseTableCell,
   previewEncodingLabel,
@@ -69,7 +68,7 @@ import {
   requiresRegularFile,
   validTextPageCursor,
   wrapReadingPlace,
-} from "./file-preview.js";
+} from "./file-content.js";
 import { installStatusLine } from "./statusline.js";
 import { inlineImage, installDraftScope, TabAttachmentDrafts } from "./attachment-drafts.js";
 import {
@@ -466,7 +465,8 @@ const client = createAgentClient({
     return "";
   },
   beforeDisconnect(current) {
-    filePreview.disconnect();
+    filePreviewConnected = false;
+    filePreview?.disconnect();
     decisionInbox.clearDrafts();
     clearedCatalogFilters = null;
     if (!followingLatest && !pendingReading && !pendingTurnLink && !openingUnread &&
@@ -508,7 +508,8 @@ const client = createAgentClient({
     reconnectInputs.capture(current);
   },
   onConnected() {
-    filePreview.connect();
+    filePreviewConnected = true;
+    filePreview?.connect();
     draftScope.connected();
     reconnectInputs.connected(state);
     $("discard-pending-preferences")?.remove();
@@ -537,9 +538,9 @@ const client = createAgentClient({
           reconnectFilter = null;
         pendingDraftIdentity = null;
         draftScope.check(true);
-        filePreview.closeMenu(true);
+        filePreview?.closeMenu(true);
         if ($("file-preview").open) {
-          filePreview.close();
+          filePreview?.close();
           syncFileRoute();
         }
         rowMenu.dismissPending(false);
@@ -2759,13 +2760,13 @@ function openFile(target, replace = false) {
   }
   const selected = { ...target, threadId: fileThread(new URL(url)) };
   openedFileRoute = { href: location.href, target: selected };
-  filePreview.show(selected);
+  showFilePreview(selected);
 }
 function stepFileCell(target) {
   const href = fileHref(target);
   const route = { href: location.href, target };
   openedFileRoute = route;
-  filePreview.show(target);
+  showFilePreview(target);
   // Save the last cell of a keyboard sequence in the current history entry.
   clearTimeout(fileCellTimer);
   fileCellTimer = setTimeout(() => {
@@ -2835,7 +2836,7 @@ function closeFile() {
     history.go(-history.state.fileDepth);
   } else {
     clearCurrentFileRoute();
-    filePreview.close();
+    filePreview?.close();
     syncDiffRoute();
   }
 }
@@ -2932,7 +2933,8 @@ async function readLocalPreview(target, options) {
     throw error;
   }
 }
-const filePreview = installFilePreview({
+let filePreview, filePreviewLoading, filePreviewConnected;
+const filePreviewOptions = {
   getPreferences: () => state?.preferences,
   read: readLocalPreview,
   watch: client.watchFilePreview,
@@ -2952,12 +2954,36 @@ const filePreview = installFilePreview({
   onReviewWorktree: openWorktreeDiff,
   reportError: showError,
   detached: fileWindow,
-});
+};
+
+function loadFilePreview() {
+  return filePreviewLoading ??= import("./file-preview.js")
+    .then(({ installFilePreview }) => {
+      filePreview = installFilePreview(filePreviewOptions);
+      if (filePreviewConnected) filePreview.connect();
+      else if (filePreviewConnected === false) filePreview.disconnect();
+      return filePreview;
+    })
+    .catch(error => {
+      filePreviewLoading = undefined;
+      throw error;
+    });
+}
+
+function showFilePreview(target) {
+  if (filePreview) return filePreview.show(target);
+  const href = location.href;
+  loadFilePreview().then(panel => {
+    if (href === location.href) panel.show(target);
+  }, error => {
+    if (href === location.href) showError(error);
+  });
+}
 function syncFileRoute() {
   if (openedFileRoute?.href !== location.href) openedFileRoute = null;
   const target = openedFileRoute?.target ?? fileTarget(new URL(location.href));
-  if (target && token) filePreview.show(target);
-  else if ($("file-preview").open) filePreview.close();
+  if (target && token) showFilePreview(target);
+  else if ($("file-preview").open) filePreview?.close();
   return target;
 }
 
@@ -3061,7 +3087,7 @@ function readRegisteredWorktrees(registry = currentWorktreeRegistry()) {
         "a[data-worktree-candidate]",
       ))
         addWorktreeLink(anchor);
-      filePreview.syncWorktree();
+      filePreview?.syncWorktree();
     });
   registry.job = job;
   return job;
@@ -5081,7 +5107,23 @@ function openLocalMenu(event) {
   if (event.defaultPrevented) return;
   const anchor = event.target.closest?.("a[data-local-path]");
   const target = linkedFile(anchor);
-  if (target) filePreview.openMenu(event, target, anchor);
+  if (!target) return;
+  if (filePreview) return filePreview.openMenu(event, target, anchor);
+  event.preventDefault();
+  const interaction = new AbortController();
+  const dismiss = () => interaction.abort();
+  for (const name of ["pointerdown", "focusin", "keydown", "popstate"])
+    window.addEventListener(name, dismiss, { capture: true, signal: interaction.signal });
+  const account = state?.catalogAccount, session = state?.selectedId;
+  const href = anchor.href, route = location.href;
+  const visible = () => !interaction.signal.aborted && state?.catalogAccount === account &&
+    state?.selectedId === session && location.href === route && anchor.isConnected &&
+    anchor.href === href && anchor.dataset.localPath === target.path && anchor.getClientRects().length;
+  loadFilePreview().then(panel => {
+    if (visible()) panel.openMenu(event, target, anchor);
+  }, error => {
+    if (visible()) showError(error);
+  }).finally(dismiss);
 }
 document.addEventListener("contextmenu", openLocalMenu);
 document.addEventListener("keydown", (event) => {
@@ -23304,7 +23346,7 @@ function render() {
   applyTheme(state.preferences);
   if ($("file-preview").open) {
     filePreview.syncDisplay();
-    filePreview.syncWorktree();
+    filePreview?.syncWorktree();
   }
   applyInstallationName(state.preferences?.installationName);
   renderHeader(state.preferences);
