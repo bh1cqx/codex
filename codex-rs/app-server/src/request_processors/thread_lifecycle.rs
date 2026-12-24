@@ -1223,12 +1223,16 @@ async fn handle_pending_thread_resume_request(
         if let (Some(active_turn), Some(params)) = (active_turn, active_page_params) {
             let sort_direction = params.sort_direction.unwrap_or(SortDirection::Desc);
             let active_turn_is_in_page = page.data.iter().any(|turn| turn.id == active_turn.id);
-            if matches!(sort_direction, SortDirection::Desc)
-                && !active_turn_is_in_page
-                && let Some(page_with_active_slot) =
+            if matches!(sort_direction, SortDirection::Desc) && !active_turn_is_in_page {
+                if let Some(page_with_active_slot) =
                     pending.paginated_initial_turns_page_with_active_slot.take()
-            {
-                page = page_with_active_slot;
+                {
+                    page = page_with_active_slot;
+                } else if thread_turns_page_size(params.limit) == 1 {
+                    // The live turn takes the only slot. Keep the omitted durable row reachable.
+                    page.next_cursor.clone_from(&page.backwards_cursor);
+                    page.data.clear();
+                }
             }
             merge_active_turn_into_page(&mut page, active_turn, params);
         }
