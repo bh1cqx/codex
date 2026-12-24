@@ -263,7 +263,7 @@ mod tests {
                 project_id: None,
                 archived: false,
                 search_term: None,
-                relation_filter: Some(ThreadRelationFilter::DescendantsOf(parent_thread_id)),
+                relation_filter: Some(ThreadRelationFilter::DescendantsOf(vec![parent_thread_id])),
                 use_state_db_only: false,
             },
         )
@@ -296,7 +296,7 @@ mod tests {
                 project_id: None,
                 archived: false,
                 search_term: None,
-                relation_filter: Some(ThreadRelationFilter::DescendantsOf(parent_thread_id)),
+                relation_filter: Some(ThreadRelationFilter::DescendantsOf(vec![parent_thread_id])),
                 use_state_db_only: false,
             },
         )
@@ -329,7 +329,7 @@ mod tests {
                 project_id: None,
                 archived: false,
                 search_term: None,
-                relation_filter: Some(ThreadRelationFilter::DescendantsOf(parent_thread_id)),
+                relation_filter: Some(ThreadRelationFilter::DescendantsOf(vec![parent_thread_id])),
                 use_state_db_only: false,
             },
         )
@@ -1075,8 +1075,8 @@ impl ThreadStore for InMemoryThreadStore {
                             .is_some_and(|parent| parents.contains(&parent))
                     });
                 }
-                Some(ThreadRelationFilter::DescendantsOf(ancestor_thread_id)) => {
-                    let mut subtree = HashSet::from([ancestor_thread_id]);
+                Some(ThreadRelationFilter::DescendantsOf(ancestors)) => {
+                    let mut subtree: HashSet<_> = ancestors.iter().copied().collect();
                     loop {
                         let mut discovered = false;
                         for thread in &page.items {
@@ -1092,7 +1092,7 @@ impl ThreadStore for InMemoryThreadStore {
                         }
                     }
                     page.items.retain(|thread| {
-                        thread.thread_id != ancestor_thread_id
+                        !ancestors.contains(&thread.thread_id)
                             && subtree.contains(&thread.thread_id)
                     });
                 }

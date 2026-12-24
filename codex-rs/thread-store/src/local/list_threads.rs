@@ -380,8 +380,8 @@ fn state_relation_filter(filter: &ThreadRelationFilter) -> codex_state::ThreadRe
         ThreadRelationFilter::DirectChildrenOf(id) => {
             codex_state::ThreadRelationFilter::DirectChildrenOf(*id)
         }
-        ThreadRelationFilter::DescendantsOf(id) => {
-            codex_state::ThreadRelationFilter::DescendantsOf(*id)
+        ThreadRelationFilter::DescendantsOf(ids) => {
+            codex_state::ThreadRelationFilter::DescendantsOf(ids)
         }
         ThreadRelationFilter::AttachedThreadsOf(id) => {
             codex_state::ThreadRelationFilter::AttachedThreadsOf(id)
