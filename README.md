@@ -183,7 +183,9 @@ In the picker, **Page Down** and **Page Up** move the highlight one visible page
 
 If the session list fails to load, choose **Retry loading sessions** in the picker to retry the same page. You can still browse previously loaded sessions while the daemon reconnects.
 
-When the daemon restarts, it lets active turns finish. If it declines **Send** or **Steer** in a writable saved session during that wait, the web console saves the prompt in the session’s queue. **Queue** then becomes the primary action. Opening another saved session during a restart also allows queuing when the daemon can verify its writer. You can inspect queued prompts in **Queued**. A prompt whose queue write fails stays in your draft.
+During a managed restart, the daemon lets active turns finish or pause after their current tool results have been saved. When the daemon reports progress, the restart banner shows the number of active turns and the time since the drain began. A count of zero can appear while the daemon finishes saving. **Force restart now** interrupts remaining work and can lose progress that has yet to reach disk.
+
+You can keep typing during the restart. **Queue** saves a prompt for delivery when the daemon resumes. If the daemon declines **Send** or **Steer** because it is restarting, the web console also queues the prompt. Opening another saved session allows queuing when the daemon can verify its writer. Inspect saved prompts in **Queued**. A prompt whose queue write fails stays in your draft.
 
 When a managed web update is waiting, each tab shows what is keeping it connected. A running turn can still receive approvals. If a dialog is open, finish your work and close it. The tab requests another update check when its work settles. Each open tab confirms its work is ready before the web server restarts.
 
