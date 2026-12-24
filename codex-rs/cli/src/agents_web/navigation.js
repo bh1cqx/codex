@@ -3087,7 +3087,22 @@ export function installNavigator(options) {
   } = options;
   const dialog = byId("navigator");
   const previewPanel = byId("archive-preview");
-  let finder, loading, requested, retries = 0;
+  let finder, loading, opening, retries = 0;
+  const input = byId("navigator-search");
+  const list = byId("navigator-list");
+  const empty = byId("navigator-empty");
+  const retry = byId("navigator-retry");
+  const retryLabel = retry.textContent;
+  const titles = {
+    sessions: "Switch sessions",
+    groups: "Jump to group",
+    project: "Project sessions",
+    recall: "Recall a prompt",
+    outline: "Turn outline",
+    messages: "Search this conversation",
+    working: "Working sessions",
+    attention: "Sessions needing you",
+  };
   const visitKey = "codex-web-session-visits";
   let recentVisits = [],
     visitAccount = client.state.catalogAccount;
@@ -3142,36 +3157,109 @@ export function installNavigator(options) {
     return client.state.threads.find((thread) => thread.id === id);
   }
 
-  function show(mode, ...args) {
-    if (finder) return finder.show(mode, ...args);
-    const opener = document.activeElement;
-    const request = {};
-    requested = request;
-    const account = client.state.catalogAccount;
-    const thread = client.state.selectedId;
-    const visit = thread && client.sessionVisit(thread, { allowOffline: true });
-    const current = () => request === requested && account === client.state.catalogAccount &&
-      thread === client.state.selectedId && (!visit || visit()) && document.activeElement === opener;
+  function canOpenFinder(mode) {
+    const catalog = mode === "sessions" || mode === "project" || mode === "groups";
+    return !document.querySelector("dialog[open]") && !(sessionWindow && catalog) &&
+      (catalog || Boolean(client.state.thread)) &&
+      (mode !== "recall" || client.state.thread.canAcceptDirectInput !== false);
+  }
+  function labelFinder(mode, scope, query, { linkScope, directory, turn }) {
+    byId("navigator-title").textContent = linkScope
+      ? (pastedSessionLink(query)?.idsOnly ? "Choose a session by ID" : "Choose a linked session")
+      : directory
+        ? "Search messages"
+        : turn ? "Search this turn" : titles[mode === "sessions" && scope ? scope : mode];
+    input.placeholder =
+      mode === "groups"
+        ? "Find a group"
+        : mode === "project"
+          ? "Case-sensitive search"
+          : scope
+            ? "Filter these sessions"
+            : directory
+              ? "Search saved messages"
+              : mode === "sessions"
+                ? "Search titles, text, or status"
+                : mode === "outline"
+                  ? "Filter turns"
+                  : mode === "messages"
+                    ? "Search messages"
+                    : "Search this session’s prompts";
+  }
+  function loadFinder(request) {
     if (!loading) {
-      const load = retries ? import(`/session-finder.js?retry=${retries}`) : import("./session-finder.js");
-      loading = load.then(module => {
-        finder = module.installSessionFinder({ ...options, visitedIds, previousSession });
+      const module = retries ? import(`/session-finder.js?retry=${retries}`) : import("./session-finder.js");
+      loading = module.then(({ installSessionFinder }) => {
+        retry.textContent = retryLabel;
+        return installSessionFinder({ ...options, visitedIds, previousSession, canOpenFinder, labelFinder });
       }).catch(error => {
         retries++;
         loading = null;
         throw error;
       });
     }
-    return loading.then(() => {
-      if (current()) finder.show(mode, ...args);
-    }, error => {
-      if (current()) options.onError(error);
-    }).finally(() => {
-      if (requested === request) requested = null;
+    return loading.then(installed => {
+      finder = installed;
+      if (opening !== request || !dialog.open) return;
+      if (!request.current()) return dialog.close();
+      opening = null;
+      empty.hidden = retry.hidden = true;
+      finder.show(request.mode, request.filter, request.query, request.settings, request);
+    }, () => {
+      if (opening !== request || !dialog.open) return;
+      if (!request.current()) return dialog.close();
+      empty.textContent = "Could not load search.";
+      retry.textContent = "Retry loading search";
+      retry.hidden = false;
     });
   }
-  document.addEventListener("keydown", event => {
-    if (event.key === "Escape") requested = null;
+  function show(mode, filter = "", query = "", settings = {}) {
+    if (finder) return finder.show(mode, filter, query, settings);
+    if (!canOpenFinder(mode)) return;
+    const account = client.state.catalogAccount;
+    const thread = client.state.selectedId;
+    const visit = thread && client.sessionVisit(thread, { allowOffline: true });
+    opening = {
+      mode, filter, query, settings, opener: document.activeElement,
+      current: () => account === client.state.catalogAccount && thread === client.state.selectedId &&
+        (!visit || visit()) && (!settings.visit || settings.visit()),
+    };
+    labelFinder(mode, filter, query, settings);
+    input.parentElement.hidden = Boolean(settings.linkScope);
+    input.value = query;
+    byId("navigator-archive").hidden = retry.hidden = true;
+    empty.hidden = false;
+    empty.textContent = "Loading search…";
+    if (settings.linkScope) list.tabIndex = 0;
+    else list.removeAttribute("tabindex");
+    dialog.showModal();
+    (settings.linkScope ? list : input).focus();
+    return loadFinder(opening);
+  }
+  retry.onclick = () => {
+    if (!opening) return;
+    retry.hidden = true;
+    empty.textContent = "Loading search…";
+    (opening.settings.linkScope ? list : input).focus();
+    loadFinder(opening);
+  };
+  byId("close-navigator").onclick = () => dialog.close();
+  dialog.addEventListener("keydown", event => {
+    if (opening && event.key === "Escape" && !isCompositionKey(event)) {
+      event.preventDefault();
+      dialog.close();
+    }
+  });
+  dialog.addEventListener("close", () => {
+    if (!dialog.open && opening) {
+      opening = null;
+      input.value = "";
+    }
+  });
+  input.addEventListener("compositionstart", () => { if (opening) opening.composition = input.value; });
+  input.addEventListener("compositionend", () => { if (opening) opening.composition = undefined; });
+  input.addEventListener("paste", event => {
+    if (opening?.mode === "sessions" && !opening.settings.directory && !opening.settings.branch) pasteSessionLink(event);
   });
   if (/Mac|iPhone|iPad/.test(navigator.platform))
     byId("switch-shortcut").textContent = "⌘ K";
@@ -3247,7 +3335,6 @@ export function installNavigator(options) {
       if (previewPanel.open && focusedDialog?.id === "dialog") focusedDialog.close();
       else if (previewPanel.open) finder?.closeArchivePreview();
       else if (dialog.open) dialog.close();
-      else if (requested) requested = null;
       else show("sessions");
     }
   });
@@ -3410,7 +3497,10 @@ export function installNavigator(options) {
   });
   return {
     refreshFinderDates: () => finder?.refreshFinderDates(),
-    checkSearchOwner: (...args) => finder?.checkSearchOwner(...args),
+    checkSearchOwner(...args) {
+      if (opening && dialog.open && !opening.current()) dialog.close();
+      finder?.checkSearchOwner(...args);
+    },
     refreshGroupChoices: () => finder?.refreshGroupChoices(),
     refreshScopedSessions(...args) {
       rememberVisit();
