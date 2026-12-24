@@ -18,6 +18,7 @@ use crate::compact_remote_v2::CompactionFallback;
 use crate::compact_remote_v2::run_inline_remote_auto_compact_task as run_inline_remote_auto_compact_task_v2;
 use crate::connectors;
 use crate::context::ContextualUserFragment;
+use crate::context::DeveloperInstructions;
 use crate::context::UserVerificationNotice;
 use crate::context_manager::rejected_audio;
 use crate::cyber_access_program;
@@ -2324,6 +2325,13 @@ async fn run_sampling_request(
         sess.services
             .executed_tool_calls
             .attach_to_prompt(&mut prompt_input, &mut executed_tool_calls_by_output);
+        if turn_context.daemon_pause_is_requested() {
+            prompt_input.push(ContextualUserFragment::into(DeveloperInstructions::new(
+                "The daemon is preparing to restart. Finish in-flight work and collect outstanding \
+                 agent results. Defer optional new work and new agents until after restart. Leave \
+                 any unfinished goal active.",
+            )));
+        }
         let mut prompt = build_prompt(
             prompt_input,
             step_context.as_ref(),

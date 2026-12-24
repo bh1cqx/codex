@@ -1344,6 +1344,107 @@ async fn terminal_outcome_during_drain_supersedes_the_saved_continuation(
     Ok(())
 }
 
+#[tokio::test]
+async fn managed_restart_steers_the_parent_after_a_child_is_admitted() -> Result<()> {
+    use core_test_support::responses;
+
+    let home = TempDir::new()?;
+    let (release, gate) = oneshot::channel();
+    let (mock, _) = start_streaming_sse_server(vec![
+        vec![
+            StreamingSseChunk {
+                gate: None,
+                body: responses::sse(vec![
+                    responses::ev_response_created("spawn"),
+                    responses::ev_message_item_added("progress", ""),
+                    responses::ev_output_text_delta("Preparing the child"),
+                ]),
+            },
+            StreamingSseChunk {
+                gate: Some(gate),
+                body: responses::sse(vec![
+                    responses::ev_assistant_message("progress", "Preparing the child"),
+                    responses::ev_function_call_with_namespace(
+                        "admitted-child", "collaboration", "spawn_agent",
+                        r#"{"task_name":"worker","message":"Return one result","fork_turns":"none"}"#,
+                    ),
+                    responses::ev_completed("spawn"),
+                ]),
+            },
+        ],
+        vec![stream_chunk(None, "First result")?],
+        vec![stream_chunk(None, "Second result")?],
+        vec![stream_chunk(None, "Queued work finished")?],
+    ])
+    .await;
+    create_config_toml(home.path(), mock.uri(), "never")?;
+    let config = home.path().join("config.toml");
+    let text = std::fs::read_to_string(&config)?;
+    std::fs::write(
+        config,
+        format!("{text}\n[features.multi_agent_v2]\nenabled = true\n"),
+    )?;
+    let socket = home.path().join("control/server.sock");
+    let mut server = spawn_server(home.path(), &socket)?;
+    let mut client = connect_default_daemon_client(&socket).await?;
+    let root = start_thread(&mut client, 2, json!({})).await?.thread;
+    start_turn(&mut client, 3, &root.id).await?;
+    wait_for_partial_reply(&mut client).await?;
+    request_restart(&server, &socket).await?;
+    let file = daemon_recovery_file_path(home.path());
+    wait_for_path(&file).await?;
+    assert!(
+        daemon_recovery::read_snapshot(&file)?
+            .interrupted
+            .contains_key(&root.id)
+    );
+    request(
+        &mut client,
+        4,
+        "thread/queue/add",
+        json!({
+            "threadId":root.id, "clientUserMessageId":"follow",
+            "input":[{"type":"text","text":"Follow up after restart"}]
+        }),
+    )
+    .await?;
+    release.send(()).expect("partial response waiting");
+    wait_success(&mut server).await?;
+    let first = mock.requests().await;
+    assert_eq!(first.len(), 3);
+    let notice = "The daemon is preparing to restart.";
+    assert!(!String::from_utf8(first[0].clone())?.contains(notice));
+    let mut advised = 0;
+    for request in &first[1..] {
+        let body: serde_json::Value = serde_json::from_slice(request)?;
+        let items = body["input"].as_array().context("items")?;
+        let hints: Vec<_> = items
+            .iter()
+            .filter(|item| item["content"].to_string().contains(notice))
+            .collect();
+        if items.iter().any(|item| {
+            item["type"] == "function_call_output" && item["call_id"] == "admitted-child"
+        }) {
+            assert_eq!(hints.len(), 1);
+            assert_eq!(hints[0]["role"], "developer");
+            advised += 1;
+        } else {
+            assert!(hints.is_empty());
+        }
+    }
+    assert_eq!(advised, 1);
+    assert!(!std::fs::read_to_string(root.path.context("rollout")?)?.contains(notice));
+    let mut successor = spawn_server(home.path(), &socket)?;
+    wait_for_requests(&mock, 4).await?;
+    let later = String::from_utf8(mock.requests().await[3].clone())?;
+    assert!(later.contains("Follow up after restart"));
+    assert!(!later.contains(notice));
+    request_shutdown(&successor, &socket).await?;
+    wait_success(&mut successor).await?;
+    assert_eq!(mock.requests().await.len(), 4);
+    Ok(())
+}
+
 #[cfg(unix)]
 #[tokio::test]
 async fn managed_drain_finishes_an_overridden_local_cwd_in_the_original_daemon() -> Result<()> {
