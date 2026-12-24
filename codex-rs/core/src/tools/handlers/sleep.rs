@@ -28,6 +28,12 @@ const NAMESPACE: &str = "clock";
 const TOOL_NAME: &str = "sleep";
 const MAX_SLEEP_DURATION_MS: u64 = 12 * 60 * 60 * 1000;
 
+enum SleepOutcome {
+    Completed,
+    Input,
+    DaemonRestart,
+}
+
 pub struct SleepHandler;
 
 #[derive(Debug, Deserialize)]
@@ -49,7 +55,7 @@ fn create_sleep_tool() -> ToolSpec {
         description: "Tools for reading and waiting on time.".to_string(),
         tools: vec![ResponsesApiNamespaceTool::Function(ResponsesApiTool {
             name: TOOL_NAME.to_string(),
-            description: "Pause execution for a specified duration. The sleep ends early when new input arrives for the active turn. Returns the elapsed wall-clock time."
+            description: "Pause execution for a specified duration. The sleep ends early when new input arrives or a managed restart requests this turn to pause. Returns the elapsed wall-clock time."
                 .to_string(),
             strict: false,
             defer_loading: None,
@@ -108,7 +114,7 @@ impl ToolExecutor<ToolInvocation> for SleepHandler {
                 .subscribe_input_activity(|current| current.same_execution(&turn))
                 .await;
             let sleep_result = if pending_activity.is_some() {
-                Ok(true)
+                Ok(SleepOutcome::Input)
             } else {
                 let sleep = session.services.time_provider.sleep(SleepRequest {
                     thread_id: session.thread_id,
@@ -118,18 +124,20 @@ impl ToolExecutor<ToolInvocation> for SleepHandler {
                 });
                 tokio::pin!(sleep);
                 tokio::select! {
-                    result = &mut sleep => result.map(|()| false),
+                    biased;
+                    result = &mut sleep => result.map(|()| SleepOutcome::Completed),
                     result = activity_rx.changed() => {
                         if result.is_ok() {
-                            Ok(true)
+                            Ok(SleepOutcome::Input)
                         } else {
-                            sleep.await.map(|()| false)
+                            sleep.await.map(|()| SleepOutcome::Completed)
                         }
                     }
+                    () = turn.daemon_pause_requested() => Ok(SleepOutcome::DaemonRestart),
                 }
             };
             session.emit_turn_item_completed(turn.as_ref(), item).await;
-            let interrupted = sleep_result.map_err(|err| {
+            let outcome = sleep_result.map_err(|err| {
                 if turn.config.features.enabled(Feature::NonfatalClockReadErrors) {
                     tracing::error!(
                         thread_id = %session.thread_id,
@@ -142,12 +150,19 @@ impl ToolExecutor<ToolInvocation> for SleepHandler {
                 }
             })?;
 
-            let message = if interrupted {
-                "Sleep interrupted by new input."
-            } else {
-                "Sleep completed."
+            let elapsed = started.elapsed();
+            let message = match outcome {
+                SleepOutcome::Completed => "Sleep completed.".to_string(),
+                SleepOutcome::Input => "Sleep interrupted by new input.".to_string(),
+                SleepOutcome::DaemonRestart => {
+                    let remaining = Duration::from_millis(args.duration_ms).saturating_sub(elapsed);
+                    format!(
+                        "Sleep interrupted for a daemon restart with {} ms remaining.",
+                        remaining.as_millis()
+                    )
+                }
             };
-            let wall_time_seconds = started.elapsed().as_secs_f64();
+            let wall_time_seconds = elapsed.as_secs_f64();
             Ok(boxed_tool_output(FunctionToolOutput::from_text(
                 format!("Wall time: {wall_time_seconds:.4} seconds\n{message}"),
                 /*success*/ Some(true),
