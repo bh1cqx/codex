@@ -312,6 +312,12 @@ Each turn includes its ID, status, start time and message items. Prompt
 parts retain text spans, attachment types and skill or mention names.
 Turns containing only tools have an empty `items` array.
 
+With `experimentalApi`, `thread/latestReply` accepts a `threadId` and returns
+the newest nonempty saved assistant message, including when later turns have
+no reply. The `message` field is null for an unanswered conversation. The
+preview contains up to 4096 Unicode scalar values and appends an ellipsis
+when it cuts off a longer reply.
+
 With `experimentalApi`, `thread/turns/listIds` returns matching turn IDs in
 history order. Pass `threadId` and optionally `sortDirection`, `cursor`,
 `limit`, and a `filter` with `statuses`, `startedSince`, `startedBefore`,

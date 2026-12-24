@@ -12,6 +12,32 @@ use serde::Serialize;
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, JsonSchema, TS)]
 #[serde(rename_all = "camelCase")]
 #[ts(export_to = "v2/")]
+pub struct ThreadLatestReplyParams {
+    pub thread_id: String,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, JsonSchema, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export_to = "v2/")]
+pub struct ThreadLatestReplyResponse {
+    /// Up to 4096 Unicode scalar values of the newest nonempty saved assistant message,
+    /// followed by an ellipsis when truncated.
+    pub message: Option<String>,
+}
+
+impl ThreadLatestReplyResponse {
+    pub fn excerpt(mut text: String) -> String {
+        if let Some((end, _)) = text.char_indices().nth(4096) {
+            text.truncate(end);
+            text.push('…');
+        }
+        text
+    }
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, JsonSchema, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export_to = "v2/")]
 pub struct ThreadTurnsMessagesParams {
     pub thread_id: String,
     /// A turn page cursor, including the inclusive cursor of a saved search occurrence.
@@ -128,5 +154,20 @@ impl From<UserInput> for ThreadMessageInput {
             UserInput::Skill { name, .. } => Self::Skill { name },
             UserInput::Mention { name, .. } => Self::Mention { name },
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::ThreadLatestReplyResponse;
+
+    #[test]
+    fn latest_reply_excerpt_ends_at_a_unicode_scalar_boundary() {
+        let text = "𐐀".repeat(4095) + "\0";
+        assert_eq!(ThreadLatestReplyResponse::excerpt(text.clone()), text);
+        assert_eq!(
+            ThreadLatestReplyResponse::excerpt(text.clone() + "more"),
+            text + "…"
+        );
     }
 }
