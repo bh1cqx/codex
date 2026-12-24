@@ -75,6 +75,7 @@ async fn workspace_pause_waits_for_admitted_work_and_preserves_shutdown_drain() 
 #[test]
 fn managed_restart_advertises_durable_drain_queues() {
     let admission = TurnAdmission::default();
+    let in_flight = admission.admit().unwrap();
     admission.begin_drain(true);
     assert_eq!(
         admission.admit().err().unwrap().data,
@@ -83,6 +84,10 @@ fn managed_restart_advertises_durable_drain_queues() {
     assert!(admission.recovering_queues());
     let active = admission.subscribe_active();
     let enqueue = admission.admit_queue_write().unwrap();
+    assert_eq!(*active.borrow(), 2);
+    assert!(!admission.runtime_requests_finished());
+    drop(in_flight);
+    assert!(admission.runtime_requests_finished());
     assert_eq!(*active.borrow(), 1);
     drop(enqueue);
     assert_eq!(*active.borrow(), 0);
