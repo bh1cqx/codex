@@ -860,7 +860,7 @@ async fn side_recent_ranks_verified_children_and_skips_empty_legacy_parents() ->
                                 );
                                 json!({"data":[running_row],"nextCursor":null})
                             } else if p["cursor"] == "older-siblings" {
-                                assert_eq!(p["limit"], 100);
+                                assert_eq!(p["limit"], if relation.is_string() { 8 } else { 100 });
                                 assert!(
                                     p["updatedSince"]
                                         .as_i64()
