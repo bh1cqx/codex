@@ -998,7 +998,8 @@ async fn reverted_side_requires_its_boundary_inside_the_retained_child_prefix() 
         true,
         SideConversationPolicy::Attached.fork_items(),
     )?;
-    let bytes = original.metadata()?.len();
+    let original_text = std::fs::read_to_string(&original)?;
+    let bytes = original_text.len() as u64;
     write_side_rollout(&current, child, parent, true, Vec::new())?;
     let header = std::fs::read_to_string(&current)?;
     let point_at = |rollout, ordinal, offset| -> anyhow::Result<()> {
@@ -1027,6 +1028,30 @@ async fn reverted_side_requires_its_boundary_inside_the_retained_child_prefix() 
                 .is_none()
         );
     }
+    let crlf = original_text.replace('\n', "\r\n");
+    std::fs::write(&original, &crlf)?;
+    point_at(child, 3, crlf.len() as u64 - 1)?;
+    assert!(
+        checkpoint(home.path(), &current, parent, child)
+            .await?
+            .is_none()
+    );
+    point_at(child, 3, crlf.len() as u64)?;
+    assert!(
+        checkpoint(home.path(), &current, parent, child)
+            .await?
+            .is_some()
+    );
+
+    let unterminated = original_text.trim_end_matches('\n');
+    std::fs::write(&original, unterminated)?;
+    point_at(child, 3, unterminated.len() as u64)?;
+    assert!(
+        checkpoint(home.path(), &current, parent, child)
+            .await?
+            .is_some()
+    );
+
     let unrelated = ThreadId::new();
     let other_path = sessions.join(format!("rollout-2026-01-01T00-00-00-{unrelated}.jsonl"));
     write_side_rollout(
