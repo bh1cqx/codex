@@ -300,6 +300,75 @@ test("polls retain the host wake snapshot until the schedule changes", async t =
   assert.deepEqual(client.state.wakes, {});
 });
 
+test("catalog families query current roots, coalesce pagination and retain live changes", async t => {
+  const roots = Array.from({ length: 26 }, (_, i) => projectRow(i + 1, 100 - i));
+  const child = (n, parent) => projectRow(n, 1, {
+    parentThreadId: parent.id, source: { subAgent: { thread_spawn: { parent_thread_id: parent.id } } },
+  });
+  const old = child(40, roots[0]), branch = child(41, roots[25]), leaf = child(42, branch);
+  const reads = [];
+  const {client, peer} = await fixture(t, (p, q) => {
+    if (q.method === "initialize") p.respond(q, {userAgent:"codex/0.181.0"});
+    else if (q.method === "thread/list" && q.params.sourceKinds.includes("subAgentThreadSpawn"))
+      reads.push(q);
+    else if (q.method === "thread/list" && !q.params.sectionId && q.params.sortKey === "recency_at")
+      p.respond(q, page(roots.slice(0, q.params.limit)));
+    else return;
+    return true;
+  }, {visiblePreviewIds: new Set()});
+  await until(() => reads.length === 1);
+  assert.equal(client.state.catalogStatus, "ready");
+  assert.deepEqual(reads[0].params.ancestorThreadId, roots.slice(0, 25).map(row => row.id));
+  peer.respond(reads[0], page([old], "before-expansion"));
+  await until(() => reads.length === 2);
+  await client.loadMoreThreads();
+  assert.equal(reads.length, 2);
+  peer.respond(reads[1], page());
+  await until(() => reads.length === 3);
+  assert.deepEqual(reads[2].params.ancestorThreadId, roots.map(row => row.id));
+  peer.respond(reads[2], page([leaf], "parents-after-children"));
+  await until(() => reads.length === 4);
+  peer.notify("thread/status/changed", {threadId: leaf.id, status:{type:"active",activeFlags:[]}});
+  peer.respond(reads[3], page([branch]));
+  await until(() => client.catalogSessionById(branch.id) && client.catalogSessionById(leaf.id));
+  assert.equal(client.catalogSessionById(leaf.id).status.type, "active");
+  await until(() => !client.catalogSessionById(old.id));
+  await client.refresh(true);
+  assert.equal(reads.length, 4);
+  assert.equal(client.catalogSessionById(old.id), null);
+  peer.notify("thread/name/updated", {threadId: branch.id, threadName:"Renamed branch"});
+  await client.refresh(true);
+  assert.equal(client.catalogSessionById(branch.id).name, "Renamed branch");
+  assert.equal(client.catalogSessionById(leaf.id).status.type, "active");
+  peer.notify("thread/archived", {threadId: leaf.id});
+  await client.refresh(true);
+  assert.equal(client.catalogSessionById(leaf.id), null);
+});
+
+test("a daemon that accepts only a single ancestor falls back once per connection", async t => {
+  const root = projectRow(1), old = projectRow(2, 1, {
+    parentThreadId: root.id, source: { subAgent: { thread_spawn: { parent_thread_id: root.id } } },
+  });
+  const readings = [];
+  const {client} = await fixture(t, (p, q) => {
+    if (q.method === "initialize") p.respond(q, {userAgent:"codex/0.181.0"});
+    else if (q.method === "thread/list" && q.params.sourceKinds.includes("subAgentThreadSpawn")) {
+      readings.push(q.params.ancestorThreadId);
+      if (q.params.ancestorThreadId) p.receive({
+        id:q.id, error:{code:-32600, message:"Invalid request: invalid type: sequence, expected a string"},
+      });
+      else p.respond(q, page([old]));
+    } else if (q.method === "thread/list" && q.params.sortKey === "recency_at" && !q.params.sectionId)
+      p.respond(q, page([root]));
+    else return;
+    return true;
+  }, {visiblePreviewIds: new Set()});
+  await until(() => client.catalogSessionById(old.id));
+  await client.refresh();
+  await until(() => readings.length === 3);
+  assert.deepEqual(readings, [[root.id], undefined, undefined]);
+});
+
 test("a recent catalog pages interactive, exec and agent sessions together", async (t) => {
   const sources = ["cli", "exec", {subAgent: "review"}, {custom: "atlas"}, "appServer"];
   const rows = Array.from({length: 55}, (_, i) => projectRow(i + 1, 300 - i, {source: sources[i % sources.length]}));
