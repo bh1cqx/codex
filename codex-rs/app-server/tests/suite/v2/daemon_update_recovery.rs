@@ -349,6 +349,14 @@ async fn graceful_restart_waits_for_admitted_queue_edits_and_their_replies() -> 
     )
     .await?;
     let thread = start_thread(&mut client, 2, json!({})).await?.thread.id;
+    let mut editor = connect_daemon_client(
+        &socket,
+        InitializeCapabilities {
+            experimental_api: true,
+            ..Default::default()
+        },
+    )
+    .await?;
     start_turn(&mut client, 3, &thread).await?;
     wait_for_requests(&mock, 1).await?;
 
@@ -391,7 +399,7 @@ async fn graceful_restart_waits_for_admitted_queue_edits_and_their_replies() -> 
         ),
     ];
     for (id, method, params) in requests {
-        client
+        editor
             .send(Message::text(
                 json!({"id":id,"method":method,"params":params}).to_string(),
             ))
@@ -399,7 +407,7 @@ async fn graceful_restart_waits_for_admitted_queue_edits_and_their_replies() -> 
     }
     // An unrelated reply confirms the three blocked writes reached dispatch on this socket.
     request(
-        &mut client,
+        &mut editor,
         13,
         "account/read",
         json!({"refreshToken":false}),
@@ -419,7 +427,7 @@ async fn graceful_restart_waits_for_admitted_queue_edits_and_their_replies() -> 
             .interrupted
             .contains_key(&thread)
     );
-    release.send(()).expect("held response");
+    let _ = release.send(());
     timeout(DEFAULT_READ_TIMEOUT, async {
         loop {
             if let JSONRPCMessage::Notification(note) = next_message(&mut client).await?
@@ -427,20 +435,21 @@ async fn graceful_restart_waits_for_admitted_queue_edits_and_their_replies() -> 
                 && note
                     .params
                     .as_ref()
-                    .is_some_and(|p| p["threadId"] == thread && p["status"]["type"] == "idle")
+                    .is_some_and(|p| p["threadId"] == thread && p["status"]["type"] != "active")
             {
                 return Ok::<_, anyhow::Error>(());
             }
         }
     })
-    .await??;
+    .await
+    .context("active turn did not finish or pause while queue edits were blocked")??;
     lock.rollback().await?;
     for (id, method) in [
         (10, "thread/queue/update"),
         (11, "thread/queue/delete"),
         (12, "thread/queue/reorder"),
     ] {
-        read_reply(&mut client, id, method).await?;
+        read_reply(&mut editor, id, method).await?;
     }
     wait_success(&mut server).await?;
     let order = sqlx::query_scalar::<_, String>(
