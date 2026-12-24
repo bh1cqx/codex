@@ -5264,6 +5264,11 @@ fn browser_daemon_message<'a>(
         } else {
             result.remove("webArchiveOccurrences");
         }
+        if tab.daemon_release >= Some((0, 180, 0, false)) {
+            result.insert("webCatalogBoot".into(), true.into());
+        } else {
+            result.remove("webCatalogBoot");
+        }
         if tab.requested_catalog_items {
             result.insert("webCatalogItemPage".into(), true.into());
         } else {
