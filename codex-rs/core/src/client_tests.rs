@@ -3657,3 +3657,31 @@ async fn inference_tools_changes_follow_full_specs_across_turns() {
         );
     }
 }
+
+#[test]
+fn restart_ignores_only_empty_function_headers_before_dispatch() {
+    let header = |args: &str, secret: serde_json::Value, extra: serde_json::Value| {
+        let mut item = serde_json::json!({
+            "type":"function_call", "name":"spawn_agent", "call_id":"child", "arguments":args,
+        });
+        item["encrypted_function_args"] = secret;
+        item["encrypted_content"] = extra;
+        serde_json::from_value::<ResponseItem>(item).unwrap()
+    };
+    let empty = header("", serde_json::Value::Null, serde_json::Value::Null);
+    assert!(super::can_pause_before_response_output(
+        &ResponseEvent::OutputItemAdded(empty.clone())
+    ));
+    assert!(!super::can_pause_before_response_output(
+        &ResponseEvent::OutputItemDone(empty)
+    ));
+    for item in [
+        header("{", serde_json::Value::Null, serde_json::Value::Null),
+        header("", serde_json::json!(["x"]), serde_json::Value::Null),
+        header("", serde_json::Value::Null, serde_json::json!("x")),
+    ] {
+        assert!(!super::can_pause_before_response_output(
+            &ResponseEvent::OutputItemAdded(item)
+        ));
+    }
+}
