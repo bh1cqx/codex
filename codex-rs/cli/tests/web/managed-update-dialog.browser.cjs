@@ -18,7 +18,7 @@ async function check(browser, touch) {
     await fixture([id], request => {
       if (request.method === "initialize") {
         peer = request.peer;
-        peer.send(JSON.stringify({id: request.id, result:{webDaemonDrain:true}}));
+        peer.send(JSON.stringify({id: request.id, result:{webDaemonDrain:true, webSavedOpening:true}}));
         return true;
       }
       if (request.method !== "thread/resume" && request.method !== "thread/read") return false;
