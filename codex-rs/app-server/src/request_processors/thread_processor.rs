@@ -42,6 +42,8 @@ use codex_app_server_protocol::ThreadItemRows;
 use codex_app_server_protocol::ThreadItemsListAnchor;
 use codex_app_server_protocol::ThreadItemsListCursor;
 use codex_app_server_protocol::ThreadItemsListPage;
+use codex_app_server_protocol::ThreadLatestReplyParams;
+use codex_app_server_protocol::ThreadLatestReplyResponse;
 use codex_app_server_protocol::ThreadListRows;
 use codex_app_server_protocol::ThreadMetadataListParams;
 use codex_app_server_protocol::ThreadRevertParams;
@@ -1346,6 +1348,41 @@ impl ThreadRequestProcessor {
             }
         }
         Ok(Some(counts.into()))
+    }
+
+    pub(crate) async fn thread_latest_reply(
+        &self,
+        params: ThreadLatestReplyParams,
+    ) -> Result<Option<ClientResponsePayload>, JSONRPCErrorError> {
+        let id = ThreadId::from_string(&params.thread_id)
+            .map_err(|err| invalid_request(format!("invalid thread id: {err}")))?;
+        let message = if self.stored_turns_history_mode(id).await?
+            == Some(ThreadHistoryMode::Paginated)
+        {
+            let store = self
+                .local_store()
+                .ok_or_else(|| unsupported_thread_store_operation("thread/latestReply"))?;
+            store
+                .latest_reply(id)
+                .await
+                .map_err(paginated_history_list_error)?
+        } else {
+            self.legacy_turns_for_page(id)
+                .await?
+                .into_iter()
+                .rev()
+                .flat_map(|turn| turn.items.into_iter().rev())
+                .find_map(|item| match item.payload {
+                    ThreadItemPayload::AgentMessage { text, .. } if !text.is_empty() => Some(text),
+                    _ => None,
+                })
+        };
+        Ok(Some(
+            ThreadLatestReplyResponse {
+                message: message.map(ThreadLatestReplyResponse::excerpt),
+            }
+            .into(),
+        ))
     }
 
     pub(crate) async fn thread_turns_messages(
