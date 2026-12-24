@@ -104,20 +104,40 @@ async function verify(browser, width) {
     await page.waitForFunction(() => document.getElementById("message").value.includes("Recorded first session"));
     assert((await field.inputValue()).startsWith("Keep the existing draft."));
     assert.equal(new URL(page.url()).searchParams.has("diff"), false);
-    const fileUpdates = await page.locator("#diff-files").evaluateHandle(list => {
-      const changes = [];
-      const observer = new MutationObserver(records => changes.push(...records));
+    const watchFiles = () => page.locator("#diff-files").evaluateHandle(list => {
+      let count = 0;
+      const observer = new MutationObserver(records => { count += records.length; });
       observer.observe(list, { attributes: true, childList: true, subtree: true });
-      return { changes, observer };
+      return () => {
+        count += observer.takeRecords().length;
+        observer.disconnect();
+        return count;
+      };
     });
-    peer.send(JSON.stringify({ method: "item/completed", params: {
-      threadId: ids[0], turnId: "review", item: { id: "stream", type: "agentMessage", text: "New reply while reviewing." },
-    } }));
+    const notify = (method, params) => peer.send(JSON.stringify({ method, params: { threadId: ids[0], ...params } }));
+    const fullDiffUpdates = await watchFiles();
+    notify("item/completed", {
+      turnId: "review", item: { id: "stream", type: "agentMessage", text: "New reply while reviewing." },
+    });
     await page.locator('[data-item-id="stream"]').waitFor();
-    assert.equal(await fileUpdates.evaluate(({ changes, observer }) => {
-      observer.disconnect();
-      return changes.length;
-    }), 0);
+    assert.equal(await fullDiffUpdates.evaluate(stop => stop()), 0);
+    await page.getByRole("link", { name: "2 files changed", exact: true }).tap();
+    await page.waitForFunction(() => document.getElementById("diff-this-turn").textContent === "Turn 1 changes");
+    notify("turn/started", { turn: { id: "next", status: "inProgress", items: [
+      { id: "reply", type: "agentMessage", text: "Next reply" },
+    ] } });
+    const reply = page.locator('[data-item-id="reply"] .rich');
+    await reply.waitFor();
+    const turnDiffUpdates = await watchFiles();
+    const append = delta => notify("item/agentMessage/delta", { turnId: "next", itemId: "reply", delta });
+    append(" in");
+    append(" progress.");
+    await reply.getByText("Next reply in progress.", { exact: true }).waitFor();
+    assert.equal(await turnDiffUpdates.evaluate(stop => stop()), 0);
+    notify("turn/diff/updated", { turnId: "review", diff: patch(sessionPath, "Revised patch") });
+    append(" Still working.");
+    await changes.getByText("+Revised patch", { exact: true }).waitFor();
+    await reply.getByText(/Still working\./).waitFor();
     await menu("options");
     await page.locator("#diff-source").selectOption("/example/ledger");
     await menu("options");
