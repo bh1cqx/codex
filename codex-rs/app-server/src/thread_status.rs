@@ -26,6 +26,7 @@ pub(crate) struct ThreadWatchActiveGuard {
     manager: ThreadWatchManager,
     thread_id: String,
     guard_type: ThreadWatchActiveGuardType,
+    generation: Arc<()>,
     handle: tokio::runtime::Handle,
 }
 
@@ -34,11 +35,13 @@ impl ThreadWatchActiveGuard {
         manager: ThreadWatchManager,
         thread_id: String,
         guard_type: ThreadWatchActiveGuardType,
+        generation: Arc<()>,
     ) -> Self {
         Self {
             manager,
             thread_id,
             guard_type,
+            generation,
             handle: tokio::runtime::Handle::current(),
         }
     }
@@ -49,9 +52,10 @@ impl Drop for ThreadWatchActiveGuard {
         let manager = self.manager.clone();
         let thread_id = self.thread_id.clone();
         let guard_type = self.guard_type;
+        let generation = Arc::clone(&self.generation);
         self.handle.spawn(async move {
             manager
-                .note_active_guard_released(thread_id, guard_type)
+                .note_active_guard_released(thread_id, guard_type, generation)
                 .await;
         });
     }
@@ -166,8 +170,7 @@ impl ThreadWatchManager {
     pub(crate) async fn note_thread_shutdown(&self, thread_id: &str) {
         self.update_runtime_for_thread(thread_id, |runtime| {
             runtime.running = false;
-            runtime.pending_permission_requests = 0;
-            runtime.pending_user_input_requests = 0;
+            runtime.clear_requests();
             runtime.is_loaded = false;
         })
         .await;
@@ -176,8 +179,7 @@ impl ThreadWatchManager {
     pub(crate) async fn note_system_error(&self, thread_id: &str) {
         self.update_runtime_for_thread(thread_id, |runtime| {
             runtime.running = false;
-            runtime.pending_permission_requests = 0;
-            runtime.pending_user_input_requests = 0;
+            runtime.clear_requests();
             runtime.has_system_error = true;
         })
         .await;
@@ -186,8 +188,7 @@ impl ThreadWatchManager {
     async fn clear_active_state(&self, thread_id: &str) {
         self.update_runtime_for_thread(thread_id, move |runtime| {
             runtime.running = false;
-            runtime.pending_permission_requests = 0;
-            runtime.pending_user_input_requests = 0;
+            runtime.clear_requests();
         })
         .await;
     }
@@ -213,13 +214,23 @@ impl ThreadWatchManager {
         thread_id: &str,
         guard_type: ThreadWatchActiveGuardType,
     ) -> ThreadWatchActiveGuard {
-        self.update_runtime_for_thread(thread_id, move |runtime| {
-            runtime.is_loaded = true;
+        let mut generation = None;
+        self.update_runtime_for_thread(thread_id, |runtime| {
             let counter = Self::pending_counter(runtime, guard_type);
             *counter = counter.saturating_add(1);
+            generation = Some(Arc::clone(
+                runtime
+                    .request_generation
+                    .get_or_insert_with(|| Arc::new(())),
+            ));
         })
         .await;
-        ThreadWatchActiveGuard::new(self.clone(), thread_id.to_string(), guard_type)
+        ThreadWatchActiveGuard::new(
+            self.clone(),
+            thread_id.to_string(),
+            guard_type,
+            generation.expect("request guard registered"),
+        )
     }
 
     async fn mutate_and_publish<F>(&self, mutate: F)
@@ -258,10 +269,20 @@ impl ThreadWatchManager {
         &self,
         thread_id: String,
         guard_type: ThreadWatchActiveGuardType,
+        generation: Arc<()>,
     ) {
-        self.update_runtime_for_thread(&thread_id, move |runtime| {
-            let counter = Self::pending_counter(runtime, guard_type);
-            *counter = counter.saturating_sub(1);
+        self.mutate_and_publish(move |state| {
+            let current = state
+                .runtime_by_thread_id
+                .get(&thread_id)?
+                .request_generation
+                .as_ref()?;
+            if !Arc::ptr_eq(current, &generation) {
+                return None;
+            }
+            state.update_runtime(&thread_id, |runtime| {
+                *Self::pending_counter(runtime, guard_type) -= 1;
+            })
         })
         .await;
     }
@@ -436,12 +457,19 @@ impl ThreadWatchState {
 struct RuntimeFacts {
     is_loaded: bool,
     running: bool,
+    request_generation: Option<Arc<()>>,
     pending_permission_requests: u32,
     pending_user_input_requests: u32,
     has_system_error: bool,
 }
 
 impl RuntimeFacts {
+    fn clear_requests(&mut self) {
+        self.pending_permission_requests = 0;
+        self.pending_user_input_requests = 0;
+        self.request_generation = None;
+    }
+
     fn waiting_for_user(&self) -> bool {
         self.running
             && (self.pending_permission_requests > 0 || self.pending_user_input_requests > 0)
@@ -713,6 +741,43 @@ mod tests {
             .note_turn_completed(INTERACTIVE_THREAD_ID, false)
             .await;
         assert_eq!(manager.running_turn_count().await, 0);
+    }
+
+    #[tokio::test]
+    async fn a_late_guard_release_cannot_clear_a_replacement_turns_question() {
+        let manager = ThreadWatchManager::new();
+        let counts = manager.subscribe_running_turn_counts();
+        manager.note_turn_started(INTERACTIVE_THREAD_ID).await;
+        let old = manager
+            .note_user_input_requested(INTERACTIVE_THREAD_ID)
+            .await;
+        manager.note_turn_interrupted(INTERACTIVE_THREAD_ID).await;
+        manager.note_turn_started(INTERACTIVE_THREAD_ID).await;
+        let _new = manager
+            .note_user_input_requested(INTERACTIVE_THREAD_ID)
+            .await;
+        manager
+            .note_active_guard_released(
+                old.thread_id.clone(),
+                old.guard_type,
+                Arc::clone(&old.generation),
+            )
+            .await;
+        assert_eq!(counts.borrow().waiting_for_user, 1);
+        manager.remove_thread(INTERACTIVE_THREAD_ID).await;
+        manager
+            .note_active_guard_released(
+                old.thread_id.clone(),
+                old.guard_type,
+                Arc::clone(&old.generation),
+            )
+            .await;
+        assert!(
+            manager
+                .loaded_statuses_for_threads([INTERACTIVE_THREAD_ID.to_string()])
+                .await
+                .is_empty()
+        );
     }
 
     #[tokio::test]
