@@ -859,24 +859,35 @@ impl MessageProcessor {
         cooperative: bool,
         updates: Option<&mpsc::UnboundedSender<ThreadId>>,
         candidates: Option<Vec<ThreadId>>,
-    ) {
+    ) -> Vec<ThreadId> {
         let initial = candidates.is_none();
         let candidates = match candidates {
             Some(ids) => ids,
             None => self.thread_processor.thread_manager.list_thread_ids().await,
         };
-        let saved = self
+        let (saved, mut retry) = self
             .thread_processor
             .daemon_recovery_snapshot(candidates, updates, initial)
             .await;
         if !initial && saved.interrupted.is_empty() {
-            return;
+            return retry;
         }
+        let interrupted: Vec<_> = saved
+            .interrupted
+            .keys()
+            .filter_map(|id| ThreadId::from_string(id).ok())
+            .collect();
         match crate::daemon_thread_recovery::snapshot(path, saved, initial).await {
-            Ok(saved) if cooperative => self.thread_processor.pause_saved_daemon_turns(saved).await,
+            Ok(saved) if cooperative => {
+                retry.extend(self.thread_processor.pause_saved_daemon_turns(saved).await)
+            }
             Ok(_) => {}
-            Err(err) => tracing::warn!(%err, "failed to save threads during daemon shutdown"),
+            Err(err) => {
+                tracing::warn!(%err, "failed to save threads during daemon shutdown");
+                retry.extend(interrupted);
+            }
         }
+        retry
     }
 
     pub(crate) async fn legacy_drain_queue_ids(&self) -> Vec<(String, bool)> {
