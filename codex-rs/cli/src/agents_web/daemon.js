@@ -11576,8 +11576,12 @@ export function createAgentClient({
       }
       if (id === sessionOrigin("parent")) unavailableParent = id;
       if (id === previousAttachedId) previousAttachedId = null;
-    } else if (method === "thread/unarchived" && id === unavailableParent) {
-      unavailableParent = null;
+    } else if (id && method === "thread/unarchived") {
+      if (id === unavailableParent) unavailableParent = null;
+      if (catalogAgents?.roots || catalogAgents?.removed.has(id)) {
+        catalogAgents.expires = 0;
+        void discoverCatalogAgents(socket);
+      }
     }
     if (method === "thread/unarchived" || method === "thread/deleted")
       forgetArchived(id);
