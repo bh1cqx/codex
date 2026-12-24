@@ -886,6 +886,124 @@ async fn managed_restart_preserves_child_result_received_during_drain() -> Resul
     Ok(())
 }
 
+#[cfg(unix)]
+#[tokio::test]
+async fn managed_restart_saves_each_root_after_its_prompt_hook_finishes() -> Result<()> {
+    let home = TempDir::new()?;
+    let (_first_response, first) = oneshot::channel();
+    let (_second_response, second) = oneshot::channel();
+    let (mock, _) = start_streaming_sse_server(vec![
+        vec![stream_chunk(Some(first), "First")?],
+        vec![stream_chunk(Some(second), "Second")?],
+    ])
+    .await;
+    create_config_toml(home.path(), mock.uri(), "never")?;
+    let config = home.path().join("config.toml");
+    std::fs::write(
+        &config,
+        format!(
+            "{}\n[features]\nhooks = true\n",
+            std::fs::read_to_string(&config)?
+        ),
+    )?;
+    let script = home.path().join("submit.py");
+    std::fs::write(
+        &script,
+        r#"import json, pathlib, sys, time
+home = pathlib.Path(__file__).parent
+tag = json.load(sys.stdin)["prompt"]
+(home / ("entered-" + tag)).touch()
+deadline = time.monotonic() + 30
+while not (home / ("release-" + tag)).exists() and time.monotonic() < deadline:
+    time.sleep(0.01)
+print("{}")
+"#,
+    )?;
+    std::fs::write(
+        home.path().join("hooks.json"),
+        json!({"hooks":{"UserPromptSubmit":[{
+            "hooks":[{"type":"command","command":format!("python3 '{}'", script.display())}]
+        }]}})
+        .to_string(),
+    )?;
+    let socket = home.path().join("control/server.sock");
+    let mut server = spawn_server(home.path(), &socket)?;
+    let mut client = connect_default_daemon_client(&socket).await?;
+    let hooks = request(&mut client, 2, "hooks/list", json!({"cwds":[home.path()]})).await?;
+    let hook = hooks["data"][0]["hooks"]
+        .as_array()
+        .context("discovered hooks")?
+        .iter()
+        .find(|hook| hook["eventName"] == "userPromptSubmit")
+        .context("prompt hook")?;
+    let key = hook["key"].as_str().context("hook key")?;
+    request(
+        &mut client,
+        3,
+        "config/batchWrite",
+        json!({
+            "edits": [{"keyPath": "hooks.state", "mergeStrategy": "upsert",
+                        "value": {key: {"trusted_hash": hook["currentHash"]}}}],
+            "reloadUserConfig": true
+        }),
+    )
+    .await?;
+    let mut expected = std::collections::BTreeMap::new();
+    for (i, tag) in ["one", "two"].into_iter().enumerate() {
+        let id = 4 + 2 * i64::try_from(i)?;
+        let thread = start_thread(&mut client, id, json!({"cwd":home.path()}))
+            .await?
+            .thread
+            .id;
+        let started = request(
+            &mut client,
+            id + 1,
+            "turn/start",
+            json!({"threadId":thread,"input":[{"type":"text","text":tag}]}),
+        )
+        .await?;
+        expected.insert(
+            thread,
+            started["turn"]["id"]
+                .as_str()
+                .context("started turn")?
+                .to_owned(),
+        );
+        wait_for_path(&home.path().join(format!("entered-{tag}"))).await?;
+    }
+    let file = daemon_recovery_file_path(home.path());
+    request_shutdown(&server, &socket).await?;
+    wait_for_path(&file).await?;
+    let initial = daemon_recovery::read_snapshot(&file)?;
+    assert!(initial.interrupted.is_empty());
+    assert_eq!(
+        initial.loaded.into_iter().collect::<Vec<_>>(),
+        expected.keys().cloned().collect::<Vec<_>>()
+    );
+    for tag in ["one", "two"] {
+        std::fs::write(home.path().join(format!("release-{tag}")), "")?;
+    }
+    wait_success(&mut server).await?;
+    let saved = daemon_recovery::read_snapshot(&file)?;
+    let turns = saved
+        .interrupted
+        .into_iter()
+        .map(|(thread, turn)| (thread, turn.turn_id))
+        .collect::<std::collections::BTreeMap<_, _>>();
+    assert_eq!(turns, expected);
+    Ok(())
+}
+
+async fn wait_for_path(path: &Path) -> Result<()> {
+    timeout(DEFAULT_READ_TIMEOUT, async {
+        while !path.exists() {
+            sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .with_context(|| format!("waiting for {}", path.display()))
+}
+
 #[tokio::test]
 async fn managed_restart_recovers_a_turn_waiting_for_model_output() -> Result<()> {
     use core_test_support::responses;
