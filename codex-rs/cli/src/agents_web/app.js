@@ -23582,7 +23582,7 @@ function render() {
         ? "Opening side conversation…"
         : "Ask a question in this side conversation."
     : state.loadingThread
-      ? "Opening conversation…"
+      ? state.openingMessage ? "Latest saved reply · Opening conversation…" : "Opening conversation…"
       : "No messages yet.";
   setText(empty, emptyMessage);
   if (!$("diff-panel").open) {
