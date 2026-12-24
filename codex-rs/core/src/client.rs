@@ -144,6 +144,7 @@ use crate::responses_metadata::CodexResponsesMetadata;
 use crate::responses_metadata::CodexResponsesRequestKind;
 use crate::responses_metadata::subagent_header_value;
 use crate::session::cyber_fallback;
+use crate::session::daemon_recovery::RecordedTurnInput;
 use crate::session::turn_context::TurnContext;
 use crate::util::emit_feedback_auth_recovery_tags;
 use codex_feedback::FeedbackRequestTags;
@@ -3381,6 +3382,7 @@ impl OpenedModelResponse {
     fn into_raw_stream(self) -> Result<ResponseStream> {
         self.deliver(
             &mut None, /*sampling_turn*/ None, /*settlement*/ None,
+            /*recorded*/ None,
         )
         .map(ResponseStream)
     }
@@ -3390,8 +3392,12 @@ impl OpenedModelResponse {
         attempt: &mut Option<crate::hook_runtime::sampling::SamplingAttempt>,
         sampling_turn: Option<Arc<TurnContext>>,
         settlement: Option<(Arc<crate::session::session::Session>, Arc<TurnContext>)>,
+        recorded: Option<Arc<RecordedTurnInput>>,
     ) -> Result<SamplingStream> {
-        let delivery = ResponseDelivery::new(attempt, settlement, self.wait_for_output);
+        let mut delivery = ResponseDelivery::new(attempt, settlement, self.wait_for_output);
+        if self.interceptors.is_empty() {
+            delivery.restart_checkpoint = recorded.zip(sampling_turn.clone());
+        }
         let routing_affinity = self.stream.routing_affinity.take();
         let request_id = self.stream.upstream_request_id.take();
         let interrupt = self.stream.interrupt.take();
@@ -3487,10 +3493,34 @@ where
                     return;
                 }
                 event = api_stream.next() => event,
+                () = async {
+                    if let Some((recorded, _)) = &delivery.restart_checkpoint {
+                        recorded.requested().await;
+                    }
+                }, if delivery.restart_checkpoint.is_some() => {
+                    let (recorded, turn) = delivery.restart_checkpoint.take().expect("a tracked restart checkpoint");
+                    // Hold the producer before output, hooks or billing. A veto resumes this same stream.
+                    let _ = recorded.pause_if_requested(&turn, &consumer_dropped).await;
+                    continue;
+                }
             };
             let Some(event) = event else {
                 break;
             };
+            if delivery.restart_checkpoint.is_some()
+                && !matches!(
+                    &event,
+                    Ok(ResponseEvent::Created { .. }
+                        | ResponseEvent::ServerModel(_)
+                        | ResponseEvent::ServerReasoningIncluded(_)
+                        | ResponseEvent::ModelVerifications(_)
+                        | ResponseEvent::RateLimits(_)
+                        | ResponseEvent::ModelEtag(_)
+                        | ResponseEvent::ModelsEtag(_))
+                )
+            {
+                delivery.restart_checkpoint = None;
+            }
             let overflow = delivery.would_overflow(&event);
             let event = if overflow {
                 Err(ApiError::Stream(
