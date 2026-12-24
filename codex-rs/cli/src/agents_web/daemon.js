@@ -2938,7 +2938,12 @@ export function createAgentClient({
     return job;
   }
 
+  let bootCatalog;
   function request(method, params, applyResult, signal, adoptId) {
+    if (bootCatalog && !applyResult && !signal && adoptId === undefined) {
+      const match = bootCatalog.findIndex(q => q.method === method && sameCatalogData(q.params, params));
+      if (match !== -1) return bootCatalog.splice(match, 1)[0].promise;
+    }
     return new Promise((resolve, reject) => {
       signal?.throwIfAborted();
       if (socket?.readyState !== 1) throw new Error("Disconnected from Codex.");
@@ -7546,6 +7551,7 @@ export function createAgentClient({
             return refresh(true);
         }
       });
+    bootCatalog = null;
     return batch.promise;
   }
 
@@ -12176,6 +12182,7 @@ export function createAgentClient({
 
   function receive(data) {
     const message = JSON.parse(data);
+    if (bootCatalog && message.method && handshake.catalogNotice(message.method)) bootCatalog = null;
     if (message.method === "web/sideConversation/attaching" && message.id === undefined) {
       const { requestId, threadId, sideThreadId } = message.params ?? {};
       if (sideOpen?.kind === "side" && sideOpen.requestId === requestId &&
@@ -12255,6 +12262,7 @@ export function createAgentClient({
 
   function disconnected(peer) {
     if (peer !== socket) return;
+    bootCatalog = null;
     state.openingMessage = null;
     directAccount = null;
     bootOpening = null;
@@ -12393,6 +12401,11 @@ export function createAgentClient({
     const peer = socket;
     const adopted = handshake.takeFrames(peer);
     const buffered = adopted?.frames;
+    bootCatalog = adopted?.catalog?.map(q => {
+      const promise = request(q.method, null, undefined, undefined, q.id);
+      promise.catch(() => {});
+      return { ...q, promise };
+    });
     bootOpening = null;
     if (adopted?.opening) {
       const promise = request("web/session/opening", null, undefined, undefined, handshake.openingId);
