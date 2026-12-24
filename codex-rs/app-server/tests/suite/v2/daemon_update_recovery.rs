@@ -370,7 +370,6 @@ async fn graceful_restart_waits_for_admitted_queue_edits_and_their_replies() -> 
         );
     }
 
-    request_restart(&server, &socket).await?;
     let sqlite = codex_state::SqliteConfig::new_for_testing(home.path().try_into()?);
     let pool = sqlite.open_read_write_pool(&sqlite.queue_db_path()).await?;
     let lock = pool.begin_with("BEGIN IMMEDIATE").await?;
@@ -406,6 +405,20 @@ async fn graceful_restart_waits_for_admitted_queue_edits_and_their_replies() -> 
         json!({"refreshToken":false}),
     )
     .await?;
+    request_restart(&server, &socket).await?;
+    let snapshot = daemon_recovery_file_path(home.path());
+    timeout(DEFAULT_READ_TIMEOUT, async {
+        while !snapshot.exists() {
+            sleep(Duration::from_millis(25)).await;
+        }
+    })
+    .await
+    .context("queue edits blocked the initial recovery snapshot")?;
+    assert!(
+        daemon_recovery::read_snapshot(&snapshot)?
+            .interrupted
+            .contains_key(&thread)
+    );
     release.send(()).expect("held response");
     timeout(DEFAULT_READ_TIMEOUT, async {
         loop {

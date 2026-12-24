@@ -1198,7 +1198,8 @@ pub async fn run_main_with_transport_options(
                     }
                     _ = async { tokio::time::sleep_until(force_deadline.expect("force requested")).await }, if force_deadline.is_some() => {
                     }
-                    _ = &mut snapshot, if shutdown_state.requested() && active_admissions == 0 && !snapshot_finished => {
+                    // Queue writes must finish before exit, but do not change the set of turns to save.
+                    _ = &mut snapshot, if shutdown_state.requested() && !snapshot_finished && processor.turn_admission.runtime_requests_finished() => {
                         snapshot_finished = true;
                     }
                     _ = &mut queue_handoff, if (ready_to_exit || force_deadline.is_some() && active_admissions == 0) && snapshot_finished && !queue_handoff_finished => {
