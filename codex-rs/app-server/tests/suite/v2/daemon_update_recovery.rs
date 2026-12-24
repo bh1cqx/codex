@@ -887,8 +887,12 @@ async fn managed_restart_preserves_child_result_received_during_drain() -> Resul
 }
 
 #[cfg(unix)]
+#[test_case::test_case(false; "healthy checkpoint file")]
+#[test_case::test_case(true; "checkpoint storage recovers")]
 #[tokio::test]
-async fn managed_restart_saves_each_root_after_its_prompt_hook_finishes() -> Result<()> {
+async fn managed_restart_saves_each_root_after_its_prompt_hook_finishes(
+    fail_write: bool,
+) -> Result<()> {
     let home = TempDir::new()?;
     let (_first_response, first) = oneshot::channel();
     let (_second_response, second) = oneshot::channel();
@@ -972,7 +976,7 @@ print("{}")
         wait_for_path(&home.path().join(format!("entered-{tag}"))).await?;
     }
     let file = daemon_recovery_file_path(home.path());
-    request_shutdown(&server, &socket).await?;
+    request_restart(&server, &socket).await?;
     wait_for_path(&file).await?;
     let initial = daemon_recovery::read_snapshot(&file)?;
     assert!(initial.interrupted.is_empty());
@@ -980,8 +984,23 @@ print("{}")
         initial.loaded.into_iter().collect::<Vec<_>>(),
         expected.keys().cloned().collect::<Vec<_>>()
     );
+    let previous = file.with_extension("previous");
+    if fail_write {
+        std::fs::rename(&file, &previous)?;
+        std::fs::create_dir(&file)?;
+    }
     for tag in ["one", "two"] {
         std::fs::write(home.path().join(format!("release-{tag}")), "")?;
+    }
+    if fail_write {
+        wait_for_requests(&mock, 2).await?;
+        assert_still_running(
+            &mut server,
+            "turns must keep running until the snapshot is durable",
+        )
+        .await;
+        std::fs::remove_dir(&file)?;
+        std::fs::rename(&previous, &file)?;
     }
     wait_success(&mut server).await?;
     let saved = daemon_recovery::read_snapshot(&file)?;
