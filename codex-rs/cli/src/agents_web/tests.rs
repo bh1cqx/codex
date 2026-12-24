@@ -170,6 +170,30 @@ async fn a_tab_that_stays_after_a_close_request_can_retry_its_round() -> anyhow:
     .await?;
     let _initialized = tab.next().await.context("tab failed to initialize")??;
 
+    for (reason, expected) in [
+        (Some("dialog"), "a browser tab has an open dialog"),
+        (Some("unrecognized"), TAB_WAITING),
+        (None, TAB_WAITING),
+    ] {
+        let service = Arc::clone(&state);
+        let attempt = tokio::spawn(async move { service.restart_if_idle(true).await });
+        let check: Value = serde_json::from_str(
+            &tab.next()
+                .await
+                .context("missing restart check")??
+                .into_text()?,
+        )?;
+        let mut params = json!({"round":check["params"]["round"],"ready":false});
+        if let Some(reason) = reason {
+            params["reason"] = json!(reason);
+        }
+        tab.send(DaemonMessage::text(
+            json!({"method":"web/restart/vote","params":params}).to_string(),
+        ))
+        .await?;
+        assert_eq!(attempt.await?, Err(expected));
+    }
+
     // An interactive reply during a ballot invalidates the vote, but its tab can still request a new check.
     for initially_ready in [false, true] {
         let service = Arc::clone(&state);
