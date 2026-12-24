@@ -5781,6 +5781,18 @@ export function createAgentClient({
     return row && visibleThread(row) && row.archived !== true ? row : null;
   }
 
+  function openingCatalogReply() {
+    if (!state.loadingThread || state.thread || state.turns.length || state.threadLoadError ||
+        state.sessionUnavailable || state.selectedId !== state.mainId || scopedDirect) return null;
+    const row = catalogSessionById(state.selectedId);
+    if (!row?.lastMessage || needsPreview(row)) return null;
+    const saved = details.get(row.id);
+    if (!saved?.messageTurn || saved.messageTurn !== row.latestTurn?.id) return null;
+    return row.replyExcerptEnd === undefined
+      ? row.lastMessage
+      : row.lastMessage.slice(0, row.replyExcerptEnd) + "…";
+  }
+
   async function findSessionById(
     term,
     directory = "",
@@ -13302,6 +13314,7 @@ export function createAgentClient({
     setCatalogFilter,
     narrowCatalogSearch,
     catalogSessionById,
+    openingCatalogReply,
     catalogPreToolCheck,
     catalogMessagePage,
     readCatalogMessage,
