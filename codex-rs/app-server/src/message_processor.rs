@@ -1136,7 +1136,10 @@ impl MessageProcessor {
         );
 
         let (turn_admission, recheck_turn_admission) = match &codex_request {
-            ClientRequest::ThreadQueueAdd { .. } => {
+            ClientRequest::ThreadQueueAdd { .. }
+            | ClientRequest::ThreadQueueUpdate { .. }
+            | ClientRequest::ThreadQueueDelete { .. }
+            | ClientRequest::ThreadQueueReorder { .. } => {
                 (Some(self.turn_admission.admit_queue_write()?), false)
             }
             ClientRequest::ThreadStart { .. }
