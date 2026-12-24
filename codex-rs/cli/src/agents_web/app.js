@@ -9859,6 +9859,13 @@ function markdown(text, documentTarget, citations, ranges = false, tail, fileEnv
     inlineText(parent, part, documentTarget, true, citations, ranges, fileEnvironment);
   const body = el("div", "rich");
   const lines = String(text || "").split(/\r?\n/);
+  function markBlockEnd(index) {
+    // Appended text can still change an unterminated line, including a closing fence.
+    if (tail && index < lines.length - 1) {
+      tail.line = index + 1;
+      tail.blocks = body.childElementCount;
+    }
+  }
   function heading(level, index) {
     const node = el(`h${Math.min(6, level + 2)}`);
     node.dir = "auto";
@@ -9887,6 +9894,7 @@ function markdown(text, documentTarget, citations, ranges = false, tail, fileEnv
           !documentTarget,
         ),
       );
+      markBlockEnd(i);
       paragraph = quote = null;
       lists.length = 0;
       continue;
@@ -9979,11 +9987,7 @@ function markdown(text, documentTarget, citations, ranges = false, tail, fileEnv
     quote = null;
     if (!line.trim()) {
       paragraph = null;
-      // A terminated blank line outside a fence ends every open Markdown block.
-      if (tail && i < lines.length - 1) {
-        tail.line = i + 1;
-        tail.blocks = body.childElementCount;
-      }
+      markBlockEnd(i);
       continue;
     }
     const atx = /^ {0,3}(#{1,6})[ \t]+(.+?)(?:[ \t]+#+)?[ \t]*$/.exec(line);
@@ -10015,18 +10019,41 @@ function markdown(text, documentTarget, citations, ranges = false, tail, fileEnv
   }
   return body;
 }
-function assistantMarkdown(text, live = false, tail, fileEnvironment) {
-  const cwd = fileEnvironment ? fileEnvironment.cwd : state?.thread?.cwd;
-  const prepared = prepareAssistantDirectives(text, cwd, live);
-  const body = markdown(
-    prepared?.text ?? text,
+function assistantMarkdown(text, live = false, fileEnvironment, body) {
+  // Directives may depend on reference definitions elsewhere in the reply.
+  const resumable = live && typeof text === "string" &&
+    !text.includes(":codex-file-citation{") &&
+    !text.includes(":codex-followup[");
+  const cwd = state?.thread?.cwd;
+  const previous = body?.markdownTail;
+  const resume = resumable && previous && previous.cwd === cwd &&
+    previous.route === location.href &&
+    previous.worktreeGeneration === worktreeLinks?.generation;
+  let offset = resume ? previous.offset : 0;
+  const blocks = resume ? previous.blocks : 0;
+  const tail = resumable ? { line: 0, blocks: 0 } : null;
+  const source = offset ? text.slice(offset) : text;
+  const prepared = resumable
+    ? null
+    : prepareAssistantDirectives(source, fileEnvironment ? fileEnvironment.cwd : cwd, live);
+  const fresh = markdown(
+    prepared?.text ?? source,
     undefined,
     prepared?.links,
     true,
     tail,
     fileEnvironment,
   );
-  if (prepared?.pending) body.dataset.pendingFollowup = "";
+  if (body) updateMarkdownChildren(body, fresh, body.children[blocks] ?? null);
+  else body = fresh;
+  if (tail) {
+    for (let i = 0; i < tail.line; i++) offset = text.indexOf("\n", offset) + 1;
+    body.markdownTail = {
+      offset, blocks: blocks + tail.blocks, cwd, route: location.href,
+      worktreeGeneration: worktreeLinks?.generation,
+    };
+  } else if (previous) delete body.markdownTail;
+  body.toggleAttribute("data-pending-followup", Boolean(prepared?.pending));
   return body;
 }
 const imageDialog = $("recorded-image");
@@ -10972,29 +10999,7 @@ function patchReply(node, old, item) {
   if (!body?.classList.contains("rich")) return false;
   const live = node.dataset.turnId === state.activeTurnId &&
     item[itemLifecycle] !== "item/completed";
-  // Directives may depend on reference definitions elsewhere in the reply.
-  const resumable = live && !item.text.includes(":codex-file-citation{") &&
-    !item.text.includes(":codex-followup[");
-  const cwd = state.thread?.cwd;
-  const previous = body.markdownTail;
-  const resume = resumable && previous?.cwd === cwd && previous?.route === location.href &&
-    previous.worktreeGeneration === worktreeLinks?.generation;
-  let offset = resume ? previous.offset : 0;
-  const blocks = resume ? previous.blocks : 0;
-  const tail = resumable ? { line: 0, blocks: 0 } : null;
-  const fresh = assistantMarkdown(item.text.slice(offset), live, tail, item.fileEnvironment);
-  updateMarkdownChildren(body, fresh, body.children[blocks] ?? null);
-  if (tail) {
-    for (let i = 0; i < tail.line; i++) offset = item.text.indexOf("\n", offset) + 1;
-    body.markdownTail = {
-      offset, blocks: blocks + tail.blocks, cwd, route: location.href,
-      worktreeGeneration: worktreeLinks?.generation,
-    };
-  } else delete body.markdownTail;
-  body.toggleAttribute(
-    "data-pending-followup",
-    fresh.hasAttribute("data-pending-followup"),
-  );
+  assistantMarkdown(item.text, live, item.fileEnvironment, body);
   return true;
 }
 
@@ -11032,7 +11037,7 @@ function renderItem(
     if (questions) {
       if (!user && !isAsyncQuestionOnly(item))
         article.append(
-          assistantMarkdown(asyncQuestionNarrative(item), liveProse, undefined, item.fileEnvironment),
+          assistantMarkdown(asyncQuestionNarrative(item), liveProse, item.fileEnvironment),
         );
       if (questions.length)
         article.append(
@@ -11048,7 +11053,7 @@ function renderItem(
       article.append(
         user
           ? userContent(item.content, item)
-          : assistantMarkdown(item.text, liveProse, undefined, item.fileEnvironment),
+          : assistantMarkdown(item.text, liveProse, item.fileEnvironment),
       );
     const body = article.querySelector(":scope > .rich");
     if (
@@ -14786,7 +14791,7 @@ function renderHistory(changedThread) {
             node.toggleAttribute("data-answer", isNavigableAnswer(item));
             const body = node.lastElementChild;
             if (!liveProse && body?.hasAttribute("data-pending-followup"))
-              body.replaceWith(assistantMarkdown(item.text, false, undefined, item.fileEnvironment));
+              body.replaceWith(assistantMarkdown(item.text, false, item.fileEnvironment));
             node.classList.toggle("turn-final-answer", item === finalItem);
             if (asyncRows)
               renderAsyncQuestions(
