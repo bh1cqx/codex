@@ -124,7 +124,8 @@ test("adopting a boot socket preserves notifications and approval ordering", asy
   const threadId = "00000000-0000-4000-8000-000000000001";
   const approval = id => ({ id, method: "item/commandExecution/requestApproval", params: { threadId } });
   const frames = [
-    { id: handshake.id, result: { webDaemonDrain: true } },
+    { id: handshake.id, result: { webDaemonDrain: true, webSavedOpening: true } },
+    { id: handshake.openingId, result: { threadId, message: null } },
     { method: "web/daemon/drainState", params: { draining: true, drainId: "saved", canForce: true } },
     approval(70),
     { method: "serverRequest/resolved", params: { threadId, requestId: 70 } },
@@ -134,7 +135,8 @@ test("adopting a boot socket preserves notifications and approval ordering", asy
   peer.open();
   const client = createAgentClient({
     connect: () => peer,
-    handshake: { ...handshake, takeFrames: () => frames },
+    handshake: { ...handshake, takeFrames: () => ({ frames, opening: threadId }) },
+    directThreadId: threadId,
     singleThreadId: threadId,
     onChange() {},
   });
@@ -146,6 +148,65 @@ test("adopting a boot socket preserves notifications and approval ordering", asy
   assert.equal(client.state.daemonDrain.id, "saved");
   assert.equal(peer.messages.filter(message => message.method === "initialize").length, 0);
   assert.equal(peer.messages.filter(message => message.method === "initialized").length, 1);
+});
+
+test("a direct opening shows the saved message while its account-checked writer is pending", async t => {
+  const id = "00000000-0000-4000-8000-000000000001";
+  const peer = new Peer(() => {});
+  peer.open();
+  const frames = [
+    { id: handshake.id, result: { webSavedOpening: true } },
+    { id: handshake.openingId, result: { threadId: id, message: "Saved response" } },
+  ].map(frame => JSON.stringify(frame));
+  const client = createAgentClient({
+    connect: () => peer, singleThreadId: id, directThreadId: id, onChange() {},
+    handshake: { ...handshake, takeFrames: () => ({ frames, opening: id }) },
+  });
+  t.after(() => client.close());
+  client.start();
+  await until(() => peer.messages.some(m => m.method === "thread/resume"));
+  assert.equal(client.state.openingMessage, "Saved response");
+  assert.equal(client.state.thread, null);
+  assert.equal(peer.messages.some(m => m.method === "web/session/opening"), false);
+  const resume = peer.messages.find(m => m.method === "thread/resume");
+  peer.respond(resume, { thread: row(id), initialTurnsPage: page([turn("live", [assistant("item", "Current response")])]) });
+  await until(() => client.state.thread?.id === id);
+  assert.equal(client.state.openingMessage, null);
+  assert.equal(client.state.turns[0].items[0].text, "Current response");
+  peer.notify("account/updated", { reason: "logout" });
+  assert.equal(client.state.thread, null);
+  assert.deepEqual(client.state.turns, []);
+  await until(() => peer.messages.some(m => m.method === "web/session/opening"));
+  const check = peer.messages.find(m => m.method === "web/session/opening");
+  peer.receive({ id: check.id, error: { code: -32000, message: "Account changed" } });
+  await until(() => client.state.sessionUnavailable);
+  assert.equal(peer.messages.filter(m => m.method === "thread/resume").length, 1);
+});
+
+test("a compatibility direct link checks paged account membership before reading history", async t => {
+  const id = "00000000-0000-4000-8000-000000000001";
+  let member = false, writes = 0;
+  const { client } = await fixture(t, (peer, req) => {
+    if (req.method === "initialize") {
+      peer.respond(req, { userAgent: "codex/0.170.0" });
+      return true;
+    }
+    if (req.method === "thread/list") {
+      assert.equal(req.params.currentAccountOnly, true);
+      peer.respond(req, page(req.params.cursor && member ? [row(id)] : [], req.params.cursor ? null : "older"));
+      return true;
+    }
+    if (req.method === "thread/resume") {
+      writes++;
+      peer.respond(req, { thread: row(id), initialTurnsPage: page() });
+      return true;
+    }
+  });
+  await assert.rejects(client.openThread(id, null, true), /current account/);
+  assert.equal(writes, 0);
+  member = true;
+  await client.openThread(id, null, true);
+  assert.equal(writes, 1);
 });
 
 const projectRow = (n, time = n, fields = {}) =>
