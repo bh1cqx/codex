@@ -805,7 +805,7 @@ async function savedLegacyAttempts(browser) {
   try {
     await fixture([owner.id], ({ id, method, params, peer }) => {
       const send = result => peer.send(JSON.stringify({ id, result }));
-      if (method === "initialize") send({ webUserSearchEdits: true });
+      if (method === "initialize") send({ webSavedOpening: true, webUserSearchEdits: true });
       else if (method === "thread/resume" || method === "thread/read") {
         send({
           thread: params.includeTurns ? { ...owner, turns: history } : owner,
