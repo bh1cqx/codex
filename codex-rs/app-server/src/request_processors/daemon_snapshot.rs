@@ -72,7 +72,11 @@ impl ThreadRequestProcessor {
         }
     }
 
-    pub(crate) async fn pause_saved_daemon_turns(&self, snapshot: RecoverySnapshot) {
+    pub(crate) async fn pause_saved_daemon_turns(
+        &self,
+        snapshot: RecoverySnapshot,
+    ) -> Vec<ThreadId> {
+        let mut retry = Vec::new();
         for (id, saved) in snapshot.interrupted {
             let Ok(id) = ThreadId::from_string(&id) else {
                 continue;
@@ -96,8 +100,14 @@ impl ThreadRequestProcessor {
             let Some(path) = thread.rollout_path() else {
                 continue;
             };
-            let Some(history) = resume_metadata(&path, id).await else {
-                continue;
+            let history = match resume_metadata(&path, id).await {
+                Ok(Some(history)) => history,
+                Ok(None) => continue,
+                Err(err) => {
+                    warn!(%id, %err, "failed to read saved turn settings for daemon restart");
+                    retry.push(id);
+                    continue;
+                }
             };
             let settings = PersistedResumeSettings::from_history(history.get_rollout_items(), id);
             let Some(settings) = settings else { continue };
@@ -159,6 +169,7 @@ impl ThreadRequestProcessor {
                     .await;
             }
         }
+        retry
     }
 
     pub(crate) async fn queued_drain_threads(&self) -> Vec<ThreadId> {
@@ -237,8 +248,9 @@ impl ThreadRequestProcessor {
         candidates: Vec<ThreadId>,
         observer: Option<&mpsc::UnboundedSender<ThreadId>>,
         initial: bool,
-    ) -> RecoverySnapshot {
+    ) -> (RecoverySnapshot, Vec<ThreadId>) {
         let mut snapshot = RecoverySnapshot::default();
+        let mut retry = Vec::new();
         for thread_id in candidates {
             let pending_unloads = self.pending_thread_unloads.lock().await;
             if pending_unloads.contains_key(&thread_id) {
@@ -264,7 +276,10 @@ impl ThreadRequestProcessor {
                     .persist_thread(thread_id, PersistContext::Standard)
                     .await
                 {
-                    warn!(%thread_id, %err, "skipping daemon restore for thread that could not be persisted");
+                    warn!(%thread_id, %err, "could not persist thread for daemon restore");
+                    if interrupted.is_some() {
+                        retry.push(thread_id);
+                    }
                     continue;
                 }
                 snapshot.loaded.insert(thread_id.to_string());
@@ -283,12 +298,15 @@ impl ThreadRequestProcessor {
                 }
             }
         }
-        snapshot
+        (snapshot, retry)
     }
 }
 
 /// Reads one line at a time and retains only metadata used by cold resume.
-async fn resume_metadata(path: &std::path::Path, id: ThreadId) -> Option<InitialHistory> {
+async fn resume_metadata(
+    path: &std::path::Path,
+    id: ThreadId,
+) -> std::io::Result<Option<InitialHistory>> {
     #[derive(serde::Deserialize)]
     struct Kind<'a> {
         #[serde(rename = "type")]
@@ -365,6 +383,4 @@ async fn resume_metadata(path: &std::path::Path, id: ThreadId) -> Option<Initial
         })))
     })
     .await
-    .ok()
-    .flatten()
 }
