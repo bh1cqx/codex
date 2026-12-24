@@ -1151,7 +1151,7 @@ pub async fn run_main_with_transport_options(
                 let active_admissions = *active_admissions_rx.borrow_and_update();
                 let running_turn_count = *running_turn_count_rx.borrow_and_update();
                 if managed_daemon && shutdown_state.requested() {
-                    drain_control.set_running_turns(running_turn_count);
+                    drain_control.set_progress(running_turn_count, active_admissions);
                 }
                 if let Some(deadline) = force_deadline
                     && ((snapshot_finished && queue_handoff_finished && active_admissions == 0)
@@ -1216,7 +1216,7 @@ pub async fn run_main_with_transport_options(
                         };
                         let running_turn_count = *running_turn_count_rx.borrow();
                         if managed_daemon && !shutdown_state.requested() && matches!(signal, ShutdownSignal::Restart) {
-                            drain_control.begin(running_turn_count);
+                            drain_control.begin(running_turn_count, active_admissions);
                         }
                         shutdown_state.on_signal(signal, connections.len(), running_turn_count, &processor.turn_admission, managed_daemon);
                     }
@@ -1244,7 +1244,7 @@ pub async fn run_main_with_transport_options(
                             TransportEvent::DaemonShutdown { restart } => {
                                 let signal = if restart { ShutdownSignal::Restart } else { ShutdownSignal::Forceable };
                                 let running_turn_count = *running_turn_count_rx.borrow();
-                                if managed_daemon && restart && !shutdown_state.requested() { drain_control.begin(running_turn_count); }
+                                if managed_daemon && restart && !shutdown_state.requested() { drain_control.begin(running_turn_count, active_admissions); }
                                 shutdown_state.on_signal(signal, connections.len(), running_turn_count, &processor.turn_admission, managed_daemon);
                             }
                             TransportEvent::ConnectionOpened {
