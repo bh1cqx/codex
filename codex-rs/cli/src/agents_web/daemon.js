@@ -153,7 +153,7 @@ function rejectsPinQuery(error) {
 }
 export const THREAD_PAGE = 25;
 const AGENT_INDEX_PAGE = 100;
-const CATALOG_READ_TIMEOUT_MS = 30_000;
+const READ_TIMEOUT_MS = 30_000;
 const CATALOG_PAGE_TTL_MS = 60_000;
 const METADATA_READ_CONCURRENCY = 8;
 export const THREAD_LIST_ID_LIMIT = 100;
@@ -2563,7 +2563,7 @@ export function createAgentClient({
             threadId,
             limit: 50,
             ...(cursor ? { cursor } : {}),
-          }).catch(error => {
+          }, undefined, AbortSignal.timeout(READ_TIMEOUT_MS)).catch(error => {
             if (!read.invalidated) throw error;
           });
           if (!read.current()) return;
@@ -3093,7 +3093,7 @@ export function createAgentClient({
       if (!current())
         throw new Error("The session catalog changed. Reopen Saved views.");
       const method = `web/catalogViews/${action}`;
-      if (action === "owner") return request(method, params, undefined, AbortSignal.timeout(CATALOG_READ_TIMEOUT_MS));
+      if (action === "owner") return request(method, params, undefined, AbortSignal.timeout(READ_TIMEOUT_MS));
       const known =
         savedViewCapability?.peer === peer && savedViewCapability.account === account
           ? savedViewCapability
@@ -6132,7 +6132,7 @@ export function createAgentClient({
     try {
       const signal = AbortSignal.any([
         run.signal,
-        AbortSignal.timeout(CATALOG_READ_TIMEOUT_MS),
+        AbortSignal.timeout(READ_TIMEOUT_MS),
       ]);
       if (catalogChild) {
         const childRow = await findSessionOrigin("parent", catalogChild, valid, signal, true);
@@ -6169,7 +6169,7 @@ export function createAgentClient({
           if (!valid()) return false;
           const recheck = AbortSignal.any([
             run.signal,
-            AbortSignal.timeout(CATALOG_READ_TIMEOUT_MS),
+            AbortSignal.timeout(READ_TIMEOUT_MS),
           ]);
           const match = await lookup(recheck);
           if (!valid()) return false;
@@ -7557,7 +7557,7 @@ export function createAgentClient({
               method,
               params,
               null,
-              AbortSignal.timeout(CATALOG_READ_TIMEOUT_MS),
+              AbortSignal.timeout(READ_TIMEOUT_MS),
             ),
         ).catch(() => null);
         if (!current()) return;
@@ -7619,7 +7619,7 @@ export function createAgentClient({
               method,
               params,
               null,
-              AbortSignal.timeout(CATALOG_READ_TIMEOUT_MS),
+              AbortSignal.timeout(READ_TIMEOUT_MS),
             ),
         );
         if (!current()) return;
@@ -7680,7 +7680,7 @@ export function createAgentClient({
 
   async function readScanPage(method, params, signal) {
     signal.throwIfAborted();
-    const timeout = AbortSignal.timeout(CATALOG_READ_TIMEOUT_MS);
+    const timeout = AbortSignal.timeout(READ_TIMEOUT_MS);
     const result = await request(
       method,
       params,
