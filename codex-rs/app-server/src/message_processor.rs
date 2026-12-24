@@ -1060,9 +1060,11 @@ impl MessageProcessor {
         self.thread_processor.connection_closed(connection_id).await;
     }
 
-    pub(crate) fn subscribe_running_assistant_turn_count(&self) -> watch::Receiver<usize> {
+    pub(crate) fn subscribe_running_assistant_turn_counts(
+        &self,
+    ) -> watch::Receiver<crate::thread_status::RunningTurnCounts> {
         self.thread_processor
-            .subscribe_running_assistant_turn_count()
+            .subscribe_running_assistant_turn_counts()
     }
 
     /// Handle a standalone JSON-RPC response originating from the peer.
