@@ -7,6 +7,7 @@ import {
   savedExcerptMatches,
   savedMarkdownMatches,
   savedUserLinks,
+  lineStartOffsets,
   literalSearchRanges,
   loadedMessageMatch,
   mergeOutlineTurns,
@@ -66,6 +67,23 @@ test("per-line ranges skip absent lines and later matches on a matching line", (
     starts, ends: starts.map(start => start + 2),
   });
   assert(probes <= starts.length + 1, `probed the output ${probes} times for ${starts.length} matching lines`);
+});
+
+test("per-line search skips distant gaps and advances through adjacent matching lines", () => {
+  const matching = "🙂 hit hit\n".repeat(128);
+  const text = matching + "quiet\n".repeat(8192) + matching;
+  const starts = [...text.matchAll(/hit hit/g)].map(match => match.index);
+  let reads = 0;
+  const lines = new Proxy(lineStartOffsets(text), {
+    get(target, key) {
+      if (typeof key === "string" && /^\d+$/.test(key)) reads++;
+      return target[key];
+    },
+  });
+  assert.deepEqual(literalSearchRanges(text, "hit", {}, lines), {
+    starts, ends: starts.map(start => start + 3),
+  });
+  assert(reads < 4 * starts.length, `read ${reads} boundaries for ${starts.length} matches`);
 });
 
 test("per-line ranges keep literal matches inside a single logical line", () => {

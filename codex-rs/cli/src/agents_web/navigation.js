@@ -2625,10 +2625,14 @@ export function literalSearchRanges(text, query, options, groupStarts) {
       });
     }
   } else {
+    let boundary = -1;
     search(text, (start, end) => {
       starts.push(start);
       ends.push(end);
-      if (groupStarts) return groupStarts[lowerBound(groupStarts, end)] ?? text.length;
+      if (groupStarts) {
+        boundary = lowerBound(groupStarts, end, boundary + 1);
+        return groupStarts[boundary] ?? text.length;
+      }
     });
   }
   return { starts, ends };
@@ -2647,8 +2651,16 @@ export function relatedSearchQueries(previous, current, caseSensitive) {
   return found;
 }
 
-export function lowerBound(offsets, target) {
-  let low = 0, high = offsets.length;
+export function lowerBound(offsets, target, from) {
+  let low = from ?? 0, high = offsets.length;
+  if (from !== undefined) {
+    // Probe nearby group boundaries first, doubling the distance across gaps.
+    high = low;
+    for (let step = 1; high < offsets.length && offsets[high] < target; step *= 2) {
+      low = high + 1;
+      high = Math.min(high + step, offsets.length);
+    }
+  }
   while (low < high) {
     const middle = Math.floor((low + high) / 2);
     if (offsets[middle] < target) low = middle + 1;
