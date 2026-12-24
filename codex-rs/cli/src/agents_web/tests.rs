@@ -481,6 +481,10 @@ async fn browser_assets_report_the_same_revision_in_each_window() -> anyhow::Res
             html.contains(&format!(r#"<link rel="modulepreload" href="{panel}">"#)),
             location == "/?view=diff"
         );
+        assert_eq!(
+            html.contains(r#"<link rel="modulepreload" href="/file-preview.js">"#),
+            location == "/?view=file"
+        );
     }
     Ok(())
 }
@@ -491,7 +495,7 @@ async fn document_pins_its_stylesheet_and_module_graph() -> anyhow::Result<()> {
     let addr = start_web(&dir.path().join("unused.sock")).await?;
     let client = reqwest::Client::builder().no_proxy().no_gzip().build()?;
     let get = |path: &str| client.get(format!("http://{addr}{path}"));
-    let document = get("/?view=file").send().await?;
+    let document = get("/").send().await?;
     let csp = document.headers()[header::CONTENT_SECURITY_POLICY]
         .to_str()?
         .to_owned();
@@ -516,7 +520,7 @@ async fn document_pins_its_stylesheet_and_module_graph() -> anyhow::Result<()> {
     )));
     let map: Value = serde_json::from_str(map)?;
     let imports = map["imports"].as_object().context("module imports")?;
-    assert_eq!(imports.len(), JS_MODULES.len());
+    assert_eq!(imports.len(), 2 * JS_MODULES.len());
     // Follow the ES module graph from the entry point, including multiline named imports.
     let mut pending = vec!["/app.js"];
     let mut startup = HashSet::new();
@@ -563,11 +567,13 @@ async fn document_pins_its_stylesheet_and_module_graph() -> anyhow::Result<()> {
         let url = format!("/assets/{digest}-{name}");
         if path.ends_with(".js") {
             let expected = match path {
+                "/file-preview.js" => path,
                 "/workspace-terminal.js" => "/assets/workspace-terminal.js",
                 "/xterm.js" | "/xterm-fit.js" | "/xterm-search.js" => path,
                 _ => &url,
             };
             assert_eq!(imports[&format!("/assets{path}")], expected);
+            assert_eq!(imports[path], expected);
         } else {
             assert!(html.contains(&format!(r#"href="{url}""#)));
         }
@@ -613,6 +619,10 @@ async fn serves_javascript_modules_at_their_exact_paths() -> anyhow::Result<()> 
         (
             "/file-citations.js",
             include_bytes!("file-citations.js").as_slice(),
+        ),
+        (
+            "/file-preview.js",
+            include_bytes!("file-preview.js").as_slice(),
         ),
         ("/diff-patch.js", include_bytes!("patch-view.js").as_slice()),
         ("/patch-view.js", include_bytes!("patch-view.js").as_slice()),
