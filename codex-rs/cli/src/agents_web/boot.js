@@ -66,6 +66,53 @@ const ccxBoot = (() => {
     !params.has("linked") && !params.has("diff") && !params.has("file") &&
     params.getAll("thread").length === 1 && sessionIdPattern.test(thread ?? "") && thread.toLowerCase();
   const initialSearch = location.search;
+  const wantsPreview = !params.has("focusTurn");
+  let previewEvents, previewShown = false;
+  function sameVisit() {
+    return location.search === initialSearch && readToken(fragmentToken()) === initialToken;
+  }
+  function hidePreview() {
+    if (!previewShown) return;
+    const preview = document.getElementById("opening-message");
+    preview.textContent = "";
+    preview.hidden = true;
+    document.getElementById("conversation-empty").hidden = true;
+    document.getElementById("conversation").hidden = true;
+    document.getElementById("workspace").classList.remove("reading");
+    previewShown = false;
+  }
+  function clearPreview() {
+    hidePreview();
+    previewEvents?.abort();
+    previewEvents = undefined;
+  }
+  function watchPreview(message) {
+    previewEvents = new AbortController();
+    const { signal } = previewEvents;
+    function showPreview() {
+      if (!sameVisit() || pending?.readyState !== WebSocket.OPEN) return discard();
+      if (document.hidden) return hidePreview();
+      if (previewShown) return;
+      const preview = document.getElementById("opening-message");
+      if (!preview) return;
+      const label = document.getElementById("conversation-empty");
+      label.textContent = "Latest saved reply · Opening conversation…";
+      label.hidden = false;
+      preview.textContent = message;
+      preview.hidden = false;
+      document.getElementById("workspace").classList.add("reading");
+      document.getElementById("conversation").hidden = false;
+      previewShown = true;
+    }
+    // The parser can reach interactive before the module finishes downloading.
+    if (document.readyState === "loading")
+      document.addEventListener("readystatechange", showPreview, { once: true, signal });
+    document.addEventListener("visibilitychange", showPreview, { signal });
+    window.navigation.addEventListener("currententrychange", showPreview, { signal });
+    window.addEventListener("storage", showPreview, { signal });
+    pending.addEventListener("close", discard, { signal });
+    showPreview();
+  }
   function buffer({ data }) {
     // A stalled module download must not accumulate an open-ended broadcast stream.
     if (typeof data !== "string" || frames.length >= 64 || (frameSize += data.length) > 1024 * 1024) {
@@ -86,7 +133,7 @@ const ccxBoot = (() => {
           opening = direct;
           canResume = reply.result.webBootResume === true;
           pending.send(JSON.stringify({ id: handshake.openingId, method: "web/session/opening",
-            params: { threadId: direct, preview: !params.has("focusTurn") } }));
+            params: { threadId: direct, preview: wantsPreview } }));
         } else if (ordinaryCatalog && reply.result?.webCatalogBoot === true) {
           const sectionId = document.querySelector('meta[name="codex-pinned-section"]').content;
           const scope = { sourceKinds: ["interactive", "exec", "appServer", "subAgent"],
@@ -108,15 +155,22 @@ const ccxBoot = (() => {
         if ((msg.method === "account/updated" && msg.params?.reason !== "workspaceRoutingReady") ||
             (msg.params?.threadId === direct && ["thread/archived", "thread/deleted", "thread/closed"].includes(msg.method))) {
           if (resume) return discard();
+          clearPreview();
           opening = null;
-        } else if (canResume && !resume && msg.id === handshake.openingId && !msg.error && msg.result?.threadId === direct) {
-          if (location.search !== initialSearch || readToken(fragmentToken()) !== initialToken) return discard();
-          resume = direct;
-          pending.send(JSON.stringify({ method: "initialized" }));
-          pending.send(JSON.stringify({ id: handshake.resumeId, method: "thread/resume", params: {
-            threadId: direct, excludeTurns: true,
-            initialTurnsPage: { limit: 1, itemsView: "full", sortDirection: "desc", webToolOutput: true, webSavedImages: true },
-          } }));
+        } else if (msg.id === handshake.openingId && !msg.error && msg.result?.threadId === direct) {
+          if (!sameVisit()) return discard();
+          if (canResume && !resume) {
+            resume = direct;
+            pending.send(JSON.stringify({ method: "initialized" }));
+            pending.send(JSON.stringify({ id: handshake.resumeId, method: "thread/resume", params: {
+              threadId: direct, excludeTurns: true,
+              initialTurnsPage: { limit: 1, itemsView: "full", sortDirection: "desc", webToolOutput: true, webSavedImages: true },
+            } }));
+          }
+          // Early text needs notification of every same-document route change, including replaceState.
+          if (!previewEvents && wantsPreview && window.navigation &&
+              typeof msg.result.message === "string" && msg.result.message)
+            watchPreview(msg.result.message);
         }
       } catch { discard(); }
     }
@@ -131,6 +185,7 @@ const ccxBoot = (() => {
     }
   }
   function stopBuffering() {
+    clearPreview();
     pending?.removeEventListener("open", initialize);
     pending?.removeEventListener("message", buffer);
     pending = undefined;
@@ -161,8 +216,8 @@ const ccxBoot = (() => {
     launchToken() {
       const fragment = fragmentToken();
       if (fragment !== null) {
-        history.replaceState(history.state, "", location.pathname + location.search);
         try { sessionStorage.setItem("codex-web-token", fragment); } catch {}
+        history.replaceState(history.state, "", location.pathname + location.search);
       }
       const token = readToken(fragment);
       if (token !== initialToken) discard();
@@ -171,7 +226,7 @@ const ccxBoot = (() => {
     takeSocket(token) {
       const peer = pending;
       if (peer && peer.readyState < WebSocket.CLOSING && token === initialToken &&
-          (!resume || location.search === initialSearch))
+          (!opening || location.search === initialSearch))
         return peer;
       discard();
       return connect(token);
