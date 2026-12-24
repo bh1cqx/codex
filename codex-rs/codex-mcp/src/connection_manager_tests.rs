@@ -115,15 +115,6 @@ impl McpConnectionSet {
         prefix_mcp_tool_names: bool,
     ) -> Self {
         Self {
-            config: None,
-            network_policy_metadata: None,
-            servers: HashMap::new(),
-            event_stream_connection: None,
-            disabled_servers: Vec::new(),
-            required_servers: Vec::new(),
-            tool_plugin_context: Arc::new(ToolPluginContext::default()),
-            prefix_mcp_tool_names,
-            non_prefixed_mcp_tool_servers: Vec::new(),
             elicitation_requests: ElicitationRequestManager::new(
                 test_elicitation_config(
                     "server",
@@ -134,7 +125,7 @@ impl McpConnectionSet {
                 /*lifecycle*/ None,
                 ElicitationRequestRouter::default(),
             ),
-            trusted_access: None,
+            ..Self::empty(prefix_mcp_tool_names)
         }
     }
 
