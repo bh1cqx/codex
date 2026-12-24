@@ -54,8 +54,9 @@ async function check(browser, touch) {
     await expect(status).toBeVisible();
     const force = outline.getByRole("button", {name:"Force restart now"});
     await expect(force).toBeHidden();
-    peer.send(JSON.stringify({method:"web/daemon/drainState", params:{draining:true, drainId:"managed", canForce:true}}));
+    peer.send(JSON.stringify({method:"web/daemon/drainState", params:{draining:true, drainId:"managed", canForce:true, runningTurns:2}}));
     await expect(force).toBeEnabled();
+    await expect(outline.getByText("2 active turns", {exact:true})).toBeVisible();
     assert.equal(await page.evaluate(() => document.activeElement.id), focused);
     peer.send(JSON.stringify({method:"web/daemon/drainState", params:{draining:false, drainId:null, canForce:false}}));
     await expect(force).toBeHidden();
