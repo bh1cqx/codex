@@ -1,0 +1,64 @@
+const assert = require("node:assert/strict");
+const { chromium, expect, webkit } = require("playwright/test");
+const { fixture, origin } = require("./row-actions.browser.cjs");
+
+const id = "00000000-0000-4000-8000-000000000001";
+const saved = "A saved reply with literal <markup> and enough words to show a clipped excerpt. ".repeat(6);
+const other = "Reply from the live session";
+
+async function verify(browser, mode) {
+  const page = await browser.newPage();
+  let peer, resume, valid = true;
+  const row = { id, name: "Notebook", source: "cli", cwd: "/work", updatedAt: 1,
+    status: { type: "idle" }, historyMode: "legacy", canAcceptDirectInput: true };
+  const last = text => ({ id: "turn", status: "completed", items: [{ type: "agentMessage", id: "reply", text }] });
+  const turnPage = data => ({ data, nextCursor: null });
+  try {
+    await fixture([id], ({ peer: current, id: request, method, params }) => {
+      peer = current;
+      const send = result => peer.send(JSON.stringify({ id: request, result }));
+      if (method === "initialize") send({ userAgent: "fixture/0.177.4" });
+      else if (method === "thread/list") send(turnPage(valid && !params.sectionId && !params.sourceKinds?.length ? [row] : []));
+      else if (method === "thread/turns/list") send(turnPage(valid ? [last(saved)] : []));
+      else if (method === "thread/resume") resume = () => send({ thread: row, initialTurnsPage: turnPage([last(other)]) });
+      else return false;
+      return true;
+    })(page);
+    await page.goto(origin + "/#token=fixture");
+    const item = page.locator(`.session-row[data-thread-id="${id}"]`);
+    await expect(item).toContainText("A saved reply");
+    await item.press("Enter");
+    const preview = page.locator("#opening-message"), input = page.locator("#message");
+    await expect(preview).toBeVisible();
+    await expect(preview).toContainText("literal <markup>");
+    await expect(preview).toHaveText(/…$/);
+    await expect(preview.locator("*")).toHaveCount(0);
+    await input.fill("A draft while opening");
+    await expect(page.locator("#send")).toBeDisabled();
+    await expect.poll(() => Boolean(resume)).toBe(true);
+    if (mode !== "open") {
+      valid = false;
+      const method = mode === "logout" ? "account/updated" : "thread/" + mode;
+      peer.send(JSON.stringify({ method, params: mode === "logout" ? { reason: "logout" } : { threadId: id } }));
+      await expect(preview).toBeHidden();
+      await expect(preview).toHaveText("");
+      return;
+    }
+    resume();
+    await expect(page.locator("#messages")).toContainText(other);
+    await expect(preview).toHaveText("");
+    await expect(input).toHaveValue("A draft while opening");
+    await expect(page.locator("#send")).toBeEnabled();
+  } finally {
+    await page.close();
+  }
+}
+
+(async () => {
+  const browser = await (process.argv.includes("--webkit") ? webkit : chromium).launch();
+  try {
+    for (const mode of ["open", "reverted", "archived", "logout"]) await verify(browser, mode);
+  } finally {
+    await browser.close();
+  }
+})().catch(error => { console.error(error); process.exitCode = 1; });
