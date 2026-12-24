@@ -4806,17 +4806,6 @@ impl ThreadRequestProcessor {
         // Reserve one row so the overlay keeps the requested limit and the
         // durable next cursor still starts after the last returned stored turn.
         let page_size = thread_turns_page_size(params.limit);
-        if page_size == 1 {
-            // ThreadStore does not accept an empty page. Use its backwards cursor as
-            // the next cursor so the omitted durable row is returned next.
-            let mut page = self
-                .paginated_resume_initial_turns_page(thread_id, params, images)
-                .await?;
-            page.next_cursor = page.backwards_cursor.clone();
-            page.data.clear();
-            return Ok(page);
-        }
-
         let mut params = params.clone();
         params.limit = Some((page_size - 1) as u32);
         self.paginated_resume_initial_turns_page(thread_id, &params, images)
@@ -6118,7 +6107,7 @@ impl ThreadRequestProcessor {
                         if matches!(
                             params.sort_direction.unwrap_or(SortDirection::Desc),
                             SortDirection::Desc
-                        ) =>
+                        ) && thread_turns_page_size(params.limit) > 1 =>
                     {
                         Some(
                             self.paginated_resume_initial_turns_page_with_active_slot(
