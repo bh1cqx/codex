@@ -3,18 +3,15 @@ import { createHash } from "node:crypto";
 import test from "node:test";
 import {
   parseFilePosition,
-  parseTableCell,
   previewFormattedJson,
   previewColumnSpan,
   previewDelimitedTable,
   previewLanguage,
-  previewLineHash,
-  previewLineSpan,
   previewParent,
   validTextPage,
-  validTextPageCursor,
   verifiedPreviewLineSpan,
 } from "../../src/agents_web/file-preview.js";
+import { parseTableCell, previewLineHash, previewLineSpan, validTextPageCursor } from "../../src/agents_web/file-content.js";
 import { highlightToolText } from "../../src/agents_web/tool-syntax.js";
 
 test("workspace parents and file labels use the supplied lexical path", () => {
