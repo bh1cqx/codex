@@ -23328,8 +23328,9 @@ function render() {
   checkSearchOwner(calendarChanged);
   const id = state.selectedId;
   const preview = $("opening-message");
-  setText(preview, state.openingMessage || "");
-  preview.hidden = !state.openingMessage;
+  const openingMessage = state.openingMessage || (!pendingTurnLink && client.openingCatalogReply());
+  setText(preview, openingMessage || "");
+  preview.hidden = !openingMessage;
   const changedThread = renderedThread !== id;
   // A turn transition can resize both the header and the first-unread divider.
   const turnChangeAnchor =
@@ -23589,7 +23590,7 @@ function render() {
         ? "Opening side conversation…"
         : "Ask a question in this side conversation."
     : state.loadingThread
-      ? state.openingMessage ? "Latest saved reply · Opening conversation…" : "Opening conversation…"
+      ? openingMessage ? "Latest saved reply · Opening conversation…" : "Opening conversation…"
       : "No messages yet.";
   setText(empty, emptyMessage);
   if (!$("diff-panel").open) {
