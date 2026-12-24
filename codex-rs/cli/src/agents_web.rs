@@ -580,6 +580,7 @@ macro_rules! web_modules {
 
 web_modules! {
     "/file-citations.js" => "file-citations.js",
+    "/file-content.js" => "file-content.js",
     "/file-preview.js" => "file-preview.js",
     "/attachment-drafts.js" => "attachment-drafts.js",
     "/device-pins.js" => "device-pins.js",
@@ -625,13 +626,15 @@ static ASSET_MANIFEST: LazyLock<AssetManifest> = LazyLock::new(|| {
         let name = path.trim_start_matches('/');
         let url = format!("/assets/{:x}-{name}", Sha256::digest(body.as_bytes()));
         if path.ends_with(".js") {
-            // A tab can open its first terminal after the web server restarts.
+            // An open tab can request its first viewer or terminal after the gateway restarts.
             let target = match path {
+                "/file-preview.js" => path,
                 "/workspace-terminal.js" => "/assets/workspace-terminal.js",
                 "/xterm.js" | "/xterm-fit.js" | "/xterm-search.js" => path,
                 _ => &url,
             };
             imports.insert(format!("/assets{path}"), target.into());
+            imports.insert(path.to_owned(), target.into());
         }
         paths.insert(url.clone(), path);
         urls.insert(path, url);
@@ -741,6 +744,7 @@ static HTML_ASSETS: LazyLock<[StaticAsset; 4]> = LazyLock::new(|| {
             !matches!(
                 *path,
                 "/app.js"
+                    | "/file-preview.js"
                     | "/diff-panel.js"
                     | "/diff-patch.js"
                     | "/workspace-terminal.js"
@@ -780,8 +784,14 @@ static HTML_ASSETS: LazyLock<[StaticAsset; 4]> = LazyLock::new(|| {
     ]
     .map(|root| {
         let mut page = html.replacen("<html ", root, 1);
-        if root.contains("data-diff-window") {
-            let panel = &ASSET_MANIFEST.urls["/diff-panel.js"];
+        let panel = if root.contains("data-file-window") {
+            Some("/file-preview.js")
+        } else if root.contains("data-diff-window") {
+            Some(ASSET_MANIFEST.urls["/diff-panel.js"].as_str())
+        } else {
+            None
+        };
+        if let Some(panel) = panel {
             page = page.replace(
                 "</head>",
                 &format!(r#"<link rel="modulepreload" href="{panel}"></head>"#),
