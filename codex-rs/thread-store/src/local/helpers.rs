@@ -223,33 +223,45 @@ pub(super) async fn resolve_thread_section_metadata(
         .unwrap_or_default()
 }
 
+pub(super) fn needs_indexed_name(
+    history_mode: ThreadHistoryMode,
+    metadata: &ThreadMetadata,
+) -> bool {
+    history_mode == ThreadHistoryMode::Legacy
+        && (distinct_thread_metadata_title(metadata).is_none()
+            || has_guardian_default_title(metadata))
+}
+
 /// Enriches rollout listings and search results with names on a best-effort basis.
 pub(super) async fn resolve_thread_names(
     store: &LocalThreadStore,
     thread_history_modes: &HashMap<ThreadId, ThreadHistoryMode>,
 ) -> HashMap<ThreadId, String> {
+    let metadata = if let Some(db) = store.state_db().await {
+        let ids = thread_history_modes.keys().copied().collect::<Vec<_>>();
+        db.get_threads(&ids).await.unwrap_or_default()
+    } else {
+        HashMap::new()
+    };
     let legacy_thread_ids = thread_history_modes
         .iter()
-        .filter_map(|(&thread_id, &history_mode)| {
-            (history_mode == ThreadHistoryMode::Legacy).then_some(thread_id)
+        .filter_map(|(&id, &mode)| {
+            let needed = metadata
+                .get(&id)
+                .map_or(mode == ThreadHistoryMode::Legacy, |row| {
+                    needs_indexed_name(mode, row)
+                });
+            needed.then_some(id)
         })
-        .collect::<HashSet<_>>();
+        .collect();
     let mut names = find_thread_names_by_ids(store.config.codex_home.as_path(), &legacy_thread_ids)
         .await
         .unwrap_or_default();
-    if let Some(state_db_ctx) = store.state_db().await {
-        let thread_ids = thread_history_modes.keys().copied().collect::<Vec<_>>();
-        let Ok(metadata_by_id) = state_db_ctx.get_threads(&thread_ids).await else {
-            return names;
-        };
-        for (&thread_id, &history_mode) in thread_history_modes {
-            let Some(metadata) = metadata_by_id.get(&thread_id) else {
-                continue;
-            };
-            if let Some(name) = listed_thread_name(history_mode, metadata, names.remove(&thread_id))
-            {
-                names.insert(thread_id, name);
-            }
+    for (id, row) in metadata {
+        if let Some(&mode) = thread_history_modes.get(&id)
+            && let Some(name) = listed_thread_name(mode, &row, names.remove(&id))
+        {
+            names.insert(id, name);
         }
     }
     names
@@ -276,7 +288,7 @@ pub(super) fn listed_thread_name(
 ) -> Option<String> {
     match history_mode {
         ThreadHistoryMode::Legacy => {
-            let title = distinct_thread_metadata_title(metadata);
+            let title = distinct_thread_metadata_title(metadata).map(str::to_owned);
             if has_guardian_default_title(metadata) {
                 indexed_name.or(title)
             } else {
@@ -295,12 +307,12 @@ pub(super) fn has_guardian_default_title(metadata: &ThreadMetadata) -> bool {
             .is_ok_and(codex_state::is_guardian_review_source)
 }
 
-pub(super) fn distinct_thread_metadata_title(metadata: &ThreadMetadata) -> Option<String> {
+pub(super) fn distinct_thread_metadata_title(metadata: &ThreadMetadata) -> Option<&str> {
     let title = metadata.title.trim();
     if title.is_empty() || metadata.first_user_message.as_deref().map(str::trim) == Some(title) {
         None
     } else {
-        Some(title.to_string())
+        Some(title)
     }
 }
 
