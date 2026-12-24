@@ -19,7 +19,7 @@ use tokio::sync::watch;
 pub(crate) struct ThreadWatchManager {
     state: Arc<Mutex<ThreadWatchState>>,
     outgoing: Option<Arc<OutgoingMessageSender>>,
-    running_turn_count_tx: watch::Sender<usize>,
+    running_turn_counts_tx: watch::Sender<RunningTurnCounts>,
 }
 
 pub(crate) struct ThreadWatchActiveGuard {
@@ -71,20 +71,22 @@ impl Default for ThreadWatchManager {
 
 impl ThreadWatchManager {
     pub(crate) fn new() -> Self {
-        let (running_turn_count_tx, _running_turn_count_rx) = watch::channel(0);
+        let (running_turn_counts_tx, _running_turn_count_rx) =
+            watch::channel(RunningTurnCounts::default());
         Self {
             state: Arc::new(Mutex::new(ThreadWatchState::default())),
             outgoing: None,
-            running_turn_count_tx,
+            running_turn_counts_tx,
         }
     }
 
     pub(crate) fn new_with_outgoing(outgoing: Arc<OutgoingMessageSender>) -> Self {
-        let (running_turn_count_tx, _running_turn_count_rx) = watch::channel(0);
+        let (running_turn_counts_tx, _running_turn_count_rx) =
+            watch::channel(RunningTurnCounts::default());
         Self {
             state: Arc::new(Mutex::new(ThreadWatchState::default())),
             outgoing: Some(outgoing),
-            running_turn_count_tx,
+            running_turn_counts_tx,
         }
     }
 
@@ -140,8 +142,8 @@ impl ThreadWatchManager {
             .count()
     }
 
-    pub(crate) fn subscribe_running_turn_count(&self) -> watch::Receiver<usize> {
-        self.running_turn_count_tx.subscribe()
+    pub(crate) fn subscribe_running_turn_counts(&self) -> watch::Receiver<RunningTurnCounts> {
+        self.running_turn_counts_tx.subscribe()
     }
 
     pub(crate) async fn note_turn_started(&self, thread_id: &str) {
@@ -227,12 +229,12 @@ impl ThreadWatchManager {
         let notification = {
             let mut state = self.state.lock().await;
             let notification = mutate(&mut state);
-            let running_turn_count = state.running_turn_count;
-            self.running_turn_count_tx.send_if_modified(|current| {
-                if *current == running_turn_count {
+            let counts = state.running_turns;
+            self.running_turn_counts_tx.send_if_modified(|current| {
+                if *current == counts {
                     false
                 } else {
-                    *current = running_turn_count;
+                    *current = counts;
                     true
                 }
             });
@@ -300,11 +302,17 @@ pub(crate) fn resolve_thread_status(
     status
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct RunningTurnCounts {
+    pub(crate) total: usize,
+    pub(crate) waiting_for_user: usize,
+}
+
 #[derive(Default)]
 struct ThreadWatchState {
     runtime_by_thread_id: HashMap<String, RuntimeFacts>,
     status_watcher_by_thread_id: HashMap<String, watch::Sender<ThreadStatus>>,
-    running_turn_count: usize,
+    running_turns: RunningTurnCounts,
 }
 
 impl ThreadWatchState {
@@ -329,12 +337,9 @@ impl ThreadWatchState {
 
     fn remove_thread(&mut self, thread_id: &str) -> Option<ThreadStatusChangedNotification> {
         let previous_status = self.status_for(thread_id);
-        if self
-            .runtime_by_thread_id
-            .remove(thread_id)
-            .is_some_and(|runtime| runtime.running)
-        {
-            self.running_turn_count -= 1;
+        if let Some(runtime) = self.runtime_by_thread_id.remove(thread_id) {
+            self.running_turns.total -= usize::from(runtime.running);
+            self.running_turns.waiting_for_user -= usize::from(runtime.waiting_for_user());
         }
         if let Some(sender) = self.status_watcher_by_thread_id.remove(thread_id) {
             sender.send_replace(ThreadStatus::NotLoaded);
@@ -362,14 +367,12 @@ impl ThreadWatchState {
             .runtime_by_thread_id
             .entry(thread_id.to_string())
             .or_default();
-        let was_running = runtime.running;
+        self.running_turns.total -= usize::from(runtime.running);
+        self.running_turns.waiting_for_user -= usize::from(runtime.waiting_for_user());
         runtime.is_loaded = true;
         mutate(runtime);
-        match (was_running, runtime.running) {
-            (false, true) => self.running_turn_count += 1,
-            (true, false) => self.running_turn_count -= 1,
-            (false, false) | (true, true) => {}
-        }
+        self.running_turns.total += usize::from(runtime.running);
+        self.running_turns.waiting_for_user += usize::from(runtime.waiting_for_user());
         self.update_status_watcher_for_thread(thread_id);
         self.status_changed_notification(thread_id.to_string(), previous_status)
     }
@@ -436,6 +439,13 @@ struct RuntimeFacts {
     pending_permission_requests: u32,
     pending_user_input_requests: u32,
     has_system_error: bool,
+}
+
+impl RuntimeFacts {
+    fn waiting_for_user(&self) -> bool {
+        self.running
+            && (self.pending_permission_requests > 0 || self.pending_user_input_requests > 0)
+    }
 }
 
 fn loaded_thread_status(runtime: &RuntimeFacts) -> ThreadStatus {
@@ -706,36 +716,87 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn running_turn_watch_notifies_only_when_count_changes() {
+    async fn counts_running_turns_with_outstanding_user_requests_once_each() {
         let manager = ThreadWatchManager::new();
-        let mut count = manager.subscribe_running_turn_count();
+        let mut counts = manager.subscribe_running_turn_counts();
+        manager.upsert_thread(INTERACTIVE_THREAD_ID).await;
+        let approval = manager
+            .note_permission_requested(INTERACTIVE_THREAD_ID)
+            .await;
+        assert_eq!(counts.borrow().waiting_for_user, 0);
+
+        manager.note_turn_started(INTERACTIVE_THREAD_ID).await;
+        manager.note_turn_started(NON_INTERACTIVE_THREAD_ID).await;
+        let input = manager
+            .note_user_input_requested(INTERACTIVE_THREAD_ID)
+            .await;
+        assert_eq!(
+            *counts.borrow_and_update(),
+            RunningTurnCounts {
+                total: 2,
+                waiting_for_user: 1
+            }
+        );
+        let other = manager
+            .note_user_input_requested(NON_INTERACTIVE_THREAD_ID)
+            .await;
+        assert_eq!(counts.borrow().waiting_for_user, 2);
+
+        drop(approval);
+        drop(input);
+        timeout(
+            Duration::from_secs(1),
+            counts.wait_for(|c| c.waiting_for_user == 1),
+        )
+        .await
+        .expect("both request guards released")
+        .expect("watch open");
+        manager.remove_thread(NON_INTERACTIVE_THREAD_ID).await;
+        assert_eq!(
+            *counts.borrow(),
+            RunningTurnCounts {
+                total: 1,
+                waiting_for_user: 0
+            }
+        );
+        drop(other);
+        manager.note_turn_interrupted(INTERACTIVE_THREAD_ID).await;
+        assert_eq!(*counts.borrow(), RunningTurnCounts::default());
+    }
+
+    #[tokio::test]
+    async fn running_turn_watch_notifies_only_when_progress_changes() {
+        let manager = ThreadWatchManager::new();
+        let mut count = manager.subscribe_running_turn_counts();
 
         manager.upsert_thread(INTERACTIVE_THREAD_ID).await;
         manager.note_turn_started(INTERACTIVE_THREAD_ID).await;
         assert!(count.has_changed().expect("watch remains open"));
-        assert_eq!(*count.borrow_and_update(), 1);
+        assert_eq!(count.borrow_and_update().total, 1);
 
         manager.note_turn_started(INTERACTIVE_THREAD_ID).await;
         assert!(!count.has_changed().expect("watch remains open"));
 
         manager.note_turn_started(NON_INTERACTIVE_THREAD_ID).await;
         assert!(count.has_changed().expect("watch remains open"));
-        assert_eq!(*count.borrow_and_update(), 2);
+        assert_eq!(count.borrow_and_update().total, 2);
         assert_eq!(manager.running_turn_count().await, 2);
 
         let _permission_guard = manager
             .note_permission_requested(INTERACTIVE_THREAD_ID)
             .await;
-        assert!(!count.has_changed().expect("watch remains open"));
+        assert!(count.has_changed().expect("watch remains open"));
+        assert_eq!(count.borrow_and_update().waiting_for_user, 1);
+        assert_eq!(count.borrow().total, 2);
 
         manager.remove_thread(NON_INTERACTIVE_THREAD_ID).await;
         assert!(count.has_changed().expect("watch remains open"));
-        assert_eq!(*count.borrow_and_update(), 1);
+        assert_eq!(count.borrow_and_update().total, 1);
         assert_eq!(manager.running_turn_count().await, 1);
 
         manager.note_thread_shutdown(INTERACTIVE_THREAD_ID).await;
         assert!(count.has_changed().expect("watch remains open"));
-        assert_eq!(*count.borrow_and_update(), 0);
+        assert_eq!(count.borrow_and_update().total, 0);
     }
 
     #[tokio::test]

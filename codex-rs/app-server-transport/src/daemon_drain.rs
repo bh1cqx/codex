@@ -31,6 +31,9 @@ pub struct DrainState {
     pub running_turns: Option<usize>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub pending_requests: Option<usize>,
+    /// Running turns with at least one outstanding approval or user-input request.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub waiting_for_user: Option<usize>,
     /// Unix seconds when this daemon entered managed restart.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub started_at: Option<u64>,
@@ -58,7 +61,7 @@ impl Default for DrainControl {
 }
 
 impl DrainControl {
-    pub fn begin(&self, running_turns: usize, pending_requests: usize) {
+    pub fn begin(&self, running_turns: usize, pending_requests: usize, waiting_for_user: usize) {
         self.state.send_if_modified(|state| {
             if state.draining {
                 return false;
@@ -69,6 +72,7 @@ impl DrainControl {
                 can_force: true,
                 running_turns: Some(running_turns),
                 pending_requests: Some(pending_requests),
+                waiting_for_user: Some(waiting_for_user),
                 started_at: SystemTime::now()
                     .duration_since(UNIX_EPOCH)
                     .ok()
@@ -78,16 +82,23 @@ impl DrainControl {
         });
     }
 
-    pub fn set_progress(&self, running_turns: usize, pending_requests: usize) {
+    pub fn set_progress(
+        &self,
+        running_turns: usize,
+        pending_requests: usize,
+        waiting_for_user: usize,
+    ) {
         self.state.send_if_modified(|state| {
             if !state.draining
                 || (state.running_turns == Some(running_turns)
-                    && state.pending_requests == Some(pending_requests))
+                    && state.pending_requests == Some(pending_requests)
+                    && state.waiting_for_user == Some(waiting_for_user))
             {
                 return false;
             }
             state.running_turns = Some(running_turns);
             state.pending_requests = Some(pending_requests);
+            state.waiting_for_user = Some(waiting_for_user);
             true
         });
     }
@@ -113,6 +124,7 @@ impl DrainControl {
             if !progress {
                 current.running_turns = None;
                 current.pending_requests = None;
+                current.waiting_for_user = None;
                 current.started_at = None;
             }
             if sent != Some(current) {
