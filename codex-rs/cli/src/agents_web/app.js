@@ -381,6 +381,7 @@ const client = createAgentClient({
     return [...ids].filter(isCatalogDraft);
   },
   singleThreadId,
+  directThreadId: singleThreadId,
   filePreviewOnly,
   retrySessionWriter: !fileWindow && !diffWindow,
   beforeSavedHistoryReplaced() {
@@ -1305,7 +1306,7 @@ function updateUrl(id, replace = false, side = null, turn = null) {
 }
 let linkActivation = 0;
 let pendingLinkedTab, pendingSideRoute;
-function openThread(id, push = true, side = null, turn = null) {
+function openThread(id, push = true, side = null, turn = null, direct = false) {
   reconnectFilter = null;
   if (push) reloadedSelection = null;
   if (turn) cancelReadingPosition();
@@ -1352,7 +1353,7 @@ function openThread(id, push = true, side = null, turn = null) {
     return Promise.resolve();
   }
   if (!side || state?.mainId !== id || state.selectedId === side)
-    return client.openThread(id, side).catch(reportRouteError);
+    return client.openThread(id, side, direct).catch(reportRouteError);
 
   // Browser history can name the destination while its side membership is still being verified.
   const visit = linkActivation, previous = state.selectedId, account = state.catalogAccount;
@@ -1403,7 +1404,7 @@ async function followThreadLink(id, replace = false) {
     const route = await client.resolveThreadLink(id);
     if (!route || location.href !== from) return;
     if (replace) updateUrl(route.main, true, route.side);
-    openThread(route.main, !replace, route.side);
+    openThread(route.main, !replace, route.side, null, true);
   } catch (error) {
     if (location.href === from) showError(error);
   }
@@ -5443,7 +5444,7 @@ window.addEventListener("popstate", () => {
     id !== state?.mainId ||
     (params.get("side") ?? id) !== state?.selectedId
   )
-    openThread(id, false, params.get("side"));
+    openThread(id, false, params.get("side"), null, true);
   else if (
     leavingTurn &&
     !pendingTurnLink &&
@@ -23319,6 +23320,9 @@ function render() {
   const calendarChanged = !fileWindow && !diffWindow && syncCalendar();
   checkSearchOwner(calendarChanged);
   const id = state.selectedId;
+  const preview = $("opening-message");
+  setText(preview, state.openingMessage || "");
+  preview.hidden = !state.openingMessage;
   const changedThread = renderedThread !== id;
   // A turn transition can resize both the header and the first-unread divider.
   const turnChangeAnchor =
@@ -23615,7 +23619,7 @@ if (sessionWindow && !fileWindow && !singleThreadId) {
 } else if (ccxBoot.canConnect(token)) {
   syncFileRoute();
   if (launchThread && !sessionWindow && !launchLink)
-    openThread(launchThread, false, launchSide);
+    openThread(launchThread, false, launchSide, null, true);
   client.start();
 } else {
   $("connection-label").textContent = "Disconnected";
