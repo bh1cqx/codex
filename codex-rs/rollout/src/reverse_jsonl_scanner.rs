@@ -97,73 +97,54 @@ where
         loop {
             if self.chunk_position == 0 {
                 if self.next_chunk_end == 0 {
-                    if self.discarding_oversized_record {
-                        self.discarding_oversized_record = false;
-                        return Ok(None);
-                    }
-                    return Ok(self.finish_record(&decode));
+                    return Ok(None);
                 }
 
                 let read_size = usize::try_from(self.next_chunk_end.min(READ_CHUNK_SIZE as u64))
                     .map_err(io::Error::other)?;
-                self.next_chunk_end -= read_size as u64;
-                self.reader.seek(SeekFrom::Start(self.next_chunk_end))?;
+                let start = self.next_chunk_end - read_size as u64;
+                self.reader.seek(SeekFrom::Start(start))?;
                 self.reader.read_exact(&mut self.chunk[..read_size])?;
+                self.next_chunk_end = start;
                 self.chunk_position = read_size;
             }
 
             let chunk = &self.chunk[..self.chunk_position];
-            if let Some(newline_position) = memchr::memrchr(b'\n', chunk) {
-                let fragment = &chunk[newline_position + 1..];
-                if !self.discarding_oversized_record {
-                    if self.max_record_bytes.is_some_and(|max_record_bytes| {
-                        self.record_reversed.len().saturating_add(fragment.len()) > max_record_bytes
-                    }) {
-                        self.record_reversed.clear();
-                        self.discarding_oversized_record = true;
-                    } else {
-                        self.record_reversed.extend(fragment.iter().rev().copied());
-                    }
-                }
-                self.chunk_position = newline_position;
-                if self.discarding_oversized_record {
-                    self.discarding_oversized_record = false;
+            let newline = memchr::memrchr(b'\n', chunk);
+            let fragment = &chunk[newline.map_or(0, |pos| pos + 1)..];
+            self.chunk_position = newline.unwrap_or(0);
+            let complete = newline.is_some() || self.next_chunk_end == 0;
+
+            if self.discarding_oversized_record
+                || self.max_record_bytes.is_some_and(|limit| {
+                    self.record_reversed.len().saturating_add(fragment.len()) > limit
+                })
+            {
+                self.record_reversed.clear();
+                self.discarding_oversized_record = !complete;
+                continue;
+            }
+
+            // Borrow records whose boundaries are both known in this chunk.
+            let record = if complete && self.record_reversed.is_empty() {
+                fragment
+            } else {
+                self.record_reversed.extend(fragment.iter().rev().copied());
+                if !complete {
                     continue;
                 }
-                if let Some(outcome) = self.finish_record(&decode) {
-                    return Ok(Some(outcome));
-                }
-            } else {
-                if !self.discarding_oversized_record {
-                    if self.max_record_bytes.is_some_and(|max_record_bytes| {
-                        self.record_reversed.len().saturating_add(chunk.len()) > max_record_bytes
-                    }) {
-                        self.record_reversed.clear();
-                        self.discarding_oversized_record = true;
-                    } else {
-                        self.record_reversed.extend(chunk.iter().rev().copied());
-                    }
-                }
-                self.chunk_position = 0;
+                self.record_reversed.reverse();
+                &self.record_reversed
+            };
+            let result = (!record.iter().all(u8::is_ascii_whitespace)).then(|| decode(record));
+            self.record_reversed.clear();
+            if let Some(result) = result {
+                return Ok(Some(match result {
+                    Ok(value) => ScanOutcome::Parsed(value),
+                    Err(error) => ScanOutcome::Rejected(error),
+                }));
             }
         }
-    }
-
-    fn finish_record<T>(
-        &mut self,
-        decode: &impl Fn(&[u8]) -> serde_json::Result<T>,
-    ) -> Option<ScanOutcome<T>> {
-        self.record_reversed.reverse();
-        let outcome = if self.record_reversed.iter().all(u8::is_ascii_whitespace) {
-            None
-        } else {
-            Some(match decode(&self.record_reversed) {
-                Ok(value) => ScanOutcome::Parsed(value),
-                Err(error) => ScanOutcome::Rejected(error),
-            })
-        };
-        self.record_reversed.clear();
-        outcome
     }
 }
 
