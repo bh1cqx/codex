@@ -1089,7 +1089,7 @@ pub async fn run_main_with_transport_options(
         processor.remote_control_processor.daemon_settings_file = daemon_settings_file;
         let processor = Arc::new(processor);
         let mut thread_created_rx = processor.thread_created_receiver();
-        let mut running_turn_count_rx = processor.subscribe_running_assistant_turn_count();
+        let mut running_turn_counts_rx = processor.subscribe_running_assistant_turn_counts();
         let mut active_admissions_rx = processor.turn_admission.subscribe_active();
         let mut connections = HashMap::<ConnectionId, Arc<ConnectionSessionState>>::new();
         let mut connection_cleanup_tasks = ConnectionCleanupTasks::new();
@@ -1149,9 +1149,13 @@ pub async fn run_main_with_transport_options(
                 // Sample submissions first: one can publish a running turn before
                 // releasing its permit, and shutdown must observe that new turn.
                 let active_admissions = *active_admissions_rx.borrow_and_update();
-                let running_turn_count = *running_turn_count_rx.borrow_and_update();
+                let running_turns = *running_turn_counts_rx.borrow_and_update();
                 if managed_daemon && shutdown_state.requested() {
-                    drain_control.set_progress(running_turn_count, active_admissions);
+                    drain_control.set_progress(
+                        running_turns.total,
+                        active_admissions,
+                        running_turns.waiting_for_user,
+                    );
                 }
                 if let Some(deadline) = force_deadline
                     && ((snapshot_finished && queue_handoff_finished && active_admissions == 0)
@@ -1160,7 +1164,11 @@ pub async fn run_main_with_transport_options(
                     shutdown_state.forced = true;
                 }
                 let ready_to_exit = matches!(
-                    shutdown_state.update(running_turn_count, active_admissions, connections.len()),
+                    shutdown_state.update(
+                        running_turns.total,
+                        active_admissions,
+                        connections.len()
+                    ),
                     ShutdownAction::Finish
                 );
                 if ready_to_exit {
@@ -1214,13 +1222,13 @@ pub async fn run_main_with_transport_options(
                                 continue;
                             }
                         };
-                        let running_turn_count = *running_turn_count_rx.borrow();
+                        let running_turns = *running_turn_counts_rx.borrow();
                         if managed_daemon && !shutdown_state.requested() && matches!(signal, ShutdownSignal::Restart) {
-                            drain_control.begin(running_turn_count, active_admissions);
+                            drain_control.begin(running_turns.total, active_admissions, running_turns.waiting_for_user);
                         }
-                        shutdown_state.on_signal(signal, connections.len(), running_turn_count, &processor.turn_admission, managed_daemon);
+                        shutdown_state.on_signal(signal, connections.len(), running_turns.total, &processor.turn_admission, managed_daemon);
                     }
-                    changed = running_turn_count_rx.changed(), if shutdown_state.requested() => {
+                    changed = running_turn_counts_rx.changed(), if shutdown_state.requested() => {
                         if changed.is_err() {
                             warn!("running-turn watcher closed during graceful restart drain");
                         }
@@ -1243,9 +1251,9 @@ pub async fn run_main_with_transport_options(
                         match event {
                             TransportEvent::DaemonShutdown { restart } => {
                                 let signal = if restart { ShutdownSignal::Restart } else { ShutdownSignal::Forceable };
-                                let running_turn_count = *running_turn_count_rx.borrow();
-                                if managed_daemon && restart && !shutdown_state.requested() { drain_control.begin(running_turn_count, active_admissions); }
-                                shutdown_state.on_signal(signal, connections.len(), running_turn_count, &processor.turn_admission, managed_daemon);
+                                let running_turns = *running_turn_counts_rx.borrow();
+                                if managed_daemon && restart && !shutdown_state.requested() { drain_control.begin(running_turns.total, active_admissions, running_turns.waiting_for_user); }
+                                shutdown_state.on_signal(signal, connections.len(), running_turns.total, &processor.turn_admission, managed_daemon);
                             }
                             TransportEvent::ConnectionOpened {
                                 connection_id,

@@ -5197,7 +5197,7 @@ test("a daemon without negotiated controls can report a drain without offering f
   assert.equal(client.state.daemonDrain, null);
   await client.openThread(id);
   await assert.rejects(client.send("Keep this draft"), {code:-32600});
-  assert.deepEqual(client.state.daemonDrain, {id:null, canForce:false, runningTurns:null, startedAt:null, pendingRequests:null});
+  assert.deepEqual(client.state.daemonDrain, {id:null, canForce:false, runningTurns:null, startedAt:null, pendingRequests:null, waitingForUser:null});
   await client.forceDaemonRestart(client.state.daemonDrain);
   assert(!peer.messages.some(q => q.method === "web/daemon/forceRestart"));
 });
@@ -5217,18 +5217,22 @@ test("drain progress follows the observed peer without changing force or queue o
   }, {onDrainProgress:() => updates++});
   const first = client.state.daemonDrain;
   assert.equal(first.runningTurns, 3);
+  assert.equal(first.waitingForUser, null);
+  peer.notify(status, {...remote, waitingForUser:2});
+  assert.equal(first.waitingForUser, 2);
   assert.equal(first.startedAt, startedAt);
   const force = client.forceDaemonRestart(first);
   remote = {...remote, runningTurns:0, pendingRequests:2};
   peer.notify(status, remote);
   peer.notify(status, remote);
-  assert.equal(updates, 1);
+  assert.equal(updates, 2);
   assert.equal(client.state.daemonDrain, first);
   assert.equal(first.force, "sending");
   assert.equal(first.runningTurns, 0);
   assert.equal(first.pendingRequests, 2);
+  assert.equal(first.waitingForUser, null);
   peer.notify(status, {...remote, pendingRequests:1});
-  assert.equal(updates, 2);
+  assert.equal(updates, 3);
   assert.equal(first.pendingRequests, 1);
   assert(client.serverDraining);
   peer.respond(peer.messages.find(q => q.method === request), {accepted:true});
@@ -5250,13 +5254,16 @@ test("drain progress follows the observed peer without changing force or queue o
   assert.equal(second.runningTurns, null);
   assert.equal(second.startedAt, startedAt + 120);
   for (const bad of [-1, "3", 0.5, Number.MAX_SAFE_INTEGER + 1]) {
-    peers[1].notify(status, {...remote, runningTurns:bad, startedAt:bad, pendingRequests:bad});
+    peers[1].notify(status, {...remote, runningTurns:bad, startedAt:bad, pendingRequests:bad, waitingForUser:bad});
     assert.equal(second.runningTurns, null);
     assert.equal(second.startedAt, null);
     assert.equal(second.pendingRequests, null);
+    assert.equal(second.waitingForUser, null);
   }
+  peers[1].notify(status, {...remote, runningTurns:1, waitingForUser:2});
+  assert.equal(second.waitingForUser, null);
   peers[1].notify(status, {draining:true, canForce:true, runningTurns:2, startedAt});
-  assert.deepEqual(client.state.daemonDrain, {id:null, canForce:false, runningTurns:null, startedAt:null, pendingRequests:null});
+  assert.deepEqual(client.state.daemonDrain, {id:null, canForce:false, runningTurns:null, startedAt:null, pendingRequests:null, waitingForUser:null});
 });
 
 test("a dropped force reply stays unconfirmed until the reconnected peer reports its drain", async t => {
