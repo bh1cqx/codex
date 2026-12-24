@@ -763,9 +763,7 @@ pub(crate) async fn run_turn(
             /*input*/ None,
         )
         .await;
-        let recorded_input = turn_context
-            .extension_data
-            .get_or_init(RecordedTurnInput::default);
+        let recorded_input = RecordedTurnInput::mark(&sess, &turn_context);
         if turn_context.config.multi_agent_v2.disable_native_tools {
             turn_context.extension_data.remove::<PendingInputInFlight>();
         }
