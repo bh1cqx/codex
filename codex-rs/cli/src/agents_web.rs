@@ -5242,6 +5242,11 @@ fn browser_daemon_message<'a>(
         } else {
             result.remove("webSavedOpening");
         }
+        if tab.requested_saved_opening && tab.daemon_release >= Some((0, 178, 0, true)) {
+            result.insert("webBootResume".into(), true.into());
+        } else {
+            result.remove("webBootResume");
+        }
         if tab.requested_turn_location {
             result.insert("webTurnLocation".to_owned(), true.into());
         } else {
