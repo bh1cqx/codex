@@ -90,6 +90,7 @@ async function check(browser, touch) {
     await expect(page.locator("#daemon-drain")).toBeHidden();
     await open();
     const outline = page.getByRole("dialog", { name: "Turn outline" });
+    await expect(outline.getByRole("combobox", {name:"Turn outline", exact:true})).toBeFocused();
     const focused = await page.evaluate(() => document.activeElement.id);
     check(1);
     await until("web/restart/vote", 1);
