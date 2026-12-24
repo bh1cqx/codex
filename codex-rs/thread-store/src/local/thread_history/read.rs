@@ -234,6 +234,52 @@ pub(in crate::local) async fn list_turns(
 }
 
 impl LocalThreadStore {
+    /// Find the latest saved assistant text within the visible rollout ranges.
+    pub async fn latest_reply(&self, thread_id: ThreadId) -> ThreadStoreResult<Option<String>> {
+        self.with_history_recovery(|| self.load_latest_reply(thread_id))
+            .await
+    }
+
+    async fn load_latest_reply(&self, thread_id: ThreadId) -> ThreadStoreResult<Option<String>> {
+        prepare_paginated_read(self, thread_id, true, "thread/latestReply", true).await?;
+        let pool = self.thread_history_db().await?;
+        let mut lineage =
+            LineageWalk::for_history_page(self, thread_id).with_missing_history_replay();
+        let mut depth = 0;
+        while let Some((segment, _)) = lineage.at_depth(depth).await? {
+            let start = sqlite_integer(segment.start_ordinal(), "rollout ordinal")?;
+            let end = segment
+                .end_ordinal()
+                .map(|ord| sqlite_integer(ord, "rollout ordinal"))
+                .transpose()?
+                .unwrap_or(i64::MAX);
+            // Keep JSON string encoding through SQLite so embedded NULs survive.
+            let latest = sqlx::query_scalar::<_, String>(
+                r#"SELECT i.item_json -> '$.text'
+                   FROM thread_items i INDEXED BY idx_thread_items_message_page
+                   JOIN thread_turns t ON t.thread_id = i.thread_id AND t.turn_id = i.turn_id
+                   WHERE i.thread_id = ?1 AND i.rollout_ordinal >= ?2 AND i.rollout_ordinal < ?3
+                     AND t.rollout_ordinal >= ?2 AND t.rollout_ordinal < ?3
+                     AND i.item_type IN ('userMessage', 'agentMessage', '')
+                     AND (i.item_type = 'agentMessage' OR
+                          (i.item_type = '' AND json_extract(i.item_json, '$.type') = 'agentMessage'))
+                     AND (i.item_json -> '$.text') <> '""'
+                   ORDER BY i.rollout_ordinal DESC LIMIT 1"#,
+            )
+            .bind(segment.rollout_id().to_string())
+            .bind(start)
+            .bind(end)
+            .fetch_optional(pool).await?;
+            if let Some(json) = latest {
+                return serde_json::from_str(&json)
+                    .map(Some)
+                    .map_err(super::thread_history_error);
+            }
+            depth += 1;
+        }
+        Ok(None)
+    }
+
     /// Load the saved messages for a page of turn headers without hydrating attachment bodies.
     pub async fn read_turn_messages(
         &self,
