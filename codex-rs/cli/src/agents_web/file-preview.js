@@ -562,14 +562,15 @@ function jsonSearchTokens(text, scope) {
 function scopedSearchRanges(tokens, query, options, groupStarts) {
   const starts = [], ends = [];
   const search = compileLiteralSearch(query, options);
-  let resumeAt = 0;
+  let resumeAt = 0, boundary = -1;
   for (const token of tokens) {
     if (token.start < resumeAt) continue;
     search(token.text, (start, end) => {
       starts.push(token.start + start);
       ends.push(token.start + end);
       if (groupStarts) {
-        resumeAt = groupStarts[lowerBound(groupStarts, token.start + end)] ?? Infinity;
+        boundary = lowerBound(groupStarts, token.start + end, boundary + 1);
+        resumeAt = groupStarts[boundary] ?? Infinity;
         return false;
       }
     });
