@@ -13,9 +13,9 @@ use codex_protocol::error::Result as CodexResult;
 use codex_protocol::protocol::EnvironmentConfigState;
 use codex_protocol::protocol::TurnEnvironmentSelection;
 use std::sync::Arc;
-use std::sync::OnceLock;
 use std::sync::Weak;
 use tokio::sync::oneshot;
+use tokio::sync::watch;
 use tokio_util::sync::CancellationToken;
 
 /// Holds queue and goal idle hooks while the successor checks a saved turn.
@@ -23,8 +23,8 @@ pub struct PendingDaemonContinuation;
 
 /// The initial input and turn-start injections have entered the rollout writer.
 #[derive(Default)]
-pub(super) struct RecordedTurnInput {
-    pause: OnceLock<DaemonPause>,
+pub(crate) struct RecordedTurnInput {
+    pause: watch::Sender<Option<DaemonPause>>,
 }
 
 struct DaemonPause {
@@ -34,7 +34,7 @@ struct DaemonPause {
 
 impl CodexThread {
     /// Arms a pause after the daemon has saved this exact turn for its successor.
-    pub async fn pause_after_step_for_daemon_restart(
+    pub async fn request_pause_for_daemon_restart(
         self: &Arc<Self>,
         turn_id: &str,
         environment: TurnEnvironmentSelection,
@@ -43,24 +43,37 @@ impl CodexThread {
             .current_turn_extension_data::<RecordedTurnInput>(turn_id)
             .await
         {
-            let _ = recorded.pause.set(DaemonPause {
-                thread: Arc::downgrade(self),
-                environment,
+            recorded.pause.send_if_modified(|pause| {
+                if pause.is_some() {
+                    return false;
+                }
+                *pause = Some(DaemonPause {
+                    thread: Arc::downgrade(self),
+                    environment,
+                });
+                true
             });
         }
     }
 }
 
 impl RecordedTurnInput {
-    pub(super) async fn pause_if_requested(
+    pub(crate) async fn requested(&self) {
+        let mut pause = self.pause.subscribe();
+        let _ = pause.wait_for(Option::is_some).await;
+    }
+
+    pub(crate) async fn pause_if_requested(
         &self,
         context: &Arc<TurnContext>,
         cancellation: &CancellationToken,
     ) -> CodexResult<()> {
-        let Some(pause) = self.pause.get() else {
-            return Ok(());
-        };
-        let Some(thread) = pause.thread.upgrade() else {
+        let thread = self
+            .pause
+            .borrow()
+            .as_ref()
+            .and_then(|pause| pause.thread.upgrade());
+        let Some(thread) = thread else {
             return Ok(());
         };
         let (reply, result) = oneshot::channel();
@@ -96,7 +109,8 @@ impl RecordedTurnInput {
     }
 
     pub(super) fn matches_environment(&self, session: &Session) -> bool {
-        let Some(pause) = self.pause.get() else {
+        let pause = self.pause.borrow();
+        let Some(pause) = pause.as_ref() else {
             return false;
         };
         let environments = session.services.turn_environments.snapshot_now();
