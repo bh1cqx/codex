@@ -486,6 +486,12 @@ pub(super) fn opened(id: ThreadId, temporary: bool) -> Value {
     json!({"threadId":id,"storage":if temporary{"temporary"}else{"attached"}})
 }
 
+enum SideBoundary {
+    Found(String),
+    Inherited(HistoryPosition),
+    Missing,
+}
+
 pub(super) async fn checkpoint(
     home: &Path,
     path: &Path,
@@ -498,59 +504,69 @@ pub(super) async fn checkpoint(
     let mut prefix: Option<HistoryPosition> = None;
     let mut visited = HashSet::new();
     loop {
-        let mut reader = codex_rollout::open_rollout_line_reader(&path).await?;
-        let mut identified = false;
-        let mut policy = false;
-        let mut base = None;
-        let mut offset = 0;
-        while let Some(raw) = reader.next_line().await? {
-            offset += raw.len() as u64 + 1;
-            if prefix.is_some_and(|end| offset > end.end_byte_offset) {
-                break;
-            }
-            let line = codex_rollout::parse_rollout_line(&raw)?;
-            if prefix.is_some_and(|end| {
-                line.ordinal
-                    .is_none_or(|ordinal| ordinal >= end.end_ordinal_exclusive)
-            }) {
-                break;
-            }
-            match line.item {
-                RolloutItem::SessionMeta(meta) => {
-                    if meta.meta.id != child
-                        || !meta.meta.attached_thread
-                        || meta.meta.forked_from_id != Some(parent)
-                        || meta.meta.thread_source.as_ref().map(|s| s.as_str()) != Some(SOURCE)
-                    {
-                        return Ok(None);
-                    }
-                    identified = true;
-                    base = meta.meta.history_base;
+        let boundary = codex_rollout::read_rollout_records(&path, move |records| {
+            let mut identified = false;
+            let mut policy = false;
+            let mut base = None;
+            let mut offset = 0;
+            for record in records {
+                let raw = record?;
+                offset += raw.len() as u64;
+                if prefix.is_some_and(|end| offset > end.end_byte_offset) {
+                    break;
                 }
-                RolloutItem::ResponseItem(ResponseItemEnvelope {
-                    item: ResponseItem::Message { role, content, .. },
-                    ..
-                }) if identified => {
-                    let [ContentItem::InputText { text }] = content.as_slice() else {
-                        continue;
-                    };
-                    if role == "developer" {
-                        policy |= SideConversationPolicy::matches_text(text)
-                    }
-                    if policy && role == "user" && text.lines().next() == Some(SIDE_BOUNDARY_TITLE)
-                    {
-                        return Ok(Some(line.timestamp));
-                    }
+                let line = codex_rollout::parse_rollout_line_bytes(&raw)?;
+                if prefix.is_some_and(|end| {
+                    line.ordinal
+                        .is_none_or(|ordinal| ordinal >= end.end_ordinal_exclusive)
+                }) {
+                    break;
                 }
-                RolloutItem::EventMsg {
-                    event: EventMsg::TurnStarted(_),
-                    ..
-                } => break,
-                _ => {}
+                match line.item {
+                    RolloutItem::SessionMeta(meta) => {
+                        if meta.meta.id != child
+                            || !meta.meta.attached_thread
+                            || meta.meta.forked_from_id != Some(parent)
+                            || meta.meta.thread_source.as_ref().map(|s| s.as_str()) != Some(SOURCE)
+                        {
+                            return Ok(SideBoundary::Missing);
+                        }
+                        identified = true;
+                        base = meta.meta.history_base;
+                    }
+                    RolloutItem::ResponseItem(ResponseItemEnvelope {
+                        item: ResponseItem::Message { role, content, .. },
+                        ..
+                    }) if identified => {
+                        let [ContentItem::InputText { text }] = content.as_slice() else {
+                            continue;
+                        };
+                        if role == "developer" {
+                            policy |= SideConversationPolicy::matches_text(text)
+                        }
+                        if policy
+                            && role == "user"
+                            && text.lines().next() == Some(SIDE_BOUNDARY_TITLE)
+                        {
+                            return Ok(SideBoundary::Found(line.timestamp));
+                        }
+                    }
+                    RolloutItem::EventMsg {
+                        event: EventMsg::TurnStarted(_),
+                        ..
+                    } => break,
+                    _ => {}
+                }
             }
-        }
+            Ok(base.map_or(SideBoundary::Missing, SideBoundary::Inherited))
+        })
+        .await?;
+        let base = match boundary {
+            SideBoundary::Found(timestamp) => return Ok(Some(timestamp)),
+            SideBoundary::Inherited(base) => base,
+            SideBoundary::Missing => return Ok(None),
+        };
         // A reverted chat keeps its boundary in the retained prefix of an earlier child rollout.
-        let Some(base) = base else { return Ok(None) };
         if codex_rollout::rollout_id_from_path(&path) == Some(child)
             || base.thread_id == parent
             || !visited.insert(base.thread_id)
