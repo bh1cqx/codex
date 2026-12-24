@@ -102,7 +102,7 @@ impl TurnAdmission {
         self.permit(false)
     }
 
-    /// Queue persistence must finish before a graceful shutdown disconnects the request.
+    /// Queue mutations must finish before a graceful shutdown disconnects the request.
     pub(crate) fn admit_queue_write(&self) -> Result<TurnPermit, JSONRPCErrorError> {
         self.permit(true)
     }
