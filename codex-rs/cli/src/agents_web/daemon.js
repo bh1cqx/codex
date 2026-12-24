@@ -1817,7 +1817,11 @@ export function createAgentClient({
   let unavailableParent = null;
   let openingOrigin;
   let subscription = null;
-  let savedOpeningSupported = false, bootOpening, scopedDirect = directThreadId;
+  let savedOpeningSupported = false, bootOpening;
+  let scopedDirect = directThreadId, directAccount = null;
+  function checkingDirectSession(id) {
+    return Boolean(scopedDirect && id === scopedDirect && directAccount !== catalogAccount);
+  }
   let removed = null;
   let archivedRoot = null;
   const modelCatalogs = new Map();
@@ -8705,6 +8709,7 @@ export function createAgentClient({
         if (direct && !reopening) {
           const message = await savedRootOpening(id, peer, current);
           if (!current()) return;
+          directAccount = account;
           if (message) {
             state.openingMessage = message;
             changed();
@@ -9085,7 +9090,8 @@ export function createAgentClient({
     if (removed) return Promise.reject(new Error(state.sessionUnavailable));
     if (decisionCheck?.run) stopDecisionCheck();
     if (unreadCheck?.run) stopUnreadSearch();
-    scopedDirect = (id && !sideId && direct && !filePreviewOnly) ? id : null;
+    scopedDirect = id && !sideId && direct && !filePreviewOnly ? id : null;
+    directAccount = null;
     const previous =
       daemonVersion &&
       !daemonVersionAtLeast(daemonVersion, 168) &&
@@ -11493,6 +11499,10 @@ export function createAgentClient({
       return;
     }
     const id = p.threadId;
+    if (checkingDirectSession(id) &&
+        (method.startsWith("item/") || method.startsWith("turn/") || method.startsWith("hook/") ||
+         method === "thread/tokenUsage/updated" || method === "thread/settings/updated"))
+      return;
     if (method === "thread/closed" || method === "thread/unarchived" || method === "thread/deleted")
       attachedReadUntil.delete(id);
     if (method === "thread/started") attachedReadUntil.delete(p.thread?.id);
@@ -12122,6 +12132,7 @@ export function createAgentClient({
         (message.method !== ELICITATION_REQUEST ||
           supportedElicitation(message.params)) &&
         !state.sessionUnavailable &&
+        !checkingDirectSession(message.params.threadId) &&
         message.params.threadId === state.selectedId &&
         (state.selectedId === state.mainId ||
           state.thread?.id === state.selectedId)
@@ -12183,6 +12194,7 @@ export function createAgentClient({
   function disconnected(peer) {
     if (peer !== socket) return;
     state.openingMessage = null;
+    directAccount = null;
     bootOpening = null;
     daemonDrainSupported = false;
     const drain = state.daemonDrain;
