@@ -7112,7 +7112,7 @@ const groupNames = {
 const collapsedCatalogGroups = new Set();
 let catalogAgentTurns, catalogAgentItems = [], catalogAgentRevision = 0;
 function agentActivityRevision(turns) {
-  if (turns !== catalogAgentTurns) {
+  if (turns !== catalogAgentTurns && !continuedReply(catalogAgentTurns, turns)) {
     catalogAgentTurns = turns;
     const items = turns.flatMap(childItems);
     if (!sameRowVersion(items, catalogAgentItems)) catalogAgentRevision++;
@@ -8619,7 +8619,8 @@ function renderCatalog(calendarChanged = false) {
   const query = catalogQueryText().trim();
   const terminalScope = isTerminalFilter(filter);
   const terminalNumber = terminalScope ? exactTerminalNumber(query) : null;
-  catalogQueryInput.placeholder = terminalScope ? "Terminal name or #number" : "Search";
+  const searchHint = terminalScope ? "Terminal name or #number" : "Search";
+  if (catalogQueryInput.placeholder !== searchHint) catalogQueryInput.placeholder = searchHint;
   if (terminalNumber === null) catalogQueryInput.removeAttribute("aria-keyshortcuts");
   else catalogQueryInput.setAttribute("aria-keyshortcuts", "Enter Shift+Enter");
   catalogQueryInput.title = terminalScope
@@ -13547,7 +13548,7 @@ function renderChildAgents(reset) {
   const changed = reset || parent.id !== childSession;
   if (
     !changed &&
-    childTurns === state.turns &&
+    (childTurns === state.turns || continuedReply(childTurns, state.turns)) &&
     childThreads === state.threads &&
     renderedChildren === savedChildren &&
     childRowsRevision === savedChildren?.revision
@@ -14511,7 +14512,8 @@ function renderHistory(changedThread) {
       record.version = item;
       previousTurns = state.turns;
       syncReadingMarkers(pinPrompt);
-      finishHistoryScroll(anchor);
+      // The history resize observer follows the tail when the appended text changes its height.
+      if (!followingLatest) finishHistoryScroll(anchor);
       return;
     }
   }
@@ -17867,13 +17869,11 @@ function composerState() {
     (readOnly && !queueOnly) || !state.selectedId || (sideSelected() && !state.thread);
   messageBox.readOnly = draftScope.pending || sending.get(state.selectedId) === "retained";
   if (composerEdit && !composerEdit.available()) clearComposerEdit();
-  messageBox.placeholder = sideSelected()
-    ? "Message side conversation…"
-    : "Message Codex…";
-  messageBox.setAttribute(
-    "aria-label",
-    sideSelected() ? "Message side conversation" : "Message Codex",
-  );
+  const messageLabel = sideSelected() ? "Message side conversation" : "Message Codex";
+  if (messageBox.getAttribute("aria-label") !== messageLabel) {
+    messageBox.setAttribute("aria-label", messageLabel);
+    messageBox.placeholder = messageLabel + "…";
+  }
   $("parent-session").hidden = !readOnly || !client.sessionOrigin("parent");
   const reopen = $("reopen-session");
   reopen.hidden = !client.showingSavedHistory || queueOnly;
