@@ -6,6 +6,8 @@ use crate::client_common::SamplingEvent;
 use crate::client_common::SamplingOutput;
 use crate::client_common::sampling_output;
 use crate::hook_runtime::sampling::SamplingAttempt;
+use crate::session::daemon_recovery::RecordedTurnInput;
+use crate::session::turn_context::TurnContext;
 use codex_api::ApiError;
 use codex_hooks::ModelRequestHookEvent;
 use codex_protocol::error::CodexErr;
@@ -20,26 +22,22 @@ const MAX_BUFFERED_EVENTS: usize = 65_535;
 
 #[derive(Default)]
 pub(super) struct ResponseDelivery {
+    pub(super) restart_checkpoint: Option<(Arc<RecordedTurnInput>, Arc<TurnContext>)>,
     attempt: Option<SamplingAttempt>,
     held: Vec<ResponseEvent>,
     wait_for_output: bool,
     pub(super) settlement_started: Arc<AtomicBool>,
-    settlement: Option<(
-        Arc<crate::session::session::Session>,
-        Arc<crate::session::turn_context::TurnContext>,
-    )>,
+    settlement: Option<(Arc<crate::session::session::Session>, Arc<TurnContext>)>,
 }
 
 impl ResponseDelivery {
     pub(super) fn new(
         attempt: &mut Option<SamplingAttempt>,
-        settlement: Option<(
-            Arc<crate::session::session::Session>,
-            Arc<crate::session::turn_context::TurnContext>,
-        )>,
+        settlement: Option<(Arc<crate::session::session::Session>, Arc<TurnContext>)>,
         wait_for_output: bool,
     ) -> Self {
         Self {
+            restart_checkpoint: None,
             attempt: attempt.take(),
             held: Vec::new(),
             wait_for_output,

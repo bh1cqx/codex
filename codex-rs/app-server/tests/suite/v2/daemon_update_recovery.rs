@@ -877,6 +877,89 @@ async fn managed_restart_preserves_child_result_received_during_drain() -> Resul
     Ok(())
 }
 
+#[tokio::test]
+async fn managed_restart_recovers_a_turn_waiting_for_model_output() -> Result<()> {
+    use core_test_support::responses;
+
+    let home = TempDir::new()?;
+    let (_release, gate) = oneshot::channel();
+    let (mock, _) = start_streaming_sse_server(vec![
+        vec![
+            StreamingSseChunk {
+                gate: None,
+                body: responses::sse(vec![responses::ev_response_created("waiting")]),
+            },
+            stream_chunk(Some(gate), "Unreleased first response")?,
+        ],
+        vec![stream_chunk(None, "Continued response")?],
+    ])
+    .await;
+    create_config_toml(home.path(), mock.uri(), "never")?;
+    let socket = home.path().join("control/server.sock");
+    let mut server = spawn_server(home.path(), &socket)?;
+    let mut client = connect_default_daemon_client(&socket).await?;
+    let thread = start_thread(&mut client, 2, json!({})).await?.thread;
+    let turn = request(&mut client, 3, "turn/start", json!({
+        "threadId":thread.id, "input":[{"type":"text","text":"Carry this prompt through restart"}]
+    })).await?;
+    wait_for_requests(&mock, 1).await?;
+    request_restart(&server, &socket).await?;
+    wait_success(&mut server).await?;
+    assert_eq!(mock.requests().await.len(), 1);
+    let saved = daemon_recovery::read_snapshot(&daemon_recovery_file_path(home.path()))?;
+    assert_eq!(
+        saved.interrupted[&thread.id].turn_id,
+        turn["turn"]["id"].as_str().context("turn ID")?
+    );
+    drop(client);
+    let mut successor = spawn_server(home.path(), &socket)?;
+    wait_for_requests(&mock, 2).await?;
+    let resumed: serde_json::Value = serde_json::from_slice(&mock.requests().await[1])?;
+    assert!(
+        resumed["input"]
+            .to_string()
+            .contains("Carry this prompt through restart")
+    );
+    let mut client = connect_default_daemon_client(&socket).await?;
+    timeout(DEFAULT_READ_TIMEOUT, async {
+        loop {
+            let read = request(
+                &mut client,
+                2,
+                "thread/read",
+                json!({"threadId":thread.id,"includeTurns":true}),
+            )
+            .await?;
+            let turns = read["thread"]["turns"].as_array().context("turns")?;
+            if let [original, continued] = turns.as_slice()
+                && continued["status"] == "completed"
+            {
+                assert_eq!(original["id"], turn["turn"]["id"]);
+                assert_ne!(continued["id"], original["id"]);
+                assert!(
+                    original["items"]
+                        .to_string()
+                        .contains("Carry this prompt through restart")
+                );
+                let items = continued["items"].as_array().context("continued items")?;
+                assert!(items.iter().all(|item| item["type"] != "userMessage"));
+                assert!(
+                    continued["items"]
+                        .to_string()
+                        .contains("Continued response")
+                );
+                return anyhow::Ok(());
+            }
+            sleep(Duration::from_millis(25)).await;
+        }
+    })
+    .await??;
+    request_shutdown(&successor, &socket).await?;
+    wait_success(&mut successor).await?;
+    assert_eq!(mock.requests().await.len(), 2);
+    Ok(())
+}
+
 #[test_case::test_case(false; "final answer")]
 #[test_case::test_case(true; "user cancellation")]
 #[tokio::test]
@@ -885,8 +968,7 @@ async fn terminal_outcome_during_drain_supersedes_the_saved_continuation(
 ) -> Result<()> {
     let home = TempDir::new()?;
     let (release, gate) = oneshot::channel();
-    let (mock, _) =
-        start_streaming_sse_server(vec![vec![stream_chunk(Some(gate), "Work complete")?]]).await;
+    let (mock, _) = start_streaming_sse_server(vec![partial_reply(gate, "Work complete")]).await;
     create_config_toml(home.path(), mock.uri(), "never")?;
     let socket = home.path().join("control/server.sock");
     let mut first = spawn_server(home.path(), &socket)?;
@@ -901,7 +983,7 @@ async fn terminal_outcome_during_drain_supersedes_the_saved_continuation(
         }),
     )
     .await?;
-    wait_for_requests(&mock, 1).await?;
+    wait_for_partial_reply(&mut client).await?;
     request_restart(&first, &socket).await?;
     let snapshot = daemon_recovery_file_path(home.path());
     timeout(DEFAULT_READ_TIMEOUT, async {
@@ -1061,7 +1143,7 @@ async fn managed_drain_waits_for_the_tool_then_continues_before_queued_input(
         "yield_time_ms": 10_000
     });
     let (mock, _completions) = start_streaming_sse_server(vec![
-        vec![stream_chunk(Some(guard_gate), "Guard completed")?],
+        partial_reply(guard_gate, "Guard completed"),
         vec![StreamingSseChunk {
             gate: None,
             body: responses::sse(vec![
@@ -1100,7 +1182,7 @@ async fn managed_drain_waits_for_the_tool_then_continues_before_queued_input(
         .await?
         .thread;
     start_turn(&mut client, 11, &guard.id).await?;
-    wait_for_requests(&mock, 1).await?;
+    wait_for_partial_reply(&mut client).await?;
     let thread = start_thread(&mut client, 2, json!({"cwd":workspace.path()}))
         .await?
         .thread;
@@ -1623,6 +1705,41 @@ async fn managed_shutdown_records_interrupted_turn(outcome: &str) -> Result<()> 
         "{input}"
     );
     successor.kill().await?;
+    Ok(())
+}
+
+fn partial_reply(gate: oneshot::Receiver<()>, text: &str) -> Vec<StreamingSseChunk> {
+    use core_test_support::responses;
+    vec![
+        StreamingSseChunk {
+            gate: None,
+            body: responses::sse(vec![
+                responses::ev_response_created("in-progress"),
+                responses::ev_message_item_added("reply", ""),
+                responses::ev_output_text_delta(text),
+            ]),
+        },
+        StreamingSseChunk {
+            gate: Some(gate),
+            body: responses::sse(vec![
+                responses::ev_assistant_message("reply", text),
+                responses::ev_completed("in-progress"),
+            ]),
+        },
+    ]
+}
+
+async fn wait_for_partial_reply(client: &mut WebSocketStream<UnixStream>) -> Result<()> {
+    timeout(DEFAULT_READ_TIMEOUT, async {
+        loop {
+            if let JSONRPCMessage::Notification(note) = next_message(client).await?
+                && note.method == "item/agentMessage/delta"
+            {
+                return anyhow::Ok(());
+            }
+        }
+    })
+    .await??;
     Ok(())
 }
 
