@@ -23654,6 +23654,7 @@ function retryVisibleConnection() {
 }
 window.addEventListener("online", retryVisibleConnection);
 document.addEventListener("visibilitychange", () => {
+  client.syncWriterPolling();
   client.syncHostResourcePolling();
   resumeCalendar();
   if (!sessionWindow) {
