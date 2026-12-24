@@ -44,30 +44,56 @@ where
     T: Send + 'static,
     F: FnOnce(&mut dyn Iterator<Item = io::Result<String>>) -> io::Result<T> + Send + 'static,
 {
+    let (reader, metrics) = open_scan(path, max_bytes).await?;
+    scan_lines(reader.lines(), metrics, read).await
+}
+
+/// Reads decoded records with their newline delimiters intact, including an unfinished final line.
+pub async fn read_rollout_records<T, F>(path: &Path, read: F) -> io::Result<T>
+where
+    T: Send + 'static,
+    F: FnOnce(&mut dyn Iterator<Item = io::Result<Vec<u8>>>) -> io::Result<T> + Send + 'static,
+{
+    let (mut reader, metrics) = open_scan(path, None).await?;
+    let records = std::iter::from_fn(move || {
+        let mut record = Vec::new();
+        match reader.read_until(b'\n', &mut record) {
+            Ok(0) => None,
+            Ok(_) => Some(Ok(record)),
+            Err(err) => Some(Err(err)),
+        }
+    });
+    scan_lines(records, metrics, read).await
+}
+
+async fn open_scan(
+    path: &Path,
+    max_bytes: Option<usize>,
+) -> io::Result<(BlockingLineReader, ReadMetrics)> {
     let reader = open_line_reader(path, max_bytes).await?;
-    let lines: BlockingLineReader = match reader.inner {
+    let input: BlockingLineReader = match reader.inner {
         RolloutLineReaderInner::Plain(lines) => {
             // The fresh reader has no buffered data to preserve when converting the file.
             let file = lines.into_inner().into_inner().into_std().await;
-            io::BufReader::new(Box::new(file) as Box<dyn io::Read + Send>).lines()
+            io::BufReader::new(Box::new(file))
         }
-        RolloutLineReaderInner::Blocking(Some(lines)) => lines,
+        RolloutLineReaderInner::Blocking(Some(input)) => input,
         RolloutLineReaderInner::Blocking(None) => {
             return Err(io::Error::other("compressed rollout reader is busy"));
         }
     };
-    scan_lines(lines, reader.metrics, read).await
+    Ok((input, reader.metrics))
 }
 
 /// Runs a consumer over measured lines, retaining metrics if the caller drops the future.
-pub(super) async fn scan_lines<T, F>(
-    lines: BlockingLineReader,
+pub(super) async fn scan_lines<T, R, F>(
+    lines: impl Iterator<Item = io::Result<R>> + Send + 'static,
     metrics: ReadMetrics,
     scan: F,
 ) -> io::Result<T>
 where
     T: Send + 'static,
-    F: FnOnce(&mut dyn Iterator<Item = io::Result<String>>) -> io::Result<T> + Send + 'static,
+    F: FnOnce(&mut dyn Iterator<Item = io::Result<R>>) -> io::Result<T> + Send + 'static,
 {
     // Include the initial queue wait, as the per-line reader does, but exclude consumer work.
     let queued_at = Instant::now();
@@ -101,15 +127,15 @@ where
     result?
 }
 
-struct MeasuredLines<'a> {
-    lines: BlockingLineReader,
+struct MeasuredLines<'a, I> {
+    lines: I,
     metrics: &'a mut ReadMetrics,
     stop: tokio::sync::oneshot::Sender<()>,
     queue_duration: Duration,
 }
 
-impl Iterator for MeasuredLines<'_> {
-    type Item = io::Result<String>;
+impl<R, I: Iterator<Item = io::Result<R>>> Iterator for MeasuredLines<'_, I> {
+    type Item = io::Result<R>;
 
     fn next(&mut self) -> Option<Self::Item> {
         if self.stop.is_closed() {
