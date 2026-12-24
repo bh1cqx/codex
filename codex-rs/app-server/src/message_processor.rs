@@ -853,19 +853,30 @@ impl MessageProcessor {
         Arc::downgrade(&self.thread_processor.thread_manager)
     }
 
-    pub(crate) async fn daemon_recovery_snapshot(
+    pub(crate) async fn save_daemon_snapshot(
         &self,
-    ) -> codex_app_server_transport::daemon_recovery::RecoverySnapshot {
-        self.thread_processor.daemon_recovery_snapshot().await
-    }
-
-    pub(crate) async fn pause_saved_daemon_turns(
-        &self,
-        snapshot: codex_app_server_transport::daemon_recovery::RecoverySnapshot,
+        path: std::path::PathBuf,
+        cooperative: bool,
+        updates: Option<&mpsc::UnboundedSender<ThreadId>>,
+        candidates: Option<Vec<ThreadId>>,
     ) {
-        self.thread_processor
-            .pause_saved_daemon_turns(snapshot)
+        let initial = candidates.is_none();
+        let candidates = match candidates {
+            Some(ids) => ids,
+            None => self.thread_processor.thread_manager.list_thread_ids().await,
+        };
+        let saved = self
+            .thread_processor
+            .daemon_recovery_snapshot(candidates, updates, initial)
             .await;
+        if !initial && saved.interrupted.is_empty() {
+            return;
+        }
+        match crate::daemon_thread_recovery::snapshot(path, saved, initial).await {
+            Ok(saved) if cooperative => self.thread_processor.pause_saved_daemon_turns(saved).await,
+            Ok(_) => {}
+            Err(err) => tracing::warn!(%err, "failed to save threads during daemon shutdown"),
+        }
     }
 
     pub(crate) async fn legacy_drain_queue_ids(&self) -> Vec<(String, bool)> {
