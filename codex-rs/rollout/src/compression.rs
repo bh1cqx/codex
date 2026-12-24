@@ -1,5 +1,6 @@
 use std::fs::File;
 use std::io;
+use std::io::BufRead;
 use std::io::Read;
 use std::io::Write;
 use std::path::Path;
@@ -19,6 +20,7 @@ mod read_metrics;
 
 pub use blocking_reader::read_bounded_rollout_lines;
 pub use blocking_reader::read_rollout_lines;
+pub use blocking_reader::read_rollout_records;
 use error_metrics::FailureMetric;
 pub(crate) use path_metadata::existing_rollout_with_metadata_sync;
 use read_metrics::ReadFailureSource;
@@ -297,13 +299,14 @@ impl RolloutLineReader {
                         failure_source = ReadFailureSource::ReaderBusy;
                         return Err(io::Error::other("compressed rollout reader is busy"));
                     };
-                    let (line, reader) =
-                        tokio::task::spawn_blocking(move || (reader.next().transpose(), reader))
-                            .await
-                            .map_err(|err| {
-                                failure_source = ReadFailureSource::TaskJoin;
-                                io::Error::other(err)
-                            })?;
+                    let (line, reader) = tokio::task::spawn_blocking(move || {
+                        ((&mut reader).lines().next().transpose(), reader)
+                    })
+                    .await
+                    .map_err(|err| {
+                        failure_source = ReadFailureSource::TaskJoin;
+                        io::Error::other(err)
+                    })?;
                     *slot = Some(reader);
                     line
                 }
@@ -334,7 +337,7 @@ impl RolloutLineReader {
             }
             return Ok(None);
         };
-        blocking_reader::scan_lines(reader, self.metrics, move |lines| {
+        blocking_reader::scan_lines(reader.lines(), self.metrics, move |lines| {
             for line in lines {
                 if let Some(found) = find(&line?) {
                     return Ok(Some(found));
@@ -346,7 +349,7 @@ impl RolloutLineReader {
     }
 }
 
-type BlockingLineReader = std::io::Lines<std::io::BufReader<Box<dyn Read + Send>>>;
+type BlockingLineReader = std::io::BufReader<Box<dyn Read + Send>>;
 
 mod worker {
     use std::ffi::OsStr;
@@ -1375,7 +1378,6 @@ mod file_name {
 mod reader {
     use std::fs::File;
     use std::io;
-    use std::io::BufRead;
     use std::io::Read;
     use std::path::Path;
 
@@ -1425,7 +1427,7 @@ mod reader {
                 if let Some(max_bytes) = max_bytes {
                     source = Box::new(LimitedRead(source.take(max_bytes as u64)));
                 }
-                Ok::<_, io::Error>(io::BufReader::new(source).lines())
+                Ok::<_, io::Error>(io::BufReader::new(source))
             })
             .await
             .map_err(io::Error::other)
