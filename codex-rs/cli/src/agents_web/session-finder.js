@@ -97,6 +97,32 @@ export function installSessionFinder({
   const dialog = byId("navigator");
   const input = byId("navigator-search");
   const list = byId("navigator-list");
+  // Older open tabs install the stable finder URL without the dialog callbacks.
+  if (!canOpenFinder) {
+    canOpenFinder = mode => {
+      const catalog = mode === "sessions" || mode === "project" || mode === "groups";
+      return !document.querySelector("dialog[open]") && !(sessionWindow && catalog) &&
+        (catalog || Boolean(client.state.thread)) &&
+        (mode !== "recall" || client.state.thread.canAcceptDirectInput !== false);
+    };
+    labelFinder = (mode, scope, query, {linkScope, directory, turn}) => {
+      const titles = {
+        sessions: "Switch sessions", groups: "Jump to group", project: "Project sessions",
+        recall: "Recall a prompt", outline: "Turn outline", messages: "Search this conversation",
+        working: "Working sessions", attention: "Sessions needing you",
+      };
+      byId("navigator-title").textContent = linkScope
+        ? (pastedSessionLink(query)?.idsOnly ? "Choose a session by ID" : "Choose a linked session")
+        : directory ? "Search messages" : turn ? "Search this turn" : titles[mode === "sessions" && scope ? scope : mode];
+      const placeholders = {
+        groups: "Find a group", project: "Case-sensitive search", sessions: "Search titles, text, or status",
+        outline: "Filter turns", messages: "Search messages", recall: "Search this session’s prompts",
+      };
+      if (mode === "groups" || mode === "project") input.placeholder = placeholders[mode];
+      else input.placeholder = scope ? "Filter these sessions" : directory ? "Search saved messages" : placeholders[mode];
+    };
+  }
+  byId("close-navigator").onclick = () => dialog.close();
   const sortButton = byId("navigator-sort");
   const dateFilter = byId("navigator-date-filter"), dates = byId("navigator-dates");
   const since = byId("navigator-since"), before = byId("navigator-before");
@@ -3588,6 +3614,7 @@ export function installSessionFinder({
   });
   return {
     show,
+    showOpening: show,
     closeArchivePreview,
     refreshFinderDates,
     refreshGroupChoices() {
