@@ -16,6 +16,7 @@ struct AdmissionState {
     drain_queue_recovery: bool,
     paused: bool,
     active: usize,
+    queue_writes: usize,
 }
 
 #[derive(Clone, Debug)]
@@ -35,7 +36,10 @@ impl Default for TurnAdmission {
     }
 }
 
-pub(crate) struct TurnPermit(TurnAdmission);
+pub(crate) struct TurnPermit {
+    admission: TurnAdmission,
+    queue_write: bool,
+}
 pub(crate) struct TurnAdmissionPause(TurnAdmission);
 
 impl TurnAdmission {
@@ -96,6 +100,15 @@ impl TurnAdmission {
         self.active_tx.subscribe()
     }
 
+    /// After a drain closes runtime admission, only queue writes can raise the active count.
+    pub(crate) fn runtime_requests_finished(&self) -> bool {
+        let state = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        state.active == state.queue_writes
+    }
+
     // Admit and close take the same short lock. The permit keeps shutdown from
     // finishing while an earlier request is still preparing or submitting work.
     pub(crate) fn admit(&self) -> Result<TurnPermit, JSONRPCErrorError> {
@@ -127,8 +140,14 @@ impl TurnAdmission {
             ));
         }
         state.active += 1;
+        if queue_write {
+            state.queue_writes += 1;
+        }
         self.active_tx.send_replace(state.active);
-        Ok(TurnPermit(self.clone()))
+        Ok(TurnPermit {
+            admission: self.clone(),
+            queue_write,
+        })
     }
 }
 
@@ -161,12 +180,15 @@ impl TurnStartAdmission for TurnAdmission {
 impl Drop for TurnPermit {
     fn drop(&mut self) {
         let mut state = self
-            .0
+            .admission
             .state
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         state.active -= 1;
-        self.0.active_tx.send_replace(state.active);
+        if self.queue_write {
+            state.queue_writes -= 1;
+        }
+        self.admission.active_tx.send_replace(state.active);
     }
 }
 
