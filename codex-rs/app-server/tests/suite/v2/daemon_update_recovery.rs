@@ -1100,17 +1100,25 @@ async fn wait_for_path(path: &Path) -> Result<()> {
     .with_context(|| format!("waiting for {}", path.display()))
 }
 
+#[test_case::test_case(None; "response created")]
+#[test_case::test_case(Some(core_test_support::responses::ev_message_item_added("empty", "")); "empty assistant item")]
+#[test_case::test_case(Some(core_test_support::responses::ev_reasoning_item_added("empty", &[])); "empty reasoning item")]
 #[tokio::test]
-async fn managed_restart_recovers_a_turn_waiting_for_model_output() -> Result<()> {
+async fn managed_restart_recovers_a_turn_waiting_for_model_output(
+    item: Option<serde_json::Value>,
+) -> Result<()> {
     use core_test_support::responses;
 
     let home = TempDir::new()?;
     let (_release, gate) = oneshot::channel();
+    let expect_item_start = item.is_some();
+    let mut events = vec![responses::ev_response_created("waiting")];
+    events.extend(item);
     let (mock, _) = start_streaming_sse_server(vec![
         vec![
             StreamingSseChunk {
                 gate: None,
-                body: responses::sse(vec![responses::ev_response_created("waiting")]),
+                body: responses::sse(events),
             },
             stream_chunk(Some(gate), "Unreleased first response")?,
         ],
@@ -1125,7 +1133,11 @@ async fn managed_restart_recovers_a_turn_waiting_for_model_output() -> Result<()
     let turn = request(&mut client, 3, "turn/start", json!({
         "threadId":thread.id, "input":[{"type":"text","text":"Carry this prompt through restart"}]
     })).await?;
-    wait_for_requests(&mock, 1).await?;
+    if expect_item_start {
+        wait_for_item_start(&mut client, "empty").await?;
+    } else {
+        wait_for_requests(&mock, 1).await?;
+    }
     request_restart(&server, &socket).await?;
     wait_success(&mut server).await?;
     assert_eq!(mock.requests().await.len(), 1);
@@ -1159,6 +1171,13 @@ async fn managed_restart_recovers_a_turn_waiting_for_model_output() -> Result<()
             {
                 assert_eq!(original["id"], turn["turn"]["id"]);
                 assert_ne!(continued["id"], original["id"]);
+                assert!(
+                    original["items"]
+                        .as_array()
+                        .context("original items")?
+                        .iter()
+                        .all(|item| item["id"] != "empty")
+                );
                 assert!(
                     original["items"]
                         .to_string()
@@ -1225,20 +1244,7 @@ async fn managed_restart_completes_wait_before_recovering_the_turn(
     let mut client = connect_default_daemon_client(&socket).await?;
     let thread = start_thread(&mut client, 2, json!({})).await?.thread;
     start_turn(&mut client, 3, &thread.id).await?;
-    timeout(DEFAULT_READ_TIMEOUT, async {
-        loop {
-            if let JSONRPCMessage::Notification(note) = next_message(&mut client).await?
-                && note.method == "item/started"
-                && note
-                    .params
-                    .as_ref()
-                    .is_some_and(|params| params["item"]["id"] == "held-wait")
-            {
-                return anyhow::Ok(());
-            }
-        }
-    })
-    .await??;
+    wait_for_item_start(&mut client, "held-wait").await?;
     request_restart(&server, &socket).await?;
     wait_success(&mut server).await?;
     assert_eq!(mock.requests().await.len(), 1);
@@ -2034,6 +2040,21 @@ async fn wait_for_partial_reply(client: &mut WebSocketStream<UnixStream>) -> Res
         loop {
             if let JSONRPCMessage::Notification(note) = next_message(client).await?
                 && note.method == "item/agentMessage/delta"
+            {
+                return anyhow::Ok(());
+            }
+        }
+    })
+    .await??;
+    Ok(())
+}
+
+async fn wait_for_item_start(client: &mut WebSocketStream<UnixStream>, id: &str) -> Result<()> {
+    timeout(DEFAULT_READ_TIMEOUT, async {
+        loop {
+            if let JSONRPCMessage::Notification(note) = next_message(client).await?
+                && note.method == "item/started"
+                && note.params.as_ref().is_some_and(|p| p["item"]["id"] == id)
             {
                 return anyhow::Ok(());
             }
