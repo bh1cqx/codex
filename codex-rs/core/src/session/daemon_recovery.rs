@@ -68,6 +68,12 @@ impl CodexThread {
 }
 
 impl TurnContext {
+    pub(crate) fn daemon_pause_is_requested(&self) -> bool {
+        self.extension_data
+            .get::<RecordedTurnInput>()
+            .is_some_and(|recorded| recorded.pause.borrow().is_some())
+    }
+
     pub(crate) async fn daemon_pause_requested(&self) {
         match self.extension_data.get::<RecordedTurnInput>() {
             Some(recorded) => recorded.requested().await,
