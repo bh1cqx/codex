@@ -1154,6 +1154,7 @@ async fn relay(
     let mut goal_checks = tokio::task::JoinSet::new();
     let mut goal_change = None;
     let mut catalog_lookups = tokio::task::JoinSet::new();
+    let mut saved_openings = tokio::task::JoinSet::new();
     let mut occurrence_search: Option<catalog_membership::SearchLookup> = None;
     let mut project_lookup: Option<catalog_projects::Lookup> = None;
     let mut project_start: Option<catalog_projects::Start> = None;
@@ -1553,6 +1554,16 @@ async fn relay(
                             browser.send(BrowserMessage::text(rpc_error(Some(&id), -32000, "A recent side chat lookup is in progress."))).await?;
                         }
                     }
+                    Ok(Some(BrowserRequest::SavedOpening(id, thread, preview))) => {
+                        let socket = state.socket.clone();
+                        if saved_openings.len() < 4 {
+                            saved_openings.spawn(async move {
+                                (id, account_generation, catalog_membership::saved_opening(&socket, thread, preview).await)
+                            });
+                        } else {
+                            browser.send(BrowserMessage::text(rpc_error(Some(&id), -32000, "Session lookups are busy. Try again."))).await?;
+                        }
+                    }
                     Ok(Some(BrowserRequest::LinkedSide(id, parent, child, home, for_open))) => {
                         if side_lookups.is_empty() {
                             let socket = state.socket.clone();
@@ -1884,6 +1895,14 @@ async fn relay(
                     }
                     Err(_) => browser.send(BrowserMessage::text(rpc_error(Some(&lookup.id), -32000, "Could not check recent side chats."))).await?,
                 }
+            }
+            Some(done) = saved_openings.join_next(), if !saved_openings.is_empty() => {
+                let (id, account, result) = done?;
+                let message = match result {
+                    Ok(opening) if account == account_generation => json!({"id":id,"result":opening}).to_string(),
+                    _ => rpc_error(Some(&id), -32000, "Could not verify this saved session for the current account."),
+                };
+                browser.send(BrowserMessage::text(message)).await?;
             }
             Some(done) = side_lookups.join_next(), if !side_lookups.is_empty() => {
                 let (id, account, result) = done?;
@@ -2350,6 +2369,7 @@ enum BrowserRequest {
     ThreadContext(ContextRead),
     CatalogMark(CatalogMark),
     CatalogMembership(RequestId, Vec<ThreadId>),
+    SavedOpening(RequestId, ThreadId, bool),
     OccurrenceSearch(
         RequestId,
         catalog_membership::SearchScope,
@@ -3493,6 +3513,10 @@ fn client_message(
                 .params
                 .as_ref()
                 .is_some_and(|params| params["webItemTypes"] == true);
+            tab.requested_saved_opening = req
+                .params
+                .as_ref()
+                .is_some_and(|p| p["webSavedOpening"] == true);
             tab.requested_side_resume = req
                 .params
                 .as_ref()
@@ -3562,6 +3586,24 @@ fn client_message(
                 req.id.clone(),
                 scope,
                 home,
+            )));
+        }
+        JSONRPCMessage::Request(req) if req.method == "web/session/opening" => {
+            let parse = || {
+                let params = req.params.as_ref()?.as_object()?;
+                let text = params.get("threadId")?.as_str()?;
+                let id = ThreadId::from_string(text).ok()?;
+                let preview = params.get("preview")?.as_bool()?;
+                (params.len() == 2 && id.to_string() == text && tab.requested_saved_opening)
+                    .then_some((id, preview))
+            };
+            let (thread, preview) = parse().ok_or_else(|| {
+                rpc_error(Some(&req.id), -32602, "Choose a saved session to open.")
+            })?;
+            return Ok(Some(BrowserRequest::SavedOpening(
+                req.id.clone(),
+                thread,
+                preview,
             )));
         }
         JSONRPCMessage::Request(req) if req.method == "web/catalog/linkedSide" => {
@@ -4177,6 +4219,7 @@ struct BrowserTab {
     requested_turn_location: bool,
     requested_side_link_open: bool,
     requested_side_resume: bool,
+    requested_saved_opening: bool,
     requested_archive_preview: bool,
     requested_model_launch: bool,
     default_ticket: Option<model_defaults::Ticket>,
@@ -5169,6 +5212,13 @@ fn browser_daemon_message<'a>(
             result.insert("webSideLinkOpen".into(), true.into());
         } else {
             result.remove("webSideLinkOpen");
+        }
+        if tab.requested_saved_opening
+            && tab.account_lookup != catalog_membership::AccountLookup::Unavailable
+        {
+            result.insert("webSavedOpening".to_owned(), true.into());
+        } else {
+            result.remove("webSavedOpening");
         }
         if tab.requested_turn_location {
             result.insert("webTurnLocation".to_owned(), true.into());
