@@ -319,37 +319,47 @@ async fn resume_metadata(
         #[serde(borrow)]
         payload: &'a serde_json::value::RawValue,
     }
-    codex_rollout::read_rollout_lines(path, move |lines| {
+    codex_rollout::read_rollout_records(path, move |lines| {
         let mut header = None;
         let mut owned_settings = None;
         let mut latest_context = None;
         let mut uncertain_owner = false;
         for line in lines {
             let line = line?;
-            if line.trim().is_empty() {
+            if line.iter().all(u8::is_ascii_whitespace) {
                 continue;
             }
-            let envelope: LineType<'_> = serde_json::from_str(&line)?;
+            let envelope: LineType<'_> = match serde_json::from_slice(&line) {
+                Ok(value) => value,
+                Err(err) if err.is_eof() && !line.ends_with(b"\n") => return Err(err.into()),
+                Err(_) => return Ok(None),
+            };
             match envelope.kind {
                 "session_meta" if header.is_none() => {
-                    let meta: codex_protocol::protocol::SessionMetaLine =
-                        serde_json::from_str(envelope.payload.get())?;
+                    let Ok(meta) = serde_json::from_str::<codex_protocol::protocol::SessionMetaLine>(envelope.payload.get()) else {
+                        return Ok(None);
+                    };
                     if meta.meta.id != id {
                         return Ok(None);
                     }
                     header = Some(codex_rollout::RolloutItem::SessionMeta(Box::new(meta)));
                 }
                 "turn_context" => {
-                    latest_context = Some(codex_rollout::RolloutItem::TurnContext(
-                        serde_json::from_str(envelope.payload.get())?,
-                    ));
+                    let Ok(context) = serde_json::from_str(envelope.payload.get()) else {
+                        return Ok(None);
+                    };
+                    latest_context = Some(codex_rollout::RolloutItem::TurnContext(context));
                 }
-                "event_msg"
-                    if serde_json::from_str::<Kind<'_>>(envelope.payload.get())?.kind
-                        == "thread_settings_applied" =>
-                {
-                    let event: codex_protocol::protocol::EventMsg =
-                        serde_json::from_str(envelope.payload.get())?;
+                "event_msg" => {
+                    let Ok(kind) = serde_json::from_str::<Kind<'_>>(envelope.payload.get()) else {
+                        return Ok(None);
+                    };
+                    if kind.kind != "thread_settings_applied" {
+                        continue;
+                    }
+                    let Ok(event) = serde_json::from_str::<codex_protocol::protocol::EventMsg>(envelope.payload.get()) else {
+                        return Ok(None);
+                    };
                     if let codex_protocol::protocol::EventMsg::ThreadSettingsApplied(event) = &event
                     {
                         uncertain_owner = event.thread_id != Some(id);
@@ -383,4 +393,37 @@ async fn resume_metadata(
         })))
     })
     .await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn retry_only_incomplete_records_and_io_errors() -> std::io::Result<()> {
+        let home = tempfile::tempdir()?;
+        let file = home.path().join("rollout.jsonl");
+        let id = ThreadId::new();
+        assert!(resume_metadata(&file, id).await.is_err());
+        for sealed in [
+            b"{\n".as_slice(),
+            b"{\n{}\n",
+            b"bad",
+            b"{\"type\":\"session_meta\",\"payload\":{}}\n",
+            b"{\"type\":\"event_msg\",\"payload\":{}}\n",
+            b"{\"type\":\"turn_context\",\"payload\":{}}\n",
+            b"\xff\n",
+        ] {
+            std::fs::write(&file, sealed)?;
+            assert!(resume_metadata(&file, id).await?.is_none(), "{sealed:?}");
+        }
+        for tail in [b"{".as_slice(), b"{\"type\":\"turn_co"] {
+            std::fs::write(&file, tail)?;
+            assert_eq!(
+                resume_metadata(&file, id).await.unwrap_err().kind(),
+                std::io::ErrorKind::UnexpectedEof
+            );
+        }
+        Ok(())
+    }
 }
