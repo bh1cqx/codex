@@ -316,13 +316,19 @@ async function verify(browser, width, capture = async () => {}) {
       await gate.promise;
       await route.fallback();
     });
+    const publicLink = transcript.getByRole("link", { name: "public guide" });
+    await publicLink.focus();
+    assert.equal(await page.locator('link[rel="modulepreload"][href="/file-preview.js"]').count(), 0);
     if (mobile) {
       await open(local);
       await viewerHeld;
       await page.goBack();
     } else {
-      await local.press("Shift+F10");
+      await local.hover();
       await viewerHeld;
+      await unchanged.hover();
+      await local.press("Shift+F10");
+      assert.equal(await page.locator('link[rel="modulepreload"][href="/file-preview.js"]').count(), 1);
       await local.press("Escape");
     }
     gate.resolve();
