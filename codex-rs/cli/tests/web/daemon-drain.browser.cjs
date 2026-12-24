@@ -69,7 +69,10 @@ async function check(browser, popout) {
     await expect(progress).toHaveText("2 active turns · Less than 1 min elapsed");
     await page.clock.fastForward(4 * 60_000);
     await expect(progress).toHaveText("2 active turns · 4 min elapsed");
-    current = {...current, runningTurns:1};
+    current = {...current, waitingForUser:1};
+    publish();
+    await expect(progress).toHaveText("2 active turns · 1 awaiting approval or input · 4 min elapsed");
+    current = {...current, runningTurns:1, waitingForUser:null};
     publish();
     await expect(progress).toHaveText("1 active turn · 4 min elapsed");
     current = {...current, runningTurns:0};

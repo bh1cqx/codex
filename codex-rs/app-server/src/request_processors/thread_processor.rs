@@ -5072,8 +5072,10 @@ impl ThreadRequestProcessor {
         }
     }
 
-    pub(crate) fn subscribe_running_assistant_turn_count(&self) -> watch::Receiver<usize> {
-        self.thread_watch_manager.subscribe_running_turn_count()
+    pub(crate) fn subscribe_running_assistant_turn_counts(
+        &self,
+    ) -> watch::Receiver<crate::thread_status::RunningTurnCounts> {
+        self.thread_watch_manager.subscribe_running_turn_counts()
     }
 
     pub(crate) async fn try_attach_thread_listener(
