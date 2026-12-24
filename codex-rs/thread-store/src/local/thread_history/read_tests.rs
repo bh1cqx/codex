@@ -123,6 +123,10 @@ async fn message_turns_keep_visible_fork_items_and_skip_tool_bodies() {
             .bind(kind).bind(value.to_string()).bind(owner.to_string()).bind(id).execute(db).await.unwrap();
     }
 
+    assert_eq!(
+        store.latest_reply(child).await.unwrap().as_deref(),
+        Some("newest reply")
+    );
     let headers = store
         .list_turns(turn_params(
             child,
@@ -191,6 +195,16 @@ async fn message_turns_keep_visible_fork_items_and_skip_tool_bodies() {
             .is_err()
     );
     assert!(invalid_page.iter().all(|turn| turn.items.is_empty()));
+
+    for (owner, id, next) in [
+        (child, "last", Some("continued")),
+        (child, "reply", Some("inherited")),
+        (parent, "reply", None),
+    ] {
+        sqlx::query("UPDATE thread_items SET item_json = json_set(item_json, '$.text', '') WHERE thread_id = ? AND item_id = ?")
+            .bind(owner.to_string()).bind(id).execute(db).await.unwrap();
+        assert_eq!(store.latest_reply(child).await.unwrap().as_deref(), next);
+    }
 }
 
 async fn assert_history_head_matches_pages(
