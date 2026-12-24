@@ -8,12 +8,14 @@ use super::TurnContext;
 use crate::CodexThread;
 use crate::state::RunningTurn;
 use crate::state::TurnKind;
+use codex_protocol::ThreadId;
 use codex_protocol::error::CodexErr;
 use codex_protocol::error::Result as CodexResult;
 use codex_protocol::protocol::EnvironmentConfigState;
 use codex_protocol::protocol::TurnEnvironmentSelection;
 use std::sync::Arc;
 use std::sync::Weak;
+use tokio::sync::mpsc;
 use tokio::sync::oneshot;
 use tokio::sync::watch;
 use tokio_util::sync::CancellationToken;
@@ -32,7 +34,15 @@ struct DaemonPause {
     environment: TurnEnvironmentSelection,
 }
 
+struct DaemonCheckpointObserver(mpsc::UnboundedSender<ThreadId>);
+
 impl CodexThread {
+    /// Subscribe before inspecting the turn so a concurrently recorded input cannot be missed.
+    pub fn watch_daemon_checkpoint(&self, observer: mpsc::UnboundedSender<ThreadId>) {
+        self.thread_extension_data()
+            .insert(DaemonCheckpointObserver(observer));
+    }
+
     /// Arms a pause after the daemon has saved this exact turn for its successor.
     pub async fn request_pause_for_daemon_restart(
         self: &Arc<Self>,
@@ -67,6 +77,19 @@ impl TurnContext {
 }
 
 impl RecordedTurnInput {
+    pub(super) fn mark(session: &Session, turn: &TurnContext) -> Arc<Self> {
+        turn.extension_data.get_or_init(|| {
+            if let Some(observer) = session
+                .services
+                .thread_extension_data
+                .get::<DaemonCheckpointObserver>()
+            {
+                let _ = observer.0.send(session.thread_id());
+            }
+            Self::default()
+        })
+    }
+
     pub(crate) async fn requested(&self) {
         let mut pause = self.pause.subscribe();
         let _ = pause.wait_for(Option::is_some).await;

@@ -10,14 +10,24 @@ use codex_app_server_transport::daemon_recovery;
 pub(crate) async fn snapshot(
     path: PathBuf,
     saved: daemon_recovery::RecoverySnapshot,
+    initial: bool,
 ) -> io::Result<daemon_recovery::RecoverySnapshot> {
     // A forced exit must not wait for file I/O in Tokio's blocking pool.
     let (result_tx, result_rx) = tokio::sync::oneshot::channel();
     std::thread::Builder::new()
         .name("daemon-snapshot".into())
         .spawn(move || {
-            let result = daemon_recovery::write_snapshot(&path, &saved);
-            if result.is_err()
+            let result = if initial {
+                daemon_recovery::write_snapshot(&path, &saved)
+            } else {
+                daemon_recovery::read_snapshot(&path).and_then(|mut previous| {
+                    previous.loaded.extend(saved.loaded.iter().cloned());
+                    previous.interrupted.extend(saved.interrupted.clone());
+                    daemon_recovery::write_snapshot(&path, &previous)
+                })
+            };
+            if initial
+                && result.is_err()
                 && let Err(err) = std::fs::remove_file(&path)
                 && err.kind() != io::ErrorKind::NotFound
             {

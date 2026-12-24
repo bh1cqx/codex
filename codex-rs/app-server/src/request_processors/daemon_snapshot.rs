@@ -12,6 +12,7 @@ use codex_rollout::ResumedHistory;
 use codex_thread_store::LocalHistoryAccount;
 use codex_thread_store::PersistContext;
 use codex_thread_store::ReadThreadParams;
+use tokio::sync::mpsc;
 use tracing::warn;
 
 pub(super) struct SavedDaemonTurn {
@@ -231,9 +232,14 @@ impl ThreadRequestProcessor {
         clippy::await_holding_invalid_type,
         reason = "snapshot selection must be serialized against pending unloads"
     )]
-    pub(crate) async fn daemon_recovery_snapshot(&self) -> RecoverySnapshot {
+    pub(crate) async fn daemon_recovery_snapshot(
+        &self,
+        candidates: Vec<ThreadId>,
+        observer: Option<&mpsc::UnboundedSender<ThreadId>>,
+        initial: bool,
+    ) -> RecoverySnapshot {
         let mut snapshot = RecoverySnapshot::default();
-        for thread_id in self.thread_manager.list_thread_ids().await {
+        for thread_id in candidates {
             let pending_unloads = self.pending_thread_unloads.lock().await;
             if pending_unloads.contains_key(&thread_id) {
                 continue;
@@ -246,7 +252,13 @@ impl ThreadRequestProcessor {
                 && config.parent_thread_id.is_none()
                 && !config.session_source.is_non_root_agent()
             {
+                if let Some(observer) = observer {
+                    thread.watch_daemon_checkpoint(observer.clone());
+                }
                 let interrupted = thread.interrupted_turn().await;
+                if !initial && interrupted.is_none() {
+                    continue;
+                }
                 if let Err(err) = self
                     .thread_store
                     .persist_thread(thread_id, PersistContext::Standard)
