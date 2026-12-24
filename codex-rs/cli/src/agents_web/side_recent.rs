@@ -209,9 +209,19 @@ async fn legacy_parents(
     Ok(parents.keys().copied().collect())
 }
 
-fn list_params(relation: Value, since: i64) -> Value {
-    json!({"attachedToThreadId":relation,"currentAccountOnly":true,"archived":false,"modelProviders":[],
-           "useStateDbOnly":true,"sortKey":"updated_at","sortDirection":"desc","updatedSince":since,"limit":MAX_IDS})
+fn list_params(parents: &[ThreadId], batched: bool, since: i64, cursor: Option<&str>) -> Value {
+    // One extra row can establish that the next update is older than the cutoff.
+    let limit = if cursor.is_some() {
+        MAX_IDS
+    } else {
+        (parents.len() * (PER_PARENT + 1)).min(MAX_IDS)
+    };
+    let mut params = json!({"attachedToThreadId":relation(parents, batched),"currentAccountOnly":true,"archived":false,"modelProviders":[],
+           "useStateDbOnly":true,"sortKey":"updated_at","sortDirection":"desc","updatedSince":since,"limit":limit});
+    if let Some(cursor) = cursor {
+        params["cursor"] = json!(cursor);
+    }
+    params
 }
 
 fn relation(parents: &[ThreadId], batched: bool) -> Value {
@@ -311,7 +321,7 @@ async fn saved_recent(
     let all: Vec<_> = owners.keys().copied().collect();
     let batched = all.len() > 1;
     let first = peer
-        .call("thread/list", list_params(relation(&all, batched), since))
+        .call("thread/list", list_params(&all, batched, since, None))
         .await;
     let (batched, groups, mut initial) = match first {
         Ok(page) => (batched, vec![all], Some(page)),
@@ -353,7 +363,7 @@ async fn saved_recent(
         let mut page = match initial.take() {
             Some(page) => page,
             None => {
-                peer.call("thread/list", list_params(scope.clone(), since))
+                peer.call("thread/list", list_params(&group, batched, since, None))
                     .await?
             }
         };
@@ -412,18 +422,20 @@ async fn saved_recent(
             if group.is_empty() {
                 break;
             }
-            let mut params = list_params(relation(&group, batched), since);
-            if group.len() == before {
+            let cursor = if group.len() == before {
                 ensure!(
                     cursors.insert(next.to_owned()),
                     "Repeated recent side chat cursor"
                 );
-                params["cursor"] = json!(next);
+                Some(next)
             } else {
-                // A busy owner can fill many pages. Seek again for the owners still missing links.
+                // Seek again for the owners still missing links.
                 cursors.clear();
-            }
-            page = peer.call("thread/list", params).await?;
+                None
+            };
+            page = peer
+                .call("thread/list", list_params(&group, batched, since, cursor))
+                .await?;
         }
     }
     Ok(kept.into_values().flatten().collect())
