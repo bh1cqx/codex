@@ -8684,11 +8684,16 @@ export function createAgentClient({
 
   function waitForWriter(id) {
     stopWriterRetry();
-    const retry = (writerRetry = { delay: 4000, timer: null, attempt: null });
+    const retry = (writerRetry = { delay: 4000, timer: null, attempt: null, poll });
+    function schedule() {
+      if (!globalThis.document?.hidden) retry.timer = setTimeout(poll, retry.delay);
+    }
     function poll() {
       if (writerRetry !== retry) return;
-      if (globalThis.document?.hidden || state.loadingThread || originLookup || openingOrigin) {
-        retry.timer = setTimeout(poll, retry.delay);
+      clearTimeout(retry.timer);
+      if (globalThis.document?.hidden || retry.attempt) return;
+      if (state.loadingThread || originLookup || openingOrigin) {
+        schedule();
         return;
       }
       if (!frozenReceipt || historyAvailability(id) !== "online") {
@@ -8705,10 +8710,10 @@ export function createAgentClient({
           if (writerRetry !== retry) return;
           retry.attempt = null;
           retry.delay = Math.min(30_000, retry.delay * 2);
-          retry.timer = setTimeout(poll, retry.delay);
+          schedule();
         });
     }
-    retry.timer = setTimeout(poll, retry.delay);
+    schedule();
   }
 
   function attach(
@@ -13353,6 +13358,9 @@ export function createAgentClient({
     },
     get waitingForWriter() {
       return writerRetry !== null;
+    },
+    syncWriterPolling() {
+      writerRetry?.poll();
     },
     reopenSavedHistory() {
       const id = state.selectedId;
