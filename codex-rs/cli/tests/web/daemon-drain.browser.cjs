@@ -75,7 +75,13 @@ async function check(browser, popout) {
     current = {...current, runningTurns:0};
     publish();
     await expect(progress).toHaveText("0 active turns · 4 min elapsed");
-    current = {...current, runningTurns:null};
+    current = {...current, pendingRequests:2};
+    publish();
+    await expect(progress).toHaveText("0 active turns · 2 pending requests · 4 min elapsed");
+    current = {...current, pendingRequests:1};
+    publish();
+    await expect(progress).toHaveText("0 active turns · 1 pending request · 4 min elapsed");
+    current = {...current, runningTurns:null, pendingRequests:-1};
     publish();
     await expect(progress).toHaveText("4 min elapsed");
     assert.equal(await progress.locator("xpath=ancestor::*[@role='status' or @aria-live='polite' or @aria-live='assertive']").count(), 0);
