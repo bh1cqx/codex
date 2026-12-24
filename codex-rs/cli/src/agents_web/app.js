@@ -23181,14 +23181,30 @@ function showDrainProgress() {
 document.addEventListener("visibilitychange", () => {
   if (state?.daemonDrain?.startedAt != null) showDrainProgress();
 });
-function showDaemonDrain() {
-  const drain = state.daemonDrain;
-  drainNotice.toggleAttribute("hidden", !drain);
-  if (drain || !drainProgress.hidden || drainMinute != null) showDrainProgress();
-  if (!drain) return;
+function placeDaemonDrain() {
   const modal = document.activeElement?.closest("dialog:modal") ?? [...document.querySelectorAll("dialog:modal")].at(-1);
   if (modal && drainNotice.parentElement !== modal) modal.prepend(drainNotice);
   else if (!modal && drainNotice.parentElement !== document.body) $("workspace").before(drainNotice);
+}
+const modalDrainObserver = new MutationObserver(records => {
+  if (records.some(({ target }) => target.tagName === "DIALOG")) placeDaemonDrain();
+});
+
+function showDaemonDrain() {
+  const drain = state.daemonDrain;
+  const shown = !drainNotice.hidden;
+  drainNotice.toggleAttribute("hidden", !drain);
+  if (drain || !drainProgress.hidden || drainMinute != null) showDrainProgress();
+  if (Boolean(drain) !== shown) {
+    if (drain) {
+      // WebKit can open a modal without delivering a dialog toggle event.
+      modalDrainObserver.observe(document.body, { attributes:true, subtree:true, attributeFilter:["open"] });
+    } else {
+      modalDrainObserver.disconnect();
+    }
+    placeDaemonDrain();
+  }
+  if (!drain) return;
   let text = "The daemon is draining before restart.";
   if (drain.force === "accepted") text = "The daemon accepted the force restart.";
   else if (drain.force === "unconfirmed") text = "Connection lost before the daemon confirmed the restart. Reconnecting…";
@@ -23230,10 +23246,7 @@ function showRestartStatus() {
 }
 for (const type of ["toggle", "input", "change", "cancel"])
   document.addEventListener(type, recheckRestart, true);
-for (const type of ["toggle", "close"])
-  document.addEventListener(type, ({ target }) => {
-    if (state?.daemonDrain && target.tagName === "DIALOG") schedule();
-  }, true);
+
 
 function render() {
   browserStatusLine.sync();
