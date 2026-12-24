@@ -5357,7 +5357,6 @@ const {
   searchTurnMessages,
   showWorkingSessions,
 } = installNavigator({
-  onError: showError,
   canShowOutline,
   catalogQueryText,
   catalogQueryTargetsSessions,
