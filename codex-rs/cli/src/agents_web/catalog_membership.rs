@@ -3,6 +3,7 @@ use super::DaemonRpc;
 use anyhow::Context;
 use anyhow::ensure;
 use codex_app_server_protocol::RequestId;
+use codex_app_server_protocol::ThreadLatestReplyResponse;
 use codex_app_server_protocol::ThreadLoadedListResponse;
 use codex_app_server_protocol::ThreadSearchOccurrencesResponse;
 use codex_app_server_protocol::ThreadSearchRole;
@@ -178,37 +179,60 @@ pub(super) async fn saved_opening(
     let mut peer =
         DaemonRpc::new_with_human_approval(socket, "codex_agents_web_catalog", false).await?;
     check_saved_membership(&mut peer, thread, None, None).await?;
-    let mut message = None;
-    if preview {
-        // Older daemons can still verify and attach without the message projection.
-        let page = peer
-            .call(
-                "thread/turns/messages",
-                json!({
-                    "threadId":thread, "limit":1, "sortDirection":"desc",
-                }),
-            )
-            .await;
-        if let Ok(page) = page
-            && let Some(turns) = page["data"].as_array()
-            && let [turn] = turns.as_slice()
-            && let Some(items) = turn["items"].as_array()
-            && let Some(item) = items
+    let message = if preview {
+        let message = tokio::time::timeout(
+            std::time::Duration::from_secs(30),
+            saved_reply(&mut peer, thread),
+        )
+        .await
+        .ok()
+        .and_then(Result::ok)
+        .flatten();
+        check_saved_membership(&mut peer, thread, None, None).await?;
+        message
+    } else {
+        None
+    };
+    Ok(json!({"threadId":thread,"message":message}))
+}
+
+async fn saved_reply(peer: &mut DaemonRpc, thread: ThreadId) -> anyhow::Result<Option<String>> {
+    let method = "thread/latestReply";
+    match peer.call(method, json!({"threadId":thread})).await {
+        Ok(value) => return Ok(serde_json::from_value::<ThreadLatestReplyResponse>(value)?.message),
+        Err(err) if super::method_unavailable(&err, method) => {}
+        Err(err) => return Err(err),
+    }
+    let mut params = json!({"threadId":thread,"limit":1,"sortDirection":"desc"});
+    let mut seen = HashSet::new();
+    loop {
+        let page = peer.call("thread/turns/messages", params.clone()).await?;
+        let turns = page["data"]
+            .as_array()
+            .context("Invalid saved message page")?;
+        for turn in turns {
+            let items = turn["items"]
+                .as_array()
+                .context("Invalid saved message items")?;
+            if let Some(text) = items
                 .iter()
                 .rev()
-                .find(|item| item["type"] == "agentMessage")
-            && let Some(text) = item["text"].as_str()
-        {
-            let mut chars = text.chars();
-            let mut excerpt: String = chars.by_ref().take(4096).collect();
-            if chars.next().is_some() {
-                excerpt.push('…');
+                .filter(|item| item["type"] == "agentMessage")
+                .find_map(|item| item["text"].as_str().filter(|text| !text.is_empty()))
+            {
+                return Ok(Some(ThreadLatestReplyResponse::excerpt(text.to_owned())));
             }
-            message = Some(excerpt);
         }
-        check_saved_membership(&mut peer, thread, None, None).await?;
+        let Some(next) = page["nextCursor"].as_str() else {
+            return Ok(None);
+        };
+        ensure!(
+            !next.is_empty() && seen.insert(next.to_owned()),
+            "Invalid saved message cursor"
+        );
+        params["cursor"] = json!(next);
+        params["limit"] = json!(16);
     }
-    Ok(json!({"threadId":thread,"message":message}))
 }
 
 async fn paged_saved_member(
