@@ -24,6 +24,9 @@ const ccxBoot = (() => {
   const handshake = {
     id: "web-boot-init",
     openingId: "web-boot-opening",
+    catalogNotice(method) {
+      return method.startsWith("account/") || method.startsWith("thread/") || method.startsWith("turn/");
+    },
     params: {
       clientInfo: { name: "codex_agents_web", version: "1" },
       capabilities: { experimentalApi: true, requiredHumanApproval: true },
@@ -44,13 +47,14 @@ const ccxBoot = (() => {
     },
     takeFrames(peer) {
       if (peer !== pending) return;
-      const saved = frames && { frames, opening };
+      const saved = frames && { frames, opening, catalog };
       stopBuffering();
       return saved;
     },
   };
   const initialToken = readToken(fragmentToken());
-  let pending, frames, opening, frameSize = 0;
+  let pending, frames, opening, catalog, frameSize = 0;
+  const ordinaryCatalog = [...params.keys()].every(key => key === "open");
   const direct = (view === null || view === "session") && !params.has("side") &&
     !params.has("linked") && !params.has("diff") && !params.has("file") &&
     params.getAll("thread").length === 1 && sessionIdPattern.test(thread ?? "") && thread.toLowerCase();
@@ -61,14 +65,30 @@ const ccxBoot = (() => {
       return;
     }
     frames.push(data);
-    if (!direct) return;
-    if (opening === undefined && data.includes(handshake.id)) {
+    // Refresh account, membership and order from the live connection after an intervening change.
+    if (catalog && data.includes('"method"') && handshake.catalogNotice(JSON.parse(data).method ?? "")) {
+      catalog = null;
+    }
+    if (!direct && !ordinaryCatalog) return;
+    if (opening === undefined && catalog === undefined && data.includes(handshake.id)) {
       try {
         const reply = JSON.parse(data);
-        if (reply.id === handshake.id && reply.result?.webSavedOpening === true) {
+        if (reply.id !== handshake.id) return;
+        if (direct && reply.result?.webSavedOpening === true) {
           opening = direct;
           pending.send(JSON.stringify({ id: handshake.openingId, method: "web/session/opening",
             params: { threadId: direct, preview: !params.has("focusTurn") } }));
+        } else if (ordinaryCatalog && reply.result?.webCatalogBoot === true) {
+          const sectionId = document.querySelector('meta[name="codex-pinned-section"]').content;
+          const scope = { sourceKinds: ["interactive", "exec", "appServer", "subAgent"],
+            cursor: null, modelProviders: [], currentAccountOnly: true, useStateDbOnly: true };
+          catalog = [
+            ["thread/list", { ...scope, limit: 26, sortKey: "recency_at", sortDirection: "desc" }],
+            ["thread/loaded/list", {}],
+            ["thread/list", { ...scope, limit: 100, sortKey: "section_position", sortDirection: "asc", sectionId }],
+            ["web/scheduledWakes", {}],
+          ].map(([method, params], i) => ({ id: "web-boot-catalog-" + i, method, params }));
+          for (const request of catalog) pending.send(JSON.stringify(request));
         }
       } catch { discard(); }
     } else if (opening && data.includes('"account/updated"')) {
@@ -91,7 +111,7 @@ const ccxBoot = (() => {
     pending = undefined;
     frames = undefined;
     frameSize = 0;
-    opening = undefined;
+    opening = catalog = undefined;
   }
   function discard() {
     const peer = pending;
