@@ -104,13 +104,14 @@ async function run(browser) {
       ["return to first", "item/completed", tool("b", "completed")],
       ["finish first", "item/completed", tool("a", "completed")],
       ["streamed reply", "item/agentMessage/delta", null],
+      ["continued reply on new lines", "item/agentMessage/delta", null],
     ]) {
       await p.evaluate((phase) => (window.transition = phase), name);
       send(
         method,
         item
           ? { item }
-          : { itemId: "reply", delta: "Line one\nLine two\nLine three" },
+          : { itemId: "reply", delta: "\n\nLine one\n\nLine two\n\nLine three" },
       );
       await p.evaluate(() => frameBarrier());
     }
