@@ -124,8 +124,7 @@ test("adopting a boot socket preserves notifications and approval ordering", asy
   const threadId = "00000000-0000-4000-8000-000000000001";
   const approval = id => ({ id, method: "item/commandExecution/requestApproval", params: { threadId } });
   const frames = [
-    { id: handshake.id, result: { webDaemonDrain: true, webSavedOpening: true } },
-    { id: handshake.openingId, result: { threadId, message: null } },
+    { id: handshake.id, result: { webDaemonDrain: true } },
     { method: "web/daemon/drainState", params: { draining: true, drainId: "saved", canForce: true } },
     approval(70),
     { method: "serverRequest/resolved", params: { threadId, requestId: 70 } },
@@ -135,8 +134,7 @@ test("adopting a boot socket preserves notifications and approval ordering", asy
   peer.open();
   const client = createAgentClient({
     connect: () => peer,
-    handshake: { ...handshake, takeFrames: () => ({ frames, opening: threadId }) },
-    directThreadId: threadId,
+    handshake: { ...handshake, takeFrames: () => ({ frames }) },
     singleThreadId: threadId,
     onChange() {},
   });
@@ -178,6 +176,12 @@ test("a direct opening shows the saved message while its account-checked writer 
   assert.deepEqual(client.state.turns, []);
   await until(() => peer.messages.some(m => m.method === "web/session/opening"));
   const check = peer.messages.find(m => m.method === "web/session/opening");
+  peer.notify("turn/started", { threadId: id, turn: turn("stale", [assistant("old", "Old account")], "inProgress") });
+  peer.notify("thread/tokenUsage/updated", { threadId: id, tokenUsage: { last: 50 } });
+  assert.equal(client.state.tokenUsage, null);
+  peer.receive({ id: 72, method: "item/commandExecution/requestApproval", params: { threadId: id, turnId: "stale" } });
+  assert.deepEqual(client.state.turns, []);
+  assert.deepEqual(client.state.requests, []);
   peer.receive({ id: check.id, error: { code: -32000, message: "Account changed" } });
   await until(() => client.state.sessionUnavailable);
   assert.equal(peer.messages.filter(m => m.method === "thread/resume").length, 1);
