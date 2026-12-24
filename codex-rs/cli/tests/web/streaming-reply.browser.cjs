@@ -81,8 +81,18 @@ async function verify(browser, phone) {
     await directory.waitFor();
     await directory.evaluate((field) => getSelection().selectAllChildren(field));
     assert.equal(await page.evaluate(() => getSelection().toString()), "/project");
+    await page.evaluate(() => {
+      window.newHeadings = window.newCodeBlocks = 0;
+      const create = document.createElement.bind(document);
+      document.createElement = (tag, ...args) => {
+        if (tag === "h5") window.newHeadings++;
+        if (tag === "pre") window.newCodeBlocks++;
+        return create(tag, ...args);
+      };
+    });
     append(" with more text");
     await page.locator(rich).getByText(/with more text/).waitFor();
+    assert.equal(await page.evaluate(() => window.newHeadings), 0);
     assert.equal(await page.evaluate(() => getSelection().toString()), "/project");
     notify("thread/settings/updated", { threadSettings: { cwd: "/second/project" } });
     await directory.getByText("/second/project", { exact: true }).waitFor();
@@ -148,11 +158,6 @@ async function verify(browser, phone) {
     const before = await readingY();
     await page.locator(rich).evaluate((body) => {
       window.newHeadings = 0;
-      const create = document.createElement.bind(document);
-      document.createElement = (tag, ...args) => {
-        if (tag === "h5") window.newHeadings++;
-        return create(tag, ...args);
-      };
       window.finishedParagraph = body.firstElementChild;
       window.replyNode = body.parentElement;
       const range = document.createRange();
@@ -220,16 +225,26 @@ async function verify(browser, phone) {
       .waitFor();
     append(" value\r\n\r\nmore");
     await page.locator(rich).locator("pre").getByText(/more/).waitFor();
-    append(" lines\r\n```\r\n");
+    append(" lines\r\n```");
     await page.waitForFunction(
       () =>
         document.querySelector('[data-item-id="reply"] pre')?.textContent ===
         "echo current value\n\nmore lines\n",
     );
-    append("\r\nColumn A | Column B\r\n---");
+    append(" still inside");
+    await page.locator(rich).locator("pre").getByText(/still inside/).waitFor();
+    append("\r\n```\r\n");
+    await page.waitForFunction(
+      () =>
+        document.querySelector('[data-item-id="reply"] pre')?.textContent ===
+        "echo current value\n\nmore lines\n``` still inside\n",
+    );
+    await page.evaluate(() => { window.newCodeBlocks = 0; });
+    append("Column A | Column B\r\n---");
     await page.locator(rich).getByText("Column A | Column B", { exact: true }).waitFor();
     append(" | ---\r\nOne | Two");
     await page.locator(rich).getByRole("cell", { name: "Two" }).waitFor();
+    assert.equal(await page.evaluate(() => window.newCodeBlocks), 0);
     notify("item/completed", {
       item: { id: "reply", type: "agentMessage", text: "Final replacement." },
     });
