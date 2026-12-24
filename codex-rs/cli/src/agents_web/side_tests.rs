@@ -860,6 +860,7 @@ async fn side_recent_ranks_verified_children_and_skips_empty_legacy_parents() ->
                                 );
                                 json!({"data":[running_row],"nextCursor":null})
                             } else if p["cursor"] == "older-siblings" {
+                                assert_eq!(p["limit"], 100);
                                 assert!(
                                     p["updatedSince"]
                                         .as_i64()
@@ -873,7 +874,7 @@ async fn side_recent_ranks_verified_children_and_skips_empty_legacy_parents() ->
                                         .as_i64()
                                         .is_some_and(|t| t > now - 4 * 86_400 && t < now)
                                 );
-                                assert_eq!(p["limit"], 100);
+                                assert_eq!(p["limit"], if relation.is_string() { 4 } else { 100 });
                                 json!({"data":recent,"nextCursor":"older-siblings"})
                             }
                         }
