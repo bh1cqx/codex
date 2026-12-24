@@ -12,8 +12,11 @@ use codex_rollout::ResumedHistory;
 use codex_thread_store::LocalHistoryAccount;
 use codex_thread_store::PersistContext;
 use codex_thread_store::ReadThreadParams;
+use futures::StreamExt;
 use tokio::sync::mpsc;
 use tracing::warn;
+
+const MAX_CONCURRENT_RESUME_CHECKS: usize = 4;
 
 pub(super) struct SavedDaemonTurn {
     turn: InterruptedTurn,
@@ -76,100 +79,113 @@ impl ThreadRequestProcessor {
         &self,
         snapshot: RecoverySnapshot,
     ) -> Vec<ThreadId> {
-        let mut retry = Vec::new();
-        for (id, saved) in snapshot.interrupted {
-            let Ok(id) = ThreadId::from_string(&id) else {
-                continue;
-            };
-            let Ok(thread) = self.thread_manager.get_thread(id).await else {
-                continue;
-            };
-            let Some((turn_id, _, environment)) = thread.interrupted_turn().await else {
-                continue;
-            };
-            let config = thread.configured_snapshot().await;
-            if turn_id != saved.turn_id
-                || config.environment_selections() != std::slice::from_ref(&environment)
-                || saved.local_environment.as_ref()
-                    != Some(&codex_app_server_protocol::ThreadEnvironment::from(
-                        &environment,
-                    ))
-            {
-                continue;
-            }
-            let Some(path) = thread.rollout_path() else {
-                continue;
-            };
-            let history = match resume_metadata(&path, id).await {
-                Ok(Some(history)) => history,
-                Ok(None) => continue,
-                Err(err) => {
+        let checks = snapshot
+            .interrupted
+            .into_iter()
+            .map(|(id, saved)| async move {
+                let id = ThreadId::from_string(&id).ok()?;
+                if let Err(err) = self.pause_saved_daemon_turn(id, saved).await {
                     warn!(%id, %err, "failed to read saved turn settings for daemon restart");
-                    retry.push(id);
-                    continue;
+                    return Some(id);
                 }
-            };
-            let settings = PersistedResumeSettings::from_history(history.get_rollout_items(), id);
-            let Some(settings) = settings else { continue };
-            let default_permissions = self
-                .config
-                .permissions
-                .permission_profile()
-                .clone()
-                .materialize_project_roots_with_workspace_roots(&config.workspace_roots);
-            let same_profile = match &settings.active_permission_profile {
-                // A named profile may have been defined only in the original request.
-                Some(profile) => {
-                    self.config.permissions.active_permission_profile().as_ref() == Some(profile)
-                        && config.permission_profile == default_permissions
-                }
-                None => {
-                    settings
-                        .unnamed_permission_profile
-                        .as_ref()
-                        .unwrap_or(&default_permissions)
-                        == &config.permission_profile
-                }
-            };
-            if !same_profile
-                || settings.approval_policy != config.approval_policy
-                || settings.approvals_reviewer != Some(config.approvals_reviewer)
-            {
-                continue;
-            }
-            let (cwd, roots) = saved_resume_workspaces(&history);
-            let Some(codex_rollout::RolloutItem::SessionMeta(header)) =
-                history.get_rollout_items().first()
-            else {
-                continue;
-            };
-            // A turn override can update live settings without changing the thread's original workspace.
-            let same_cwd = cwd.as_deref() == Some(header.meta.cwd.as_path())
-                && environment
-                    .cwd
-                    .to_abs_path()
-                    .ok()
-                    .is_some_and(|local| Some(local.as_path()) == cwd.as_deref());
-            let same_roots = roots.is_some_and(|(_, roots)| {
-                environment.workspace_roots.len() == roots.len()
-                    && environment
-                        .workspace_roots
-                        .iter()
-                        .zip(roots)
-                        .all(|(selected, saved)| {
-                            selected
-                                .to_abs_path()
-                                .ok()
-                                .is_some_and(|path| path.as_path() == saved)
-                        })
+                None
             });
-            if same_cwd && same_roots {
-                thread
-                    .request_pause_for_daemon_restart(&turn_id, environment)
-                    .await;
-            }
+        futures::stream::iter(checks)
+            .buffer_unordered(MAX_CONCURRENT_RESUME_CHECKS)
+            .filter_map(std::future::ready)
+            .collect()
+            .await
+    }
+
+    async fn pause_saved_daemon_turn(
+        &self,
+        id: ThreadId,
+        saved: InterruptedTurn,
+    ) -> std::io::Result<()> {
+        let Ok(thread) = self.thread_manager.get_thread(id).await else {
+            return Ok(());
+        };
+        let Some((turn_id, _, environment)) = thread.interrupted_turn().await else {
+            return Ok(());
+        };
+        let config = thread.configured_snapshot().await;
+        if turn_id != saved.turn_id
+            || config.environment_selections() != std::slice::from_ref(&environment)
+            || saved.local_environment.as_ref()
+                != Some(&codex_app_server_protocol::ThreadEnvironment::from(
+                    &environment,
+                ))
+        {
+            return Ok(());
         }
-        retry
+        let Some(path) = thread.rollout_path() else {
+            return Ok(());
+        };
+        let Some(history) = resume_metadata(&path, id).await? else {
+            return Ok(());
+        };
+        let settings = PersistedResumeSettings::from_history(history.get_rollout_items(), id);
+        let Some(settings) = settings else {
+            return Ok(());
+        };
+        let default_permissions = self
+            .config
+            .permissions
+            .permission_profile()
+            .clone()
+            .materialize_project_roots_with_workspace_roots(&config.workspace_roots);
+        let same_profile = match &settings.active_permission_profile {
+            // A named profile may have been defined only in the original request.
+            Some(profile) => {
+                self.config.permissions.active_permission_profile().as_ref() == Some(profile)
+                    && config.permission_profile == default_permissions
+            }
+            None => {
+                settings
+                    .unnamed_permission_profile
+                    .as_ref()
+                    .unwrap_or(&default_permissions)
+                    == &config.permission_profile
+            }
+        };
+        if !same_profile
+            || settings.approval_policy != config.approval_policy
+            || settings.approvals_reviewer != Some(config.approvals_reviewer)
+        {
+            return Ok(());
+        }
+        let (cwd, roots) = saved_resume_workspaces(&history);
+        let Some(codex_rollout::RolloutItem::SessionMeta(header)) =
+            history.get_rollout_items().first()
+        else {
+            return Ok(());
+        };
+        // A turn override can update live settings without changing the thread's original workspace.
+        let same_cwd = cwd.as_deref() == Some(header.meta.cwd.as_path())
+            && environment
+                .cwd
+                .to_abs_path()
+                .ok()
+                .is_some_and(|local| Some(local.as_path()) == cwd.as_deref());
+        let same_roots = roots.is_some_and(|(_, roots)| {
+            environment.workspace_roots.len() == roots.len()
+                && environment
+                    .workspace_roots
+                    .iter()
+                    .zip(roots)
+                    .all(|(selected, saved)| {
+                        selected
+                            .to_abs_path()
+                            .ok()
+                            .is_some_and(|path| path.as_path() == saved)
+                    })
+        });
+        if same_cwd && same_roots {
+            thread
+                .request_pause_for_daemon_restart(&turn_id, environment)
+                .await;
+        }
+        Ok(())
     }
 
     pub(crate) async fn queued_drain_threads(&self) -> Vec<ThreadId> {
