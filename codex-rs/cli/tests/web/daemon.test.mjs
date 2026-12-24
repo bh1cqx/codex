@@ -7302,6 +7302,46 @@ test("a burst of queue changes discards obsolete pages and publishes the latest 
   assert.deepEqual(snapshots, [["a", ["first", "second"]]]);
 });
 
+test("an invalidated queue read recovers from a missing reply and ignores its late page", async t => {
+  const reads = [];
+  let hold = false;
+  const { client, peer } = await fixture(t, (p, q) => {
+    if (q.method === "thread/resume") {
+      p.respond(q, { thread: row(q.params.threadId), initialTurnsPage: page() });
+    } else if (q.method === "thread/queue/list") {
+      if (hold) reads.push(q);
+      else p.respond(q, page([{ id: "first" }]));
+    } else return;
+    return true;
+  });
+  await client.openThread("a");
+  await until(() => client.state.queued.length === 1);
+  const deadlines = [];
+  t.mock.method(AbortSignal, "timeout", () => {
+    const controller = new AbortController();
+    deadlines.push(controller);
+    return controller.signal;
+  });
+  hold = true;
+  const reading = client.refreshQueue("a");
+  await until(() => reads.length === 1);
+  peer.notify("thread/queue/changed", { threadId: "a" });
+  assert.equal(deadlines.length, 1);
+  deadlines[0].abort();
+  await until(() => reads.length === 2);
+  peer.respond(reads[1], page([{ id: "newest" }]));
+  assert.deepEqual((await reading).map(item => item.id), ["newest"]);
+  peer.respond(reads[0], page([{ id: "stale" }]));
+  assert.deepEqual(client.state.queued.map(item => item.id), ["newest"]);
+
+  const unconfirmed = client.refreshQueue("a");
+  await until(() => reads.length === 3);
+  deadlines.at(-1).abort();
+  assert.equal(await unconfirmed, undefined);
+  assert.equal(reads.length, 3);
+  assert.deepEqual(client.state.queued.map(item => item.id), ["newest"]);
+});
+
 test("a held queue read does not delay another chat or overwrite it after navigation", async (t) => {
   const reads = [];
   let hold = false;
