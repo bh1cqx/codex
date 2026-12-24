@@ -1110,31 +1110,21 @@ pub async fn run_main_with_transport_options(
                 None
             };
             let mut listen_for_threads = true;
-            // Keep force signals and daemon control events responsive while saving.
-            let mut snapshot = Box::pin(async {
+            let (checkpoint_tx, mut checkpoint_rx) = mpsc::unbounded_channel();
+            let mut changed_threads = Vec::new();
+            // Snapshot work can hold locks that require the event loop to make progress.
+            let save_snapshot = |candidates: Option<Vec<codex_protocol::ThreadId>>| {
                 let processor = Arc::clone(&processor);
-                let recovery_file = recovery_file.clone();
+                let path = recovery_file.clone();
                 let cooperative = drain_control.is_draining();
-                // Run independently: snapshot locks can require the event loop to make progress.
-                let task = tokio::spawn(async move {
-                    let saved = processor.daemon_recovery_snapshot().await;
-                    match daemon_thread_recovery::snapshot(recovery_file, saved).await {
-                        Ok(saved) => {
-                            if cooperative {
-                                processor.pause_saved_daemon_turns(saved).await;
-                            }
-                            true
-                        }
-                        Err(err) => {
-                            warn!("failed to save threads during daemon shutdown: {err}");
-                            false
-                        }
-                    }
-                });
-                tokio_util::task::AbortOnDropHandle::new(task)
-                    .await
-                    .unwrap_or(false)
-            });
+                let observer = (cooperative && candidates.is_none()).then(|| checkpoint_tx.clone());
+                tokio_util::task::AbortOnDropHandle::new(tokio::spawn(async move {
+                    processor
+                        .save_daemon_snapshot(path, cooperative, observer.as_ref(), candidates)
+                        .await;
+                }))
+            };
+            let mut snapshot = None;
             let mut snapshot_finished = !managed_daemon;
             let mut queue_handoff = Box::pin(daemon_thread_recovery::finish_queue_handoff(
                 recovery_file.clone(),
@@ -1162,6 +1152,14 @@ pub async fn run_main_with_transport_options(
                         || tokio::time::Instant::now() >= deadline)
                 {
                     shutdown_state.forced = true;
+                }
+                if managed_daemon
+                    && shutdown_state.requested()
+                    && !snapshot_finished
+                    && snapshot.is_none()
+                    && processor.turn_admission.runtime_requests_finished()
+                {
+                    snapshot = Some(save_snapshot(None));
                 }
                 let ready_to_exit = matches!(
                     shutdown_state.update(
@@ -1207,8 +1205,15 @@ pub async fn run_main_with_transport_options(
                     _ = async { tokio::time::sleep_until(force_deadline.expect("force requested")).await }, if force_deadline.is_some() => {
                     }
                     // Queue writes must finish before exit, but do not change the set of turns to save.
-                    _ = &mut snapshot, if shutdown_state.requested() && !snapshot_finished && processor.turn_admission.runtime_requests_finished() => {
+                    _ = async { snapshot.as_mut().expect("snapshot task").await }, if snapshot.is_some() => {
+                        snapshot.take();
                         snapshot_finished = true;
+                    }
+                    _ = checkpoint_rx.recv_many(&mut changed_threads, usize::MAX), if snapshot_finished && !ready_to_exit && force_deadline.is_none() => {
+                        let mut seen = HashSet::new();
+                        changed_threads.retain(|id| seen.insert(*id));
+                        snapshot = Some(save_snapshot(Some(std::mem::take(&mut changed_threads))));
+                        snapshot_finished = false;
                     }
                     _ = &mut queue_handoff, if (ready_to_exit || force_deadline.is_some() && active_admissions == 0) && snapshot_finished && !queue_handoff_finished => {
                         queue_handoff_finished = true;
