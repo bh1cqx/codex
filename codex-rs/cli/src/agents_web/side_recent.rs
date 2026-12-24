@@ -209,19 +209,24 @@ async fn legacy_parents(
     Ok(parents.keys().copied().collect())
 }
 
-fn list_params(parents: &[ThreadId], batched: bool, since: i64, cursor: Option<&str>) -> Value {
-    // One extra row can establish that the next update is older than the cutoff.
-    let limit = if cursor.is_some() {
-        MAX_IDS
-    } else {
-        (parents.len() * (PER_PARENT + 1)).min(MAX_IDS)
-    };
+fn list_params(
+    parents: &[ThreadId],
+    batched: bool,
+    since: i64,
+    cursor: Option<&str>,
+    limit: usize,
+) -> Value {
     let mut params = json!({"attachedToThreadId":relation(parents, batched),"currentAccountOnly":true,"archived":false,"modelProviders":[],
            "useStateDbOnly":true,"sortKey":"updated_at","sortDirection":"desc","updatedSince":since,"limit":limit});
     if let Some(cursor) = cursor {
         params["cursor"] = json!(cursor);
     }
     params
+}
+
+fn first_page_size(owners: usize) -> usize {
+    // One extra row can establish that the next update is older than the cutoff.
+    (owners * (PER_PARENT + 1)).min(MAX_IDS)
 }
 
 fn relation(parents: &[ThreadId], batched: bool) -> Value {
@@ -321,7 +326,10 @@ async fn saved_recent(
     let all: Vec<_> = owners.keys().copied().collect();
     let batched = all.len() > 1;
     let first = peer
-        .call("thread/list", list_params(&all, batched, since, None))
+        .call(
+            "thread/list",
+            list_params(&all, batched, since, None, first_page_size(all.len())),
+        )
         .await;
     let (batched, groups, mut initial) = match first {
         Ok(page) => (batched, vec![all], Some(page)),
@@ -359,12 +367,16 @@ async fn saved_recent(
         .collect();
     let mut kept: HashMap<ThreadId, Vec<Saved>> = HashMap::new();
     for mut group in groups {
+        let mut limit = first_page_size(group.len());
         let scope = relation(&group, batched);
         let mut page = match initial.take() {
             Some(page) => page,
             None => {
-                peer.call("thread/list", list_params(&group, batched, since, None))
-                    .await?
+                peer.call(
+                    "thread/list",
+                    list_params(&group, batched, since, None, limit),
+                )
+                .await?
             }
         };
         let rows = page["data"]
@@ -427,14 +439,20 @@ async fn saved_recent(
                     cursors.insert(next.to_owned()),
                     "Repeated recent side chat cursor"
                 );
+                // Grow through a long tie or a run of uncommitted chats.
+                limit = (limit * 2).min(MAX_IDS);
                 Some(next)
             } else {
                 // Seek again for the owners still missing links.
                 cursors.clear();
+                limit = first_page_size(group.len());
                 None
             };
             page = peer
-                .call("thread/list", list_params(&group, batched, since, cursor))
+                .call(
+                    "thread/list",
+                    list_params(&group, batched, since, cursor, limit),
+                )
                 .await?;
         }
     }
