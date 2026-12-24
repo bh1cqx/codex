@@ -343,6 +343,21 @@ test("catalog families query current roots, coalesce pagination and retain live 
   peer.notify("thread/archived", {threadId: leaf.id});
   await client.refresh(true);
   assert.equal(client.catalogSessionById(leaf.id), null);
+
+  // A restoration can arrive on a different connection while an older scan is still reading.
+  peer.notify("thread/unarchived", {threadId: leaf.id});
+  await until(() => reads.length === 5);
+  assert.deepEqual(reads[4].params.ancestorThreadId, roots.map(row => row.id));
+  peer.respond(reads[4], page([branch], "during-restore"));
+  await until(() => reads.length === 6);
+  peer.notify("thread/archived", {threadId: leaf.id});
+  peer.notify("thread/unarchived", {threadId: leaf.id});
+  peer.respond(reads[5], page());
+  await until(() => reads.length === 7);
+  assert.equal(client.catalogSessionById(leaf.id), null);
+  peer.respond(reads[6], page([branch, leaf]));
+  await until(() => client.catalogSessionById(leaf.id));
+  assert(reads.every(q => q.params.currentAccountOnly && Array.isArray(q.params.ancestorThreadId)));
 });
 
 test("a daemon that accepts only a single ancestor falls back once per connection", async t => {
@@ -350,7 +365,7 @@ test("a daemon that accepts only a single ancestor falls back once per connectio
     parentThreadId: root.id, source: { subAgent: { thread_spawn: { parent_thread_id: root.id } } },
   });
   const readings = [];
-  const {client} = await fixture(t, (p, q) => {
+  const {client, peer} = await fixture(t, (p, q) => {
     if (q.method === "initialize") p.respond(q, {userAgent:"codex/0.181.0"});
     else if (q.method === "thread/list" && q.params.sourceKinds.includes("subAgentThreadSpawn")) {
       readings.push(q.params.ancestorThreadId);
@@ -367,6 +382,13 @@ test("a daemon that accepts only a single ancestor falls back once per connectio
   await client.refresh();
   await until(() => readings.length === 3);
   assert.deepEqual(readings, [[root.id], undefined, undefined]);
+  peer.notify("thread/unarchived", {threadId: projectRow(3).id});
+  await setImmediate();
+  assert.equal(readings.length, 3);
+  peer.notify("thread/archived", {threadId: old.id});
+  peer.notify("thread/unarchived", {threadId: old.id});
+  await until(() => client.catalogSessionById(old.id));
+  assert.deepEqual(readings, [[root.id], undefined, undefined, undefined]);
 });
 
 test("a recent catalog pages interactive, exec and agent sessions together", async (t) => {
