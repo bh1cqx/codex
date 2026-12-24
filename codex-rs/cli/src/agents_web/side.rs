@@ -709,19 +709,27 @@ async fn saved_chats(
     peer: &mut super::DaemonRpc,
     home: &Path,
     parent: ThreadId,
-    details: Read,
+    request: &Request,
     target: Option<ThreadId>,
 ) -> anyhow::Result<Vec<Chat>> {
+    let full_list = matches!(request, Request::Read(Read::List, _));
+    let newest = matches!(request, Request::Open(_)) && target.is_none();
+    let direction = if newest { "desc" } else { "asc" };
+    let mut limit = if full_list || target.is_some() {
+        100
+    } else {
+        1
+    };
     let mut cursor = Value::Null;
     let mut cursors = HashSet::new();
     let mut chats = Vec::new();
     let mut ids = HashSet::new();
     loop {
-        let page=peer.call("thread/list",json!({"attachedToThreadId":parent,"currentAccountOnly":true,"archived":false,"modelProviders":[],"useStateDbOnly":true,"sortDirection":"asc","cursor":cursor,"limit":100})).await?;
+        let page=peer.call("thread/list",json!({"attachedToThreadId":parent,"currentAccountOnly":true,"archived":false,"modelProviders":[],"useStateDbOnly":true,"sortDirection":direction,"cursor":cursor,"limit":limit})).await?;
         let rows = page["data"]
             .as_array()
             .context("Invalid attached session list")?;
-        let names = if details == Read::Availability || target.is_some() {
+        let names = if !full_list {
             Default::default()
         } else {
             let named = rows
@@ -752,7 +760,7 @@ async fn saved_chats(
             let Ok(Some(saved_at)) = checkpoint(home, Path::new(path), parent, id).await else {
                 continue;
             };
-            if details == Read::Availability || target.is_some() {
+            if !full_list {
                 return Ok(vec![Chat {
                     id,
                     name: None,
@@ -781,6 +789,7 @@ async fn saved_chats(
             "Repeated side conversation list cursor"
         );
         cursor = json!(next);
+        limit = 100;
     }
 }
 
@@ -862,7 +871,7 @@ pub(super) async fn read_saved_roster(
         catalog_membership::has_main(&mut peer, parent).await?,
         "The saved session is unavailable."
     );
-    let chats = saved_chats(&mut peer, home, parent, kind, None).await?;
+    let chats = saved_chats(&mut peer, home, parent, &Request::Read(kind, parent), None).await?;
     Ok(ResultView::Reply(match kind {
         Read::Availability => json!({"sideThreadId": chats.first().map(|chat| chat.id)}),
         Read::List => json!({"storage":"attached","chats":chats}),
@@ -1052,7 +1061,7 @@ pub(super) async fn run(
         })
     );
     let (mut chats, attached) = if attached && discover {
-        match saved_chats(&mut peer, &home, parent, details, target).await {
+        match saved_chats(&mut peer, &home, parent, &request, target).await {
             Err(e)
                 if e.downcast_ref::<DaemonError>().is_some_and(|d| {
                     d.code == -32601 && d.message == "attached threads is not supported yet"
