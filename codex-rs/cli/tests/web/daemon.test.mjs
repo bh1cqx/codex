@@ -187,6 +187,57 @@ test("a direct opening shows the saved message while its account-checked writer 
   assert.equal(peer.messages.filter(m => m.method === "thread/resume").length, 1);
 });
 
+test("an early direct resume installs the snapshot before later frames and keeps one writer request", async t => {
+  const id = "00000000-0000-4000-8000-000000000001";
+  const peer = new Peer(() => {});
+  peer.open();
+  const frames = [
+    { id: handshake.id, result: { webSavedOpening: true, webBootResume: true } },
+    { id: handshake.openingId, result: { threadId: id, message: "Saved reply" } },
+    { id: handshake.resumeId, result: { thread: row(id, 1, {canAcceptDirectInput:true}),
+      initialTurnsPage: page([turn("t", [assistant("a", "First")], "inProgress")]) } },
+    { method: "item/agentMessage/delta", params: {threadId:id, turnId:"t", itemId:"a", delta:" and second"} },
+    { id: 71, method: "item/commandExecution/requestApproval", params: { threadId: id } },
+    { method: "serverRequest/resolved", params: {threadId:id, requestId:71} },
+    { id: 72, method: "item/commandExecution/requestApproval", params: { threadId: id } },
+  ].map(f => JSON.stringify(f));
+  const client = createAgentClient({
+    connect: () => peer, singleThreadId: id, directThreadId: id, onChange() {},
+    handshake: { ...handshake, takeFrames: () => ({frames, opening:id, resume:id}) },
+  });
+  t.after(() => client.close());
+  client.start();
+  await until(() => client.state.requests.some(q => q.id === 72));
+  assert.equal(client.state.turns[0].items[0].text, "First and second");
+  assert.equal(client.state.thread.canAcceptDirectInput, true);
+  assert.deepEqual(client.state.requests.map(q => q.id), [72]);
+  assert(!peer.messages.some(q => ["initialize", "initialized", "thread/resume"].includes(q.method)));
+});
+
+test("a verified early resume that finds another writer uses the normal saved-history fallback", async t => {
+  const id = "00000000-0000-4000-8000-000000000001";
+  const peer = new Peer((p,q) => {
+    if (q.method === "thread/read") p.respond(q, {thread:row(id, 1, {ephemeral:false})});
+    else if (q.method === "thread/turns/list") p.respond(q, page([turn("t", [assistant("a", "Current saved text")])]));
+    else return false;
+    return true;
+  });
+  peer.open();
+  const frames = [
+    { id: handshake.id, result: { webSavedOpening:true, webBootResume:true } },
+    { id: handshake.openingId, result: { threadId:id, message:null } },
+    { id: handshake.resumeId, error:{code:-32600, message:`thread ${id} already has an active writer`} },
+  ].map(f => JSON.stringify(f));
+  const client = createAgentClient({connect:() => peer, singleThreadId:id, directThreadId:id, onChange() {},
+    handshake: {...handshake, takeFrames:() => ({frames, opening:id, resume:id})}});
+  t.after(() => client.close());
+  client.start();
+  await until(() => client.state.thread?.id === id);
+  assert.equal(client.state.thread.canAcceptDirectInput, false);
+  assert.equal(client.state.turns[0].items[0].text, "Current saved text");
+  assert(!peer.messages.some(q => q.method === "thread/resume"));
+});
+
 test("a compatibility direct link checks paged account membership before reading history", async t => {
   const id = "00000000-0000-4000-8000-000000000001";
   let member = false, writes = 0;
