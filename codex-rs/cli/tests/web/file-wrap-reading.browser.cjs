@@ -89,7 +89,7 @@ async function review(browser, mobile, detached, markdown) {
       const composer = p.locator("#message");
       await composer.fill("Keep the original notes for this review.");
       const sampled = await composer.evaluate(async (field) => {
-        const { caretAt } = await import("./file-preview.js");
+        const { caretAt } = await import("./file-content.js");
         const rect = field.getBoundingClientRect();
         const style = getComputedStyle(field);
         const x = rect.left + parseFloat(style.paddingLeft) + 36;
