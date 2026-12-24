@@ -108,7 +108,7 @@ async function check(browser, touch) {
     return sides.handle(q);
   }
   try {
-    await fixture([source, owner], rpc)(ctx);
+    await fixture([source, owner, child], rpc)(ctx);
     page.setDefaultTimeout(5000);
     const body = page.locator('[data-item-id="answer"] .rich');
     const target = (name) => body.getByRole("link", { name, exact: true });
@@ -247,7 +247,7 @@ async function check(browser, touch) {
     assert.equal(await field.inputValue(), draft);
     await detachedTarget.close();
     const https = "https://console.example.org";
-    await fixture([source, owner], rpc, https)(ctx);
+    await fixture([source, owner, child], rpc, https)(ctx);
     await ctx.addInitScript((site) => {
       if (location.origin === site)
         sessionStorage.setItem("codex-web-token", "signed-in-fixture");
