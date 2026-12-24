@@ -3479,6 +3479,14 @@ fn can_pause_before_response_output(event: &ResponseEvent) -> bool {
             internal_chat_message_metadata_passthrough: None,
             ..
         }) => summary.is_empty() && content.as_deref().unwrap_or_default().is_empty(),
+        // A function header cannot dispatch a tool until the completed item arrives.
+        ResponseEvent::OutputItemAdded(ResponseItem::FunctionCall {
+            arguments,
+            encrypted_content: None,
+            encrypted_function_args: None,
+            internal_chat_message_metadata_passthrough: None,
+            ..
+        }) => arguments.is_empty(),
         _ => false,
     }
 }
