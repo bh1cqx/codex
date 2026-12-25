@@ -182,6 +182,19 @@ const ccxBoot = (() => {
           up.clientX < rect.left || up.clientX >= rect.right || up.clientY < rect.top || up.clientY >= rect.bottom) return;
       const id = button.dataset.threadId;
       const early = catalog && document.querySelector(`#session-list[data-boot-rows] [data-thread-id="${CSS.escape(id)}"]`);
+      if (up.pointerType === "touch") {
+        // A touch can generate a second click on the control now under the finger.
+        const follow = new AbortController();
+        const options = { capture: true, signal: follow.signal };
+        window.addEventListener("pointerdown", () => follow.abort(), options);
+        window.addEventListener("pagehide", () => follow.abort(), options);
+        window.addEventListener("click", click => {
+          if (!click.isTrusted || !click.detail) return;
+          follow.abort();
+          click.preventDefault();
+          click.stopImmediatePropagation();
+        }, options);
+      }
       if (early) early.click();
       else openCatalogRow?.(id);
     };

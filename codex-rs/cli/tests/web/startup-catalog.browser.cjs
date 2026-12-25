@@ -9,7 +9,8 @@ const empty = { data: [], nextCursor: null };
 const longPrompt = "x".repeat(238) + "e\u0301" + "🧶".repeat(200_000);
 async function verify(browser, mode) {
   const accountChange = mode === "account";
-  const page = await browser.newPage();
+  const touch = mode === "touch handoff";
+  const page = await browser.newPage(touch ? { hasTouch: true, isMobile: true, viewport: { width: 415, height: 760 } } : {});
   let releaseApp, gotReads, peer, generation = 0, initialized = 0, opening;
   let initializationNotices = 0;
   const combined = ["combined", "unavailable", "slow module"].includes(mode);
@@ -81,13 +82,25 @@ async function verify(browser, mode) {
     assert.deepEqual(await early.evaluateAll(nodes => nodes.map(n => n.dataset.threadId)), [ids[1], ids[0]]);
     const firstButton = early.first();
     assert.equal(await firstButton.innerText(), "Pinned");
-    if (mode === "press handoff") {
+    if (mode === "press handoff" || touch) {
       const bounds = await early.last().boundingBox();
-      await page.mouse.move(bounds.x + 8, bounds.y + 8);
-      await page.mouse.down();
+      const x = bounds.x + 8, y = bounds.y + 8;
+      const session = touch && await page.context().newCDPSession(page);
+      if (touch) {
+        await page.evaluate(() => window.addEventListener("click", event => {
+          if (event.isTrusted && event.detail) window.retargetedClick = event;
+        }, true));
+        await session.send("Input.dispatchTouchEvent", {type: "touchStart", touchPoints: [{x, y, id: 1}]});
+      } else {
+        await page.mouse.move(x, y);
+        await page.mouse.down();
+      }
       releaseApp();
       await expect(page.locator(`#session-entry-${ids[0]} .session-row`)).toBeVisible();
-      await page.mouse.up();
+      if (touch) {
+        await session.send("Input.dispatchTouchEvent", {type: "touchEnd", touchPoints: []});
+        await expect.poll(() => page.evaluate(() => window.retargetedClick?.defaultPrevented)).toBe(true);
+      } else await page.mouse.up();
       await expect.poll(() => resumed).toEqual([ids[0]]);
       assert.equal(new URL(page.url()).searchParams.get("thread"), ids[0]);
       return;
@@ -296,6 +309,7 @@ async function adoptPushedPages(browser, { early, click, losePins, changeAccount
   const browser = await (process.argv.includes("--webkit") ? webkit : chromium).launch();
   try {
     for (const mode of ["press handoff", "focus", "account", "activate", "combined", "slow module", "unavailable", "legacy", "back before opening", "logout before opening", "long", "fallback"]) await verify(browser, mode);
+    if (browser.browserType().name() === "chromium") await verify(browser, "touch handoff");
     for (const early of [true, false]) {
       await adoptPushedPages(browser, { early });
       await adoptPushedPages(browser, { early, click: true });
