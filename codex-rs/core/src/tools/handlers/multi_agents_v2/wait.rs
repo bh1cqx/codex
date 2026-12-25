@@ -91,7 +91,7 @@ impl Handler {
                 Duration::from_millis(timeout_ms as u64),
                 wait_for_activity(activity_rx, pending_activity),
             ) => Some(outcome.unwrap_or(WaitOutcome::TimedOut)),
-            () = turn.daemon_pause_requested() => None,
+            () = session.services.local_agent_runtime.daemon_drain.cancelled() => None,
         };
         turn.session_telemetry.record_duration(
             "codex.multi_agent.wait.duration_ms",

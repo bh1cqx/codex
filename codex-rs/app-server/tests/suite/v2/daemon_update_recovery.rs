@@ -1585,7 +1585,130 @@ async fn terminal_outcome_during_drain_supersedes_the_saved_continuation(
 }
 
 #[tokio::test]
-async fn managed_restart_steers_the_parent_after_a_child_is_admitted() -> Result<()> {
+async fn managed_restart_wakes_a_sleeping_child_and_delivers_its_result_once() -> Result<()> {
+    use core_test_support::responses;
+
+    let home = TempDir::new()?;
+    let mock = responses::start_sse_server().await;
+    let requests = responses::mount_response_handler(&mock, |req| {
+        let item = if req.header("x-openai-subagent").is_some() {
+            if req.function_call_output_text("child-sleep").is_some() {
+                responses::ev_assistant_message("report", "The child report is ready.")
+            } else {
+                responses::ev_function_call_with_namespace(
+                    "child-sleep",
+                    "clock",
+                    "sleep",
+                    r#"{"duration_ms":60000}"#,
+                )
+            }
+        } else if req.function_call_output_text("spawn").is_some() {
+            responses::ev_assistant_message("parent", "Finished the parent step.")
+        } else {
+            responses::ev_function_call_with_namespace(
+                "spawn",
+                "collaboration",
+                "spawn_agent",
+                r#"{"task_name":"child","message":"Wait and return a report","fork_turns":"none"}"#,
+            )
+        };
+        responses::sse_response(responses::sse(vec![
+            item,
+            responses::ev_completed("response"),
+        ]))
+    })
+    .await;
+    create_config_toml(home.path(), &mock.uri(), "never")?;
+    let config = home.path().join("config.toml");
+    let text = std::fs::read_to_string(&config)?;
+    std::fs::write(
+        config,
+        format!(
+            "{text}\n[features]\nwake_on_agent_messages = true\ncode_mode = false\ncode_mode_only = false\n[features.current_time_reminder]\nenabled = true\nsleep_tool = true\n[features.multi_agent_v2]\nenabled = true\n"
+        ),
+    )?;
+    let socket = home.path().join("control/server.sock");
+    let mut server = spawn_server(home.path(), &socket)?;
+    let mut client = connect_default_daemon_client(&socket).await?;
+    let parent = start_thread(&mut client, 2, json!({})).await?.thread;
+    start_turn(&mut client, 3, &parent.id).await?;
+    timeout(DEFAULT_READ_TIMEOUT, requests.wait_for_request(2)).await?;
+    let loaded = request(&mut client, 5, "thread/loaded/list", json!({})).await?;
+    let child_id = loaded["data"]
+        .as_array()
+        .context("loaded threads")?
+        .iter()
+        .find(|id| **id != json!(parent.id))
+        .context("child id")?;
+    timeout(DEFAULT_READ_TIMEOUT, async {
+        loop {
+            let read =
+                request(&mut client, 4, "thread/read", json!({"threadId":parent.id})).await?;
+            if read["thread"]["status"]["type"] == "idle" {
+                return anyhow::Ok(());
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await??;
+    let child = request(&mut client, 6, "thread/read", json!({"threadId":child_id})).await?;
+    assert_eq!(child["thread"]["status"]["type"], "active");
+    let child_path = child["thread"]["path"].as_str().context("child rollout")?;
+    assert_eq!(requests.requests().len(), 3);
+    let notice = "The daemon is preparing to restart.";
+    assert!(
+        requests
+            .requests()
+            .iter()
+            .all(|r| !r.body_json().to_string().contains(notice))
+    );
+    request_restart(&server, &socket).await?;
+    wait_success(&mut server).await?;
+    let previous = requests.requests();
+    assert_eq!(previous.len(), 4);
+    let child = &previous[3];
+    assert!(child.header("x-openai-subagent").is_some());
+    assert!(
+        child
+            .function_call_output_text("child-sleep")
+            .context("sleep result")?
+            .contains("Sleep interrupted for a daemon restart")
+    );
+    assert!(child.input().iter().any(|item|
+        item["role"] == "developer" && item["content"].to_string().contains(notice)));
+    let mut successor = spawn_server(home.path(), &socket)?;
+    let mut client = connect_default_daemon_client(&socket).await?;
+    request(
+        &mut client,
+        2,
+        "thread/resume",
+        json!({"threadId":parent.id,"excludeTurns":true}),
+    )
+    .await?;
+    start_turn(&mut client, 3, &parent.id).await?;
+    let resumed = timeout(DEFAULT_READ_TIMEOUT, requests.wait_for_request(4)).await?;
+    let reports = resumed
+        .inputs_of_type("agent_message")
+        .into_iter()
+        .filter(|item| item["author"] == "/root/child")
+        .collect::<Vec<_>>();
+    assert_eq!(reports.len(), 1);
+    assert!(
+        reports[0]["content"]
+            .to_string()
+            .contains("The child report is ready.")
+    );
+    assert!(!resumed.body_json().to_string().contains(notice));
+    assert!(!std::fs::read_to_string(child_path)?.contains(notice));
+    assert!(!std::fs::read_to_string(parent.path.context("parent rollout")?)?.contains(notice));
+    request_shutdown(&successor, &socket).await?;
+    wait_success(&mut successor).await?;
+    assert_eq!(requests.requests().len(), 5);
+    Ok(())
+}
+
+#[tokio::test]
+async fn managed_restart_steers_parent_and_child_after_a_child_is_admitted() -> Result<()> {
     use core_test_support::responses;
 
     let home = TempDir::new()?;
@@ -1661,7 +1784,6 @@ async fn managed_restart_steers_the_parent_after_a_child_is_admitted() -> Result
     assert_eq!(first.len(), 3);
     let notice = "The daemon is preparing to restart.";
     assert!(!String::from_utf8(first[0].clone())?.contains(notice));
-    let mut advised = 0;
     for request in &first[1..] {
         let body: serde_json::Value = serde_json::from_slice(request)?;
         let items = body["input"].as_array().context("items")?;
@@ -1669,17 +1791,9 @@ async fn managed_restart_steers_the_parent_after_a_child_is_admitted() -> Result
             .iter()
             .filter(|item| item["content"].to_string().contains(notice))
             .collect();
-        if items.iter().any(|item| {
-            item["type"] == "function_call_output" && item["call_id"] == "admitted-child"
-        }) {
-            assert_eq!(hints.len(), 1);
-            assert_eq!(hints[0]["role"], "developer");
-            advised += 1;
-        } else {
-            assert!(hints.is_empty());
-        }
+        assert_eq!(hints.len(), 1);
+        assert_eq!(hints[0]["role"], "developer");
     }
-    assert_eq!(advised, 1);
     assert!(!std::fs::read_to_string(root.path.context("rollout")?)?.contains(notice));
     let mut successor = spawn_server(home.path(), &socket)?;
     wait_for_requests(&mock, 4).await?;

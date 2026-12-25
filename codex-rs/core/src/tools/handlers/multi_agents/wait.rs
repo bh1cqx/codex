@@ -185,7 +185,7 @@ impl Handler {
             let next = tokio::select! {
                 biased;
                 next = timeout(Duration::from_millis(timeout_ms as u64), futures.next()) => next.ok().flatten(),
-                () = turn.daemon_pause_requested() => {
+                () = session.services.local_agent_runtime.daemon_drain.cancelled() => {
                     restarting = true;
                     None
                 }
