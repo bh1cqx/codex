@@ -20,6 +20,14 @@ async function verify(browser, mode) {
   });
   const denied = ["logout", "archive", "new token", "pagehide", "disconnect", "overflow"].includes(mode);
   try {
+    if (mode.startsWith("handoff")) await page.addInitScript(() => {
+      const frame = requestAnimationFrame;
+      window.requestAnimationFrame = callback => frame.call(window, time => {
+        if (callback.name === "render" && !window.renderingAllowed) {
+          window.resumeRendering = () => { window.renderingAllowed = true; frame.call(window, callback); };
+        } else callback(time);
+      });
+    });
     if (mode === "back") await page.addInitScript(id => {
       history.replaceState(null, "", "/#token=fixture");
       history.pushState(null, "", "/?thread=" + id + location.hash);
@@ -38,6 +46,7 @@ async function verify(browser, mode) {
         reply({userAgent:"ccx/0.181.0", webSavedOpening:mode !== "old gateway", webBootResume:mode !== "legacy", webSavedOpeningResume:combined});
       } else if (method === "web/session/opening") {
         if (mode === "route" && params.threadId === other) reply({threadId:other, message:""});
+        else if (mode === "handoff logout" && params.preview === false) peer.send(JSON.stringify({id:requestId,error:{code:-32000,message:"Session unavailable"}}));
         else if (freshPeer && denied) peer.send(JSON.stringify({id:requestId,error:{code:-32000,message:"Session unavailable"}}));
         else if (freshPeer) reply({threadId:id, message:null});
         else {
@@ -136,7 +145,22 @@ async function verify(browser, mode) {
       await expect(excerpt).toHaveText("");
     }
     release();
-    if (mode === "module failure") {
+    if (mode.startsWith("handoff")) {
+      await page.waitForFunction(() => typeof window.resumeRendering === "function");
+      await expect(excerpt).toBeVisible();
+      await expect(excerpt).toHaveText(preview);
+      if (mode === "handoff logout") {
+        savedPeer.send(JSON.stringify({method:"account/updated",params:{reason:"logout"}}));
+        await expect(excerpt).toBeHidden();
+        await expect(excerpt).toHaveText("");
+      }
+      await page.evaluate(() => window.resumeRendering());
+      if (mode === "handoff") {
+        await expect(page.locator("#messages")).toContainText("First reply and more");
+        await expect(page.locator("#message")).toBeEnabled();
+      }
+      await expect(excerpt).toBeHidden();
+    } else if (mode === "module failure") {
       await expect(page.locator("#boot-error[open]")).toBeVisible();
       await expect(excerpt).toHaveText("");
     } else if (mode === "back") {
@@ -164,7 +188,7 @@ async function verify(browser, mode) {
 (async () => {
   const browser = await (process.argv.includes("--webkit") ? webkit : chromium).launch();
   try {
-    for (const mode of ["valid", "session window", "combined", "combined turn", "combined session window", "combined denied", "legacy", "old gateway", "wrong member", "empty", "turn", "hidden",
+    for (const mode of ["valid", "session window", "combined", "combined turn", "combined session window", "combined denied", "legacy", "old gateway", "wrong member", "empty", "turn", "hidden", "handoff", "handoff logout",
       "no navigation", "logout", "archive", "new token", "route", "back", "pagehide", "disconnect", "overflow", "module failure"]) {
       try { await verify(browser, mode); } catch (error) { throw new Error(mode, {cause:error}); }
     }

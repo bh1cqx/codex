@@ -630,6 +630,11 @@ const client = createAgentClient({
         $("dialog").close();
     }
     state = next;
+    if (next.openingMessage && next.selectedId === renderedThread && !draftScope.pending && !pendingTurnLink) {
+      const preview = $("opening-message");
+      setText(preview, next.openingMessage);
+      preview.hidden = false;
+    }
     if (next?.thread?.id === next.selectedId && next.connection === "connected") rememberReconnectOwner(next.selectedId);
     if (!diffWindow && selected !== next.selectedId) {
       rowMenu.dismissPending(false);
@@ -23342,6 +23347,7 @@ function render() {
     return;
   }
   renderArchiveNotice();
+  ccxBoot.finishPreview?.();
   const calendarChanged = !fileWindow && !diffWindow && syncCalendar();
   checkSearchOwner(calendarChanged);
   const id = state.selectedId;
