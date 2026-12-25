@@ -380,6 +380,7 @@ fn thread_resume_params_accept_turns_page_bootstrap() {
     assert_eq!(
         params.initial_turns_page,
         Some(ThreadResumeInitialTurnsPageParams {
+            defer_tool_output: false,
             defer_images: false,
             limit: Some(25),
             sort_direction: Some(SortDirection::Asc),
