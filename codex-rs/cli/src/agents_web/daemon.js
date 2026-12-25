@@ -8524,8 +8524,10 @@ export function createAgentClient({
       const ensureCurrent = () => {
         if (!current() || generation !== selection) throw new Error("Session selection changed.");
       };
-      const verifySavedSide = async () => {
-        const linked = await request("web/catalog/linkedSide", { threadId: parent, sideThreadId: requested });
+      const verifySavedSide = async (forOpen = false) => {
+        const linked = await request("web/catalog/linkedSide", {
+          threadId: parent, sideThreadId: requested, ...(forOpen && { forOpen: true }),
+        });
         ensureCurrent();
         if (linked?.side?.id !== requested || linked.side.attachedToThreadId !== parent)
           throw new Error("The saved side conversation is unavailable.");
@@ -8602,6 +8604,9 @@ export function createAgentClient({
         }
       }
       if (warm) side = attached;
+      if (!restoring && requested && frozenReceipt && state.selectedId === parent &&
+          sideLinkOpenSupported && requested !== state.temporarySideId && drainingPeer !== peer)
+        side = await verifySavedSide(true);
       if (!side && savedDuringDrain()) side = await verifySavedSide();
       side ??= await request("web/sideConversation/open", {
         threadId: parent,
@@ -8776,7 +8781,7 @@ export function createAgentClient({
       if (writerRetry !== retry) return;
       clearTimeout(retry.timer);
       if (globalThis.document?.hidden || retry.attempt) return;
-      if (state.loadingThread || originLookup || openingOrigin) {
+      if (state.loadingThread || originLookup || openingOrigin || sideOpen) {
         schedule();
         return;
       }
