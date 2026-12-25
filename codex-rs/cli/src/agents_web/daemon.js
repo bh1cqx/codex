@@ -2979,6 +2979,8 @@ export function createAgentClient({
       const match = bootCatalog.findIndex(q => q.method === method && sameCatalogData(q.params, params));
       if (match !== -1) return bootCatalog.splice(match, 1)[0].promise;
     }
+    if (!signal && method === "thread/list" && params?.sectionId)
+      signal = AbortSignal.timeout(READ_TIMEOUT_MS);
     return new Promise((resolve, reject) => {
       signal?.throwIfAborted();
       if (socket?.readyState !== 1) throw new Error("Disconnected from Codex.");
