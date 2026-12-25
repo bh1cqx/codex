@@ -1175,6 +1175,7 @@ async fn relay(
     let mut goal_change = None;
     let mut catalog_lookups = tokio::task::JoinSet::new();
     let mut saved_openings = tokio::task::JoinSet::new();
+    let mut next_saved_opening: Option<(RequestId, ThreadId, bool, Option<RequestId>)> = None;
     let mut occurrence_search: Option<catalog_membership::SearchLookup> = None;
     let mut project_lookup: Option<catalog_projects::Lookup> = None;
     let mut project_start: Option<catalog_projects::Start> = None;
@@ -1206,6 +1207,29 @@ async fn relay(
     let mut reconnect_request = None;
     let mut retry_when_ready = false;
     loop {
+        if let Some((id, thread, preview, resume)) = next_saved_opening.take() {
+            if resume.is_some() {
+                daemon
+                    .send(DaemonMessage::text(r#"{"method":"initialized"}"#))
+                    .await?;
+            }
+            let socket = state.socket.clone();
+            if saved_openings.len() < 4 {
+                let selection = tab.selection_generation;
+                saved_openings.spawn(async move {
+                    let result = catalog_membership::saved_opening(&socket, thread, preview).await;
+                    (id, thread, resume, selection, account_generation, result)
+                });
+            } else {
+                browser
+                    .send(BrowserMessage::text(rpc_error(
+                        Some(&id),
+                        -32000,
+                        "Session lookups are busy. Try again.",
+                    )))
+                    .await?;
+            }
+        }
         if retry_when_ready && tab.restart_blocker(temporary.is_some()).is_none() {
             retry_when_ready = false;
             state.restart_retry.notify_one();
@@ -1602,19 +1626,7 @@ async fn relay(
                         }
                     }
                     Ok(Some(BrowserRequest::SavedOpening(id, thread, preview, resume))) => {
-                        if resume.is_some() {
-                            daemon.send(DaemonMessage::text(r#"{"method":"initialized"}"#)).await?;
-                        }
-                        let socket = state.socket.clone();
-                        if saved_openings.len() < 4 {
-                            let selection = tab.selection_generation;
-                            saved_openings.spawn(async move {
-                                let result = catalog_membership::saved_opening(&socket, thread, preview).await;
-                                (id, thread, resume, selection, account_generation, result)
-                            });
-                        } else {
-                            browser.send(BrowserMessage::text(rpc_error(Some(&id), -32000, "Session lookups are busy. Try again."))).await?;
-                        }
+                        next_saved_opening = Some((id, thread, preview, resume));
                     }
                     Ok(Some(BrowserRequest::LinkedSide(id, parent, child, home, for_open))) => {
                         if side_lookups.is_empty() {
@@ -2349,6 +2361,12 @@ async fn relay(
                             Cow::Owned(projected) => axum::body::Bytes::from(projected),
                         };
                         browser.send(BrowserMessage::Text(bytes.try_into()?)).await?;
+                        if tab.initializing.is_none() && let Some(opening) = tab.initial_opening.take()
+                            && tab.supports_saved_opening_resume()
+                        {
+                            next_saved_opening = Some((RequestId::String("web-boot-opening".into()), opening.thread_id,
+                                opening.preview, Some(RequestId::String("web-boot-resume".into()))));
+                        }
                         if tab.initializing.is_none() && std::mem::take(&mut tab.requested_catalog_pages)
                             && tab.supports_catalog_boot()
                         {
@@ -3643,6 +3661,14 @@ fn client_message(
                     .params
                     .as_ref()
                     .is_some_and(|p| p["webCatalogPages"] == true);
+            tab.initial_opening = if first && !tab.requested_catalog_pages {
+                req.params
+                    .as_ref()
+                    .and_then(|p| p.get("webInitialOpening"))
+                    .and_then(|p| serde_json::from_value(p.clone()).ok())
+            } else {
+                None
+            };
             tab.requested_drain = req
                 .params
                 .as_ref()
@@ -4389,6 +4415,7 @@ struct BrowserTab {
     catalog_message_excerpts: HashMap<RequestId, Vec<String>>,
     catalog_item_pages: catalog_preview::FirstItemPages,
     requested_catalog_items: bool,
+    initial_opening: Option<InitialOpening>,
     requested_catalog_pages: bool,
     requested_idle_restart: bool,
     catalog_refresh: Option<RequestId>,
@@ -4562,6 +4589,13 @@ fn prefixed_browser_id(wire_id: &RequestId, prefix: &str) -> Option<RequestId> {
         return None;
     };
     serde_json::from_str(wire_id.strip_prefix(prefix)?).ok()
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct InitialOpening {
+    thread_id: ThreadId,
+    preview: bool,
 }
 
 impl BrowserTab {
@@ -5451,6 +5485,15 @@ fn browser_daemon_message<'a>(
             result.insert("webSavedOpening".to_owned(), true.into());
         } else {
             result.remove("webSavedOpening");
+        }
+        result.remove("webInitialOpening");
+        if let Some(opening) = &tab.initial_opening
+            && tab.supports_saved_opening_resume()
+        {
+            result.insert(
+                "webInitialOpening".into(),
+                opening.thread_id.to_string().into(),
+            );
         }
         if tab.supports_saved_opening_resume() {
             result.insert("webSavedOpeningResume".into(), true.into());
