@@ -1407,7 +1407,9 @@ function openThread(id, push = true, side = null, turn = null, direct = false) {
       new URLSearchParams(location.search),
     );
   pendingSideRoute = null;
-  if (sameTurnOwner) {
+  if (sameTurnOwner || (push && !side && !turn && !direct && !sessionWindow &&
+      id === state?.mainId && client.historyAvailability(id) === "online" &&
+      !client.showingSavedHistory && !client.serverDraining && canCompose())) {
     schedule();
     return Promise.resolve();
   }
