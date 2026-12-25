@@ -2336,6 +2336,14 @@ async fn relay(
                             Cow::Owned(projected) => axum::body::Bytes::from(projected),
                         };
                         browser.send(BrowserMessage::Text(bytes.try_into()?)).await?;
+                        if tab.initializing.is_none() && std::mem::take(&mut tab.requested_catalog_pages)
+                            && tab.supports_catalog_boot()
+                        {
+                            for mut page in initial_catalog_pages() {
+                                tab.prepare_request(&mut page).map_err(anyhow::Error::msg)?;
+                                daemon.send(DaemonMessage::text(serde_json::to_string(&page)?)).await?;
+                            }
+                        }
                     }
                     if projects_before != tab.catalog_projects_generation && let Some(lookup) = project_lookup.take() {
                         browser.send(BrowserMessage::text(rpc_error(Some(&lookup.id), -32000, "The session catalog changed. Retry the project name lookup."))).await?;
@@ -3617,6 +3625,11 @@ fn client_message(
         }
         JSONRPCMessage::Request(req) if req.method == "initialize" => {
             tab.initializing = Some(req.id.clone());
+            tab.requested_catalog_pages = first
+                && req
+                    .params
+                    .as_ref()
+                    .is_some_and(|p| p["webCatalogPages"] == true);
             tab.requested_drain = req
                 .params
                 .as_ref()
@@ -4350,6 +4363,7 @@ struct BrowserTab {
     catalog_message_excerpts: HashMap<RequestId, Vec<String>>,
     catalog_item_pages: catalog_preview::FirstItemPages,
     requested_catalog_items: bool,
+    requested_catalog_pages: bool,
     requested_idle_restart: bool,
     catalog_refresh: Option<RequestId>,
     loaded_refresh: Option<RequestId>,
@@ -4525,6 +4539,10 @@ fn prefixed_browser_id(wire_id: &RequestId, prefix: &str) -> Option<RequestId> {
 }
 
 impl BrowserTab {
+    fn supports_catalog_boot(&self) -> bool {
+        self.daemon_release >= Some((0, 180, 0, false))
+    }
+
     fn restart_blocker(&self, temporary: bool) -> Option<(&'static str, &'static str)> {
         if self.initializing.is_some() || self.home.is_none() {
             return Some(("a browser connection is initializing", "opening"));
@@ -5300,6 +5318,29 @@ fn unrelated_restart_notification(text: &str, tab: &BrowserTab) -> bool {
     }
 }
 
+fn initial_catalog_pages() -> [JSONRPCRequest; 2] {
+    [
+        ("web-boot-catalog-0", 26, "recency_at", "desc"),
+        ("web-boot-catalog-1", 100, "section_position", "asc"),
+    ]
+    .map(|(id, limit, sort, direction)| {
+        let mut params = json!({
+            "sourceKinds":["interactive","exec","appServer","subAgent"],
+            "cursor":null,"modelProviders":[],"currentAccountOnly":true,"useStateDbOnly":true,
+            "limit":limit,"sortKey":sort,"sortDirection":direction,
+        });
+        if sort == "section_position" {
+            params["sectionId"] = PINNED_THREAD_SECTION_ID.into();
+        }
+        JSONRPCRequest {
+            id: RequestId::String(id.into()),
+            method: "thread/list".into(),
+            params: Some(params),
+            trace: None,
+        }
+    })
+}
+
 fn browser_daemon_message<'a>(
     text: &'a str,
     tab: &mut BrowserTab,
@@ -5410,10 +5451,16 @@ fn browser_daemon_message<'a>(
         } else {
             result.remove("webArchiveOccurrences");
         }
-        if tab.daemon_release >= Some((0, 180, 0, false)) {
+        if tab.supports_catalog_boot() {
             result.insert("webCatalogBoot".into(), true.into());
+            if tab.requested_catalog_pages {
+                result.insert("webCatalogPages".into(), true.into());
+            } else {
+                result.remove("webCatalogPages");
+            }
         } else {
             result.remove("webCatalogBoot");
+            result.remove("webCatalogPages");
         }
         if tab.requested_catalog_items {
             result.insert("webCatalogItemPage".into(), true.into());
