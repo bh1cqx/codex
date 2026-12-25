@@ -8649,7 +8649,8 @@ export function createAgentClient({
         }
       }
       if (warm) side = attached;
-      if (!restoring && requested && frozenReceipt && state.selectedId === parent &&
+      if (!side && !restoring && requested && frozenReceipt &&
+          (state.selectedId === parent || activeSideStorage === "attached") &&
           sideLinkOpenSupported && requested !== state.temporarySideId && drainingPeer !== peer)
         side = await verifySavedSide(true);
       if (!side && savedDuringDrain()) side = await verifySavedSide();
