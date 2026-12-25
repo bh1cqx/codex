@@ -681,23 +681,22 @@ fn historical_asset(path: &str) -> bool {
 }
 
 static UI_REVISION: LazyLock<String> = LazyLock::new(|| {
-    let mut modules = JS_MODULES.to_vec();
-    modules.sort_unstable_by_key(|(name, _)| *name);
     let mut hash = Sha256::new();
-    for (name, body) in [
-        ("/", INDEX_HTML),
-        ("pinned-section", PINNED_THREAD_SECTION_ID),
-        ("/style.css", STYLESHEET),
-        ("import-map", ASSET_MANIFEST.import_map.as_str()),
-        ("boot", BOOT_SCRIPT),
-    ]
-    .into_iter()
-    .chain(modules)
-    {
-        for value in [name, body] {
-            hash.update((value.len() as u64).to_le_bytes());
-            hash.update(value.as_bytes());
-        }
+    for part in [
+        INDEX_HTML,
+        PINNED_THREAD_SECTION_ID,
+        BOOT_SCRIPT,
+        ASSET_MANIFEST.import_map.as_str(),
+    ] {
+        hash.update((part.len() as u64).to_le_bytes());
+        hash.update(part.as_bytes());
+    }
+    // The map contains stable aliases for lazy panels. Their content URLs still identify revisions.
+    let mut urls: Vec<_> = ASSET_MANIFEST.urls.values().collect();
+    urls.sort_unstable();
+    for url in urls {
+        hash.update((url.len() as u64).to_le_bytes());
+        hash.update(url.as_bytes());
     }
     format!("{:x}", hash.finalize())
 });
