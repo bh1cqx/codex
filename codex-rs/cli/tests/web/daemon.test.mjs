@@ -8558,6 +8558,7 @@ test("active saved side chats bring their verified off-page parents into the cat
   const sides = [owner, foreign, archived, temporary].map((parent, i) =>
     projectRow(10 + i, 1, { attachedToThreadId: parent.id, threadSource: "tui_side_chat",
       ephemeral: false, status: { type: "active" } }));
+  delete sides[0].threadSource;
   const unlisted = projectRow(5);
   for (const extra of [{ ephemeral: true }, { archived: true }, { status: { type: "idle" } },
     { threadSource: "subagent" }]) {
