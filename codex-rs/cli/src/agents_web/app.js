@@ -5565,6 +5565,7 @@ moreSessions.onclick = retryCatalog.onclick = async (event) => {
     }
     return;
   }
+  const navigation = catalogNavigation;
   const account = state.catalogAccount;
   const known = new Set(state.threads.map((thread) => thread.id));
   ordinaryCatalogLoad = control;
@@ -5578,6 +5579,7 @@ moreSessions.onclick = retryCatalog.onclick = async (event) => {
     } else await client.loadMoreCatalogThreads();
     if (
       document.activeElement !== control ||
+      (browsingCatalogByScroll && catalogNavigation !== navigation) ||
       state.catalogAccount !== account ||
       state.catalogStatus !== "ready" ||
       client.catalogFilterStatus === "retry"
