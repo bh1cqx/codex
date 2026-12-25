@@ -3389,6 +3389,7 @@ async fn resume_redaction_fixture(client_name: Option<&str>) -> Result<ThreadRes
         .send_thread_resume_request(ThreadResumeParams {
             thread_id: conversation_id,
             initial_turns_page: Some(ThreadResumeInitialTurnsPageParams {
+                defer_tool_output: false,
                 defer_images: false,
                 limit: None,
                 sort_direction: None,
@@ -4879,6 +4880,7 @@ async fn cold_paginated_resume_restores_usage_without_loading_turns(
     let turns_id = app_server
         .send_thread_turns_list_request(ThreadTurnsListParams {
             thread_id: thread.id,
+            defer_tool_output: false,
             defer_images: false,
             omit_audio_data: false,
             omit_errors: false,
@@ -5024,6 +5026,7 @@ async fn cold_paginated_resume_omits_usage_when_its_turn_is_ambiguous(
     let turns_id = app_server
         .send_thread_turns_list_request(ThreadTurnsListParams {
             thread_id: thread.id,
+            defer_tool_output: false,
             defer_images: false,
             omit_audio_data: false,
             omit_errors: false,
@@ -6367,6 +6370,7 @@ async fn thread_resume_rejoins_running_paginated_thread_with_initial_page() -> R
             model: Some("not-the-running-model".to_string()),
             cwd: Some("/tmp".to_string()),
             initial_turns_page: Some(ThreadResumeInitialTurnsPageParams {
+                defer_tool_output: false,
                 defer_images: false,
                 limit: Some(1),
                 sort_direction: Some(SortDirection::Desc),
@@ -6407,6 +6411,7 @@ async fn thread_resume_rejoins_running_paginated_thread_with_initial_page() -> R
             thread_id: thread.id.clone(),
             exclude_turns: true,
             initial_turns_page: Some(ThreadResumeInitialTurnsPageParams {
+                defer_tool_output: false,
                 defer_images: false,
                 limit: Some(1),
                 sort_direction: Some(SortDirection::Desc),
@@ -6471,6 +6476,7 @@ async fn thread_resume_rejoins_running_paginated_thread_with_initial_page() -> R
                 thread_id: thread.id.clone(),
                 exclude_turns,
                 initial_turns_page: Some(ThreadResumeInitialTurnsPageParams {
+                    defer_tool_output: false,
                     defer_images: false,
                     limit: Some(1),
                     sort_direction: Some(SortDirection::Desc),
@@ -6539,6 +6545,7 @@ async fn thread_resume_rejoins_running_paginated_thread_with_initial_page() -> R
             thread_id: thread.id.clone(),
             exclude_turns: true,
             initial_turns_page: Some(ThreadResumeInitialTurnsPageParams {
+                defer_tool_output: false,
                 defer_images: false,
                 limit: Some(1),
                 sort_direction: Some(SortDirection::Asc),
