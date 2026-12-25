@@ -238,6 +238,23 @@ test("a verified early resume that finds another writer uses the normal saved-hi
   assert(!peer.messages.some(q => q.method === "thread/resume"));
 });
 
+test("a warm direct link adopts the writer that follows its verified opening", async t => {
+  const id = "00000000-0000-4000-8000-000000000001";
+  const { client, peer } = await fixture(t, (p, q) => {
+    if (q.method !== "initialize") return false;
+    p.respond(q, { webSavedOpening: true, webSavedOpeningResume: true });
+    return true;
+  }, { singleThreadId: id, directThreadId: id });
+  const opening = peer.messages.find(q => q.method === "web/session/opening");
+  assert.deepEqual(opening.params, { threadId: id, preview: false, resumeId: handshake.resumeId });
+  assert.equal(client.state.thread, null);
+  peer.respond(opening, { threadId: id, message: "" });
+  await setImmediate();
+  peer.receive({ id: handshake.resumeId, result: { thread: row(id), initialTurnsPage: page([turn("t", [])]) } });
+  await until(() => client.state.thread?.id === id);
+  assert.equal(peer.messages.filter(q => ["initialized", "thread/resume"].includes(q.method)).length, 0);
+});
+
 test("a compatibility direct link checks paged account membership before reading history", async t => {
   const id = "00000000-0000-4000-8000-000000000001";
   let member = false, writes = 0;
