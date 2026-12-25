@@ -913,8 +913,8 @@ pub(super) async fn linked_side(
     if !catalog_membership::has_main(&mut peer, parent).await? {
         return Ok(Value::Null);
     }
-    if for_open {
-        let read = peer
+    let parent_thread = if for_open {
+        let mut read = peer
             .call(
                 "thread/read",
                 json!({"threadId":parent,"includeTurns":false}),
@@ -928,7 +928,10 @@ pub(super) async fn linked_side(
         {
             return Ok(Value::Null);
         }
-    }
+        Some(read["thread"].take())
+    } else {
+        None
+    };
     let Some((row, saved_at)) =
         saved_side(&mut peer, home, parent, child, SavedSideQuery::Link).await?
     else {
@@ -947,7 +950,11 @@ pub(super) async fn linked_side(
     } else {
         None
     };
-    Ok(json!({"id":child,"attachedToThreadId":parent,"name":name}))
+    let mut side = json!({"id":child,"attachedToThreadId":parent,"name":name});
+    if let Some(parent) = parent_thread {
+        side["parentThread"] = parent;
+    }
+    Ok(side)
 }
 
 async fn has_saved_side(
