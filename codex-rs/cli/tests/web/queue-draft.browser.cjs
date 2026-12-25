@@ -216,6 +216,8 @@ async function run(browser, mobile) {
         ]),
       );
     await p.goto(`${origin}/?thread=${first}#token=test`);
+    await p.locator("#queued-count").filter({ hasText: "Queued (1)" }).waitFor();
+    assert.equal(await p.locator("#queued-list li").count(), 0);
     await showQueue(p);
     const click = (n) => (mobile ? n.tap() : n.click());
     await composer(p).fill("An existing first draft");
@@ -458,6 +460,9 @@ async function run(browser, mobile) {
       item("retained", contents),
     ]);
     await p.reload();
+    await p.locator("#queued-count").filter({ hasText: "Queued (51)" }).waitFor();
+    assert.equal(await p.locator("#queued-list li").count(), 0);
+    await showQueue(p);
     await p
       .locator("#queued-list")
       .getByText("Restore after reconnect", { exact: false })
