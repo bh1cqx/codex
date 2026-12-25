@@ -425,6 +425,20 @@ ON CONFLICT(child_thread_id) DO NOTHING
         Ok((paths.len() <= limit).then(|| paths.into_iter().map(PathBuf::from).collect()))
     }
 
+    /// Read the fields needed to check an exact, unarchived, unattached catalog entry.
+    pub async fn saved_thread_listing(
+        &self,
+        id: ThreadId,
+    ) -> anyhow::Result<Option<(String, PathBuf)>> {
+        let row = sqlx::query_as::<_, (String, String)>(
+            "SELECT source, rollout_path FROM threads WHERE id = ? AND archived = 0 AND attached_thread_parent_id IS NULL",
+        )
+        .bind(id.to_string())
+        .fetch_optional(self.pool.as_ref())
+        .await?;
+        Ok(row.map(|(source, path)| (source, PathBuf::from(path))))
+    }
+
     /// Find a rollout path by thread id using the underlying database.
     pub async fn find_rollout_path_by_id(
         &self,
@@ -3002,6 +3016,45 @@ mod tests {
             vec![first_id]
         );
         assert_eq!(page.next_anchor, None);
+    }
+
+    #[tokio::test]
+    async fn saved_thread_listing_honors_drafts_sources_archives_and_attachments() -> Result<()> {
+        let home = unique_temp_dir();
+        let runtime = StateRuntime::init(
+            crate::SqliteConfig::new_for_testing(home.as_path().abs()),
+            "test-provider".into(),
+        )
+        .await?;
+        let id = ThreadId::new();
+        let mut row = test_thread_metadata(&home, id, home.clone());
+        row.preview = None;
+        row.first_user_message = None;
+        row.source = r#"{"custom":"atlas"}"#.into();
+        runtime.upsert_thread(&row).await?;
+        assert_eq!(
+            runtime.saved_thread_listing(id).await?,
+            Some((row.source.clone(), row.rollout_path.clone()))
+        );
+        row.source = "exec".into();
+        runtime.upsert_thread(&row).await?;
+        assert_eq!(
+            runtime.saved_thread_listing(id).await?,
+            Some((row.source.clone(), row.rollout_path.clone()))
+        );
+        row.archived_at = Some(Utc::now());
+        runtime.upsert_thread(&row).await?;
+        assert_eq!(runtime.saved_thread_listing(id).await?, None);
+        row.archived_at = None;
+        let anchor = ThreadId::new();
+        runtime
+            .upsert_thread(&test_thread_metadata(&home, anchor, home.clone()))
+            .await?;
+        row.attached_thread_parent_id = Some(anchor);
+        runtime.upsert_thread(&row).await?;
+        assert_eq!(runtime.saved_thread_listing(id).await?, None);
+        assert_eq!(runtime.saved_thread_listing(ThreadId::new()).await?, None);
+        Ok(())
     }
 
     #[tokio::test]

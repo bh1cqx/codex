@@ -171,6 +171,28 @@ pub(super) async fn check_saved_membership(
     }
 }
 
+async fn check_opening_membership(
+    peer: &mut DaemonRpc,
+    thread: ThreadId,
+    narrow: &mut bool,
+) -> anyhow::Result<()> {
+    if *narrow {
+        let method = "thread/savedMembership";
+        match peer.call(method, json!({"threadId":thread})).await {
+            Ok(result) => {
+                ensure!(
+                    result["visible"] == true,
+                    "This session is not in the active account’s saved session list."
+                );
+                return Ok(());
+            }
+            Err(err) if super::method_unavailable(&err, method) => *narrow = false,
+            Err(err) => return Err(err),
+        }
+    }
+    check_saved_membership(peer, thread, None, None).await
+}
+
 pub(super) async fn saved_opening(
     socket: &Path,
     thread: ThreadId,
@@ -178,7 +200,8 @@ pub(super) async fn saved_opening(
 ) -> anyhow::Result<Value> {
     let mut peer =
         DaemonRpc::new_with_human_approval(socket, "codex_agents_web_catalog", false).await?;
-    check_saved_membership(&mut peer, thread, None, None).await?;
+    let mut narrow = peer.account_lookup == AccountLookup::Indexed;
+    check_opening_membership(&mut peer, thread, &mut narrow).await?;
     let message = if preview {
         let message = tokio::time::timeout(
             std::time::Duration::from_secs(30),
@@ -188,7 +211,7 @@ pub(super) async fn saved_opening(
         .ok()
         .and_then(Result::ok)
         .flatten();
-        check_saved_membership(&mut peer, thread, None, None).await?;
+        check_opening_membership(&mut peer, thread, &mut narrow).await?;
         message
     } else {
         None
@@ -596,6 +619,69 @@ mod tests {
     use crate::agents_web::BrowserTab;
     use crate::agents_web::client_message;
     use crate::agents_web::forward_daemon;
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn opening_withdraws_a_reply_when_final_membership_changes() -> anyhow::Result<()> {
+        use futures::SinkExt;
+        use futures::StreamExt;
+        use tokio_tungstenite::tungstenite::Message;
+
+        let thread = ThreadId::new();
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("opening.sock");
+        let listener = tokio::net::UnixListener::bind(&path)?;
+        let daemon = tokio::spawn(async move {
+            for old in [false, true] {
+                let (stream, _) = listener.accept().await?;
+                let mut peer = tokio_tungstenite::accept_async(stream).await?;
+                let mut read = false;
+                let mut probes = 0;
+                while let Some(Ok(Message::Text(frame))) = peer.next().await {
+                    let request: Value = serde_json::from_str(&frame)?;
+                    let mut response = match request["method"].as_str() {
+                        Some("initialize") => json!({"result":{"userAgent":"codex/0.181.0"}}),
+                        Some("initialized") => continue,
+                        Some("thread/savedMembership") => {
+                            probes += 1;
+                            assert_eq!(request["params"], json!({"threadId":thread}));
+                            if old {
+                                json!({"error":{"code":-32601,"message":"unknown method"}})
+                            } else {
+                                json!({"result":{"visible":!read}})
+                            }
+                        }
+                        Some("thread/list") if old => {
+                            assert_eq!(request["params"]["currentAccountOnly"], true);
+                            let rows = if read {
+                                json!([])
+                            } else {
+                                json!([{"id":thread}])
+                            };
+                            json!({"result":{"data":rows,"nextCursor":null}})
+                        }
+                        Some("thread/latestReply") => {
+                            assert!(!read);
+                            read = true;
+                            json!({"result":{"message":"Saved private reply"}})
+                        }
+                        other => anyhow::bail!("unexpected opening request: {other:?}"),
+                    };
+                    response["id"] = request["id"].clone();
+                    peer.send(Message::text(response.to_string())).await?;
+                }
+                assert!(read);
+                assert_eq!(probes, if old { 1 } else { 2 });
+            }
+            anyhow::Ok(())
+        });
+        for _ in 0..2 {
+            let error = saved_opening(&path, thread, true).await.unwrap_err();
+            assert!(error.to_string().contains("account’s saved session list"));
+        }
+        daemon.await??;
+        Ok(())
+    }
 
     #[cfg(unix)]
     #[tokio::test]
