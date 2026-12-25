@@ -83,6 +83,8 @@ export function installSessionFinder({
   reconcile,
   pill,
   sessionGroup,
+  isActiveSession,
+  recentSideTitle,
   statusText,
   failureReason,
   agentOutcomes,
@@ -109,7 +111,7 @@ export function installSessionFinder({
       const titles = {
         sessions: "Switch sessions", groups: "Jump to group", project: "Project sessions",
         recall: "Recall a prompt", outline: "Turn outline", messages: "Search this conversation",
-        working: "Working sessions", attention: "Sessions needing you",
+        working: "Working sessions", active: "Active sessions in this catalog", attention: "Sessions needing you",
       };
       byId("navigator-title").textContent = linkScope
         ? (pastedSessionLink(query)?.idsOnly ? "Choose a session by ID" : "Choose a linked session")
@@ -366,7 +368,7 @@ export function installSessionFinder({
   }
 
   async function openResultTab(index) {
-    if (!matches[index] || !current(generation)) return;
+    if (!matches[index] || matches[index].sideChat?.storage === "temporary" || !current(generation)) return;
     const tab = reserveLinkedSessionTab(false);
     if (!tab) return;
     resultTab = tab;
@@ -442,6 +444,17 @@ export function installSessionFinder({
           empty.textContent = error.message;
           empty.hidden = false;
         }
+      }
+      return;
+    }
+    if (item.sideChat) {
+      refreshLocalSessions();
+      if (!matches.some(row => row.id === item.id && row.link?.main === item.link.main)) return;
+      if (destinationTab) destinationTab.finish(linkedWindowUrl(item.link));
+      else {
+        dialog.close();
+        if (client.state.selectedId !== item.id || client.state.thread?.id !== item.id)
+          openThread(item.link.main, true, item.id);
       }
       return;
     }
@@ -1459,7 +1472,7 @@ export function installSessionFinder({
           option.setAttribute("aria-haspopup", "dialog");
         }
       }
-      const canOpenTab = mode === "sessions" || mode === "project";
+      const canOpenTab = (mode === "sessions" || mode === "project") && row.sideChat?.storage !== "temporary";
       const resultIndex = () => keyedMode
         ? matches.findIndex((item) => item.id === row.id)
         : (matches[index] === row ? index : -1);
@@ -1564,7 +1577,8 @@ export function installSessionFinder({
             hasActions,
             row.findInSession,
             row.timestamp,
-            row.id === client.state.mainId,
+            row.link?.side ? row.id === client.state.selectedId : row.id === client.state.mainId,
+            row.sideChat?.storage,
           ],
           build: () => buildOption(row, index),
           update(node) {
@@ -1581,7 +1595,7 @@ export function installSessionFinder({
               } else badge?.remove();
               return;
             }
-            if (!sessions) return;
+            if (!sessions || !row.thread) return;
             const previous = hasActions
               ? node.querySelector(".pill")
               : node.lastElementChild;
@@ -2050,7 +2064,7 @@ export function installSessionFinder({
   function orderSessionMatches(rows, sort, query = "") {
     const term = query.toLowerCase();
     for (const row of rows) {
-      row.timestamp = sessionTimestamp(row.thread, sort === "created");
+      row.timestamp = row.sideChat ? sessionTime(row.sideChat.updatedAt) : sessionTimestamp(row.thread, sort === "created");
       row.titlePriority = 0;
       if (sort === "relevance" && term) {
         const title = row.title.trim().split(/\r?\n/, 1)[0].toLowerCase();
@@ -2292,7 +2306,20 @@ export function installSessionFinder({
     for (const thread of client.state.threads) {
       if (searchBranch && recordedGitBranch(thread.gitInfo) !== searchBranch) continue;
       if (!withinSessionDateRange(thread, dateRange)) continue;
-      if ((thread.id === exactId && !confirmed) || (scope && sessionGroup(thread) !== scope)) continue;
+      if (scope === "active") {
+        if (client.state.connection !== "connected" || !client.hasCatalogMembership(thread.id)) continue;
+        const siblings = client.state.recentSideChats.get(thread.id);
+        for (const chat of siblings ?? []) {
+          if (!chat.active) continue;
+          const title = recentSideTitle(chat, siblings);
+          const detail = `Side chat · ${threadTitle(thread)}`;
+          if (!match || match.test(title) || match.test(detail) || match.test(chat.id))
+            rows.push({ id: chat.id, title, titleMatch: catalogMatch(title, match), detail,
+              exact: chat.id === exactId, link: { main: thread.id, side: chat.id }, sideChat: chat });
+        }
+        if (!isActiveSession(thread)) continue;
+      } else if (scope && sessionGroup(thread) !== scope) continue;
+      if (thread.id === exactId && !confirmed) continue;
       const metadata = match ? searchMetadata(thread, agentState) : undefined;
       if (query && !sessionQuestion(thread, match, client.state)) {
         const fields = sessionSearchFields(thread, client.projectName(thread.projectId),
@@ -2504,6 +2531,7 @@ export function installSessionFinder({
     if (catalogStatus === "loading")
       return hasMatches ? "Refreshing loaded sessions…" : "Loading sessions…";
     if (hasMatches) return "";
+    if (scope === "active" && !input.value.trim()) return "No active conversations in the loaded session list.";
     return scope
       ? "No matching sessions in the loaded list."
       : "No sessions yet.";
@@ -2629,7 +2657,7 @@ export function installSessionFinder({
     archiveMessages.hidden = mode !== "archived" || !term;
     if (mode === "archived" && (!term || (author.value === "all" && client.state.connection !== "connected" && !searchDirectory && !searchBranch)))
       searchingArchiveMessages = false;
-    const link = mode === "sessions" && author.value === "all" && !searchDirectory && !searchBranch && pastedSessionLink(term);
+    const link = mode === "sessions" && scope !== "active" && author.value === "all" && !searchDirectory && !searchBranch && pastedSessionLink(term);
     const catalogAuthors = term && (mode === "archived" ? searchingArchiveMessages :
       mode === "sessions" && !scope && !catalogLinkScope && !link && (author.value !== "all" || !exactSessionId(query)));
     byId("navigator-message-options").hidden = mode !== "messages" && !catalogAuthors;
@@ -3578,7 +3606,9 @@ export function installSessionFinder({
     excerptSource = null;
     releaseSessionResult();
     if (document.activeElement === document.body || dialog.contains(document.activeElement)) {
-      if (mode === "groups") {
+      if (mode === "sessions" && scope === "active" && client.state.selectedId === sourceThreadId) {
+        byId("drain-active-sessions").focus({ preventScroll: true });
+      } else if (mode === "groups") {
         const fallback = byId("catalog-filter-jump");
         (fallback.getClientRects().length ? fallback : byId("grouping")).focus({
           preventScroll: true,
