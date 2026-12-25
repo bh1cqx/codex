@@ -23,11 +23,13 @@ async function run(browser, phone) {
     const busyOwners = [];
     const decisions = [];
     const approvalId = 72;
+    let pendingApproval;
     await fixture([id], (frame) => {
       peer = frame.peer;
       const respond = (result) =>
         frame.peer.send(JSON.stringify({ id: frame.id, result }));
       if (!frame.method && frame.id === approvalId) {
+        pendingApproval = undefined;
         decisions.push(frame.response);
         return true;
       }
@@ -65,6 +67,8 @@ async function run(browser, phone) {
             nextCursor: null,
           },
         });
+        // A native resume replays unresolved approvals after the thread response.
+        if (pendingApproval) peer.send(JSON.stringify(pendingApproval));
         return true;
       }
       return false;
@@ -123,11 +127,12 @@ async function run(browser, phone) {
     assert.equal(await editor.inputValue(), "Dxraft belonging to A");
     await editor.press("Backspace");
 
-    peer.send(JSON.stringify({
+    pendingApproval = {
       id: approvalId,
       method: "item/commandExecution/requestApproval",
       params: { threadId: id, turnId: "t", itemId: "example", command: "ls", availableDecisions: ["accept", "decline"] },
-    }));
+    };
+    peer.send(JSON.stringify(pendingApproval));
     const allow = page.locator(".approval-request").getByRole("button", { name: "Allow once", exact: true });
     await allow.focus();
     hold = true;
