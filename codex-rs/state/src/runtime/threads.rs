@@ -413,8 +413,8 @@ ON CONFLICT(child_thread_id) DO NOTHING
             query.push(" AND git_branch = ").push_bind(branch);
         }
         push_model_provider_filter(&mut query, model_providers);
-        push_time_window(&mut query, "threads.updated_at_ms", window);
-        push_time_window(&mut query, "threads.created_at_ms", creation_window);
+        push_time_window(&mut query, "threads.updated_at_ms", window, false);
+        push_time_window(&mut query, "threads.created_at_ms", creation_window, false);
         query
             .push(" LIMIT ")
             .push_bind(i64::try_from(limit)?.saturating_add(1));
@@ -1533,7 +1533,7 @@ fn push_list_threads_page(
         },
         /*include_thread_id_tiebreaker*/ true,
         relation_filter,
-        normalize_seconds,
+        Some(normalize_seconds),
     );
     if use_interactive_source_literals {
         builder.push(" AND threads.source IN (");
@@ -1586,6 +1586,11 @@ fn push_list_threads_page(
         Some(crate::ThreadRelationFilter::IncludeAttached) | None => {}
     }
     let order_by_index = match (relation_filter, filters.cwd_filters) {
+        (Some(crate::ThreadRelationFilter::AttachedThreadsOf([_])), _)
+            if filters.sort_key == SortKey::UpdatedAt =>
+        {
+            OrderByIndex::Enabled
+        }
         // Relationship listings are expected to be much smaller than the global thread table.
         // Prefer the relationship index and sort the matches instead of scanning the
         // timestamp index until enough related threads happen to be found.
@@ -1713,7 +1718,7 @@ pub(super) fn push_thread_filters<'a>(
         options,
         include_thread_id_tiebreaker,
         /*relation_filter*/ None,
-        false,
+        /*sort_has_legacy_seconds*/ None,
     );
 }
 
@@ -1722,7 +1727,7 @@ fn push_thread_filters_with_preview<'a>(
     options: ThreadFilterOptions<'a>,
     include_thread_id_tiebreaker: bool,
     relation_filter: Option<crate::ThreadRelationFilter<'_>>,
-    normalize_seconds: bool,
+    sort_has_legacy_seconds: Option<bool>,
 ) {
     let ThreadFilterOptions {
         git_branch,
@@ -1806,8 +1811,20 @@ fn push_thread_filters_with_preview<'a>(
     if let Some(branch) = git_branch {
         builder.push(" AND threads.git_branch = ").push_bind(branch);
     }
-    push_time_window(builder, "threads.updated_at_ms", update_window);
-    push_time_window(builder, "threads.created_at_ms", creation_window);
+    // The listing snapshot checks timestamp units only for its sort column.
+    let millis_only = |key| sort_key == key && sort_has_legacy_seconds == Some(false);
+    push_time_window(
+        builder,
+        "threads.updated_at_ms",
+        update_window,
+        millis_only(SortKey::UpdatedAt),
+    );
+    push_time_window(
+        builder,
+        "threads.created_at_ms",
+        creation_window,
+        millis_only(SortKey::CreatedAt),
+    );
     if let Some(search_term) = search_term {
         builder.push(" AND (instr(COALESCE(threads.name, ''), ");
         builder.push_bind(search_term);
@@ -1819,7 +1836,7 @@ fn push_thread_filters_with_preview<'a>(
     }
     if let Some(anchor) = anchor {
         let anchor_ts = datetime_to_epoch_millis(anchor.ts);
-        let column = list_sort_column(sort_key, normalize_seconds);
+        let column = list_sort_column(sort_key, sort_has_legacy_seconds.unwrap_or(false));
         let operator = match sort_direction {
             SortDirection::Asc => ">",
             SortDirection::Desc => "<",
@@ -1871,8 +1888,13 @@ fn push_time_window(
     builder: &mut QueryBuilder<Sqlite>,
     column: &'static str,
     window: crate::ThreadTimeWindow,
+    millis_only: bool,
 ) {
     if window.is_unbounded() {
+        return;
+    }
+    if millis_only {
+        push_millis_window(builder, column, window);
         return;
     }
     let split = crate::model::MIN_EPOCH_MILLIS;
@@ -1900,6 +1922,15 @@ fn push_time_window(
         .push(column)
         .push(" >= ")
         .push_bind(split);
+    push_millis_window(builder, column, window);
+    builder.push("))");
+}
+
+fn push_millis_window(
+    builder: &mut QueryBuilder<Sqlite>,
+    column: &'static str,
+    window: crate::ThreadTimeWindow,
+) {
     if let Some(since) = window.since {
         match since.checked_mul(1000) {
             Some(ms) => {
@@ -1926,7 +1957,6 @@ fn push_time_window(
             None => {}
         }
     }
-    builder.push("))");
 }
 
 /// Controls whether SQLite may use the ordered column to satisfy `ORDER BY` from an index.
@@ -2287,10 +2317,30 @@ mod tests {
             .iter()
             .map(|row| row.get::<String, _>("detail"))
             .collect::<Vec<_>>();
-        let uses_parent_index = plan
+        assert!(
+            plan.iter()
+                .any(|line| line.contains("idx_threads_attached_parent")
+                    && line.contains("updated_at_ms>?")),
+            "{plan:?}"
+        );
+        let mut plan = QueryBuilder::<Sqlite>::new("EXPLAIN QUERY PLAN ");
+        push_list_threads_query(
+            &mut plan,
+            filters,
+            Some(crate::ThreadRelationFilter::AttachedThreadsOf(&[parent])),
+            10,
+        );
+        let plan: Vec<_> = plan
+            .build()
+            .fetch_all(runtime.pool.as_ref())
+            .await?
             .iter()
-            .any(|line| line.contains("SEARCH") && line.contains("idx_threads_attached_parent"));
-        assert!(uses_parent_index, "{plan:?}");
+            .map(|row| row.get::<String, _>("detail"))
+            .collect();
+        assert!(
+            !plan.iter().any(|line| line.contains("TEMP B-TREE")),
+            "{plan:?}"
+        );
         Ok(())
     }
 
