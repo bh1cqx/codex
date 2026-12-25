@@ -6552,7 +6552,6 @@ function sessionRow(thread, branchName, displayStatus, lastTurnFailed) {
   row.setAttribute("aria-haspopup", "menu");
   row.setAttribute("aria-controls", "row-menu");
   row.setAttribute("aria-expanded", "false");
-  if (thread.id === state.mainId) row.setAttribute("aria-current", "true");
   const identity = el("span", "identity");
   const labels = el("span", "row-labels");
   const title = el("span", "row-title");
@@ -9085,7 +9084,6 @@ function renderCatalog(calendarChanged = false) {
           grouping === "status" && !thread.isPinned && group,
           showFailureBadge,
           JSON.stringify(upcomingWake(thread)),
-          thread.id === state.mainId,
         ],
         build: () =>
           sessionRow(thread, rowBranch, displayStatus, showFailureBadge),
@@ -9095,7 +9093,10 @@ function renderCatalog(calendarChanged = false) {
             visibilityChanged = true;
           }
           const face = node.firstElementChild;
-          face.firstElementChild.toggleAttribute("data-query-result", sessionMatches);
+          const row = face.firstElementChild;
+          const current = thread.id === state.mainId ? "true" : null;
+          if (row.ariaCurrent !== current) row.ariaCurrent = current;
+          row.toggleAttribute("data-query-result", sessionMatches);
           updateRowTerminal(node, thread, search.title);
           updateRowTerminalMatches(node, thread, search.title, query, match, visibleShells);
           updateOwnerTerminalList(node, thread, search.title, query, match, terminalNumber === null ? shells : undefined, visibleShells);
