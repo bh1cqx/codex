@@ -12617,7 +12617,8 @@ export function createAgentClient({
       try {
         const openingThread = !removed && !filePreviewOnly && scopedDirect && state.mainId === scopedDirect &&
           state.selectedId === scopedDirect && !hasLoadedHistory(scopedDirect) ? scopedDirect : null;
-        const initParams = !buffered && openingThread
+        const started = buffered || (handshake.startupProtocol && peer.protocol === handshake.startupProtocol);
+        const initParams = !started && openingThread
           ? { ...handshake.params, webInitialOpening: { threadId: openingThread, preview: false } }
           : handshake.params;
         const initialized = await request("initialize", initParams, result => {
@@ -12630,9 +12631,9 @@ export function createAgentClient({
             expectOpening(openingThread, request("web/session/opening", null, undefined, undefined, handshake.openingId));
           }
           daemonDrainSupported = result?.webDaemonDrain === true;
-          if (buffered && adopted.catalog === undefined && result?.webCatalogPages === true)
+          if (started && adopted?.catalog === undefined && result?.webCatalogPages === true)
             bootCatalog = adoptCatalog(handshake.catalogPages());
-        }, undefined, buffered && handshake.id);
+        }, undefined, started ? handshake.id : undefined);
         if (peer !== socket) return;
         if (!daemonDrainSupported && drainingPeer !== socket) state.daemonDrain = null;
         // Earlier daemons silently ignore these request filters.
