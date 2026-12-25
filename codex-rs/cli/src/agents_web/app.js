@@ -12236,6 +12236,7 @@ function firstUnreadFor(threadId) {
   return capturedUnread?.id === threadId ? capturedUnread.position : null;
 }
 let projectedHistory;
+const questionEntriesByItems = new WeakMap();
 const earlierAttemptViews = new WeakMap();
 const recordedTurnId = Symbol("recorded turn ID");
 function transcriptTurn(turn) {
@@ -12254,7 +12255,7 @@ function historyWithQuestions() {
       recent: state.turns,
       older: state.historyTurn,
       turns,
-      questions: questionProjection(turns),
+      questions: questionProjection(turns, questionEntriesByItems),
     };
   }
   return projectedHistory;
@@ -12337,7 +12338,7 @@ function firstUnreadOutlineTurn() {
 }
 function turnOutline(query = "", outcome = "", earlier = []) {
   const turns = outlineTurns(earlier);
-  const questions = earlier.length ? questionProjection(turns) : historyWithQuestions().questions;
+  const questions = earlier.length ? questionProjection(turns, questionEntriesByItems) : historyWithQuestions().questions;
   const first = firstUnreadOutlineTurn();
   const today = new Date(Date.now());
   return turns
