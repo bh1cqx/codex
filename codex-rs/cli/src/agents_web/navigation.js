@@ -3131,6 +3131,7 @@ export function installNavigator(options) {
     outline: "Turn outline",
     messages: "Search this conversation",
     working: "Working sessions",
+    active: "Active sessions in this catalog",
     attention: "Sessions needing you",
   };
   const visitKey = "codex-web-session-visits";
@@ -3555,6 +3556,7 @@ export function installNavigator(options) {
       if (turn) show("messages", "", "", { turn });
     },
     showWorkingSessions: () => show("sessions", "working"),
+    showActiveSessions: () => show("sessions", "active"),
     showBranchSessions: (branch) => show("sessions", "", "", { branch }),
     recallPrompt: () => show("recall"),
     showProjectSessions: (id) => {
