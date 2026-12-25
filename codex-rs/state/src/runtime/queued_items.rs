@@ -169,6 +169,23 @@ impl SqliteQueueStore {
             .collect()
     }
 
+    pub async fn get(
+        &self,
+        thread_id: ThreadId,
+        item_id: &str,
+    ) -> anyhow::Result<Option<QueuedUserSubmissionRecord>> {
+        let row = sqlx::query(
+            "SELECT id, thread_id, payload_json FROM queued_items WHERE thread_id = ? AND id = ?",
+        )
+        .bind(thread_id.to_string())
+        .bind(item_id)
+        .fetch_optional(self.pool.as_ref())
+        .await?;
+        row.as_ref()
+            .map(QueuedUserSubmissionRecord::try_from_row)
+            .transpose()
+    }
+
     pub async fn update(
         &self,
         thread_id: ThreadId,
