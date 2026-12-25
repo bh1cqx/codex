@@ -12,6 +12,14 @@ async function check(browser, popout) {
   const errors = [], forces = [], queued = [], starts = [];
   const thread = {id, cwd:"/notes", name:"Observations", source:"cli", ephemeral:false,
     historyMode:"paginated", canAcceptDirectInput:true, status:{type:"idle"}};
+  const named = (suffix, name, extra = {}) => ({...thread, id:id.slice(0,-2) + suffix, name, ...extra});
+  const working = named("83", "Current research", {status:{type:"active",activeFlags:[]}});
+  const approval = named("84", "Review the change", {status:{type:"active",activeFlags:["waitingOnApproval"]}});
+  const child = named("85", "Parser worker", {status:working.status,
+    source:{subAgent:{thread_spawn:{parent_thread_id:id,depth:1}}}});
+  const side = named("86", "Side investigation");
+  const foreign = named("87", "Other session");
+  const catalog = [thread, working, approval, child];
   let socket, connections = 0, current = {draining:false, drainId:null, canForce:false};
   if (popout) current = {draining:true, drainId:"first", canForce:true};
   const publish = () => socket.send(JSON.stringify({method:"web/daemon/drainState", params:current}));
@@ -25,9 +33,14 @@ async function check(browser, popout) {
         connections++;
         reply({userAgent:"codex/0.181.0", webDaemonDrain:true});
       } else if (method === "thread/read" || method === "thread/resume") {
-        reply({thread, initialTurnsPage:{data:[], nextCursor:null}});
+        const opened = [...catalog,side].find(row => row.id === params.threadId);
+        reply({thread:opened, initialTurnsPage:{data:[], nextCursor:null}});
       } else if (method === "thread/list") {
-        reply({data: params.sectionId || params.archived ? [] : [thread], nextCursor:null});
+        reply({data: params.sectionId || params.archived ? [] : catalog.filter(row => !params.includedThreadIds || params.includedThreadIds.includes(row.id)), nextCursor:null});
+      } else if (method === "web/sideConversation/recent") {
+        const chat = {id:side.id,parentId:id,name:side.name,preview:"",storage:"attached",active:true,updatedAt:Math.floor(Date.now()/1000)};
+        reply({chats:[chat, {...chat,id:foreign.id,parentId:foreign.id,name:"Other account"},
+          {...chat,id:id.slice(0,-2)+"88",name:"Other tab temporary chat",storage:"temporary"}]});
       } else if (method === "thread/queue/add") {
         const queuedSubmission = {...params, id:"queued-" + queued.length};
         queued.push(queuedSubmission);
@@ -47,6 +60,7 @@ async function check(browser, popout) {
     else await expect(page.locator(".session-row").first()).toBeVisible();
     const banner = page.locator("#daemon-drain"), status = banner.getByRole("status");
     const button = banner.getByRole("button", {name:"Force restart now"});
+    const active = banner.getByRole("button", {name:"View active sessions"});
     const progress = banner.locator("#daemon-drain-progress");
     const hit = target => popout ? target.tap() : target.click();
     if (!popout) {
@@ -67,6 +81,26 @@ async function check(browser, popout) {
     current = {...current, runningTurns:2, startedAt:start.getTime() / 1000};
     publish();
     await expect(progress).toHaveText("2 active turns · Less than 1 min elapsed");
+    if (popout) await expect(active).toBeHidden();
+    else {
+      await active.click();
+      const dialog = page.getByRole("dialog", {name:"Active sessions in this catalog"});
+      await expect(dialog).toBeVisible();
+      const options = dialog.locator(".navigator-option");
+      await expect(options).toHaveCount(4);
+      for (const title of [working.name, approval.name, child.name, side.name])
+        await expect(options.filter({hasText:title})).toHaveCount(1);
+      await expect(options.filter({hasText:approval.name})).toContainText("Approval");
+      await expect(options.filter({hasText:side.name})).toContainText("Side chat · Observations");
+      await dialog.locator("#navigator-search").fill(side.name);
+      await expect(options).toHaveCount(1);
+      socket.send(JSON.stringify({method:"thread/status/changed", params:{threadId:side.id,status:{type:"idle"}}}));
+      await expect(options).toHaveCount(0);
+      await dialog.locator("#navigator-search").fill(working.name);
+      await options.click();
+      await expect(page).toHaveURL(new RegExp(working.id));
+      await expect(dialog).toBeHidden();
+    }
     await page.clock.fastForward(4 * 60_000);
     await expect(progress).toHaveText("2 active turns · 4 min elapsed");
     current = {...current, countsChangedAt:current.startedAt + 170};
@@ -83,6 +117,7 @@ async function check(browser, popout) {
     current = {...current, runningTurns:0};
     publish();
     await expect(progress).toHaveText("0 active turns · 4 min elapsed");
+    await expect(active).toBeHidden();
     current = {...current, pendingRequests:2};
     publish();
     await expect(progress).toHaveText("0 active turns · 2 pending requests · 4 min elapsed");
