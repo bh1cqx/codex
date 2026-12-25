@@ -31,7 +31,11 @@ const ccxBoot = (() => {
   }
   const url = new URL("/rpc", location.href);
   url.protocol = location.protocol === "https:" ? "wss:" : "ws:";
-  const connect = token => new WebSocket(url, ["codex-web", `codex-token.${token}`]);
+  const startupProtocol = "codex-web-startup-v1";
+  const connect = (token, route) => new WebSocket(url, [
+    "codex-web", `codex-token.${token}`,
+    ...(route ? [startupProtocol, `codex-route.${route}`] : []),
+  ]);
 
   const handshake = {
     id: "web-boot-init",
@@ -65,6 +69,7 @@ const ccxBoot = (() => {
       stopBuffering(previewShown && sameVisit());
       return saved;
     },
+    startupProtocol,
     catalogPages,
   };
   const initialToken = readToken(fragmentToken());
@@ -219,10 +224,10 @@ const ccxBoot = (() => {
           const url = new URL(location.href);
           rememberToken(fragmentToken());
           url.searchParams.set("thread", row.id);
+          openingSearch = url.search;
           history.pushState({}, "", url);
           if (!canResume) return discard();
           direct = row.id.toLowerCase();
-          openingSearch = location.search;
           try {
             openSavedSession(canOpenAndResume);
           } catch { discard(); }
@@ -329,8 +334,10 @@ const ccxBoot = (() => {
     }
   }
   function initialize() {
+    if (!sameVisit()) return discard();
     frames = [];
     pending.addEventListener("message", buffer);
+    if (pending.protocol === startupProtocol) return;
     try {
       pending.send(JSON.stringify({ id: handshake.id, method: "initialize",
         params: direct && window.navigation && sameVisit()
@@ -340,7 +347,9 @@ const ccxBoot = (() => {
       discard();
     }
   }
+  let startupVisit;
   function stopBuffering(keepPreview = false) {
+    startupVisit?.abort();
     hideCatalog(true);
     recentRows = pinnedRows = undefined;
     if (keepPreview) {
@@ -367,8 +376,16 @@ const ccxBoot = (() => {
   // Leave the fragment for any launcher that runs before app.js takes the socket.
   if (canConnect(initialToken)) {
     try {
-      pending = connect(initialToken);
+      const startupRoute = ordinaryCatalog ? "catalog" : direct && window.navigation &&
+        `${wantsPreview ? "session" : "turn"}.${direct}`;
+      pending = connect(initialToken, startupRoute);
       pending.addEventListener("open", initialize, { once: true });
+      if (startupRoute && window.navigation) {
+        startupVisit = new AbortController();
+        const verify = () => { if (!sameVisit()) discard(); };
+        window.navigation.addEventListener("currententrychange", verify, { signal: startupVisit.signal });
+        window.addEventListener("storage", verify, { signal: startupVisit.signal });
+      }
     } catch {
       discard();
     }
@@ -397,8 +414,7 @@ const ccxBoot = (() => {
     },
     takeSocket(token) {
       const peer = pending;
-      if (peer && peer.readyState < WebSocket.CLOSING && token === initialToken &&
-          (!(opening || direct) || location.search === openingSearch))
+      if (peer && peer.readyState < WebSocket.CLOSING && token === initialToken && sameVisit())
         return peer;
       discard();
       return connect(token);
