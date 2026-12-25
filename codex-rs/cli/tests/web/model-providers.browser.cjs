@@ -22,7 +22,8 @@ async function check(browser, mobile) {
     const p = await ctx.newPage();
     p.setDefaultTimeout(4000);
     let peer,
-      provider = "first";
+      provider = "first",
+      firstEffort = "low";
     const reads = [],
       writes = [];
     const settings = (effort = "low") => ({
@@ -61,7 +62,7 @@ async function check(browser, mobile) {
             }),
           );
         else {
-          const effort = name === "first" ? "low" : "high";
+          const effort = name === "first" ? firstEffort : "high";
           reply({
             data: [
               model("shared", effort, name === "first"),
@@ -100,6 +101,13 @@ async function check(browser, mobile) {
     assert.equal(await models.inputValue(), "shared");
     assert.deepEqual(writes, []);
     assert.deepEqual(await effort.locator("option").allTextContents(), ["low"]);
+    firstEffort = "medium";
+    peer.send(JSON.stringify({ method: "model/list/changed", params: { modelProvider: "first" } }));
+    await dlg.waitFor({ state: "hidden" });
+    await open();
+    await dlg.waitFor();
+    assert.deepEqual(await effort.locator("option").allTextContents(), ["medium"]);
+    assert.deepEqual(writes, []);
     provider = "second";
     peer.send(
       JSON.stringify({
@@ -162,7 +170,7 @@ async function check(browser, mobile) {
       .waitFor();
     assert(!(await dlg.isVisible()));
     assert.equal(writes.length, 1);
-    assert.deepEqual(reads, ["first", "second", "unmarked", "unconfigured"]);
+    assert.deepEqual(reads, ["first", "first", "second", "unmarked", "unconfigured"]);
   } finally {
     await ctx.close();
   }
