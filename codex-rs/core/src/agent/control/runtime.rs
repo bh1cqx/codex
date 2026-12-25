@@ -242,6 +242,7 @@ pub(crate) struct LocalAgentRuntime {
     pub(super) residency: Arc<V2Residency>,
     pub(super) unconfirmed_results: Arc<AtomicUsize>,
     pub(super) mailboxes: Arc<super::mailbox::Mailboxes>,
+    pub(crate) daemon_drain: CancellationToken,
     /// Shared by every session in this tree, including private delegates.
     pub(crate) shutdown: CancellationToken,
     shutdown_state: Arc<AgentTreeShutdownState>,
@@ -253,7 +254,12 @@ impl LocalAgentRuntime {
         thread_id_generator: ThreadIdGenerator,
         rollout_budget: Option<RolloutBudgetConfig>,
     ) -> Self {
+        let daemon_drain = manager
+            .upgrade()
+            .map(|manager| manager.daemon_drain.clone())
+            .unwrap_or_default();
         let runtime = Self {
+            daemon_drain,
             manager,
             thread_id_generator,
             registry: Arc::default(),

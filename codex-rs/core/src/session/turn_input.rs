@@ -987,6 +987,20 @@ impl Session {
             }
         }
         let has_trigger_turn = self.input_queue.has_trigger_turn_mailbox_items();
+        // Preserve terminal results in the recipient's history through a managed restart.
+        let terminal_result = self
+            .input_queue
+            .has_mailbox_items_matching(crate::PendingAgentMessage::is_terminal_result);
+        if !has_trigger_turn
+            && terminal_result
+            && self
+                .services
+                .local_agent_runtime
+                .daemon_drain
+                .is_cancelled()
+        {
+            return None;
+        }
         if !has_trigger_turn
             && !self.has_outstanding_durable_sleep()
             && !self.should_wake_on_agent_messages().await
@@ -1001,11 +1015,7 @@ impl Session {
         }
         // Explicit follow-ups and terminal child results finish already-admitted work.
         // Ordinary messages still need admission, even when their writes are tracked.
-        let admission = if has_trigger_turn
-            || self
-                .input_queue
-                .has_mailbox_items_matching(crate::PendingAgentMessage::is_terminal_result)
-        {
+        let admission = if has_trigger_turn || terminal_result {
             None
         } else {
             Some(self.services.extensions.admit_turn_start()?)

@@ -861,6 +861,9 @@ impl MessageProcessor {
         candidates: Option<Vec<ThreadId>>,
     ) -> Vec<ThreadId> {
         let initial = candidates.is_none();
+        if cooperative && initial {
+            self.thread_processor.thread_manager.begin_daemon_restart();
+        }
         let candidates = match candidates {
             Some(ids) => ids,
             None => self.thread_processor.thread_manager.list_thread_ids().await,

@@ -393,6 +393,17 @@ impl InputQueue {
         pending.drain(..).collect()
     }
 
+    /// Leave other deliveries in order for an evicted worker's next runtime.
+    pub(crate) fn take_mail_for_shutdown(&self) -> Vec<crate::PendingAgentMessage> {
+        let mut pending = self.lock_mailbox();
+        self.read_mailbox(&mut pending);
+        let (tracked, remaining): (VecDeque<_>, _) = pending
+            .drain(..)
+            .partition(|mail| mail.communication.awaits_result_write());
+        *pending = remaining;
+        tracked.into_iter().map(|mail| mail.communication).collect()
+    }
+
     pub(crate) fn pending_wake_options(&self) -> Option<TurnStartOptions> {
         // Controller mail never triggers a turn. Leave it for the session that takes delivery.
         let mails = self.lock_mailbox();
@@ -1043,6 +1054,39 @@ mod tests {
             let start_options = input_queue.pending_wake_options().unwrap_or_default();
             assert_eq!(start_options.cyber_access_program, latest);
         }
+    }
+
+    #[test]
+    fn shutdown_takes_unwritten_results_and_preserves_other_mail_for_eviction() {
+        use crate::agent_communication::AgentCommunicationContext;
+        use crate::agent_communication::AgentCommunicationKind;
+        use crate::agent_communication::MessageDelivery;
+        use std::sync::atomic::AtomicUsize;
+
+        let queue = InputQueue::new();
+        let recipient = AgentPath::try_from("/root/worker").unwrap();
+        let mail = |text| make_mail(AgentPath::root(), recipient.clone(), text, false);
+        queue.enqueue_mailbox_communication(mail("first").into(), Default::default());
+        let result = mail("result");
+        let count = Arc::new(AtomicUsize::new(0));
+        let context =
+            AgentCommunicationContext::new(AgentCommunicationKind::Result, ThreadId::new());
+        let delivery = MessageDelivery::publish(&context, &[], Some(&count));
+        queue.enqueue_mailbox_communication(
+            crate::PendingAgentMessage::new(result.clone(), Some(delivery)),
+            Default::default(),
+        );
+        queue.enqueue_mailbox_communication(mail("last").into(), Default::default());
+
+        assert_eq!(queue.take_mail_for_shutdown(), vec![result.into()]);
+        assert!(queue.take_mail_for_shutdown().is_empty());
+        assert_eq!(
+            queue.drain_mailbox_input_items(),
+            vec![
+                TurnInput::InterAgentCommunication(mail("first").into()),
+                TurnInput::InterAgentCommunication(mail("last").into())
+            ],
+        );
     }
 
     #[test]

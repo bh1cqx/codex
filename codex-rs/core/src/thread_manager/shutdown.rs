@@ -157,6 +157,11 @@ pub struct LoadedSuspendedAgent {
 }
 
 impl ThreadManager {
+    /// Let active turns finish pending waits and steer their next model request.
+    pub fn begin_daemon_restart(&self) {
+        self.state.daemon_drain.cancel();
+    }
+
     /// Stops this locally controlled tree and reports the original IDs of running regular
     /// turns on the root and durable named V2 children, including turns without a recorded
     /// model step. Returns None before installing the fence if the root lacks a durable
