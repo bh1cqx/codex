@@ -14,7 +14,7 @@ import {
   catalogOperationLabel,
   checkpointPrompt,
   conversationBlock,
-  continuedReply,
+  continuedItemOutput,
   commandSummary,
   goalBudgetValue,
   goalTokenCount,
@@ -6286,6 +6286,7 @@ document.addEventListener("keydown", (event) => {
 
 // Preserve focus, expanded tool output and unanswered forms across daemon updates.
 const renderedLists = new WeakMap();
+const renderedCommands = new WeakMap();
 function sameRowVersion(a, b) {
   return (
     a === b ||
@@ -6389,7 +6390,11 @@ function reconcile(container, entries) {
       if (record.node.open && record.node.outputPosition !== undefined)
         restoreCommandOutput(record.node);
     }
-    if (toolState) applyToolDisclosure(record.node, key, toolState);
+    if (toolState) {
+      applyToolDisclosure(record.node, key, toolState);
+      if (version?.type === "commandExecution" && isExecutingTool(version))
+        renderedCommands.set(version, record);
+    }
     update?.(record.node);
     if (restoreFocus) {
       if (restoreOutputFocus && record.node.open)
@@ -7283,7 +7288,7 @@ const groupNames = {
 const collapsedCatalogGroups = new Set();
 let catalogAgentTurns, catalogAgentItems = [], catalogAgentRevision = 0;
 function agentActivityRevision(turns) {
-  if (turns !== catalogAgentTurns && !continuedReply(catalogAgentTurns, turns)) {
+  if (turns !== catalogAgentTurns && !continuedItemOutput(catalogAgentTurns, turns)) {
     catalogAgentTurns = turns;
     const items = turns.flatMap(childItems);
     if (!sameRowVersion(items, catalogAgentItems)) catalogAgentRevision++;
@@ -13355,6 +13360,17 @@ function activityBreakdown(rows) {
   return { count, issues };
 }
 
+function setActivityPreview(box, key, activity, progress) {
+  const version = progress ?? (activity.type === "turnDiff" ? activity.diff : activity);
+  if (box.latestKey === key && box.previewKey === version) return;
+  box.latestKey = key;
+  box.previewKey = version;
+  const preview = activityPreview(activity, progress);
+  const label = box.firstElementChild.lastElementChild;
+  label.textContent = preview;
+  label.title = preview;
+}
+
 function addActivityRun(entries, rows, mode) {
   if (rows.length < 2) {
     entries.push(...rows);
@@ -13407,16 +13423,7 @@ function addActivityRun(entries, rows, mode) {
       const issue = summary.querySelector(".activity-issues");
       if (issue.textContent !== issues) issue.textContent = issues;
       issue.hidden = !issues;
-      const latest = latestRow.activity;
-      const progress = latestRow.toolState?.progress;
-      const previewKey = progress ?? (latest.type === "turnDiff" ? latest.diff : latest);
-      if (box.latestKey !== latestRow.key || box.previewKey !== previewKey) {
-        box.latestKey = latestRow.key;
-        box.previewKey = previewKey;
-        const preview = activityPreview(latest, progress);
-        summary.lastElementChild.textContent = preview;
-        summary.lastElementChild.title = preview;
-      }
+      setActivityPreview(box, latestRow.key, latestRow.activity, latestRow.toolState?.progress);
       box.dataset.disclosureKey = key;
       box.toggleAttribute("data-live", live);
       reconcile(box.lastElementChild, rows);
@@ -13740,7 +13747,7 @@ function renderChildAgents(reset) {
   const changed = reset || parent.id !== childSession;
   if (
     !changed &&
-    (childTurns === state.turns || continuedReply(childTurns, state.turns)) &&
+    (childTurns === state.turns || continuedItemOutput(childTurns, state.turns)) &&
     childThreads === state.threads &&
     renderedChildren === savedChildren &&
     childRowsRevision === savedChildren?.revision
@@ -14526,7 +14533,7 @@ function renderSessionContext() {
   const legacy = state.thread.historyMode === "legacy";
   const saved = client.showingSavedHistory;
   if (
-    (contextTurns === state.turns || continuedReply(contextTurns, state.turns)) &&
+    (contextTurns === state.turns || continuedItemOutput(contextTurns, state.turns)) &&
     contextHistoryTurn === state.historyTurn &&
     contextCwd === state.thread.cwd &&
     contextOwner === state.selectedId &&
@@ -14693,15 +14700,30 @@ function renderHistory(changedThread) {
       pendingTurnLink?.owner !== state.selectedId;
   const anchor =
     !followingLatest && historyReadingAnchor(renderedUnread !== unreadKey);
-  if (sameContext && liveTurn && continuedReply(previousTurns, state.turns)) {
+  if (sameContext && liveTurn && continuedItemOutput(previousTurns, state.turns)) {
     const turn = state.turns.at(-1);
     const item = turn.items.at(-1);
-    const record = renderedLists.get($("messages"))?.get(`${turnViewId(turn)}/${item.id}`);
+    const old = previousTurns.at(-1).items.at(-1);
+    const command = item.type === "commandExecution";
+    const messages = $("messages");
+    const record = command
+      ? renderedCommands.get(old)
+      : renderedLists.get(messages)?.get(`${turnViewId(turn)}/${item.id}`);
+    const restoreSelection = command && selectedCommandOutput();
     if (
-      record?.version === previousTurns.at(-1).items.at(-1) &&
-      patchReply(record.node, record.version, item)
+      record?.version === old && messages.contains(record.node) &&
+      (command ? patchCommandOutput : patchReply)(record.node, old, item)
     ) {
       record.version = item;
+      if (command) {
+        renderedCommands.set(item, record);
+        const group = record.node.closest(".activity-group");
+        if (group) {
+          group.activityRows = undefined;
+          setActivityPreview(group, record.node.dataset.disclosureKey, item);
+        }
+        restoreSelection?.();
+      }
       previousTurns = state.turns;
       syncReadingMarkers(pinPrompt);
       // The history resize observer follows the tail when the appended text changes its height.
