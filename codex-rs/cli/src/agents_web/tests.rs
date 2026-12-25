@@ -372,6 +372,49 @@ async fn hidden_notifications_preserve_pending_and_approved_restart_rounds() -> 
 }
 
 #[test]
+fn an_attached_side_prepares_only_its_current_writer_for_reconnect() {
+    let parent = ThreadId::new().to_string();
+    let child = ThreadId::new().to_string();
+    let mut tab = attached_fork_tab(
+        &child,
+        "codex/0.181.0",
+        json!({"attachedToThreadId":parent,"threadSource":"tui_side_chat","path":"/fixture/side.jsonl"}),
+        None,
+    );
+    tab.requested_idle_restart = true;
+    tab.requested_side_link_open = true;
+    tab.home = Some(PathBuf::from("/fixture"));
+    assert!(tab.restart_blocker(false).is_none());
+    let prepare = |tab: &mut BrowserTab, id: &str| {
+        client_message(
+            &json!({"id":3,"method":"web/restart/prepare","params":{"threadId":id,"round":4}})
+                .to_string(),
+            tab,
+            "/fixture",
+        )
+    };
+    assert!(
+        matches!(prepare(&mut tab, &child), Ok(Some(BrowserRequest::PrepareReconnect(_, id, 4))) if id == child)
+    );
+    assert!(prepare(&mut tab, &parent).is_err());
+    assert_eq!(tab.restart_blocker(true).unwrap().1, "side");
+    tab.account_attached = false;
+    assert!(prepare(&mut tab, &child).is_err());
+    tab.account_attached = true;
+    tab.interactive_attachment = false;
+    assert_eq!(tab.restart_blocker(false).unwrap().1, "side");
+    tab.interactive_attachment = true;
+    tab.thread.as_mut().unwrap().direct_input = Some(false);
+    assert_eq!(tab.restart_blocker(false).unwrap().1, "side");
+    tab.thread.as_mut().unwrap().direct_input = Some(true);
+    tab.requested_side_link_open = false;
+    assert_eq!(tab.restart_blocker(false).unwrap().1, "side");
+    tab.requested_side_link_open = true;
+    tab.thread.as_mut().unwrap().source = None;
+    assert!(tab.restart_blocker(false).is_some());
+}
+
+#[test]
 fn a_new_session_becomes_reopenable_after_its_own_saved_turn() {
     let mut tab = BrowserTab {
         requested_idle_restart: true,
