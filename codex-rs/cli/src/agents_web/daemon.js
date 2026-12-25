@@ -1601,6 +1601,7 @@ export function createAgentClient({
   handshake,
   onConnected,
   onCatalogRefresh,
+  onInitialCatalogPages,
   onDrainProgress,
   beforeDisconnect,
   restartUiBlocker = () => "",
@@ -7308,6 +7309,7 @@ export function createAgentClient({
       firstPaint = [...firstPins, ...firstRecent.filter(row => !pins.has(row.id))];
       replaceCatalogRows(firstPaint);
       changed();
+      if (firstPins.length && firstRecent.length) onInitialCatalogPages?.(firstPaint);
     }
     batch.promise = Promise.all([
       listCatalog(visible, reuseOlder).then(pages => {
