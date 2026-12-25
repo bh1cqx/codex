@@ -135,9 +135,13 @@ const ccxBoot = (() => {
       previewShown = true;
     }, hidePreview);
   }
-  function openSavedSession(resumeHere = false) {
+  function openSavedSession(resumeHere) {
     opening = direct;
-    if (resumeHere) resume = direct;
+    if (resumeHere) {
+      if (!sameVisit()) return discard();
+      resume = direct;
+      if (window.navigation) watchPreview("");
+    }
     pending.send(JSON.stringify({ id: handshake.openingId, method: "web/session/opening",
       params: { threadId: direct, preview: wantsPreview, ...(resumeHere && { resumeId: handshake.resumeId }) } }));
   }
@@ -218,7 +222,6 @@ const ccxBoot = (() => {
           direct = row.id.toLowerCase();
           openingSearch = location.search;
           try {
-            if (canOpenAndResume) watchPreview("");
             openSavedSession(canOpenAndResume);
           } catch { discard(); }
         };
@@ -281,7 +284,7 @@ const ccxBoot = (() => {
         canResume = reply.result?.webSavedOpening === true && reply.result.webBootResume === true;
         canOpenAndResume = canResume && reply.result.webSavedOpeningResume === true;
         if (direct && reply.result?.webSavedOpening === true) {
-          openSavedSession();
+          openSavedSession(canOpenAndResume && Boolean(window.navigation));
         } else if (ordinaryCatalog && reply.result?.webCatalogBoot === true) {
           catalog = [...catalogPages(), ...["thread/loaded/list", "web/scheduledWakes"].map((method, i) =>
             ({ id: "web-boot-catalog-" + (i + 2), method, params: {} }))];
