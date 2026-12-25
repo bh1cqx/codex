@@ -860,9 +860,11 @@ test("a managed update keeps the approval recipient until the running turn settl
 });
 
 test("a saved active tab requires a scoped native reconnect before voting ready", async t => {
+  t.mock.timers.enable({apis:["setTimeout","setInterval"]});
+  let uiBlocker = "dialog";
   const id = "saved", running = "live";
   let prepare;
-  const {peer, client} = await fixture(t, (p,q) => {
+  const {peer, peers, client} = await fixture(t, (p,q) => {
     if (q.method === "thread/resume") p.respond(q, {
       thread: row(id, 1, {ephemeral:false, status:{type:"active",activeFlags:[]}}),
       initialTurnsPage:page([turn(running, [], "inProgress")]),
@@ -871,7 +873,7 @@ test("a saved active tab requires a scoped native reconnect before voting ready"
     else if (q.id !== undefined && !["initialize","thread/read","web/preferences/get"].includes(q.method)) p.respond(q,page());
     else return false;
     return true;
-  }, {singleThreadId:id});
+  }, {singleThreadId:id,restartUiBlocker:()=>uiBlocker});
   await until(() => client.state.activeTurnId === running && !client.state.loadingThread);
   const vote = round => peer.messages.find(m => m.method === "web/restart/vote" && m.params.round === round);
   const check = async round => {
@@ -880,10 +882,17 @@ test("a saved active tab requires a scoped native reconnect before voting ready"
     await until(() => prepare);
     assert.deepEqual(prepare.params,{threadId:id,round});
   };
+  peer.notify("web/restart/check",{round:0,canPrepareReconnect:true});
+  assert.equal(vote(0).params.reason,"dialog");
+  uiBlocker = "";
+  client.recheckRestart();
+  assert.deepEqual(peer.messages.at(-1),{method:"web/restart/retry",params:{round:0}});
   await check(1);
   peer.respond(prepare, {ready:false});
   await until(() => vote(1));
   assert.equal(vote(1).params.reason,"turn");
+  client.recheckRestart();
+  assert(!peer.messages.some(m=>m.method==="web/restart/retry" && m.params.round===1));
   await check(2);
   peer.respond(prepare, {ready:true});
   await until(() => vote(2));
@@ -898,6 +907,21 @@ test("a saved active tab requires a scoped native reconnect before voting ready"
   await until(() => vote(3));
   peer.notify("web/restart/close",{round:3});
   assert.equal(peer.readyState,3);
+  t.mock.timers.tick(249);
+  assert.equal(peers.length,1);
+  t.mock.timers.tick(1);
+  assert.equal(peers.length,2);
+  peers[1].close();
+  t.mock.timers.tick(499);
+  assert.equal(peers.length,2);
+  t.mock.timers.tick(1);
+  assert.equal(peers.length,3);
+  await until(()=>client.state.connection==="connected");
+  peers[2].close();
+  t.mock.timers.tick(1999);
+  assert.equal(peers.length,3);
+  t.mock.timers.tick(1);
+  assert.equal(peers.length,4);
 });
 
 function projectFixture(t, version, respond) {
