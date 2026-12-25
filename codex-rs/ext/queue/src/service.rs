@@ -475,12 +475,7 @@ impl QueuedItemService {
         expected_input: Option<Vec<UserInput>>,
     ) -> Result<Option<QueuedItem>, QueueServiceError> {
         let _dispatch_guard = self.dispatch_guard(thread_id).await;
-        let previous = self
-            .queue
-            .list_page(thread_id, 0, MAX_QUEUE_ITEMS)
-            .await?
-            .into_iter()
-            .find(|row| row.id == queued_item_id);
+        let previous = self.queue.get(thread_id, &queued_item_id).await?;
         let (previous, expected_payload) = match (previous, expected_input) {
             (Some(row), Some(expected)) => {
                 // The store compares the original encoding, including attribution and metadata.
