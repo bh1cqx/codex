@@ -1100,26 +1100,25 @@ async fn wait_for_path(path: &Path) -> Result<()> {
     .with_context(|| format!("waiting for {}", path.display()))
 }
 
-#[test_case::test_case(None; "response created")]
-#[test_case::test_case(Some(core_test_support::responses::ev_message_item_added("empty", "")); "empty assistant item")]
-#[test_case::test_case(Some(core_test_support::responses::ev_reasoning_item_added("empty", &[])); "empty reasoning item")]
-#[test_case::test_case(Some(json!({"type":"response.output_item.added","item":{
+#[test_case::test_case(vec![]; "response created")]
+#[test_case::test_case(vec![core_test_support::responses::ev_message_item_added("empty", "")]; "empty assistant item")]
+#[test_case::test_case(vec![core_test_support::responses::ev_reasoning_item_added("empty", &[])]; "empty reasoning item")]
+#[test_case::test_case(vec![json!({"type":"response.output_item.added","item":{
     "type":"custom_tool_call","name":"apply_patch","call_id":"uncommitted","input":""
-}})); "empty custom tool input")]
-#[test_case::test_case(Some(core_test_support::responses::ev_reasoning_summary_text_delta("")); "empty summary delta")]
+}})]; "empty custom tool input")]
+#[test_case::test_case(vec![core_test_support::responses::ev_reasoning_item_added("empty", &[]),
+    core_test_support::responses::ev_reasoning_summary_text_delta("")]; "empty summary delta")]
 #[tokio::test]
 async fn managed_restart_recovers_a_turn_waiting_for_model_output(
-    item: Option<serde_json::Value>,
+    items: Vec<serde_json::Value>,
 ) -> Result<()> {
     use core_test_support::responses;
 
     let home = TempDir::new()?;
     let (_release, gate) = oneshot::channel();
-    let expect_item_start = item
-        .as_ref()
-        .is_some_and(|event| event["item"]["id"] == "empty");
+    let expect_item_start = items.iter().any(|event| event["item"]["id"] == "empty");
     let mut events = vec![responses::ev_response_created("waiting")];
-    events.extend(item);
+    events.extend(items);
     let (mock, _) = start_streaming_sse_server(vec![
         vec![
             StreamingSseChunk {
