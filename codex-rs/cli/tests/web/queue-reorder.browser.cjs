@@ -111,6 +111,18 @@ async function verify(browser, touch) {
         labels,
       );
     await order(p, ["First", "Second image", "Third"]);
+    await p.evaluate(() => {
+      window.queueChanges = 0;
+      const observer = new MutationObserver(records => { window.queueChanges += records.length; });
+      observer.observe(document.getElementById("queued-list"), {
+        attributes: true, subtree: true, attributeFilter: ["aria-disabled"],
+      });
+    });
+    for (const peer of peers)
+      peer.send(JSON.stringify({ method: "item/agentMessage/delta",
+        params: { threadId: id, turnId: "turn", itemId: "reply", delta: "Still working" } }));
+    await p.locator('[data-item-id="reply"]').getByText("Still working", { exact: true }).waitFor();
+    assert.equal(await p.evaluate(() => window.queueChanges), 0);
     const longPrompts = ["Alder", "Birch", "Cedar"].map(
       (word) => `Check ${word} cabinet labels against the inventory before the next count.`,
     );
