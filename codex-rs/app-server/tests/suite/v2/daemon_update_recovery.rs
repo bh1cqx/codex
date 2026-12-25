@@ -1003,7 +1003,7 @@ async fn managed_restart_continues_work_before_loading_idle_history() -> Result<
     wait_success(&mut server).await?;
     drop(client);
 
-    let saved = idle.with_extension("saved");
+    let saved = home.path().join("idle-history");
     std::fs::rename(idle, &saved)?;
     assert!(StdCommand::new("mkfifo").arg(idle).status()?.success());
     let mut successor = spawn_server(home.path(), &socket)?;
