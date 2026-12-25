@@ -8141,7 +8141,15 @@ export function createAgentClient({
     const ids = [...owners].filter(id => (recentSideChecks.get(id) ?? 0) <= now).slice(0, THREAD_LIST_ID_LIMIT);
     const hint = !ids.length && owners.size && recentActiveHints.values().next().value;
     if (!ids.length && !hint) return;
-    if (hint) recentActiveHints.delete(hint);
+    if (hint) {
+      recentActiveHints.delete(hint);
+      // A pending child's owner can differ from the session that just regained focus.
+      if (focused) {
+        for (const parent of recentSideChecks.keys()) {
+          if (hasCatalogMembership(parent)) owners.add(parent);
+        }
+      }
+    }
     const next = now + SIDE_AVAILABILITY_REFRESH_MS;
     let unexpired = state.recentSideChats;
     for (const id of ids) {
@@ -8172,6 +8180,7 @@ export function createAgentClient({
               (chat.name != null && typeof chat.name !== "string") || typeof chat.preview !== "string" ||
               !(chat.storage === "attached" || (chat.storage === "temporary" && chat.id === state.temporarySideId))) continue;
           seen.add(chat.id);
+          if (chat.active) recentActiveHints.delete(chat.id);
           if (!rows.has(chat.parentId)) rows.set(chat.parentId, []);
           const known = state.recentSideChats.get(chat.parentId)?.find(item => item.id === chat.id);
           const nextChat = chat.id === hint && batch.hintIdle ? { ...chat, active: false } : chat;
@@ -8241,8 +8250,7 @@ export function createAgentClient({
     if (!chat && status && p.status?.type === "active" && id === exactSessionId(id) &&
         !state.threads.some(row => row.id === id) && id !== state.mainId &&
         !recentSidesUnsupported && !recentHintsUnsupported && recentSideChecks.size &&
-        recentSideRequest?.hint !== id && recentActiveHints.size < THREAD_LIST_ID_LIMIT &&
-        !globalThis.document?.hidden) {
+        recentSideRequest?.hint !== id && recentActiveHints.size < THREAD_LIST_ID_LIMIT) {
       recentActiveHints.add(id);
       refreshRecentSides();
     }
