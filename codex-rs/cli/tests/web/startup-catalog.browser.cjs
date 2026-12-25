@@ -167,7 +167,7 @@ async function verify(browser, mode) {
     await page.close();
   }
 }
-async function adoptPushedPages(browser, { early, click, losePins, changeAccount } = {}) {
+async function adoptPushedPages(browser, { early, click, losePins, changeAccount, regular, legacy } = {}) {
   const page = await browser.newPage();
   const listing = [];
   let initialize, peer, releaseApp, pinsRequested = 0, newAccount = false;
@@ -196,16 +196,20 @@ async function adoptPushedPages(browser, { early, click, losePins, changeAccount
       if (method === "initialize") {
         assert.equal(params.webCatalogPages, true);
         initialize(() => {
-          peer.send(JSON.stringify({ id, result: { userAgent: "codex/0.181.0", webCatalogBoot: true,
-            webCatalogPages: true, webSavedOpening: true, webBootResume: true, webSavedOpeningResume: true } }));
-          pushed(0, [recent]);
+          peer.send(JSON.stringify({ id, result: { userAgent: legacy ? "codex/0.179.0" : "codex/0.181.0", webCatalogBoot: !regular,
+            webCatalogPages: !regular, webSavedOpening: true, webBootResume: true, webSavedOpeningResume: true } }));
+          if (!regular) pushed(0, [recent]);
         });
         return true;
       }
       if (method === "thread/list" && ["recency_at", "section_position"].includes(params.sortKey) &&
           !params.includedThreadIds && !params.ancestorThreadId) {
         listing.push(params);
-        if (params.sectionId) pinsRequested++;
+        if (params.sectionId && ++pinsRequested === 1 && regular) return true;
+        if (legacy && !params.sourceKinds.length) {
+          respond([]);
+          return true;
+        }
         respond(newAccount ? (params.sectionId ? [] : [row(ids[1], "Other account")]) :
           params.sectionId ? [pin] : [recent]);
         return true;
@@ -257,7 +261,7 @@ async function adoptPushedPages(browser, { early, click, losePins, changeAccount
       releaseApp();
       await page.locator("#session-list:not([data-boot-rows]) .session-row").first().waitFor();
       await expect(first).toBeFocused();
-      if (losePins) assert(pinsRequested > 0);
+      if (losePins) assert(pinsRequested >= (regular ? 2 : 1));
       else assert.equal(pinsRequested, 0);
     }
     if (!losePins && !changeAccount && !click) assert.deepEqual(listing, []);
@@ -277,6 +281,8 @@ async function adoptPushedPages(browser, { early, click, losePins, changeAccount
       await adoptPushedPages(browser, { early, changeAccount: true });
     }
     await adoptPushedPages(browser, { losePins: true });
+    await adoptPushedPages(browser, { losePins: true, regular: true });
+    await adoptPushedPages(browser, { losePins: true, regular: true, legacy: true });
   } finally {
     await browser.close();
   }
