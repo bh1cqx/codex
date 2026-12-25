@@ -19,6 +19,12 @@ const ccxBoot = (() => {
       return null;
     }
   }
+  function rememberToken(fragment) {
+    if (fragment !== null) {
+      try { sessionStorage.setItem("codex-web-token", fragment); } catch {}
+      history.replaceState(history.state, "", location.pathname + location.search);
+    }
+  }
   function canConnect(token) {
     const { view, sessionWindow, singleThreadId } = location.search === initialSearch ? initialRoute : route();
     return (!sessionWindow || view === "file" || singleThreadId !== null) && /^[a-zA-Z0-9_-]+$/.test(token || "");
@@ -62,14 +68,15 @@ const ccxBoot = (() => {
   const initialToken = readToken(fragmentToken());
   let pending, frames, opening, catalog, resume, canResume = false, frameSize = 0;
   const ordinaryCatalog = [...params.keys()].every(key => key === "open");
-  const direct = (view === null || view === "session") && !params.has("side") &&
+  let direct = (view === null || view === "session") && !params.has("side") &&
     !params.has("linked") && !params.has("diff") && !params.has("file") &&
     params.getAll("thread").length === 1 && sessionIdPattern.test(thread ?? "") && thread.toLowerCase();
   const initialSearch = location.search;
+  let openingSearch = initialSearch;
   const wantsPreview = !params.has("focusTurn");
   let previewEvents, previewShown = false;
   function sameVisit() {
-    return location.search === initialSearch && readToken(fragmentToken()) === initialToken;
+    return location.search === openingSearch && readToken(fragmentToken()) === initialToken;
   }
   function hidePreview() {
     if (!previewShown) return;
@@ -117,6 +124,11 @@ const ccxBoot = (() => {
       document.getElementById("conversation").hidden = false;
       previewShown = true;
     }, hidePreview);
+  }
+  function openSavedSession() {
+    opening = direct;
+    pending.send(JSON.stringify({ id: handshake.openingId, method: "web/session/opening",
+      params: { threadId: direct, preview: wantsPreview } }));
   }
   let recentRows, pinnedRows, catalogFocus, titleGraphemes;
   function catalogLabel(text) {
@@ -183,13 +195,18 @@ const ccxBoot = (() => {
         button.append(title);
         button.onclick = () => {
           if (!button.isConnected || button.closest("[data-boot-rows]") !== list) return;
-          if (catalog && sameVisit() && !document.hidden && pending?.readyState === WebSocket.OPEN) {
-            const url = new URL(location.href);
-            if (fragmentToken() !== null) history.replaceState(history.state, "", location.pathname + location.search);
-            url.searchParams.set("thread", row.id);
-            history.pushState({}, "", url);
-          }
-          discard();
+          if (!catalog || !sameVisit() || document.hidden || pending?.readyState !== WebSocket.OPEN) return discard();
+          hideCatalog();
+          clearPreview();
+          catalog = null;
+          const url = new URL(location.href);
+          rememberToken(fragmentToken());
+          url.searchParams.set("thread", row.id);
+          history.pushState({}, "", url);
+          if (!canResume) return discard();
+          direct = row.id.toLowerCase();
+          openingSearch = location.search;
+          try { openSavedSession(); } catch { discard(); }
         };
         entry.append(button);
         rows.append(entry);
@@ -237,11 +254,9 @@ const ccxBoot = (() => {
       try {
         const reply = JSON.parse(data);
         if (reply.id !== handshake.id) return;
+        canResume = reply.result?.webSavedOpening === true && reply.result.webBootResume === true;
         if (direct && reply.result?.webSavedOpening === true) {
-          opening = direct;
-          canResume = reply.result.webBootResume === true;
-          pending.send(JSON.stringify({ id: handshake.openingId, method: "web/session/opening",
-            params: { threadId: direct, preview: wantsPreview } }));
+          openSavedSession();
         } else if (ordinaryCatalog && reply.result?.webCatalogBoot === true) {
           const sectionId = document.querySelector('meta[name="codex-pinned-section"]').content;
           const scope = { sourceKinds: ["interactive", "exec", "appServer", "subAgent"],
@@ -334,10 +349,7 @@ const ccxBoot = (() => {
     },
     launchToken() {
       const fragment = fragmentToken();
-      if (fragment !== null) {
-        try { sessionStorage.setItem("codex-web-token", fragment); } catch {}
-        history.replaceState(history.state, "", location.pathname + location.search);
-      }
+      rememberToken(fragment);
       const token = readToken(fragment);
       if (token !== initialToken) discard();
       return token;
@@ -345,7 +357,7 @@ const ccxBoot = (() => {
     takeSocket(token) {
       const peer = pending;
       if (peer && peer.readyState < WebSocket.CLOSING && token === initialToken &&
-          (!opening || location.search === initialSearch))
+          (!opening || location.search === openingSearch))
         return peer;
       discard();
       return connect(token);
