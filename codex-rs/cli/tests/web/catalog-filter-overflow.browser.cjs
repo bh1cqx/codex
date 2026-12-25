@@ -579,15 +579,23 @@ async function checkBatchedLayout(browser) {
       const space = document.querySelector("#filters").parentElement;
       const rect = space.getBoundingClientRect.bind(space);
       let count = 0;
+      let changes = 0;
+      const observer = new MutationObserver(records => { changes += records.length; });
+      observer.observe(document.getElementById("more-filters"), {
+        subtree: true, attributes: true, attributeFilter: ["hidden", "disabled"],
+      });
       space.getBoundingClientRect = () => { count++; return rect(); };
       const query = window.filterPhoneQuery;
       query.dispatchEvent(new Event("change"));
       query.dispatchEvent(new Event("change"));
       await new Promise(requestAnimationFrame);
+      changes += observer.takeRecords().length;
+      observer.disconnect();
       delete space.getBoundingClientRect;
-      return count;
+      return { count, changes, optionSizing: CSS.supports("field-sizing", "content") };
     });
-    assert.equal(reads, 1, "Two filter layout notifications share one measurement");
+    assert.equal(reads.count, 1, "Two filter layout notifications share one measurement");
+    if (reads.optionSizing) assert.equal(reads.changes, 0, "Refitting the same width retains native options");
   } finally {
     await page.close();
   }
