@@ -1269,11 +1269,17 @@ function indexTurnItems(items) {
   return positions;
 }
 
-// A render frame may cover several consecutive text deltas on the same reply.
-const priorReplyTurns = new WeakMap();
+// One render frame may span several output appends on the same live item.
+const priorOutputTurns = new WeakMap();
 const replyHasText = new WeakMap();
-export function continuedReply(before, after) {
-  return priorReplyTurns.get(after)?.has(before) ?? false;
+export function continuedItemOutput(before, after) {
+  return priorOutputTurns.get(after)?.has(before) ?? false;
+}
+function recordOutputAppend(before, after) {
+  const prior = priorOutputTurns.get(before) ?? new WeakSet();
+  priorOutputTurns.delete(before);
+  prior.add(before);
+  priorOutputTurns.set(after, prior);
 }
 
 // A turn notification can omit its items even after the server has streamed them.
@@ -12371,19 +12377,23 @@ export function createAgentClient({
       }
       state.turns = replaceAt(state.turns, turnIndex, { ...turn, items });
       if (
-        method === "item/agentMessage/delta" && typeof p.delta === "string" && p.delta &&
-        turn === before.at(-1) && turn.id === state.activeTurnId && turn.status === "inProgress" &&
-        previous?.type === "agentMessage" && previous === turn.items.at(-1) &&
-        previous[itemLifecycle] !== "item/completed" && !previous.questions?.length &&
-        typeof previous.text === "string"
+        typeof p.delta === "string" && p.delta && turn === before.at(-1) &&
+        turn.id === state.activeTurnId && turn.status === "inProgress" &&
+        previous && previous === turn.items.at(-1)
       ) {
-        const hadText = replyHasText.get(previous) ?? /\S/.test(previous.text);
-        replyHasText.set(item, hadText || /\S/.test(p.delta));
-        if (hadText) {
-          const prior = priorReplyTurns.get(before) ?? new WeakSet();
-          priorReplyTurns.delete(before);
-          prior.add(before);
-          priorReplyTurns.set(state.turns, prior);
+        if (
+          method === "item/agentMessage/delta" && previous.type === "agentMessage" &&
+          previous[itemLifecycle] !== "item/completed" && !previous.questions?.length &&
+          typeof previous.text === "string"
+        ) {
+          const hadText = replyHasText.get(previous) ?? /\S/.test(previous.text);
+          replyHasText.set(item, hadText || /\S/.test(p.delta));
+          if (hadText) recordOutputAppend(before, state.turns);
+        } else if (
+          method === "item/commandExecution/outputDelta" && previous.type === "commandExecution" &&
+          isExecutingTool(previous)
+        ) {
+          recordOutputAppend(before, state.turns);
         }
       }
       if (item.type === "agentMessage" && !previous?.text && item.text)
