@@ -6138,18 +6138,18 @@ test("filtered previews take the next available worker and share starts with hid
   finish(ids[0]);
   await until(() => q.held.some((call) => call.id === ids[11]));
   q.client.setFocusedPreview(null);
-  q.client.setCatalogPreviewPriority(new Set([ids[10], ids[11]]));
+  q.client.setCatalogPreviewPriority(new Set([ids[10], ids[9]]));
   finish(ids[1]);
   await until(() => q.held.some((call) => call.id === ids[3]));
   finish(ids[2]);
-  await until(() => q.held.some((call) => call.id === ids[10]));
+  await until(() => q.held.some((call) => call.id === ids[9]));
   assert.deepEqual(q.turns.slice(0, 6), [
     ids[0],
     ids[1],
     ids[2],
     ids[11],
     ids[3],
-    ids[10],
+    ids[9],
   ]);
   q.client.setCatalogPreviewPriority(null);
   q.finishAll();
