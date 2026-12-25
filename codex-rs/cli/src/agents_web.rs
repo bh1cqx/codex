@@ -4625,10 +4625,17 @@ impl BrowserTab {
         }
         if temporary
             || self.temporary_owner.is_some()
-            || self
-                .thread
-                .as_ref()
-                .is_some_and(|thread| thread.ephemeral || thread.attached_to.is_some())
+            || self.thread.as_ref().is_some_and(|thread| {
+                thread.ephemeral
+                    || thread.attached_to.as_ref().is_some_and(|parent| {
+                        parent == &thread.id
+                            || !self.interactive_attachment
+                            || !self.account_attached
+                            || thread.direct_input != Some(true)
+                            || !self.requested_side_link_open
+                            || self.account_lookup != catalog_membership::AccountLookup::Indexed
+                    })
+            })
         {
             return Some(("a browser tab has a side or temporary session open", "side"));
         }
