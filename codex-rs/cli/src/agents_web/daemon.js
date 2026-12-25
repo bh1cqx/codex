@@ -2645,7 +2645,7 @@ export function createAgentClient({
       return null;
     const input = item.input;
     const revision = JSON.stringify(input);
-    let lastInput = input;
+    let lastQueue, lastInput = input;
     let unchanged = true;
     const original = input.filter(editableQueueText).map((part) => part.text);
     if (!original.length) return null;
@@ -2658,7 +2658,9 @@ export function createAgentClient({
         state.queueStartingId === item.id
       )
         return false;
-      const live = state.queued.find((entry) => entry.id === item.id)?.input;
+      if (lastQueue === state.queued) return unchanged;
+      lastQueue = state.queued;
+      const live = lastQueue.find((entry) => entry.id === item.id)?.input;
       if (live !== lastInput) {
         lastInput = live;
         unchanged = JSON.stringify(live) === revision;
