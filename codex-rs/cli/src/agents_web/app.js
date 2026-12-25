@@ -541,10 +541,11 @@ const client = createAgentClient({
     changedOperations.add(id);
   },
   onInitialCatalogPages(rows) {
-    // Add the second verified page before the browser lays out the first one again.
-    if (!catalogThreads?.length || catalogThreads === rows) return;
+    // Paint each verified startup page before the next full application frame.
+    if (catalogThreads === rows) return;
     queueMicrotask(() => {
-      if (state.threads === rows && catalogThreads !== rows && catalogOwner === state.catalogAccount &&
+      if (state.threads === rows && catalogThreads !== rows &&
+          (catalogOwner === undefined || catalogOwner === state.catalogAccount) &&
           !state.selectedId && !sessionWindow && !accountResetting && !draftScope.pending && !document.hidden)
         renderCatalog();
     });
