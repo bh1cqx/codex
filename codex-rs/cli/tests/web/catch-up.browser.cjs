@@ -34,6 +34,7 @@ async function visits(browser) {
     await page.waitForURL(`**thread=${first}*`);
     await page.reload();
     await switcher();
+    await page.locator("#navigator-previous").waitFor();
     assert.equal(
       await page.locator("#navigator-previous").getAttribute("title"),
       "Fixture 1",
