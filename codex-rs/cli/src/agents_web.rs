@@ -1148,6 +1148,8 @@ async fn relay(
     let mut directory_results = tokio::task::JoinSet::new();
     let mut directory_reads = HashMap::new();
     let mut file_preview: Option<local_files::watch::Subscription> = None;
+    let mut writer_watch = None::<futures::future::BoxFuture<'static, anyhow::Result<ThreadId>>>;
+    let mut writer_scope = (0, 0);
     let mut preferences = state.preferences.subscribe();
     let mut auto_answer_runs = state.auto_answers.subscribe();
     let mut auto_answer_view: Option<auto_answer_control::View> = None;
@@ -1211,7 +1213,16 @@ async fn relay(
         if tab.requested_drain && tab.home.is_some() && drain.is_none() {
             drain = drain_source.map(|(path, monitors)| monitors.subscribe(path));
         }
+        if writer_scope != (tab.selection_generation, account_generation) {
+            writer_watch = None;
+        }
         tokio::select! {
+            result = async { writer_watch.as_mut().expect("active writer watch").await }, if writer_watch.is_some() => {
+                writer_watch = None;
+                if let Ok(id) = result {
+                    browser.send(BrowserMessage::text(json!({"method":"web/session/writerReleased","params":{"threadId":id}}).to_string())).await?;
+                }
+            }
             status = async { drain.as_mut().expect("observer present").next().await }, if drain.is_some() => {
                 let status = status?;
                 browser.send(BrowserMessage::text(json!({"method":"web/daemon/drainState","params":status}).to_string())).await?;
@@ -1253,6 +1264,13 @@ async fn relay(
             }
             message = browser.recv() => match message.transpose()? {
                 Some(BrowserMessage::Text(text)) => match client_message(&text, &mut tab, &state.cwd) {
+                    Ok(Some(BrowserRequest::WatchWriter(thread, path))) => {
+                        if writer_watch.is_none() {
+                            let watch = wait_for_writer_release(state.socket.clone(), path, thread);
+                            writer_watch = Some(Box::pin(watch));
+                            writer_scope = (tab.selection_generation, account_generation);
+                        }
+                    }
                     Ok(Some(BrowserRequest::RestartVote(round, browser_vote))) => {
                         if let Some((_, vote)) = ballot.take_if(|(current, _)| *current == round) {
                             let reply = if let Some((reason, _)) = tab.restart_blocker(temporary.is_some()) {
@@ -2268,6 +2286,7 @@ async fn relay(
                                     auto_answer_owner = None;
                                     state.fresh_terminals.clear();
                                     tab.account_attached = false;
+                                    tab.contended_writer = None;
                                     tab.default_ticket = None;
                                     if let Some(temp) = temporary.take() {
                                         temp.disconnected(&state, &mut tab, &mut browser).await?;
@@ -2354,6 +2373,7 @@ enum ModelRead {
 }
 
 enum BrowserRequest {
+    WatchWriter(ThreadId, PathBuf),
     RestartVote(u32, RestartVote),
     RestartRetry(u32),
     WorkspaceTerminal(workspace_terminal::Open),
@@ -2719,6 +2739,51 @@ struct DaemonRpc {
     id: u32,
     account_lookup: catalog_membership::AccountLookup,
 }
+
+async fn wait_for_writer_release(
+    socket: PathBuf,
+    lock: PathBuf,
+    id: ThreadId,
+) -> anyhow::Result<ThreadId> {
+    let mut peer =
+        DaemonRpc::new_with_human_approval(&socket, "codex_agents_web_writer_wait", false).await?;
+    // Register before checking the file so a release during setup isn't missed.
+    let directory = lock.parent().context("missing writer lock directory")?;
+    let watch = id.to_string();
+    let response = peer
+        .call("fs/watch", json!({"watchId":watch,"path":directory}))
+        .await?;
+    let response: codex_app_server_protocol::FsWatchResponse = serde_json::from_value(response)?;
+    anyhow::ensure!(
+        response.path.as_path() == directory,
+        "unexpected writer watch path"
+    );
+    if !tokio::fs::try_exists(&lock).await? {
+        return Ok(id);
+    }
+    while let Some(frame) = peer.socket.next().await {
+        let DaemonMessage::Text(text) = frame? else {
+            continue;
+        };
+        if !text.contains("\"fs/changed\"") {
+            continue;
+        }
+        if serde_json::from_str::<DaemonEnvelope>(&text)
+            .is_ok_and(|e| e.method == Some("fs/changed") && e.id.is_none())
+            && let Ok(note) = serde_json::from_str::<WithParams<FsChangedNotification>>(&text)
+            && note.params.watch_id == watch
+            && note
+                .params
+                .changed_paths
+                .iter()
+                .any(|p| p.as_path() == lock)
+        {
+            return Ok(id);
+        }
+    }
+    anyhow::bail!("writer watch disconnected")
+}
+
 impl DaemonRpc {
     async fn new(path: &Path, client_name: &str) -> anyhow::Result<Self> {
         Self::new_with_human_approval(path, client_name, true).await
@@ -3892,6 +3957,19 @@ fn client_message(
                 .and_then(|n| u32::try_from(n).ok())
                 .map(BrowserRequest::RestartRetry));
         }
+        JSONRPCMessage::Notification(note) if note.method == "web/session/watchWriter" => {
+            let thread = note
+                .params
+                .as_ref()
+                .and_then(|p| p["threadId"].as_str())
+                .and_then(|id| ThreadId::from_string(id).ok());
+            return Ok(thread
+                .filter(|id| tab.contended_writer == Some(*id))
+                .and_then(|thread| {
+                    let locks = codex_rollout::WriterLockCoordinator::new(tab.home.as_deref()?);
+                    Some(BrowserRequest::WatchWriter(thread, locks.lock_path(thread)))
+                }));
+        }
         JSONRPCMessage::Notification(note) if note.method == "initialized" => (),
         JSONRPCMessage::Notification(_) => return Ok(None),
         JSONRPCMessage::Response(res) => {
@@ -4258,6 +4336,7 @@ struct BrowserTab {
     read_state: Option<ThreadReadState>,
     receipt_query: Option<RequestId>,
     resume_selection: Option<String>,
+    contended_writer: Option<ThreadId>,
     home: Option<PathBuf>,
     thread: Option<ThreadDirectory>,
     search_token: Option<String>,
@@ -4606,6 +4685,7 @@ impl BrowserTab {
     }
 
     fn invalidate_selection(&mut self) {
+        self.contended_writer = None;
         self.statusline_lifetime = None;
         self.selection_generation += 1;
         self.confirmed_agent_parent = None;
@@ -4973,7 +5053,18 @@ impl BrowserTab {
                 self.account_attached &= attached;
                 self.interactive_attachment = attached;
                 self.thread = Some(thread);
-            } else if self.resume_selection.is_none() {
+            } else if let Some(id) = &self.resume_selection {
+                if attached
+                    && self.account_attached
+                    && serde_json::from_str::<codex_app_server_protocol::JSONRPCError>(text)
+                        .is_ok_and(|reply| {
+                            reply.error.message
+                                == format!("thread {id} already has an active writer")
+                        })
+                {
+                    self.contended_writer = ThreadId::from_string(id).ok();
+                }
+            } else {
                 self.readable_selection = false;
             }
         } else if matches!(
@@ -5174,7 +5265,11 @@ fn browser_daemon_message<'a>(
     let envelope: DaemonEnvelope<'_> = serde_json::from_str(text).ok()?;
     if matches!(
         envelope.method,
-        Some("web/daemon/drainState" | "web/sideConversation/attaching")
+        Some(
+            "web/daemon/drainState"
+                | "web/sideConversation/attaching"
+                | "web/session/writerReleased"
+        )
     ) {
         return None;
     }

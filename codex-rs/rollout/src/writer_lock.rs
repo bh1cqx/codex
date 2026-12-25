@@ -47,6 +47,11 @@ impl WriterLockCoordinator {
         }
     }
 
+    /// Location of the ownership file for a saved thread.
+    pub fn lock_path(&self, thread_id: ThreadId) -> PathBuf {
+        self.directory.join(format!("{thread_id}.lock"))
+    }
+
     /// Acquires exclusive writer ownership, returning `WouldBlock` for an active writer.
     pub fn acquire(self: &Arc<Self>, thread_id: ThreadId) -> io::Result<WriterLockGuard> {
         let file = self.open_coordination()?;
@@ -83,7 +88,7 @@ impl WriterLockCoordinator {
         thread_id: ThreadId,
         _coordination_lock: File,
     ) -> io::Result<WriterLockGuard> {
-        let path = self.directory.join(format!("{thread_id}.lock"));
+        let path = self.lock_path(thread_id);
         let file = OpenOptions::new()
             .read(true)
             .write(true)
@@ -149,13 +154,13 @@ impl WriterLockCoordinator {
         thread_id: ThreadId,
     ) -> io::Result<Option<File>> {
         let coordination_lock = self.lock_coordination()?;
-        let path = self.directory.join(format!("{thread_id}.lock"));
+        let path = self.lock_path(thread_id);
         Ok((!Self::is_locked(&path)?).then_some(coordination_lock))
     }
 
     /// Checks whether the newest unfinished turn in a saved snapshot could belong to its writer.
     pub fn writer_may_own_turn(&self, thread_id: ThreadId, turn_id: &str) -> io::Result<bool> {
-        let path = self.directory.join(format!("{thread_id}.lock"));
+        let path = self.lock_path(thread_id);
         if !path.try_exists()? {
             return Ok(false);
         }
