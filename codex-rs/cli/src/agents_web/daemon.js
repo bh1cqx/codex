@@ -8581,17 +8581,17 @@ export function createAgentClient({
       if (!warm) await selectThread(id, side.storage);
       if (!current() || state.selectedId !== id || state.thread?.id !== id)
         throw new Error("Session selection changed.");
-      if (mode === "new") {
-        const known = state.recentSideChats.get(parent) ?? [];
-        if (!known.some(chat => chat.id === id)) {
+      const known = state.recentSideChats.get(parent) ?? [];
+      if (!known.some(chat => chat.id === id)) {
+        if (mode === "new") {
           const listed = state.sideChats.find(chat => chat.id === id);
           state.recentSideChats = updateRecentSides(state.recentSideChats, parent, [...known, {
             id, name: listed?.name ?? null, preview: listed?.preview ?? "", updatedAt: Math.floor(Date.now() / 1000),
             active: Boolean(state.activeTurnId), storage: side.storage,
           }]);
         }
+        invalidateRecentSides(parent);
       }
-      invalidateRecentSides(parent);
       if (prompt.trim() || images.length)
         await deliver(prompt, Boolean(state.activeTurnId), images, deliveryId);
       return id;
