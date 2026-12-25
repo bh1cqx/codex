@@ -120,15 +120,23 @@ const ccxBoot = (() => {
   }
   let recentRows, pinnedRows, catalogFocus, titleGraphemes;
   function catalogLabel(text) {
-    if (text.length <= 240) return text;
-    let end = 239;
+    const limit = 239;
+    if (text.length <= limit + 1) return text;
+    let end = limit;
     const head = text.slice(0, end + 2);
     if (/[^\x20-\x7e]/u.test(head.slice(end - 1, end + 1))) {
       if (typeof Intl.Segmenter === "function") {
         titleGraphemes ??= new Intl.Segmenter();
         end = titleGraphemes.segment(head).containing(end).index;
       } else {
-        while (end && !/^[\x20-\x7e\p{Script=Han}]{2}$/u.test(head.slice(end - 1, end + 1))) end--;
+        // Keep common combining sequences, joined emoji and flag pairs together.
+        const clusters = /\r\n|\p{Regional_Indicator}{2}|[\s\S](?:[\p{Mark}\p{Grapheme_Extend}\p{Emoji_Modifier}]|\u200d[\s\S])*/gu;
+        end = 0;
+        for (const cluster of head.matchAll(clusters)) {
+          const next = cluster.index + cluster[0].length;
+          if (next > limit) break;
+          end = next;
+        }
       }
     }
     return head.slice(0, end).trimEnd() + "…";
