@@ -191,6 +191,16 @@ test("indexed conversation search counts all spellings and preserves source offs
   assert.deepEqual(spans("anything", ""), []);
 });
 
+test("search maps repeated characters of different widths back to the original message", () => {
+  const part = "ß漢🙂ﬃ𐐀", text = part.repeat(512) + " Finish";
+  const last = part.length * 511;
+  const matches = [...indexedMessageMatches(text, "ss漢🙂ffi𐐨")];
+  assert.equal(matches.length, 512);
+  assert.deepEqual(matches.at(-1), { start: last, end: last + part.length });
+  assert.deepEqual([...indexedMessageMatches(text, "finish", { wholeWord: true })],
+    [{ start: text.length - 6, end: text.length }]);
+});
+
 test("saved message options find overlapping candidates and map whole words to original Unicode text", () => {
   const spans = (text, query, options) => [...indexedMessageMatches(text, query, options)].map(({ start, end }) => [start, end]);
   const exact = { caseSensitive: true }, words = { wholeWord: true };
