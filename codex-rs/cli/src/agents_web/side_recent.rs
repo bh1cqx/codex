@@ -19,7 +19,7 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 const MAX_IDS: usize = 100;
-const PER_PARENT: usize = 3;
+const RECENT_SLOTS: usize = 3;
 const RECENT_SECONDS: i64 = 24 * 60 * 60;
 // A visible catalog renews its verified owners once a minute.
 pub(super) const WATCH_TTL: std::time::Duration = std::time::Duration::from_secs(120);
@@ -225,8 +225,8 @@ fn list_params(
 }
 
 fn first_page_size(owners: usize) -> usize {
-    // One extra row can establish that the next update is older than the cutoff.
-    (owners * (PER_PARENT + 1)).min(MAX_IDS)
+    // One extra recent row can establish the cutoff after checking loaded children.
+    (owners * (RECENT_SLOTS + 1)).min(MAX_IDS)
 }
 
 fn relation(parents: &[ThreadId], batched: bool) -> Value {
@@ -259,6 +259,7 @@ async fn keep_rows(
     owners: &[ThreadId],
     since: i64,
     active_only: bool,
+    seen: &mut HashSet<ThreadId>,
     kept: &mut HashMap<ThreadId, Vec<Saved>>,
 ) -> anyhow::Result<()> {
     for row in rows {
@@ -294,8 +295,11 @@ async fn keep_rows(
             storage: "attached",
         };
         let siblings = kept.entry(parent).or_default();
-        if siblings.iter().any(|s| s.chat.id == child)
-            || (siblings.len() == PER_PARENT && !chat.rank(&siblings[PER_PARENT - 1].chat).is_lt())
+        if seen.contains(&child)
+            || (!active
+                && siblings
+                    .get(RECENT_SLOTS - 1)
+                    .is_some_and(|last| !chat.rank(&last.chat).is_lt()))
         {
             continue;
         }
@@ -303,13 +307,19 @@ async fn keep_rows(
         else {
             continue;
         };
+        seen.insert(child);
+        if siblings.len() >= RECENT_SLOTS && siblings.last().is_some_and(|last| !last.chat.active) {
+            siblings.pop();
+        }
         siblings.push(Saved {
             chat,
             row: row.clone(),
             boundary,
         });
-        siblings.sort_unstable_by(|a, b| a.chat.rank(&b.chat));
-        siblings.truncate(PER_PARENT);
+        // Once the slots contain only active chats, every further active sibling belongs in the result.
+        if siblings.len() <= RECENT_SLOTS {
+            siblings.sort_unstable_by(|a, b| a.chat.rank(&b.chat));
+        }
     }
     Ok(())
 }
@@ -366,6 +376,7 @@ async fn saved_recent(
         .filter(|id| !owners.contains_key(id))
         .collect();
     let mut kept: HashMap<ThreadId, Vec<Saved>> = HashMap::new();
+    let mut seen = HashSet::new();
     for mut group in groups {
         let mut limit = first_page_size(group.len());
         let scope = relation(&group, batched);
@@ -404,7 +415,7 @@ async fn saved_recent(
                     .all(|r| id(&r["id"]).is_some_and(|child| ids.contains(&child))),
                 "Unexpected loaded side chat"
             );
-            keep_rows(home, rows, &group, since, true, &mut kept).await?;
+            keep_rows(home, rows, &group, since, true, &mut seen, &mut kept).await?;
         }
         let mut cursors = HashSet::new();
         loop {
@@ -413,7 +424,7 @@ async fn saved_recent(
                 rows.iter().all(|r| r["attachedToThreadId"].is_string()),
                 "Unsupported side chat relation"
             );
-            keep_rows(home, rows, &group, since, false, &mut kept).await?;
+            keep_rows(home, rows, &group, since, false, &mut seen, &mut kept).await?;
             if page["nextCursor"].is_null() {
                 break;
             }
@@ -425,7 +436,9 @@ async fn saved_recent(
             let before = group.len();
             // Rows with the same update second can still outrank the last link by ID.
             group.retain(|parent| {
-                let Some(last) = kept.get(parent).and_then(|chats| chats.get(PER_PARENT - 1))
+                let Some(last) = kept
+                    .get(parent)
+                    .and_then(|chats| chats.get(RECENT_SLOTS - 1))
                 else {
                     return true;
                 };
@@ -557,7 +570,7 @@ pub(super) async fn list(
     chats.retain(|chat| {
         let count = counts.entry(chat.parent_id).or_default();
         *count += 1;
-        *count <= PER_PARENT
+        chat.active || *count <= RECENT_SLOTS
     });
     Ok(Page {
         owners: owners.into_keys().collect(),

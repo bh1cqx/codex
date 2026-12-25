@@ -13933,6 +13933,29 @@ test("returning to a visible tab discovers a hidden child's activity under its c
   assert.equal(client.state.recentSideChats.size, 0);
 });
 
+test("all running side chats remain reachable until the last three recent links suffice", async t => {
+  const calls = [], fallback = sideResponses();
+  const { client, peer } = await fixture(t, (p, q) => {
+    if (q.method !== "web/sideConversation/recent") return fallback(p, q);
+    calls.push(q); return true;
+  });
+  await client.openThread(sideParent);
+  await until(() => calls.length === 1);
+  const now = Math.floor(Date.now() / 1000);
+  const chats = Array.from({ length: 6 }, (_, i) => ({
+    parentId: sideParent, id: projectRow(320 + i).id, name: "Side " + i, preview: "",
+    storage: "attached", updatedAt: now - i, active: i > 0,
+  }));
+  peer.respond(calls[0], { chats });
+  const recent = () => client.state.recentSideChats.get(sideParent);
+  await until(() => recent()?.length === 5);
+  assert.deepEqual(recent().map(chat => chat.id), chats.slice(1).map(chat => chat.id));
+  for (const chat of chats.slice(1))
+    peer.notify("thread/status/changed", { threadId: chat.id, status: { type: "idle" } });
+  assert.equal(recent().length, 3);
+  assert(recent().every(chat => !chat.active));
+});
+
 test("recent side chat batches cover loaded catalog parents without overlapping or blocking pagination", async t => {
   const rows = Array.from({ length: 126 }, (_, i) => projectRow(1000 + i));
   const calls = [];

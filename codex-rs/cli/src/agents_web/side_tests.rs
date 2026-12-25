@@ -760,7 +760,11 @@ async fn side_recent_ranks_verified_children_and_skips_empty_legacy_parents() ->
     } else {
         (tied, next)
     };
-    for id in [running, newest, next, later_tie, incomplete] {
+    let busy = [ThreadId::new(), ThreadId::new(), ThreadId::new()];
+    for id in [running, newest, next, later_tie, incomplete]
+        .into_iter()
+        .chain(busy)
+    {
         let items = if id == incomplete {
             vec![]
         } else {
@@ -800,6 +804,7 @@ async fn side_recent_ranks_verified_children_and_skips_empty_legacy_parents() ->
     };
     let tied_row = row(later_tie, now - 2, false, Some("Newer identifier"));
     let running_row = row(running, now - 4 * 86_400, true, Some("Running"));
+    let busy_rows = busy.map(|id| row(id, now, true, Some("Active sibling")));
     let recent = [
         row(newest, now, false, None),
         row(incomplete, now - 1, false, Some("Uncommitted side")),
@@ -842,7 +847,11 @@ async fn side_recent_ranks_verified_children_and_skips_empty_legacy_parents() ->
                     }
                     Some("thread/loaded/list") => {
                         loaded_lists += 1;
-                        json!({"data":[running, newest, parent],"nextCursor":null})
+                        let mut loaded = vec![running, newest, parent];
+                        if hint == Some(running) {
+                            loaded.extend(busy);
+                        }
+                        json!({"data":loaded,"nextCursor":null})
                     }
                     Some("thread/list") => {
                         assert_eq!(p["currentAccountOnly"], true);
@@ -873,13 +882,24 @@ async fn side_recent_ranks_verified_children_and_skips_empty_legacy_parents() ->
                             if !includes_parent {
                                 json!({"data":[],"nextCursor":null})
                             } else if p["includedThreadIds"].is_array() {
-                                assert_eq!(p["includedThreadIds"], json!([running]));
+                                let mut expected = vec![running];
+                                let mut matches = vec![&running_row];
+                                if hint == Some(running) {
+                                    expected.extend(busy);
+                                    matches.extend(&busy_rows);
+                                }
+                                assert_eq!(p["includedThreadIds"], json!(expected));
                                 assert!(
                                     p["updatedBefore"].is_null(),
                                     "a truncated page can miss recent active children"
                                 );
-                                json!({"data":[running_row],"nextCursor":null})
+                                json!({"data":matches,"nextCursor":null})
                             } else if p["cursor"] == "older-siblings" {
+                                assert_ne!(
+                                    hint,
+                                    Some(running),
+                                    "loaded lookups covered all four active siblings"
+                                );
                                 assert_eq!(p["limit"], if relation.is_string() { 8 } else { 100 });
                                 assert!(
                                     p["updatedSince"]
@@ -939,7 +959,7 @@ async fn side_recent_ranks_verified_children_and_skips_empty_legacy_parents() ->
             );
             assert_eq!(
                 preview_reads,
-                if hint == Some(hidden) {
+                if hint.is_some() {
                     0
                 } else if scalar_only {
                     2
@@ -974,6 +994,18 @@ async fn side_recent_ranks_verified_children_and_skips_empty_legacy_parents() ->
         }
         let chats = page.chats;
         let ids: Vec<_> = chats.iter().map(|chat| chat.id).collect();
+        if hint == Some(running) {
+            let mut expected = busy.to_vec();
+            expected.sort_by_key(|id| std::cmp::Reverse(id.to_string()));
+            expected.push(running);
+            assert_eq!(ids, expected);
+            assert!(
+                chats
+                    .iter()
+                    .all(|chat| chat.active && chat.parent_id == parent)
+            );
+            continue;
+        }
         assert_eq!(
             ids,
             if temporary {

@@ -1993,13 +1993,28 @@ function sideTitle(chat, fallback = "Side conversation") {
     fallback
   );
 }
+const recentSideTitles = new WeakMap();
 function recentSideTitle(chat, siblings) {
-  const name = sideTitle(chat, "");
-  if (name && !siblings.some(other =>
-    other.id !== chat.id && sideTitle(other, "").toLocaleLowerCase() === name.toLocaleLowerCase())) return name;
-  const tail = chat.id.slice(-8);
-  const identity = siblings.some(other => other.id !== chat.id && other.id.endsWith(tail)) ? chat.id : tail;
-  return `${name || "Side chat"} · ${identity}`;
+  let labels = recentSideTitles.get(siblings);
+  if (!labels) {
+    labels = new Map();
+    const names = new Set(), repeated = new Set(), tails = new Set(), shared = new Set();
+    for (const sibling of siblings) {
+      const name = sideTitle(sibling, ""), key = name.toLocaleLowerCase(), tail = sibling.id.slice(-8);
+      if (names.has(key)) repeated.add(key);
+      if (tails.has(tail)) shared.add(tail);
+      names.add(key);
+      tails.add(tail);
+      labels.set(sibling.id, name);
+    }
+    for (const [id, name] of labels) {
+      if (name && !repeated.has(name.toLocaleLowerCase())) continue;
+      const tail = id.slice(-8);
+      labels.set(id, `${name || "Side chat"} · ${shared.has(tail) ? id : tail}`);
+    }
+    recentSideTitles.set(siblings, labels);
+  }
+  return labels.get(chat.id);
 }
 function selectedSideTitle() {
   if (state.thread?.name) return state.thread.name;
