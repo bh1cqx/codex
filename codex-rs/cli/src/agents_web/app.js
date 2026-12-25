@@ -534,6 +534,12 @@ const client = createAgentClient({
   },
   // Recheck the time zone on a poll even when the tab never loses focus.
   onCatalogRefresh: stopCalendarTimer,
+  onCatalogOperationChange(id, before, after) {
+    if (before !== catalogThreads && before !== operationRows) return;
+    if (before === catalogThreads) changedOperations.clear();
+    operationRows = after;
+    changedOperations.add(id);
+  },
   onInitialCatalogPages(rows) {
     // Add the second verified page before the browser lays out the first one again.
     if (!catalogThreads?.length || catalogThreads === rows) return;
@@ -8546,6 +8552,8 @@ function keepCatalogSessionVisible() {
 }
 
 let catalogThreads, catalogOptions, catalogColors, catalogOwner, catalogRecentSideChats;
+let operationRows;
+const changedOperations = new Set();
 let firstSidebarTimer;
 function matchesCatalogColor(id) {
   if (catalogColor === "none" && !state.preferences) return false;
@@ -8854,17 +8862,40 @@ function renderCatalog(calendarChanged = false) {
   const now = Date.now();
   const wakesChanged = now < catalogWakesFrom || now >= catalogWakesUntil;
   if (
-    catalogThreads === threads &&
     now >= catalogOperationsFrom && now < catalogOperationsUntil &&
     !wakesChanged &&
     catalogOptions === options &&
     catalogColors === colors &&
     catalogRecentSideChats === state.recentSideChats
   ) {
-    if (catalogShown && !document.hidden && (now < lastCatalogTick || now >= nextCatalogTick))
-      refreshCatalogTimes();
-    return;
+    // Tool labels can affect search matches. Otherwise they only change the existing snippets.
+    if (operationRows === threads && !query && !calendarChanged && !previewReadingAnchor &&
+        !client.catalogPreviewsPending && !rowMenu.focusedTrigger && !pendingCatalogReturn &&
+        (!catalogShown || !$("catalog").scrollTop)) {
+      refreshScopedSessions(selectedRuntime?.[1], calendarChanged, agentRevision);
+      if (catalogShown) for (const id of changedOperations) {
+        const node = $(`session-entry-${id}`);
+        if (!node?.catalogSearch) continue;
+        const thread = client.catalogSessionById(id);
+        if (!thread) {
+          operationRows = undefined;
+          break;
+        }
+        const operation = id === state.selectedId ? selectedOperation : catalogOperation(thread, catalogStatus(thread)[0]);
+        updateCatalogRowSearch(node, thread, { ...node.catalogSearch, operation });
+      }
+      if (operationRows === threads) catalogThreads = threads;
+      operationRows = undefined;
+      changedOperations.clear();
+    }
+    if (catalogThreads === threads) {
+      if (catalogShown && !document.hidden && (now < lastCatalogTick || now >= nextCatalogTick))
+        refreshCatalogTimes();
+      return;
+    }
   }
+  operationRows = undefined;
+  changedOperations.clear();
   catalogOperationsFrom = -Infinity;
   catalogOperationsUntil = Infinity;
   catalogWakesFrom = -Infinity;
