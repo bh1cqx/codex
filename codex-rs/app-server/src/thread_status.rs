@@ -150,10 +150,11 @@ impl ThreadWatchManager {
         self.running_turn_counts_tx.subscribe()
     }
 
-    pub(crate) async fn note_turn_started(&self, thread_id: &str) {
+    pub(crate) async fn note_turn_started(&self, thread_id: &str, child_agent: bool) {
         self.update_runtime_for_thread(thread_id, |runtime| {
             runtime.is_loaded = true;
             runtime.running = true;
+            runtime.child_agent = child_agent;
             runtime.has_system_error = false;
         })
         .await;
@@ -327,6 +328,7 @@ pub(crate) fn resolve_thread_status(
 pub(crate) struct RunningTurnCounts {
     pub(crate) total: usize,
     pub(crate) waiting_for_user: usize,
+    pub(crate) child_agent_turns: usize,
 }
 
 #[derive(Default)]
@@ -360,6 +362,8 @@ impl ThreadWatchState {
         let previous_status = self.status_for(thread_id);
         if let Some(runtime) = self.runtime_by_thread_id.remove(thread_id) {
             self.running_turns.total -= usize::from(runtime.running);
+            self.running_turns.child_agent_turns -=
+                usize::from(runtime.running && runtime.child_agent);
             self.running_turns.waiting_for_user -= usize::from(runtime.waiting_for_user());
         }
         if let Some(sender) = self.status_watcher_by_thread_id.remove(thread_id) {
@@ -389,10 +393,12 @@ impl ThreadWatchState {
             .entry(thread_id.to_string())
             .or_default();
         self.running_turns.total -= usize::from(runtime.running);
+        self.running_turns.child_agent_turns -= usize::from(runtime.running && runtime.child_agent);
         self.running_turns.waiting_for_user -= usize::from(runtime.waiting_for_user());
         runtime.is_loaded = true;
         mutate(runtime);
         self.running_turns.total += usize::from(runtime.running);
+        self.running_turns.child_agent_turns += usize::from(runtime.running && runtime.child_agent);
         self.running_turns.waiting_for_user += usize::from(runtime.waiting_for_user());
         self.update_status_watcher_for_thread(thread_id);
         self.status_changed_notification(thread_id.to_string(), previous_status)
@@ -457,6 +463,7 @@ impl ThreadWatchState {
 struct RuntimeFacts {
     is_loaded: bool,
     running: bool,
+    child_agent: bool,
     request_generation: Option<Arc<()>>,
     pending_permission_requests: u32,
     pending_user_input_requests: u32,
@@ -527,7 +534,9 @@ mod tests {
         let manager = ThreadWatchManager::new();
         manager.upsert_thread(NON_INTERACTIVE_THREAD_ID).await;
 
-        manager.note_turn_started(NON_INTERACTIVE_THREAD_ID).await;
+        manager
+            .note_turn_started(NON_INTERACTIVE_THREAD_ID, true)
+            .await;
 
         assert_eq!(
             manager
@@ -544,7 +553,9 @@ mod tests {
         let manager = ThreadWatchManager::new();
         manager.upsert_thread(INTERACTIVE_THREAD_ID).await;
 
-        manager.note_turn_started(INTERACTIVE_THREAD_ID).await;
+        manager
+            .note_turn_started(INTERACTIVE_THREAD_ID, false)
+            .await;
         assert_eq!(
             manager
                 .loaded_status_for_thread(INTERACTIVE_THREAD_ID)
@@ -652,7 +663,9 @@ mod tests {
         let manager = ThreadWatchManager::new();
         manager.upsert_thread(INTERACTIVE_THREAD_ID).await;
 
-        manager.note_turn_started(INTERACTIVE_THREAD_ID).await;
+        manager
+            .note_turn_started(INTERACTIVE_THREAD_ID, false)
+            .await;
         manager.note_system_error(INTERACTIVE_THREAD_ID).await;
 
         assert_eq!(
@@ -662,7 +675,9 @@ mod tests {
             ThreadStatus::SystemError,
         );
 
-        manager.note_turn_started(INTERACTIVE_THREAD_ID).await;
+        manager
+            .note_turn_started(INTERACTIVE_THREAD_ID, false)
+            .await;
         assert_eq!(
             manager
                 .loaded_status_for_thread(INTERACTIVE_THREAD_ID)
@@ -678,7 +693,9 @@ mod tests {
         let manager = ThreadWatchManager::new();
         manager.upsert_thread(INTERACTIVE_THREAD_ID).await;
 
-        manager.note_turn_started(INTERACTIVE_THREAD_ID).await;
+        manager
+            .note_turn_started(INTERACTIVE_THREAD_ID, false)
+            .await;
         manager.note_thread_shutdown(INTERACTIVE_THREAD_ID).await;
 
         assert_eq!(
@@ -695,7 +712,9 @@ mod tests {
 
         let manager = ThreadWatchManager::new();
         manager.upsert_thread(INTERACTIVE_THREAD_ID).await;
-        manager.note_turn_started(INTERACTIVE_THREAD_ID).await;
+        manager
+            .note_turn_started(INTERACTIVE_THREAD_ID, false)
+            .await;
         manager.upsert_thread(NON_INTERACTIVE_THREAD_ID).await;
         manager
             .note_thread_shutdown(NON_INTERACTIVE_THREAD_ID)
@@ -734,7 +753,9 @@ mod tests {
             .await;
         assert_eq!(manager.running_turn_count().await, 0);
 
-        manager.note_turn_started(INTERACTIVE_THREAD_ID).await;
+        manager
+            .note_turn_started(INTERACTIVE_THREAD_ID, false)
+            .await;
         assert_eq!(manager.running_turn_count().await, 1);
 
         manager
@@ -747,12 +768,16 @@ mod tests {
     async fn a_late_guard_release_cannot_clear_a_replacement_turns_question() {
         let manager = ThreadWatchManager::new();
         let counts = manager.subscribe_running_turn_counts();
-        manager.note_turn_started(INTERACTIVE_THREAD_ID).await;
+        manager
+            .note_turn_started(INTERACTIVE_THREAD_ID, false)
+            .await;
         let old = manager
             .note_user_input_requested(INTERACTIVE_THREAD_ID)
             .await;
         manager.note_turn_interrupted(INTERACTIVE_THREAD_ID).await;
-        manager.note_turn_started(INTERACTIVE_THREAD_ID).await;
+        manager
+            .note_turn_started(INTERACTIVE_THREAD_ID, false)
+            .await;
         let _new = manager
             .note_user_input_requested(INTERACTIVE_THREAD_ID)
             .await;
@@ -790,8 +815,12 @@ mod tests {
             .await;
         assert_eq!(counts.borrow().waiting_for_user, 0);
 
-        manager.note_turn_started(INTERACTIVE_THREAD_ID).await;
-        manager.note_turn_started(NON_INTERACTIVE_THREAD_ID).await;
+        manager
+            .note_turn_started(INTERACTIVE_THREAD_ID, false)
+            .await;
+        manager
+            .note_turn_started(NON_INTERACTIVE_THREAD_ID, true)
+            .await;
         let input = manager
             .note_user_input_requested(INTERACTIVE_THREAD_ID)
             .await;
@@ -799,6 +828,7 @@ mod tests {
             *counts.borrow_and_update(),
             RunningTurnCounts {
                 total: 2,
+                child_agent_turns: 1,
                 waiting_for_user: 1
             }
         );
@@ -821,6 +851,7 @@ mod tests {
             *counts.borrow(),
             RunningTurnCounts {
                 total: 1,
+                child_agent_turns: 0,
                 waiting_for_user: 0
             }
         );
@@ -835,16 +866,23 @@ mod tests {
         let mut count = manager.subscribe_running_turn_counts();
 
         manager.upsert_thread(INTERACTIVE_THREAD_ID).await;
-        manager.note_turn_started(INTERACTIVE_THREAD_ID).await;
+        manager
+            .note_turn_started(INTERACTIVE_THREAD_ID, false)
+            .await;
         assert!(count.has_changed().expect("watch remains open"));
         assert_eq!(count.borrow_and_update().total, 1);
 
-        manager.note_turn_started(INTERACTIVE_THREAD_ID).await;
+        manager
+            .note_turn_started(INTERACTIVE_THREAD_ID, false)
+            .await;
         assert!(!count.has_changed().expect("watch remains open"));
 
-        manager.note_turn_started(NON_INTERACTIVE_THREAD_ID).await;
+        manager
+            .note_turn_started(NON_INTERACTIVE_THREAD_ID, true)
+            .await;
         assert!(count.has_changed().expect("watch remains open"));
         assert_eq!(count.borrow_and_update().total, 2);
+        assert_eq!(count.borrow().child_agent_turns, 1);
         assert_eq!(manager.running_turn_count().await, 2);
 
         let _permission_guard = manager
@@ -852,6 +890,7 @@ mod tests {
             .await;
         assert!(count.has_changed().expect("watch remains open"));
         assert_eq!(count.borrow_and_update().waiting_for_user, 1);
+        assert_eq!(count.borrow().child_agent_turns, 1);
         assert_eq!(count.borrow().total, 2);
 
         manager.remove_thread(NON_INTERACTIVE_THREAD_ID).await;
@@ -881,7 +920,9 @@ mod tests {
             },
         );
 
-        manager.note_turn_started(INTERACTIVE_THREAD_ID).await;
+        manager
+            .note_turn_started(INTERACTIVE_THREAD_ID, false)
+            .await;
         assert_eq!(
             recv_status_changed_notification(&mut outgoing_rx).await,
             ThreadStatusChangedNotification {
@@ -925,7 +966,9 @@ mod tests {
             "silent upsert should not emit thread/status/changed"
         );
 
-        manager.note_turn_started(INTERACTIVE_THREAD_ID).await;
+        manager
+            .note_turn_started(INTERACTIVE_THREAD_ID, false)
+            .await;
         assert_eq!(
             recv_status_changed_notification(&mut outgoing_rx).await,
             ThreadStatusChangedNotification {
@@ -963,7 +1006,9 @@ mod tests {
         let mut interactive_rx = manager.subscribe(interactive_thread_id).await;
         let mut non_interactive_rx = manager.subscribe(non_interactive_thread_id).await;
 
-        manager.note_turn_started(INTERACTIVE_THREAD_ID).await;
+        manager
+            .note_turn_started(INTERACTIVE_THREAD_ID, false)
+            .await;
 
         timeout(Duration::from_secs(1), interactive_rx.changed())
             .await
