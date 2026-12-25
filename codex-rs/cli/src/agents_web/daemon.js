@@ -2777,6 +2777,27 @@ export function createAgentClient({
   }
   let olderCursor, olderRequest, initialHistory;
   const streamedItemPositions = new WeakMap();
+  const executingToolByItems = new WeakMap();
+
+  function latestExecutingTool(turn) {
+    if (turn?.status !== "inProgress" || turn.id !== state.activeTurnId || !turn.items?.length)
+      return;
+    if (executingToolByItems.has(turn.items)) return executingToolByItems.get(turn.items);
+    let latest;
+    for (const item of turn.items) {
+      if (!isExecutingTool(item)) continue;
+      if (
+        latest?.startedAtMs != null &&
+        item.startedAtMs != null &&
+        latest.startedAtMs > item.startedAtMs
+      )
+        continue;
+      latest = item;
+    }
+    executingToolByItems.set(turn.items, latest);
+    return latest;
+  }
+
   const savedItemPages = new WeakMap();
   const userEdits = new WeakMap();
   const legacySearchAnchors = new Map();
@@ -12250,6 +12271,13 @@ export function createAgentClient({
           positions.set(item.id, { first: turn.items.length, last: turn.items.length });
         streamedItemPositions.set(items, positions);
       }
+      if (
+        executingToolByItems.has(turn.items) &&
+        !executableTools.has(item.type) &&
+        !executableTools.has(previous?.type)
+      ) {
+        executingToolByItems.set(items, executingToolByItems.get(turn.items));
+      }
       state.turns = replaceAt(state.turns, turnIndex, { ...turn, items });
       if (
         method === "item/agentMessage/delta" && typeof p.delta === "string" && p.delta &&
@@ -13398,6 +13426,7 @@ export function createAgentClient({
     catalogSessionById,
     openingCatalogReply,
     catalogPreToolCheck,
+    latestExecutingTool,
     catalogMessagePage,
     readCatalogMessage,
     catalogPendingQuestionKeys(row) {

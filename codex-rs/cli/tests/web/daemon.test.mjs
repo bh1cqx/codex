@@ -13478,6 +13478,39 @@ function sideResponses({
   };
 }
 
+test("a streaming reply keeps the latest running tool until its activity changes", async (t) => {
+  const command = (id, startedAtMs, status = "inProgress") => ({
+    type: "commandExecution", id, command: "echo example", startedAtMs, status,
+  });
+  const { client, peer } = await fixture(t, (p, q) => {
+    if (q.method !== "thread/resume") return false;
+    const items = [command("newer", 30), command("older", 10), assistant("reply", "Beginning.")];
+    p.respond(q, {
+      thread: row(q.params.threadId, 1, { status: { type: "active" } }),
+      initialTurnsPage: page([turn("live", items, "inProgress")]),
+    });
+    return true;
+  });
+  await client.openThread("one");
+  const current = () => client.latestExecutingTool(client.state.turns.at(-1));
+  const notify = (method, params) => peer.notify(method, { threadId: "one", turnId: "live", ...params });
+  assert.equal(current().id, "newer");
+  notify("item/agentMessage/delta", { itemId: "reply", delta: " More." });
+  assert.equal(current().id, "newer");
+  notify("item/completed", { item: command("newer", 30, "completed") });
+  assert.equal(current().id, "older");
+  notify("item/started", { item: command("untimed", null) });
+  assert.equal(current().id, "untimed");
+  notify("item/completed", { item: command("untimed", null, "completed") });
+  assert.equal(current().id, "older");
+  notify("item/completed", { item: command("older", 10, "completed") });
+  assert.equal(current(), undefined);
+  notify("item/agentMessage/delta", { itemId: "reply", delta: " Done." });
+  assert.equal(current(), undefined);
+  notify("item/started", { item: command("next", 40) });
+  assert.equal(current().id, "next");
+});
+
 test("coalesced reply appends belong to one uninterrupted live item in one session", async (t) => {
   const { client, peer } = await fixture(t, (p, q) => {
     if (q.method !== "thread/resume") return false;
