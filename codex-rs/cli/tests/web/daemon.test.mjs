@@ -14920,6 +14920,29 @@ test("a verified side with an external writer stays readable, and a late open ca
   assert.equal(client.state.thread.id,otherMain);
 });
 
+test("a recent catalog side reuses its verified loaded parent and acquires the child writer", async t => {
+  const parent = row(sideParent, 1, { ephemeral:false, canAcceptDirectInput:true });
+  const fallback = sideResponses();
+  const { client, peer } = await fixture(t, (p, q) => {
+    if (q.method === "initialize") p.respond(q, { userAgent:"codex/0.181.0", webSideLinkOpen:true });
+    else if (q.method === "thread/loaded/list") p.respond(q, page([sideParent]));
+    else if (q.method === "thread/list") p.respond(q, { ...page(q.params.sectionId ? [] : [parent]), readStates:{} });
+    else if (q.method === "web/sideConversation/recent")
+      p.respond(q, { chats:[{ id:sideChild, parentId:sideParent, name:"Side", preview:"", active:true,
+        updatedAt:Math.floor(Date.now()/1000), storage:"attached" }] });
+    else if (q.method === "web/catalog/linkedSide") p.respond(q, { side:{ id:sideChild, attachedToThreadId:sideParent, parentThread:parent } });
+    else return fallback(p, q);
+    return true;
+  });
+  await until(() => client.catalogSessionById(sideParent) && client.state.recentSideChats.get(sideParent)?.some(x => x.id === sideChild));
+  const start = peer.messages.length;
+  await client.openThread(sideParent, sideChild);
+  assert.equal(client.state.thread.id, sideChild);
+  assert.equal(client.state.thread.canAcceptDirectInput, true);
+  assert.equal(client.state.mainThread.id, sideParent);
+  assert.deepEqual(peer.messages.slice(start).filter(q => q.method === "thread/resume").map(q => q.params.threadId), [sideChild]);
+});
+
 test("a saved side link checks membership while the main attaches and reuses only a confirmed match", async t => {
   for (const match of [true, false]) {
     let verify, resume, switched = false;
