@@ -5811,10 +5811,13 @@ export function createAgentClient({
     );
   }
 
+  let catalogRowIndex = -1;
   function catalogSessionById(term) {
     const id = exactSessionId(term);
     if (!hasCatalogMembership(id)) return null;
-    const row = state.threads.find((item) => item.id === id);
+    if (state.threads[catalogRowIndex]?.id !== id)
+      catalogRowIndex = state.threads.findIndex(item => item.id === id);
+    const row = state.threads[catalogRowIndex];
     return row && visibleThread(row) && row.archived !== true ? row : null;
   }
 

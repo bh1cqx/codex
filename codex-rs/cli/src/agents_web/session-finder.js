@@ -1180,13 +1180,15 @@ export function installSessionFinder({
   }
 
   function finderParents(rows) {
-    const catalog = new Map(client.state.threads.map(thread => [thread.id, thread]));
+    let catalog;
+    const byId = id => (catalog ??= new Map(client.state.threads.map(thread => [thread.id, thread]))).get(id);
     const parents = new Map(), firstByTitle = new Map(), sharedTitles = new Set();
     for (const row of rows) {
       // A saved search result can predate the child's current catalog entry.
-      const id = spawnedSessionParent(catalog.get(row.id) ?? row.thread);
+      const thread = sessionSearch?.saved ? byId(row.id) ?? row.thread : row.thread;
+      const id = spawnedSessionParent(thread);
       if (!id) continue;
-      const title = threadTitle(catalog.get(id), "");
+      const title = threadTitle(byId(id), "");
       parents.set(row.id, { id, title });
       if (firstByTitle.has(title) && firstByTitle.get(title) !== id) sharedTitles.add(title);
       else firstByTitle.set(title, id);
