@@ -85,7 +85,13 @@ fn observer_disconnected(state: &mut DrainState) -> bool {
     let requests = state.pending_requests.take();
     let waiting = state.waiting_for_user.take();
     let children = state.child_agent_turns.take();
-    turns.is_some() || requests.is_some() || waiting.is_some() || children.is_some() || could_force
+    let changed_at = state.counts_changed_at.take();
+    turns.is_some()
+        || requests.is_some()
+        || waiting.is_some()
+        || children.is_some()
+        || changed_at.is_some()
+        || could_force
 }
 
 impl Observer {
@@ -188,6 +194,7 @@ mod tests {
             waiting_for_user: Some(1),
             child_agent_turns: Some(1),
             started_at: Some(100),
+            counts_changed_at: Some(110),
             ..old
         };
         assert!(observer_disconnected(&mut state));
