@@ -667,6 +667,11 @@ impl ThreadResumeResponse {
 #[serde(rename_all = "camelCase")]
 #[ts(export_to = "v2/")]
 pub struct ThreadResumeInitialTurnsPageParams {
+    /// Return a preview of large, successful tool output in settled paginated turns. Fetch full output with `thread/items/read`.
+    #[experimental("thread/resume.initialTurnsPage.deferToolOutput")]
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[ts(as = "Option<bool>", optional)]
+    pub defer_tool_output: bool,
     /// Replace saved user and generated images with references in settled paginated turns.
     #[experimental("thread/resume.initialTurnsPage.deferImages")]
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -2326,6 +2331,11 @@ pub struct ThreadPrepareApprovedPlanResponse {
 #[serde(rename_all = "camelCase")]
 #[ts(export_to = "v2/")]
 pub struct ThreadTurnsListParams {
+    /// Return a preview of large, successful tool output in settled paginated turns. Fetch full output with `thread/items/read`.
+    #[experimental("thread/turns/list.deferToolOutput")]
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[ts(as = "Option<bool>", optional)]
+    pub defer_tool_output: bool,
     pub thread_id: String,
     /// Replace saved user and generated images in paginated turns with references. Defaults to false.
     #[experimental("thread/turns/list.deferImages")]
@@ -2658,6 +2668,42 @@ pub struct ThreadItemOutputDeferral {
 }
 
 impl ThreadItemOutputDeferral {
+    pub const PREVIEW_LENGTH: usize = 2048;
+
+    /// Keep the command tail in a bounded preview. A deferred MCP result has no text preview.
+    pub fn defer_large_output(
+        &self,
+        item: &mut super::ThreadItemPayload,
+    ) -> Option<Option<String>> {
+        let tail = match &*item {
+            super::ThreadItemPayload::CommandExecution {
+                aggregated_output: Some(output),
+                ..
+            } => {
+                let (offset, _) = output.char_indices().rev().nth(Self::PREVIEW_LENGTH - 1)?;
+                if offset == 0 {
+                    return None;
+                }
+                Some(output[offset..].to_owned())
+            }
+            super::ThreadItemPayload::McpToolCall {
+                result: Some(result),
+                ..
+            } if result
+                .content
+                .iter()
+                .filter_map(|block| block["text"].as_str())
+                .map(str::len)
+                .sum::<usize>()
+                > Self::PREVIEW_LENGTH =>
+            {
+                None
+            }
+            _ => return None,
+        };
+        self.defer_output(item).then_some(tail)
+    }
+
     /// Omit eligible saved output and report whether the original item must be read on demand.
     pub fn defer_output(&self, item: &mut super::ThreadItemPayload) -> bool {
         match item {
