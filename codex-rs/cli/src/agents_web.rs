@@ -83,6 +83,7 @@ use tokio::net::UnixStream;
 
 const PROTOCOL: &str = "codex-web";
 const TOKEN_PREFIX: &str = "codex-token.";
+const STARTUP_PROTOCOL: &str = "codex-web-startup-v1";
 // Match the maximum response accepted by the native remote app-server client.
 const MAX_DAEMON_MESSAGE: usize = 128 << 20;
 
@@ -1056,20 +1057,21 @@ fn exact_header(headers: &HeaderMap, name: header::HeaderName, expected: &str) -
     values.next().is_some_and(|value| value == expected) && values.next().is_none()
 }
 
+fn browser_protocols(headers: &HeaderMap) -> impl Iterator<Item = &str> {
+    headers
+        .get_all(header::SEC_WEBSOCKET_PROTOCOL)
+        .iter()
+        .filter_map(|value| value.to_str().ok())
+        .flat_map(|value| value.split(','))
+        .map(str::trim)
+}
+
 fn browser_authorized(headers: &HeaderMap, policy: &WebsocketAuthPolicy) -> bool {
     // The browser WebSocket API exposes the subprotocol list for upgrade credentials.
-    let protocols = || {
-        headers
-            .get_all(header::SEC_WEBSOCKET_PROTOCOL)
-            .iter()
-            .filter_map(|h| h.to_str().ok())
-            .flat_map(|s| s.split(','))
-            .map(str::trim)
-    };
-    if !protocols().any(|p| p == PROTOCOL) {
+    if !browser_protocols(headers).any(|p| p == PROTOCOL) {
         return false;
     }
-    let mut credentials = protocols().filter_map(|p| p.strip_prefix(TOKEN_PREFIX));
+    let mut credentials = browser_protocols(headers).filter_map(|p| p.strip_prefix(TOKEN_PREFIX));
     let Some(token) = credentials.next() else {
         return false;
     };
@@ -1082,6 +1084,44 @@ fn browser_authorized(headers: &HeaderMap, policy: &WebsocketAuthPolicy) -> bool
     let mut bearer = HeaderMap::new();
     bearer.insert(header::AUTHORIZATION, value);
     authorize_upgrade(&bearer, policy).is_ok()
+}
+
+fn startup_initialize(headers: &HeaderMap) -> Option<String> {
+    if !browser_protocols(headers).any(|value| value == STARTUP_PROTOCOL) {
+        return None;
+    }
+    let mut routes = browser_protocols(headers).filter_map(|v| v.strip_prefix("codex-route."));
+    let route = routes.next()?;
+    if routes.next().is_some() {
+        return None;
+    }
+    let mut params = json!({
+        "webCatalogMessageExcerpts": true,
+        "webCatalogItemPage": true,
+        "webItemTypes": true,
+        "webUserSearchEdits": true,
+        "webArchiveOccurrences": true,
+        "webCatalogOccurrenceSearch": true,
+        "webArchivePreview": true,
+        "webTurnLocation": true,
+        "webSideLinkOpen": true,
+        "webSideResume": true,
+        "webSavedOpening": true,
+        "webDaemonDrain": true,
+        "webModelLaunchDefaults": true,
+        "webIdleRestart": true,
+    });
+    if route == "catalog" {
+        params["webCatalogPages"] = true.into();
+    } else {
+        let (kind, id) = route.split_once('.')?;
+        if !matches!(kind, "session" | "turn") {
+            return None;
+        }
+        let id = ThreadId::from_string(id).ok()?;
+        params["webInitialOpening"] = json!({"threadId": id, "preview": kind == "session"});
+    }
+    Some(json!({"id":"web-boot-init","method":"initialize","params":params}).to_string())
 }
 
 async fn upgrade(
@@ -1110,10 +1150,23 @@ async fn upgrade(
     let Some(connection) = state.admit_request() else {
         return StatusCode::SERVICE_UNAVAILABLE.into_response();
     };
-    ws.protocols([PROTOCOL])
+    let initialize = startup_initialize(&headers);
+    let protocol = if initialize.is_some() {
+        STARTUP_PROTOCOL
+    } else {
+        PROTOCOL
+    };
+    ws.protocols([protocol])
         .on_upgrade(move |browser| async move {
-            if let Err(error) =
-                relay(browser, daemon, Arc::clone(&state), connection, has_drain).await
+            if let Err(error) = relay(
+                browser,
+                daemon,
+                Arc::clone(&state),
+                connection,
+                has_drain,
+                initialize,
+            )
+            .await
             {
                 tracing::debug!(%error, "browser connection closed");
             }
@@ -1129,6 +1182,7 @@ async fn relay(
     state: Arc<WebState>,
     connection: TaskTrackerToken,
     has_drain: bool,
+    initialize: Option<String>,
 ) -> anyhow::Result<()> {
     let drain_source = if has_drain {
         Some((&state.socket, &state.native_drain_monitors))
@@ -1164,6 +1218,14 @@ async fn relay(
     let mut default_checks = tokio::task::JoinSet::new();
     let mut default_writes = tokio::task::JoinSet::new();
     let mut pending_trials = 0usize;
+    if let Some(request) = initialize {
+        let Ok(Some(BrowserRequest::Forward(message))) =
+            client_message(&request, &mut tab, &state.cwd)
+        else {
+            anyhow::bail!("Invalid startup initialization");
+        };
+        daemon.send(DaemonMessage::text(message)).await?;
+    }
     let statusline_client = Arc::new(statusline::Connection::default());
     let mut statusline_jobs = tokio::task::JoinSet::new();
     let mut statusline_changes = state.statusline_changes.subscribe();
