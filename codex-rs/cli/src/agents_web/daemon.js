@@ -1602,6 +1602,7 @@ export function createAgentClient({
   onConnected,
   onCatalogRefresh,
   onInitialCatalogPages,
+  onCatalogOperationChange,
   onDrainProgress,
   beforeDisconnect,
   restartUiBlocker = () => "",
@@ -4030,7 +4031,11 @@ export function createAgentClient({
         ...listing.patches.get(row.id),
         ...fields,
       });
+    const previous = state.threads;
     updateRow(row.id, fields);
+    if (itemEvent && previous !== state.threads &&
+        Object.keys(fields).every(key => key === "currentOperation" || row[key] === fields[key]))
+      onCatalogOperationChange?.(row.id, previous, state.threads);
     changed();
   }
 

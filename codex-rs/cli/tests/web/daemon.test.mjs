@@ -11415,9 +11415,10 @@ test("catalog refresh keeps an observed operation until its item or turn finishe
   const live = { ...turn("review", [user("prompt", "Review the report")], "inProgress"), startedAt: 100 };
   const history = [live], index = new Map([[rec.id, history]]);
   let pages = 0;
+  const operations = [];
   const { client, peer } = await fixture(t, catalogHistory([rec], index, (_, request) => {
     if (request.method === "thread/items/list") pages++;
-  }));
+  }), { onCatalogOperationChange: (...change) => operations.push(change) });
   const current = () => client.state.threads[0];
   const op = () => current()?.currentOperation;
   const first = { id: "one", type: "dynamicToolCall", tool: "check", status: "inProgress", startedAtMs: 100100 };
@@ -11432,9 +11433,15 @@ test("catalog refresh keeps an observed operation until its item or turn finishe
     await setImmediate();
   }
   await until(() => current()?.latestTurn?.id === live.id);
+  const before = client.state.threads;
   notify("started", first);
   assert.equal(op().label, "Running check");
+  assert.equal(operations.length, 1);
+  assert.equal(operations[0][0], rec.id);
+  assert.equal(operations[0][1], before);
+  assert.equal(operations[0][2], client.state.threads);
   await refresh();
+  assert.equal(operations.length, 1);
   assert.equal(op()?.id, first.id);
   notify("started", next);
   await refresh();
@@ -11459,7 +11466,9 @@ test("catalog refresh keeps an observed operation until its item or turn finishe
   notify("started", first);
   assert.equal(op(), null);
   notify("started", next, "new-turn");
+  const changes = operations.length;
   peer.notify("turn/completed", { threadId: rec.id, turn: { ...history.at(-1), status: "interrupted" } });
+  assert.equal(operations.length, changes);
   assert.equal(op(), null);
   assert(!peer.messages.some(request => ["thread/resume", "turn/start", "turn/steer"].includes(request.method)));
 });
