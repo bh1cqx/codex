@@ -1768,6 +1768,7 @@ export function createAgentClient({
   };
   const skillCatalogs = new Map();
   let socket, poll, retry, restartRound, deferredRestartRound, checkingRestartRound, preparedRestartVisit;
+  let retryPrepareVisit, reconnectDelay = 2000;
   let previewWatch;
   const reverting = new Set();
   let revertUnsupported = false;
@@ -11520,7 +11521,7 @@ export function createAgentClient({
 
   function recheckRestart() {
     if (deferredRestartRound === undefined) return;
-    const blocker = restartBlocker();
+    const blocker = restartBlocker(retryPrepareVisit?.() === true);
     if (blocker) {
       state.restartWaiting = blocker;
     } else {
@@ -11614,8 +11615,13 @@ export function createAgentClient({
       if (!check) {
         restartRound = undefined;
         const blocker = restartBlocker(preparedRestartVisit?.() === true);
+        retryPrepareVisit = preparedRestartVisit;
         preparedRestartVisit = undefined;
-        if (!blocker) return socket.close();
+        if (!blocker) {
+          // The approved gateway is handing this tab to its replacement.
+          reconnectDelay = 250;
+          return socket.close();
+        }
         deferredRestartRound = p.round;
         state.restartWaiting = blocker;
         changed();
@@ -11624,16 +11630,19 @@ export function createAgentClient({
       checkingRestartRound = p.round;
       preparedRestartVisit = undefined;
       restartRound = deferredRestartRound = undefined;
+      retryPrepareVisit = p.canPrepareReconnect === true && subscription && subscription === state.selectedId
+        ? sessionVisit(subscription) : undefined;
       const blocker = restartBlocker();
-      if ((blocker === "turn" || blocker === "queue") && p.canPrepareReconnect === true &&
-          subscription === state.selectedId && !restartBlocker(true)) {
-        const current = sessionVisit(state.selectedId);
+      if ((blocker === "turn" || blocker === "queue") && retryPrepareVisit && !restartBlocker(true)) {
+        const current = retryPrepareVisit;
+        // A declined preparation waits for the turn itself to become idle.
+        retryPrepareVisit = undefined;
         const peer = socket;
         request("web/restart/prepare", {threadId:state.selectedId, round:p.round}).then(
           result => result?.ready === true, () => false,
         ).then(ready => {
           if (checkingRestartRound !== p.round || socket !== peer) return;
-          if (ready && current()) preparedRestartVisit = current;
+          if (ready && current()) retryPrepareVisit = preparedRestartVisit = current;
           voteOnRestart(p.round, restartBlocker(Boolean(preparedRestartVisit)));
         });
       } else {
@@ -12540,7 +12549,7 @@ export function createAgentClient({
     drainQueueVisit = null;
     stopWriterRetry();
     restartRound = undefined;
-    checkingRestartRound = preparedRestartVisit = undefined;
+    checkingRestartRound = preparedRestartVisit = retryPrepareVisit = undefined;
     deferredRestartRound = undefined;
     state.restartWaiting = "";
     if (state.connection === "connected") beforeDisconnect?.(state);
@@ -12648,7 +12657,10 @@ export function createAgentClient({
     respondingTurnId = null;
     state.loadingThread = Boolean(state.selectedId) && running && !removed;
     changed();
-    if (running) retry = setTimeout(dial, 2000);
+    if (running) {
+      retry = setTimeout(dial, reconnectDelay);
+      reconnectDelay = Math.min(reconnectDelay * 2, 2000);
+    }
   }
 
   function dial() {
@@ -12759,6 +12771,7 @@ export function createAgentClient({
             threadId: scopedDirect, preview: false, resumeId: handshake.resumeId,
           }));
         } else if (!resumeRegistered) peer.send(JSON.stringify({ method: "initialized" }));
+        reconnectDelay = 2000;
         state.connection = "connected";
         onConnected?.();
         subscribeFilePreview();
