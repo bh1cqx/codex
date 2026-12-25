@@ -1,7 +1,45 @@
 const assert = require("node:assert/strict");
 const { chromium, webkit } = require("playwright");
 const { sample, ids } = require("./catalog-attention.browser.cjs");
-const { origin } = require("./row-actions.browser.cjs");
+const { fixture, origin } = require("./row-actions.browser.cjs");
+
+async function supersededQuestions(browser) {
+  const page = await browser.newPage();
+  try {
+    await fixture([])(page);
+    await page.goto(origin + "/");
+    const result = await page.evaluate(async () => {
+      const { installDecisionInbox } = await import("/questions.js");
+      const user = { type: "userMessage", id: "prompt", content: [{ type: "text", text: "Continue" }] };
+      const question = { type: "agentMessage", id: "ask", questions: [{ title: "Which report?" }] };
+      let earlierReads = 0;
+      const earlier = { id: "earlier", get items() { earlierReads++; return [question]; } };
+      const row = { id: "selected", historyMode: "paginated" };
+      const state = { thread: row, threads: [row], turns: [earlier, { id: "latest", items: [user] }],
+        requests: [], submittedQuestions: new Set(), unconfirmedQuestions: new Set(),
+        selectedId: row.id, mainId: row.id, connection: "connected", catalogAccount: "current", hasOlderTurns: false };
+      const inbox = installDecisionInbox({ getState: () => state, catalogStatus: () => ["input"], threadTitle: () => "Session",
+        directoryLabel: () => "", renderAsyncQuestions: (card, rows) => { card.textContent = rows[0].prompt; } });
+      inbox.open(null, "", row);
+      const skipped = earlierReads === 0;
+      const turns = [{ id: "loaded", items: [] }];
+      state.turns = turns;
+      state.hasOlderTurns = true;
+      inbox.sync();
+      const earlierButton = document.getElementById("inbox-earlier");
+      const canCheck = !earlierButton.hidden;
+      state.hasOlderTurns = false;
+      inbox.sync();
+      const exhausted = earlierButton.hidden;
+      state.turns = [{ id: "latest", items: [user, question] }];
+      inbox.sync();
+      return { skipped, canCheck, exhausted, text: document.getElementById("inbox-decisions").textContent };
+    });
+    assert.deepEqual(result, { skipped: true, canCheck: true, exhausted: true, text: "Which report?" });
+  } finally {
+    await page.close();
+  }
+}
 
 async function focusAfterRemoval(browser, width) {
   const host = sample();
@@ -779,6 +817,7 @@ async function check(browser, width) {
         executablePath: process.env.CHROMIUM_EXECUTABLE_PATH,
       });
   try {
+    await supersededQuestions(b);
     for (const w of [1280, 320]) {
       await check(b, w);
       await reviewFromCatalog(b, w);
