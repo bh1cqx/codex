@@ -8620,16 +8620,25 @@ export function createAgentClient({
         if (!operation.current() || !operation.opened || state.selectedId !== requested)
           throw new Error("Session selection changed.");
       } else if (restoring) {
-        // A saved link can be verified while the main session attaches. Temporary sides still need its tab.
         const saved = requested && sideLinkOpenSupported && !savedDuringDrain() && requested !== state.temporarySideId
           ? request("web/catalog/linkedSide", { threadId: parent, sideThreadId: requested, forOpen: true })
-              .then(reply => reply?.side?.id === requested && reply.side.attachedToThreadId === parent, () => false)
+              .then(({ side }) => side?.id === requested && side.attachedToThreadId === parent ? side : null, () => null)
           : null;
-        // The bridge requires an attached parent. Request metadata only and never select its transcript.
+        const listed = saved && recentSideById.get(requested)?.parentId === parent && catalogSessionById(parent);
         let thread, resumed = false;
         try {
-          ({ thread } = await request("thread/resume", { threadId: parent, excludeTurns: true }));
-          resumed = true;
+          // A catalog link can reuse its verified, already-loaded parent without taking its writer.
+          const parentView = listed && ["idle", "active"].includes(listed.status?.type)
+            ? (await saved)?.parentThread : null;
+          ensureCurrent();
+          if (parentView?.id === parent && activeOriginSession(parentView) &&
+              ["idle", "active"].includes(parentView.status?.type) && typeof parentView.canAcceptDirectInput === "boolean") {
+            thread = parentView;
+            side = attached;
+          } else {
+            ({ thread } = await request("thread/resume", { threadId: parent, excludeTurns: true }));
+            resumed = true;
+          }
         } catch (error) {
           const draining = serverDraining(error) && savedDuringDrain();
           if (!draining && (!saved || error.message !== `thread ${parent} already has an active writer`))
@@ -8639,7 +8648,7 @@ export function createAgentClient({
           if (!draining && !confirmed) throw error;
           state.mainThread = null;
           side = confirmed ? attached : await verifySavedSide();
-          ({ thread } = await readThread(parent));
+          thread = confirmed?.parentThread ?? (await readThread(parent)).thread;
           thread = { ...thread, canAcceptDirectInput: false };
         }
         if (!current() || generation !== selection) {
