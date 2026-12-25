@@ -8002,6 +8002,82 @@ test("row actions rename, pin and archive another session without switching the 
   assert(!peer.messages.some((q) => q.method === "thread/unsubscribe"));
 });
 
+test("opens an older pin before the recent and loaded pages finish", async t => {
+  const section = { id: "shared-pins" };
+  const older = row("older", 1, { section }), recentPin = row("also-recent", 9, { section });
+  let releaseRecent, releaseLoaded;
+  const { client } = await fixture(t, (peer, q) => {
+    if (q.method === "initialize")
+      peer.respond(q, { userAgent: "codex/0.181.0" });
+    else if (q.method === "thread/list" && q.params.sectionId)
+      peer.respond(q, page([older, recentPin]));
+    else if (q.method === "thread/list" && q.params.sortKey === "recency_at")
+      releaseRecent = () => peer.respond(q, page([row("recent", 10), recentPin]));
+    else if (q.method === "thread/loaded/list")
+      releaseLoaded = () => peer.respond(q, page());
+    else if (q.method === "thread/resume")
+      peer.respond(q, { thread: older, initialTurnsPage: page() });
+    else return;
+    return true;
+  }, { pinnedSectionId: section.id });
+  await until(() => releaseRecent && releaseLoaded && client.state.threads.length);
+  const ids = () => client.state.threads.map(thread => thread.id);
+  assert.deepEqual(ids(), ["older", "also-recent"]);
+  assert.ok(client.state.threads.every(thread => thread.isPinned));
+  await client.openThread("older");
+  assert.equal(client.state.thread.id, "older");
+  releaseRecent();
+  await until(() => client.state.threads.length === 3);
+  assert.deepEqual(ids(), ["older", "also-recent", "recent"]);
+  releaseLoaded();
+  await until(() => client.state.catalogStatus === "ready");
+  assert.deepEqual(ids(), ["older", "also-recent", "recent"]);
+});
+
+for (const change of ["rename", "archive", "unpin", "account"]) {
+  test("an intervening " + change + " wins over a late recent page for a visible pin", async t => {
+    const section = { id: "shared-pins" };
+    const pin = row("old", 1, { name: "Original", section }), next = row("other", 2);
+    let release, first = true, pins = [pin], after = [next, pin];
+    const { client, peer } = await fixture(t, (p, q) => {
+      if (q.method === "initialize") p.respond(q, { userAgent: "codex/0.181.0" });
+      else if (q.method === "thread/list" && q.params.sectionId) p.respond(q, page(pins));
+      else if (q.method === "thread/list" && q.params.sortKey === "recency_at") {
+        if (first) {
+          first = false;
+          release = () => p.respond(q, page([next, pin]));
+        } else p.respond(q, page(after));
+      } else return;
+      return true;
+    }, { pinnedSectionId: section.id });
+    await until(() => release && client.state.threads.some(row => row.id === pin.id));
+    const current = () => client.state.threads.find(row => row.id === pin.id);
+    if (change === "rename") {
+      pins = [{ ...pin, name: "Revised" }];
+      after = [next, ...pins];
+      peer.notify("thread/name/updated", { threadId: pin.id, threadName: "Revised" });
+      assert.equal(current().name, "Revised");
+    } else if (change === "archive") {
+      pins = []; after = [next];
+      peer.notify("thread/archived", { threadId: pin.id });
+      assert.equal(current(), undefined);
+    } else if (change === "unpin") {
+      pins = []; after = [next, { ...pin, section: null }];
+      peer.notify("thread/section/changed", { threadId: pin.id, sectionId: null });
+      assert.equal(current()?.isPinned, false);
+    } else {
+      pins = []; after = [row("new-account", 3)];
+      peer.notify("account/updated", { reason: "logout" });
+      assert.equal(current(), undefined);
+    }
+    release();
+    await until(() => client.state.catalogStatus === "ready");
+    if (change === "rename") assert.equal(current()?.name, "Revised");
+    else if (change === "unpin") assert.equal(current()?.isPinned, false);
+    else assert.equal(current(), undefined);
+  });
+}
+
 test("lists pinned sessions outside the recent page and follows pin changes in another client", async (t) => {
   const pinnedSectionId = "section-id";
   const old = row("pinned", 1, { section: { id: pinnedSectionId } });

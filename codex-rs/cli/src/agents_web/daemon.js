@@ -7283,26 +7283,36 @@ export function createAgentClient({
     const peer = socket;
     listing = batch;
     const currentListing = () => listing === batch && socket === peer && batch.account === catalogAccount;
+    // Show confirmed roots as either first page arrives, until the complete batch takes over.
+    let firstPaint = state.threads;
+    let firstPins = [], firstRecent = [];
+    function showFirstPage(source, pinned) {
+      if (!currentListing() || state.catalogStatus !== "loading" || batch.previous.size ||
+          batch.filterPage !== filterPage || batch.pinRevision !== pinRevision || state.threads !== firstPaint) return;
+      const page = new Map();
+      for (const row of source) {
+        if (!batch.archived.has(row.id) && activeOriginSession(row) && !row.parentThreadId && !row.source?.subAgent)
+          page.set(row.id, { ...row, isPinned: pinned || threadIsPinned(row), ...batch.patches.get(row.id) });
+      }
+      if (!page.size) return;
+      if (pinned) firstPins = [...page.values()];
+      else firstRecent = [...page.values()].sort(byCatalogOrder).slice(0, visible);
+      const pins = new Set(firstPins.map(row => row.id));
+      firstPaint = [...firstPins, ...firstRecent.filter(row => !pins.has(row.id))];
+      replaceCatalogRows(firstPaint);
+      changed();
+    }
     batch.promise = Promise.all([
       listCatalog(visible, reuseOlder).then(pages => {
-        if (currentListing() && state.catalogStatus === "loading" && !state.threads.length &&
-            batch.filterPage === filterPage) {
-          const rows = new Map();
-          for (const page of pages) {
-            for (const row of page.rows) {
-              if (!batch.archived.has(row.id) && activeOriginSession(row) && !row.parentThreadId && !row.source?.subAgent)
-                rows.set(row.id, { ...row, isPinned: threadIsPinned(row), ...batch.patches.get(row.id) });
-            }
-          }
-          if (rows.size) {
-            replaceCatalogRows([...rows.values()].sort(byCatalogOrder).slice(0, visible));
-            changed();
-          }
-        }
+        if (state.catalogStatus === "loading" && !batch.previous.size)
+          showFirstPage(pages.flatMap(page => page.rows), false);
         return pages;
       }),
       loadedIds(),
-      listPins(),
+      listPins().then(rows => {
+        if (rows?.length) showFirstPage(rows, true);
+        return rows;
+      }),
       request("web/scheduledWakes", {}).catch(() => ({ wakes: {} })),
     ])
       .then(async ([pages, loaded, sharedRows, schedules]) => {
