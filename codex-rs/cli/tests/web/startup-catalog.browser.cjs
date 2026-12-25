@@ -72,6 +72,7 @@ async function verify(browser, mode) {
       await page.goBack();
       await page.locator("#session-list:not([data-boot-rows]) .session-row").first().waitFor();
       assert.equal(new URL(page.url()).searchParams.has("thread"), false);
+      assert.equal(new URL(page.url()).hash, "");
       return;
     }
     const rows = page.locator("#session-list:not([data-boot-rows]) .session-row");
