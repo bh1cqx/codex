@@ -1060,6 +1060,13 @@ client_request_definitions! {
         serialization: None,
         response: v2::ThreadTurnsCountByStatusResponse,
     },
+    #[experimental("thread/prepareReconnect")]
+    /// Keep human-command approval requests available for an attached client to resume.
+    ThreadPrepareReconnect => "thread/prepareReconnect" {
+        params: v2::ThreadPrepareReconnectParams,
+        serialization: None,
+        response: v2::ThreadPrepareReconnectResponse,
+    },
     #[experimental("thread/savedMembership")]
     ThreadSavedMembership => "thread/savedMembership" {
         params: v2::ThreadSavedMembershipParams,
