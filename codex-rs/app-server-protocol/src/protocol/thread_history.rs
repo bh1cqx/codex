@@ -1173,7 +1173,7 @@ impl ThreadHistoryBuilder {
         &mut self,
         payload: &codex_protocol::protocol::CollabWaitingEndEvent,
     ) {
-        // The compatibility event can omit rejected targets from the completed wait.
+        // The compatibility event omits rejected targets and the wait's interruption status.
         if let Some(turn) = &mut self.current_turn
             && let Some(index) = turn.item_index.position(&turn.items, &payload.call_id)
             && matches!(
@@ -1181,7 +1181,8 @@ impl ThreadHistoryBuilder {
                 ThreadItemPayload::CollabAgentToolCall {
                     tool: CollabAgentTool::Wait,
                     status: CollabAgentToolCallStatus::Completed
-                        | CollabAgentToolCallStatus::Failed,
+                        | CollabAgentToolCallStatus::Failed
+                        | CollabAgentToolCallStatus::Interrupted,
                     ..
                 }
             )

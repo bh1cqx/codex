@@ -11,9 +11,7 @@ use futures::StreamExt;
 use futures::stream::FuturesUnordered;
 use std::collections::HashMap;
 use std::time::Duration;
-use tokio::time::Instant;
-
-use tokio::time::timeout_at;
+use tokio::time::timeout;
 
 #[derive(Default)]
 pub(crate) struct Handler {
@@ -175,6 +173,7 @@ impl Handler {
             }
         }
 
+        let mut restarting = false;
         let statuses = if !initial_final_statuses.is_empty() {
             initial_final_statuses
         } else {
@@ -183,34 +182,30 @@ impl Handler {
                 futures.push(wait_for_final_status(id, rx));
             }
             let mut results = Vec::new();
-            let deadline = Instant::now() + Duration::from_millis(timeout_ms as u64);
-            loop {
-                match timeout_at(deadline, futures.next()).await {
-                    Ok(Some(Ok(Some(result)))) => {
-                        results.push(result);
-                        break;
-                    }
-                    Ok(Some(Ok(None))) => continue,
-                    Ok(Some(Err(err))) => return Err(err),
-                    Ok(None) | Err(_) => break,
+            let next = tokio::select! {
+                biased;
+                next = timeout(Duration::from_millis(timeout_ms as u64), futures.next()) => next.ok().flatten(),
+                () = turn.daemon_pause_requested() => {
+                    restarting = true;
+                    None
                 }
-            }
-            if !results.is_empty() {
-                loop {
-                    match futures.next().now_or_never() {
-                        Some(Some(Ok(Some(result)))) => results.push(result),
-                        Some(Some(Ok(None))) => continue,
-                        Some(Some(Err(err))) => return Err(err),
-                        Some(None) | None => break,
-                    }
+            };
+            if let Some(result) = next {
+                results.push(result?);
+                while let Some(Some(result)) = futures.next().now_or_never() {
+                    results.push(result?);
                 }
             }
             results
         };
 
-        let timed_out = statuses.is_empty();
+        let timed_out = statuses.is_empty() && !restarting;
         let mut statuses_by_id = statuses.clone().into_iter().collect::<HashMap<_, _>>();
-        let status = wait_tool_call_status(&statuses_by_id);
+        let status = if restarting {
+            CollabAgentToolCallStatus::Interrupted
+        } else {
+            wait_tool_call_status(&statuses_by_id)
+        };
         statuses_by_id.retain(|id, status| {
             target_by_thread_id.contains_key(id) && !matches!(status, AgentStatus::NotFound)
         });
@@ -223,6 +218,12 @@ impl Handler {
                 })
                 .collect(),
             timed_out,
+            message: restarting.then(|| "Wait interrupted for a daemon restart.".to_string()),
+        };
+        let receiver_agents = if restarting {
+            receiver_agents
+        } else {
+            wait_receiver_agents(&statuses_by_id, &receiver_agents)
         };
 
         session
@@ -233,8 +234,11 @@ impl Handler {
                     tool: CollabAgentTool::Wait,
                     status,
                     sender_thread_id: session.thread_id,
-                    receiver_thread_ids: statuses_by_id.keys().copied().collect(),
-                    receiver_agents: wait_receiver_agents(&statuses_by_id, &receiver_agents),
+                    receiver_thread_ids: receiver_agents
+                        .iter()
+                        .map(|agent| agent.thread_id)
+                        .collect(),
+                    receiver_agents,
                     prompt: None,
                     model: None,
                     reasoning_effort: None,
@@ -306,19 +310,21 @@ struct WaitArgs {
 pub(crate) struct WaitAgentResult {
     pub(crate) status: HashMap<String, AgentStatus>,
     pub(crate) timed_out: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) message: Option<String>,
 }
 
 async fn wait_for_final_status(
     thread_id: ThreadId,
     mut updates: StatusSubscription,
-) -> Result<Option<(ThreadId, AgentStatus)>, FunctionCallError> {
+) -> Result<(ThreadId, AgentStatus), FunctionCallError> {
     while let Some(snapshot) = updates.next().await {
         let snapshot = snapshot.map_err(|err| collab_agent_error(thread_id, err))?;
         let status = snapshot.status().cloned().unwrap_or(AgentStatus::NotFound);
         if is_final(&status) {
-            return Ok(Some((thread_id, status)));
+            return Ok((thread_id, status));
         }
     }
     // The authorized runtime is gone; a new runtime with this ID has a different subscription.
-    Ok(Some((thread_id, AgentStatus::NotFound)))
+    Ok((thread_id, AgentStatus::NotFound))
 }
