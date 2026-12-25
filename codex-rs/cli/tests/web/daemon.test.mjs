@@ -15283,6 +15283,83 @@ test("model catalogs coalesce pages by provider and ignore obsolete effort looku
   assert.equal(client.state.thread.reasoningEffort, "medium");
 });
 
+test("a model list change discards partial pages and refreshes the provider's default effort", async (t) => {
+  const reads = [];
+  const { client, peer } = await fixture(t, (p, q) => {
+    if (q.method === "initialize")
+      p.respond(q, { userAgent: "codex_web/0.181.0 (sample)" });
+    else if (q.method === "thread/resume")
+      p.respond(q, {
+        thread: row("one", 1, { modelProvider: "gateway" }),
+        model: "main",
+        initialTurnsPage: page(),
+      });
+    else if (q.method === "model/list") reads.push(q);
+    else return;
+    return true;
+  });
+  await client.openThread("one");
+  const original = client.listModels();
+  const selection = client.modelSelection();
+  peer.respond(reads[0], page([{ model: "removed" }], "old-page"));
+  await until(() => reads.length === 2);
+
+  peer.notify("model/list/changed", { modelProvider: "gateway" });
+  assert(!selection());
+  const fresh = client.listModels();
+  assert.deepEqual(reads.map((q) => q.params.cursor), [null, "old-page", null]);
+  const models = [{ model: "main", defaultReasoningEffort: "low" }];
+  peer.respond(reads[2], page(models));
+  assert.deepEqual(await fresh, models);
+  const stale = assert.rejects(original, /model catalog changed/);
+  peer.respond(reads[1], page([{ model: "main", defaultReasoningEffort: "high" }]));
+  await stale;
+  assert.equal(client.listModels(), fresh);
+  assert.equal(client.state.thread.reasoningEffort, "low");
+
+  peer.notify("model/list/changed", { modelProvider: "gateway" });
+  assert.equal(client.state.thread.reasoningEffort, null);
+  peer.respond(reads[3], page([{ model: "main", defaultReasoningEffort: "medium" }]));
+  await client.listModels();
+  assert.equal(client.state.thread.reasoningEffort, "medium");
+});
+
+test("model list changes expire the default and matching provider catalogs", async (t) => {
+  const providers = [];
+  const { client, peer } = await fixture(t, (p, q) => {
+    if (q.method === "initialize")
+      p.respond(q, { userAgent: "codex_web/0.181.0 (sample)" });
+    else if (q.method === "thread/resume")
+      p.respond(q, {
+        thread: row(q.params.threadId),
+        modelProvider: q.params.threadId === "default" ? null : q.params.threadId,
+        model: "main",
+        reasoningEffort: "high",
+        initialTurnsPage: page(),
+      });
+    else if (q.method === "model/list") {
+      providers.push(q.params.modelProvider ?? null);
+      p.respond(q, page([{ model: "main", defaultReasoningEffort: "low" }]));
+    } else return;
+    return true;
+  });
+  for (const id of ["default", "first", "second"]) {
+    await client.openThread(id);
+    await client.listModels();
+  }
+  const selection = client.modelSelection();
+  peer.notify("model/list/changed", { modelProvider: "first" });
+  assert(selection());
+  for (const id of ["second", "default", "first"]) {
+    await client.openThread(id);
+    await client.listModels();
+  }
+  assert.deepEqual(providers, [null, "first", "second", null, "first"]);
+  peer.notify("model/list/changed", { modelProvider: "first" });
+  assert.equal(client.state.thread.reasoningEffort, "high");
+  assert.equal(client.state.thread.reasoningEffortSource, "session");
+});
+
 test("an old or unidentified daemon cannot substitute its default for a known provider", async (t) => {
   for (const ua of [
     "codex_cli/0.168.5 (sample)",
