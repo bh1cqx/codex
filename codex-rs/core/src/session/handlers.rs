@@ -518,17 +518,12 @@ pub(super) async fn shutdown_session_runtime(sess: &Arc<Session>) {
     // A draining host can reject an idle root's wake and then shut down normally.
     // Evicted workers must keep their mailbox for reload.
     if runtime.suspension_root().is_some()
+        || runtime.daemon_drain.is_cancelled()
         || sess.input_queue.has_mailbox_items_matching(|mail| {
             mail.recipient.is_root() && mail.kind() == Some(AgentCommunicationKind::ParentMessage)
         })
     {
-        let pending: Vec<_> = sess
-            .input_queue
-            .drain_mailbox()
-            .into_iter()
-            .map(|mail| mail.communication)
-            .filter(crate::PendingAgentMessage::awaits_result_write)
-            .collect();
+        let pending = sess.input_queue.take_mail_for_shutdown();
         if !pending.is_empty() && sess.live_thread().is_some() {
             let turn_id = {
                 let state = sess.state.lock().await;

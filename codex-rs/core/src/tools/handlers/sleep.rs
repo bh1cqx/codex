@@ -133,7 +133,7 @@ impl ToolExecutor<ToolInvocation> for SleepHandler {
                             sleep.await.map(|()| SleepOutcome::Completed)
                         }
                     }
-                    () = turn.daemon_pause_requested() => Ok(SleepOutcome::DaemonRestart),
+                    () = session.services.local_agent_runtime.daemon_drain.cancelled() => Ok(SleepOutcome::DaemonRestart),
                 }
             };
             session.emit_turn_item_completed(turn.as_ref(), item).await;
