@@ -8565,8 +8565,8 @@ export function createAgentClient({
             throw error;
           const confirmed = await saved;
           ensureCurrent();
-          if (!draining && !confirmed) throw error;
           state.mainThread = null;
+          // A parent owned by another daemon cannot answer a live feature check here.
           side = confirmed ? attached : await verifySavedSide();
           ({ thread } = await readThread(parent));
           thread = { ...thread, canAcceptDirectInput: false };
@@ -8581,7 +8581,7 @@ export function createAgentClient({
           throw new Error("Session selection changed.");
         }
         if (resumed) subscription = parent;
-        if (thread.id !== parent || thread.attachedToThreadId)
+        if (thread.id !== parent || !activeOriginSession(thread))
           throw new Error("The daemon returned a different main session.");
         if (
           singleThreadId &&
