@@ -2859,31 +2859,77 @@ fn mcp_output_deferral_items(thread_id: codex_protocol::ThreadId) -> Result<Vec<
     Ok(items)
 }
 
+#[test_case::test_case(ThreadHistoryMode::Legacy; "legacy")]
+#[test_case::test_case(ThreadHistoryMode::Paginated; "paginated")]
 #[tokio::test]
-async fn turn_location_returns_an_inclusive_cursor_for_the_selected_thread() -> Result<()> {
+async fn turn_location_returns_an_inclusive_cursor_for_the_selected_thread(
+    mode: ThreadHistoryMode,
+) -> Result<()> {
     let server = create_mock_responses_server_repeating_assistant("Done").await;
     let home = TempDir::new()?;
     MockResponsesConfig::new(&server.uri()).write(home.path())?;
-    let id = codex_protocol::ThreadId::new();
-    let store = create_paginated_thread(home.path(), id).await?;
-    store
-        .append_items(AppendThreadItemsParams {
-            thread_id: id,
-            items: vec![
+    let turns = ["one", "two", "three"]
+        .into_iter()
+        .flat_map(|id| [paginated_turn_started(id), paginated_turn_completed(id)]);
+    let id = match mode {
+        ThreadHistoryMode::Legacy => {
+            let timestamp = "2025-01-05T12:00:00Z";
+            let filename = "2025-01-05T12-00-00";
+            let id = create_fake_rollout_with_text_elements(
+                home.path(),
+                filename,
+                timestamp,
+                "first",
+                vec![],
+                Some("mock_provider"),
+                None,
+            )?;
+            let mut file = std::fs::OpenOptions::new().append(true).open(rollout_path(
+                home.path(),
+                filename,
+                &id,
+            ))?;
+            for turn in turns.chain([
                 paginated_turn_started("one"),
                 paginated_turn_completed("one"),
-                paginated_turn_started("two"),
-                paginated_turn_completed("two"),
-                paginated_turn_started("three"),
-                paginated_turn_completed("three"),
-            ],
-        })
-        .await?;
+            ]) {
+                let mut line = serde_json::to_value(turn)?;
+                line["timestamp"] = json!(timestamp);
+                writeln!(file, "{line}")?;
+            }
+            codex_protocol::ThreadId::from_string(&id)?
+        }
+        ThreadHistoryMode::Paginated => {
+            let id = codex_protocol::ThreadId::new();
+            let store = create_paginated_thread(home.path(), id).await?;
+            store
+                .append_items(AppendThreadItemsParams {
+                    thread_id: id,
+                    items: turns.collect(),
+                })
+                .await?;
+            id
+        }
+    };
     let mut reader = TestAppServer::builder()
         .with_codex_home(home.path())
         .without_auto_env()
         .build_initialized()
         .await?;
+    if mode == ThreadHistoryMode::Legacy {
+        let request = reader
+            .send_request(
+                "thread/turns/locate",
+                Some(json!({"threadId":id, "turnId":"one"})),
+            )
+            .await?;
+        let error = timeout(
+            DEFAULT_READ_TIMEOUT,
+            reader.read_stream_until_error_message(RequestId::Integer(request)),
+        )
+        .await??;
+        assert!(error.error.message.contains("multiple attempts"));
+    }
     for turn in ["two", "missing"] {
         let req = reader
             .send_request(

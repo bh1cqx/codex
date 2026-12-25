@@ -12884,6 +12884,21 @@ export function createAgentClient({
     if (state.connection !== "connected") throw new Error("Reconnect to check whether this turn ID is unique.");
     const verify = historyAccess(threadId, "The session changed. Choose the turn again.");
     const current = () => { verify(); return true; };
+    if (turnLocationSupported && matchingBuilds) {
+      const method = "thread/turns/locate";
+      try {
+        const found = await request(method, { threadId, turnId });
+        verify();
+        if (found?.turnCursor === null) throw new Error("The turn is no longer in saved history.");
+        if (typeof found?.turnCursor !== "string" || !found.turnCursor)
+          throw new Error("Codex returned an invalid turn location.");
+        if (isRepeatedTurn(turnId)) throw new Error(repeatedTurnNotice + " Choose another turn.");
+        return found.turnCursor;
+      } catch (error) {
+        verify();
+        if (!unavailableHistoryMethod(error, method)) throw error;
+      }
+    }
     let count = 0;
     const reliable = (matchingBuilds || !legacyHasLiveTurn()) && await scanLegacyHeaders(threadId, current, turn => {
       if (turn.id === turnId) count++;

@@ -12597,11 +12597,11 @@ async function jumpToTurn(id, point, valid = () => true, close = () => {}) {
   const active = () =>
     state.selectedId === id && visit === historyNavigation && valid();
   if (!active()) return false;
-  if (point.linked) await client.requireUniqueTurn(id, point.turnId);
+  const cursor = point.linked ? await client.requireUniqueTurn(id, point.turnId) : point.turnCursor;
   const found = await client.locateTurn(
     id,
     point.turnId,
-    point.turnCursor,
+    cursor,
     active,
     point.itemId,
     point.searchRole,

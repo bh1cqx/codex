@@ -15678,6 +15678,44 @@ test("only distinct search cursors mark a legacy turn ID ambiguous in its own se
   assert.equal(repeatedTurn(client.state.turns[0]), false);
 });
 
+test("legacy turn links use the unique native cursor and keep the header fallback", async t => {
+  const build = "c".repeat(40);
+  const calls = [];
+  let located;
+  const { client, peer } = await fixture(t, (p, q) => {
+    if (q.method === "initialize") p.respond(q, { buildCommit: build, webServerBuildCommit: build, webTurnLocation: true });
+    else if (q.method === "thread/resume") p.respond(q, {
+      thread: row(q.params.threadId, 1, { historyMode: "legacy" }), initialTurnsPage: page([turn("latest")], "older"),
+    });
+    else if (q.method === "thread/turns/locate") { located = q; calls.push(q.method); }
+    else if (q.method === "thread/turns/list" && q.params.itemsView === "notLoaded") {
+      calls.push("headers");
+      p.respond(q, page([turn("old"), turn("latest")]));
+    } else return false;
+    return true;
+  }, { scheduleHistory() {} });
+  await client.openThread("one");
+  const unique = client.requireUniqueTurn("one", "old");
+  peer.respond(located, { turnCursor: "at-old" });
+  assert.equal(await unique, "at-old");
+  const absent = client.requireUniqueTurn("one", "missing");
+  peer.respond(located, { turnCursor: null });
+  await assert.rejects(absent, /no longer in saved history/);
+  const invalid = client.requireUniqueTurn("one", "old");
+  peer.respond(located, {});
+  await assert.rejects(invalid, /invalid turn location/);
+  assert(!calls.includes("headers"));
+  const legacy = client.requireUniqueTurn("one", "old");
+  peer.receive({ id: located.id, error: { code: -32601, message: "thread/turns/locate is not supported yet" } });
+  assert.equal(await legacy, undefined);
+  assert.equal(calls.at(-1), "headers");
+  const stale = client.requireUniqueTurn("one", "old");
+  const outstanding = located;
+  await client.openThread("two");
+  peer.respond(outstanding, { turnCursor: "at-old" });
+  await assert.rejects(stale, /session changed/);
+});
+
 test("paginated turn links locate an older ID, validate hydration and remember unsupported peers", async (t) => {
   const old = turn("old"), latest = turn("latest");
   let located, hydrated, headers;
