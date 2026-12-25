@@ -104,19 +104,27 @@ impl Resume {
     }
 
     pub(super) fn request(&self, id: RequestId) -> JSONRPCRequest {
-        let mut page = json!({"limit": 1, "itemsView": "full", "sortDirection": "desc"});
-        if self.project_items {
-            page["webToolOutput"] = true.into();
-            page["webSavedImages"] = true.into();
-        }
-        JSONRPCRequest {
-            id,
-            method: "thread/resume".into(),
-            params: Some(json!({
-                "threadId":self.side_thread_id, "excludeTurns":true, "initialTurnsPage":page
-            })),
-            trace: None,
-        }
+        resume_request(id, self.side_thread_id, self.project_items)
+    }
+}
+
+pub(super) fn resume_request(
+    id: RequestId,
+    thread: ThreadId,
+    project_items: bool,
+) -> JSONRPCRequest {
+    let mut page = json!({"limit": 1, "itemsView": "full", "sortDirection": "desc"});
+    if project_items {
+        page["webToolOutput"] = true.into();
+        page["webSavedImages"] = true.into();
+    }
+    JSONRPCRequest {
+        id,
+        method: "thread/resume".into(),
+        params: Some(json!({
+            "threadId":thread, "excludeTurns":true, "initialTurnsPage":page
+        })),
+        trace: None,
     }
 }
 
