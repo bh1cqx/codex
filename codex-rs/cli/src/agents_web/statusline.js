@@ -293,7 +293,8 @@ export function installStatusLine({ client, getState, getContext, active }) {
     seenRevision,
     saving = false,
     models = null,
-    modelProvider;
+    modelProvider,
+    modelListRevision;
   const key = (p) => (p ? JSON.stringify([p.server, p.tool]) : "");
   const provider = (v) => {
     if (!v) return null;
@@ -346,14 +347,22 @@ export function installStatusLine({ client, getState, getContext, active }) {
     needsRead = false;
     try {
       const state = getState();
+      const provider = state.thread?.modelProvider,
+        revision = state.modelListRevision;
       if (
         selection &&
-        (models === null || modelProvider !== state.thread.modelProvider)
+        (models === null || modelProvider !== provider || modelListRevision !== revision)
       ) {
-        const available = await client.listModels().catch(() => []);
+        const available = await client.listModels().catch(() => null);
         if (!current(g)) return;
+        const latest = getState();
+        if (latest.modelListRevision !== revision || latest.thread?.modelProvider !== provider) {
+          schedule(0);
+          return;
+        }
         models = available;
-        modelProvider = state.thread.modelProvider;
+        modelProvider = provider;
+        modelListRevision = revision;
       }
       const input = statusLineSnapshot(
         state,
