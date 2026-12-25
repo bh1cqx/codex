@@ -589,11 +589,16 @@ async function verifyAnswerNavigation(browser) {
     await page.mouse.move(0, 0);
     const hoverActions = await page.evaluate(() => matchMedia("(hover: hover) and (pointer: fine)").matches);
     assert.equal(await iconVisible(), !hoverActions);
+    const actionSize = () => copy.evaluate(n => [n.offsetWidth, n.offsetHeight]);
+    const originalSize = await actionSize();
+    assert(originalSize.every(size => size > 0));
     await copy.hover();
     assert(await iconVisible());
+    assert.deepEqual(await actionSize(), originalSize);
     await copy.focus();
     await page.mouse.move(0, 0);
     assert(await iconVisible());
+    assert.deepEqual(await actionSize(), originalSize);
     await history.focus();
     assert.equal(await iconVisible(), !hoverActions);
     for (const [key, id] of [["k", "final"], ["k", "partial"], ["k", "legacy"], ["j", "partial"]]) {

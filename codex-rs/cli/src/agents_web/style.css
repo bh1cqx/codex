@@ -3725,11 +3725,8 @@ dialog > #web-restart-waiting, body > #web-restart-waiting {
   color: var(--accent);
 }
 @media (hover: hover) and (pointer: fine) {
-  .message:hover, .message:focus-within {
-    --message-action-visibility: visible;
-  }
-  .byline > :is(.message-copy, .message-revert, .message-slack):not([hidden], [aria-expanded="true"]) > .icon {
-    visibility: var(--message-action-visibility, hidden);
+  .message:not(:hover, :focus-within) > .byline > :is(.message-copy, .message-revert, .message-slack):not([hidden], [aria-expanded="true"]) > .icon {
+    display: none;
   }
 }
 @media (pointer: coarse) {
