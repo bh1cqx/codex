@@ -2023,19 +2023,34 @@ async fn managed_drain_waits_for_the_tool_then_continues_before_queued_input(
     let blocker = TempDir::new()?;
     let (release_guard, guard_gate) = oneshot::channel();
     let (release_continuation, continuation_gate) = oneshot::channel();
+    let (send_queued_tool, queued_tool_gate) = oneshot::channel();
     let tool_args = json!({
         "cmd": "echo started > started; while ! test -f release; do sleep 0.05; done; echo once >> receipts; echo checkpoint-output",
         "yield_time_ms": 10_000
     });
     let (mock, _completions) = start_streaming_sse_server(vec![
         partial_reply(guard_gate, "Guard completed"),
-        vec![StreamingSseChunk {
-            gate: None,
-            body: responses::sse(vec![
-                responses::ev_function_call("held-tool", "exec_command", &tool_args.to_string()),
-                responses::ev_completed("tool-step"),
-            ]),
-        }],
+        vec![
+            StreamingSseChunk {
+                gate: None,
+                body: responses::sse(vec![responses::ev_function_call(
+                    "held-tool",
+                    "exec_command",
+                    &tool_args.to_string(),
+                )]),
+            },
+            StreamingSseChunk {
+                gate: Some(queued_tool_gate),
+                body: responses::sse(vec![
+                    responses::ev_function_call(
+                        "queued-plan",
+                        "update_plan",
+                        r#"{"plan":[{"step":"Report the result","status":"pending"}]}"#,
+                    ),
+                    responses::ev_completed("tool-step"),
+                ]),
+            },
+        ],
         vec![stream_chunk(
             Some(continuation_gate),
             "Original work finished",
@@ -2080,6 +2095,8 @@ async fn managed_drain_waits_for_the_tool_then_continues_before_queued_input(
     })
     .await
     .context("shell tool did not start")?;
+    // The exclusive plan update waits behind the running shell.
+    send_queued_tool.send(()).expect("the tool stream is open");
     request_restart(&server, &socket).await?;
     let snapshot = daemon_recovery_file_path(home.path());
     timeout(DEFAULT_READ_TIMEOUT, async {
@@ -2208,6 +2225,18 @@ async fn managed_drain_waits_for_the_tool_then_continues_before_queued_input(
     assert!(
         resumed_input.contains("checkpoint-output"),
         "{resumed_input}"
+    );
+    let deferred = resume["input"]
+        .as_array()
+        .context("resumed inputs")?
+        .iter()
+        .filter(|item| item["type"] == "function_call_output" && item["call_id"] == "queued-plan")
+        .collect::<Vec<_>>();
+    assert_eq!(deferred.len(), 1);
+    assert!(
+        deferred[0]["output"]
+            .to_string()
+            .contains("Tool call not started during daemon restart. Retry this call")
     );
     assert!(
         !resumed_input.contains("A separate queued task"),
