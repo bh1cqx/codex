@@ -2821,7 +2821,7 @@ export function createAgentClient({
   const archiveMatchOrigins = new WeakMap();
   let acceptsSearchRole = true;
   let legacySearchUnavailable = false;
-  let previewQueue = [];
+  const previewQueue = new Map();
   const previewChildren = new Map();
   const pendingChildPreviews = new Set();
   let visiblePreviewFamily, childPreviewParent, preferChildPreview = true;
@@ -3875,7 +3875,7 @@ export function createAgentClient({
     details.clear();
     liveCatalogTurns.clear();
     catalogPreviewUnsupported = false;
-    previewQueue = [];
+    previewQueue.clear();
     previewChildren.clear();
     visiblePreviewFamily = undefined;
     pendingChildPreviews.clear();
@@ -4068,8 +4068,7 @@ export function createAgentClient({
         });
         changed();
       }
-      if (!previewQueue.some((entry) => entry.id === id))
-        previewQueue.push(row);
+      if (!previewQueue.has(id)) previewQueue.set(id, row);
       loadPreviews();
     }
   }
@@ -4129,48 +4128,52 @@ export function createAgentClient({
     }
   }
 
+  function firstQueuedPreview(ids) {
+    if (!ids?.size || (ids.size < previewQueue.size && ids.isDisjointFrom?.(previewQueue))) return;
+    for (const [id, row] of previewQueue)
+      if (ids.has(id)) return row;
+  }
+
   function loadPreviews() {
     // A scan waiting on its next page keeps its cursor without occupying a worker.
     const visibleBurst = catalogItemPageSupported && scrolledPreviews && visiblePreviewIds?.size;
     while (previewJobs.size - previewContinuations.length < (visibleBurst ? MAX_PREVIEW_SCANS : PREVIEW_WORKERS)) {
       const visibleOnly = previewJobs.size - previewContinuations.length >= PREVIEW_WORKERS;
-      let index = -1, child;
+      let row, first, child;
       if (
-        (previewQueue.length || pendingChildPreviews.size) &&
+        (previewQueue.size || pendingChildPreviews.size) &&
         previewJobs.size < MAX_PREVIEW_SCANS &&
         (preferNewPreview || !previewContinuations.length)
       ) {
         const all = !visiblePreviewIds || scanAllPreviews || backgroundPreviews;
-        if (focusedPreviewId)
-          index = previewQueue.findIndex((row) => row.id === focusedPreviewId);
-        if (index < 0 && !visibleOnly && preferChildPreview) child = nextChildPreview();
-        if (!child && index < 0 && (visibleOnly || preferFilteredPreview || !all)) {
+        first = previewQueue.values().next().value;
+        row = previewQueue.get(focusedPreviewId);
+        if (!row && !visibleOnly && preferChildPreview) child = nextChildPreview();
+        if (!child && !row && (visibleOnly || preferFilteredPreview || !all)) {
           if (visiblePreviewIds?.size) {
-            index = previewQueue.findIndex((row) => visiblePreviewIds.has(row.id));
-            if (index < 0 && !visibleOnly && previewChildren.size) {
+            row = firstQueuedPreview(visiblePreviewIds);
+            if (!row && !visibleOnly && previewChildren.size) {
               if (!visiblePreviewFamily) {
                 // Iterate newly added descendants once, including nested waiting agents.
                 visiblePreviewFamily = new Set(visiblePreviewIds);
                 for (const parent of visiblePreviewFamily)
                   for (const child of previewChildren.get(parent) ?? []) visiblePreviewFamily.add(child);
               }
-              index = previewQueue.findIndex((row) => visiblePreviewFamily.has(row.id));
+              row = firstQueuedPreview(visiblePreviewFamily);
             }
           }
-          if (index < 0 && !visibleOnly && all && preferredPreviewIds?.size)
-            index = previewQueue.findIndex((row) => preferredPreviewIds.has(row.id));
+          if (!row && !visibleOnly && all) row = firstQueuedPreview(preferredPreviewIds);
         }
-        if (!child && index < 0 && !visibleOnly && all && previewQueue.length) index = 0;
-        if (!child && index < 0 && !visibleOnly && !preferChildPreview) child = nextChildPreview();
+        if (!child && !row && !visibleOnly && all) row = first;
+        if (!child && !row && !visibleOnly && !preferChildPreview) child = nextChildPreview();
       }
       if (child) {
         preferChildPreview = false;
         preferNewPreview = false;
         if (child.visit) void readSavedChildPreview(child.row, child.visit);
         else startPreview(child.row);
-      } else if (index >= 0) {
-        const row =
-          index > 0 ? previewQueue.splice(index, 1)[0] : previewQueue.shift();
+      } else if (row) {
+        previewQueue.delete(row.id);
         pendingChildPreviews.delete(row.id);
         const pending = previewJobs.get(row.id);
         if (pending) {
@@ -4180,7 +4183,7 @@ export function createAgentClient({
         if (!needsPreview(row)) continue;
         preferChildPreview = true;
         // A promoted row yields the next start to the ordinary queue head.
-        preferFilteredPreview = index <= 0;
+        preferFilteredPreview = row === first;
         preferNewPreview = false;
         startPreview(row);
       } else if (!visibleOnly && previewContinuations.length) {
@@ -4204,7 +4207,7 @@ export function createAgentClient({
     function readPage(method, params) {
       if (
         !params.cursor ||
-        (!previewQueue.length && !pendingChildPreviews.size && !previewContinuations.length)
+        (!previewQueue.size && !pendingChildPreviews.size && !previewContinuations.length)
       )
         return request(method, params);
       return new Promise((resume) => {
@@ -4295,7 +4298,7 @@ export function createAgentClient({
           socket === peer
         ) {
           const latest = catalogRow(row.id);
-          if (latest && needsPreview(latest)) previewQueue.push(latest);
+          if (latest && needsPreview(latest)) previewQueue.set(latest.id, latest);
         }
         loadPreviews();
       });
@@ -7609,7 +7612,9 @@ export function createAgentClient({
           if (!previewChildren.has(parent)) previewChildren.set(parent, []);
           previewChildren.get(parent).push(row.id);
         }
-        previewQueue = state.threads.filter(needsPreview);
+        previewQueue.clear();
+        for (const row of state.threads)
+          if (needsPreview(row)) previewQueue.set(row.id, row);
         queueChildPreviews();
         loadDevicePinScope(recentOnly);
         onCatalogRefresh?.();
@@ -13579,7 +13584,7 @@ export function createAgentClient({
       if (id) loadPreviews();
     },
     get catalogPreviewsPending() {
-      return previewJobs.size > 0 || previewQueue.length > 0;
+      return previewJobs.size > 0 || previewQueue.size > 0;
     },
     get hasMoreCatalogThreads() {
       if (usesFilterPage()) return filterPage.status === "more";
