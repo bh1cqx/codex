@@ -5387,6 +5387,7 @@ const {
   showBranchSessions,
   checkSearchOwner,
   refreshFinderDates,
+  clearCatalogKeyRows,
   showTurnOutline,
   searchTurnMessages,
   showWorkingSessions,
@@ -8873,6 +8874,7 @@ function renderCatalog(calendarChanged = false) {
     if (!catalogShown) {
       reconcile(list, []);
       visibleCatalogEntries = undefined;
+      clearCatalogKeyRows();
       catalogGroupChoices = [];
       sessionSelection.sync();
     }
@@ -9337,6 +9339,7 @@ function renderCatalog(calendarChanged = false) {
     (filter === "attention" ? $("open-decision-inbox") : activeCatalogFilter())?.focus({ preventScroll: true });
   earliestDecisionButton.hidden = !earliestDecision;
   visibleCatalogEntries = undefined;
+  clearCatalogKeyRows();
   if (catalogPreview) catalogPreview.visibleIds = undefined;
   if (previewAnchor) settlePreviewReadingRow(previewAnchor);
   client.setCatalogPreviewPriority(preferred, Boolean(query || filter !== "all"));
