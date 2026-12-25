@@ -118,7 +118,21 @@ const ccxBoot = (() => {
       previewShown = true;
     }, hidePreview);
   }
-  let recentRows, pinnedRows, catalogFocus;
+  let recentRows, pinnedRows, catalogFocus, titleGraphemes;
+  function catalogLabel(text) {
+    if (text.length <= 240) return text;
+    let end = 239;
+    const head = text.slice(0, end + 2);
+    if (/[^\x20-\x7e]/u.test(head.slice(end - 1, end + 1))) {
+      if (typeof Intl.Segmenter === "function") {
+        titleGraphemes ??= new Intl.Segmenter();
+        end = titleGraphemes.segment(head).containing(end).index;
+      } else {
+        while (end && !/^[\x20-\x7e\p{Script=Han}]{2}$/u.test(head.slice(end - 1, end + 1))) end--;
+      }
+    }
+    return head.slice(0, end).trimEnd() + "…";
+  }
   function hideCatalog(restoreFocus = false) {
     const list = document.getElementById("session-list");
     if (!list?.hasAttribute("data-boot-rows")) return;
@@ -155,10 +169,12 @@ const ccxBoot = (() => {
         button.dataset.threadId = row.id;
         const title = document.createElement("bdi");
         title.className = "row-title";
-        title.textContent = [row.name, row.preview, row.agentNickname].find(text =>
-          typeof text === "string" && text.trim()) || "Untitled session";
+        title.textContent = catalogLabel(
+          row.name || row.preview?.trim() || row.agentNickname || "Untitled session"
+        );
         button.append(title);
         button.onclick = () => {
+          if (!button.isConnected || button.closest("[data-boot-rows]") !== list) return;
           if (catalog && sameVisit() && !document.hidden && pending?.readyState === WebSocket.OPEN) {
             const url = new URL(location.href);
             if (fragmentToken() !== null) history.replaceState(history.state, "", location.pathname + location.search);
@@ -300,7 +316,7 @@ const ccxBoot = (() => {
 
   return {
     route: () => location.search === initialSearch ? initialRoute : route(), connect, canConnect, discard,
-    handshake,
+    handshake, catalogLabel,
     restoreCatalogFocus(ready) {
       if (!catalogFocus || !ready) return;
       const id = catalogFocus;
