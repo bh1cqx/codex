@@ -759,6 +759,47 @@ test("a managed update keeps the approval recipient until the running turn settl
   assert.equal(client.state.restartWaiting, "");
 });
 
+test("a saved active tab requires a scoped native reconnect before voting ready", async t => {
+  const id = "saved", running = "live";
+  let prepare;
+  const {peer, client} = await fixture(t, (p,q) => {
+    if (q.method === "thread/resume") p.respond(q, {
+      thread: row(id, 1, {ephemeral:false, status:{type:"active",activeFlags:[]}}),
+      initialTurnsPage:page([turn(running, [], "inProgress")]),
+    });
+    else if (q.method === "web/restart/prepare") prepare = q;
+    else if (q.id !== undefined && !["initialize","thread/read","web/preferences/get"].includes(q.method)) p.respond(q,page());
+    else return false;
+    return true;
+  }, {singleThreadId:id});
+  await until(() => client.state.activeTurnId === running && !client.state.loadingThread);
+  const vote = round => peer.messages.find(m => m.method === "web/restart/vote" && m.params.round === round);
+  const check = async round => {
+    prepare = undefined;
+    peer.notify("web/restart/check", {round,canPrepareReconnect:true});
+    await until(() => prepare);
+    assert.deepEqual(prepare.params,{threadId:id,round});
+  };
+  await check(1);
+  peer.respond(prepare, {ready:false});
+  await until(() => vote(1));
+  assert.equal(vote(1).params.reason,"turn");
+  await check(2);
+  peer.respond(prepare, {ready:true});
+  await until(() => vote(2));
+  assert.equal(vote(2).params.ready,true);
+  peer.receive({id:19,method:"item/commandExecution/requestApproval",params:{threadId:id,turnId:running,itemId:"cmd"}});
+  peer.notify("web/restart/close",{round:2});
+  assert.equal(peer.readyState,1);
+  assert.equal(client.state.restartWaiting,"request");
+  peer.notify("serverRequest/resolved",{threadId:id,requestId:19});
+  await check(3);
+  peer.respond(prepare,{ready:true});
+  await until(() => vote(3));
+  peer.notify("web/restart/close",{round:3});
+  assert.equal(peer.readyState,3);
+});
+
 function projectFixture(t, version, respond) {
   return fixture(t, (peer, q) => {
     if (q.method === "initialize")

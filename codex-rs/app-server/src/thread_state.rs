@@ -801,6 +801,20 @@ impl ThreadStateManager {
             .unwrap_or_default()
     }
 
+    pub(crate) async fn owns_subscription(
+        &self,
+        connection: ConnectionId,
+        thread_id: ThreadId,
+    ) -> bool {
+        self.state
+            .lock()
+            .await
+            .threads
+            .get(&thread_id)
+            .and_then(|thread| thread.subscriptions.get(&connection))
+            .is_some_and(|sub| sub.owners.contains(&thread_id))
+    }
+
     pub(crate) async fn thread_state(&self, thread_id: ThreadId) -> Arc<Mutex<ThreadState>> {
         let mut state = self.state.lock().await;
         state.threads.entry(thread_id).or_default().state.clone()

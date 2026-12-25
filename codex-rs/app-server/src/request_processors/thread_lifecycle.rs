@@ -622,6 +622,8 @@ async fn start_listener(
                     {
                         continue;
                     }
+                    let human_command = matches!(&event.msg, EventMsg::ExecApprovalRequest(request)
+                        if request.kind == codex_protocol::approvals::ExecApprovalKind::HumanCommand);
                     let thread_outgoing = sender_for_current_subscribers().await;
 
                     // Publish the committed receipt before turn/completed so completion
@@ -666,6 +668,11 @@ async fn start_listener(
                         thread_watch_manager.clone(),
                     )
                     .await;
+                    if human_command {
+                        // A reconnect can finish replay after the subscriber snapshot but before registration.
+                        let subscribers = thread_state_manager.subscribed_connection_ids(conversation_id).await;
+                        outgoing_for_task.replay_reconnect_approvals(conversation_id, &subscribers).await;
+                    }
                     if is_shutdown_complete {
                         break true;
                     }
