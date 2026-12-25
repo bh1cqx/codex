@@ -137,10 +137,7 @@ const ccxBoot = (() => {
   }
   function openSavedSession(resumeHere = false) {
     opening = direct;
-    if (resumeHere) {
-      resume = direct;
-      pending.send(JSON.stringify({ method: "initialized" }));
-    }
+    if (resumeHere) resume = direct;
     pending.send(JSON.stringify({ id: handshake.openingId, method: "web/session/opening",
       params: { threadId: direct, preview: wantsPreview, ...(resumeHere && { resumeId: handshake.resumeId }) } }));
   }
