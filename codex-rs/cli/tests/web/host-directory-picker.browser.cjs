@@ -31,7 +31,7 @@ async function check(browser, width, height, touch) {
   const owner = "00000000-0000-4000-8000-000000000001";
   const created = "00000000-0000-4000-8000-000000000002";
   const starts = [], reviews = [], requests = [], errors = [];
-  let releaseSlow;
+  let releaseSlow, releasePicker, moduleRequests = 0;
   function row(id, name, cwd) {
     return { id, name, cwd, updatedAt: 1, source: "cli", historyMode: "paginated",
       status: { type: "idle" }, canAcceptDirectInput: true, modelProvider: "openai" };
@@ -59,6 +59,13 @@ async function check(browser, width, height, touch) {
       } else return false;
       return true;
     })(page);
+    await page.route("**/directory-picker.js*", async route => {
+      moduleRequests++;
+      if (!touch && moduleRequests === 1) return route.abort();
+      if (width === 320 && moduleRequests === 1)
+        await new Promise(resolve => { releasePicker = resolve; });
+      await route.fallback();
+    });
     await page.route("**/local-file/directories", async route => {
       assert.equal(route.request().method(), "POST");
       assert.equal((await route.request().allHeaders()).authorization, "Bearer test");
@@ -77,6 +84,22 @@ async function check(browser, width, height, touch) {
     await hit(page.locator("#new-session"));
     const field = main.getByLabel("Working directory (optional)");
     await expect(field).toHaveValue("");
+    assert.equal(moduleRequests, 0);
+    if (!touch) {
+      await hit(browse);
+      await expect(main.getByRole("alert")).toBeVisible();
+      await expect(browse).toBeEnabled();
+      assert.deepEqual(requests, []);
+    } else if (width === 320) {
+      await hit(browse);
+      await expect.poll(() => Boolean(releasePicker)).toBe(true);
+      await hit(main.getByRole("button", { name: "Cancel", exact: true }));
+      releasePicker();
+      await hit(page.locator("#new-session"));
+      await expect(field).toHaveValue("");
+      await expect(picker).toBeHidden();
+      assert.deepEqual(requests, []);
+    }
     await hit(browse);
     await expect(address).toHaveText("/workspace");
     await expect(folder(".settings")).toBeVisible();
@@ -161,7 +184,7 @@ async function check(browser, width, height, touch) {
     assert.deepEqual(starts, [leaf]);
     assert(requests.includes("/") && requests.includes(leaf));
     assert.deepEqual(errors, []);
-  } finally { releaseSlow?.(); await page.close(); }
+  } finally { releasePicker?.(); releaseSlow?.(); await page.close(); }
 }
 
 (async () => {
