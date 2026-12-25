@@ -56,6 +56,12 @@ function queueHost() {
     turns,
     unavailableQueues,
     changed,
+    progress(threadId) {
+      for (const peer of peers) peer.send(JSON.stringify({
+        method: "item/started",
+        params: { threadId, turnId: `active-${threadId}`, item: { id: "reply", type: "agentMessage", text: "Still working" } },
+      }));
+    },
     handle({ peer, id, method, params }) {
       if (!peers.has(peer)) {
         peers.add(peer);
@@ -290,6 +296,14 @@ async function run(browser, mobile) {
     assert.equal(await fields.count(), 3);
     assert.equal(await fields.first().inputValue(), firstPart);
     await fields.first().fill("Correct the sample summary.");
+    await fields.first().evaluate(field => {
+      window.queueEditorMutations = 0;
+      new MutationObserver(records => window.queueEditorMutations += records.length)
+        .observe(field, { attributes: true, attributeFilter: ["readonly"] });
+    });
+    h.progress(first);
+    await p.locator('[data-item-id="reply"]').getByText("Still working", { exact: true }).waitFor({ state: "attached" });
+    assert.equal(await p.evaluate(() => window.queueEditorMutations), 0);
     await activate(editor.getByRole("button", { name: "Save changes" }));
     await fields.first().press("End");
     await p.keyboard.type(" a later change");
