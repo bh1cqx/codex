@@ -315,7 +315,10 @@ Turns containing only tools have an empty `items` array.
 With `experimentalApi`, `thread/savedMembership` accepts a `threadId` and
 returns `{"visible": true}` when the unarchived, unattached session appears
 in the current account’s local saved-session list. Recheck membership before releasing
-a separately requested saved reply.
+a separately requested saved reply. With
+`includeSideWorkspace: true`, a visible parent also reports
+`sideWorkspaceEnabled` using its current config or its saved working directory
+if the parent is unloaded. An invisible session does not return feature state.
 
 With `experimentalApi`, `thread/latestReply` accepts a `threadId` and returns
 the newest nonempty saved assistant message, including when later turns have
