@@ -1080,6 +1080,7 @@ export function installDecisionInbox({
       s.submittedQuestions,
       s.unconfirmedQuestions,
       s.activeTurnId,
+      s.hasOlderTurns,
     ];
     if (projectionInputs && inputs.every((v, i) => v === projectionInputs[i]))
       return projected;
@@ -1120,6 +1121,9 @@ export function installDecisionInbox({
       for (let j = turn.items.length - 1; j >= 0 && !scan.complete; j--)
         scan.observe(turn.items[j], turn.id);
     }
+    const complete = scan.complete || !s.hasOlderTurns;
+    if (![...scan.sources.values()].some(source => source?.questions.length))
+      return (projected = { items, complete });
     const { sources } = questionProjection(s.turns);
     for (const turn of [...s.turns].reverse()) {
       if (s.activeTurnId && turn.id !== s.activeTurnId) continue;
@@ -1146,7 +1150,7 @@ export function installDecisionInbox({
         }
       }
     }
-    return (projected = { items, complete: scan.complete || !s.hasOlderTurns });
+    return (projected = { items, complete });
   }
   function updatePicker(items, current) {
     const visible = items.length > 1 || (items.length === 1 && !current);
