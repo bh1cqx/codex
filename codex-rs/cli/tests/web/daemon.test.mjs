@@ -6,7 +6,7 @@ import { runInNewContext } from "node:vm";
 import {
   activityOrder,
   checkpointPrompt,
-  continuedReply,
+  continuedItemOutput,
   catalogOperationLabel,
   createAgentClient,
   earlyStreamClose,
@@ -13772,33 +13772,69 @@ test("coalesced reply appends belong to one uninterrupted live item in one sessi
   const initial = client.state.turns;
   const first = append("reply");
   const second = append("reply");
-  assert(continuedReply(initial, second));
-  assert(continuedReply(first, second));
-  assert(!continuedReply(second, second));
+  assert(continuedItemOutput(initial, second));
+  assert(continuedItemOutput(first, second));
+  assert(!continuedItemOutput(second, second));
   const parallel = append("earlier");
-  assert(!continuedReply(second, parallel));
+  assert(!continuedItemOutput(second, parallel));
   const next = append("reply");
-  assert(continuedReply(parallel, next));
-  assert(!continuedReply(second, next));
+  assert(continuedItemOutput(parallel, next));
+  assert(!continuedItemOutput(second, next));
   notify("item/completed", { item: assistant("reply", "Final.") });
-  assert(!continuedReply(next, client.state.turns));
-  assert(!continuedReply(next, append("reply")));
+  assert(!continuedItemOutput(next, client.state.turns));
+  assert(!continuedItemOutput(next, append("reply")));
   notify("item/started", { item: { ...assistant("question", "Choose."), questions: [{ title: "Which?" }] } });
   const question = client.state.turns;
-  assert(!continuedReply(question, append("question")));
+  assert(!continuedItemOutput(question, append("question")));
   notify("item/started", { item: assistant("blank", " ") });
   const blank = client.state.turns;
   notify("item/agentMessage/delta", { itemId: "blank", delta: "\t" });
   const spaces = client.state.turns;
-  assert(!continuedReply(blank, spaces));
+  assert(!continuedItemOutput(blank, spaces));
   const visible = append("blank");
-  assert(!continuedReply(spaces, visible));
-  assert(continuedReply(visible, append("blank")));
+  assert(!continuedItemOutput(spaces, visible));
+  assert(continuedItemOutput(visible, append("blank")));
   await client.openThread("two");
   const other = client.state.turns;
   const later = append("reply");
-  assert(continuedReply(other, later));
-  assert(!continuedReply(initial, later));
+  assert(continuedItemOutput(other, later));
+  assert(!continuedItemOutput(initial, later));
+});
+
+test("command output appends span only consecutive updates of the same live tail", async (t) => {
+  const command = (id, status = "inProgress") => ({
+    id, type: "commandExecution", command: "build", status, aggregatedOutput: "",
+  });
+  const { client, peer } = await fixture(t, (p, q) => {
+    if (q.method !== "thread/resume") return false;
+    p.respond(q, {
+      thread: row("one", 1, { status: { type: "active" } }),
+      initialTurnsPage: page([turn("current", [command("first"), command("last")], "inProgress")]),
+    });
+    return true;
+  });
+  await client.openThread("one");
+  const notify = (method, params) =>
+    peer.notify(method, { threadId: "one", turnId: "current", ...params });
+  const append = (itemId) => {
+    notify("item/commandExecution/outputDelta", { itemId, delta: "output\n" });
+    return client.state.turns;
+  };
+  const initial = client.state.turns;
+  const first = append("last");
+  const second = append("last");
+  assert(continuedItemOutput(initial, second));
+  assert(continuedItemOutput(first, second));
+  const overlap = append("first");
+  assert(!continuedItemOutput(second, overlap));
+  const next = append("last");
+  assert(continuedItemOutput(overlap, next));
+  assert(!continuedItemOutput(second, next));
+  notify("item/completed", { item: command("last", "completed") });
+  const finished = client.state.turns;
+  assert(!continuedItemOutput(next, finished));
+  assert(!continuedItemOutput(finished, append("last")));
+  assert(!continuedItemOutput(finished, append("unknown")));
 });
 
 test("response waiting belongs to the live selected turn and only responds to assistant output", async (t) => {
