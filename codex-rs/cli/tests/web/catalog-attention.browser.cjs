@@ -495,6 +495,7 @@ async function searchDeliveredQuestion(browser, width) {
       : page.keyboard.press("Control+k");
     await openFinder();
     const finder = page.locator("#navigator[open]");
+    await finder.getByText("Loading search…", { exact: true }).waitFor({ state: "hidden" });
     await finder.getByRole("combobox").fill("cutoff");
     await page.clock.runFor(300);
     await matches(finder.getByRole("option").filter({ hasText: names[0] })).waitFor();
