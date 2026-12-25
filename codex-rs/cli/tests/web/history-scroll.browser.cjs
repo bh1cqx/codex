@@ -582,6 +582,13 @@ async function verifyAnswerNavigation(browser) {
       await page.keyboard.press("Alt+" + key);
       await history.locator(`.message[data-item-id="${id}"]:focus`).waitFor();
     }
+    await history.evaluate(h => {
+      const answer = h.querySelector('[data-item-id="partial"]');
+      h.focus({ preventScroll: true });
+      h.scrollTop += answer.getBoundingClientRect().top - h.getBoundingClientRect().top + 36;
+    });
+    await page.keyboard.press("Alt+k");
+    await history.locator('.message[data-item-id="partial"]:focus').waitFor();
     const menu = page.locator("#thread-actions");
     await menu.click();
     await page.getByRole("menuitem", { name: "Next answer", exact: true }).click();
