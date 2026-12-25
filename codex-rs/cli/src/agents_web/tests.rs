@@ -591,7 +591,7 @@ async fn document_pins_its_stylesheet_and_module_graph() -> anyhow::Result<()> {
         let url = format!("/assets/{digest}-{name}");
         if path.ends_with(".js") {
             let expected = match path {
-                "/file-preview.js" | "/session-finder.js" => path,
+                "/directory-picker.js" | "/file-preview.js" | "/session-finder.js" => path,
                 "/workspace-terminal.js" => "/assets/workspace-terminal.js",
                 "/xterm.js" | "/xterm-fit.js" | "/xterm-search.js" => path,
                 _ => &url,
