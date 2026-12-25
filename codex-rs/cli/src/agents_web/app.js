@@ -5391,6 +5391,7 @@ const {
   showTurnOutline,
   searchTurnMessages,
   showWorkingSessions,
+  showActiveSessions,
 } = installNavigator({
   canShowOutline,
   catalogQueryText,
@@ -5430,6 +5431,8 @@ const {
   pill: (thread, previous, match) =>
     pill(thread, previous, catalogStatus(thread), match),
   sessionGroup: (thread) => statusGroup(catalogStatus(thread)[0]),
+  isActiveSession: thread => ["working", "approval", "input"].includes(status(thread)[0]),
+  recentSideTitle,
   statusText: catalogStatusText,
   failureReason: catalogFailureReason,
   agentOutcomes: catalogAgentOutcomes,
@@ -23277,12 +23280,16 @@ const restartNotice = $("web-restart-waiting");
 const restartNoticeHome = restartNotice.previousElementSibling;
 const drainNotice = $("daemon-drain"), drainAction = $("force-daemon-restart");
 activateOnEnterRelease(drainAction, () => client.forceDaemonRestart(state.daemonDrain), () => state.daemonDrain);
-const drainProgress = $("daemon-drain-progress");
+const drainProgress = $("daemon-drain-progress"), drainSessions = $("drain-active-sessions");
+drainSessions.onclick = () => {
+  if (state.daemonDrain && !accountResetting && !draftScope.pending) showActiveSessions();
+};
 let drainTick, drainMinute;
 function showDrainProgress() {
   const { runningTurns, startedAt, pendingRequests, waitingForUser, childAgentTurns, countsChangedAt } = state?.daemonDrain ?? {};
   const now = Date.now();
   const minutes = startedAt == null ? null : Math.floor((now - startedAt * 1000) / 60_000);
+  drainSessions.hidden = sessionWindow || !(runningTurns > 0) || state.connection !== "connected";
   const children = childAgentTurns > 0 ? ` (${childAgentTurns} child agent${childAgentTurns === 1 ? "" : "s"})` : "";
   const count = runningTurns == null ? "" : `${runningTurns} active turn${runningTurns === 1 ? "" : "s"}${children}`;
   const elapsed = minutes == null || minutes < 0 ? "" : minutes ? `${minutes} min elapsed` : "Less than 1 min elapsed";
