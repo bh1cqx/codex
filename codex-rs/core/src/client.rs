@@ -3473,10 +3473,15 @@ fn can_pause_before_response_output(event: &ResponseEvent) -> bool {
         }) => {
             role == "assistant"
                 && matches!(status.as_deref(), None | Some("in_progress"))
-                && content.iter().all(|part| matches!(
-                    part,
-                    ContentItem::OutputText { text, annotations: None, logprobs: None } if text.is_empty()
-                ))
+                && content.iter().all(|part| {
+                    matches!(
+                        part,
+                        ContentItem::OutputText { text, annotations, logprobs }
+                            if text.is_empty()
+                                && annotations.as_ref().is_none_or(Vec::is_empty)
+                                && logprobs.as_ref().is_none_or(Vec::is_empty)
+                    )
+                })
         }
         ResponseEvent::OutputItemAdded(ResponseItem::Reasoning {
             summary,
