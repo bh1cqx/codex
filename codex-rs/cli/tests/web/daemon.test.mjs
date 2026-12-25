@@ -14086,6 +14086,35 @@ test("refreshing active side chats keeps previews and live edits without rescann
   assert.equal(before.at(-1).preview, chats.at(-1).preview);
 });
 
+test("parent updates leave unrelated recent side links untouched", async t => {
+  const owners = Array.from({ length: 25 }, (_, i) => projectRow(1000 + i));
+  const children = new Map(owners.map((row, i) => [row.id, projectRow(2000 + i).id]));
+  const { client, peer } = await fixture(t, (p, q) => {
+    if (q.method === "thread/list" && !q.params.sectionId && !q.params.sourceKinds?.length)
+      p.respond(q, page(owners));
+    else if (q.method === "web/sideConversation/recent")
+      p.respond(q, { chats: q.params.threadIds.map(parentId => ({
+        parentId, id: children.get(parentId), name: "Side", preview: "", active: false,
+        storage: "attached", updatedAt: Math.floor(Date.now() / 1000),
+      })) });
+    else return false;
+    return true;
+  });
+  await until(() => client.state.recentSideChats.size === owners.length);
+  const last = owners.at(-1).id;
+  let reads = 0;
+  for (const [parent, [sibling]] of client.state.recentSideChats) {
+    if (parent === last) continue;
+    const id = sibling.id;
+    Object.defineProperty(sibling, "id", { get() { reads++; return id; } });
+  }
+  for (const {id} of owners)
+    peer.notify("thread/status/changed", {threadId:id, status:{type:"idle"}});
+  peer.notify("thread/name/updated", {threadId:children.get(last), threadName:"Renamed side"});
+  assert.equal(client.state.recentSideChats.get(last)[0].name, "Renamed side");
+  assert.equal(reads, 0);
+});
+
 test("activity discovers an unlisted sibling, coalesces repeated status, and keeps the owning catalog scope", async t => {
   const calls = [], extra = projectRow(310).id, unrelated = projectRow(311).id;
   const summary = (id, active = false) => ({ parentId: sideParent, id, name: id, preview: "", active,
