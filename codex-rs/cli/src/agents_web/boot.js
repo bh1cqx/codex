@@ -136,13 +136,14 @@ const ccxBoot = (() => {
       previewShown = true;
     }, hidePreview);
   }
-  function openSavedSession(resumeHere) {
+  function openSavedSession(resumeHere, started = false) {
     opening = direct;
     if (resumeHere) {
       if (!sameVisit()) return discard();
       resume = direct;
       if (window.navigation) watchPreview("");
     }
+    if (started) return;
     pending.send(JSON.stringify({ id: handshake.openingId, method: "web/session/opening",
       params: { threadId: direct, preview: wantsPreview, ...(resumeHere && { resumeId: handshake.resumeId }) } }));
   }
@@ -289,7 +290,8 @@ const ccxBoot = (() => {
         canResume = reply.result?.webSavedOpening === true && reply.result.webBootResume === true;
         canOpenAndResume = canResume && reply.result.webSavedOpeningResume === true;
         if (direct && reply.result?.webSavedOpening === true) {
-          openSavedSession(canOpenAndResume && Boolean(window.navigation));
+          const combined = canOpenAndResume && Boolean(window.navigation);
+          openSavedSession(combined, combined && reply.result.webInitialOpening === direct);
         } else if (ordinaryCatalog && reply.result?.webCatalogBoot === true) {
           catalog = [...catalogPages(), ...["thread/loaded/list", "web/scheduledWakes"].map((method, i) =>
             ({ id: "web-boot-catalog-" + (i + 2), method, params: {} }))];
@@ -331,7 +333,9 @@ const ccxBoot = (() => {
     pending.addEventListener("message", buffer);
     try {
       pending.send(JSON.stringify({ id: handshake.id, method: "initialize",
-        params: ordinaryCatalog ? { ...handshake.params, webCatalogPages:true } : handshake.params }));
+        params: direct && window.navigation && sameVisit()
+          ? { ...handshake.params, webInitialOpening: { threadId: direct, preview: wantsPreview } }
+          : ordinaryCatalog ? { ...handshake.params, webCatalogPages:true } : handshake.params }));
     } catch {
       discard();
     }
@@ -394,7 +398,7 @@ const ccxBoot = (() => {
     takeSocket(token) {
       const peer = pending;
       if (peer && peer.readyState < WebSocket.CLOSING && token === initialToken &&
-          (!opening || location.search === openingSearch))
+          (!(opening || direct) || location.search === openingSearch))
         return peer;
       discard();
       return connect(token);
