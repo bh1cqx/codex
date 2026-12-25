@@ -12893,7 +12893,10 @@ export function createAgentClient({
         if (typeof found?.turnCursor !== "string" || !found.turnCursor)
           throw new Error("Codex returned an invalid turn location.");
         if (isRepeatedTurn(turnId)) throw new Error(repeatedTurnNotice + " Choose another turn.");
-        return found.turnCursor;
+        // Already rendered links only need the uniqueness check.
+        if (state.historyTurn?.id !== turnId && !state.turns.some(turn => turn.id === turnId))
+          return found.turnCursor;
+        return;
       } catch (error) {
         verify();
         if (!unavailableHistoryMethod(error, method)) throw error;
