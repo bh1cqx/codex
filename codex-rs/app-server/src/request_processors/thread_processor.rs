@@ -1352,6 +1352,26 @@ impl ThreadRequestProcessor {
         Ok(Some(counts.into()))
     }
 
+    pub(crate) async fn prepare_reconnect(
+        &self,
+        connection: ConnectionId,
+        id: &str,
+    ) -> Result<Option<ClientResponsePayload>, JSONRPCErrorError> {
+        let id = ThreadId::from_string(id)
+            .map_err(|err| invalid_request(format!("invalid thread id: {err}")))?;
+        let ready = self
+            .thread_state_manager
+            .owns_subscription(connection, id)
+            .await
+            && self
+                .outgoing
+                .prepare_approval_reconnect(connection, id)
+                .await;
+        Ok(Some(
+            codex_app_server_protocol::ThreadPrepareReconnectResponse { ready }.into(),
+        ))
+    }
+
     pub(crate) async fn thread_saved_membership(
         &self,
         params: ThreadSavedMembershipParams,

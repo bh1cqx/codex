@@ -1927,6 +1927,11 @@ impl MessageProcessor {
                     .thread_turns_count_by_status(params)
                     .await
             }
+            ClientRequest::ThreadPrepareReconnect { params, .. } => {
+                self.thread_processor
+                    .prepare_reconnect(connection_id, &params.thread_id)
+                    .await
+            }
             ClientRequest::ThreadSavedMembership { params, .. } => {
                 self.thread_processor.thread_saved_membership(params).await
             }

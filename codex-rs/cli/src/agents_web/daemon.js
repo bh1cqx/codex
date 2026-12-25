@@ -1759,7 +1759,7 @@ export function createAgentClient({
     onChange(state);
   };
   const skillCatalogs = new Map();
-  let socket, poll, retry, restartRound, deferredRestartRound;
+  let socket, poll, retry, restartRound, deferredRestartRound, checkingRestartRound, preparedRestartVisit;
   let previewWatch;
   const reverting = new Set();
   let revertUnsupported = false;
@@ -11334,7 +11334,7 @@ export function createAgentClient({
     );
   }
 
-  function restartBlocker() {
+  function restartBlocker(prepared = false) {
     const catalog = !singleThreadId && !state.selectedId && !state.mainId && !subscription &&
       !state.thread && state.catalogStatus === "ready";
     const saved = hasLoadedHistory(state.mainId) && state.thread.ephemeral === false;
@@ -11344,15 +11344,27 @@ export function createAgentClient({
     const ui = restartUiBlocker();
     if (ui) return ui;
     if (state.requests.length) return "request";
-    if (state.activeTurnId || state.waitingForResponse || (saved && state.thread.status?.type === "active"))
+    if (!prepared && (state.activeTurnId || state.waitingForResponse || (saved && state.thread.status?.type === "active")))
       return "turn";
-    if (state.queued.length || state.queueStartingId) return "queue";
-    if (saved && state.thread.status?.type !== "idle") return "session";
+    if (!prepared && (state.queued.length || state.queueStartingId)) return "queue";
+    if (saved && state.thread.status?.type !== "idle" && !(prepared && state.thread.status?.type === "active")) return "session";
     for (const { method } of pending.values()) {
       if (method !== "thread/list" && method !== "thread/loaded/list" &&
           method !== "web/catalog/loadedMembership") return "session";
     }
     return "";
+  }
+
+  function voteOnRestart(round, blocker) {
+    restartRound = blocker ? undefined : round;
+    deferredRestartRound = blocker ? round : undefined;
+    socket.send(JSON.stringify({ method: "web/restart/vote", params: {
+      round, ready: !blocker, ...(blocker && { reason: blocker }),
+    } }));
+    if (state.restartWaiting !== blocker) {
+      state.restartWaiting = blocker;
+      changed();
+    }
   }
 
   function recheckRestart() {
@@ -11448,20 +11460,33 @@ export function createAgentClient({
       if (socket?.readyState !== 1 || !Number.isInteger(p.round)) return;
       const check = method === "web/restart/check";
       if (!check && restartRound !== p.round) return;
-      const blocker = restartBlocker();
-      if (check) {
-        restartRound = blocker ? undefined : p.round;
-        socket.send(JSON.stringify({ method: "web/restart/vote", params: {
-          round: p.round, ready: !blocker, ...(blocker && { reason: blocker }),
-        } }));
-      } else {
+      if (!check) {
         restartRound = undefined;
+        const blocker = restartBlocker(preparedRestartVisit?.() === true);
+        preparedRestartVisit = undefined;
         if (!blocker) return socket.close();
-      }
-      deferredRestartRound = blocker ? p.round : undefined;
-      if (state.restartWaiting !== blocker) {
+        deferredRestartRound = p.round;
         state.restartWaiting = blocker;
         changed();
+        return;
+      }
+      checkingRestartRound = p.round;
+      preparedRestartVisit = undefined;
+      restartRound = deferredRestartRound = undefined;
+      const blocker = restartBlocker();
+      if ((blocker === "turn" || blocker === "queue") && p.canPrepareReconnect === true &&
+          subscription === state.mainId && !restartBlocker(true)) {
+        const current = sessionVisit(state.mainId);
+        const peer = socket;
+        request("web/restart/prepare", {threadId:state.mainId, round:p.round}).then(
+          result => result?.ready === true, () => false,
+        ).then(ready => {
+          if (checkingRestartRound !== p.round || socket !== peer) return;
+          if (ready && current()) preparedRestartVisit = current;
+          voteOnRestart(p.round, restartBlocker(Boolean(preparedRestartVisit)));
+        });
+      } else {
+        voteOnRestart(p.round, blocker);
       }
       return;
     }
@@ -12353,6 +12378,7 @@ export function createAgentClient({
     drainQueueVisit = null;
     stopWriterRetry();
     restartRound = undefined;
+    checkingRestartRound = preparedRestartVisit = undefined;
     deferredRestartRound = undefined;
     state.restartWaiting = "";
     if (state.connection === "connected") beforeDisconnect?.(state);

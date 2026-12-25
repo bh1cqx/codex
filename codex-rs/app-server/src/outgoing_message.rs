@@ -164,11 +164,12 @@ pub(crate) struct OutgoingMessageSender {
     verification_connections: Mutex<HashSet<ConnectionId>>,
     human_approval_connections: Mutex<HashSet<ConnectionId>>,
     replay_connections: Mutex<HashMap<ConnectionId, Arc<ReplayConnection>>>,
+    approval_reconnects: Mutex<HashMap<ThreadId, tokio::time::Instant>>,
     next_server_request_id: AtomicI64,
     sender: mpsc::Sender<OutgoingEnvelope>,
     process_reply_sender: mpsc::Sender<OutgoingEnvelope>,
     flush_queue_writes: bool,
-    request_id_to_callback: Mutex<HashMap<RequestId, PendingCallbackEntry>>,
+    request_id_to_callback: Arc<Mutex<HashMap<RequestId, PendingCallbackEntry>>>,
     /// Incoming requests that are still waiting on a final response or error.
     /// We keep them here because this is where responses, errors, and
     /// disconnect cleanup all get handled.
@@ -353,11 +354,12 @@ impl OutgoingMessageSender {
             verification_connections: Mutex::new(HashSet::new()),
             human_approval_connections: Mutex::new(HashSet::new()),
             replay_connections: Mutex::new(HashMap::new()),
+            approval_reconnects: Mutex::new(HashMap::new()),
             next_server_request_id: AtomicI64::new(0),
             process_reply_sender: sender.clone(),
             flush_queue_writes: false,
             sender,
-            request_id_to_callback: Mutex::new(HashMap::new()),
+            request_id_to_callback: Arc::new(Mutex::new(HashMap::new())),
             request_contexts: Mutex::new(HashMap::new()),
             analytics_events_client,
         }
@@ -428,6 +430,26 @@ impl OutgoingMessageSender {
             .lock()
             .await
             .insert(connection_id);
+    }
+
+    pub(crate) async fn prepare_approval_reconnect(
+        &self,
+        connection: ConnectionId,
+        thread: ThreadId,
+    ) -> bool {
+        if !self
+            .human_approval_connections
+            .lock()
+            .await
+            .contains(&connection)
+        {
+            return false;
+        }
+        let now = tokio::time::Instant::now();
+        let mut reconnects = self.approval_reconnects.lock().await;
+        reconnects.retain(|_, deadline| *deadline > now);
+        reconnects.insert(thread, now + std::time::Duration::from_secs(30));
+        true
     }
 
     pub(crate) async fn connection_initialized(&self, connection_id: ConnectionId) {
@@ -549,6 +571,7 @@ impl OutgoingMessageSender {
         };
         let (tx_approve, rx_approve) = oneshot::channel();
         let human_connections;
+        let mut reconnect_deadline = None;
         let connection_ids = if requires_human_approval(&request) {
             let eligible = self.human_approval_connections.lock().await;
             human_connections = connection_ids
@@ -557,8 +580,15 @@ impl OutgoingMessageSender {
                 .copied()
                 .filter(|id| eligible.contains(id))
                 .collect::<Vec<_>>();
+            drop(eligible);
             if human_connections.is_empty() {
-                return (outgoing_message_id, rx_approve);
+                let reconnects = self.approval_reconnects.lock().await;
+                reconnect_deadline = thread_id
+                    .and_then(|id| reconnects.get(&id).copied())
+                    .filter(|deadline| *deadline > tokio::time::Instant::now());
+                if reconnect_deadline.is_none() {
+                    return (outgoing_message_id, rx_approve);
+                }
             }
             Some(human_connections.as_slice())
         } else {
@@ -600,6 +630,20 @@ impl OutgoingMessageSender {
                     _diagnostics_guard: PENDING_SERVER_REQUESTS.track(),
                 },
             );
+        }
+        if let Some(deadline) = reconnect_deadline {
+            let callbacks = Arc::clone(&self.request_id_to_callback);
+            let id = outgoing_message_id.clone();
+            tokio::spawn(async move {
+                tokio::time::sleep_until(deadline).await;
+                let mut pending = callbacks.lock().await;
+                if pending
+                    .get(&id)
+                    .is_some_and(|entry| entry.human_approval_recipients.is_empty())
+                {
+                    pending.remove(&id);
+                }
+            });
         }
         // Disconnect may finish its callback cleanup before registration acquires the lock.
         // Recheck afterward so that ordering cannot leave an orphaned verification callback.
@@ -726,6 +770,39 @@ impl OutgoingMessageSender {
             if !replay.wait_pending().await {
                 return;
             }
+        }
+    }
+
+    /// Snapshot requests after sampling subscribers, in the same order as live delivery.
+    pub(crate) async fn replay_reconnect_approvals(
+        &self,
+        thread: ThreadId,
+        connections: &[ConnectionId],
+    ) {
+        let eligible = self.human_approval_connections.lock().await;
+        let connections: Vec<_> = connections
+            .iter()
+            .filter(|id| eligible.contains(id))
+            .copied()
+            .collect();
+        drop(eligible);
+        if connections.is_empty() {
+            return;
+        }
+        let pending = self.request_id_to_callback.lock().await;
+        let requests: Vec<_> = pending
+            .values()
+            .filter(|entry| {
+                entry.thread_id == Some(thread)
+                    && requires_human_approval(&entry.request)
+                    && entry.human_approval_recipients.is_empty()
+            })
+            .map(|entry| entry.request.clone())
+            .collect();
+        drop(pending);
+        for connection in connections {
+            self.replay_requests_to_connection(connection, requests.clone())
+                .await;
         }
     }
 
@@ -875,6 +952,7 @@ impl OutgoingMessageSender {
         thread_id: ThreadId,
         error: Option<JSONRPCErrorError>,
     ) {
+        self.approval_reconnects.lock().await.remove(&thread_id);
         let entries = {
             let mut request_id_to_callback = self.request_id_to_callback.lock().await;
             let request_ids = request_id_to_callback
@@ -1535,6 +1613,75 @@ mod tests {
                 .expect("ensure the notification serializes correctly"),
             "ensure the notification serializes correctly"
         );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn prepared_reconnect_replays_only_to_an_eligible_approval_recipient() {
+        let (tx, mut rx) = mpsc::channel::<OutgoingEnvelope>(8);
+        let outgoing =
+            OutgoingMessageSender::new(tx, codex_analytics::AnalyticsEventsClient::disabled());
+        let id = ThreadId::new();
+        let request = || {
+            ServerRequestPayload::CommandExecutionRequestApproval(
+                serde_json::from_value(json!({
+                    "kind":"humanCommand", "threadId":id, "turnId":"live", "itemId":"check",
+                    "startedAtMs":0, "command":"echo test"
+                }))
+                .unwrap(),
+            )
+        };
+        let send = || outgoing.send_request_to_connections(Some(&[]), request(), Some(id));
+        let (_, closed) = send().await;
+        assert!(closed.await.is_err());
+        let first = ConnectionId(1);
+        assert!(!outgoing.prepare_approval_reconnect(first, id).await);
+        outgoing.enable_human_approval_connection(first).await;
+        assert!(outgoing.prepare_approval_reconnect(first, id).await);
+        outgoing.connection_closed(first).await;
+        let (key, answer) = send().await;
+        let (unused, expired) = send().await;
+        let next = ConnectionId(2);
+        outgoing.enable_human_approval_connection(next).await;
+        outgoing.connection_initialized(next).await;
+        outgoing
+            .notify_client_response(next, key.clone(), json!({"decision":"accept"}))
+            .await;
+        let replay = outgoing.pending_requests_for_thread(id).await;
+        assert_eq!(replay.len(), 2);
+        let replay = replay.into_iter().filter(|r| r.id() == &key).collect();
+        let send_replay = outgoing.replay_requests_to_connection(next, replay);
+        let receive = async {
+            let Some(OutgoingEnvelope::ToConnection {
+                connection_id,
+                message: OutgoingMessage::Request(request),
+                write_complete_tx: Some(sent),
+            }) = rx.recv().await
+            else {
+                panic!("missing replay")
+            };
+            assert_eq!(connection_id, next);
+            assert_eq!(request.id(), &key);
+            sent.send(()).unwrap();
+        };
+        tokio::join!(send_replay, receive);
+        tokio::time::advance(std::time::Duration::from_secs(31)).await;
+        assert!(expired.await.is_err());
+        assert!(
+            !outgoing
+                .pending_requests_for_thread(id)
+                .await
+                .iter()
+                .any(|r| r.id() == &unused)
+        );
+        outgoing
+            .notify_client_response(next, key, json!({"decision":"decline"}))
+            .await;
+        assert_eq!(
+            answer.await.unwrap().unwrap(),
+            json!({"decision":"decline"})
+        );
+        let (_, closed) = send().await;
+        assert!(closed.await.is_err());
     }
 
     #[test]
