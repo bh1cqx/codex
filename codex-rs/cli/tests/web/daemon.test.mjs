@@ -13844,6 +13844,45 @@ test("live side-chat activity preserves new siblings from an in-flight discovery
   assert.equal(calls.length, 2);
 });
 
+test("refreshing active side chats keeps previews and live edits without rescanning siblings", async t => {
+  const calls = [], fallback = sideResponses();
+  const { client, peer } = await fixture(t, (p, q) => {
+    if (q.method !== "web/sideConversation/recent") return fallback(p, q);
+    calls.push(q);
+    return true;
+  });
+  await client.openThread(sideParent);
+  await until(() => calls.length === 1);
+  const now = Math.floor(Date.now() / 1000);
+  const chats = Array.from({ length: 128 }, (_, i) => ({
+    parentId: sideParent, id: projectRow(1000 + i).id, name: null, preview: `Prompt ${i}`,
+    storage: "attached", active: true, updatedAt: now - i,
+  }));
+  const recent = () => client.state.recentSideChats.get(sideParent);
+  peer.respond(calls[0], { chats });
+  await until(() => recent()?.length === chats.length);
+  peer.notify("web/sideConversation/changed", { threadId: sideParent });
+  await until(() => calls.length === 2);
+  peer.notify("thread/name/updated", { threadId: chats[1].id, threadName: "Renamed" });
+
+  const before = recent();
+  let idReads = 0;
+  for (const chat of before) {
+    const id = chat.id;
+    Object.defineProperty(chat, "id", { get() { idReads++; return id; } });
+  }
+  const returned = chats.slice(1).reverse().map(chat => ({ ...chat, preview: "" }));
+  returned[0].preview = "Updated prompt";
+  peer.respond(calls[1], { chats: returned });
+  await until(() => recent() !== before);
+  assert(idReads < 8 * chats.length, `read ${idReads} cached IDs for ${chats.length} siblings`);
+  const expected = structuredClone(chats);
+  expected[1].name = "Renamed";
+  expected.at(-1).preview = "Updated prompt";
+  assert.deepEqual(recent(), expected);
+  assert.equal(before.at(-1).preview, chats.at(-1).preview);
+});
+
 test("activity discovers an unlisted sibling, coalesces repeated status, and keeps the owning catalog scope", async t => {
   const calls = [], extra = projectRow(310).id, unrelated = projectRow(311).id;
   const summary = (id, active = false) => ({ parentId: sideParent, id, name: id, preview: "", active,
