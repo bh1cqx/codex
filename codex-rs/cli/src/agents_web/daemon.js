@@ -3290,6 +3290,22 @@ export function createAgentClient({
     void loadProjectNames();
   }
 
+  const positionsByCatalog = new WeakMap();
+  function catalogRowPositions() {
+    const rows = state.threads;
+    let positions = positionsByCatalog.get(rows);
+    if (!positions) {
+      positions = new Map();
+      rows.forEach((row, index) => positions.set(row.id, index));
+      positionsByCatalog.set(rows, positions);
+    }
+    return positions;
+  }
+
+  function catalogRow(id) {
+    return state.threads[catalogRowPositions().get(id)];
+  }
+
   function updateRow(id, fields) {
     if (decisionRows.has(id)) {
       const updated = { ...decisionRows.get(id), ...fields };
@@ -3302,6 +3318,9 @@ export function createAgentClient({
     }
     for (const lookup of idLookups)
       if (lookup.id === id) Object.assign(lookup.fields, fields);
+    const positions = catalogRowPositions();
+    const index = positions.get(id);
+    const row = state.threads[index];
     const search = catalogSearch;
     if (search?.side?.id === id && Object.hasOwn(fields, "name"))
       search.side = { ...search.side, name: fields.name };
@@ -3311,21 +3330,17 @@ export function createAgentClient({
       if (Object.hasOwn(fields, "name") && search.removed.get(id))
         search.removed.set(id, { name: fields.name ?? null });
       if (
+        row &&
         search.directory &&
         search.ids.has(id) &&
         Object.hasOwn(fields, "name")
-      ) {
-        const row = state.threads.find((row) => row.id === id);
-        if (row) patchTitleResult(search, row, fields);
-      }
+      ) patchTitleResult(search, row, fields);
       for (const { rows } of search.directoryPages.values()) {
         const row = rows.get(id);
         if (row) rows.set(id, patchTitleResult(search, row, fields));
       }
     }
-    const index = state.threads.findIndex(row => row.id === id);
-    if (index < 0) return;
-    const row = state.threads[index];
+    if (!row) return;
     if (Object.keys(fields).every(key => Object.hasOwn(row, key) && row[key] === fields[key])) return;
     if (
       (Object.hasOwn(fields, "pendingQuestionTitles") &&
@@ -3335,6 +3350,8 @@ export function createAgentClient({
     )
       state.catalogMetadataRevision++;
     state.threads = state.threads.with(index, { ...row, ...fields });
+    // A metadata update keeps every row in the same position.
+    positionsByCatalog.set(state.threads, positions);
   }
 
   function needsPreview(row) {
@@ -4070,7 +4087,7 @@ export function createAgentClient({
     for (const id of pendingChildPreviews) {
       pendingChildPreviews.delete(id);
       if (previewJobs.has(id) || childPreviewParent !== state.selectedId) continue;
-      const catalog = state.threads.find(row => row.id === id);
+      const catalog = catalogRow(id);
       if (catalog) {
         if (hasCatalogMembership(id) && spawnedSessionParent(catalog) === childPreviewParent && needsPreview(catalog))
           return { row: catalog };
@@ -4177,13 +4194,12 @@ export function createAgentClient({
     const peer = socket;
     const account = catalogAccount;
     const job = { stale: false };
-    const current = () =>
-      peer === socket &&
-      account === catalogAccount &&
-      !job.stale &&
-      state.threads.some(
-        (thread) => thread.id === row.id && version(thread) === version(row),
-      );
+    const previewVersion = version(row);
+    const current = () => {
+      if (peer !== socket || account !== catalogAccount || job.stale) return false;
+      const latest = catalogRow(row.id);
+      return latest === row || (latest !== undefined && version(latest) === previewVersion);
+    };
     previewJobs.set(row.id, job);
     function readPage(method, params) {
       if (
@@ -4229,7 +4245,7 @@ export function createAgentClient({
               ? Date.now() + CATALOG_PAGE_TTL_MS
               : Infinity;
         details.set(row.id, {
-          version: version(row),
+          version: previewVersion,
           retryAfter,
           ...exchange,
         });
@@ -4260,7 +4276,7 @@ export function createAgentClient({
             pendingSources: undefined,
             failedDecisionRead: canAcceptCatalogInput(row),
             snippet,
-            version: version(row),
+            version: previewVersion,
             retryAfter: Date.now() + 60000,
           });
           updateRow(
@@ -4278,7 +4294,7 @@ export function createAgentClient({
           catalogPeer === peer &&
           socket === peer
         ) {
-          const latest = state.threads.find((entry) => entry.id === row.id);
+          const latest = catalogRow(row.id);
           if (latest && needsPreview(latest)) previewQueue.push(latest);
         }
         loadPreviews();
