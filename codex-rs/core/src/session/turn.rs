@@ -43,6 +43,7 @@ use crate::responses_metadata::CodexResponsesRequestKind;
 use crate::responses_retry::ResponsesStreamRequest;
 use crate::responses_retry::ResponsesStreamRetryState;
 use crate::responses_retry::handle_response_stream_error;
+use crate::responses_retry::is_early_stream_close;
 use crate::responses_retry::is_terminal_sampling_outcome;
 use crate::responses_retry::terminal_error_event;
 use crate::rollout_budget::ResponseWork;
@@ -2469,6 +2470,12 @@ async fn run_sampling_request(
                 .insert(rejected_audio::RejectedAudioFileIds(ids));
             return Err(err);
         }
+        // An early-close backoff has no live provider stream. Keep explicit retry deadlines.
+        let retry_checkpoint = if is_early_stream_close(&err) && err.retry_after().is_none() {
+            turn_context.extension_data.get::<RecordedTurnInput>()
+        } else {
+            None
+        };
         let retry = handle_response_stream_error(
             &mut retry_state,
             err,
@@ -2476,7 +2483,20 @@ async fn run_sampling_request(
             &sess,
             &step_context,
             ResponsesStreamRequest::Sampling,
-        )
+        );
+        tokio::pin!(retry);
+        let retry = async {
+            if let Some(checkpoint) = retry_checkpoint {
+                tokio::select! {
+                    biased;
+                    result = &mut retry => return result,
+                    () = checkpoint.requested() => {
+                        checkpoint.pause_if_requested(&turn_context, &cancellation_token).await?;
+                    }
+                }
+            }
+            retry.await
+        }
         .or_cancel(&preempt)
         .or_cancel(&cancellation_token)
         .await?;
