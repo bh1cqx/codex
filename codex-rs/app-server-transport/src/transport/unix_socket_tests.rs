@@ -271,6 +271,7 @@ async fn force_restart_requires_the_observed_drain_on_a_managed_socket() -> anyh
     assert_eq!(active.pending_requests, Some(0));
     assert_eq!(active.child_agent_turns, Some(0));
     assert!(active.started_at.is_some());
+    assert_eq!(active.counts_changed_at, active.started_at);
     let id = active.drain_id.expect("current drain id");
     control.begin(3, 2, 1, 2);
     let mut reconnected = connect(true).await;
@@ -279,12 +280,15 @@ async fn force_restart_requires_the_observed_drain_on_a_managed_socket() -> anyh
         active
     );
     control.set_progress(2, 1, 1, 1);
+    let changed = read(observer.next().await.expect("pending request")?)?;
+    assert!(changed.counts_changed_at >= active.started_at);
     assert_eq!(
-        read(observer.next().await.expect("pending request")?)?,
+        changed,
         DrainState {
             pending_requests: Some(1),
             waiting_for_user: Some(1),
             child_agent_turns: Some(1),
+            counts_changed_at: changed.counts_changed_at,
             ..active
         }
     );
@@ -296,10 +300,13 @@ async fn force_restart_requires_the_observed_drain_on_a_managed_socket() -> anyh
             serde_json::json!({"draining":true,"drainId":id,"canForce":true})
         );
         control.set_progress(remaining, 0, 0, 0);
+        let progress = read(observer.next().await.expect("progress")?)?;
+        assert!(progress.counts_changed_at.is_some());
         assert_eq!(
-            read(observer.next().await.expect("progress")?)?,
+            progress,
             DrainState {
                 running_turns: Some(remaining),
+                counts_changed_at: progress.counts_changed_at,
                 ..active
             }
         );

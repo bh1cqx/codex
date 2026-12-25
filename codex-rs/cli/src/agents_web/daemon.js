@@ -11359,19 +11359,19 @@ export function createAgentClient({
     }
   }
 
-  function setDaemonDrain(draining, id = null, canForce = false, runningTurns = null, startedAt = null, pendingRequests = null, waitingForUser = null, childAgentTurns = null) {
+  function setDaemonDrain(draining, id = null, canForce = false, runningTurns = null, startedAt = null, pendingRequests = null, waitingForUser = null, childAgentTurns = null, countsChangedAt = null) {
     const previous = state.daemonDrain;
     if (draining) {
       if (drainingPeer !== socket || previous?.id !== id) {
-        state.daemonDrain = { id, canForce, runningTurns, startedAt, pendingRequests, waitingForUser, childAgentTurns };
+        state.daemonDrain = { id, canForce, runningTurns, startedAt, pendingRequests, waitingForUser, childAgentTurns, countsChangedAt };
         if (id && previous?.id === id && previous.force === "accepted")
           state.daemonDrain.force = "accepted";
       } else {
         const sameAction = previous.canForce === canForce;
         if (sameAction && previous.runningTurns === runningTurns && previous.startedAt === startedAt &&
             previous.pendingRequests === pendingRequests && previous.waitingForUser === waitingForUser &&
-            previous.childAgentTurns === childAgentTurns) return;
-        Object.assign(previous, { canForce, runningTurns, startedAt, pendingRequests, waitingForUser, childAgentTurns });
+            previous.childAgentTurns === childAgentTurns && previous.countsChangedAt === countsChangedAt) return;
+        Object.assign(previous, { canForce, runningTurns, startedAt, pendingRequests, waitingForUser, childAgentTurns, countsChangedAt });
         if (sameAction && onDrainProgress) {
           onDrainProgress();
           return;
@@ -11418,7 +11418,9 @@ export function createAgentClient({
           p.waitingForUser >= 0 && p.waitingForUser <= runningTurns ? p.waitingForUser : null;
         const childAgentTurns = runningTurns != null && Number.isSafeInteger(p.childAgentTurns) &&
           p.childAgentTurns >= 0 && p.childAgentTurns <= runningTurns ? p.childAgentTurns : null;
-        setDaemonDrain(p.draining, id, Boolean(id) && p.canForce === true, runningTurns, startedAt, pendingRequests, waitingForUser, childAgentTurns);
+        const countsChangedAt = runningTurns != null && startedAt != null && Number.isSafeInteger(p.countsChangedAt) &&
+          p.countsChangedAt >= startedAt && Number.isSafeInteger(p.countsChangedAt * 1000) ? p.countsChangedAt : null;
+        setDaemonDrain(p.draining, id, Boolean(id) && p.canForce === true, runningTurns, startedAt, pendingRequests, waitingForUser, childAgentTurns, countsChangedAt);
       }
       return;
     }
