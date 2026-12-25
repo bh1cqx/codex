@@ -23224,7 +23224,9 @@ $("queued-list").addEventListener("keyup", (event) => {
 });
 
 let renderedQueue;
-$("queued").addEventListener("toggle", schedule);
+$("queued").addEventListener("toggle", () => {
+  if (state && !draftScope.pending && !accountResetting) renderQueue();
+});
 function renderQueue() {
   const panel = $("queued");
   const threadId = state.selectedId;
@@ -23250,6 +23252,7 @@ function renderQueue() {
     !document.querySelector("dialog[open]");
   panel.hidden = !queued.length;
   setText($("queued-count"), `Queued (${queued.length})`);
+  if (!panel.open && !list.firstElementChild) return;
   reconcile(
     list,
     (panel.open ? queued : []).map((item, index) => {
