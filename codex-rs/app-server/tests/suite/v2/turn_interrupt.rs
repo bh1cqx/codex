@@ -375,6 +375,7 @@ async fn turn_interrupt_resolves_pending_command_approval_request() -> Result<()
     let page_id = restarted
         .send_thread_turns_list_request(ThreadTurnsListParams {
             thread_id: thread.id,
+            defer_tool_output: false,
             defer_images: false,
             omit_audio_data: false,
             omit_errors: false,
