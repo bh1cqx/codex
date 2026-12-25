@@ -3,6 +3,7 @@
 //! WinGet sources are verified in their original layout before staging a canonical daemon package.
 
 use std::collections::BTreeMap;
+use std::io::Seek;
 use std::path::Path;
 use std::path::PathBuf;
 
@@ -624,13 +625,23 @@ fn package_tree(
             {
                 *digest
             } else {
-                let bytes = std::fs::read(&path)?;
-                let digest = blake3::hash(&bytes);
-                if let Some(destination) = destination {
-                    let target = destination.join(relative);
-                    std::fs::write(&target, bytes)?;
-                    std::fs::set_permissions(target, metadata.permissions())?;
-                }
+                let mut source = std::fs::File::open(&path)?;
+                let contents = if let Some(destination) = destination {
+                    let mut staged = std::fs::File::options()
+                        .read(true)
+                        .write(true)
+                        .create_new(true)
+                        .open(destination.join(relative))?;
+                    std::io::copy(&mut source, &mut staged)?;
+                    staged.set_permissions(metadata.permissions())?;
+                    staged.rewind()?;
+                    staged
+                } else {
+                    source
+                };
+                let mut file_hasher = blake3::Hasher::new();
+                file_hasher.update_reader(contents)?;
+                let digest = file_hasher.finalize();
                 file_digests.insert(relative.to_path_buf(), digest);
                 digest
             };
