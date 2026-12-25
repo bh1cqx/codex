@@ -8028,6 +8028,7 @@ test("row actions rename, pin and archive another session without switching the 
 test("opens an older pin before the recent and loaded pages finish", async t => {
   const section = { id: "shared-pins" };
   const older = row("older", 1, { section }), recentPin = row("also-recent", 9, { section });
+  const joined = [];
   let releaseRecent, releaseLoaded;
   const { client } = await fixture(t, (peer, q) => {
     if (q.method === "initialize")
@@ -8042,16 +8043,19 @@ test("opens an older pin before the recent and loaded pages finish", async t => 
       peer.respond(q, { thread: older, initialTurnsPage: page() });
     else return;
     return true;
-  }, { pinnedSectionId: section.id });
+  }, { pinnedSectionId: section.id, onInitialCatalogPages: rows => joined.push(rows) });
   await until(() => releaseRecent && releaseLoaded && client.state.threads.length);
   const ids = () => client.state.threads.map(thread => thread.id);
   assert.deepEqual(ids(), ["older", "also-recent"]);
   assert.ok(client.state.threads.every(thread => thread.isPinned));
+  assert.equal(joined.length, 0);
   await client.openThread("older");
   assert.equal(client.state.thread.id, "older");
   releaseRecent();
   await until(() => client.state.threads.length === 3);
   assert.deepEqual(ids(), ["older", "also-recent", "recent"]);
+  assert.equal(joined.length, 1);
+  assert.equal(joined[0], client.state.threads);
   releaseLoaded();
   await until(() => client.state.catalogStatus === "ready");
   assert.deepEqual(ids(), ["older", "also-recent", "recent"]);

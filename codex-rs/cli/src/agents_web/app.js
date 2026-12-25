@@ -534,6 +534,15 @@ const client = createAgentClient({
   },
   // Recheck the time zone on a poll even when the tab never loses focus.
   onCatalogRefresh: stopCalendarTimer,
+  onInitialCatalogPages(rows) {
+    // Add the second verified page before the browser lays out the first one again.
+    if (!catalogThreads?.length || catalogThreads === rows) return;
+    queueMicrotask(() => {
+      if (state.threads === rows && catalogThreads !== rows && catalogOwner === state.catalogAccount &&
+          !state.selectedId && !sessionWindow && !accountResetting && !draftScope.pending && !document.hidden)
+        renderCatalog();
+    });
+  },
   connect: () => ccxBoot.takeSocket(token),
   handshake: ccxBoot.handshake,
   scheduleHistory(read) {
