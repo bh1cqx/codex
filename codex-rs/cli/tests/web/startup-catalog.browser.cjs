@@ -1,25 +1,28 @@
 const assert = require("node:assert/strict");
 const { chromium, webkit } = require("playwright");
+const { expect } = require("playwright/test");
 const { fixture, origin } = require("./row-actions.browser.cjs");
 
 const ids = ["00000000-0000-4000-8000-000000000001", "00000000-0000-4000-8000-000000000002"];
 const section = "__CODEX_PINNED_SECTION_ID__";
 const empty = { data: [], nextCursor: null };
-async function verify(browser, accountChange) {
+async function verify(browser, mode) {
+  const accountChange = mode === "account";
   const page = await browser.newPage();
   let releaseApp, gotReads, peer, generation = 0;
   const held = new Promise(resolve => { releaseApp = resolve; });
   const reads = new Promise(resolve => { gotReads = resolve; });
-  const first = new Set(), fresh = new Set();
+  const first = new Set(), fresh = new Set(), resumed = [];
   try {
-    await fixture([], msg => {
+    await fixture(ids, msg => {
       const { method, params, id } = msg;
       peer = msg.peer;
       const reply = result => peer.send(JSON.stringify({ id, result }));
       if (method === "initialize") {
-        reply({ userAgent: "codex/0.181.0", webCatalogBoot: true });
+        reply({ userAgent: "codex/0.181.0", webCatalogBoot: true, webSavedOpening: true });
         return true;
       }
+      if (method === "thread/resume") resumed.push(params.threadId);
       let key = method, result;
       if (method === "thread/list" && !params.includedThreadIds && !params.ancestorThreadId &&
           params.sourceKinds.includes("interactive")) {
@@ -41,18 +44,42 @@ async function verify(browser, accountChange) {
     await page.route("**/app.js", async route => { await held; await route.fallback(); });
     await page.goto(origin + "/#token=fixture", { waitUntil: "commit" });
     await Promise.race([reads, page.waitForTimeout(5000).then(() => { throw Error("Expected startup catalog reads"); })]);
-    assert.equal(await page.locator(".session-row").count(), 0);
+    const early = page.locator("#session-list[data-boot-rows] .session-row");
+    await early.first().waitFor();
+    assert.deepEqual(await early.evaluateAll(nodes => nodes.map(n => n.dataset.threadId)), [ids[1], ids[0]]);
+    const firstButton = early.first();
+    assert.equal(await firstButton.innerText(), "Pinned");
+    if (mode === "focus") await firstButton.focus();
+    if (mode === "activate") {
+      await firstButton.press("Enter");
+      assert.equal(new URL(page.url()).searchParams.get("thread"), ids[1]);
+      assert.equal(await early.count(), 0);
+    }
     if (accountChange) {
       generation++;
       peer.send(JSON.stringify({ method: "account/updated", params: { reason: "logout" } }));
-      await page.waitForTimeout(30);
+      await early.first().waitFor({ state: "detached" });
     }
     releaseApp();
-    const rows = page.locator("#session-list .session-row");
+    if (mode === "activate") {
+      await expect.poll(() => resumed).toEqual([ids[1]]);
+      await page.waitForFunction(() => {
+        const box = document.getElementById("message");
+        return box?.getClientRects().length && !box.disabled && !box.readOnly;
+      });
+      assert.deepEqual(resumed, [ids[1]]);
+      assert.equal(new URL(page.url()).searchParams.get("thread"), ids[1]);
+      await page.goBack();
+      await page.locator("#session-list:not([data-boot-rows]) .session-row").first().waitFor();
+      assert.equal(new URL(page.url()).searchParams.has("thread"), false);
+      return;
+    }
+    const rows = page.locator("#session-list:not([data-boot-rows]) .session-row");
     await rows.getByText(accountChange ? "New account" : "Pinned", { exact: true }).waitFor();
     assert.deepEqual(await rows.evaluateAll(nodes => nodes.map(n => n.dataset.threadId)),
       accountChange ? [ids[0]] : [ids[1], ids[0]]);
     assert.equal(fresh.size, accountChange ? 4 : 0);
+    if (mode === "focus") assert.equal(await rows.first().evaluate(n => n === document.activeElement), true);
   } finally {
     releaseApp();
     await page.close();
@@ -61,8 +88,7 @@ async function verify(browser, accountChange) {
 (async () => {
   const browser = await (process.argv.includes("--webkit") ? webkit : chromium).launch();
   try {
-    await verify(browser, false);
-    await verify(browser, true);
+    for (const mode of ["focus", "account", "activate"]) await verify(browser, mode);
   } finally {
     await browser.close();
   }
