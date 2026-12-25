@@ -979,7 +979,14 @@ async fn managed_restart_continues_work_before_loading_idle_history() -> Result<
     create_config_toml(home.path(), mock.uri(), "never")?;
     let socket = home.path().join("control/server.sock");
     let mut server = spawn_server(home.path(), &socket)?;
-    let mut client = connect_default_daemon_client(&socket).await?;
+    let mut client = connect_daemon_client(
+        &socket,
+        InitializeCapabilities {
+            experimental_api: true,
+            ..Default::default()
+        },
+    )
+    .await?;
     let mut roots = Vec::new();
     for id in [2, 3] {
         roots.push(
