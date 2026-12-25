@@ -145,6 +145,7 @@ impl SessionStartupPrewarmHandle {
         self,
         session_telemetry: &SessionTelemetry,
         cancellation_token: &CancellationToken,
+        daemon_drain: &CancellationToken,
     ) -> SessionStartupPrewarmResolution {
         let resolve_started_at = Instant::now();
         let Self {
@@ -181,22 +182,30 @@ impl SessionStartupPrewarmHandle {
         let resolution = if matches!(state, PrewarmState::Finished) {
             Self::resolution_from_join_result(task.await, started_at)
         } else {
-            match tokio::select! {
-                _ = cancellation_token.cancelled() => None,
-                result = tokio::time::timeout(remaining, &mut task) => Some(result),
-            } {
-                Some(Ok(result)) => Self::resolution_from_join_result(result, started_at),
-                Some(Err(_elapsed)) => {
-                    task.abort();
-                    info!("startup websocket prewarm timed out before the first turn could use it");
-                    SessionStartupPrewarmResolution::Unavailable {
-                        status: "timed_out",
-                        prewarm_duration: Some(started_at.elapsed()),
-                    }
-                }
-                None => {
+            tokio::select! {
+                biased;
+                () = cancellation_token.cancelled() => {
                     task.abort();
                     SessionStartupPrewarmResolution::Cancelled
+                }
+                result = tokio::time::timeout(remaining, &mut task) => match result {
+                    Ok(result) => Self::resolution_from_join_result(result, started_at),
+                    Err(_elapsed) => {
+                        task.abort();
+                        info!("startup websocket prewarm timed out before the first turn could use it");
+                        SessionStartupPrewarmResolution::Unavailable {
+                            status: "timed_out",
+                            prewarm_duration: Some(started_at.elapsed()),
+                        }
+                    }
+                },
+                () = daemon_drain.cancelled() => {
+                    // Let the turn record its input before the restart checkpoint is taken.
+                    task.abort();
+                    SessionStartupPrewarmResolution::Unavailable {
+                        status: "daemon_restart",
+                        prewarm_duration: Some(started_at.elapsed()),
+                    }
                 }
             }
         };
@@ -384,7 +393,11 @@ impl Session {
             };
         };
         startup_prewarm
-            .resolve(&self.services.session_telemetry, cancellation_token)
+            .resolve(
+                &self.services.session_telemetry,
+                cancellation_token,
+                &self.services.local_agent_runtime.daemon_drain,
+            )
             .await
     }
 }
