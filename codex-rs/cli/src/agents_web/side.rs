@@ -607,10 +607,26 @@ async fn supports_attached(
         let page = peer
             .call(
                 "experimentalFeature/list",
-                json!({"threadId":parent,"cursor":cursor,"limit":100}),
+                json!({"threadId":parent,"cursor":cursor,"limit":100,"names":["tui_workspace"]}),
             )
             .await;
         let page = match page {
+            Err(e)
+                if e.downcast_ref::<DaemonError>().is_some_and(|err| {
+                    err.code == -32600 && err.message == format!("thread not found: {parent}")
+                }) =>
+            {
+                // Another daemon can own this saved parent. Its workspace still needs a scoped feature check.
+                let saved = peer
+                    .call(
+                        "thread/savedMembership",
+                        json!({
+                            "threadId":parent,"includeSideWorkspace":true,
+                        }),
+                    )
+                    .await?;
+                break saved["visible"] == true && saved["sideWorkspaceEnabled"] == true;
+            }
             Err(e)
                 if e.downcast_ref::<DaemonError>()
                     .is_some_and(|e| e.code == -32601) =>

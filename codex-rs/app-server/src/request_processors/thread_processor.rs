@@ -1427,7 +1427,42 @@ impl ThreadRequestProcessor {
         } else {
             false
         };
-        Ok(Some(ThreadSavedMembershipResponse { visible }.into()))
+        let side_workspace_enabled = if visible && params.include_side_workspace == Some(true) {
+            let config = if let Ok(thread) = self.thread_manager.get_thread(id).await {
+                let config = thread.config().await;
+                self.config_manager
+                    .load_latest_config_with_session_layers(&config.config_layer_stack, &config.cwd)
+                    .await
+            } else {
+                let metadata = db
+                    .get_thread(id)
+                    .await
+                    .map_err(|err| {
+                        internal_error(format!("failed to read saved workspace: {err}"))
+                    })?
+                    .filter(|thread| thread.archived_at.is_none() && thread.cwd.is_absolute())
+                    .ok_or_else(|| invalid_request("The saved workspace is unavailable."))?;
+                self.config_manager
+                    .load_for_resume(
+                        Some(&metadata.model_provider),
+                        None,
+                        ConfigOverrides::default(),
+                        Some(metadata.cwd),
+                    )
+                    .await
+            }
+            .map_err(|err| config_load_error(&err))?;
+            Some(config.features.enabled(Feature::TuiWorkspace))
+        } else {
+            None
+        };
+        Ok(Some(
+            ThreadSavedMembershipResponse {
+                visible,
+                side_workspace_enabled,
+            }
+            .into(),
+        ))
     }
 
     pub(crate) async fn thread_latest_reply(

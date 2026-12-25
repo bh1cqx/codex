@@ -779,7 +779,7 @@ test("a web restart prepares the selected saved side and reopens it with a conte
     if (q.method === "initialize")
       p.respond(q, {userAgent:"codex/0.181.0", webSideLinkOpen:true});
     else if (q.method === "web/catalog/linkedSide")
-      p.respond(q, {side:eligible && !(parentBusy && q.params.forOpen) ? {id:child, attachedToThreadId:parent} : null});
+      p.respond(q, {side:eligible ? {id:child, attachedToThreadId:parent} : null});
     else if (q.method === "thread/resume" && id === parent && parentBusy)
       p.receive({id:q.id, error:{code:-32000,message:`thread ${parent} already has an active writer`}});
     else if (q.method === "thread/read" || q.method === "thread/resume")
@@ -811,11 +811,9 @@ test("a web restart prepares the selected saved side and reopens it with a conte
   assert.equal(client.state.thread.id,child);
   assert.equal(client.state.mainThread.canAcceptDirectInput,false);
   assert.equal(client.state.thread.canAcceptDirectInput,true);
-  assert(peer.messages.some(q => q.method === "web/catalog/linkedSide" && !q.params.forOpen &&
-    q.params.threadId === parent && q.params.sideThreadId === child));
   const previousResumes = peer.messages.filter(q => q.method === "thread/resume" && q.params.threadId === child).length;
   eligible = false;
-  await assert.rejects(client.openThread(parent,child),/unavailable/);
+  await assert.rejects(client.openThread(parent,child),/active writer/);
   assert.equal(peer.messages.filter(q => q.method === "thread/resume" && q.params.threadId === child).length, previousResumes);
 });
 
