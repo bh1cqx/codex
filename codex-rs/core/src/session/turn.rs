@@ -2326,7 +2326,12 @@ async fn run_sampling_request(
         sess.services
             .executed_tool_calls
             .attach_to_prompt(&mut prompt_input, &mut executed_tool_calls_by_output);
-        if sess.services.local_agent_runtime.daemon_drain.is_cancelled() {
+        if sess
+            .services
+            .local_agent_runtime
+            .daemon_drain
+            .is_cancelled()
+        {
             prompt_input.push(ContextualUserFragment::into(DeveloperInstructions::new(
                 "The daemon is preparing to restart. Finish in-flight work and collect outstanding \
                  agent results. Defer optional new work and new agents until after restart. Leave \
