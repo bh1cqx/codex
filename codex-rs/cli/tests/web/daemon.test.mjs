@@ -255,6 +255,27 @@ test("a warm direct link adopts the writer that follows its verified opening", a
   assert.equal(peer.messages.filter(q => ["initialized", "thread/resume"].includes(q.method)).length, 0);
 });
 
+test("a mismatched buffered opening releases the remaining notifications without adopting a writer", async t => {
+  const id = "00000000-0000-4000-8000-000000000001";
+  const peer = new Peer(() => {});
+  peer.open();
+  const frames = [
+    { id: handshake.id, result: { webSavedOpening: true, webDaemonDrain: true } },
+    { id: handshake.openingId, result: { threadId: "unrelated", message: "Other session" } },
+    { method: "web/daemon/drainState", params: { draining: true, drainId: "update", canForce: true } },
+  ].map(frame => JSON.stringify(frame));
+  const client = createAgentClient({
+    connect: () => peer, singleThreadId: id, directThreadId: id, onChange() {},
+    handshake: { ...handshake, takeFrames: () => ({ frames, opening: id, resume: id }) },
+  });
+  t.after(() => client.close());
+  client.start();
+  await until(() => client.state.daemonDrain?.id === "update");
+  assert(!client.state.thread);
+  assert(!client.state.openingMessage);
+  assert(!peer.messages.some(message => message.method === "thread/resume"));
+});
+
 test("a compatibility direct link checks paged account membership before reading history", async t => {
   const id = "00000000-0000-4000-8000-000000000001";
   let member = false, writes = 0;
