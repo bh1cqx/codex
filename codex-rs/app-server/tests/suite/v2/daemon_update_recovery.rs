@@ -1181,6 +1181,11 @@ async fn wait_for_path(path: &Path) -> Result<()> {
 
 #[test_case::test_case(vec![]; "response created")]
 #[test_case::test_case(vec![core_test_support::responses::ev_message_item_added("empty", "")]; "empty assistant item")]
+#[test_case::test_case(vec![json!({"type":"response.output_item.added","item":{
+    "type":"message","role":"assistant","id":"empty","content":[
+        {"type":"output_text","text":"","annotations":[],"logprobs":[]}
+    ]
+}})]; "empty assistant output metadata")]
 #[test_case::test_case(vec![core_test_support::responses::ev_reasoning_item_added("empty", &[])]; "empty reasoning item")]
 #[test_case::test_case(vec![json!({"type":"response.output_item.added","item":{
     "type":"custom_tool_call","name":"apply_patch","call_id":"uncommitted","input":""

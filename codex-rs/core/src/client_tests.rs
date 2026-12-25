@@ -3659,6 +3659,28 @@ async fn inference_tools_changes_follow_full_specs_across_turns() {
 }
 
 #[test]
+fn restart_waits_for_assistant_text_and_nonempty_output_metadata() {
+    for (text, annotations, logprobs, can_pause) in [
+        ("", json!([]), json!([]), true),
+        ("", json!([]), json!(null), true),
+        ("", json!(null), json!([]), true),
+        ("partial", json!([]), json!([]), false),
+        ("", json!([{"type":"url_citation"}]), json!([]), false),
+        ("", json!([]), json!([{"token":"partial"}]), false),
+    ] {
+        let item = serde_json::from_value::<ResponseItem>(json!({
+            "type":"message", "role":"assistant",
+            "content":[{"type":"output_text", "text":text, "annotations":annotations, "logprobs":logprobs}]
+        }))
+        .unwrap();
+        assert_eq!(
+            super::can_pause_before_response_output(&ResponseEvent::OutputItemAdded(item)),
+            can_pause
+        );
+    }
+}
+
+#[test]
 fn restart_ignores_only_empty_function_headers_before_dispatch() {
     let header = |args: &str, secret: serde_json::Value, extra: serde_json::Value| {
         let mut item = serde_json::json!({
