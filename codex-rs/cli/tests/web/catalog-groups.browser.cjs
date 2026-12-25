@@ -227,6 +227,7 @@ async function verifyBranchLabels(browser, touch) {
     const input = page.locator("#navigator-search");
     await input.fill("Pinned");
     const options = page.locator("#navigator-list .group-option strong");
+    await options.first().waitFor();
     assert.deepEqual(await options.allTextContents(), [
       "Pinned", "Pinned (Git branch)", "topic/Pinned",
     ]);
@@ -425,6 +426,10 @@ async function verify(browser, touch) {
     await assertGroups(page, { Pinned: 1, Recent: 4 });
     const pinnedHeading = toggle(page, "Pinned");
     await pinnedHeading.focus();
+    await pinnedHeading.press("ArrowDown");
+    assert(await row(0).evaluate(el => el === document.activeElement));
+    await page.keyboard.press("ArrowUp");
+    assert(await pinnedHeading.evaluate(el => el === document.activeElement));
     if (touch) await pinnedHeading.tap();
     else await page.keyboard.press("Enter");
     await row(0).waitFor({ state: "hidden" });
