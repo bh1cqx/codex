@@ -572,6 +572,48 @@ async fn browser_assets_report_the_same_revision_in_each_window() -> anyhow::Res
     Ok(())
 }
 
+#[test]
+fn initial_catalog_reads_require_a_request_and_supported_daemon() -> anyhow::Result<()> {
+    for (requested, version, expect) in [
+        (true, "codex/0.181.0", true),
+        (false, "codex/0.181.0", false),
+        (true, "codex/0.179.0", false),
+    ] {
+        let mut tab = BrowserTab::default();
+        let request = json!({"id":1,"method":"initialize","params":{"webCatalogPages":requested}});
+        let Ok(Some(BrowserRequest::Forward(message))) =
+            client_message(&request.to_string(), &mut tab, "/test")
+        else {
+            panic!("expected an initialize request");
+        };
+        assert!(!message.contains("webCatalogPages"));
+        let reply = json!({"id":1,"result":{"userAgent":version,"webCatalogPages":[{"method":"unexpected"}]}}).to_string();
+        let result: Value = serde_json::from_str(
+            &browser_daemon_message(&reply, &mut tab, true).context("initialize reply")?,
+        )?;
+        assert_eq!(
+            tab.requested_catalog_pages && tab.supports_catalog_boot(),
+            expect
+        );
+        if expect {
+            assert_eq!(result["result"]["webCatalogPages"], true);
+            let pages = initial_catalog_pages();
+            for page in &pages {
+                assert_eq!(page.method, "thread/list");
+                assert_eq!(page.params.as_ref().unwrap()["currentAccountOnly"], true);
+            }
+            assert_eq!(pages[0].params.as_ref().unwrap()["limit"], 26);
+            assert_eq!(
+                pages[1].params.as_ref().unwrap()["sectionId"],
+                PINNED_THREAD_SECTION_ID
+            );
+        } else {
+            assert!(result["result"].get("webCatalogPages").is_none());
+        }
+    }
+    Ok(())
+}
+
 #[tokio::test]
 async fn document_pins_its_stylesheet_and_module_graph() -> anyhow::Result<()> {
     let dir = tempfile::tempdir()?;

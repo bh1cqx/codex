@@ -12512,11 +12512,12 @@ export function createAgentClient({
       }
       resumeRegistered = new Promise(resolve => { bootResume = { threadId: adopted.resume, resolve }; });
     }
-    bootCatalog = adopted?.catalog?.map(q => {
+    const adoptCatalog = pages => pages?.map(q => {
       const promise = request(q.method, null, undefined, undefined, q.id);
       promise.catch(() => {});
       return { ...q, promise };
     });
+    bootCatalog = adoptCatalog(adopted?.catalog);
     bootOpening = null;
     if (adopted?.opening) {
       const promise = request("web/session/opening", null, undefined, undefined, handshake.openingId);
@@ -12529,8 +12530,11 @@ export function createAgentClient({
     });
     const initialize = async () => {
       try {
-        const initialized = await request("initialize", handshake.params,
-          result => { daemonDrainSupported = result?.webDaemonDrain === true; }, undefined, buffered && handshake.id);
+        const initialized = await request("initialize", handshake.params, result => {
+          daemonDrainSupported = result?.webDaemonDrain === true;
+          if (buffered && adopted.catalog === undefined && result?.webCatalogPages === true)
+            bootCatalog = adoptCatalog(handshake.catalogPages());
+        }, undefined, buffered && handshake.id);
         if (peer !== socket) return;
         if (!daemonDrainSupported && drainingPeer !== socket) state.daemonDrain = null;
         // Earlier daemons silently ignore these request filters.
