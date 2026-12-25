@@ -8551,6 +8551,74 @@ for (const version of ["0.170.0", "0.174.0"]) {
   });
 }
 
+test("active saved side chats bring their verified off-page parents into the catalog", async t => {
+  const build = "a".repeat(40);
+  const recent = projectRow(40), owner = projectRow(1), foreign = projectRow(2),
+    archived = projectRow(3, 1, { archived: true }), temporary = projectRow(4, 1, { ephemeral: true });
+  const sides = [owner, foreign, archived, temporary].map((parent, i) =>
+    projectRow(10 + i, 1, { attachedToThreadId: parent.id, threadSource: "tui_side_chat",
+      ephemeral: false, status: { type: "active" } }));
+  const unlisted = projectRow(5);
+  for (const extra of [{ ephemeral: true }, { archived: true }, { status: { type: "idle" } },
+    { threadSource: "subagent" }]) {
+    sides.push({ ...sides[0], ...extra, id: projectRow(20 + sides.length).id, attachedToThreadId: unlisted.id });
+  }
+  const parentBatches = [];
+  let switched = false, hold, release;
+  const { client, peer } = await fixture(t, (p, q) => {
+    const { method, params } = q;
+    if (method === "initialize") p.respond(q, { userAgent: "codex/0.181.0", buildCommit: build, webServerBuildCommit: build });
+    else if (method === "thread/loaded/list") p.respond(q, page(sides.map(row => row.id)));
+    else if (method === "thread/list") {
+      assert.equal(params.currentAccountOnly, true);
+      const ids = params.includedThreadIds;
+      let rows = [];
+      if (params.includeAttachedThreads) {
+        assert.equal(params.archived, false);
+        assert.deepEqual(ids, sides.map(row => row.id));
+        rows = switched ? [] : sides;
+      } else if (ids) {
+        parentBatches.push(ids);
+        rows = switched ? [] : [owner, archived, temporary].filter(row => ids.includes(row.id));
+      } else if (!params.sectionId && !params.ancestorThreadId) rows = [recent];
+      const reply = () => p.respond(q, { ...page(rows), readStates: {} });
+      if (hold && ids?.includes(owner.id)) {
+        hold = false;
+        release = reply;
+      } else reply();
+    } else if (method === "web/sideConversation/recent") {
+      const child = sides[0];
+      const chats = !switched && params.threadIds?.includes(owner.id) && child.status.type === "active"
+        ? [{ id: child.id, parentId: owner.id, name: "Saved side", storage: "attached",
+          active: true, preview: "", updatedAt: Math.floor(Date.now() / 1000) }] : [];
+      p.respond(q, { chats });
+    } else if (method === "web/catalog/loadedMembership") p.respond(q, { excludedThreadIds: params.threadIds });
+    else return;
+    return true;
+  }, { visiblePreviewIds: new Set() });
+  await until(() => client.state.recentSideChats.has(owner.id));
+  assert.deepEqual(new Set(client.state.threads.map(row => row.id)), new Set([recent.id, owner.id]));
+  assert(!parentBatches.flat().includes(unlisted.id));
+  assert(sides.every(child => !client.hasCatalogMembership(child.id)));
+  assert.equal(client.state.recentSideChats.get(owner.id)[0].name, "Saved side");
+  sides[0].status = { type: "idle" };
+  await client.refresh(true);
+  assert(!client.state.threads.some(row => row.id === owner.id));
+  assert(!client.state.recentSideChats.has(owner.id));
+  sides[0].status = { type: "active" };
+  hold = true;
+  const refresh = client.refresh(true);
+  await until(() => release);
+  switched = true;
+  peer.notify("account/updated", { authMode: "chatgpt" });
+  release();
+  await refresh;
+  await until(() => client.state.catalogStatus === "ready");
+  assert(!client.state.threads.some(row => row.id === owner.id));
+  assert(!client.state.recentSideChats.has(owner.id));
+  assert(!peer.messages.some(q => q.method === "thread/resume"));
+});
+
 test("busy catalogs read older loaded sessions in bounded lists and keep live metadata", async (t) => {
   const rows = Array.from({ length: 135 }, (_, index) =>
     row(`row-${index}`, 135 - index),
