@@ -907,11 +907,16 @@ function catalogIsShown() {
 
 let catalogClock, lastCatalogTick, nextCatalogTick = Infinity, catalogClockFormat;
 let catalogWakesFrom = -Infinity, catalogWakesUntil = Infinity;
-function refreshCatalogTimes(calendarChanged = false) {
+const catalogTimeDeadlines = new Map();
+function refreshCatalogTimes(calendarChanged = false, tick = false) {
   clearTimeout(catalogClock);
-  if (document.hidden) return;
+  if (document.hidden) {
+    catalogTimeDeadlines.clear();
+    return;
+  }
   const now = Date.now();
   if (!catalogIsShown()) {
+    catalogTimeDeadlines.clear();
     if ($("navigator").open && Number.isFinite(catalogWakesUntil))
       catalogClock = setTimeout(schedule, Math.min(catalogWakesUntil - now, 86_400_000));
     return;
@@ -925,10 +930,20 @@ function refreshCatalogTimes(calendarChanged = false) {
     (lastCatalogTick !== undefined && lastCatalogTick < calendarStart);
   catalogClockFormat = calendarFormat;
   const day = today.toDateString();
-  let next = catalogWakesUntil;
-  for (const time of $("session-list").querySelectorAll(
-    ".row-time[datetime]",
-  )) {
+  let times;
+  if (!tick || calendarChanged || now < lastCatalogTick) {
+    catalogTimeDeadlines.clear();
+    times = $("session-list").querySelectorAll(".row-time[datetime]");
+  } else {
+    // A throttled timer can have several deadlines ready at once.
+    times = [];
+    for (const [deadline, labels] of catalogTimeDeadlines) {
+      if (deadline > now) continue;
+      catalogTimeDeadlines.delete(deadline);
+      for (const time of labels) times.push(time);
+    }
+  }
+  for (const time of times) {
     if (
       calendarChanged ||
       now >= (time.nextLabelAt ?? -Infinity) ||
@@ -954,14 +969,22 @@ function refreshCatalogTimes(calendarChanged = false) {
         time.setAttribute("aria-label", time.title);
       }
     }
-    next = Math.min(next, time.nextLabelAt);
+    const deadline = time.nextLabelAt;
+    if (deadline !== Infinity) {
+      const labels = catalogTimeDeadlines.get(deadline);
+      if (labels) labels.push(time);
+      else catalogTimeDeadlines.set(deadline, [time]);
+    }
   }
+  let next = catalogWakesUntil;
+  for (const deadline of catalogTimeDeadlines.keys()) next = Math.min(next, deadline);
   lastCatalogTick = now;
   nextCatalogTick = next;
   if (Number.isFinite(next))
     catalogClock = setTimeout(
       refreshCatalogTimes,
       Math.min(next - now, 86_400_000),
+      false, true,
     );
 }
 $("navigator").addEventListener("toggle", () => {
@@ -8900,7 +8923,7 @@ function renderCatalog(calendarChanged = false) {
     }
     if (catalogThreads === threads) {
       if (catalogShown && !document.hidden && (now < lastCatalogTick || now >= nextCatalogTick))
-        refreshCatalogTimes();
+        refreshCatalogTimes(false, true);
       return;
     }
   }
