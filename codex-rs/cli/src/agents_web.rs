@@ -1203,6 +1203,7 @@ async fn relay(
     let mut ballot: Option<(u32, tokio::sync::mpsc::UnboundedSender<RestartVote>)> = None;
     let mut approved = None;
     let mut retry_round = None;
+    let mut reconnect_request = None;
     let mut retry_when_ready = false;
     loop {
         if retry_when_ready && tab.restart_blocker(temporary.is_some()).is_none() {
@@ -1245,7 +1246,11 @@ async fn relay(
                             }
                         } else {
                             ballot = Some((round, vote));
-                            browser.send(BrowserMessage::text(json!({"method":"web/restart/check","params":{"round":round}}).to_string())).await?;
+                            let mut params=json!({"round":round});
+                            if tab.interactive_attachment && tab.account_attached && tab.restartable_root {
+                                params["canPrepareReconnect"]=true.into();
+                            }
+                            browser.send(BrowserMessage::text(json!({"method":"web/restart/check","params":params}).to_string())).await?;
                         }
                     }
                     Restart::Close(round) if approved == Some(round) && blocker.is_none() => {
@@ -1264,6 +1269,14 @@ async fn relay(
             }
             message = browser.recv() => match message.transpose()? {
                 Some(BrowserMessage::Text(text)) => match client_message(&text, &mut tab, &state.cwd) {
+                    Ok(Some(BrowserRequest::PrepareReconnect(id, thread, round))) => {
+                        if ballot.as_ref().is_some_and(|(current, _)| *current == round) && reconnect_request.is_none() {
+                            reconnect_request = Some(id.clone());
+                            daemon.send(DaemonMessage::text(json!({"id":id,"method":"thread/prepareReconnect","params":{"threadId":thread}}).to_string())).await?;
+                        } else {
+                            browser.send(BrowserMessage::text(rpc_error(Some(&id), -32600, "The restart check has ended."))).await?;
+                        }
+                    }
                     Ok(Some(BrowserRequest::WatchWriter(thread, path))) => {
                         if writer_watch.is_none() {
                             let watch = wait_for_writer_release(state.socket.clone(), path, thread);
@@ -2248,12 +2261,16 @@ async fn relay(
             }
             message = daemon.next() => match message.transpose()? {
                 Some(DaemonMessage::Text(text)) => {
-                    if ballot.is_some() || approved.is_some() {
+                    if ballot.is_some() || approved.is_some() || reconnect_request.is_some() {
                         if unrelated_restart_notification(&text, &tab) { continue; }
-                        let catalog_reply = serde_json::from_str::<DaemonEnvelope<'_>>(&text).is_ok_and(|envelope|
-                            envelope.method.is_none() && envelope.id.is_some() &&
-                            (envelope.id == tab.catalog_refresh || envelope.id == tab.loaded_refresh));
-                        if !catalog_reply && let Some(round) = ballot.take().map(|(round, _)| round).or(approved.take()) {
+                        let harmless = serde_json::from_str::<DaemonEnvelope<'_>>(&text).is_ok_and(|envelope| {
+                            if envelope.method.is_none() && envelope.id.is_some() {
+                                return reconnect_request.take_if(|id| Some(&*id) == envelope.id.as_ref()).is_some()
+                                    || envelope.id == tab.catalog_refresh || envelope.id == tab.loaded_refresh;
+                            }
+                            envelope.id.is_none() && matches!(envelope.method, Some("item/agentMessage/delta" | "item/reasoning/textDelta" | "item/reasoning/summaryTextDelta" | "item/plan/delta" | "item/commandExecution/outputDelta"))
+                        });
+                        if !harmless && let Some(round) = ballot.take().map(|(round, _)| round).or(approved.take()) {
                             retry_round = Some(round);
                         }
                     }
@@ -2373,6 +2390,7 @@ enum ModelRead {
 }
 
 enum BrowserRequest {
+    PrepareReconnect(RequestId, String, u32),
     WatchWriter(ThreadId, PathBuf),
     RestartVote(u32, RestartVote),
     RestartRetry(u32),
@@ -3040,6 +3058,31 @@ fn client_message(
     let mut msg: JSONRPCMessage = serde_json::from_str(text)
         .map_err(|_| rpc_error(None, -32600, "Invalid browser request"))?;
     match &mut msg {
+        JSONRPCMessage::Request(req) if req.method == "web/restart/prepare" => {
+            let params = req.params.as_ref();
+            let thread = params.and_then(|p| p["threadId"].as_str());
+            let round = params
+                .and_then(|p| p["round"].as_u64())
+                .and_then(|n| u32::try_from(n).ok());
+            if let (Some(thread), Some(round)) = (thread, round)
+                && tab.requested_idle_restart
+                && tab.interactive_attachment
+                && tab.account_attached
+                && tab.thread.as_ref().is_some_and(|t| t.id == thread)
+                && tab.restart_blocker(false).is_none()
+            {
+                return Ok(Some(BrowserRequest::PrepareReconnect(
+                    req.id.clone(),
+                    thread.to_owned(),
+                    round,
+                )));
+            }
+            return Err(rpc_error(
+                Some(&req.id),
+                -32602,
+                "Open a saved session before preparing to reconnect.",
+            ));
+        }
         JSONRPCMessage::Request(req) if req.method == "web/daemon/forceRestart" => {
             if !tab.requested_drain || !tab.supports_drain || tab.home.is_none() {
                 return Err(rpc_error(
