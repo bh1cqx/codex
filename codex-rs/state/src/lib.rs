@@ -63,6 +63,7 @@ pub use extract::GUARDIAN_THREAD_TITLE;
 pub use extract::apply_rollout_item;
 pub use extract::is_guardian_review_source;
 pub use extract::rollout_item_affects_thread_metadata;
+pub use extract::session_source_from_storage;
 pub use model::AddThreadAttachmentOutcome;
 pub use model::Anchor;
 pub use model::BackfillState;
