@@ -1365,6 +1365,9 @@ impl ThreadRequestProcessor {
             .state_db()
             .await
             .ok_or_else(|| unsupported_thread_store_operation("thread/savedMembership"))?;
+        if db.sqlite() != self.config.sqlite_config() {
+            return Err(internal_error("Saved thread database location changed."));
+        }
         let listed = db
             .saved_thread_listing(id)
             .await
@@ -1384,7 +1387,9 @@ impl ThreadRequestProcessor {
                         ThreadSourceKind::SubAgent,
                         ThreadSourceKind::Unknown,
                     ],
-                )) {
+                ))
+            && let Some(path) = codex_rollout::existing_rollout_path(&path).await
+        {
             match self.local_history_account(true) {
                 Some(account) => {
                     account
