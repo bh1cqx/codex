@@ -15,6 +15,8 @@ async function verify(browser, mode) {
   const reads = new Promise(resolve => { gotReads = resolve; });
   const first = new Set(), fresh = new Set(), resumed = [];
   try {
+    if (mode === "fallback")
+      await page.addInitScript(() => Object.defineProperty(Intl, "Segmenter", { value: undefined }));
     await fixture(ids, msg => {
       const { method, params, id } = msg;
       peer = msg.peer;
@@ -53,6 +55,12 @@ async function verify(browser, mode) {
     assert.equal(await firstButton.innerText(), "Pinned");
     if (mode === "focus") await firstButton.focus();
     if (mode === "long") assert.equal(await early.last().innerText(), "x".repeat(238) + "…");
+    if (mode === "fallback") {
+      const texts = ["Ж", "م", "กิ", "🙂", "👩‍🔧", "🇹🇭", "e\u0301"];
+      const prefixes = await page.evaluate(units => units.map(unit =>
+        ccxBoot.catalogLabel(unit.repeat(400))), texts);
+      assert.deepEqual(prefixes, texts.map(unit => unit.repeat(Math.floor(239 / unit.length)) + "…"));
+    }
     if (mode === "activate") {
       await firstButton.press("Enter");
       assert.equal(new URL(page.url()).searchParams.get("thread"), ids[1]);
@@ -97,7 +105,7 @@ async function verify(browser, mode) {
 (async () => {
   const browser = await (process.argv.includes("--webkit") ? webkit : chromium).launch();
   try {
-    for (const mode of ["focus", "account", "activate", "long"]) await verify(browser, mode);
+    for (const mode of ["focus", "account", "activate", "long", "fallback"]) await verify(browser, mode);
   } finally {
     await browser.close();
   }
