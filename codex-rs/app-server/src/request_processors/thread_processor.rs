@@ -1197,6 +1197,7 @@ impl ThreadRequestProcessor {
                     }),
                     omit_errors: true,
                     error_filter: None,
+                    defer_tool_output: false,
                     defer_images: false,
                     omit_audio_data: false,
                 },
@@ -1605,6 +1606,7 @@ impl ThreadRequestProcessor {
         let started = std::time::Instant::now();
         params.defer_images = params.defer_images && self.can_defer_images().await;
         let options = images::ListProjection {
+            defer_tool_output: false,
             defer_images: params.defer_images,
             omit_audio_data: params.omit_audio_data,
         };
@@ -1663,6 +1665,7 @@ impl ThreadRequestProcessor {
     ) -> Result<Option<ClientResponsePayload>, JSONRPCErrorError> {
         params.defer_images = params.defer_images && self.can_defer_images().await;
         let options = images::ListProjection {
+            defer_tool_output: false,
             defer_images: params.defer_images,
             omit_audio_data: false,
         };
@@ -4426,6 +4429,7 @@ impl ThreadRequestProcessor {
     ) -> Result<(ThreadTurnsListResponse, images::ListProjection), JSONRPCErrorError> {
         let ThreadTurnsListParams {
             thread_id,
+            defer_tool_output,
             defer_images,
             omit_audio_data,
             omit_errors,
@@ -4483,6 +4487,7 @@ impl ThreadRequestProcessor {
                 return Ok((
                     page,
                     images::ListProjection {
+                        defer_tool_output: experimental_api_enabled && defer_tool_output,
                         defer_images: images == Some(ImageHydration::DeferDisplay),
                         omit_audio_data: experimental_api_enabled && omit_audio_data,
                     },
@@ -4506,6 +4511,7 @@ impl ThreadRequestProcessor {
         Ok((
             page,
             images::ListProjection {
+                defer_tool_output: false,
                 defer_images: false,
                 omit_audio_data: experimental_api_enabled && omit_audio_data,
             },
@@ -5813,6 +5819,10 @@ impl ThreadRequestProcessor {
                 );
                 let defer_images =
                     paginated_resume && self.defer_resume_images(initial_turns_page.as_ref()).await;
+                let defer_tool_output = paginated_resume
+                    && initial_turns_page
+                        .as_ref()
+                        .is_some_and(|p| p.defer_tool_output);
                 let mut initial_turns_page = if let Some(params) = initial_turns_page.as_ref() {
                     let initial_turns_page_result = if paginated_resume {
                         self.paginated_resume_initial_turns_page(
@@ -5885,7 +5895,7 @@ impl ThreadRequestProcessor {
                 };
 
                 let connection_id = request_id.connection_id;
-                let response = images::project_resume(response, defer_images)
+                let response = images::project_resume(response, defer_images, defer_tool_output)
                     .await
                     .map_err(|_| internal_error("image reference worker failed"))?;
                 self.outgoing

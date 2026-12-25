@@ -1952,6 +1952,7 @@ async fn realtime_conversation_stop_emits_closed_notification(
         let request = mcp
             .send_thread_turns_list_request(ThreadTurnsListParams {
                 thread_id: started.thread_id.clone(),
+                defer_tool_output: false,
                 defer_images: false,
                 omit_audio_data: false,
                 omit_errors: false,

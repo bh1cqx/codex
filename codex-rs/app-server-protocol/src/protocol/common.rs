@@ -3008,6 +3008,7 @@ mod tests {
             request_id: request_id(),
             params: v2::ThreadTurnsListParams {
                 thread_id: "thread-1".to_string(),
+                defer_tool_output: false,
                 defer_images: false,
                 omit_audio_data: false,
                 omit_errors: false,

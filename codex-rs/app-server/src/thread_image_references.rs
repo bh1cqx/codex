@@ -12,6 +12,7 @@ use codex_app_server_protocol::ThreadImageReadResponse;
 use codex_app_server_protocol::ThreadImageRef;
 use codex_app_server_protocol::ThreadItem;
 use codex_app_server_protocol::ThreadItemEntry;
+use codex_app_server_protocol::ThreadItemOutputDeferral;
 use codex_app_server_protocol::ThreadItemPayload;
 use codex_app_server_protocol::ThreadItemRows;
 use codex_app_server_protocol::ThreadListEntry;
@@ -49,6 +50,7 @@ fn is_deferrable_image(input: &UserInput) -> bool {
 
 #[derive(Clone, Copy)]
 pub(crate) struct ListProjection {
+    pub(crate) defer_tool_output: bool,
     pub(crate) defer_images: bool,
     pub(crate) omit_audio_data: bool,
 }
@@ -71,6 +73,17 @@ impl ListProjection {
             ThreadItemPayload::UserMessage { content, .. } => {
                 content.iter().any(|input| self.projects_input(input))
             }
+            ThreadItemPayload::CommandExecution {
+                aggregated_output, ..
+            } => {
+                self.defer_tool_output
+                    && aggregated_output
+                        .as_ref()
+                        .is_some_and(|text| text.len() > ThreadItemOutputDeferral::PREVIEW_LENGTH)
+            }
+            ThreadItemPayload::McpToolCall {
+                result: Some(_), ..
+            } => self.defer_tool_output,
             // Checking for bare base64 can scan the entire result. Leave that to the worker.
             ThreadItemPayload::ImageGeneration(ImageGenerationItem {
                 image: GeneratedImageRef::Inline { result },
@@ -212,13 +225,31 @@ pub fn project_item(turn_id: &str, item: ThreadItem) -> ThreadListItem {
         turn_id,
         item,
         ListProjection {
+            defer_tool_output: false,
             defer_images: true,
             omit_audio_data: false,
         },
     )
 }
 
-fn project_list_item(turn_id: &str, item: ThreadItem, options: ListProjection) -> ThreadListItem {
+fn project_list_item(
+    turn_id: &str,
+    mut item: ThreadItem,
+    options: ListProjection,
+) -> ThreadListItem {
+    if options.defer_tool_output {
+        let deferral = ThreadItemOutputDeferral {
+            command_execution: true,
+            mcp_tool_call: true,
+        };
+        if let Some(output_tail) = deferral.defer_large_output(&mut item.payload) {
+            return ThreadListItem::DeferredOutput {
+                item,
+                output_deferred: true,
+                output_tail,
+            };
+        }
+    }
     let payload = match item.payload {
         ThreadItemPayload::UserMessage {
             id,
@@ -319,7 +350,7 @@ fn project_turn(turn: Turn, options: ListProjection) -> Turn<ThreadListItem> {
             .items
             .into_iter()
             .map(|item| {
-                if options.defer_images || options.omit_audio_data {
+                if options.defer_images || options.omit_audio_data || options.defer_tool_output {
                     project_list_item(&turn.id, item, options)
                 } else {
                     ThreadListItem::Item(item)
@@ -341,12 +372,15 @@ fn project_turn(turn: Turn, options: ListProjection) -> Turn<ThreadListItem> {
 pub(crate) async fn project_resume(
     response: ThreadResumeResponse,
     defer_images: bool,
+    defer_tool_output: bool,
 ) -> Result<ClientResponsePayload, tokio::task::JoinError> {
+    let defer_tool_output = defer_tool_output && !response.thread.ephemeral;
     let options = ListProjection {
+        defer_tool_output,
         defer_images,
         omit_audio_data: false,
     };
-    if !defer_images
+    if !(defer_images || defer_tool_output)
         || !response.initial_turns_page.as_ref().is_some_and(|page| {
             page.data.iter().any(|turn| {
                 turn.status != TurnStatus::InProgress
@@ -368,7 +402,8 @@ pub(crate) async fn project_resume(
                                 turn: project_turn(
                                     turn,
                                     ListProjection {
-                                        defer_images: settled,
+                                        defer_images: defer_images && settled,
+                                        defer_tool_output: defer_tool_output && settled,
                                         ..options
                                     },
                                 ),
@@ -388,7 +423,7 @@ pub(crate) async fn project_turns(
     page: ThreadTurnsListResponse,
     options: ListProjection,
 ) -> Result<ClientResponsePayload, tokio::task::JoinError> {
-    if !(options.defer_images || options.omit_audio_data)
+    if !(options.defer_images || options.omit_audio_data || options.defer_tool_output)
         || !page
             .data
             .iter()
@@ -412,10 +447,12 @@ fn project_turn_rows(
                 let eligible = entry.turn.items_view
                     == codex_app_server_protocol::TurnItemsView::Summary
                     || entry.turn.status != TurnStatus::InProgress;
+                let settled = entry.turn.status != TurnStatus::InProgress;
                 project_turn(
                     entry.turn,
                     ListProjection {
                         defer_images: options.defer_images && eligible,
+                        defer_tool_output: options.defer_tool_output && settled,
                         ..options
                     },
                 )

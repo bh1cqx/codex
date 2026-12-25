@@ -1407,6 +1407,11 @@ async fn handle_pending_thread_resume_request(
     let response = match crate::thread_image_references::project_resume(
         response,
         pending.defer_images,
+        pending.resume_cursor_store.is_some()
+            && pending
+                .initial_turns_page
+                .as_ref()
+                .is_some_and(|page| page.defer_tool_output),
     )
     .await
     {

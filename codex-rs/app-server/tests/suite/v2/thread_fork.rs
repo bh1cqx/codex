@@ -2334,6 +2334,7 @@ async fn thread_fork_freezes_active_paginated_turn_as_interrupted(
             request_id,
             params: ThreadTurnsListParams {
                 thread_id: forked_thread_id.clone(),
+                defer_tool_output: false,
                 defer_images: false,
                 omit_audio_data: false,
                 omit_errors: false,
@@ -2398,6 +2399,7 @@ async fn thread_fork_freezes_active_paginated_turn_as_interrupted(
             request_id,
             params: ThreadTurnsListParams {
                 thread_id: forked_thread_id.clone(),
+                defer_tool_output: false,
                 defer_images: false,
                 omit_audio_data: false,
                 omit_errors: false,
@@ -2432,6 +2434,7 @@ async fn thread_fork_freezes_active_paginated_turn_as_interrupted(
             request_id,
             params: ThreadTurnsListParams {
                 thread_id: nested_fork.id,
+                defer_tool_output: false,
                 defer_images: false,
                 omit_audio_data: false,
                 omit_errors: false,
