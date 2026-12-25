@@ -118,7 +118,8 @@ async function verify(browser, phone) {
     const url = page.url();
     await use(page.locator("#switch-session"));
     const picker = page.locator("#navigator[open]"), field = picker.locator("#navigator-search");
-    await use(picker.locator("#navigator-archive"));
+    const archived = picker.getByRole("button", { name: "Archived", exact: true });
+    await use(archived);
     await field.fill(query);
     await use(picker.getByRole("button", { name: "Search saved messages" }));
     const result = picker.getByRole("gridcell", { name: /^Preview Winter ledger/ });
