@@ -921,7 +921,13 @@ impl MessageProcessor {
             .map(|id| id.to_string())
             .collect();
         queued.extend(snapshot.owner_checked.iter().cloned());
-        for thread_id in snapshot.loaded.union(&queued) {
+        let (pending_work, idle): (Vec<_>, Vec<_>) =
+            snapshot.loaded.union(&queued).partition(|id| {
+                queued.contains(*id)
+                    || ThreadId::from_string(id)
+                        .is_ok_and(|id| self.thread_processor.has_saved_daemon_turn(id))
+            });
+        for thread_id in pending_work.into_iter().chain(idle) {
             let Ok(_permit) = self.turn_admission.admit_recovery().await else {
                 break;
             };
