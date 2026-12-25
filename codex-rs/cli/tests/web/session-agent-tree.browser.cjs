@@ -282,10 +282,12 @@ async function sideChats(browser, touch) {
     { parentId: id(32), id: id(36), preview: "Release checklist\nSecond line" },
   ].map((chat, index) => ({ active: false, storage: "attached", preview: "", updatedAt: Math.floor(Date.now() / 1000) - index, ...chat }));
   const opens = [];
+  let peerSocket;
   const draft = "Review the agenda.";
   try {
     await page.addInitScript(({ parent, draft }) => sessionStorage.setItem("codex-draft:" + parent, draft), { parent: id(31), draft });
     await fixture([], ({ id: seq, method, params, peer }) => {
+      peerSocket = peer;
       const send = result => peer.send(JSON.stringify({ id: seq, result }));
       if (method === "initialize") send({ userAgent: "codex/0.178.0" });
       else if (method === "thread/list") {
@@ -314,6 +316,26 @@ async function sideChats(browser, touch) {
     await expect(pick(33)).toHaveAccessibleName(/Index notes · 00000033 Active/);
     await expect(pick(34)).toHaveAccessibleName("Index notes · 00000034");
     await expect(pick(35)).toHaveAccessibleName("Side chat · 00000035");
+    const rename = (child, name) => peerSocket.send(JSON.stringify({
+      method: "thread/name/updated", params: { threadId: id(child), threadName: name },
+    }));
+    await pick(34).focus();
+    await page.evaluate(() => {
+      const toggle = Element.prototype.toggleAttribute;
+      window.parentUpdates = 0;
+      Element.prototype.toggleAttribute = function(name, ...rest) {
+        if (name === "data-query-result" && this.matches(".session-row")) window.parentUpdates++;
+        return toggle.call(this, name, ...rest);
+      };
+      window.finishRowCheck = () => { Element.prototype.toggleAttribute = toggle; return window.parentUpdates; };
+    });
+    rename(33, "Renamed child");
+    await expect(pick(33)).toHaveAccessibleName("Renamed child Active");
+    await expect(pick(34)).toHaveAccessibleName("Index notes");
+    await expect(pick(34)).toBeFocused();
+    assert.equal(await page.evaluate(() => window.finishRowCheck()), 0);
+    rename(33, "Index notes");
+    await expect(pick(33)).toHaveAccessibleName(/Index notes · 00000033 Active/);
     const releaseChat = entry(32).getByRole("button", { name: "Release checklist", exact: true });
     await expect(releaseChat).toBeVisible();
     assert.deepEqual(opens, []);
