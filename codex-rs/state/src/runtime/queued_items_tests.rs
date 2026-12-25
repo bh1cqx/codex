@@ -270,6 +270,12 @@ async fn queue_operations_cannot_mutate_another_threads_messages() {
     let other_id = &other.id;
 
     assert_eq!(
+        queue.get(thread_id, &first.id).await.unwrap().as_ref(),
+        Some(&first)
+    );
+    assert_eq!(queue.get(thread_id, other_id).await.unwrap(), None);
+
+    assert_eq!(
         None,
         queue
             .update(thread_id, other_id, r#"{"n":3}"#)

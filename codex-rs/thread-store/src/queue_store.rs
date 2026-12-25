@@ -54,6 +54,21 @@ pub trait QueueStore: Send + Sync {
         limit: usize,
     ) -> ThreadStoreFuture<'_, Vec<QueuedUserSubmissionRecord>>;
 
+    /// Read one queued submission belonging to this thread.
+    fn get<'a>(
+        &'a self,
+        thread_id: ThreadId,
+        item_id: &'a str,
+    ) -> ThreadStoreFuture<'a, Option<QueuedUserSubmissionRecord>> {
+        Box::pin(async move {
+            Ok(self
+                .list_page(thread_id, 0, MAX_QUEUE_ITEMS)
+                .await?
+                .into_iter()
+                .find(|item| item.id == item_id))
+        })
+    }
+
     fn update(
         &self,
         thread_id: ThreadId,
@@ -192,6 +207,14 @@ impl QueueStore for LocalQueueStore {
         limit: usize,
     ) -> ThreadStoreFuture<'_, Vec<QueuedUserSubmissionRecord>> {
         queue_future(self.queue().list_page(thread_id, offset, limit))
+    }
+
+    fn get<'a>(
+        &'a self,
+        thread_id: ThreadId,
+        item_id: &'a str,
+    ) -> ThreadStoreFuture<'a, Option<QueuedUserSubmissionRecord>> {
+        queue_future(self.queue().get(thread_id, item_id))
     }
 
     fn update(
