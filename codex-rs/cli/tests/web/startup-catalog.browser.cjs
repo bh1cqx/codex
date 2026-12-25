@@ -178,7 +178,7 @@ async function verify(browser, mode) {
     await page.close();
   }
 }
-async function adoptPushedPages(browser, { early, click, losePins, changeAccount, regular, legacy } = {}) {
+async function adoptPushedPages(browser, { early, click, losePins, changeAccount, regular, legacy, holdFrame } = {}) {
   const page = await browser.newPage();
   const listing = [];
   let initialize, peer, releaseApp, pinsRequested = 0, newAccount = false;
@@ -235,11 +235,21 @@ async function adoptPushedPages(browser, { early, click, losePins, changeAccount
     })(page);
     if (early) await page.route("**/app.js", async route => { await held; await route.fallback(); });
     await page.goto(origin + "/#token=fixture", { waitUntil: early ? "commit" : "load" });
+    if (holdFrame) {
+      await page.evaluate(async () => {
+        await new Promise(requestAnimationFrame);
+        window.requestAnimationFrame = () => 1;
+      });
+    }
     (await receivedInit)();
     const rows = page.locator("#session-list .session-row");
     const first = rows.filter({ hasText: recent.name });
     await first.waitFor();
     assert.equal(await rows.count(), 1);
+    if (holdFrame) {
+      assert(await first.evaluate(button => !button.closest("[data-boot-rows]")));
+      return;
+    }
     if (changeAccount) {
       const previous = await first.elementHandle();
       newAccount = true;
@@ -294,6 +304,7 @@ async function adoptPushedPages(browser, { early, click, losePins, changeAccount
     await adoptPushedPages(browser, { losePins: true });
     await adoptPushedPages(browser, { losePins: true, regular: true });
     await adoptPushedPages(browser, { losePins: true, regular: true, legacy: true });
+    await adoptPushedPages(browser, { holdFrame: true });
   } finally {
     await browser.close();
   }
