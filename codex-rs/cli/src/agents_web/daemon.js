@@ -8220,20 +8220,25 @@ export function createAgentClient({
               !(chat.storage === "attached" || (chat.storage === "temporary" && chat.id === state.temporarySideId))) continue;
           seen.add(chat.id);
           if (chat.active) recentActiveHints.delete(chat.id);
-          if (!rows.has(chat.parentId)) rows.set(chat.parentId, []);
-          const known = state.recentSideChats.get(chat.parentId)?.find(item => item.id === chat.id);
+          if (!rows.has(chat.parentId)) rows.set(chat.parentId, new Map());
           const nextChat = chat.id === hint && batch.hintIdle ? { ...chat, active: false } : chat;
-          rows.get(chat.parentId).push(!nextChat.preview && known?.preview ? { ...nextChat, preview: known.preview } : nextChat);
+          rows.get(chat.parentId).set(chat.id, nextChat);
         }
         let nextSides = state.recentSideChats;
         for (const parent of batch.ids) {
           if (recentSideChecks.get(parent) !== next) continue;
-          let chats = rows.get(parent) ?? [];
-          const current = nextSides.get(parent);
-          if (batch.updated.size && current?.some(chat => batch.updated.has(chat.id))) {
+          const received = rows.get(parent) ?? new Map();
+          const current = nextSides.get(parent) ?? [];
+          for (const known of current) {
+            const chat = received.get(known.id);
+            if (chat && !chat.preview && known.preview)
+              received.set(chat.id, { ...chat, preview: known.preview });
+          }
+          let chats = [...received.values()];
+          if (batch.updated.size && current.some(chat => batch.updated.has(chat.id))) {
             // A live sibling can change which chats qualify during a lookup.
             chats = [
-              ...current.filter(chat => batch.updated.has(chat.id) || !chats.some(row => row.id === chat.id)),
+              ...current.filter(chat => batch.updated.has(chat.id) || !received.has(chat.id)),
               ...chats.filter(chat => !batch.updated.has(chat.id)),
             ];
           }
