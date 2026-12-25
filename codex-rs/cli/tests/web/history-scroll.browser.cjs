@@ -565,7 +565,19 @@ async function verifyAnswerNavigation(browser) {
     await page.goto(origin + "/?thread=" + threadId + "#token=test");
     const history = page.locator("#history");
     await history.locator('[data-item-id="final"]').waitFor();
+    const copy = history.locator('[data-item-id="final"] .message-copy');
+    const iconVisible = () => copy.locator(".icon").evaluate(icon =>
+      icon.checkVisibility({ opacityProperty: true, visibilityProperty: true }));
+    await page.mouse.move(0, 0);
+    const hoverActions = await page.evaluate(() => matchMedia("(hover: hover) and (pointer: fine)").matches);
+    assert.equal(await iconVisible(), !hoverActions);
+    await copy.hover();
+    assert(await iconVisible());
+    await copy.focus();
+    await page.mouse.move(0, 0);
+    assert(await iconVisible());
     await history.focus();
+    assert.equal(await iconVisible(), !hoverActions);
     for (const [key, id] of [["k", "final"], ["k", "partial"], ["k", "legacy"], ["j", "partial"]]) {
       await page.keyboard.press("Alt+" + key);
       await history.locator(`.message[data-item-id="${id}"]:focus`).waitFor();
