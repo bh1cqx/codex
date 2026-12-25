@@ -488,6 +488,65 @@ async fn initializing_tab_rechecks_once_and_catalog_refresh_keeps_its_vote() -> 
     Ok(())
 }
 
+#[test]
+fn writer_watches_require_the_current_native_conflict() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let mut tab = BrowserTab {
+        home: Some(dir.path().into()),
+        received_message: true,
+        ..Default::default()
+    };
+    let thread = ThreadId::new();
+    let watch = |tab: &mut BrowserTab, id: ThreadId| {
+        client_message(
+            &json!({"method":"web/session/watchWriter","params":{"threadId":id}}).to_string(),
+            tab,
+            "/test",
+        )
+        .expect("valid notification")
+    };
+    assert!(watch(&mut tab, thread).is_none());
+    assert!(!forward_daemon(
+        &json!({"method":"web/session/writerReleased","params":{"threadId":thread}}).to_string(),
+        &mut tab
+    ));
+    for (n, message) in [
+        "Other error".to_string(),
+        format!("thread {thread} already has an active writer"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        client_message(
+            &json!({"id":n,"method":"thread/resume","params":{"threadId":thread}}).to_string(),
+            &mut tab,
+            "/test",
+        )
+        .unwrap();
+        assert!(forward_daemon(
+            &json!({"id":n,"error":{"code":-32600,"message":message}}).to_string(),
+            &mut tab
+        ));
+        let result = watch(&mut tab, thread);
+        if n == 0 {
+            assert!(result.is_none());
+        } else {
+            let Some(BrowserRequest::WatchWriter(id, path)) = result else {
+                panic!("expected writer watch")
+            };
+            assert_eq!(id, thread);
+            assert_eq!(
+                path,
+                codex_rollout::WriterLockCoordinator::new(dir.path()).lock_path(thread)
+            );
+        }
+    }
+    assert!(watch(&mut tab, ThreadId::new()).is_none());
+    tab.invalidate_selection();
+    assert!(watch(&mut tab, thread).is_none());
+    Ok(())
+}
+
 #[tokio::test]
 async fn browser_assets_report_the_same_revision_in_each_window() -> anyhow::Result<()> {
     let css = static_asset("/style.css".parse()?, HeaderMap::new()).await;
