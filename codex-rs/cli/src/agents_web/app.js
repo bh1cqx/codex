@@ -1387,8 +1387,20 @@ function openThread(id, push = true, side = null, turn = null, direct = false) {
     schedule();
     return Promise.resolve();
   }
-  if (!side || state?.mainId !== id || state.selectedId === side)
-    return client.openThread(id, side, direct).catch(reportRouteError);
+  if (!side || state?.mainId !== id || state.selectedId === side) {
+    // Paint an explicitly opened catalog session as soon as its snapshot is ready.
+    const visit = linkActivation;
+    const opening = client.openThread(id, side, direct);
+    if (!id || !push || side || direct || turn || sessionWindow)
+      return opening.catch(reportRouteError);
+    return opening.then(() => {
+      if (frame && visit === linkActivation && state.selectedId === id && state.thread?.id === id &&
+          !state.loadingThread && !draftScope.pending && !accountResetting && !document.hidden) {
+        cancelAnimationFrame(frame);
+        render();
+      }
+    }).catch(reportRouteError);
+  }
 
   // Browser history can name the destination while its side membership is still being verified.
   const visit = linkActivation, previous = state.selectedId, account = state.catalogAccount;
