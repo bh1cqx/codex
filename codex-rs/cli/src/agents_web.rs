@@ -644,7 +644,7 @@ static ASSET_MANIFEST: LazyLock<AssetManifest> = LazyLock::new(|| {
         if path.ends_with(".js") {
             // An open tab can request its first finder, viewer or terminal after a gateway restart.
             let target = match path {
-                "/file-preview.js" | "/session-finder.js" => path,
+                "/directory-picker.js" | "/file-preview.js" | "/session-finder.js" => path,
                 "/workspace-terminal.js" => "/assets/workspace-terminal.js",
                 "/xterm.js" | "/xterm-fit.js" | "/xterm-search.js" => path,
                 _ => &url,
@@ -760,6 +760,7 @@ static HTML_ASSETS: LazyLock<[StaticAsset; 4]> = LazyLock::new(|| {
             !matches!(
                 *path,
                 "/app.js"
+                    | "/directory-picker.js"
                     | "/file-preview.js"
                     | "/session-finder.js"
                     | "/diff-panel.js"
