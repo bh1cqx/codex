@@ -5448,6 +5448,7 @@ const {
     pill(thread, previous, catalogStatus(thread), match),
   sessionGroup: (thread) => statusGroup(catalogStatus(thread)[0]),
   isActiveSession: thread => ["working", "approval", "input"].includes(status(thread)[0]),
+  activeOperation: thread => catalogOperation(thread, status(thread)[0]),
   recentSideTitle,
   statusText: catalogStatusText,
   failureReason: catalogFailureReason,
@@ -6375,7 +6376,7 @@ function reconcile(container, entries) {
 }
 // Reuse rendered operation ages until their minute or hour changes.
 let catalogOperationsFrom = -Infinity, catalogOperationsUntil = Infinity;
-function catalogOperation(thread, status, selectedTool) {
+function catalogOperation(thread, status) {
   if (status !== "working" || state.connection !== "connected") return null;
   let turn = thread.latestTurn,
     text =
@@ -6383,6 +6384,7 @@ function catalogOperation(thread, status, selectedTool) {
       thread.currentOperation?.label;
   if (state.thread?.id === thread.id) {
     turn = state.turns.findLast((t) => t.id === state.activeTurnId);
+    const selectedTool = client.latestExecutingTool(turn);
     if (selectedTool) text = catalogOperationLabel(selectedTool);
     else if (thread.currentOperation?.turnId !== turn?.id) text = null;
   }
@@ -8815,13 +8817,8 @@ function renderCatalog(calendarChanged = false) {
   const selectedRuntime = state.thread ? status(state.thread) : null;
   const selectedStatus = selectedRuntime?.[0];
   const selectedTiming = filter === "attention" && pendingDecisionTime(state.thread, state);
-  const active =
-    state.activeTurnId &&
-    state.turns.findLast((turn) => turn.id === state.activeTurnId);
-  const selectedTool =
-    active && selectedStatus === "working" ? client.latestExecutingTool(active) : null;
   const selectedOperation = state.thread
-    ? catalogOperation(client.catalogSessionById(state.thread.id) ?? state.thread, selectedStatus, selectedTool)
+    ? catalogOperation(client.catalogSessionById(state.thread.id) ?? state.thread, selectedStatus)
     : null;
   const catalogShown = catalogIsShown();
   const agentRevision = state.thread && (catalogShown || $("navigator").open)
