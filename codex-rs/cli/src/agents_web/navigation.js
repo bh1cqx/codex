@@ -3387,6 +3387,9 @@ export function installNavigator(options) {
     catalogQuery.dispatchEvent(new Event("input", { bubbles: true }));
   }
   byId("clear-search").onclick = clearCatalogQuery;
+  const catalogControls = ".group-toggle, .session-entry:not([hidden]) .session-row, " +
+    ".session-entry:not([hidden]) > .catalog-side-chats button:enabled";
+  let catalogKeyRows;
   byId("catalog").addEventListener("keydown", (event) => {
     if (
       event.defaultPrevented ||
@@ -3441,7 +3444,6 @@ export function installNavigator(options) {
       return;
     if (fromQuery && (paging || event.key === "End")) return;
     const list = byId("session-list");
-    const sessions = ".session-entry:not([hidden]) .session-row";
     const queryControl = catalogQueryTargetsSessions() ? ".session-row" : "[data-query-result]";
     const queryResult = `${queryControl}:enabled:not([hidden] *, [inert] *)`;
     const foldedGroups = '.group-toggle[aria-expanded="false"]';
@@ -3491,11 +3493,9 @@ export function installNavigator(options) {
       else if (!lookup.hidden && !drafts) lookup.click();
       return;
     }
-    let rows = [
-      ...list.querySelectorAll(
-        fromQuery ? queryResult : `.group-toggle, ${sessions}, .session-entry:not([hidden]) > .catalog-side-chats button:enabled`,
-      ),
-    ];
+    let rows = fromQuery
+      ? [...list.querySelectorAll(queryResult)]
+      : (catalogKeyRows ??= [...list.querySelectorAll(catalogControls)]);
     if (fromQuery && !rows.length) {
       const query = event.target.value.trim();
       if (!exactSessionId(query) && !pastedSessionLink(query))
@@ -3536,6 +3536,7 @@ export function installNavigator(options) {
     rows[target].focus();
   });
   return {
+    clearCatalogKeyRows() { catalogKeyRows = undefined; },
     refreshFinderDates: () => finder?.refreshFinderDates(),
     checkSearchOwner(...args) {
       if (opening && dialog.open && !opening.current()) dialog.close();
