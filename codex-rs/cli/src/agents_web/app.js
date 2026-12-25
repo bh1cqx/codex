@@ -23126,8 +23126,9 @@ function editQueuedMessage(threadId, item) {
   save.type = "submit";
   let saving = false,
     confirmed = false,
-    rejected = false;
-  const sync = () => {
+    rejected = false,
+    lastPresent;
+  const sync = (editorChanged = false) => {
     if (!edit.current()) {
       close();
       if (saving && !confirmed && state.connection !== "connected")
@@ -23139,6 +23140,8 @@ function editQueuedMessage(threadId, item) {
       return;
     }
     const present = edit.present();
+    if (!editorChanged && present === lastPresent) return;
+    lastPresent = present;
     for (const field of fields) field.readOnly = saving || rejected || !present;
     if (!saving && !rejected && !present) {
       status.textContent =
@@ -23152,13 +23155,13 @@ function editQueuedMessage(threadId, item) {
       (!retainedContent && !fields.some((f) => f.value.trim())) ||
       fields.every((f, i) => f.value === edit.original[i]);
   };
-  for (const field of fields) field.oninput = sync;
+  for (const field of fields) field.oninput = () => sync(true);
   $("dialog-form").onsubmit = async (event) => {
     event.preventDefault();
-    sync();
+    sync(true);
     if (save.disabled || !edit.current()) return;
     saving = true;
-    sync();
+    sync(true);
     try {
       await edit.save(
         fields.map((field) => field.value),
@@ -23180,6 +23183,7 @@ function editQueuedMessage(threadId, item) {
       rejected = true;
       status.textContent = error.message;
       status.hidden = false;
+      sync(true);
     } finally {
       saving = false;
     }
