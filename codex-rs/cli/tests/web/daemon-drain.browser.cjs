@@ -92,6 +92,18 @@ async function check(browser, popout) {
         await expect(options.filter({hasText:title})).toHaveCount(1);
       await expect(options.filter({hasText:approval.name})).toContainText("Approval");
       await expect(options.filter({hasText:side.name})).toContainText("Side chat · Observations");
+      const running = options.filter({hasText:working.name});
+      const turnId = "turn-with-tool";
+      const item = {type:"commandExecution",id:"check",command:"cargo test",status:"inProgress"};
+      const emit = (method, params) => socket.send(JSON.stringify({method,params:{threadId:working.id,...params}}));
+      await running.focus();
+      emit("turn/started", {turn:{id:turnId,status:"inProgress",items:[]}});
+      emit("item/started", {turnId,item});
+      await expect(running).toContainText("Running tests");
+      await expect(running).toBeFocused();
+      emit("item/completed", {turnId,item:{...item,status:"completed",exitCode:0}});
+      await expect(running).not.toContainText("Running tests");
+      await expect(running).toBeFocused();
       await dialog.locator("#navigator-search").fill(side.name);
       await expect(options).toHaveCount(1);
       socket.send(JSON.stringify({method:"thread/status/changed", params:{threadId:side.id,status:{type:"idle"}}}));
