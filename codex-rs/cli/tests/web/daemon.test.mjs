@@ -14845,6 +14845,40 @@ test("a read-only parent opens only a currently verified saved side", async t =>
   assert(!messages.some(q => q.method === "web/sideConversation/open"));
 });
 
+test("a read-only attached side can open a verified sibling", async t => {
+  const sibling = "00000000-0000-4000-8000-000000000104";
+  const fallback = sideResponses();
+  let verifiedParent = otherMain;
+  const { client, peer } = await fixture(t, (p, q) => {
+    if (q.method === "initialize") p.respond(q, {userAgent: "codex/0.181.0", webSideResume: true, webSideLinkOpen: true});
+    else if (q.method === "web/sideConversation/resume") {
+      assert.equal(q.params.sideThreadId, sideChild);
+      p.notify("web/sideConversation/attaching", {requestId:q.id, threadId:sideParent, sideThreadId:sideChild});
+      p.receive({id:q.id, error:{code:-32600, message:`thread ${sideChild} already has an active writer`}});
+    } else if (q.method === "thread/turns/list" && q.params.threadId === sideChild) p.respond(q, page());
+    else if (q.method === "web/catalog/linkedSide") {
+      assert.deepEqual(q.params, {threadId:sideParent, sideThreadId:sibling, forOpen:true});
+      p.respond(q, {side:{id:sibling, attachedToThreadId:verifiedParent}});
+    } else if (q.method === "thread/resume" && q.params.threadId === sibling)
+      p.respond(q, {thread:row(sibling, 3, {attachedToThreadId:sideParent, canAcceptDirectInput:true}), initialTurnsPage:page()});
+    else return fallback(p, q);
+    return true;
+  });
+  await client.openThread(sideParent);
+  await client.openSideChat(sideChild);
+  assert.equal(client.state.thread.canAcceptDirectInput, false);
+  const start = peer.messages.length;
+  await assert.rejects(client.openSideChat(sibling), /unavailable/);
+  assert.equal(client.state.selectedId, sideChild);
+  verifiedParent = sideParent;
+  await client.openSideChat(sibling);
+  assert.equal(client.state.mainId, sideParent);
+  assert.equal(client.state.thread.id, sibling);
+  assert.equal(client.state.thread.canAcceptDirectInput, true);
+  assert.deepEqual(peer.messages.slice(start).filter(q => q.method === "thread/resume").map(q => q.params.threadId), [sibling]);
+  assert(!peer.messages.slice(start).some(q => q.method === "web/sideConversation/open"));
+});
+
 test("an outstanding saved-side lookup cannot open a new selection", async t => {
   let verify;
   const fallback = sideResponses();
