@@ -229,7 +229,9 @@ async function verify(browser, phone) {
       await actions(
         page.locator('#session-activity [data-scope=\"attention\"]'),
       );
-      await actions(page.locator("#open-inbox-from-switcher"));
+      const openInbox = page.locator("#open-inbox-from-switcher");
+      await openInbox.waitFor({ state: "visible" });
+      await actions(openInbox);
       await button(inside, "Check older sessions").waitFor();
       await actions(button(inside, "Check older sessions"));
       await button(inside, "Check again").waitFor();
