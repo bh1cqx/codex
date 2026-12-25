@@ -506,6 +506,7 @@ async fn execute_inner(
                             )),
                             params: ThreadTurnsListParams {
                                 thread_id: arguments.thread_id.clone(),
+                                defer_tool_output: false,
                                 defer_images: false,
                                 omit_audio_data: false,
                                 omit_errors: false,
@@ -779,6 +780,7 @@ async fn execute_inner(
                         request_id: RequestId::String(format!("tui-dynamic-{}", Uuid::new_v4())),
                         params: ThreadTurnsListParams {
                             thread_id: thread_id.clone(),
+                            defer_tool_output: false,
                             defer_images: false,
                             omit_audio_data: false,
                             omit_errors: false,
@@ -1057,6 +1059,7 @@ async fn execute_inner(
                                     )),
                                     params: ThreadTurnsListParams {
                                         thread_id: thread.id.clone(),
+                                        defer_tool_output: false,
                                         defer_images: false,
                                         omit_audio_data: false,
                                         omit_errors: false,

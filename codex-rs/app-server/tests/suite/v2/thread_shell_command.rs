@@ -143,6 +143,7 @@ async fn thread_shell_command_history_responses_exclude_persisted_command_execut
             request_id,
             params: ThreadTurnsListParams {
                 thread_id: thread.id.clone(),
+                defer_tool_output: false,
                 defer_images: false,
                 omit_audio_data: false,
                 omit_errors: false,

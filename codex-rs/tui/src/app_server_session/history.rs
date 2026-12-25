@@ -923,6 +923,7 @@ impl AppServerSession {
                     request_id,
                     params: ThreadTurnsListParams {
                         thread_id: thread_id.to_string(),
+                        defer_tool_output: false,
                         defer_images: false,
                         omit_audio_data: false,
                         omit_errors,

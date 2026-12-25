@@ -404,6 +404,7 @@ pub(super) async fn full_turn_page(
                     limit: Some(limit),
                     sort_direction: Some(direction),
                     items_view: Some(TurnItemsView::Full),
+                    defer_tool_output: false,
                     defer_images: *compact,
                     omit_audio_data: *compact,
                     omit_errors: false,

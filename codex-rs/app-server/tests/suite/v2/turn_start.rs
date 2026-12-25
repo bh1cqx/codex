@@ -946,6 +946,7 @@ async fn each_scheduled_run_has_its_own_prompt_after_restart(view: TurnItemsView
     let page_id = mcp
         .send_thread_turns_list_request(ThreadTurnsListParams {
             thread_id: thread.id,
+            defer_tool_output: false,
             defer_images: false,
             omit_audio_data: false,
             omit_errors: false,
@@ -3800,6 +3801,7 @@ async fn run_turn_start_exec_approval_rejection_v2(
     let page_id = mcp
         .send_thread_turns_list_request(ThreadTurnsListParams {
             thread_id: thread.id,
+            defer_tool_output: false,
             defer_images: false,
             omit_audio_data: false,
             omit_errors: false,
