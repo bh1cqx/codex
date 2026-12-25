@@ -81,6 +81,17 @@ async function verify(browser, mode) {
     assert.deepEqual(await early.evaluateAll(nodes => nodes.map(n => n.dataset.threadId)), [ids[1], ids[0]]);
     const firstButton = early.first();
     assert.equal(await firstButton.innerText(), "Pinned");
+    if (mode === "press handoff") {
+      const bounds = await early.last().boundingBox();
+      await page.mouse.move(bounds.x + 8, bounds.y + 8);
+      await page.mouse.down();
+      releaseApp();
+      await expect(page.locator(`#session-entry-${ids[0]} .session-row`)).toBeVisible();
+      await page.mouse.up();
+      await expect.poll(() => resumed).toEqual([ids[0]]);
+      assert.equal(new URL(page.url()).searchParams.get("thread"), ids[0]);
+      return;
+    }
     if (mode === "focus") await firstButton.focus();
     if (mode === "long") assert.equal(await early.last().innerText(), "x".repeat(238) + "…");
     if (mode === "fallback") {
@@ -274,7 +285,7 @@ async function adoptPushedPages(browser, { early, click, losePins, changeAccount
 (async () => {
   const browser = await (process.argv.includes("--webkit") ? webkit : chromium).launch();
   try {
-    for (const mode of ["focus", "account", "activate", "combined", "slow module", "unavailable", "legacy", "back before opening", "logout before opening", "long", "fallback"]) await verify(browser, mode);
+    for (const mode of ["press handoff", "focus", "account", "activate", "combined", "slow module", "unavailable", "legacy", "back before opening", "logout before opening", "long", "fallback"]) await verify(browser, mode);
     for (const early of [true, false]) {
       await adoptPushedPages(browser, { early });
       await adoptPushedPages(browser, { early, click: true });

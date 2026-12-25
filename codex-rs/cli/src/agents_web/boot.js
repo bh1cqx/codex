@@ -153,6 +153,40 @@ const ccxBoot = (() => {
       params: { threadId: direct, preview: wantsPreview, ...(resumeHere && { resumeId: handshake.resumeId }) } }));
   }
   let recentRows, pinnedRows, catalogFocus, titleGraphemes, catalogFrame;
+  let rowPress, openCatalogRow;
+  function clearRowPress() {
+    rowPress?.abort();
+    rowPress = null;
+  }
+  function pressRow(event, button) {
+    clearRowPress();
+    if (!event.isPrimary || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+    const press = rowPress = new AbortController();
+    const options = { capture: true, signal: press.signal };
+    const rect = button.getBoundingClientRect(), pointer = event.pointerId, catalogSocket = pending;
+    const cancel = () => { if (rowPress === press) clearRowPress(); };
+    document.addEventListener("pointerdown", cancel, options);
+    document.addEventListener("pointercancel", cancel, options);
+    document.addEventListener("visibilitychange", cancel, options);
+    document.addEventListener("scroll", cancel, options);
+    document.addEventListener("input", cancel, options);
+    window.navigation?.addEventListener("currententrychange", () => { if (!sameVisit()) cancel(); }, options);
+    window.addEventListener("blur", cancel, { signal: press.signal });
+    catalogSocket.addEventListener("close", cancel, options);
+    const finish = up => {
+      if (up.pointerId !== pointer) return;
+      cancel();
+      if (button.isConnected || up.button !== 0 || up.metaKey || up.ctrlKey || up.shiftKey || up.altKey ||
+          document.hidden || !sameVisit() ||
+          catalogSocket.readyState !== WebSocket.OPEN || !document.getElementById("session-list").contains(up.target) ||
+          up.clientX < rect.left || up.clientX >= rect.right || up.clientY < rect.top || up.clientY >= rect.bottom) return;
+      const id = button.dataset.threadId;
+      const early = catalog && document.querySelector(`#session-list[data-boot-rows] [data-thread-id="${CSS.escape(id)}"]`);
+      if (early) early.click();
+      else openCatalogRow?.(id);
+    };
+    document.addEventListener("pointerup", finish, options);
+  }
   function catalogLabel(text) {
     const limit = 239;
     if (text.length <= limit + 1) return text;
@@ -215,6 +249,7 @@ const ccxBoot = (() => {
           row.name || row.preview?.trim() || row.agentNickname || "Untitled session"
         );
         button.append(title);
+        button.onpointerdown = event => pressRow(event, button);
         button.onclick = () => {
           if (!button.isConnected || button.closest("[data-boot-rows]") !== list) return;
           if (!catalog || !sameVisit() || document.hidden || pending?.readyState !== WebSocket.OPEN) return discard();
@@ -262,6 +297,7 @@ const ccxBoot = (() => {
       let msg;
       try { msg = JSON.parse(data); } catch { return discard(); }
       if (handshake.catalogNotice(msg.method ?? "")) {
+        clearRowPress();
         hideCatalog();
         clearPreview();
         catalog = null;
@@ -370,6 +406,7 @@ const ccxBoot = (() => {
     const peer = pending;
     hideCatalog();
     catalogFocus = null;
+    clearRowPress();
     stopBuffering();
     peer?.close();
   }
@@ -394,6 +431,7 @@ const ccxBoot = (() => {
 
   return {
     route: () => location.search === initialSearch ? initialRoute : route(), connect, canConnect, discard,
+    handleCatalogPress(open) { openCatalogRow = open; },
     handshake, catalogLabel,
     finishPreview() { if (!pending && previewShown) clearPreview(); },
     restoreCatalogFocus(ready) {
