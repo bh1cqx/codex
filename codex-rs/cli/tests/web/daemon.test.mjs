@@ -6001,6 +6001,35 @@ test("catalog previews follow the viewport and finish offscreen discovery on ref
   assert.equal(q.peak, 3);
 });
 
+test("pending previews follow moved rows and discard removed or superseded versions", async t => {
+  const [removed, revised, moved] = [3, 2, 1].map(n => projectRow(n, n, { historyMode: "legacy" }));
+  let listed = [removed, revised, moved];
+  const reads = [];
+  const { client, peer } = await fixture(t, (p, q) => {
+    if (q.method === "thread/list")
+      p.respond(q, page(q.params.sectionId || q.params.sourceKinds.length ? [] : listed));
+    else if (q.method === "thread/turns/list") reads.push(q);
+    else return;
+    return true;
+  });
+  await until(() => reads.length === 3);
+  listed = [{ ...revised, recencyAt: 4 }, moved];
+  await client.refresh();
+  peer.notify("thread/name/updated", { threadId: moved.id, threadName: "Renamed" });
+
+  const reply = (request, text) => peer.respond(request, page([turn("saved", [assistant("reply", text)])]));
+  for (const request of reads.splice(0)) reply(request, request.params.threadId);
+  await until(() => reads.length === 1);
+  assert.equal(reads[0].params.threadId, revised.id);
+  assert.deepEqual(client.state.threads.map(row => [row.id, row.lastMessage]), [
+    [revised.id, undefined], [moved.id, moved.id],
+  ]);
+  assert.equal(client.state.threads[1].name, "Renamed");
+  reply(reads[0], "Updated reply");
+  await until(() => !client.catalogPreviewsPending);
+  assert.equal(client.state.threads[0].lastMessage, "Updated reply");
+});
+
 test("open child previews share workers with visible rows and revalidate after an account change", async t => {
   const parent = projectRow(11);
   const child = (n, owner = parent.id) => projectRow(n, n, {
