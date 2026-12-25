@@ -11,7 +11,8 @@ async function verify(browser, mode) {
   const accountChange = mode === "account";
   const page = await browser.newPage();
   let releaseApp, gotReads, peer, generation = 0, initialized = 0, opening;
-  const activate = ["activate", "legacy", "back before opening", "logout before opening"].includes(mode);
+  const combined = ["combined", "unavailable", "slow module"].includes(mode);
+  const activate = combined || ["activate", "legacy", "back before opening", "logout before opening"].includes(mode);
   const held = new Promise(resolve => { releaseApp = resolve; });
   const reads = new Promise(resolve => { gotReads = resolve; });
   const first = new Set(), fresh = new Set(), resumed = [];
@@ -24,12 +25,26 @@ async function verify(browser, mode) {
       const reply = result => peer.send(JSON.stringify({ id, result }));
       if (method === "initialize") {
         initialized++;
-        reply({ userAgent: "codex/0.181.0", webCatalogBoot: true, webSavedOpening: true, webBootResume: mode !== "legacy" });
+        reply({ userAgent: "codex/0.181.0", webCatalogBoot: true, webSavedOpening: true, webBootResume: mode !== "legacy", webSavedOpeningResume: combined });
         return true;
       }
       if (method === "web/session/opening" && id === "web-boot-opening") {
         assert.equal(params.threadId, ids[1]);
-        opening = () => msg.peer.send(JSON.stringify({ id, result: { threadId: ids[1], message: "Pinned reply" } }));
+        assert.equal(params.preview, true);
+        assert.equal(params.resumeId, combined ? "web-boot-resume" : undefined);
+        opening = () => {
+          if (mode === "unavailable") {
+            msg.peer.send(JSON.stringify({ id, error: { code: -32000, message: "Session unavailable" } }));
+            return;
+          }
+          reply({ threadId: ids[1], message: "Pinned reply" });
+          if (combined) {
+            resumed.push(params.threadId);
+            const thread = { id: params.threadId, name: "Pinned", cwd: "/work", status: { type: "idle" },
+              historyMode: "paginated", canAcceptDirectInput: true };
+            msg.peer.send(JSON.stringify({ id: params.resumeId, result: { thread, initialTurnsPage: empty } }));
+          }
+        };
         if (mode === "activate") opening();
         return true;
       }
@@ -77,7 +92,21 @@ async function verify(browser, mode) {
       await firstButton.press("Enter");
       assert.equal(new URL(page.url()).searchParams.get("thread"), ids[1]);
       assert.equal(await early.count(), 0);
-      if (mode === "activate") {
+      if (combined) {
+        await expect.poll(() => Boolean(opening)).toBe(true);
+        await expect(page.locator("#conversation-empty")).toHaveText("Opening conversation…");
+        await expect(page.locator("#message")).toBeDisabled();
+        assert.deepEqual(resumed, []);
+        if (mode === "slow module") {
+          opening();
+          await expect(page.locator("#opening-message")).toHaveText("Pinned reply");
+          await expect(page.locator("#message")).toBeDisabled();
+        } else {
+          releaseApp();
+          await expect(page.locator("#connection")).toHaveAttribute("data-state", "connected");
+          opening();
+        }
+      } else if (mode === "activate") {
         await expect.poll(() => resumed).toEqual([ids[1]]);
         await expect(page.locator("#opening-message")).toHaveText("Pinned reply");
       } else if (mode === "legacy") {
@@ -100,7 +129,7 @@ async function verify(browser, mode) {
       await stale.dispose();
     }
     releaseApp();
-    if (mode === "back before opening" || mode === "logout before opening") {
+    if (mode === "back before opening" || mode === "logout before opening" || mode === "unavailable") {
       if (mode === "back before opening")
         await page.locator("#session-list:not([data-boot-rows]) .session-row").first().waitFor();
       else
@@ -173,7 +202,7 @@ async function adoptPushedPages(browser) {
 (async () => {
   const browser = await (process.argv.includes("--webkit") ? webkit : chromium).launch();
   try {
-    for (const mode of ["focus", "account", "activate", "legacy", "back before opening", "logout before opening", "long", "fallback"]) await verify(browser, mode);
+    for (const mode of ["focus", "account", "activate", "combined", "slow module", "unavailable", "legacy", "back before opening", "logout before opening", "long", "fallback"]) await verify(browser, mode);
     await adoptPushedPages(browser);
   } finally {
     await browser.close();
