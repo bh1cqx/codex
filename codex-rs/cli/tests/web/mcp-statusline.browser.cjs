@@ -17,6 +17,8 @@ async function verify(browser, touch) {
     model = [];
   let selected = null,
     hold = false,
+    displayName = "Initial model",
+    failNextList = false,
     release,
     peer;
   const click = (x) => (touch ? x.tap() : x.click());
@@ -106,8 +108,14 @@ async function verify(browser, touch) {
           initialTurnsPage: { data: [], nextCursor: null },
           model: "fixture",
           modelProvider: "local",
+          reasoningEffort: "low",
         });
-      else if (method === "web/statusLine/list")
+      else if (method === "model/list") {
+        if (failNextList) {
+          failNextList = false;
+          socket.send(JSON.stringify({ id, error: { code: -32603, message: "Try again" } }));
+        } else send({ data: [{ model: "fixture", displayName }], nextCursor: null });
+      } else if (method === "web/statusLine/list")
         send({
           providers: [{ id: provider, title: "Report footer", plugin: null }],
           selected,
@@ -175,6 +183,12 @@ async function verify(browser, touch) {
       "flex",
     );
     assert.deepEqual(writes, [{ threadId: one, provider }]);
+    const footerModel = () => reads.at(-1)?.snapshot.thread.model.display_name;
+    await expect.poll(footerModel).toBe("Initial model");
+    failNextList = true;
+    displayName = "Updated model";
+    peer.send(JSON.stringify({ method: "model/list/changed", params: { modelProvider: "local" } }));
+    await expect.poll(footerModel).toBe("Updated model");
     hold = true;
     await expect.poll(() => Boolean(release)).toBe(true);
     if (touch) await click(page.locator("#switch-session"));
