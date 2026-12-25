@@ -3455,7 +3455,13 @@ fn can_pause_before_response_output(event: &ResponseEvent) -> bool {
         | ResponseEvent::ModelVerifications(_)
         | ResponseEvent::RateLimits(_)
         | ResponseEvent::ModelEtag(_)
-        | ResponseEvent::ModelsEtag(_) => true,
+        | ResponseEvent::ModelsEtag(_)
+        | ResponseEvent::ReasoningSummaryPartAdded { .. } => true,
+        ResponseEvent::OutputTextDelta(delta)
+        | ResponseEvent::ToolCallInputDelta { delta, .. }
+        | ResponseEvent::ReasoningSummaryDelta { delta, .. }
+        | ResponseEvent::ReasoningContentDelta { delta, .. }
+        | ResponseEvent::ReasoningSummaryDone { text: delta, .. } => delta.is_empty(),
         // Providers can announce an empty item well before sending the first token.
         ResponseEvent::OutputItemAdded(ResponseItem::Message {
             role,
@@ -3487,6 +3493,13 @@ fn can_pause_before_response_output(event: &ResponseEvent) -> bool {
             internal_chat_message_metadata_passthrough: None,
             ..
         }) => arguments.is_empty(),
+        ResponseEvent::OutputItemAdded(ResponseItem::CustomToolCall {
+            input,
+            status,
+            encrypted_content: None,
+            internal_chat_message_metadata_passthrough: None,
+            ..
+        }) => input.is_empty() && matches!(status.as_deref(), None | Some("in_progress")),
         _ => false,
     }
 }

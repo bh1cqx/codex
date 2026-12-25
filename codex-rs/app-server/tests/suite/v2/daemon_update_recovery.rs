@@ -1103,6 +1103,10 @@ async fn wait_for_path(path: &Path) -> Result<()> {
 #[test_case::test_case(None; "response created")]
 #[test_case::test_case(Some(core_test_support::responses::ev_message_item_added("empty", "")); "empty assistant item")]
 #[test_case::test_case(Some(core_test_support::responses::ev_reasoning_item_added("empty", &[])); "empty reasoning item")]
+#[test_case::test_case(Some(json!({"type":"response.output_item.added","item":{
+    "type":"custom_tool_call","name":"apply_patch","call_id":"uncommitted","input":""
+}})); "empty custom tool input")]
+#[test_case::test_case(Some(core_test_support::responses::ev_reasoning_summary_text_delta("")); "empty summary delta")]
 #[tokio::test]
 async fn managed_restart_recovers_a_turn_waiting_for_model_output(
     item: Option<serde_json::Value>,
@@ -1111,7 +1115,9 @@ async fn managed_restart_recovers_a_turn_waiting_for_model_output(
 
     let home = TempDir::new()?;
     let (_release, gate) = oneshot::channel();
-    let expect_item_start = item.is_some();
+    let expect_item_start = item
+        .as_ref()
+        .is_some_and(|event| event["item"]["id"] == "empty");
     let mut events = vec![responses::ev_response_created("waiting")];
     events.extend(item);
     let (mock, _) = start_streaming_sse_server(vec![
@@ -1196,6 +1202,41 @@ async fn managed_restart_recovers_a_turn_waiting_for_model_output(
         }
     })
     .await??;
+    request_shutdown(&successor, &socket).await?;
+    wait_success(&mut successor).await?;
+    assert_eq!(mock.requests().await.len(), 2);
+    Ok(())
+}
+
+#[tokio::test]
+async fn managed_restart_pauses_during_local_reconnect_backoff() -> Result<()> {
+    use core_test_support::responses;
+
+    let home = TempDir::new()?;
+    let (mock, mut finished) = start_streaming_sse_server(vec![
+        vec![StreamingSseChunk {
+            gate: None,
+            body: responses::sse(vec![responses::ev_response_created("closed")]),
+        }],
+        vec![stream_chunk(None, "Finished after restart")?],
+    ])
+    .await;
+    create_config_toml(home.path(), mock.uri(), "never")?;
+    let socket = home.path().join("control/server.sock");
+    let mut server = spawn_server(home.path(), &socket)?;
+    let mut client = connect_default_daemon_client(&socket).await?;
+    let thread = start_thread(&mut client, 2, json!({})).await?.thread;
+    start_turn(&mut client, 3, &thread.id).await?;
+    finished.remove(0).await?;
+    // Let the sampler enter its five-second reconnect delay after the provider closes.
+    sleep(Duration::from_millis(100)).await;
+    request_restart(&server, &socket).await?;
+    timeout(Duration::from_secs(3), wait_success(&mut server)).await??;
+    assert_eq!(mock.requests().await.len(), 1);
+    drop(client);
+    let mut successor = spawn_server(home.path(), &socket)?;
+    wait_for_requests(&mock, 2).await?;
+    finished.remove(0).await?;
     request_shutdown(&successor, &socket).await?;
     wait_success(&mut successor).await?;
     assert_eq!(mock.requests().await.len(), 2);
