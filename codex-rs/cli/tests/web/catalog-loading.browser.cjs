@@ -156,8 +156,27 @@ async function verify(browser, width) {
     assert.equal(await selected.getAttribute("aria-pressed"), "true");
     assert.deepEqual(catalogLimits.slice(limitsBeforeMore), [50, 50]);
 
-    await activate();
     const catalog = page.locator("#catalog");
+    await more.scrollIntoViewIfNeeded();
+    const hit = await more.boundingBox();
+    const x = hit.x + hit.width / 2, y = hit.y + hit.height / 2;
+    await page.mouse.move(x, y);
+    await page.mouse.down();
+    await page.mouse.move(hit.x - 4, y);
+    await page.mouse.up();
+    assert.equal(catalogLimits.length, limitsBeforeMore + 2);
+    await page.mouse.move(x, y);
+    await page.mouse.down();
+    const spacer = await page.locator("#session-list").evaluateHandle(list => {
+      const block = document.createElement("li");
+      block.style.height = "180px";
+      list.append(block);
+      return block;
+    });
+    assert(await page.evaluate(([x,y]) => document.elementFromPoint(x,y)?.id !== "more-sessions", [x,y]));
+    await page.mouse.up();
+    await spacer.evaluate(block => block.remove());
+    await spacer.dispose();
     await catalog.dispatchEvent(width === 320 ? "touchmove" : "wheel");
     await catalog.evaluate((el) => {
       el.scrollTop = 0;
