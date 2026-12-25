@@ -1266,6 +1266,127 @@ async fn managed_restart_completes_wait_before_recovering_the_turn(
     Ok(())
 }
 
+#[tokio::test]
+async fn managed_restart_interrupts_a_v1_wait_without_claiming_a_child_result() -> Result<()> {
+    use core_test_support::responses;
+
+    let home = TempDir::new()?;
+    let mock = responses::start_sse_server().await;
+    let requests = responses::mount_response_handler(&mock, |req| {
+        let (item, delay) = if req.header("x-openai-subagent").is_some() {
+            (
+                responses::ev_assistant_message("child", "Child finished"),
+                Duration::from_secs(60),
+            )
+        } else if req.has_function_call("held-wait") {
+            (
+                responses::ev_assistant_message("parent", "Parent finished"),
+                Duration::ZERO,
+            )
+        } else if let Some(spawn) = req.function_call_output_text("spawn") {
+            let spawn: serde_json::Value = serde_json::from_str(&spawn).expect("spawn result");
+            (
+                responses::ev_function_call_with_namespace(
+                    "held-wait",
+                    "multi_agent_v1",
+                    "wait_agent",
+                    &json!({"targets":[spawn["agent_id"]],"timeout_ms":60000}).to_string(),
+                ),
+                Duration::ZERO,
+            )
+        } else {
+            (
+                responses::ev_function_call_with_namespace(
+                    "spawn",
+                    "multi_agent_v1",
+                    "spawn_agent",
+                    r#"{"message":"Wait for input"}"#,
+                ),
+                Duration::ZERO,
+            )
+        };
+        responses::sse_response(responses::sse(vec![
+            item,
+            responses::ev_completed("response"),
+        ]))
+        .set_delay(delay)
+    })
+    .await;
+    create_config_toml(home.path(), &mock.uri(), "never")?;
+    let config = home.path().join("config.toml");
+    let text = std::fs::read_to_string(&config)?;
+    std::fs::write(
+        config,
+        format!(
+            "{text}\n[features]\nmulti_agent = true\ncode_mode = false\ncode_mode_only = false\n"
+        ),
+    )?;
+
+    let socket = home.path().join("control/server.sock");
+    let mut server = spawn_server(home.path(), &socket)?;
+    let mut client = connect_default_daemon_client(&socket).await?;
+    let parent = start_thread(&mut client, 2, json!({"persistExtendedHistory":true}))
+        .await?
+        .thread;
+    start_turn(&mut client, 3, &parent.id).await?;
+    wait_for_item_start(&mut client, "held-wait").await?;
+    let spawn: serde_json::Value = serde_json::from_str(
+        &requests
+            .function_call_output_text("spawn")
+            .context("spawn output")?,
+    )?;
+    let child = spawn["agent_id"].as_str().context("child id")?;
+    let history = request(
+        &mut client,
+        4,
+        "thread/read",
+        json!({"threadId":child,"includeTurns":true}),
+    )
+    .await?;
+    let turn = history["thread"]["turns"][0]["id"]
+        .as_str()
+        .context("child turn")?;
+    request(
+        &mut client,
+        5,
+        "turn/interrupt",
+        json!({"threadId":child,"turnId":turn}),
+    )
+    .await?;
+    request_restart(&server, &socket).await?;
+    wait_success(&mut server).await?;
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(
+            &requests
+                .function_call_output_text("held-wait")
+                .context("wait result")?,
+        )?,
+        json!({"status":{}, "timed_out":false, "message":"Wait interrupted for a daemon restart."}),
+    );
+
+    let mut successor = spawn_server(home.path(), &socket)?;
+    let mut client = connect_default_daemon_client(&socket).await?;
+    let history = request(
+        &mut client,
+        2,
+        "thread/read",
+        json!({"threadId":parent.id,"includeTurns":true}),
+    )
+    .await?;
+    let wait = history["thread"]["turns"][0]["items"]
+        .as_array()
+        .context("parent items")?
+        .iter()
+        .find(|item| item["id"] == "held-wait")
+        .context("saved wait")?;
+    assert_eq!(wait["status"], "interrupted");
+    assert_eq!(wait["receiverThreadIds"], json!([child]));
+    assert_eq!(wait["agentsStates"], json!({}));
+    request_shutdown(&successor, &socket).await?;
+    wait_success(&mut successor).await?;
+    Ok(())
+}
+
 #[test_case::test_case(false; "final answer")]
 #[test_case::test_case(true; "user cancellation")]
 #[tokio::test]
