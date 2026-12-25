@@ -86,12 +86,25 @@ const ccxBoot = (() => {
     previewEvents?.abort();
     previewEvents = undefined;
   }
-  function watchPreview(message) {
+  function watchOpening(show, hide) {
     previewEvents = new AbortController();
     const { signal } = previewEvents;
-    function showPreview() {
+    function update() {
       if (!sameVisit() || pending?.readyState !== WebSocket.OPEN) return discard();
-      if (document.hidden) return hidePreview();
+      if (document.hidden) hide();
+      else show();
+    }
+    // The parser can reach interactive before the module finishes downloading.
+    if (document.readyState === "loading")
+      document.addEventListener("readystatechange", update, { once: true, signal });
+    document.addEventListener("visibilitychange", update, { signal });
+    window.navigation.addEventListener("currententrychange", update, { signal });
+    window.addEventListener("storage", update, { signal });
+    pending.addEventListener("close", discard, { signal });
+    update();
+  }
+  function watchPreview(message) {
+    watchOpening(() => {
       if (previewShown) return;
       const preview = document.getElementById("opening-message");
       if (!preview) return;
@@ -103,15 +116,69 @@ const ccxBoot = (() => {
       document.getElementById("workspace").classList.add("reading");
       document.getElementById("conversation").hidden = false;
       previewShown = true;
-    }
-    // The parser can reach interactive before the module finishes downloading.
-    if (document.readyState === "loading")
-      document.addEventListener("readystatechange", showPreview, { once: true, signal });
-    document.addEventListener("visibilitychange", showPreview, { signal });
-    window.navigation.addEventListener("currententrychange", showPreview, { signal });
-    window.addEventListener("storage", showPreview, { signal });
-    pending.addEventListener("close", discard, { signal });
-    showPreview();
+    }, hidePreview);
+  }
+  let recentRows, pinnedRows, catalogFocus;
+  function hideCatalog(restoreFocus = false) {
+    const list = document.getElementById("session-list");
+    if (!list?.hasAttribute("data-boot-rows")) return;
+    const focused = list.contains(document.activeElement);
+    catalogFocus = restoreFocus && focused ? document.activeElement.dataset.threadId : null;
+    list.replaceChildren();
+    list.removeAttribute("data-boot-rows");
+    document.getElementById("list-empty").hidden = false;
+    if (focused) document.getElementById("catalog-title").focus({ preventScroll: true });
+  }
+  function watchCatalog() {
+    // A reload or history traversal can restore filters, ordering, selection and scroll.
+    if (!window.navigation || performance.getEntriesByType("navigation")[0]?.type !== "navigate") return;
+    try {
+      if (window.navigation.activation?.navigationType === "replace" &&
+          sessionStorage.getItem("codex-web-catalog-view")) return;
+    } catch {}
+    watchOpening(() => {
+      const list = document.getElementById("session-list");
+      if (!list || list.childElementCount || document.getElementById("query").value ||
+          document.getElementById("grouping").value !== "recent") return;
+      const seen = new Set();
+      const rows = document.createDocumentFragment();
+      for (const row of [...pinnedRows, ...recentRows]) {
+        if (!row || typeof row.id !== "string" || !sessionIdPattern.test(row.id) ||
+            seen.has(row.id) || row.ephemeral || row.archived || row.attachedToThreadId ||
+            row.threadSource === "tui_side_chat" || row.parentThreadId || row.source?.subAgent) continue;
+        seen.add(row.id);
+        const entry = document.createElement("li");
+        entry.className = "session-entry";
+        const button = document.createElement("button");
+        button.type = "button";
+        button.className = "session-row";
+        button.dataset.threadId = row.id;
+        const title = document.createElement("bdi");
+        title.className = "row-title";
+        title.textContent = [row.name, row.preview, row.agentNickname].find(text =>
+          typeof text === "string" && text.trim()) || "Untitled session";
+        button.append(title);
+        button.onclick = () => {
+          if (catalog && sameVisit() && !document.hidden && pending?.readyState === WebSocket.OPEN) {
+            const url = new URL(location.href);
+            url.searchParams.set("thread", row.id);
+            history.pushState({}, "", url);
+          }
+          discard();
+        };
+        entry.append(button);
+        rows.append(entry);
+        if (seen.size === 25) break;
+      }
+      if (!rows.childElementCount) return;
+      list.setAttribute("data-boot-rows", "");
+      list.append(rows);
+      document.getElementById("list-empty").hidden = true;
+    }, hideCatalog);
+    if (!previewEvents) return;
+    const options = { signal: previewEvents.signal };
+    for (const event of ["input", "change"])
+      document.addEventListener(event, () => { hideCatalog(); clearPreview(); }, options);
   }
   function buffer({ data }) {
     // A stalled module download must not accumulate an open-ended broadcast stream.
@@ -121,8 +188,24 @@ const ccxBoot = (() => {
     }
     frames.push(data);
     // Refresh account, membership and order from the live connection after an intervening change.
-    if (catalog && data.includes('"method"') && handshake.catalogNotice(JSON.parse(data).method ?? "")) {
-      catalog = null;
+    if (catalog) {
+      let msg;
+      try { msg = JSON.parse(data); } catch { return discard(); }
+      if (handshake.catalogNotice(msg.method ?? "")) {
+        hideCatalog();
+        clearPreview();
+        catalog = null;
+      } else if (msg.id === catalog[0].id || msg.id === catalog[2].id) {
+        const pins = msg.id === catalog[2].id, page = msg.result;
+        if (!msg.error && Array.isArray(page?.data) &&
+            page.data.length <= (pins ? 100 : 26) &&
+            (!pins || (page.data.every(row => row?.section?.id === catalog[2].params.sectionId) &&
+              new Set(page.data.map(row => row.id)).size === page.data.length))) {
+          if (pins) pinnedRows = page.data;
+          else recentRows = page.data.slice(0, 25);
+          if (pinnedRows && recentRows && !previewEvents) watchCatalog();
+        }
+      }
     }
     if (!direct && !ordinaryCatalog) return;
     if (opening === undefined && catalog === undefined && data.includes(handshake.id)) {
@@ -185,6 +268,8 @@ const ccxBoot = (() => {
     }
   }
   function stopBuffering() {
+    hideCatalog(true);
+    recentRows = pinnedRows = undefined;
     clearPreview();
     pending?.removeEventListener("open", initialize);
     pending?.removeEventListener("message", buffer);
@@ -196,6 +281,8 @@ const ccxBoot = (() => {
   }
   function discard() {
     const peer = pending;
+    hideCatalog();
+    catalogFocus = null;
     stopBuffering();
     peer?.close();
   }
@@ -213,6 +300,13 @@ const ccxBoot = (() => {
   return {
     route: () => location.search === initialSearch ? initialRoute : route(), connect, canConnect, discard,
     handshake,
+    restoreCatalogFocus(ready) {
+      if (!catalogFocus || !ready) return;
+      const id = catalogFocus;
+      catalogFocus = null;
+      if (document.activeElement !== document.getElementById("catalog-title")) return;
+      document.querySelector(`#session-entry-${CSS.escape(id)} .session-row`)?.focus({ preventScroll: true });
+    },
     launchToken() {
       const fragment = fragmentToken();
       if (fragment !== null) {
