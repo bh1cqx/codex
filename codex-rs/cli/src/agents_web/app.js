@@ -6306,7 +6306,7 @@ function reconcile(container, entries) {
       record.node.remove();
       structureChanged = true;
     }
-  const batchAppend = container.id === "session-list" ||
+  const batchAppend = container.id === "session-list" || container.id === "queued-list" ||
     (container.id === "messages" && !container.firstElementChild);
   let appended;
   let next = container.firstElementChild;
@@ -23220,7 +23220,9 @@ $("queued-list").addEventListener("keyup", (event) => {
 });
 
 let renderedQueue;
+$("queued").addEventListener("toggle", schedule);
 function renderQueue() {
+  const panel = $("queued");
   const threadId = state.selectedId;
   const account = state.catalogAccount;
   const owner = `${account}/${threadId}`;
@@ -23231,22 +23233,22 @@ function renderQueue() {
     state.thread?.id === threadId &&
     state.thread?.canAcceptDirectInput !== false;
   const editable = writable && state.thread.canAcceptDirectInput === true && client.canEditQueued();
-  const version = [owner, state.queued, writable, editable, state.queueStartingId, state.movingQueue];
+  const version = [owner, state.queued, writable, editable, state.queueStartingId, state.movingQueue, panel.open];
   if (sameRowVersion(renderedQueue, version)) return;
   renderedQueue = version;
-  const queued = state.queued.filter((item) => !isStreamRetry(item));
-  const ids = state.queued.map((item) => item.id);
+  const snapshot = state.queued;
+  const queued = snapshot.filter((item) => !isStreamRetry(item));
   const list = $("queued-list");
   const focus = document.activeElement;
   const focusedRow = list.contains(focus) ? focus.closest("li") : null;
   const restore = focusedRow?.dataset.owner === owner &&
     !draftScope.pending && !accountResetting && !$("workspace").inert &&
     !document.querySelector("dialog[open]");
-  $("queued").hidden = !queued.length;
+  panel.hidden = !queued.length;
   setText($("queued-count"), `Queued (${queued.length})`);
   reconcile(
     list,
-    queued.map((item, index) => {
+    (panel.open ? queued : []).map((item, index) => {
       const input = item.input ?? item.content ?? [];
       const preview = input
         .map((part) =>
@@ -23338,7 +23340,7 @@ function renderQueue() {
               try {
                 await client.moveQueued(
                   threadId,
-                  ids,
+                  snapshot.map((entry) => entry.id),
                   item.id,
                   target.id,
                   step,
