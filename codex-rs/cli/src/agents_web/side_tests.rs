@@ -369,7 +369,7 @@ async fn linked_side_reads_a_saved_boundary_only_after_confirming_the_parent() -
     );
     assert_eq!(
         linked_side(&socket, root.path(), parent, child, true).await?,
-        json!({"id":child,"attachedToThreadId":parent,"name":null})
+        json!({"id":child,"attachedToThreadId":parent,"name":null,"parentThread":{"id":parent,"ephemeral":false,"historyMode":"paginated"}})
     );
     assert_eq!(
         linked_side(&socket, root.path(), parent, child, true).await?,
