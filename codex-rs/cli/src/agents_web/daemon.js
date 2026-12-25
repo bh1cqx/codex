@@ -8132,7 +8132,7 @@ export function createAgentClient({
     const cutoff = Math.floor(Date.now() / 1000) - 24 * 60 * 60;
     const next = chats.filter(chat => chat.active || chat.updatedAt >= cutoff)
       .sort((a, b) => Number(b.active) - Number(a.active) || b.updatedAt - a.updatedAt || b.id.localeCompare(a.id))
-      .slice(0, 3);
+      .filter((chat, index) => chat.active || index < 3);
     const previous = map.get(parent) ?? [];
     if (previous.length === next.length && previous.every((chat, i) =>
       ["id", "name", "preview", "active", "updatedAt", "storage"].every(field => chat[field] === next[i][field]))) return map;
@@ -8231,7 +8231,7 @@ export function createAgentClient({
           let chats = rows.get(parent) ?? [];
           const current = nextSides.get(parent);
           if (batch.updated.size && current?.some(chat => batch.updated.has(chat.id))) {
-            // A live sibling can change which three chats qualify during a lookup.
+            // A live sibling can change which chats qualify during a lookup.
             chats = [
               ...current.filter(chat => batch.updated.has(chat.id) || !chats.some(row => row.id === chat.id)),
               ...chats.filter(chat => !batch.updated.has(chat.id)),
