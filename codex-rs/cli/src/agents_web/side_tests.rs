@@ -276,11 +276,14 @@ async fn linked_side_reads_a_saved_boundary_only_after_confirming_the_parent() -
     let socket = root.path().join("lookup.sock");
     let listener = tokio::net::UnixListener::bind(&socket)?;
     let daemon = tokio::spawn(async move {
-        for (visible, for_open, enabled) in [
-            (false, false, true),
-            (true, false, true),
-            (true, true, true),
-            (true, true, false),
+        for (visible, for_open, enabled, loaded) in [
+            (false, false, true, true),
+            (true, false, true, true),
+            (true, true, true, true),
+            (true, true, false, true),
+            (true, true, true, false),
+            (true, true, false, false),
+            (false, true, true, false),
         ] {
             let (stream, _) = listener.accept().await?;
             let mut peer = tokio_tungstenite::accept_async(stream).await?;
@@ -299,8 +302,25 @@ async fn linked_side_reads_a_saved_boundary_only_after_confirming_the_parent() -
                         assert_eq!(params, &json!({"threadId":parent,"includeTurns":false}));
                         json!({"thread":{"id":parent,"ephemeral":false,"historyMode":"paginated"}})
                     }
+                    Some("experimentalFeature/list") if for_open && !loaded => {
+                        peer.send(DaemonMessage::text(
+                            json!({"id":q["id"],"error":{
+                                "code":-32600,"message":format!("thread not found: {parent}")
+                            }})
+                            .to_string(),
+                        ))
+                        .await?;
+                        continue;
+                    }
                     Some("experimentalFeature/list") if for_open => {
                         json!({"data":[{"name":"tui_workspace","enabled":enabled}]})
+                    }
+                    Some("thread/savedMembership") if for_open && !loaded => {
+                        assert_eq!(
+                            params,
+                            &json!({"threadId":parent,"includeSideWorkspace":true})
+                        );
+                        json!({"visible":visible,"sideWorkspaceEnabled":enabled})
                     }
                     Some("thread/list") if params.get("parentThreadId").is_some() => {
                         assert!(enabled && for_open);
@@ -355,6 +375,10 @@ async fn linked_side_reads_a_saved_boundary_only_after_confirming_the_parent() -
         linked_side(&socket, root.path(), parent, child, true).await?,
         Value::Null
     );
+    for allowed in [true, false, false] {
+        let result = linked_side(&socket, root.path(), parent, child, true).await?;
+        assert_eq!(result["id"] == child.to_string(), allowed);
+    }
     daemon.await??;
     Ok(())
 }
