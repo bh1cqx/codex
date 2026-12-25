@@ -64,6 +64,7 @@ const ccxBoot = (() => {
       stopBuffering();
       return saved;
     },
+    catalogPages,
   };
   const initialToken = readToken(fragmentToken());
   let pending, frames, opening, catalog, resume, canResume = false, frameSize = 0;
@@ -75,6 +76,15 @@ const ccxBoot = (() => {
   let openingSearch = initialSearch;
   const wantsPreview = !params.has("focusTurn");
   let previewEvents, previewShown = false;
+  function catalogPages() {
+    const sectionId = document.querySelector('meta[name="codex-pinned-section"]').content;
+    const scope = { sourceKinds: ["interactive", "exec", "appServer", "subAgent"],
+      cursor: null, modelProviders: [], currentAccountOnly: true, useStateDbOnly: true };
+    return [
+      { ...scope, limit: 26, sortKey: "recency_at", sortDirection: "desc" },
+      { ...scope, limit: 100, sortKey: "section_position", sortDirection: "asc", sectionId },
+    ].map((params, i) => ({ id: "web-boot-catalog-" + i, method: "thread/list", params }));
+  }
   function sameVisit() {
     return location.search === openingSearch && readToken(fragmentToken()) === initialToken;
   }
@@ -237,11 +247,11 @@ const ccxBoot = (() => {
         hideCatalog();
         clearPreview();
         catalog = null;
-      } else if (msg.id === catalog[0].id || msg.id === catalog[2].id) {
-        const pins = msg.id === catalog[2].id, page = msg.result;
+      } else if (msg.id === catalog[0].id || msg.id === catalog[1].id) {
+        const pins = msg.id === catalog[1].id, page = msg.result;
         if (!msg.error && Array.isArray(page?.data) &&
             page.data.length <= (pins ? 100 : 26) &&
-            (!pins || (page.data.every(row => row?.section?.id === catalog[2].params.sectionId) &&
+            (!pins || (page.data.every(row => row?.section?.id === catalog[1].params.sectionId) &&
               new Set(page.data.map(row => row.id)).size === page.data.length))) {
           if (pins) pinnedRows = page.data;
           else recentRows = page.data.slice(0, 25);
@@ -258,16 +268,11 @@ const ccxBoot = (() => {
         if (direct && reply.result?.webSavedOpening === true) {
           openSavedSession();
         } else if (ordinaryCatalog && reply.result?.webCatalogBoot === true) {
-          const sectionId = document.querySelector('meta[name="codex-pinned-section"]').content;
-          const scope = { sourceKinds: ["interactive", "exec", "appServer", "subAgent"],
-            cursor: null, modelProviders: [], currentAccountOnly: true, useStateDbOnly: true };
-          catalog = [
-            ["thread/list", { ...scope, limit: 26, sortKey: "recency_at", sortDirection: "desc" }],
-            ["thread/loaded/list", {}],
-            ["thread/list", { ...scope, limit: 100, sortKey: "section_position", sortDirection: "asc", sectionId }],
-            ["web/scheduledWakes", {}],
-          ].map(([method, params], i) => ({ id: "web-boot-catalog-" + i, method, params }));
-          for (const request of catalog) pending.send(JSON.stringify(request));
+          catalog = [...catalogPages(), ...["thread/loaded/list", "web/scheduledWakes"].map((method, i) =>
+            ({ id: "web-boot-catalog-" + (i + 2), method, params: {} }))];
+          // A supporting gateway already sent both list requests when its daemon initialized.
+          for (const request of catalog.slice(reply.result.webCatalogPages === true ? 2 : 0))
+            pending.send(JSON.stringify(request));
         }
       } catch { discard(); }
     } else if (opening && (data.includes(handshake.openingId) || data.includes('"account/updated"') ||
@@ -302,7 +307,8 @@ const ccxBoot = (() => {
     frames = [];
     pending.addEventListener("message", buffer);
     try {
-      pending.send(JSON.stringify({ id: handshake.id, method: "initialize", params: handshake.params }));
+      pending.send(JSON.stringify({ id: handshake.id, method: "initialize",
+        params: ordinaryCatalog ? { ...handshake.params, webCatalogPages:true } : handshake.params }));
     } catch {
       discard();
     }
