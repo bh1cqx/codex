@@ -5749,7 +5749,7 @@ export function createAgentClient({
     }
   }
 
-  async function includeCatalogFamilies(candidates, stored, listed, fresh, peer, current) {
+  async function includeCatalogFamilies(candidates, stored, listed, fresh, sideParents, peer, current) {
     const index = catalogAgents?.peer === peer && catalogAgents.account === catalogAccount ? catalogAgents.rows : null;
     const known = new Map(index);
     for (const [id, row] of stored) known.set(id, row);
@@ -5773,7 +5773,7 @@ export function createAgentClient({
       const next = [], missing = new Set();
       for (const row of frontier) {
         for (const child of families.get(row.id) || []) add(child, next);
-        const parent = spawnedSessionParent(row);
+        const parent = spawnedSessionParent(row) || sideParents.get(row.id);
         if (!parent || candidates.has(parent) || attempted.has(parent)) continue;
         if (known.has(parent)) add(known.get(parent), next);
         else if (acceptsListIds && daemonVersionAtLeast(daemonVersion, 168)) missing.add(parent);
@@ -5799,12 +5799,25 @@ export function createAgentClient({
     ids,
     peer,
     members,
-    sourceKinds = NAMED_SOURCES,
+    sideParents,
+    sourceKinds,
   ) {
-    const page = await listIdPage(ids, peer, sourceKinds);
+    const withSides = matchingBuilds && tryCombinedCatalog;
+    const read = withSides
+      ? (method, params) => request(method, { ...params, includeAttachedThreads: true })
+      : request;
+    const page = await listIdPage(ids, peer, sourceKinds, null, read);
     if (page === false && socket === peer) acceptsListIds = false;
     if (!page) return [];
-    for (const row of page.data) members.add(row.id);
+    for (const row of page.data) {
+      const parent = row.attachedToThreadId;
+      if (!parent) members.add(row.id);
+      else if (withSides && row.status?.type === "active" && row.ephemeral === false &&
+          row.archived !== true && row.threadSource === "tui_side_chat" &&
+          parent !== row.id && parent === exactSessionId(parent)) {
+        sideParents.set(row.id, parent);
+      }
+    }
     if (!page.readStates) return [];
     return page.data
       .filter(
@@ -7371,6 +7384,7 @@ export function createAgentClient({
         attachedReadUntil = attachedUntil;
         const ownerChanged = batch.account > 0;
         const listed = new Set(stored.keys());
+        const sideParents = new Map();
         if (tryCombinedCatalog || ownerChanged || missing.length > METADATA_READ_CONCURRENCY) {
           let offset = 0;
           const readRemaining = async () => {
@@ -7378,13 +7392,13 @@ export function createAgentClient({
               const ids = missing.slice(offset, offset + THREAD_LIST_ID_LIMIT);
               offset += ids.length;
               const kinds = tryCombinedCatalog ? CATALOG_SOURCES : NAMED_SOURCES;
-              const rows = await listLoadedMetadata(ids, peer, listed, kinds);
+              const rows = await listLoadedMetadata(ids, peer, listed, sideParents, kinds);
               if (!currentListing()) return;
               // The legacy named source filter omits custom interactive sessions.
               if (ownerChanged && !tryCombinedCatalog && acceptsListIds) {
                 const unmatched = ids.filter((id) => !listed.has(id));
                 if (unmatched.length)
-                  rows.push(...await listLoadedMetadata(unmatched, peer, listed, SOURCES[0]));
+                  rows.push(...await listLoadedMetadata(unmatched, peer, listed, sideParents, SOURCES[0]));
               }
               for (const row of rows) {
                 candidates.set(row.id, row);
@@ -7400,7 +7414,7 @@ export function createAgentClient({
         // A first connection can also inherit loaded sessions from a different owner.
         const excluded = new Set();
         if (!ownerChanged && verifyLoadedMembership) {
-          const unknown = missing.filter((id) => !listed.has(id) && !attachedUntil.has(id));
+          const unknown = missing.filter((id) => !listed.has(id) && !fresh.has(id) && !attachedUntil.has(id));
           for (
             let offset = 0;
             offset < unknown.length;
@@ -7494,7 +7508,7 @@ export function createAgentClient({
             }
           }
         }
-        await includeCatalogFamilies(candidates, stored, listed, fresh, peer, currentListing);
+        await includeCatalogFamilies(candidates, stored, listed, fresh, sideParents, peer, currentListing);
         if (!currentListing() || batch.filterPage !== filterPage) return;
         if (deviceIds !== devicePins?.ids && (deviceIds?.size || devicePins?.ids.size)) return;
         const rows = new Map();
