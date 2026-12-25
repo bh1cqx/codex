@@ -11,6 +11,7 @@ async function verify(browser, mode) {
   const accountChange = mode === "account";
   const page = await browser.newPage();
   let releaseApp, gotReads, peer, generation = 0, initialized = 0, opening;
+  let initializationNotices = 0;
   const combined = ["combined", "unavailable", "slow module"].includes(mode);
   const activate = combined || ["activate", "legacy", "back before opening", "logout before opening"].includes(mode);
   const held = new Promise(resolve => { releaseApp = resolve; });
@@ -71,7 +72,7 @@ async function verify(browser, mode) {
       reply(result);
       if (first.size === 4) gotReads();
       return true;
-    })(page);
+    }, origin, method => { if (method === "initialized") initializationNotices++; })(page);
     await page.route("**/app.js", async route => { await held; await route.fallback(); });
     await page.goto(origin + "/#token=fixture", { waitUntil: "commit" });
     await Promise.race([reads, page.waitForTimeout(5000).then(() => { throw Error("Expected startup catalog reads"); })]);
@@ -97,6 +98,7 @@ async function verify(browser, mode) {
         await expect(page.locator("#conversation-empty")).toHaveText("Opening conversation…");
         await expect(page.locator("#message")).toBeDisabled();
         assert.deepEqual(resumed, []);
+        assert.equal(initializationNotices, 0);
         if (mode === "slow module") {
           opening();
           await expect(page.locator("#opening-message")).toHaveText("Pinned reply");
