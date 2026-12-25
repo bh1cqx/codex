@@ -60,6 +60,21 @@ function appendFinderMatch(node, [before, hit, after]) {
   appendSearchMatch(node, [prefix, hit, after]);
 }
 
+function catalogRowLookup(client) {
+  if (client.catalogRow) return client.catalogRow;
+  // Older tabs can load this finder after the gateway restarts.
+  const indexes = new WeakMap();
+  return id => {
+    const rows = client.state.threads;
+    let index = indexes.get(rows);
+    if (!index) {
+      index = new Map(rows.map(row => [row.id, row]));
+      indexes.set(rows, index);
+    }
+    return index.get(id);
+  };
+}
+
 export function installSessionFinder({
   canOpenFinder,
   labelFinder,
@@ -97,6 +112,7 @@ export function installSessionFinder({
   outlineTurns,
   loadedMessageText,
 }) {
+  const catalogRow = catalogRowLookup(client);
   const dialog = byId("navigator");
   const input = byId("navigator-search");
   const list = byId("navigator-list");
@@ -1181,15 +1197,13 @@ export function installSessionFinder({
   }
 
   function finderParents(rows) {
-    let catalog;
-    const byId = id => (catalog ??= new Map(client.state.threads.map(thread => [thread.id, thread]))).get(id);
     const parents = new Map(), firstByTitle = new Map(), sharedTitles = new Set();
     for (const row of rows) {
       // A saved search result can predate the child's current catalog entry.
-      const thread = sessionSearch?.saved ? byId(row.id) ?? row.thread : row.thread;
+      const thread = sessionSearch?.saved ? catalogRow(row.id) ?? row.thread : row.thread;
       const id = spawnedSessionParent(thread);
       if (!id) continue;
-      const title = threadTitle(byId(id), "");
+      const title = threadTitle(catalogRow(id), "");
       parents.set(row.id, { id, title });
       if (firstByTitle.has(title) && firstByTitle.get(title) !== id) sharedTitles.add(title);
       else firstByTitle.set(title, id);
@@ -2348,12 +2362,12 @@ export function installSessionFinder({
     return rows;
   }
 
-  function savedSessionEntry(search, thread, known, catalog, agentState) {
+  function savedSessionEntry(search, thread, known, agentState) {
     const merged = { ...known?.thread, ...thread };
     const renamed = client.savedSearchName(thread.id);
     if (renamed !== undefined) merged.name = renamed;
     // A saved search page can predate catalog metadata changes.
-    const membership = catalog.get(thread.id);
+    const membership = catalogRow(thread.id);
     if (searchDirectory && (membership?.cwd ?? thread.cwd) !== searchDirectory) return;
     const metadata = membership && searchMetadata(membership, agentState);
     if (membership) {
@@ -2421,11 +2435,8 @@ export function installSessionFinder({
     const rows = new Map(local.map((row) => [row.id, row]));
     if (search.remoteExact && !exact)
       rows.set(search.exactId, search.remoteExact);
-    const catalog = new Map(
-      client.state.threads.map((thread) => [thread.id, thread]),
-    );
     for (const [id, thread] of search.saved) {
-      const row = savedSessionEntry(search, thread, rows.get(id), catalog, agentState);
+      const row = savedSessionEntry(search, thread, rows.get(id), agentState);
       if (row) rows.set(id, row);
     }
     drawSessionMatches(search, rows, activating);
@@ -2472,14 +2483,11 @@ export function installSessionFinder({
         : await client.listSavedSessions(search.cursor, sort, searchDirectory, dateRange, searchBranch);
       if (!activeSessionSearch(search)) return;
       const rows = new Map(matches.map((row) => [row.id, row]));
-      const catalog = new Map(
-        client.state.threads.map((thread) => [thread.id, thread]),
-      );
       const agentState = agentOutcomes();
       for (const thread of page.data) {
         if (thread.id === search.exactId) continue;
         search.saved.set(thread.id, thread);
-        const row = savedSessionEntry(search, thread, rows.get(thread.id), catalog, agentState);
+        const row = savedSessionEntry(search, thread, rows.get(thread.id), agentState);
         if (row) rows.set(thread.id, row);
         else rows.delete(thread.id);
       }
