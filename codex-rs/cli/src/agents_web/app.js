@@ -8867,7 +8867,7 @@ function renderCatalog(calendarChanged = false) {
   ) {
     // Tool labels can affect search matches. Otherwise they only change the existing snippets.
     if (operationRows === threads && !query && !calendarChanged && !previewReadingAnchor &&
-        !client.catalogPreviewsPending && !rowMenu.focusedTrigger && !pendingCatalogReturn &&
+        !rowMenu.focusedTrigger && !pendingCatalogReturn &&
         (!catalogShown || !$("catalog").scrollTop)) {
       refreshScopedSessions(selectedRuntime?.[1], calendarChanged, agentRevision);
       if (catalogShown) for (const id of changedOperations) {
