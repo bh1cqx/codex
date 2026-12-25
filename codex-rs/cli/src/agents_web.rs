@@ -1601,11 +1601,13 @@ async fn relay(
                             browser.send(BrowserMessage::text(rpc_error(Some(&id), -32000, "A recent side chat lookup is in progress."))).await?;
                         }
                     }
-                    Ok(Some(BrowserRequest::SavedOpening(id, thread, preview))) => {
+                    Ok(Some(BrowserRequest::SavedOpening(id, thread, preview, resume))) => {
                         let socket = state.socket.clone();
                         if saved_openings.len() < 4 {
+                            let selection = tab.selection_generation;
                             saved_openings.spawn(async move {
-                                (id, account_generation, catalog_membership::saved_opening(&socket, thread, preview).await)
+                                let result = catalog_membership::saved_opening(&socket, thread, preview).await;
+                                (id, thread, resume, selection, account_generation, result)
                             });
                         } else {
                             browser.send(BrowserMessage::text(rpc_error(Some(&id), -32000, "Session lookups are busy. Try again."))).await?;
@@ -1944,12 +1946,20 @@ async fn relay(
                 }
             }
             Some(done) = saved_openings.join_next(), if !saved_openings.is_empty() => {
-                let (id, account, result) = done?;
-                let message = match result {
-                    Ok(opening) if account == account_generation => json!({"id":id,"result":opening}).to_string(),
-                    _ => rpc_error(Some(&id), -32000, "Could not verify this saved session for the current account."),
+                let (id, thread, resume, selection, account, result) = done?;
+                let Some(opening) = result.ok().filter(|_| account == account_generation
+                    && (resume.is_none() || selection == tab.selection_generation)) else {
+                    browser.send(BrowserMessage::text(rpc_error(Some(&id), -32000, "Could not verify this saved session for the current account."))).await?;
+                    continue;
                 };
-                browser.send(BrowserMessage::text(message)).await?;
+                browser.send(BrowserMessage::text(json!({"id":id,"result":opening}).to_string())).await?;
+                if let Some(resume_id) = resume {
+                    let mut request = side::resume_request(resume_id, thread, true);
+                    match tab.prepare_request(&mut request) {
+                        Ok(()) => daemon.send(DaemonMessage::text(serde_json::to_string(&request)?)).await?,
+                        Err(message) => browser.send(BrowserMessage::text(rpc_error(Some(&request.id), -32602, message))).await?,
+                    }
+                }
             }
             Some(done) = side_lookups.join_next(), if !side_lookups.is_empty() => {
                 let (id, account, result) = done?;
@@ -2431,7 +2441,7 @@ enum BrowserRequest {
     ThreadContext(ContextRead),
     CatalogMark(CatalogMark),
     CatalogMembership(RequestId, Vec<ThreadId>),
-    SavedOpening(RequestId, ThreadId, bool),
+    SavedOpening(RequestId, ThreadId, bool, Option<RequestId>),
     OccurrenceSearch(
         RequestId,
         catalog_membership::SearchScope,
@@ -3731,16 +3741,29 @@ fn client_message(
                 let text = params.get("threadId")?.as_str()?;
                 let id = ThreadId::from_string(text).ok()?;
                 let preview = params.get("preview")?.as_bool()?;
-                (params.len() == 2 && id.to_string() == text && tab.requested_saved_opening)
-                    .then_some((id, preview))
+                let resume: Option<RequestId> = params
+                    .get("resumeId")
+                    .map(|value| serde_json::from_value(value.clone()))
+                    .transpose()
+                    .ok()?;
+                if resume.as_ref().is_some_and(|resume_id| {
+                    resume_id == &req.id || !tab.supports_saved_opening_resume()
+                }) {
+                    return None;
+                }
+                (params.len() == 2 + usize::from(resume.is_some())
+                    && id.to_string() == text
+                    && tab.requested_saved_opening)
+                    .then_some((id, preview, resume))
             };
-            let (thread, preview) = parse().ok_or_else(|| {
+            let (thread, preview, resume) = parse().ok_or_else(|| {
                 rpc_error(Some(&req.id), -32602, "Choose a saved session to open.")
             })?;
             return Ok(Some(BrowserRequest::SavedOpening(
                 req.id.clone(),
                 thread,
                 preview,
+                resume,
             )));
         }
         JSONRPCMessage::Request(req) if req.method == "web/catalog/linkedSide" => {
@@ -4539,6 +4562,10 @@ fn prefixed_browser_id(wire_id: &RequestId, prefix: &str) -> Option<RequestId> {
 }
 
 impl BrowserTab {
+    fn supports_saved_opening_resume(&self) -> bool {
+        self.requested_saved_opening && self.daemon_release >= Some((0, 178, 0, true))
+    }
+
     fn supports_catalog_boot(&self) -> bool {
         self.daemon_release >= Some((0, 180, 0, false))
     }
@@ -5422,10 +5449,12 @@ fn browser_daemon_message<'a>(
         } else {
             result.remove("webSavedOpening");
         }
-        if tab.requested_saved_opening && tab.daemon_release >= Some((0, 178, 0, true)) {
+        if tab.supports_saved_opening_resume() {
+            result.insert("webSavedOpeningResume".into(), true.into());
             result.insert("webBootResume".into(), true.into());
         } else {
             result.remove("webBootResume");
+            result.remove("webSavedOpeningResume");
         }
         if tab.requested_turn_location {
             result.insert("webTurnLocation".to_owned(), true.into());
