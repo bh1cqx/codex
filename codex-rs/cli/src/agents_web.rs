@@ -1602,6 +1602,9 @@ async fn relay(
                         }
                     }
                     Ok(Some(BrowserRequest::SavedOpening(id, thread, preview, resume))) => {
+                        if resume.is_some() {
+                            daemon.send(DaemonMessage::text(r#"{"method":"initialized"}"#)).await?;
+                        }
                         let socket = state.socket.clone();
                         if saved_openings.len() < 4 {
                             let selection = tab.selection_generation;
