@@ -8560,10 +8560,13 @@ export function createAgentClient({
           ({ thread } = await request("thread/resume", { threadId: parent, excludeTurns: true }));
           resumed = true;
         } catch (error) {
-          if (!serverDraining(error) || !savedDuringDrain()) throw error;
-          state.mainThread = null;
+          const draining = serverDraining(error) && savedDuringDrain();
+          if (!draining && (!saved || error.message !== `thread ${parent} already has an active writer`))
+            throw error;
           const confirmed = await saved;
           ensureCurrent();
+          if (!draining && !confirmed) throw error;
+          state.mainThread = null;
           side = confirmed ? attached : await verifySavedSide();
           ({ thread } = await readThread(parent));
           thread = { ...thread, canAcceptDirectInput: false };
@@ -11392,7 +11395,14 @@ export function createAgentClient({
   function restartBlocker(prepared = false) {
     const catalog = !singleThreadId && !state.selectedId && !state.mainId && !subscription &&
       !state.thread && state.catalogStatus === "ready";
-    const saved = hasLoadedHistory(state.mainId) && state.thread.ephemeral === false;
+    const saved = hasLoadedHistory(state.selectedId) && state.thread.ephemeral === false;
+    if (state.selectedId !== state.mainId &&
+        (!saved || !sideLinkOpenSupported || state.sideStorage !== "attached" || activeSideStorage !== "attached" ||
+          state.thread.attachedToThreadId !== state.mainId || state.thread.threadSource !== "tui_side_chat" ||
+          state.thread.canAcceptDirectInput !== true ||
+          state.mainThread?.id !== state.mainId || !activeOriginSession(state.mainThread) ||
+          state.mainThread.ephemeral !== false || !state.mainThread.path || subscription !== state.selectedId))
+      return "side";
     if ((!catalog && !saved) || socket?.readyState !== 1 || state.connection !== "connected" ||
         state.loadingThread || state.sessionUnavailable || state.temporarySideId || state.creatingSide)
       return "session";
@@ -11530,10 +11540,10 @@ export function createAgentClient({
       restartRound = deferredRestartRound = undefined;
       const blocker = restartBlocker();
       if ((blocker === "turn" || blocker === "queue") && p.canPrepareReconnect === true &&
-          subscription === state.mainId && !restartBlocker(true)) {
-        const current = sessionVisit(state.mainId);
+          subscription === state.selectedId && !restartBlocker(true)) {
+        const current = sessionVisit(state.selectedId);
         const peer = socket;
-        request("web/restart/prepare", {threadId:state.mainId, round:p.round}).then(
+        request("web/restart/prepare", {threadId:state.selectedId, round:p.round}).then(
           result => result?.ready === true, () => false,
         ).then(ready => {
           if (checkingRestartRound !== p.round || socket !== peer) return;
