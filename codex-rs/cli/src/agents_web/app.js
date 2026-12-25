@@ -6306,7 +6306,8 @@ function reconcile(container, entries) {
       record.node.remove();
       structureChanged = true;
     }
-  const catalog = container.id === "session-list";
+  const batchAppend = container.id === "session-list" ||
+    (container.id === "messages" && !container.firstElementChild);
   let appended;
   let next = container.firstElementChild;
   for (const { key, version, build, update, group, toolState } of entries) {
@@ -6381,7 +6382,7 @@ function reconcile(container, entries) {
         focused?.matches(
           ".row-pin, .row-more, .row-terminal, .session-row, .catalog-side-chat, .agent-branch-toggle, .agent-bell-open, .group-row button, .group-select input",
         ) && record.node.contains(focused);
-      if (catalog && !next && !record.node.parentNode) {
+      if (batchAppend && !next && !record.node.parentNode) {
         appended ??= document.createDocumentFragment();
         appended.append(record.node);
       } else container.insertBefore(record.node, next);
