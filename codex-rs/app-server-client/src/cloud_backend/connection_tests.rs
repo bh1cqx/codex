@@ -993,6 +993,7 @@ async fn failed_archive_loaded_list_tracks_attachment_not_cached_metadata() -> R
                     request_id: protocol::RequestId::Integer(5),
                     params: protocol::ThreadTurnsListParams {
                         thread_id: "t".into(),
+                        defer_tool_output: false,
                         defer_images: false,
                         omit_audio_data: false,
                         omit_errors: false,

@@ -135,6 +135,9 @@ impl Projection {
         if images && matching_daemon_build {
             fields.insert("deferImages".into(), Value::Bool(true));
         }
+        if matching_daemon_build && output == Some(Value::Bool(true)) {
+            fields.insert("deferToolOutput".into(), true.into());
+        }
         match output {
             None | Some(Value::Bool(false)) if !images && search_item.is_none() => Ok(None),
             None | Some(Value::Bool(false)) => Ok(Some(Self::Snapshot {
@@ -452,34 +455,29 @@ fn defer_output(value: &mut Value) -> bool {
     ) {
         return false;
     }
-    // The activity summary already reads the last 2,048 characters of a command.
-    const PREVIEW_LENGTH: usize = 2048;
-    let command_tail = if value["type"] == "commandExecution" {
-        let Some(output) = value["aggregatedOutput"].as_str() else {
-            return false;
-        };
-        let Some((offset, _)) = output.char_indices().rev().nth(PREVIEW_LENGTH - 1) else {
-            return false;
-        };
-        if offset == 0 {
-            return false;
+    if value["outputDeferred"] == true {
+        let fields = value.as_object_mut().expect("tool item is an object");
+        fields.remove("outputDeferred");
+        if let Some(tail) = fields.remove("outputTail") {
+            fields.insert("webOutputTail".into(), tail);
         }
-        Some(output[offset..].to_owned())
+        fields.insert("webOutputDeferred".into(), true.into());
+        return true;
+    }
+    let bytes = if value["type"] == "commandExecution" {
+        value["aggregatedOutput"].as_str().map_or(0, str::len)
     } else {
-        let Some(blocks) = value["result"]["content"].as_array() else {
-            return false;
-        };
-        if blocks
-            .iter()
+        value["result"]["content"]
+            .as_array()
+            .into_iter()
+            .flatten()
             .filter_map(|block| block["text"].as_str())
             .map(str::len)
-            .sum::<usize>()
-            <= PREVIEW_LENGTH
-        {
-            return false;
-        }
-        None
+            .sum()
     };
+    if bytes <= ThreadItemOutputDeferral::PREVIEW_LENGTH {
+        return false;
+    }
     let Ok(mut item) = ThreadItemPayload::deserialize(&*value) else {
         return false;
     };
@@ -487,9 +485,9 @@ fn defer_output(value: &mut Value) -> bool {
         command_execution: true,
         mcp_tool_call: true,
     };
-    if !options.defer_output(&mut item) {
+    let Some(command_tail) = options.defer_large_output(&mut item) else {
         return false;
-    }
+    };
     // Only replace the output field. A newer daemon can return additional item metadata.
     if let Some(tail) = command_tail {
         value["aggregatedOutput"] = Value::Null;
@@ -692,10 +690,10 @@ mod tests {
     }
 
     #[test]
-    fn requests_native_image_deferral_only_from_matching_daemons() {
+    fn requests_native_snapshot_deferral_only_from_matching_daemons() {
         for matching in [false, true] {
             for method in ["thread/resume", "thread/turns/list"] {
-                let page = json!({"itemsView":"full","webSavedImages":true});
+                let page = json!({"itemsView":"full","webSavedImages":true,"webToolOutput":true});
                 let params = if method == "thread/resume" {
                     json!({"threadId":"t","initialTurnsPage":page})
                 } else {
@@ -715,6 +713,11 @@ mod tests {
                     page.get("deferImages"),
                     matching.then(|| Value::Bool(true)).as_ref()
                 );
+                assert_eq!(
+                    page.get("deferToolOutput"),
+                    matching.then(|| Value::Bool(true)).as_ref()
+                );
+                assert!(page.get("webToolOutput").is_none());
                 assert!(page.get("webSavedImages").is_none());
             }
         }
@@ -761,6 +764,21 @@ mod tests {
             browser_daemon_message(&reply, &mut tab, true).unwrap(),
             reply
         );
+    }
+
+    #[test]
+    fn native_output_previews_keep_the_browser_item_contract() {
+        let unicode = "🔎".repeat(2048);
+        let mut command_item = command("c", "completed", &unicode);
+        assert!(!defer_output(&mut command_item));
+        command_item["aggregatedOutput"] = format!("prefix{unicode}").into();
+        assert!(defer_output(&mut command_item));
+        let mut projected = command("c", "completed", "");
+        projected["aggregatedOutput"] = Value::Null;
+        projected["outputTail"] = unicode.into();
+        projected["outputDeferred"] = true.into();
+        assert!(defer_output(&mut projected));
+        assert_eq!(projected, command_item);
     }
 
     #[test]

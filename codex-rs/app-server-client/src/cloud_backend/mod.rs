@@ -1029,6 +1029,7 @@ async fn run_worker_with_prepared(
                 let login = Arc::clone(&recovery.login);
                 let params = protocol::ThreadTurnsListParams {
                     thread_id,
+                    defer_tool_output: false,
                     defer_images: false,
                     omit_audio_data: false,
                     omit_errors: false,
