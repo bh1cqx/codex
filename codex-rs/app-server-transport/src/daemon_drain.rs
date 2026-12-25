@@ -40,6 +40,16 @@ pub struct DrainState {
     /// Unix seconds when this daemon entered managed restart.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub started_at: Option<u64>,
+    /// Unix seconds when the daemon last observed a change to its drain counts.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub counts_changed_at: Option<u64>,
+}
+
+fn unix_seconds() -> Option<u64> {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .ok()
+        .map(|d| d.as_secs())
 }
 
 #[derive(Deserialize, Serialize)]
@@ -75,6 +85,7 @@ impl DrainControl {
             if state.draining {
                 return false;
             }
+            let now = unix_seconds();
             *state = DrainState {
                 draining: true,
                 drain_id: Some(Uuid::now_v7()),
@@ -83,10 +94,8 @@ impl DrainControl {
                 pending_requests: Some(pending_requests),
                 waiting_for_user: Some(waiting_for_user),
                 child_agent_turns: Some(child_agent_turns),
-                started_at: SystemTime::now()
-                    .duration_since(UNIX_EPOCH)
-                    .ok()
-                    .map(|d| d.as_secs()),
+                started_at: now,
+                counts_changed_at: now,
             };
             true
         });
@@ -112,6 +121,7 @@ impl DrainControl {
             state.pending_requests = Some(pending_requests);
             state.waiting_for_user = Some(waiting_for_user);
             state.child_agent_turns = Some(child_agent_turns);
+            state.counts_changed_at = unix_seconds();
             true
         });
     }
@@ -140,6 +150,7 @@ impl DrainControl {
                 current.waiting_for_user = None;
                 current.child_agent_turns = None;
                 current.started_at = None;
+                current.counts_changed_at = None;
             }
             if sent != Some(current) {
                 let update = serde_json::to_string(&current)?;

@@ -23249,7 +23249,7 @@ activateOnEnterRelease(drainAction, () => client.forceDaemonRestart(state.daemon
 const drainProgress = $("daemon-drain-progress");
 let drainTick, drainMinute;
 function showDrainProgress() {
-  const { runningTurns, startedAt, pendingRequests, waitingForUser, childAgentTurns } = state?.daemonDrain ?? {};
+  const { runningTurns, startedAt, pendingRequests, waitingForUser, childAgentTurns, countsChangedAt } = state?.daemonDrain ?? {};
   const now = Date.now();
   const minutes = startedAt == null ? null : Math.floor((now - startedAt * 1000) / 60_000);
   const children = childAgentTurns > 0 ? ` (${childAgentTurns} child agent${childAgentTurns === 1 ? "" : "s"})` : "";
@@ -23257,11 +23257,15 @@ function showDrainProgress() {
   const elapsed = minutes == null || minutes < 0 ? "" : minutes ? `${minutes} min elapsed` : "Less than 1 min elapsed";
   const requests = pendingRequests > 0 ? `${pendingRequests} pending request${pendingRequests === 1 ? "" : "s"}` : "";
   const waiting = waitingForUser > 0 ? `${waitingForUser} awaiting approval or input` : "";
-  const label = [count, waiting, requests, elapsed].filter(Boolean).join(" · ");
+  const steadyMinutes = countsChangedAt == null ? null : Math.floor((now - countsChangedAt * 1000) / 60_000);
+  const unchanged = steadyMinutes > 0 ? `Counts unchanged for ${steadyMinutes} min` : "";
+  const label = [count, waiting, requests, elapsed, unchanged].filter(Boolean).join(" · ");
   setText(drainProgress, label);
   drainProgress.toggleAttribute("hidden", !label);
-  const nextMinute = minutes == null || document.hidden ? null :
-    startedAt * 1000 + (minutes + 1) * 60_000;
+  const nextMinute = minutes == null || document.hidden ? null : Math.min(
+    startedAt * 1000 + (minutes + 1) * 60_000,
+    steadyMinutes == null ? Infinity : countsChangedAt * 1000 + (steadyMinutes + 1) * 60_000,
+  );
   if (nextMinute !== drainMinute) {
     clearTimeout(drainTick);
     drainMinute = nextMinute;
