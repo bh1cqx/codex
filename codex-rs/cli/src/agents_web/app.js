@@ -9266,6 +9266,7 @@ function renderCatalog(calendarChanged = false) {
     changed() { visibilityChanged = true; },
   });
   const structureChanged = reconcile(list, catalogEntries(tree, grouping, folds, exactId, preferred));
+  ccxBoot.restoreCatalogFocus(state.catalogStatus === "ready");
   if (bellActions?.length) catalogAgentTree.updateBellLabels(bellActions, compactSessionDirectory);
   const earliestTime = earliest === undefined ? null : list.querySelector(".decision-time[data-earliest]");
   earliestDecision = earliestTime && {
