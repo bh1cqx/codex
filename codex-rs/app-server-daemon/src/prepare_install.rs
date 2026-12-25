@@ -3,7 +3,9 @@
 //! WinGet sources are verified in their original layout before staging a canonical daemon package.
 
 use std::collections::BTreeMap;
-use std::io::Seek;
+use std::io::ErrorKind;
+use std::io::Read;
+use std::io::Write;
 use std::path::Path;
 use std::path::PathBuf;
 
@@ -585,6 +587,7 @@ fn package_tree(
 ) -> Result<String> {
     let canonical_root = root.canonicalize()?;
     let mut hasher = blake3::Hasher::new();
+    let mut buffer = vec![0; 1024 * 1024];
     let mut paths = vec![root.to_path_buf()];
     while let Some(path) = paths.pop() {
         let relative = path.strip_prefix(root)?;
@@ -626,21 +629,27 @@ fn package_tree(
                 *digest
             } else {
                 let mut source = std::fs::File::open(&path)?;
-                let contents = if let Some(destination) = destination {
-                    let mut staged = std::fs::File::options()
-                        .read(true)
-                        .write(true)
-                        .create_new(true)
-                        .open(destination.join(relative))?;
-                    std::io::copy(&mut source, &mut staged)?;
-                    staged.set_permissions(metadata.permissions())?;
-                    staged.rewind()?;
-                    staged
-                } else {
-                    source
-                };
+                let mut staged = destination
+                    .map(|directory| std::fs::File::create_new(directory.join(relative)))
+                    .transpose()?;
                 let mut file_hasher = blake3::Hasher::new();
-                file_hasher.update_reader(contents)?;
+                loop {
+                    match source.read(&mut buffer) {
+                        Ok(0) => break,
+                        Ok(n) => {
+                            let chunk = &buffer[..n];
+                            file_hasher.update(chunk);
+                            if let Some(file) = &mut staged {
+                                file.write_all(chunk)?;
+                            }
+                        }
+                        Err(err) if err.kind() == ErrorKind::Interrupted => continue,
+                        Err(err) => return Err(err.into()),
+                    }
+                }
+                if let Some(file) = staged {
+                    file.set_permissions(metadata.permissions())?;
+                }
                 let digest = file_hasher.finalize();
                 file_digests.insert(relative.to_path_buf(), digest);
                 digest
