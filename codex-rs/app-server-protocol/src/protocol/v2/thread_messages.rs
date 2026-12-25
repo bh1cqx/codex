@@ -28,6 +28,9 @@ pub struct ThreadPrepareReconnectResponse {
 #[ts(export_to = "v2/")]
 pub struct ThreadSavedMembershipParams {
     pub thread_id: String,
+    /// Check whether a saved parent can reopen attached side conversations.
+    #[ts(optional = nullable)]
+    pub include_side_workspace: Option<bool>,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, JsonSchema, TS)]
@@ -35,6 +38,10 @@ pub struct ThreadSavedMembershipParams {
 #[ts(export_to = "v2/")]
 pub struct ThreadSavedMembershipResponse {
     pub visible: bool,
+    /// Scoped workspace feature state when requested for a visible saved parent.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub side_workspace_enabled: Option<bool>,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, JsonSchema, TS)]
