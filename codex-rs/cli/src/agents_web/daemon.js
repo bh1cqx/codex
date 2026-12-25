@@ -1648,6 +1648,7 @@ export function createAgentClient({
     },
     preferences: null,
     statusLineRevision: 0,
+    modelListRevision: 0,
     preferencesError: null,
     hostResources: null,
     wakes: {},
@@ -2124,10 +2125,22 @@ export function createAgentClient({
     }
   }
 
+  function refreshDefaultEffort() {
+    if (state.thread?.reasoningEffortSource === "modelDefault") {
+      state.thread = {
+        ...state.thread,
+        reasoningEffort: null,
+        reasoningEffortSource: null,
+      };
+    }
+    if (state.thread) resolveDefaultEffort();
+  }
+
   function resolveDefaultEffort() {
     if (filePreviewOnly) return;
     const generation = selection,
       revision = settingsRevision,
+      catalogRevision = state.modelListRevision,
       account = catalogAccount,
       { model, reasoningEffort } = state.thread;
     if (!model || reasoningEffort != null) return;
@@ -2140,6 +2153,7 @@ export function createAgentClient({
           !effort ||
           generation !== selection ||
           revision !== settingsRevision ||
+          catalogRevision !== state.modelListRevision ||
           account !== catalogAccount ||
           state.thread?.model !== model
         )
@@ -11563,14 +11577,7 @@ export function createAgentClient({
       sendingQuestions.clear();
       historyChanged = true;
       forgetPreviews();
-      if (state.thread?.reasoningEffortSource === "modelDefault") {
-        state.thread = {
-          ...state.thread,
-          reasoningEffort: null,
-          reasoningEffortSource: null,
-        };
-      }
-      if (state.thread) resolveDefaultEffort();
+      refreshDefaultEffort();
       if (revisit) {
         const id = scopedDirect;
         openThread(id, null, true).catch(error => {
@@ -11578,6 +11585,19 @@ export function createAgentClient({
         });
       } else changed();
       refresh().catch(report);
+      return;
+    }
+    if (method === "model/list/changed") {
+      modelCatalogs.delete(null);
+      modelCatalogs.delete(p.modelProvider);
+      if (
+        state.thread &&
+        (!state.thread.modelProvider || state.thread.modelProvider === p.modelProvider)
+      ) {
+        state.modelListRevision++;
+        refreshDefaultEffort();
+        changed();
+      }
       return;
     }
     if (affectsProjectSessions(method, p)) {
@@ -12591,8 +12611,9 @@ export function createAgentClient({
         ),
       );
     if (!modelCatalogs.has(provider)) {
-      const job = loadModels(provider).catch((error) => {
-        if (modelCatalogs.get(provider) === job) modelCatalogs.delete(provider);
+      const current = () => modelCatalogs.get(provider) === job;
+      const job = loadModels(provider, current).catch((error) => {
+        if (current()) modelCatalogs.delete(provider);
         throw error;
       });
       modelCatalogs.set(provider, job);
@@ -12600,7 +12621,7 @@ export function createAgentClient({
     return modelCatalogs.get(provider);
   }
 
-  async function loadModels(provider) {
+  async function loadModels(provider, current) {
     const models = [];
     const cursors = new Set();
     const peer = socket,
@@ -12612,7 +12633,7 @@ export function createAgentClient({
         limit: 50,
         ...(provider ? { modelProvider: provider } : {}),
       });
-      if (peer !== socket || account !== catalogAccount)
+      if (peer !== socket || account !== catalogAccount || !current())
         throw new Error("The model catalog changed. Reopen the model picker.");
       models.push(...page.data.filter((model) => !model.hidden));
       cursor = page.nextCursor;
@@ -13538,6 +13559,7 @@ export function createAgentClient({
       const threadId = writableThread(),
         { modelProvider, model, serviceTier, cwd, collaborationMode, daybreakEnabled } = state.thread,
         effort = sessionReasoningEffort(state.thread),
+        catalogRevision = state.modelListRevision,
         peer = socket,
         visit = selection,
         account = catalogAccount;
@@ -13555,6 +13577,7 @@ export function createAgentClient({
         state.thread?.cwd === cwd &&
         state.thread?.collaborationMode?.mode === collaborationMode?.mode &&
         sessionReasoningEffort(state.thread) === effort &&
+        state.modelListRevision === catalogRevision &&
         selection === visit &&
         account === catalogAccount;
     },
