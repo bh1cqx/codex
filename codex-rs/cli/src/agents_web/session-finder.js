@@ -84,6 +84,7 @@ export function installSessionFinder({
   pill,
   sessionGroup,
   isActiveSession,
+  activeOperation,
   recentSideTitle,
   statusText,
   failureReason,
@@ -1287,6 +1288,13 @@ export function installSessionFinder({
         ]);
       } else title.textContent = row.title;
       name.append(title);
+      if (row.operation) {
+        const operation = document.createElement("small");
+        operation.dir = "auto";
+        operation.textContent = row.operation;
+        operation.title = row.operation;
+        name.append(operation);
+      }
       if (row.agentPath) {
         const field = document.createElement("small");
         field.className = "option-agent-path";
@@ -1570,6 +1578,7 @@ export function installSessionFinder({
             parents?.get(row.id)?.id,
             parents?.get(row.id)?.showId,
             row.detail,
+            row.operation,
             row.thread?.gitInfo?.branch,
             row.range?.start,
             row.range?.end,
@@ -2332,7 +2341,9 @@ export function installSessionFinder({
           thread.latestPromptAttachment || thread.latestPrompt, thread.lastMessage];
         if (!matchesField && !text.some(value => value?.toLowerCase().includes(query))) continue;
       }
-      rows.push(sessionEntry(thread, search, metadata));
+      const row = sessionEntry(thread, search, metadata);
+      if (scope === "active") row.operation = activeOperation?.(thread);
+      rows.push(row);
     }
     return rows;
   }
