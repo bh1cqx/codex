@@ -771,6 +771,50 @@ test("a catalog tab can yield during a refresh without a selected thread", async
   await refresh;
 });
 
+test("a web restart prepares the selected saved side and reopens it with a contended parent", async t => {
+  const parent = "00000000-0000-4000-8000-000000000101", child = "00000000-0000-4000-8000-000000000102";
+  let parentBusy = false, eligible = true, prepare;
+  const {client,peer} = await fixture(t, (p,q) => {
+    const id = q.params?.threadId;
+    if (q.method === "initialize")
+      p.respond(q, {userAgent:"codex/0.181.0", webSideLinkOpen:true});
+    else if (q.method === "web/catalog/linkedSide")
+      p.respond(q, {side:eligible ? {id:child, attachedToThreadId:parent} : null});
+    else if (q.method === "thread/resume" && id === parent && parentBusy)
+      p.receive({id:q.id, error:{code:-32000,message:`thread ${parent} already has an active writer`}});
+    else if (q.method === "thread/read" || q.method === "thread/resume")
+      p.respond(q, {
+        thread:row(id, 1, {path:`/fixture/${id}.jsonl`,ephemeral:false,canAcceptDirectInput:true,
+          ...(id === child && {attachedToThreadId:parent, threadSource:"tui_side_chat",status:{type:"active",activeFlags:[]}})}),
+        initialTurnsPage:page(id === child ? [turn("side turn", [], "inProgress")] : []),
+      });
+    else if (q.method === "web/restart/prepare") prepare = q;
+    else if (q.id !== undefined) p.respond(q,page());
+    else return false;
+    return true;
+  },{singleThreadId:parent});
+  await until(() => client.state.thread?.id === parent && !client.state.loadingThread);
+  await client.openThread(parent,child);
+  const check = round => peer.notify("web/restart/check",{round,canPrepareReconnect:true});
+  check(1);
+  await until(() => prepare);
+  assert.deepEqual(prepare.params,{threadId:child,round:1});
+  peer.respond(prepare,{ready:true});
+  await until(() => peer.messages.some(m => m.method==="web/restart/vote" && m.params.round===1 && m.params.ready));
+  peer.receive({id:19,method:"item/commandExecution/requestApproval",params:{threadId:child,turnId:"side turn",itemId:"cmd"}});
+  peer.notify("web/restart/close",{round:1});
+  assert.equal(peer.readyState,1);
+  assert.equal(client.state.restartWaiting,"request");
+  await client.openThread(parent);
+  parentBusy = true;
+  await client.openThread(parent,child);
+  assert.equal(client.state.thread.id,child);
+  assert.equal(client.state.mainThread.canAcceptDirectInput,false);
+  assert.equal(client.state.thread.canAcceptDirectInput,true);
+  eligible = false;
+  await assert.rejects(client.openThread(parent,child),/active writer/);
+});
+
 test("a managed update keeps the approval recipient until the running turn settles", async (t) => {
   const id = "saved", running = "observed", active = { type: "active", activeFlags: [] };
   const { peer, client } = await fixture(t, (p, q) => {
