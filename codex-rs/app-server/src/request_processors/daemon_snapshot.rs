@@ -4,6 +4,7 @@
 use super::PersistedResumeSettings;
 use super::ThreadRequestProcessor;
 use super::saved_resume_workspaces;
+use crate::message_processor::MAX_CONCURRENT_DAEMON_RECOVERIES;
 use codex_app_server_transport::daemon_recovery::InterruptedTurn;
 use codex_app_server_transport::daemon_recovery::RecoverySnapshot;
 use codex_protocol::ThreadId;
@@ -15,8 +16,6 @@ use codex_thread_store::ReadThreadParams;
 use futures::StreamExt;
 use tokio::sync::mpsc;
 use tracing::warn;
-
-const MAX_CONCURRENT_RESUME_CHECKS: usize = 4;
 
 pub(super) struct SavedDaemonTurn {
     turn: InterruptedTurn,
@@ -91,7 +90,7 @@ impl ThreadRequestProcessor {
                 None
             });
         futures::stream::iter(checks)
-            .buffer_unordered(MAX_CONCURRENT_RESUME_CHECKS)
+            .buffer_unordered(MAX_CONCURRENT_DAEMON_RECOVERIES)
             .filter_map(std::future::ready)
             .collect()
             .await
