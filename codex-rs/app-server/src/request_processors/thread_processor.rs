@@ -1171,10 +1171,31 @@ impl ThreadRequestProcessor {
         let store = self
             .local_store()
             .ok_or_else(|| unsupported_thread_store_operation("thread/turns/locate"))?;
-        let turn_cursor = store
-            .locate_turn_cursor(thread_id, &params.turn_id)
-            .await
-            .map_err(paginated_history_list_error)?;
+        let turn_cursor = match store.locate_turn_cursor(thread_id, &params.turn_id).await {
+            Ok(cursor) => cursor,
+            Err(ThreadStoreError::Unsupported { .. })
+                if self.stored_turns_history_mode(thread_id).await?
+                    != Some(ThreadHistoryMode::Paginated) =>
+            {
+                let turns = self.legacy_turns_for_page(thread_id).await?;
+                let mut matches = turns
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, turn)| turn.id == params.turn_id);
+                let first = matches.next();
+                if matches.next().is_some() {
+                    return Err(invalid_request(
+                        "This turn ID belongs to multiple attempts. Choose another turn.",
+                    ));
+                }
+                first
+                    .map(|(index, _)| {
+                        serialize_thread_turns_cursor(&turns, index, /*include_anchor*/ true)
+                    })
+                    .transpose()?
+            }
+            Err(error) => return Err(paginated_history_list_error(error)),
+        };
         Ok(Some(ThreadTurnsLocateResponse { turn_cursor }.into()))
     }
 
