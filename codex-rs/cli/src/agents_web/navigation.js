@@ -2712,10 +2712,19 @@ export function* indexedMessageMatches(text, query, { caseSensitive = false, who
   if (!needle) return;
   const folded = caseSensitive ? text : foldIndexedText(text);
   let offset = 0, source = 0, mapped = 0;
+  // Repeated characters have the same folded UTF-16 width throughout a message.
+  const widths = new Map();
   function sourceAt(index) {
     while (source < text.length) {
       const code = text.codePointAt(source);
-      const width = code < 128 ? 1 : foldIndexedPart(String.fromCodePoint(code)).length;
+      let width = 1;
+      if (code >= 128) {
+        width = widths.get(code);
+        if (width === undefined) {
+          width = foldIndexedPart(String.fromCodePoint(code)).length;
+          widths.set(code, width);
+        }
+      }
       if (mapped + width > index) break;
       mapped += width;
       source += code > 0xffff ? 2 : 1;
