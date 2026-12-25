@@ -8754,7 +8754,7 @@ function renderCatalog(calendarChanged = false) {
     state.activeTurnId &&
     state.turns.findLast((turn) => turn.id === state.activeTurnId);
   const selectedTool =
-    active && selectedStatus === "working" ? latestExecutingTool(active) : null;
+    active && selectedStatus === "working" ? client.latestExecutingTool(active) : null;
   const selectedOperation = state.thread
     ? catalogOperation(client.catalogSessionById(state.thread.id) ?? state.thread, selectedStatus, selectedTool)
     : null;
@@ -12982,23 +12982,6 @@ const toolChoices = new Map(),
   groupChoices = new Map();
 let disclosureThread, previousLiveTurn, previousMcpProgress;
 
-function latestExecutingTool(turn) {
-  if (!turn || turn.status !== "inProgress" || turn.id !== state.activeTurnId)
-    return;
-  let latest;
-  for (const item of turn.items ?? []) {
-    if (!isExecutingTool(item)) continue;
-    if (
-      latest?.startedAtMs != null &&
-      item.startedAtMs != null &&
-      latest.startedAtMs > item.startedAtMs
-    )
-      continue;
-    latest = item;
-  }
-  return latest;
-}
-
 function commandOutputPosition(pre) {
   const selection = window.getSelection();
   const atEnd =
@@ -14670,7 +14653,7 @@ function renderHistory(changedThread) {
     const retryItem = items.find(isStreamRetry);
     const retryError = isStreamRetryError(turn, turn.error?.message);
     const liveTool =
-      liveTurn === turn.id ? latestExecutingTool(turn)?.id : undefined;
+      liveTurn === turn.id ? client.latestExecutingTool(turn)?.id : undefined;
     const mcpProgress =
       turn.status === "inProgress" && (turn[recordedTurnId] ?? turn.id) === state.activeTurnId
         ? state.mcpProgress : null;
