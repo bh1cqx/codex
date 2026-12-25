@@ -167,36 +167,102 @@ async function verify(browser, mode) {
     await page.close();
   }
 }
-async function adoptPushedPages(browser) {
+async function adoptPushedPages(browser, { early, click, losePins, changeAccount } = {}) {
   const page = await browser.newPage();
   const listing = [];
-  let initialize, releaseInit;
+  let initialize, peer, releaseApp, pinsRequested = 0, newAccount = false;
+  const held = new Promise(resolve => { releaseApp = resolve; });
   const receivedInit = new Promise(resolve => { initialize = resolve; });
+  const row = (id, name, pinned) => ({ id, name, cwd: "/work", source: "cli", updatedAt: 99,
+    historyMode: "paginated", status: { type: "idle" }, ...(pinned && { section: { id: section } }) });
+  const recent = row(ids[0], "Recent session"), pin = row(ids[1], "First pin", true);
+  const pushed = (index, data) => peer.send(JSON.stringify({ id: "web-boot-catalog-" + index,
+    result: { data, nextCursor: null, readStates: {} } }));
   try {
-    await fixture(ids, ({ peer, id, method, params }) => {
+    if (losePins) {
+      await page.clock.install();
+      await page.addInitScript(() => {
+        AbortSignal.timeout = ms => {
+          const timer = new AbortController();
+          setTimeout(() => timer.abort(new DOMException("Read expired", "TimeoutError")), ms);
+          return timer.signal;
+        };
+      });
+    }
+    await fixture(ids, msg => {
+      const { id, method, params } = msg;
+      peer = msg.peer;
+      const respond = data => peer.send(JSON.stringify({ id, result: { ...empty, readStates: {}, data } }));
       if (method === "initialize") {
         assert.equal(params.webCatalogPages, true);
-        releaseInit = () => {
+        initialize(() => {
           peer.send(JSON.stringify({ id, result: { userAgent: "codex/0.181.0", webCatalogBoot: true,
-            webCatalogPages: true } }));
-          const row = { id: ids[0], name: "Pipelined session", cwd: "/work", source: "cli", updatedAt: 99,
-            historyMode: "paginated", status: { type: "idle" } };
-          for (const [i, data] of [[0, [row]], [1, []]])
-            peer.send(JSON.stringify({ id: "web-boot-catalog-" + i, result: { data, nextCursor: null, readStates: {} } }));
-        };
-        initialize();
+            webCatalogPages: true, webSavedOpening: true, webBootResume: true, webSavedOpeningResume: true } }));
+          pushed(0, [recent]);
+        });
         return true;
       }
-      if (method === "thread/list" && ["recency_at", "section_position"].includes(params.sortKey))
+      if (method === "thread/list" && ["recency_at", "section_position"].includes(params.sortKey) &&
+          !params.includedThreadIds && !params.ancestorThreadId) {
         listing.push(params);
+        if (params.sectionId) pinsRequested++;
+        respond(newAccount ? (params.sectionId ? [] : [row(ids[1], "Other account")]) :
+          params.sectionId ? [pin] : [recent]);
+        return true;
+      }
+      if (method === "web/session/opening" && params.resumeId) {
+        assert.equal(params.threadId, ids[0]);
+        peer.send(JSON.stringify({ id, result: { threadId: ids[0], message: "" } }));
+        peer.send(JSON.stringify({ id: params.resumeId, result: { thread: recent, initialTurnsPage: empty } }));
+        return true;
+      }
       return false;
     })(page);
-    await page.goto(origin + "/#token=fixture", { waitUntil: "load" });
-    await receivedInit;
-    releaseInit();
-    await page.locator("#session-list:not([data-boot-rows]) .session-row").getByText("Pipelined session").waitFor();
-    assert.deepEqual(listing, []);
+    if (early) await page.route("**/app.js", async route => { await held; await route.fallback(); });
+    await page.goto(origin + "/#token=fixture", { waitUntil: early ? "commit" : "load" });
+    (await receivedInit)();
+    const rows = page.locator("#session-list .session-row");
+    const first = rows.filter({ hasText: recent.name });
+    await first.waitFor();
+    assert.equal(await rows.count(), 1);
+    if (changeAccount) {
+      const previous = await first.elementHandle();
+      newAccount = true;
+      peer.send(JSON.stringify({ method: "account/updated", params: { reason: "logout" } }));
+      await first.waitFor({ state: "detached" });
+      pushed(1, [pin]);
+      await previous.evaluate(button => button.click());
+      assert(!new URL(page.url()).searchParams.has("thread"));
+      await previous.dispose();
+      releaseApp();
+      await rows.filter({ hasText: "Other account" }).waitFor();
+      assert.equal(await rows.count(), 1);
+    } else if (click) {
+      await first.press("Enter");
+      releaseApp();
+      await page.waitForFunction(() => {
+        const editor = document.getElementById("message");
+        return editor?.getClientRects().length && !editor.disabled && !editor.readOnly;
+      });
+      assert.equal(new URL(page.url()).searchParams.get("thread"), ids[0]);
+      pushed(1, [pin]);
+    } else {
+      await first.focus();
+      if (losePins) {
+        await page.clock.fastForward(30_100);
+        await page.clock.runFor(2_100);
+      } else pushed(1, [pin]);
+      await expect.poll(() => rows.evaluateAll(nodes => nodes.map(n => n.dataset.threadId))).toEqual([ids[1], ids[0]]);
+      await expect(first).toBeFocused();
+      releaseApp();
+      await page.locator("#session-list:not([data-boot-rows]) .session-row").first().waitFor();
+      await expect(first).toBeFocused();
+      if (losePins) assert(pinsRequested > 0);
+      else assert.equal(pinsRequested, 0);
+    }
+    if (!losePins && !changeAccount && !click) assert.deepEqual(listing, []);
   } finally {
+    releaseApp();
     await page.close();
   }
 }
@@ -205,7 +271,12 @@ async function adoptPushedPages(browser) {
   const browser = await (process.argv.includes("--webkit") ? webkit : chromium).launch();
   try {
     for (const mode of ["focus", "account", "activate", "combined", "slow module", "unavailable", "legacy", "back before opening", "logout before opening", "long", "fallback"]) await verify(browser, mode);
-    await adoptPushedPages(browser);
+    for (const early of [true, false]) {
+      await adoptPushedPages(browser, { early });
+      await adoptPushedPages(browser, { early, click: true });
+      await adoptPushedPages(browser, { early, changeAccount: true });
+    }
+    await adoptPushedPages(browser, { losePins: true });
   } finally {
     await browser.close();
   }
