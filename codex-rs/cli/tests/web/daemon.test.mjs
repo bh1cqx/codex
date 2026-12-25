@@ -14254,14 +14254,20 @@ test("main and side use separate snapshots, writers and pending requests", async
 
 test("a warm saved side resumes on the selected socket before releasing its parent", async t => {
   const fallback = sideResponses();
+  const recent = [];
   let offered;
   const {client,peer} = await fixture(t,(p,q) => {
     if (q.method === "initialize") p.respond(q,{userAgent:"codex/0.181.0",webSideResume:true});
+    else if (q.method === "web/sideConversation/recent") recent.push(q);
     else if (q.method === "web/sideConversation/resume") offered=q;
     else return fallback(p,q);
     return true;
   });
   await client.openThread(sideParent);
+  await until(() => recent.length === 1);
+  peer.respond(recent[0], { chats: [{ parentId: sideParent, id: sideChild, name: "Side",
+    preview: "", active: false, updatedAt: Math.floor(Date.now()/1000), storage: "attached" }] });
+  await until(() => client.state.recentSideChats.get(sideParent)?.[0].id === sideChild);
   const start=peer.messages.length;
   const opening=client.openSideChat(sideChild);
   await until(() => offered);
@@ -14276,6 +14282,7 @@ test("a warm saved side resumes on the selected socket before releasing its pare
   assert.equal(client.state.selectedId,sideChild);
   assert.equal(client.state.mainId,sideParent);
   assert.equal(client.state.thread.canAcceptDirectInput,true);
+  assert.equal(recent.length, 1);
   assert.equal(client.state.turns[0].items[0].text,"live side reply");
   assert(!peer.messages.slice(start).some(q=>q.method==="thread/resume" || q.method==="web/sideConversation/open"));
   assert.deepEqual(peer.messages.slice(start).filter(q=>q.method==="thread/unsubscribe").map(q=>q.params.threadId),[sideParent]);
