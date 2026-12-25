@@ -868,6 +868,40 @@ async fn timed_out_startup_prewarm_keeps_its_span_link() -> anyhow::Result<()> {
 }
 
 #[tokio::test]
+async fn managed_restart_skips_an_unfinished_startup_prewarm() {
+    use crate::session::startup_prewarm::SessionStartupPrewarmHandle;
+    use crate::session::startup_prewarm::SessionStartupPrewarmResolution;
+
+    let (session, _) = make_session_and_context().await;
+    let (mut release, blocked) = tokio::sync::oneshot::channel::<()>();
+    session
+        .set_session_startup_prewarm(SessionStartupPrewarmHandle::new(
+            tokio::spawn(async move {
+                let _ = blocked.await;
+                Ok(test_model_client_session())
+            }),
+            /*warmup_claim*/ Arc::default(),
+            Instant::now(),
+            Duration::from_secs(60),
+            /*producer_span_link*/ None,
+        ))
+        .await;
+    let cancellation = CancellationToken::new();
+    let wait = session.consume_startup_prewarm_for_regular_turn(&cancellation);
+    tokio::pin!(wait);
+    assert!(futures::poll!(&mut wait).is_pending());
+    session.services.local_agent_runtime.daemon_drain.cancel();
+    assert!(matches!(
+        wait.await,
+        SessionStartupPrewarmResolution::Unavailable {
+            status: "daemon_restart",
+            ..
+        }
+    ));
+    release.closed().await;
+}
+
+#[tokio::test]
 async fn interrupting_regular_turn_waiting_on_startup_prewarm_emits_turn_aborted() {
     let (sess, tc, rx) = make_session_and_context_with_rx().await;
     let (_tx, startup_prewarm_rx) = tokio::sync::oneshot::channel::<()>();
