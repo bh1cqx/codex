@@ -80,8 +80,12 @@ impl Edit {
                 && entry["input"].as_array() == Some(&self.expected_input),
             CHANGED
         );
-        // Build the native input from its verified queue entry. Only a text field with no spans can change.
-        let mut parts = entry["input"].as_array().context(CHANGED)?.clone();
+        self.replacement_params()
+    }
+
+    fn replacement_params(&self) -> anyhow::Result<Value> {
+        // Only plain text can change. Attachments and formatted text remain in the expected input.
+        let mut parts = self.expected_input.clone();
         let mut texts = self.texts.iter();
         let mut retained_content = false;
         for part in &mut parts {
@@ -127,9 +131,8 @@ impl Edit {
 
     pub async fn prepare(&self, socket: &Path) -> anyhow::Result<(DaemonRpc, Value, bool)> {
         tokio::time::timeout(Duration::from_secs(15), async {
-            let mut peer =
-                DaemonRpc::new_with_human_approval(socket, "codex_agents_web_queue_edit", false)
-                    .await?;
+            let (mut peer, initialized) =
+                DaemonRpc::initialized(socket, "codex_agents_web_queue_edit", false).await?;
             // Older supported daemons lack indexed account lookup. The relay still requires its current interactive attachment.
             if peer.account_lookup == super::catalog_membership::AccountLookup::Indexed {
                 if let Some(parent) = &self.parent {
@@ -148,6 +151,15 @@ impl Edit {
                     self.parent.as_deref(),
                 )
                 .await?;
+            }
+            // Only a matching daemon is known to enforce expectedInput without a capability read.
+            if super::BuildInfo::get()
+                .git_commit()
+                .is_some_and(|commit| initialized["buildCommit"].as_str() == Some(commit.as_str()))
+            {
+                let mut params = self.replacement_params()?;
+                params["expectedInput"] = json!(self.expected_input);
+                return Ok((peer, params, true));
             }
             let mut cursor = None;
             let mut seen = HashSet::new();
