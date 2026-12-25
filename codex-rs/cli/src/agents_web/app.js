@@ -9019,9 +9019,10 @@ function renderCatalog(calendarChanged = false) {
       grouping === "branch" && !thread.isPinned && thread.id !== exactId
         ? null
         : branch;
+    const title = (child && agentName(thread)) || threadTitle(thread);
     const search = {
       match: outsideSearch ? null : match,
-      title: (child && agentName(thread)) || threadTitle(thread),
+      title: match ? title : ccxBoot.catalogLabel(title),
       preview: savedMatch === "title" && thread.preview,
       operation,
       latestPrompt: thread.latestPrompt,
