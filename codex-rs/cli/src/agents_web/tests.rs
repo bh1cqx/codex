@@ -1347,6 +1347,40 @@ fn request(
     Ok(req)
 }
 
+#[test]
+fn startup_subprotocol_negotiates_one_route() -> anyhow::Result<()> {
+    let thread = "00000000-0000-4000-8000-000000000001";
+    let parse = |protocol: &str| -> anyhow::Result<Option<Value>> {
+        let mut headers = HeaderMap::new();
+        headers.insert(header::SEC_WEBSOCKET_PROTOCOL, protocol.parse()?);
+        Ok(startup_initialize(&headers)
+            .map(|message| serde_json::from_str(&message))
+            .transpose()?)
+    };
+    let startup = format!("{PROTOCOL}, {STARTUP_PROTOCOL}");
+    let catalog = parse(&format!("{startup}, codex-route.catalog"))?.context("catalog")?;
+    assert_eq!(catalog["id"], "web-boot-init");
+    assert_eq!(catalog["method"], "initialize");
+    assert_eq!(catalog["params"]["webCatalogPages"], true);
+    for (kind, preview) in [("session", true), ("turn", false)] {
+        let params =
+            parse(&format!("{startup}, codex-route.{kind}.{thread}"))?.context("direct")?;
+        assert_eq!(
+            params["params"]["webInitialOpening"],
+            json!({"threadId":thread, "preview":preview})
+        );
+        assert_eq!(params["params"]["webSavedOpening"], true);
+    }
+    for value in [
+        format!("{PROTOCOL}, codex-route.catalog"),
+        format!("{startup}, codex-route.session.invalid"),
+        format!("{startup}, codex-route.catalog, codex-route.session.{thread}"),
+    ] {
+        assert!(parse(&value)?.is_none());
+    }
+    Ok(())
+}
+
 #[tokio::test]
 async fn upgrade_checks_host_origin_and_capability_before_contacting_the_daemon()
 -> anyhow::Result<()> {
