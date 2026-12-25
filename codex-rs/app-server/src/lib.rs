@@ -1147,6 +1147,7 @@ pub async fn run_main_with_transport_options(
                         running_turns.total,
                         active_admissions,
                         running_turns.waiting_for_user,
+                        running_turns.child_agent_turns,
                     );
                 }
                 if let Some(deadline) = force_deadline
@@ -1246,7 +1247,7 @@ pub async fn run_main_with_transport_options(
                         };
                         let running_turns = *running_turn_counts_rx.borrow();
                         if managed_daemon && !shutdown_state.requested() && matches!(signal, ShutdownSignal::Restart) {
-                            drain_control.begin(running_turns.total, active_admissions, running_turns.waiting_for_user);
+                            drain_control.begin(running_turns.total, active_admissions, running_turns.waiting_for_user, running_turns.child_agent_turns);
                         }
                         shutdown_state.on_signal(signal, connections.len(), running_turns.total, &processor.turn_admission, managed_daemon);
                     }
@@ -1274,7 +1275,7 @@ pub async fn run_main_with_transport_options(
                             TransportEvent::DaemonShutdown { restart } => {
                                 let signal = if restart { ShutdownSignal::Restart } else { ShutdownSignal::Forceable };
                                 let running_turns = *running_turn_counts_rx.borrow();
-                                if managed_daemon && restart && !shutdown_state.requested() { drain_control.begin(running_turns.total, active_admissions, running_turns.waiting_for_user); }
+                                if managed_daemon && restart && !shutdown_state.requested() { drain_control.begin(running_turns.total, active_admissions, running_turns.waiting_for_user, running_turns.child_agent_turns); }
                                 shutdown_state.on_signal(signal, connections.len(), running_turns.total, &processor.turn_admission, managed_daemon);
                             }
                             TransportEvent::ConnectionOpened {
