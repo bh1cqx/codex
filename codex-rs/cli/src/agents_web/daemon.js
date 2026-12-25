@@ -8740,6 +8740,12 @@ export function createAgentClient({
         });
     }
     schedule();
+    watchWriter(id);
+  }
+
+  function watchWriter(id) {
+    if (socket?.readyState === 1)
+      socket.send(JSON.stringify({ method: "web/session/watchWriter", params: { threadId: id } }));
   }
 
   function attach(
@@ -9030,7 +9036,10 @@ export function createAgentClient({
           }
           const busyWriter = error.message === `thread ${id} already has an active writer`;
           if (writerProbe && !writerProbe.refresh) {
-            if (busyWriter) return;
+            if (busyWriter) {
+              watchWriter(id);
+              return;
+            }
             if (serverDraining(error)) {
               stopWriterRetry();
               changed();
@@ -11407,6 +11416,10 @@ export function createAgentClient({
   }
 
   function notify(method, p, local = false) {
+    if (method === "web/session/writerReleased") {
+      if (p.threadId === state.selectedId) writerRetry?.poll();
+      return;
+    }
     if (method === "web/daemon/drainState") {
       if (daemonDrainSupported && typeof p.draining === "boolean") {
         const id = typeof p.drainId === "string" && p.drainId.trim() ? p.drainId : null;

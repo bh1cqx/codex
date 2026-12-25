@@ -7353,11 +7353,17 @@ test("a visible saved session retries its writer without rereading history or st
   });
   await client.openThread("a");
   assert.equal(client.waitingForWriter, true);
+  assert.deepEqual(peer.messages.filter(q => q.method === "web/session/watchWriter").map(q => q.params), [{threadId:"a"}]);
+  peer.notify("web/session/writerReleased", {threadId:"a"});
   t.mock.timers.tick(4000);
   await setImmediate();
   assert.equal(resumes, 1);
   doc.hidden = false;
   client.syncWriterPolling();
+  await setImmediate();
+  assert.equal(resumes, 2);
+  assert.equal(peer.messages.filter(q => q.method === "web/session/watchWriter").length, 2);
+  peer.notify("web/session/writerReleased", {threadId:"another"});
   await setImmediate();
   assert.equal(resumes, 2);
   assert.equal(reads, 1);
@@ -7369,8 +7375,9 @@ test("a visible saved session retries its writer without rereading history or st
   await setImmediate();
   assert.equal(resumes, 2);
   doc.hidden = false;
-  client.syncWriterPolling();
+  peer.notify("web/session/writerReleased", {threadId:"a"});
   await until(() => pending);
+  peer.notify("web/session/writerReleased", {threadId:"a"});
   doc.hidden = true;
   client.syncWriterPolling();
   doc.hidden = false;
