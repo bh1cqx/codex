@@ -653,7 +653,7 @@ let pendingTurnLink = transcriptTurnTarget(launchParams);
 let frame = 0;
 const tabIcon = $("tab-icon");
 const neutralTabIcon = tabIcon.getAttribute("href");
-let iconRows, iconSelection;
+let iconRevision, iconSelection;
 function setTabIcon(href) {
   if (tabIcon.getAttribute("href") !== href) tabIcon.setAttribute("href", href);
 }
@@ -665,16 +665,17 @@ function syncTabIcon() {
     const selected = client.historyAvailability(state.selectedId) === "online" && state.thread;
     const selectedStatus = selected ? status(selected) : null;
     const selection = selectedStatus && `${selected.id}/${selectedStatus[0]}`;
-    if (iconRows === state.threads && iconSelection === selection) return;
-    iconRows = state.threads;
+    const revision = client.catalogAttentionRevision;
+    if (iconRevision === revision && iconSelection === selection) return;
+    iconRevision = revision;
     iconSelection = selection;
-    if (iconRows.some((thread) => {
+    if (state.threads.some((thread) => {
       const current = thread.id === selected?.id ? selectedStatus : status(thread, false);
       return statusGroup(catalogStatus(thread, current)[0]) === "attention";
     }))
       href = tabIcon.dataset.attention;
   } else {
-    iconRows = null;
+    iconRevision = null;
   }
   setTabIcon(href);
 }
@@ -2178,7 +2179,7 @@ function renderRecentSideChats(parent) {
 function renderSideNavigation(checkAvailability = true) {
   const side = sideSelected();
   const parent =
-    state.mainThread || state.threads.find((t) => t.id === state.mainId);
+    state.mainThread || (state.mainId && state.threads.find((t) => t.id === state.mainId));
   const trigger = $("side-conversations");
   const open = Boolean(sideChooserFor && sideChooserFor === state.mainId);
   const online = state.connection === "connected";
@@ -23772,7 +23773,7 @@ window.addEventListener("pagehide", (event) => {
   if (accountResetting) return;
   if (event.persisted) {
     draftScope.suspend();
-    iconRows = null;
+    iconRevision = null;
     setTabIcon(neutralTabIcon);
   }
   pendingLinkedTab?.finish();
