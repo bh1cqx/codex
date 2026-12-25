@@ -141,7 +141,7 @@ const ccxBoot = (() => {
     pending.send(JSON.stringify({ id: handshake.openingId, method: "web/session/opening",
       params: { threadId: direct, preview: wantsPreview, ...(resumeHere && { resumeId: handshake.resumeId }) } }));
   }
-  let recentRows, pinnedRows, catalogFocus, titleGraphemes;
+  let recentRows, pinnedRows, catalogFocus, titleGraphemes, catalogFrame;
   function catalogLabel(text) {
     const limit = 239;
     if (text.length <= limit + 1) return text;
@@ -187,7 +187,7 @@ const ccxBoot = (() => {
           document.getElementById("grouping").value !== "recent") return;
       const seen = new Set();
       const rows = document.createDocumentFragment();
-      for (const row of [...pinnedRows, ...recentRows]) {
+      for (const row of [...(pinnedRows ?? []), ...(recentRows ?? [])]) {
         if (!row || typeof row.id !== "string" || !sessionIdPattern.test(row.id) ||
             seen.has(row.id) || row.ephemeral || row.archived || row.attachedToThreadId ||
             row.threadSource === "tui_side_chat" || row.parentThreadId || row.source?.subAgent) continue;
@@ -234,7 +234,7 @@ const ccxBoot = (() => {
     if (!previewEvents) return;
     const options = { signal: previewEvents.signal };
     for (const event of ["input", "change"])
-      document.addEventListener(event, () => { hideCatalog(); clearPreview(); }, options);
+      document.addEventListener(event, () => { catalog = null; hideCatalog(); clearPreview(); }, options);
   }
   function buffer({ data }) {
     // A stalled module download must not accumulate an open-ended broadcast stream.
@@ -259,7 +259,17 @@ const ccxBoot = (() => {
               new Set(page.data.map(row => row.id)).size === page.data.length))) {
           if (pins) pinnedRows = page.data;
           else recentRows = page.data.slice(0, 25);
-          if (pinnedRows && recentRows && !previewEvents) watchCatalog();
+          // Combine replies that arrive together and preserve focus if the order changes later.
+          if (!catalogFrame) catalogFrame = requestAnimationFrame(() => {
+            catalogFrame = 0;
+            if (!catalog) return;
+            const focused = document.querySelector("#session-list[data-boot-rows] .session-row:focus")?.dataset.threadId;
+            hideCatalog();
+            clearPreview();
+            watchCatalog();
+            if (focused)
+              document.querySelector(`#session-list[data-boot-rows] [data-thread-id="${CSS.escape(focused)}"]`)?.focus({ preventScroll: true });
+          });
         }
       }
     }
@@ -353,11 +363,13 @@ const ccxBoot = (() => {
     route: () => location.search === initialSearch ? initialRoute : route(), connect, canConnect, discard,
     handshake, catalogLabel,
     restoreCatalogFocus(ready) {
-      if (!catalogFocus || !ready) return;
-      const id = catalogFocus;
-      catalogFocus = null;
-      if (document.activeElement !== document.getElementById("catalog-title")) return;
-      document.querySelector(`#session-entry-${CSS.escape(id)} .session-row`)?.focus({ preventScroll: true });
+      if (!catalogFocus) return;
+      const button = document.querySelector(`#session-entry-${CSS.escape(catalogFocus)} .session-row`);
+      if (document.activeElement !== document.getElementById("catalog-title")) catalogFocus = null;
+      else if (button || ready) {
+        catalogFocus = null;
+        button?.focus({ preventScroll: true });
+      }
     },
     launchToken() {
       const fragment = fragmentToken();
