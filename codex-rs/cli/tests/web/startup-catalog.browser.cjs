@@ -6,6 +6,7 @@ const { fixture, origin } = require("./row-actions.browser.cjs");
 const ids = ["00000000-0000-4000-8000-000000000001", "00000000-0000-4000-8000-000000000002"];
 const section = "__CODEX_PINNED_SECTION_ID__";
 const empty = { data: [], nextCursor: null };
+const longPrompt = "x".repeat(238) + "e\u0301" + "🧶".repeat(200_000);
 async function verify(browser, mode) {
   const accountChange = mode === "account";
   const page = await browser.newPage();
@@ -30,7 +31,8 @@ async function verify(browser, mode) {
         key = params.sectionId ? "pins" : "recent";
         const row = (n, pinned) => ({ id: ids[n], name: generation ? "New account" : n ? "Pinned" : "Recent",
           updatedAt: 100 - n, cwd: "/work", source: "cli", status: { type: "idle" },
-          historyMode: "paginated", ...(pinned && { section: { id: section } }) });
+          historyMode: "paginated", ...(mode === "long" && !n && { name: null, preview: longPrompt }),
+          ...(pinned && { section: { id: section } }) });
         const data = key === "pins" ? generation ? [] : [row(1, true)] : [row(0)];
         result = { ...empty, data, readStates: {} };
       } else if (method === "thread/loaded/list") result = empty;
@@ -50,15 +52,20 @@ async function verify(browser, mode) {
     const firstButton = early.first();
     assert.equal(await firstButton.innerText(), "Pinned");
     if (mode === "focus") await firstButton.focus();
+    if (mode === "long") assert.equal(await early.last().innerText(), "x".repeat(238) + "…");
     if (mode === "activate") {
       await firstButton.press("Enter");
       assert.equal(new URL(page.url()).searchParams.get("thread"), ids[1]);
       assert.equal(await early.count(), 0);
     }
     if (accountChange) {
+      const stale = await firstButton.elementHandle();
       generation++;
       peer.send(JSON.stringify({ method: "account/updated", params: { reason: "logout" } }));
       await early.first().waitFor({ state: "detached" });
+      await stale.evaluate(button => button.click());
+      assert.equal(new URL(page.url()).searchParams.has("thread"), false);
+      await stale.dispose();
     }
     releaseApp();
     if (mode === "activate") {
@@ -80,6 +87,7 @@ async function verify(browser, mode) {
     assert.deepEqual(await rows.evaluateAll(nodes => nodes.map(n => n.dataset.threadId)),
       accountChange ? [ids[0]] : [ids[1], ids[0]]);
     assert.equal(fresh.size, accountChange ? 4 : 0);
+    if (mode === "long") assert.equal(await rows.last().locator(".row-title > bdi").innerText(), "x".repeat(238) + "…");
     if (mode === "focus") assert.equal(await rows.first().evaluate(n => n === document.activeElement), true);
   } finally {
     releaseApp();
@@ -89,7 +97,7 @@ async function verify(browser, mode) {
 (async () => {
   const browser = await (process.argv.includes("--webkit") ? webkit : chromium).launch();
   try {
-    for (const mode of ["focus", "account", "activate"]) await verify(browser, mode);
+    for (const mode of ["focus", "account", "activate", "long"]) await verify(browser, mode);
   } finally {
     await browser.close();
   }
