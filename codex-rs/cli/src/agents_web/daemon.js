@@ -13538,6 +13538,8 @@ export function createAgentClient({
     },
     setCatalogFilter,
     narrowCatalogSearch,
+    // Includes listed rows awaiting membership confirmation.
+    catalogRow,
     catalogSessionById,
     openingCatalogReply,
     catalogPreToolCheck,

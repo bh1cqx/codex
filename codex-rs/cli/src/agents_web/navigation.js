@@ -3185,7 +3185,7 @@ export function installNavigator(options) {
   }
   function previousSession() {
     const id = visits.find((visit) => visit !== client.state.mainId);
-    return client.state.threads.find((thread) => thread.id === id);
+    return id && client.catalogRow(id);
   }
 
   function canOpenFinder(mode) {

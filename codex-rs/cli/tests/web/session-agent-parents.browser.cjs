@@ -79,6 +79,9 @@ async function check(browser, width, touch) {
     await input.fill("transcript");
     await expect(parent(remote)).toHaveText("Parent · " + older.name);
     await expect(parent(orphan)).toHaveText("Parent · " + id(99));
+    rows.splice(rows.indexOf(older), 1);
+    socket.send(JSON.stringify({ method: "thread/archived", params: { threadId: older.id } }));
+    await expect(parent(remote)).toHaveText("Parent · " + older.id);
     await input.fill(path);
     await expect(result(right).locator(".option-agent-path mark")).toHaveText(path);
     assert.deepEqual(writes, []);
