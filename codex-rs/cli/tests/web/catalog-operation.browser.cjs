@@ -117,8 +117,8 @@ async function verify(browser, width) {
     await live
       .getByText("Running tests · turn started 8m ago", { exact: true })
       .waitFor();
-    assert(await failed.isHidden());
-    assert.equal(await failedOption.count(), 0);
+    await failed.waitFor({ state: "hidden" });
+    await failedOption.waitFor({ state: "detached" });
     const height = (await row.boundingBox()).height;
     assert(!calls.includes("thread/resume"));
     assert.equal(calls.filter((x) => x === "thread/items/list").length, 1);
@@ -322,9 +322,11 @@ async function verify(browser, width) {
     );
     await p.locator("#clear-session-selection").click();
     const selectFilter = async (name) => {
-      const button = p.locator(`#filters [data-filter="${name}"]`);
+      const button = p.locator(`#filters [data-filter="${name}"]:visible`);
+      const more = p.locator(`#more-filters:visible:has(option[value="${name}"]:enabled)`);
+      await button.or(more).waitFor();
       if (await button.isVisible()) await button.click();
-      else await p.locator("#more-filters").selectOption(name);
+      else await more.selectOption(name);
     };
     await selectFilter("saved");
     await failure.waitFor();
@@ -445,8 +447,8 @@ async function verify(browser, width) {
     else assert(await failed.isVisible());
     await selectFilter("all");
     await row.waitFor();
-    assert(await failed.isHidden());
-    assert.equal(await failedOption.count(), 0);
+    await failed.waitFor({ state: "hidden" });
+    await failedOption.waitFor({ state: "detached" });
     assert.equal(
       calls.filter((m) => m === "thread/resume").length,
       priorResumes,
