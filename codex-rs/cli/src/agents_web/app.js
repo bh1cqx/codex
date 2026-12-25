@@ -23223,7 +23223,7 @@ $("queued-list").addEventListener("keyup", (event) => {
     control.click();
 });
 
-let renderedQueue;
+let renderedQueue, renderedQueueSummary;
 $("queued").addEventListener("toggle", () => {
   if (state && !draftScope.pending && !accountResetting) renderQueue();
 });
@@ -23239,23 +23239,34 @@ function renderQueue() {
     state.thread?.id === threadId &&
     state.thread?.canAcceptDirectInput !== false;
   const editable = writable && state.thread.canAcceptDirectInput === true && client.canEditQueued();
-  const version = [owner, state.queued, writable, editable, state.queueStartingId, state.movingQueue, panel.open];
+  const snapshot = state.queued;
+  const list = $("queued-list");
+  if (renderedQueueSummary?.owner !== owner || renderedQueueSummary.snapshot !== snapshot) {
+    const queued = snapshot.filter((item) => !isStreamRetry(item));
+    renderedQueueSummary = { owner, snapshot, queued };
+    panel.hidden = !queued.length;
+    setText($("queued-count"), `Queued (${queued.length})`);
+  }
+  const { queued } = renderedQueueSummary;
+  if (!panel.open) {
+    // Release rows that belong to a previous visit even while the disclosure is closed.
+    if (renderedQueue && renderedQueue[0] !== owner) {
+      reconcile(list, []);
+      renderedQueue = undefined;
+    }
+    return;
+  }
+  const version = [owner, state.queued, writable, editable, state.queueStartingId, state.movingQueue];
   if (sameRowVersion(renderedQueue, version)) return;
   renderedQueue = version;
-  const snapshot = state.queued;
-  const queued = snapshot.filter((item) => !isStreamRetry(item));
-  const list = $("queued-list");
   const focus = document.activeElement;
   const focusedRow = list.contains(focus) ? focus.closest("li") : null;
   const restore = focusedRow?.dataset.owner === owner &&
     !draftScope.pending && !accountResetting && !$("workspace").inert &&
     !document.querySelector("dialog[open]");
-  panel.hidden = !queued.length;
-  setText($("queued-count"), `Queued (${queued.length})`);
-  if (!panel.open && !list.firstElementChild) return;
   reconcile(
     list,
-    (panel.open ? queued : []).map((item, index) => {
+    queued.map((item, index) => {
       const input = item.input ?? item.content ?? [];
       const preview = input
         .map((part) =>
