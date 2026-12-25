@@ -311,7 +311,7 @@ pub fn create_wait_agent_tool_v1(options: WaitAgentTimeoutOptions) -> ToolSpec {
         description: MULTI_AGENT_V1_NAMESPACE_DESCRIPTION.to_string(),
         tools: vec![ResponsesApiNamespaceTool::Function(ResponsesApiTool {
             name: "wait_agent".to_string(),
-            description: "Wait for agents to reach a final status. Completed statuses may include the agent's final message. Returns empty status when timed out. Once the agent reaches a final status, a notification message will be received containing the same completed status."
+            description: "Wait for agents to reach a final status. Completed statuses may include the agent's final message. A timeout or managed restart can return an empty status. A restart includes an interruption message. Once the agent reaches a final status, a notification message will be received containing the same completed status."
                 .to_string(),
             strict: false,
             defer_loading: None,
@@ -567,6 +567,10 @@ fn wait_output_schema_v1() -> Value {
             "timed_out": {
                 "type": "boolean",
                 "description": "Whether the wait call returned due to timeout before any agent reached a final status."
+            },
+            "message": {
+                "type": "string",
+                "description": "Present when a managed restart interrupts the wait."
             }
         },
         "required": ["status", "timed_out"],

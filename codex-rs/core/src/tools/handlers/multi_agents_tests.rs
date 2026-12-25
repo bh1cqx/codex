@@ -3425,7 +3425,8 @@ async fn wait_agent_hides_foreign_targets_from_events() {
         result,
         wait::WaitAgentResult {
             status: HashMap::from([(foreign.thread_id.to_string(), AgentStatus::NotFound)]),
-            timed_out: false
+            timed_out: false,
+            message: None,
         }
     );
     assert_eq!(success, None);
@@ -3480,7 +3481,8 @@ async fn wait_agent_times_out_when_status_is_not_final() {
         result,
         wait::WaitAgentResult {
             status: HashMap::new(),
-            timed_out: true
+            timed_out: true,
+            message: None,
         }
     );
     assert_eq!(success, None);
@@ -3572,7 +3574,8 @@ async fn wait_agent_returns_final_status_without_timeout() {
         result,
         wait::WaitAgentResult {
             status: HashMap::from([(agent_id.to_string(), AgentStatus::Shutdown)]),
-            timed_out: false
+            timed_out: false,
+            message: None,
         }
     );
     assert_eq!(success, None);
