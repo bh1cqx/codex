@@ -406,11 +406,13 @@ impl CollabAgentToolCallItem {
                 agent_statuses: self
                     .receiver_agents
                     .iter()
-                    .map(|agent| CollabAgentStatusEntry {
-                        thread_id: agent.thread_id,
-                        agent_nickname: agent.agent_nickname.clone(),
-                        agent_role: agent.agent_role.clone(),
-                        status: self.agent_status(agent.thread_id),
+                    .filter_map(|agent| {
+                        Some(CollabAgentStatusEntry {
+                            thread_id: agent.thread_id,
+                            agent_nickname: agent.agent_nickname.clone(),
+                            agent_role: agent.agent_role.clone(),
+                            status: self.agents_states.get(&agent.thread_id)?.clone(),
+                        })
                     })
                     .collect(),
                 statuses: self.agents_states.clone(),
@@ -709,5 +711,37 @@ impl HasLegacyEvent for EventMsg {
             }
             _ => Vec::new(),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::protocol::CollabAgentRef;
+
+    #[test]
+    fn interrupted_wait_does_not_report_an_unfinished_agent_as_missing() {
+        let target = ThreadId::new();
+        let item = CollabAgentToolCallItem {
+            id: "wait".to_string(),
+            tool: CollabAgentTool::Wait,
+            status: CollabAgentToolCallStatus::Interrupted,
+            sender_thread_id: ThreadId::new(),
+            receiver_thread_ids: vec![target],
+            receiver_agents: vec![CollabAgentRef {
+                thread_id: target,
+                agent_nickname: None,
+                agent_role: None,
+            }],
+            prompt: None,
+            model: None,
+            reasoning_effort: None,
+            agents_states: Default::default(),
+        };
+        let Some(EventMsg::CollabWaitingEnd(end)) = item.as_legacy_end_event(1) else {
+            panic!("expected the legacy wait completion");
+        };
+        assert!(end.agent_statuses.is_empty());
+        assert!(end.statuses.is_empty());
     }
 }

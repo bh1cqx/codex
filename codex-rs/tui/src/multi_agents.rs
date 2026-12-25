@@ -455,10 +455,10 @@ fn waiting_end(
     agents_states: &std::collections::HashMap<String, CollabAgentState>,
     agent_metadata: &mut impl FnMut(ThreadId) -> AgentMetadata,
 ) -> WebHyperlinkHistoryCell {
-    let title = if matches!(status, CollabAgentToolCallStatus::Failed) {
-        "Finished waiting with an error"
-    } else {
-        "Finished waiting"
+    let title = match status {
+        CollabAgentToolCallStatus::Failed => "Finished waiting with an error",
+        CollabAgentToolCallStatus::Interrupted => "Wait interrupted",
+        _ => "Finished waiting",
     };
     let details = wait_complete_lines(receiver_thread_ids, agents_states, agent_metadata);
     collab_event(title_text(title), details)
@@ -925,6 +925,14 @@ mod tests {
             )
             .expect("wait without targets renders")
         });
+        let interrupted = waiting_end(
+            &CollabAgentToolCallStatus::Interrupted,
+            &[robie_id.to_string()],
+            &HashMap::new(),
+            &mut |thread_id| metadata_for(thread_id, robie_id, bob_id),
+        );
+        assert!(cell_to_text(&interrupted).contains("Wait interrupted"));
+
         let snapshot = [spawn, send, waiting, finished, finished_with_error, close]
             .iter()
             .chain(&waits_without_targets)
