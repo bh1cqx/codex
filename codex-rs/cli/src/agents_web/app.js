@@ -5559,6 +5559,26 @@ function syncCatalogPaging(link) {
     });
   }
 }
+let catalogPagePress;
+const pageFooter = moreSessions.parentElement;
+pageFooter.addEventListener("pointerdown", event => {
+  const control = event.target;
+  catalogPagePress = event.isPrimary && event.button === 0 &&
+    (control === moreSessions || control === retryCatalog) && !control.hasAttribute("aria-disabled")
+    ? { control, rect: control.getBoundingClientRect(), account: state.catalogAccount, scope: catalogReturnScope() }
+    : null;
+});
+pageFooter.addEventListener("pointercancel", () => { catalogPagePress = null; });
+pageFooter.addEventListener("click", event => {
+  const press = catalogPagePress;
+  catalogPagePress = null;
+  // A preview growing above the footer can send a stationary click to the common ancestor.
+  if (!press || !event.detail || event.target !== pageFooter || press.control.hidden ||
+      press.account !== state.catalogAccount || press.scope !== catalogReturnScope()) return;
+  const { left, right, top, bottom } = press.rect;
+  if (event.clientX >= left && event.clientX < right && event.clientY >= top && event.clientY < bottom)
+    press.control.click();
+});
 moreSessions.onclick = retryCatalog.onclick = async (event) => {
   const control = event.currentTarget;
   if (
