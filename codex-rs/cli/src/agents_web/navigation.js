@@ -1216,7 +1216,12 @@ export function installStatusFilters() {
     const overflow = used > available || shown > limit;
     more.toggleAttribute("hidden", !overflow);
     if (overflow) {
-      for (const option of options) option.removeAttribute("hidden");
+      // Fixed-size selects use the widest option. Content-sized selects use only the selected label.
+      if (!optionSizing) {
+        for (const option of options) {
+          if (option.hidden) option.hidden = false;
+        }
+      }
       more.value = "";
       const defaultWidth = more.getBoundingClientRect().width;
       used += defaultWidth + gap;
@@ -1226,6 +1231,8 @@ export function installStatusFilters() {
       };
       trim();
       if (eligible.indexOf(current) >= shown) {
+        const selected = options[buttons.indexOf(current)];
+        if (selected.hidden) selected.hidden = false;
         more.value = active;
         used += more.getBoundingClientRect().width - defaultWidth;
         trim();
@@ -1234,9 +1241,11 @@ export function installStatusFilters() {
     for (const [index, button] of buttons.entries()) {
       const visible = eligible.indexOf(button);
       button.toggleAttribute("hidden", visible < 0 || visible >= shown);
-      options[index].toggleAttribute("hidden", !button.hidden || visible < 0);
+      const option = options[index];
+      const hidden = !button.hidden || visible < 0;
+      if (option.hidden !== hidden) option.hidden = hidden;
       // Native type-ahead can select a hidden option unless it is disabled.
-      options[index].disabled = options[index].hidden;
+      if (option.disabled !== hidden) option.disabled = hidden;
     }
     if (!overflow || !current.hidden) more.value = "";
     if (
