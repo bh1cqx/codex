@@ -61,7 +61,8 @@ const ccxBoot = (() => {
     takeFrames(peer) {
       if (peer !== pending) return;
       const saved = frames && { frames, opening, catalog, resume };
-      stopBuffering();
+      // The application takes over this verified excerpt on its first render.
+      stopBuffering(previewShown && sameVisit());
       return saved;
     },
     catalogPages,
@@ -239,6 +240,10 @@ const ccxBoot = (() => {
     for (const event of ["input", "change"])
       document.addEventListener(event, () => { catalog = null; hideCatalog(); clearPreview(); }, options);
   }
+  function invalidatesOpening(msg) {
+    return (msg.method === "account/updated" && msg.params?.reason !== "workspaceRoutingReady") ||
+      (msg.params?.threadId === direct && ["thread/archived", "thread/deleted", "thread/closed"].includes(msg.method));
+  }
   function buffer({ data }) {
     // A stalled module download must not accumulate an open-ended broadcast stream.
     if (typeof data !== "string" || frames.length >= 64 || (frameSize += data.length) > 1024 * 1024) {
@@ -298,8 +303,7 @@ const ccxBoot = (() => {
                             data.includes('"thread/closed"'))) {
       try {
         const msg = JSON.parse(data);
-        if ((msg.method === "account/updated" && msg.params?.reason !== "workspaceRoutingReady") ||
-            (msg.params?.threadId === direct && ["thread/archived", "thread/deleted", "thread/closed"].includes(msg.method))) {
+        if (invalidatesOpening(msg)) {
           if (resume) return discard();
           clearPreview();
           opening = null;
@@ -332,10 +336,15 @@ const ccxBoot = (() => {
       discard();
     }
   }
-  function stopBuffering() {
+  function stopBuffering(keepPreview = false) {
     hideCatalog(true);
     recentRows = pinnedRows = undefined;
-    clearPreview();
+    if (keepPreview) {
+      pending.addEventListener("message", ({ data }) => {
+        try { if (invalidatesOpening(JSON.parse(data))) clearPreview(); }
+        catch { clearPreview(); }
+      }, { signal: previewEvents.signal });
+    } else clearPreview();
     pending?.removeEventListener("open", initialize);
     pending?.removeEventListener("message", buffer);
     pending = undefined;
@@ -365,6 +374,7 @@ const ccxBoot = (() => {
   return {
     route: () => location.search === initialSearch ? initialRoute : route(), connect, canConnect, discard,
     handshake, catalogLabel,
+    finishPreview() { if (!pending && previewShown) clearPreview(); },
     restoreCatalogFocus(ready) {
       if (!catalogFocus) return;
       const button = document.querySelector(`#session-entry-${CSS.escape(catalogFocus)} .session-row`);
