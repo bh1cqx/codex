@@ -964,6 +964,78 @@ async fn managed_restart_pauses_another_turn_while_one_history_read_is_blocked()
     Ok(())
 }
 
+#[cfg(unix)]
+#[tokio::test]
+async fn managed_restart_continues_work_before_loading_idle_history() -> Result<()> {
+    use std::io::Write;
+
+    let home = TempDir::new()?;
+    let (_hold, gate) = oneshot::channel();
+    let (mock, _) = start_streaming_sse_server(vec![
+        vec![stream_chunk(Some(gate), "First reply")?],
+        vec![stream_chunk(None, "Continued reply")?],
+    ])
+    .await;
+    create_config_toml(home.path(), mock.uri(), "never")?;
+    let socket = home.path().join("control/server.sock");
+    let mut server = spawn_server(home.path(), &socket)?;
+    let mut client = connect_default_daemon_client(&socket).await?;
+    let mut roots = Vec::new();
+    for id in [2, 3] {
+        roots.push(
+            start_thread(&mut client, id, json!({"historyMode":"legacy"}))
+                .await?
+                .thread,
+        );
+    }
+    roots.sort_by(|a, b| a.id.cmp(&b.id));
+    let idle = roots[0].path.as_deref().context("idle rollout")?;
+    start_turn(&mut client, 4, &roots[1].id).await?;
+    wait_for_requests(&mock, 1).await?;
+    request_restart(&server, &socket).await?;
+    wait_success(&mut server).await?;
+    drop(client);
+
+    let saved = idle.with_extension("saved");
+    std::fs::rename(idle, &saved)?;
+    assert!(StdCommand::new("mkfifo").arg(idle).status()?.success());
+    let mut successor = spawn_server(home.path(), &socket)?;
+    let pipe = timeout(DEFAULT_READ_TIMEOUT, async {
+        loop {
+            if let Ok(writer) = tokio::net::unix::pipe::OpenOptions::new().open_sender(idle) {
+                return writer;
+            }
+            sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .context("idle history read")?
+    .into_blocking_fd()?;
+    let resumed = wait_for_requests(&mock, 2).await;
+    std::fs::rename(&saved, idle)?;
+    std::fs::File::from(pipe).write_all(&std::fs::read(idle)?)?;
+    resumed.context("the successor waited for idle history before continuing work")?;
+    let mut client = connect_default_daemon_client(&socket).await?;
+    timeout(DEFAULT_READ_TIMEOUT, async {
+        loop {
+            let loaded = request(&mut client, 2, "thread/loaded/list", json!({})).await?;
+            if roots.iter().all(|root| {
+                loaded["data"]
+                    .as_array()
+                    .is_some_and(|ids| ids.contains(&json!(root.id)))
+            }) {
+                return anyhow::Ok(());
+            }
+            sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await??;
+    request_shutdown(&successor, &socket).await?;
+    wait_success(&mut successor).await?;
+    assert_eq!(mock.requests().await.len(), 2);
+    Ok(())
+}
+
 #[test_case::test_case(false; "healthy checkpoint file")]
 #[test_case::test_case(true; "checkpoint storage recovers")]
 #[tokio::test]
