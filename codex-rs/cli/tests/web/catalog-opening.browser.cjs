@@ -8,7 +8,7 @@ const other = "Reply from the live session";
 
 async function verify(browser, mode) {
   const page = await browser.newPage();
-  let peer, resume, valid = true;
+  let peer, resume, resumes = 0, valid = true;
   const row = { id, name: "Notebook", source: "cli", cwd: "/work", updatedAt: 1,
     status: { type: "idle" }, historyMode: "legacy", canAcceptDirectInput: true };
   const last = text => ({ id: "turn", status: "completed", items: [{ type: "agentMessage", id: "reply", text }] });
@@ -20,7 +20,10 @@ async function verify(browser, mode) {
       if (method === "initialize") send({ userAgent: "fixture/0.177.4" });
       else if (method === "thread/list") send(turnPage(valid && !params.sectionId && !params.sourceKinds?.length ? [row] : []));
       else if (method === "thread/turns/list") send(turnPage(valid ? [last(saved)] : []));
-      else if (method === "thread/resume") resume = () => send({ thread: row, initialTurnsPage: turnPage([last(other)]) });
+      else if (method === "thread/resume") {
+        resumes++;
+        resume = () => send({ thread: row, initialTurnsPage: turnPage([last(other)]) });
+      }
       else return false;
       return true;
     })(page);
@@ -64,6 +67,12 @@ async function verify(browser, mode) {
     await page.evaluate(() => window.releaseOpeningFrames());
     await expect(item).toContainText("Draft");
     const draftRow = await item.elementHandle();
+    const answer = await page.locator("#messages .message.agent").first().elementHandle();
+    await item.press("Enter");
+    await expect(page.locator("#send")).toBeEnabled();
+    await expect(input).toHaveValue("A draft while opening");
+    assert(await answer.evaluate(node => node.isConnected));
+    assert.equal(resumes, 1);
     await page.goBack();
     await expect(item).not.toHaveAttribute("aria-current", "true");
     assert(await draftRow.evaluate(row => row.isConnected));
