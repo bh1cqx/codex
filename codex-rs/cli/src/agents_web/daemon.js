@@ -1873,6 +1873,7 @@ export function createAgentClient({
   const archivedSides = new Set();
   const sideArchives = new Map();
   const recentSideChecks = new Map();
+  const recentSideById = new Map();
   let recentSideRequest, recentSidesUnsupported = false;
   const recentActiveHints = new Set();
   let recentHintsUnsupported = false;
@@ -8185,6 +8186,8 @@ export function createAgentClient({
     if (previous.length === next.length && previous.every((chat, i) =>
       ["id", "name", "preview", "active", "updatedAt", "storage"].every(field => chat[field] === next[i][field]))) return map;
     if (map === state.recentSideChats) map = new Map(map);
+    for (const chat of previous) recentSideById.delete(chat.id);
+    for (const chat of next) recentSideById.set(chat.id, chat);
     if (next.length) map.set(parent, next);
     else map.delete(parent);
     return map;
@@ -8202,6 +8205,7 @@ export function createAgentClient({
     recentSidesUnsupported = recentHintsUnsupported = false;
     recentActiveHints.clear();
     recentSideChecks.clear();
+    recentSideById.clear();
     state.recentSideChats = new Map();
   }
 
@@ -8322,11 +8326,8 @@ export function createAgentClient({
     const prompt = method === "item/completed" && p.item?.type === "userMessage";
     if (!removed && !closed && !start && !end && !status && !prompt && method !== "thread/name/updated") return;
     if (removed || (closed && state.temporarySideId === id)) recentSideRequest?.removed.add(id);
-    let parent, chat;
-    for (const [owner, chats] of state.recentSideChats) {
-      chat = chats.find(item => item.id === id);
-      if (chat) { parent = owner; break; }
-    }
+    let chat = recentSideById.get(id);
+    let parent = chat?.parentId;
     if (recentSideRequest?.hint === id && (start || end || status || closed)) {
       recentSideRequest.hintIdle = end || closed || (status && p.status?.type !== "active");
     }
@@ -8335,7 +8336,7 @@ export function createAgentClient({
       const listed = state.sideChats.find(item => item.id === id);
       if (listed && state.mainId && state.sideStorage) {
         parent = state.mainId;
-        chat = { id, name: listed.name, preview: listed.preview ?? "", storage: state.sideStorage,
+        chat = { id, parentId: parent, name: listed.name, preview: listed.preview ?? "", storage: state.sideStorage,
           active: id === state.selectedId && Boolean(state.activeTurnId) };
       }
     }
@@ -8695,7 +8696,7 @@ export function createAgentClient({
         if (mode === "new") {
           const listed = state.sideChats.find(chat => chat.id === id);
           state.recentSideChats = updateRecentSides(state.recentSideChats, parent, [...known, {
-            id, name: listed?.name ?? null, preview: listed?.preview ?? "", updatedAt: Math.floor(Date.now() / 1000),
+            id, parentId: parent, name: listed?.name ?? null, preview: listed?.preview ?? "", updatedAt: Math.floor(Date.now() / 1000),
             active: Boolean(state.activeTurnId), storage: side.storage,
           }]);
         }
