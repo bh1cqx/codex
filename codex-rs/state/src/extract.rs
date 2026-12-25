@@ -16,6 +16,13 @@ use serde_json::Value;
 pub const GUARDIAN_THREAD_TITLE: &str = "Guardian review";
 pub const GUARDIAN_THREAD_PREVIEW: &str = "Approval review";
 
+/// Decode either representation used by the SQLite thread catalog.
+pub fn session_source_from_storage(source: String) -> SessionSource {
+    serde_json::from_str(&source)
+        .or_else(|_| serde_json::from_value(Value::String(source)))
+        .unwrap_or(SessionSource::Unknown)
+}
+
 /// Identifies internal review threads whose user messages are synthetic approval prompts.
 pub fn is_guardian_review_source(source: &SessionSource) -> bool {
     matches!(

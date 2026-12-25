@@ -2502,11 +2502,7 @@ pub fn thread_item_from_state_metadata(
         git_branch: item.git_branch,
         git_sha: item.git_sha,
         git_origin_url: item.git_origin_url,
-        source: Some(
-            serde_json::from_str(item.source.as_str())
-                .or_else(|_| serde_json::from_value(Value::String(item.source)))
-                .unwrap_or(SessionSource::Unknown),
-        ),
+        source: Some(codex_state::session_source_from_storage(item.source)),
         history_mode: item.history_mode,
         attached_to_thread_id: item.attached_thread_parent_id,
         parent_thread_id,
