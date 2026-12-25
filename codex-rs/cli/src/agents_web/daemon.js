@@ -5813,7 +5813,7 @@ export function createAgentClient({
       const parent = row.attachedToThreadId;
       if (!parent) members.add(row.id);
       else if (withSides && row.status?.type === "active" && row.ephemeral === false &&
-          row.archived !== true && row.threadSource === "tui_side_chat" &&
+          row.archived !== true && (row.threadSource == null || row.threadSource === "tui_side_chat") &&
           parent !== row.id && parent === exactSessionId(parent)) {
         sideParents.set(row.id, parent);
       }
