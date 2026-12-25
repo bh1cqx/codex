@@ -6,6 +6,8 @@ use std::path::Path;
 
 use flate2::Compression;
 use flate2::write::GzEncoder;
+use sha2::Digest;
+use sha2::Sha256;
 
 const STYLESHEETS: &[&str] = &[
     "style.css",
@@ -17,6 +19,10 @@ const STYLESHEETS: &[&str] = &[
 ];
 
 fn encode(out: &Path, name: &str, body: &[u8]) -> io::Result<()> {
+    fs::write(
+        out.join(format!("{name}.sha256")),
+        format!("{:x}", Sha256::digest(body)),
+    )?;
     let mut gzip = GzEncoder::new(
         fs::File::create(out.join(format!("{name}.gz")))?,
         Compression::best(),
