@@ -10,7 +10,8 @@ const longPrompt = "x".repeat(238) + "e\u0301" + "🧶".repeat(200_000);
 async function verify(browser, mode) {
   const accountChange = mode === "account";
   const page = await browser.newPage();
-  let releaseApp, gotReads, peer, generation = 0;
+  let releaseApp, gotReads, peer, generation = 0, initialized = 0, opening;
+  const activate = ["activate", "legacy", "back before opening", "logout before opening"].includes(mode);
   const held = new Promise(resolve => { releaseApp = resolve; });
   const reads = new Promise(resolve => { gotReads = resolve; });
   const first = new Set(), fresh = new Set(), resumed = [];
@@ -22,7 +23,18 @@ async function verify(browser, mode) {
       peer = msg.peer;
       const reply = result => peer.send(JSON.stringify({ id, result }));
       if (method === "initialize") {
-        reply({ userAgent: "codex/0.181.0", webCatalogBoot: true, webSavedOpening: true });
+        initialized++;
+        reply({ userAgent: "codex/0.181.0", webCatalogBoot: true, webSavedOpening: true, webBootResume: mode !== "legacy" });
+        return true;
+      }
+      if (method === "web/session/opening" && id === "web-boot-opening") {
+        assert.equal(params.threadId, ids[1]);
+        opening = () => msg.peer.send(JSON.stringify({ id, result: { threadId: ids[1], message: "Pinned reply" } }));
+        if (mode === "activate") opening();
+        return true;
+      }
+      if (method === "web/session/opening" && mode === "logout before opening") {
+        peer.send(JSON.stringify({ id, error: { code: -32000, message: "Session unavailable" } }));
         return true;
       }
       if (method === "thread/resume") resumed.push(params.threadId);
@@ -61,10 +73,22 @@ async function verify(browser, mode) {
         ccxBoot.catalogLabel(unit.repeat(400))), texts);
       assert.deepEqual(prefixes, texts.map(unit => unit.repeat(Math.floor(239 / unit.length)) + "…"));
     }
-    if (mode === "activate") {
+    if (activate) {
       await firstButton.press("Enter");
       assert.equal(new URL(page.url()).searchParams.get("thread"), ids[1]);
       assert.equal(await early.count(), 0);
+      if (mode === "activate") {
+        await expect.poll(() => resumed).toEqual([ids[1]]);
+        await expect(page.locator("#opening-message")).toHaveText("Pinned reply");
+      } else if (mode === "legacy") {
+        assert.equal(opening, undefined);
+      } else {
+        await expect.poll(() => Boolean(opening)).toBe(true);
+        if (mode === "back before opening") await page.goBack({ waitUntil: "commit" });
+        else peer.send(JSON.stringify({ method: "account/updated", params: { reason: "logout" } }));
+        opening();
+        await expect(page.locator("#opening-message")).toBeHidden();
+      }
     }
     if (accountChange) {
       const stale = await firstButton.elementHandle();
@@ -76,13 +100,23 @@ async function verify(browser, mode) {
       await stale.dispose();
     }
     releaseApp();
-    if (mode === "activate") {
+    if (mode === "back before opening" || mode === "logout before opening") {
+      if (mode === "back before opening")
+        await page.locator("#session-list:not([data-boot-rows]) .session-row").first().waitFor();
+      else
+        await expect(page.getByText(/Session unavailable/i).first()).toBeVisible();
+      assert.deepEqual(resumed, []);
+      await expect(page.locator("#opening-message")).toBeHidden();
+      return;
+    }
+    if (activate) {
       await expect.poll(() => resumed).toEqual([ids[1]]);
       await page.waitForFunction(() => {
         const box = document.getElementById("message");
         return box?.getClientRects().length && !box.disabled && !box.readOnly;
       });
       assert.deepEqual(resumed, [ids[1]]);
+      assert.equal(initialized, mode === "legacy" ? 2 : 1);
       assert.equal(new URL(page.url()).searchParams.get("thread"), ids[1]);
       await page.goBack();
       await page.locator("#session-list:not([data-boot-rows]) .session-row").first().waitFor();
@@ -105,7 +139,7 @@ async function verify(browser, mode) {
 (async () => {
   const browser = await (process.argv.includes("--webkit") ? webkit : chromium).launch();
   try {
-    for (const mode of ["focus", "account", "activate", "long", "fallback"]) await verify(browser, mode);
+    for (const mode of ["focus", "account", "activate", "legacy", "back before opening", "logout before opening", "long", "fallback"]) await verify(browser, mode);
   } finally {
     await browser.close();
   }
