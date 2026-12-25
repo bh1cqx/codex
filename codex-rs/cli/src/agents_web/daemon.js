@@ -12602,7 +12602,20 @@ export function createAgentClient({
     });
     const initialize = async () => {
       try {
-        const initialized = await request("initialize", handshake.params, result => {
+        const openingThread = !removed && !filePreviewOnly && scopedDirect && state.mainId === scopedDirect &&
+          state.selectedId === scopedDirect && !hasLoadedHistory(scopedDirect) ? scopedDirect : null;
+        const initParams = !buffered && openingThread
+          ? { ...handshake.params, webInitialOpening: { threadId: openingThread, preview: false } }
+          : handshake.params;
+        const initialized = await request("initialize", initParams, result => {
+          if (!adopted?.opening && result?.webInitialOpening && result.webSavedOpeningResume === true) {
+            if (result.webInitialOpening !== openingThread || scopedDirect !== openingThread || state.selectedId !== openingThread) {
+              peer.close();
+              return;
+            }
+            expectResume(openingThread);
+            expectOpening(openingThread, request("web/session/opening", null, undefined, undefined, handshake.openingId));
+          }
           daemonDrainSupported = result?.webDaemonDrain === true;
           if (buffered && adopted.catalog === undefined && result?.webCatalogPages === true)
             bootCatalog = adoptCatalog(handshake.catalogPages());
@@ -12638,14 +12651,13 @@ export function createAgentClient({
           typeof initialized?.codexHome === "string"
             ? `${initialized.codexHome.replaceAll("\\", "/").replace(/\/+$/, "")}/archived_sessions/`
             : null;
-        if (!adopted?.opening && !removed && !filePreviewOnly && scopedDirect && state.mainId === scopedDirect &&
-            state.selectedId === scopedDirect && !hasLoadedHistory(scopedDirect) &&
-            savedOpeningSupported && initialized.webSavedOpeningResume === true) {
+        if (!adopted?.opening && !resumeRegistered && openingThread && state.selectedId === openingThread &&
+            scopedDirect === openingThread && savedOpeningSupported && initialized.webSavedOpeningResume === true) {
           expectResume(scopedDirect);
           expectOpening(scopedDirect, request("web/session/opening", {
             threadId: scopedDirect, preview: false, resumeId: handshake.resumeId,
           }));
-        } else if (!adopted?.resume) peer.send(JSON.stringify({ method: "initialized" }));
+        } else if (!resumeRegistered) peer.send(JSON.stringify({ method: "initialized" }));
         state.connection = "connected";
         onConnected?.();
         subscribeFilePreview();
