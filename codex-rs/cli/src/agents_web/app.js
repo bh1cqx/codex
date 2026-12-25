@@ -23052,17 +23052,22 @@ $("queued-list").addEventListener("keyup", (event) => {
     control.click();
 });
 
+let renderedQueue;
 function renderQueue() {
   const threadId = state.selectedId;
   const account = state.catalogAccount;
   const owner = `${account}/${threadId}`;
-  const queued = state.queued.filter((item) => !isStreamRetry(item));
   const writable =
     state.connection === "connected" &&
     !state.loadingThread &&
     !state.sessionUnavailable &&
     state.thread?.id === threadId &&
     state.thread?.canAcceptDirectInput !== false;
+  const editable = writable && state.thread.canAcceptDirectInput === true && client.canEditQueued();
+  const version = [owner, state.queued, writable, editable, state.queueStartingId, state.movingQueue];
+  if (sameRowVersion(renderedQueue, version)) return;
+  renderedQueue = version;
+  const queued = state.queued.filter((item) => !isStreamRetry(item));
   const ids = state.queued.map((item) => item.id);
   const list = $("queued-list");
   const focus = document.activeElement;
@@ -23134,11 +23139,7 @@ function renderQueue() {
         },
         update(row) {
           const edit = row.querySelector(".queue-edit");
-          edit.hidden =
-            !writable ||
-            state.thread?.canAcceptDirectInput !== true ||
-            !client.canEditQueued() ||
-            !input.some(editableQueueText);
+          edit.hidden = !editable || !input.some(editableQueueText);
           edit.disabled = state.queueStartingId === item.id;
           edit.onclick = () => {
             if (account === state.catalogAccount && threadId === state.selectedId &&
