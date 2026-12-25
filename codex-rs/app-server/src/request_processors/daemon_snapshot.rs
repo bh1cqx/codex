@@ -45,7 +45,7 @@ impl ThreadRequestProcessor {
         }
     }
 
-    pub(super) fn has_saved_daemon_turn(&self, id: ThreadId) -> bool {
+    pub(crate) fn has_saved_daemon_turn(&self, id: ThreadId) -> bool {
         self.pending_daemon_turns
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
