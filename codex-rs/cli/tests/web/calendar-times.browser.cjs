@@ -85,7 +85,7 @@ async function check(browser, phone) {
   });
   try {
     await p.clock.install({ time: new Date(before) });
-    await fixture([], ({ peer, id, method, params }) => {
+    await fixture([threads[3].id], ({ peer, id, method, params }) => {
       let result;
       if (method === "web/preferences/get")
         result = {
