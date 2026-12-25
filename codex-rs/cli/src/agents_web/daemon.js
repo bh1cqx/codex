@@ -1890,7 +1890,7 @@ export function createAgentClient({
       readState?.firstUnread &&
       unreadCheck?.checked.has(id) &&
       !unreadRows.has(id) &&
-      !state.threads.some((row) => row.id === id)
+      !catalogRow(id)
     )
       clearUnreadSearch();
     if (!readState?.firstUnread) unreadRows.delete(id);
@@ -2057,7 +2057,7 @@ export function createAgentClient({
       peer === socket &&
       account === catalogAccount &&
       state.connection === "connected";
-    const row = () => state.threads.find((thread) => thread.id === id);
+    const row = () => catalogRow(id);
     const observed = row()?.readState;
     if (
       singleThreadId ||
@@ -2502,7 +2502,7 @@ export function createAgentClient({
     if (!Object.keys(fields).length) return false;
     if (listing)
       listing.patches.set(id, { ...listing.patches.get(id), ...fields });
-    const row = state.threads.find((entry) => entry.id === id);
+    const row = catalogRow(id);
     if (!row || Object.keys(fields).every((key) => fields[key] === row[key]))
       return false;
     updateRow(id, fields);
@@ -3290,6 +3290,8 @@ export function createAgentClient({
     void loadProjectNames();
   }
 
+  const attentionRevisions = new WeakMap();
+  let nextAttentionRevision = 0;
   const positionsByCatalog = new WeakMap();
   function catalogRowPositions() {
     const rows = state.threads;
@@ -3349,7 +3351,15 @@ export function createAgentClient({
         row.pendingQuestionStartedAtMs !== fields.pendingQuestionStartedAtMs)
     )
       state.catalogMetadataRevision++;
-    state.threads = state.threads.with(index, { ...row, ...fields });
+    const rows = state.threads;
+    const next = { ...row, ...fields };
+    state.threads = rows.with(index, next);
+    // Only these catalog fields can change a row's attention indicator.
+    const attentionRevision = attentionRevisions.get(rows);
+    if (attentionRevision !== undefined && next.status === row.status &&
+        next.canAcceptDirectInput === row.canAcceptDirectInput &&
+        next.hasPendingAsyncQuestion === row.hasPendingAsyncQuestion)
+      attentionRevisions.set(state.threads, attentionRevision);
     // A metadata update keeps every row in the same position.
     positionsByCatalog.set(state.threads, positions);
   }
@@ -3420,7 +3430,7 @@ export function createAgentClient({
 
   function updatePendingQuestions(id) {
     const saved = details.get(id);
-    const row = state.threads.find((entry) => entry.id === id);
+    const row = catalogRow(id);
     if (!row || !saved?.questionSources) return;
     const fields = pendingQuestionFields(
       row,
@@ -3920,7 +3930,7 @@ export function createAgentClient({
       method !== "thread/reverted"
     )
       return;
-    const row = state.threads.find((thread) => thread.id === p.threadId);
+    const row = catalogRow(p.threadId);
     if (!row) return;
     const live = liveCatalogTurns.get(row.id);
     if (method === "thread/reverted" || (statusEvent && p.status?.type !== "active"))
@@ -4027,7 +4037,7 @@ export function createAgentClient({
     if (decisionCheck?.status === "checking") decisionCheck.dirty.add(id);
     if (
       decisionCheck?.checked.has(id) &&
-      !state.threads.some((row) => row.id === id)
+      !catalogRow(id)
     )
       stopDecisionCheck(true);
     const saved = details.get(id);
@@ -4039,7 +4049,7 @@ export function createAgentClient({
     const job = previewJobs.get(id);
     if (job) job.stale = true;
     if (history) {
-      const row = state.threads.find((entry) => entry.id === id);
+      const row = catalogRow(id);
       if (!row) {
         const child = childAgentVisit?.current() && childAgentVisit.rows.get(id);
         if (child) {
@@ -4346,7 +4356,7 @@ export function createAgentClient({
     if (method === "thread/project/updated" && params.projectId === project.id)
       return true;
     if (project.origins.has(params.threadId)) return true;
-    const member = state.threads.find((row) => row.id === params.threadId);
+    const member = catalogRow(params.threadId);
     if (member && Object.hasOwn(member, "projectId"))
       return member.projectId === project.id;
     if (method === "thread/name/updated")
@@ -5830,13 +5840,10 @@ export function createAgentClient({
     );
   }
 
-  let catalogRowIndex = -1;
   function catalogSessionById(term) {
     const id = exactSessionId(term);
     if (!hasCatalogMembership(id)) return null;
-    if (state.threads[catalogRowIndex]?.id !== id)
-      catalogRowIndex = state.threads.findIndex(item => item.id === id);
-    const row = state.threads[catalogRowIndex];
+    const row = catalogRow(id);
     return row && visibleThread(row) && row.archived !== true ? row : null;
   }
 
@@ -7909,7 +7916,7 @@ export function createAgentClient({
     }
     if (!current() || check.removed.has(id)) return;
     check.checked.add(id);
-    const existing = state.threads.find((entry) => entry.id === id);
+    const existing = catalogRow(id);
     const verifiedSnippet = exchange && { ...exchange.snippet, lastConfirmedFailure: null };
     const found = { ...row, ...existing, ...verifiedSnippet };
     if (exchange && (existing || exchange.snippet.hasPendingAsyncQuestion))
@@ -8326,7 +8333,7 @@ export function createAgentClient({
       }
     }
     if (!chat && status && p.status?.type === "active" && id === exactSessionId(id) &&
-        !state.threads.some(row => row.id === id) && id !== state.mainId &&
+        !catalogRow(id) && id !== state.mainId &&
         !recentSidesUnsupported && !recentHintsUnsupported && recentSideChecks.size &&
         recentSideRequest?.hint !== id && recentActiveHints.size < THREAD_LIST_ID_LIMIT) {
       recentActiveHints.add(id);
@@ -9681,7 +9688,7 @@ export function createAgentClient({
   async function archiveCatalogRow(id, archive) {
     const peer = socket,
       account = catalogAccount;
-    const row = state.threads.find((entry) => entry.id === id);
+    const row = catalogRow(id);
     if (row && visibleThread(row) && row.threadSource !== "tui_side_chat")
       archive.ids.set(id, listedSource(row, SOURCES[1]) ? SOURCES[1] : []);
     try {
@@ -9740,7 +9747,7 @@ export function createAgentClient({
     )
       throw new Error("Choose a tmux session first.");
     function catalogTarget(id) {
-      const row = state.threads.find((entry) => entry.id === id);
+      const row = catalogRow(id);
       return row &&
         visibleThread(row) &&
         row.threadSource !== "tui_side_chat" &&
@@ -12008,7 +12015,7 @@ export function createAgentClient({
         ["agentMessage", "userMessage"].includes(p.item?.type);
       if (itemChanged && p.turnId && p.item.id) {
         const saved = details.get(id);
-        const row = state.threads.find((thread) => thread.id === id);
+        const row = catalogRow(id);
         if (
           row?.hasPendingAsyncQuestion &&
           saved?.questionSources &&
@@ -12092,7 +12099,7 @@ export function createAgentClient({
         if (child) {
           childAgentVisit.rows.set(id, { ...child, status: fields.status });
           childAgentVisit.revision++;
-          if (childPreviewParent === state.selectedId && !state.threads.some(row => row.id === id)) {
+          if (childPreviewParent === state.selectedId && !catalogRow(id)) {
             pendingChildPreviews.add(id);
             loadPreviews();
           }
@@ -13567,6 +13574,11 @@ export function createAgentClient({
     },
     sessionInDirectory,
     recentDirectoryRows,
+    get catalogAttentionRevision() {
+      if (!attentionRevisions.has(state.threads))
+        attentionRevisions.set(state.threads, ++nextAttentionRevision);
+      return attentionRevisions.get(state.threads);
+    },
     get catalogPageLimit() {
       return usesFilterPage() ? filterPage.limit : visible;
     },
