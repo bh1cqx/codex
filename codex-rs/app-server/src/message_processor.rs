@@ -1927,6 +1927,9 @@ impl MessageProcessor {
                     .thread_turns_count_by_status(params)
                     .await
             }
+            ClientRequest::ThreadSavedMembership { params, .. } => {
+                self.thread_processor.thread_saved_membership(params).await
+            }
             ClientRequest::ThreadLatestReply { params, .. } => {
                 self.thread_processor.thread_latest_reply(params).await
             }
