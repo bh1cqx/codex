@@ -73,6 +73,15 @@ pub enum DeferredImageInput {
 #[serde(untagged)]
 #[ts(untagged, export_to = "v2/")]
 pub enum ThreadListItem {
+    DeferredOutput {
+        #[serde(flatten)]
+        item: ThreadItem,
+        #[serde(rename = "outputDeferred")]
+        output_deferred: bool,
+        #[serde(rename = "outputTail", skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        output_tail: Option<String>,
+    },
     Item(ThreadItem),
     Deferred {
         #[serde(flatten)]
