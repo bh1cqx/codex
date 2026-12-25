@@ -130,6 +130,11 @@ async function verify(browser, touch) {
     for (const [index, record] of [rows[0], rows[2], rows[3]].entries()) record.input[0].text = longPrompts[index];
     notify();
     await order(p, [longPrompts[0], longPrompts[1] + " image", longPrompts[2]]);
+    const remembered = await p.locator("#queued-list li").first().elementHandle();
+    await hit(p.locator("#queued summary"));
+    await hit(p.locator("#queued summary"));
+    assert(await p.locator("#queued-list li").first().evaluate((row, original) => row === original, remembered));
+    await remembered.dispose();
     const entries = p.locator("#queued-list li");
     for (const row of await entries.all()) {
       const prompt = row.locator(".queue-preview");
