@@ -13,6 +13,7 @@ use tracing::trace_span;
 
 use crate::function_tool::FunctionCallError;
 use crate::function_tool::OrCancelToolExt;
+use crate::session::daemon_recovery::RecordedTurnInput;
 use crate::session::session::Session;
 use crate::session::step_context::StepContext;
 use crate::tools::call_trace;
@@ -57,6 +58,7 @@ pub(crate) struct ToolCallRuntime {
     pub(crate) step_context: Arc<StepContext>,
     tracker: SharedTurnDiffTracker,
     parallel_execution: Arc<RwLock<()>>,
+    restart_checkpoint: Option<Arc<RecordedTurnInput>>,
     timing: Option<DirectToolTiming>,
 }
 
@@ -74,6 +76,7 @@ enum ToolDispatchError {
 #[derive(Clone, Copy)]
 enum ToolAbort {
     BeforeDispatch,
+    DaemonRestart,
     User(f32),
 }
 
@@ -116,9 +119,21 @@ impl ToolCallRuntime {
             .features
             .enabled(codex_features::Feature::CriticalPathTiming)
             .then(DirectToolTiming::default);
+        // If suspension is declined, the next sampling step can run the deferred calls.
+        let restart_checkpoint = if session
+            .services
+            .local_agent_runtime
+            .daemon_drain
+            .is_cancelled()
+        {
+            None
+        } else {
+            step_context.turn.extension_data.get::<RecordedTurnInput>()
+        };
         Self {
             session,
             step_context,
+            restart_checkpoint,
             tracker,
             parallel_execution: Arc::new(RwLock::new(())),
             timing,
@@ -227,6 +242,11 @@ impl ToolCallRuntime {
         let turn = Arc::clone(&step_context.turn);
         let tracker = Arc::clone(&self.tracker);
         let lock = Arc::clone(&self.parallel_execution);
+        // Nested calls belong to a live cell. Tool search has no text result to carry a retry.
+        let restart_checkpoint = self.restart_checkpoint.filter(|_| {
+            matches!(source, ToolCallSource::Direct)
+                && !matches!(call.payload, ToolPayload::ToolSearch { .. })
+        });
         let invocation_cancellation_token = cancellation_token.clone();
         let started = Instant::now();
         let reason = tool_path_incomplete_reason(&call.tool_name, registered_tool);
@@ -334,7 +354,7 @@ impl ToolCallRuntime {
                     return Err(ToolDispatchError::Aborted(ToolAbort::BeforeDispatch));
                 }
                 // Readiness and admission remain cancellable even when the handler must finish.
-                let (guard, admission_started) = async {
+                let admission = async {
                     if let Some(tool_runtime) = tool_runtime
                         && let Some(readiness) = tool_runtime.wait_until_ready(&session)
                     {
@@ -359,8 +379,20 @@ impl ToolCallRuntime {
                     };
                     (guard, admission_started)
                 }
-                .or_cancel_tool(&invocation_cancellation_token)
-                .await?;
+                .or_cancel_tool(&invocation_cancellation_token);
+                let (guard, admission_started) = if let Some(checkpoint) = restart_checkpoint {
+                    tokio::select! {
+                        biased;
+                        admitted = admission => admitted?,
+                        () = checkpoint.requested() => {
+                            tracing::Span::current().record("aborted", true);
+                            record_result_ready(&turn.sub_id, &dispatch_tool_name, &dispatch_call_id);
+                            return Err(ToolDispatchError::Aborted(ToolAbort::DaemonRestart));
+                        }
+                    }
+                } else {
+                    admission.await?
+                };
                 // A peer may have exhausted the account while this call waited for its slot.
                 if session
                     .tool_start_denial()
@@ -547,6 +579,9 @@ impl ToolCallRuntime {
         let output = match stop {
             ToolAbort::BeforeDispatch => AbortedToolOutput {
                 message: "aborted before dispatch".to_string(),
+            },
+            ToolAbort::DaemonRestart => AbortedToolOutput {
+                message: "Tool call not started during daemon restart. Retry this call when continuing the task.".to_string(),
             },
             ToolAbort::User(secs) => AbortedToolOutput::by_user(&call.tool_name, secs),
         };
