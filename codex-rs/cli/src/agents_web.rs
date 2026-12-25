@@ -586,7 +586,9 @@ macro_rules! bundled_asset {
 
 macro_rules! web_modules {
     ($($path:literal => $file:literal),+ $(,)?) => {
+        #[cfg(test)]
         const JS_MODULES: &[(&str, &str)] = &[$(($path, include_str!(concat!("agents_web/", $file)))),+];
+        const JS_DIGESTS: &[(&str, &str)] = &[$(($path, include_str!(concat!(env!("OUT_DIR"), "/", $file, ".sha256")))),+];
         static JS_ASSETS: LazyLock<HashMap<&str, StaticAsset>> = LazyLock::new(|| HashMap::from([
             $(($path, bundled_asset!(include_str!(concat!("agents_web/", $file)), $file))),+
         ]));
@@ -634,13 +636,14 @@ static ASSET_MANIFEST: LazyLock<AssetManifest> = LazyLock::new(|| {
     let mut paths = HashMap::new();
     let mut urls = HashMap::new();
     let mut imports = serde_json::Map::new();
-    for (path, body) in JS_MODULES
+    let stylesheet = include_str!(concat!(env!("OUT_DIR"), "/style.css.sha256"));
+    for (path, digest) in JS_DIGESTS
         .iter()
         .copied()
-        .chain([("/style.css", STYLESHEET)])
+        .chain([("/style.css", stylesheet)])
     {
         let name = path.trim_start_matches('/');
-        let url = format!("/assets/{:x}-{name}", Sha256::digest(body.as_bytes()));
+        let url = format!("/assets/{digest}-{name}");
         if path.ends_with(".js") {
             // An open tab can request its first finder, viewer or terminal after a gateway restart.
             let target = match path {
@@ -753,7 +756,7 @@ impl StaticAsset {
 
 static HTML_ASSETS: LazyLock<[StaticAsset; 4]> = LazyLock::new(|| {
     // Let the browser fetch the entry's static dependencies while it downloads app.js.
-    let preloads = JS_MODULES
+    let preloads = JS_DIGESTS
         .iter()
         .filter(|(path, _)| {
             !matches!(
