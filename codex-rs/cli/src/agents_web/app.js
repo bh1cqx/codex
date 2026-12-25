@@ -8449,6 +8449,16 @@ $("session-list").addEventListener("keydown", (event) => {
   else void runRowAction(row.dataset.threadId, "rename");
 });
 let visibleCatalogEntries;
+// The rows are in visual order and match from the first qualifying top onward.
+function firstRowIndex(rows, matchesTop) {
+  let low = 0, high = rows.length;
+  while (low < high) {
+    const middle = Math.floor((low + high) / 2);
+    if (matchesTop(rows[middle].getBoundingClientRect().top)) high = middle;
+    else low = middle + 1;
+  }
+  return low;
+}
 function catalogScrollAnchor() {
   const catalog = $("catalog");
   if (!catalog.scrollTop) return;
@@ -8456,14 +8466,7 @@ function catalogScrollAnchor() {
   const rows = (visibleCatalogEntries ??= $("session-list").querySelectorAll(
     ":scope > li:not([hidden])",
   ));
-  let low = 0;
-  let high = rows.length;
-  while (low < high) {
-    const middle = Math.floor((low + high) / 2);
-    if (rows[middle].getBoundingClientRect().top < bounds.top) low = middle + 1;
-    else high = middle;
-  }
-  const row = rows[low];
+  const row = rows[firstRowIndex(rows, top => top >= bounds.top)];
   if (!row) return;
   const top = row.getBoundingClientRect().top;
   if (top < bounds.bottom) return { row, y: top - bounds.top };
@@ -11921,17 +11924,12 @@ function updatePinnedPrompt() {
   }
   const top = scroller.getBoundingClientRect().top + scroller.clientTop;
   const bottom = top + scroller.clientHeight;
-  let lo = 0, hi = promptMarkers.length;
-  while (lo < hi) {
-    const middle = Math.floor((lo + hi) / 2);
-    if (promptMarkers[middle].getBoundingClientRect().top < bottom) lo = middle + 1;
-    else hi = middle;
-  }
-  let row = promptMarkers[lo - 1];
+  const end = firstRowIndex(promptMarkers, y => y >= bottom);
+  let row = promptMarkers[end - 1];
   // A zero-height turn anchor can enter the viewport before its first item.
   if (row?.hasAttribute("data-turn-start") && !row.offsetHeight &&
       row.nextElementSibling?.getBoundingClientRect().top >= bottom)
-    row = promptMarkers[lo - 2];
+    row = promptMarkers[end - 2];
   markOutlineTurn(row?.dataset.turnStart || row?.dataset.turnId);
   if (!previousPinPrompt || !row?.matches(".message.user")) {
     clearPinnedPrompt();
@@ -12632,22 +12630,30 @@ async function jumpToAnswer(newer) {
   const messages = $("messages");
   const viewport = scroller.getBoundingClientRect();
   const top = pinnedPrompt.hidden ? viewport.top : Math.max(viewport.top, pinnedPrompt.getBoundingClientRect().bottom);
-  const rows = Array.from(messages.querySelectorAll("article[data-answer], .history-gap"));
-  const mark = messages.querySelector("article[data-catchup-target]");
+  const answerOrGap = "article[data-answer], .history-gap";
+  const focused = document.activeElement;
+  const mark = focused?.parentElement === messages && focused.matches("article[data-catchup-target]")
+    ? focused : messages.querySelector("article[data-catchup-target]");
   const rect = mark?.getBoundingClientRect();
   // At a clamped scroll boundary the focused answer can begin below the top of the viewport.
   const anchored = rect && rect.top >= top - 1 && rect.top < viewport.bottom && mark.hasAttribute("data-answer");
   let row;
-  if (anchored) row = rows[rows.indexOf(mark) + (newer ? 1 : -1)];
-  else if (followingLatest) row = newer ? null : rows.at(-1);
-  else row = newer ? rows.find(row => row.getBoundingClientRect().top > top + 1)
-    : rows.findLast(row => row.getBoundingClientRect().top < top - 1);
+  if (anchored || followingLatest) {
+    if (anchored) row = newer ? mark.nextElementSibling : mark.previousElementSibling;
+    else if (!newer) row = messages.lastElementChild;
+    while (row && !row.matches(answerOrGap))
+      row = newer ? row.nextElementSibling : row.previousElementSibling;
+  } else {
+    const rows = messages.querySelectorAll(answerOrGap);
+    const boundary = firstRowIndex(rows, y => newer ? y > top + 1 : y >= top - 1);
+    row = rows[newer ? boundary : boundary - 1];
+  }
 
   let target = row?.hasAttribute("data-answer") ? row.dataset : null;
   const gap = row?.classList.contains("history-gap");
   const searchOlder = !newer || gap;
   const detached = turnViewId(state.historyTurn);
-  const gapRow = messages.querySelector(".history-gap");
+  const gapRow = detached && messages.querySelector(".history-gap");
   const fromDetached = detached && ((anchored && mark.dataset.turnId === detached) ||
     (gapRow && gapRow.getBoundingClientRect().top > top));
   try {
