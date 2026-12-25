@@ -125,6 +125,9 @@ use tracing::Instrument;
 
 use crate::models_refresh_worker::ModelsRefreshWorker;
 use crate::turn_admission::TurnAdmission;
+use futures::StreamExt;
+
+pub(crate) const MAX_CONCURRENT_DAEMON_RECOVERIES: usize = 4;
 
 const CONNECTION_RPC_DRAIN_TIMEOUT: Duration = Duration::from_secs(/*secs*/ 30);
 
@@ -924,49 +927,60 @@ impl MessageProcessor {
             .map(|id| id.to_string())
             .collect();
         queued.extend(snapshot.owner_checked.iter().cloned());
-        let (pending_work, idle): (Vec<_>, Vec<_>) =
-            snapshot.loaded.union(&queued).partition(|id| {
-                queued.contains(*id)
+        let (pending_work, idle): (Vec<String>, Vec<String>) =
+            snapshot.loaded.union(&queued).cloned().partition(|id| {
+                queued.contains(id)
                     || ThreadId::from_string(id)
                         .is_ok_and(|id| self.thread_processor.has_saved_daemon_turn(id))
             });
-        for thread_id in pending_work.into_iter().chain(idle) {
-            let Ok(_permit) = self.turn_admission.admit_recovery().await else {
-                break;
-            };
-            if queued.contains(thread_id) {
-                let Ok(id) = ThreadId::from_string(thread_id) else {
-                    continue;
-                };
-                let marked = self.thread_processor.has_drain_queue(id).await;
-                let owner_checked = snapshot.owner_checked.contains(thread_id);
-                if (!marked && !snapshot.loaded.contains(thread_id) && !owner_checked)
-                    || ((marked || owner_checked)
-                        && !self
-                            .thread_processor
-                            .can_recover_queued_thread(id, /*shared_only*/ false)
-                            .await)
+        let restore = |(thread_id, permit): (String, crate::turn_admission::TurnPermit)| {
+            let queued = &queued;
+            let snapshot = &snapshot;
+            async move {
+                let _permit = permit;
+                if queued.contains(&thread_id) {
+                    let Ok(id) = ThreadId::from_string(&thread_id) else {
+                        return;
+                    };
+                    let marked = self.thread_processor.has_drain_queue(id).await;
+                    let owner_checked = snapshot.owner_checked.contains(&thread_id);
+                    if (!marked && !snapshot.loaded.contains(&thread_id) && !owner_checked)
+                        || ((marked || owner_checked)
+                            && !self
+                                .thread_processor
+                                .can_recover_queued_thread(id, /*shared_only*/ false)
+                                .await)
+                    {
+                        return;
+                    }
+                }
+                if let Err(err) = self
+                    .thread_processor
+                    .thread_resume(
+                        ThreadResumeTarget::DaemonRecovery,
+                        codex_app_server_protocol::ThreadResumeParams {
+                            thread_id,
+                            exclude_turns: true,
+                            ..Default::default()
+                        },
+                        /*app_server_client_name*/ None,
+                        /*app_server_client_version*/ None,
+                        ClientMcpExtensions::default(),
+                    )
+                    .await
                 {
-                    continue;
+                    tracing::warn!(code = err.code, "failed to restore saved daemon thread");
                 }
             }
-            if let Err(err) = self
-                .thread_processor
-                .thread_resume(
-                    ThreadResumeTarget::DaemonRecovery,
-                    codex_app_server_protocol::ThreadResumeParams {
-                        thread_id: thread_id.clone(),
-                        exclude_turns: true,
-                        ..Default::default()
-                    },
-                    /*app_server_client_name*/ None,
-                    /*app_server_client_version*/ None,
-                    ClientMcpExtensions::default(),
-                )
-                .await
-            {
-                tracing::warn!(code = err.code, "failed to restore saved daemon thread");
-            }
+        };
+        // Overlap pending work before restoring idle histories one at a time.
+        for (threads, limit) in [(pending_work, MAX_CONCURRENT_DAEMON_RECOVERIES), (idle, 1)] {
+            futures::stream::iter(threads)
+                .scan((), |(), id| async move {
+                    Some((id, self.turn_admission.admit_recovery().await.ok()?))
+                })
+                .for_each_concurrent(limit, restore)
+                .await;
         }
     }
 

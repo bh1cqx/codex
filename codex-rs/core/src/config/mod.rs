@@ -2579,8 +2579,11 @@ pub fn validate_feature_requirements_for_config_toml(
     )
 }
 
-fn load_catalog_json(path: &AbsolutePathBuf) -> std::io::Result<ModelsResponse> {
-    let file_contents = std::fs::read_to_string(path)?;
+async fn load_model_catalog(
+    path: Option<&AbsolutePathBuf>,
+) -> std::io::Result<Option<ModelsResponse>> {
+    let Some(path) = path else { return Ok(None) };
+    let file_contents = tokio::fs::read_to_string(path).await?;
     let catalog = serde_json::from_str::<ModelsResponse>(&file_contents).map_err(|err| {
         std::io::Error::new(
             ErrorKind::InvalidData,
@@ -2599,15 +2602,7 @@ fn load_catalog_json(path: &AbsolutePathBuf) -> std::io::Result<ModelsResponse> 
             ),
         ));
     }
-    Ok(catalog)
-}
-
-fn load_model_catalog(
-    model_catalog_json: Option<AbsolutePathBuf>,
-) -> std::io::Result<Option<ModelsResponse>> {
-    model_catalog_json
-        .map(|path| load_catalog_json(&path))
-        .transpose()
+    Ok(Some(catalog))
 }
 
 fn filter_mcp_servers_by_requirements(
@@ -4761,7 +4756,7 @@ impl Config {
         let review_model = override_review_model.or(cfg.review_model);
 
         let check_for_update_on_startup = cfg.check_for_update_on_startup.unwrap_or(true);
-        let model_catalog = load_model_catalog(cfg.model_catalog_json.clone())?;
+        let model_catalog = load_model_catalog(cfg.model_catalog_json.as_ref()).await?;
 
         let log_dir = cfg
             .log_dir
