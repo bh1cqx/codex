@@ -27,12 +27,14 @@ async function verify(browser, mode) {
     await page.goto(origin + "/#token=fixture");
     const item = page.locator(`.session-row[data-thread-id="${id}"]`);
     await expect(item).toContainText("A saved reply");
+    const catalogRow = await item.elementHandle();
     await item.press("Enter");
     const preview = page.locator("#opening-message"), input = page.locator("#message");
     await expect(preview).toBeVisible();
     await expect(preview).toContainText("literal <markup>");
     await expect(preview).toHaveText(/…$/);
     await expect(preview.locator("*")).toHaveCount(0);
+    assert.equal(await catalogRow.evaluate(row => row.isConnected && row.ariaCurrent), "true");
     await input.fill("A draft while opening");
     await expect(page.locator("#send")).toBeDisabled();
     await expect.poll(() => Boolean(resume)).toBe(true);
@@ -49,6 +51,11 @@ async function verify(browser, mode) {
     await expect(preview).toHaveText("");
     await expect(input).toHaveValue("A draft while opening");
     await expect(page.locator("#send")).toBeEnabled();
+    await expect(item).toContainText("Draft");
+    const draftRow = await item.elementHandle();
+    await page.goBack();
+    await expect(item).not.toHaveAttribute("aria-current", "true");
+    assert(await draftRow.evaluate(row => row.isConnected));
   } finally {
     await page.close();
   }
