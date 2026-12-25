@@ -3146,6 +3146,18 @@ impl Session {
                 .analytics_events_client
                 .track_guardian_session_event(self.thread_id, &event);
         }
+        // The last child's terminal event can release the old daemon.
+        let child_handoff = (self
+            .services
+            .local_agent_runtime
+            .daemon_drain
+            .is_cancelled()
+            && turn_context.session_source.get_agent_path().is_some()
+            && matches!(
+                event.msg,
+                EventMsg::TurnComplete(_) | EventMsg::TurnAborted(_)
+            ))
+        .then_some(turn_context);
         let timing = &turn_context.turn_timing_state;
         if let Some(matched) =
             timing.match_published_assistant_text(&turn_context.sub_id, &legacy_source)
@@ -3154,6 +3166,7 @@ impl Session {
                 event,
                 /*persist*/ true,
                 metadata,
+                child_handoff,
                 || matched.capture(timing, self.thread_id, &turn_context.sub_id),
             ))
             .await;
@@ -3165,12 +3178,15 @@ impl Session {
                 event,
                 /*persist*/ true,
                 metadata,
+                child_handoff,
                 || (),
             ))
             .await;
         }
-        self.maybe_publish_terminal_agent_result(turn_context, &legacy_source)
-            .await;
+        if child_handoff.is_none() {
+            self.maybe_publish_terminal_agent_result(turn_context, &legacy_source)
+                .await;
+        }
         self.maybe_mirror_event_text_to_realtime(&legacy_source)
             .await;
         self.maybe_clear_realtime_handoff_for_event(&legacy_source)
@@ -3368,6 +3384,7 @@ impl Session {
             event,
             /*persist*/ true,
             /*metadata*/ None,
+            /*child_handoff*/ None,
             || (),
         ))
         .await;
@@ -3383,8 +3400,14 @@ impl Session {
                 true
             }
         };
-        self.send_event_raw_with_persistence(event, persist, /*metadata*/ None, || ())
-            .await;
+        self.send_event_raw_with_persistence(
+            event,
+            persist,
+            /*metadata*/ None,
+            /*child_handoff*/ None,
+            || (),
+        )
+        .await;
     }
 
     async fn send_event_raw_with_persistence<T>(
@@ -3392,6 +3415,7 @@ impl Session {
         event: Event,
         persist: bool,
         metadata: Option<RolloutEventMetadata>,
+        child_handoff: Option<&TurnContext>,
         at_publication: impl FnOnce() -> T,
     ) -> T {
         let private_completion = match &event.msg {
@@ -3485,6 +3509,10 @@ impl Session {
                     &[("path", path)],
                 );
             }
+        }
+        if let Some(turn) = child_handoff {
+            drop(realtime_history);
+            Box::pin(self.maybe_publish_terminal_agent_result(turn, &event.msg)).await;
         }
         // Freeze timing after awaited preparation. Host predicates and observers
         // run in the caller, outside both the history and timing locks.
