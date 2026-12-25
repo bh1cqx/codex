@@ -161,6 +161,7 @@ const ccxBoot = (() => {
         button.onclick = () => {
           if (catalog && sameVisit() && !document.hidden && pending?.readyState === WebSocket.OPEN) {
             const url = new URL(location.href);
+            if (fragmentToken() !== null) history.replaceState(history.state, "", location.pathname + location.search);
             url.searchParams.set("thread", row.id);
             history.pushState({}, "", url);
           }
