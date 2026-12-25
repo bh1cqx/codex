@@ -13218,9 +13218,8 @@ function applyToolDisclosure(node, key, { live, progress }) {
   node.toggleAttribute("data-live", live);
   if (node.open !== open) {
     node.open = open;
-    if (open) {
-      node.ensureBody?.();
-    }
+    // A batched row gets its first layout when the native toggle runs after insertion.
+    if (open && node.isConnected) node.ensureBody?.();
   }
 }
 
