@@ -966,6 +966,118 @@ async fn managed_restart_pauses_another_turn_while_one_history_read_is_blocked()
 
 #[cfg(unix)]
 #[tokio::test]
+async fn a_queued_thread_recovers_while_another_loads_configuration() -> Result<()> {
+    use std::io::Write;
+
+    let home = TempDir::new()?;
+    let first = TempDir::new()?;
+    let second = TempDir::new()?;
+    let (release, gate) = oneshot::channel();
+    let (mock, _) = start_streaming_sse_server(vec![
+        partial_reply(gate, "Original reply"),
+        vec![stream_chunk(None, "Independent reply")?],
+        vec![stream_chunk(None, "Slower reply")?],
+    ])
+    .await;
+    create_config_toml(home.path(), mock.uri(), "never")?;
+    let socket = home.path().join("control/server.sock");
+    let mut predecessor = spawn_server(home.path(), &socket)?;
+    let mut client = connect_daemon_client(
+        &socket,
+        InitializeCapabilities {
+            experimental_api: true,
+            ..Default::default()
+        },
+    )
+    .await?;
+    let mut threads = Vec::new();
+    for (i, dir) in [(2, first.path()), (3, second.path())] {
+        let thread = start_thread(&mut client, i, json!({"cwd":dir}))
+            .await?
+            .thread;
+        threads.push((thread.id, dir));
+    }
+    threads.sort();
+    let guard = start_thread(&mut client, 4, json!({})).await?.thread;
+    start_turn(&mut client, 5, &guard.id).await?;
+    wait_for_partial_reply(&mut client).await?;
+    request_restart(&predecessor, &socket).await?;
+    timeout(DEFAULT_READ_TIMEOUT, async {
+        while !daemon_recovery_file_path(home.path()).exists() {
+            sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await?;
+    for ((thread, _), (id, text)) in threads
+        .iter()
+        .zip([(6, "Blocked queue"), (7, "Independent queue")])
+    {
+        request(
+            &mut client,
+            id,
+            "thread/queue/add",
+            json!({
+                "threadId":thread, "clientUserMessageId":text, "input":[{"type":"text","text":text}]
+            }),
+        )
+        .await?;
+    }
+    release.send(()).expect("original turn is waiting");
+    wait_success(&mut predecessor).await?;
+    drop(client);
+
+    let dir = threads[0].1;
+    let catalog = dir.join("catalog");
+    std::fs::create_dir(dir.join(".git"))?;
+    std::fs::create_dir(dir.join(".codex"))?;
+    std::fs::write(
+        dir.join(".codex/config.toml"),
+        format!("model_catalog_json = {}\n", json!(catalog)),
+    )?;
+    writeln!(
+        std::fs::OpenOptions::new()
+            .append(true)
+            .open(home.path().join("config.toml"))?,
+        "\n[projects.{}]\ntrust_level = \"trusted\"",
+        json!(dir)
+    )?;
+    assert!(StdCommand::new("mkfifo").arg(&catalog).status()?.success());
+    let mut successor = spawn_server(home.path(), &socket)?;
+    let writer = timeout(DEFAULT_READ_TIMEOUT, async {
+        loop {
+            if let Ok(file) = tokio::net::unix::pipe::OpenOptions::new().open_sender(&catalog) {
+                return file;
+            }
+            sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .context("first queued thread did not read its project config")?
+    .into_blocking_fd()?;
+    let delivered = wait_for_requests(&mock, 2).await;
+    std::fs::remove_file(&catalog)?;
+    let models = serde_json::to_vec(&codex_models_manager::bundled_models_response()?)?;
+    std::fs::write(&catalog, &models)?;
+    std::fs::File::from(writer).write_all(&models)?;
+    delivered.context("another thread's configuration delayed the independent queue")?;
+    wait_for_requests(&mock, 3).await?;
+    let requests = mock.requests().await;
+    assert_eq!(requests.len(), 3);
+    for (request, expected) in requests
+        .iter()
+        .skip(1)
+        .zip(["Independent queue", "Blocked queue"])
+    {
+        let body: serde_json::Value = serde_json::from_slice(request)?;
+        assert!(body["input"].to_string().contains(expected));
+    }
+    request_shutdown(&successor, &socket).await?;
+    wait_success(&mut successor).await?;
+    Ok(())
+}
+
+#[cfg(unix)]
+#[tokio::test]
 async fn managed_restart_continues_work_before_loading_idle_history() -> Result<()> {
     use std::io::Write;
 
