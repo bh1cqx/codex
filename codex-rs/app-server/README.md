@@ -312,6 +312,11 @@ Each turn includes its ID, status, start time and message items. Prompt
 parts retain text spans, attachment types and skill or mention names.
 Turns containing only tools have an empty `items` array.
 
+With `experimentalApi`, `thread/savedMembership` accepts a `threadId` and
+returns `{"visible": true}` when the unarchived, unattached session appears
+in the current account’s local saved-session list. Recheck membership before releasing
+a separately requested saved reply.
+
 With `experimentalApi`, `thread/latestReply` accepts a `threadId` and returns
 the newest nonempty saved assistant message, including when later turns have
 no reply. The `message` field is null for an unanswered conversation. The
