@@ -12521,7 +12521,12 @@ export function createAgentClient({
     bootOpening = null;
     if (adopted?.opening) {
       const promise = request("web/session/opening", null, undefined, undefined, handshake.openingId);
-      promise.catch(() => {});
+      promise.catch(() => {
+        if (bootResume?.threadId === adopted.opening && socket === peer) {
+          bootResume.resolve();
+          bootResume = null;
+        }
+      });
       bootOpening = { threadId: adopted.opening, promise };
     }
     peer.addEventListener("close", () => disconnected(peer));

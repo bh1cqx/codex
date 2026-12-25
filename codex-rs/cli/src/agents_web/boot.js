@@ -67,7 +67,7 @@ const ccxBoot = (() => {
     catalogPages,
   };
   const initialToken = readToken(fragmentToken());
-  let pending, frames, opening, catalog, resume, canResume = false, frameSize = 0;
+  let pending, frames, opening, catalog, resume, canResume = false, canOpenAndResume = false, frameSize = 0;
   const ordinaryCatalog = [...params.keys()].every(key => key === "open");
   let direct = (view === null || view === "session") && !params.has("side") &&
     !params.has("linked") && !params.has("diff") && !params.has("file") &&
@@ -126,19 +126,23 @@ const ccxBoot = (() => {
       const preview = document.getElementById("opening-message");
       if (!preview) return;
       const label = document.getElementById("conversation-empty");
-      label.textContent = "Latest saved reply · Opening conversation…";
+      label.textContent = message ? "Latest saved reply · Opening conversation…" : "Opening conversation…";
       label.hidden = false;
       preview.textContent = message;
-      preview.hidden = false;
+      preview.hidden = !message;
       document.getElementById("workspace").classList.add("reading");
       document.getElementById("conversation").hidden = false;
       previewShown = true;
     }, hidePreview);
   }
-  function openSavedSession() {
+  function openSavedSession(resumeHere = false) {
     opening = direct;
+    if (resumeHere) {
+      resume = direct;
+      pending.send(JSON.stringify({ method: "initialized" }));
+    }
     pending.send(JSON.stringify({ id: handshake.openingId, method: "web/session/opening",
-      params: { threadId: direct, preview: wantsPreview } }));
+      params: { threadId: direct, preview: wantsPreview, ...(resumeHere && { resumeId: handshake.resumeId }) } }));
   }
   let recentRows, pinnedRows, catalogFocus, titleGraphemes;
   function catalogLabel(text) {
@@ -216,7 +220,10 @@ const ccxBoot = (() => {
           if (!canResume) return discard();
           direct = row.id.toLowerCase();
           openingSearch = location.search;
-          try { openSavedSession(); } catch { discard(); }
+          try {
+            if (canOpenAndResume) watchPreview("");
+            openSavedSession(canOpenAndResume);
+          } catch { discard(); }
         };
         entry.append(button);
         rows.append(entry);
@@ -265,6 +272,7 @@ const ccxBoot = (() => {
         const reply = JSON.parse(data);
         if (reply.id !== handshake.id) return;
         canResume = reply.result?.webSavedOpening === true && reply.result.webBootResume === true;
+        canOpenAndResume = canResume && reply.result.webSavedOpeningResume === true;
         if (direct && reply.result?.webSavedOpening === true) {
           openSavedSession();
         } else if (ordinaryCatalog && reply.result?.webCatalogBoot === true) {
@@ -296,9 +304,10 @@ const ccxBoot = (() => {
             } }));
           }
           // Early text needs notification of every same-document route change, including replaceState.
-          if (!previewEvents && wantsPreview && window.navigation &&
-              typeof msg.result.message === "string" && msg.result.message)
+          if (wantsPreview && window.navigation && typeof msg.result.message === "string" && msg.result.message) {
+            clearPreview();
             watchPreview(msg.result.message);
+          }
         }
       } catch { discard(); }
     }
