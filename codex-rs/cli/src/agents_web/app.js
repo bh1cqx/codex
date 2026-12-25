@@ -23747,6 +23747,12 @@ function render() {
     focusDraftEnd();
   }
 }
+ccxBoot.handleCatalogPress?.(id => {
+  if (state?.connection !== "connected" || state.selectedId || !client.catalogSessionById(id) ||
+      catalogOwner !== state.catalogAccount || draftScope.pending || accountResetting) return;
+  const row = $(`session-entry-${id}`)?.querySelector(".session-row");
+  if (row?.getClientRects().length && !row.disabled && !row.closest("[inert]")) row.click();
+});
 if (sessionWindow && !fileWindow && !singleThreadId) {
   $("connection-label").textContent = "Disconnected";
   showWindowStatus("This window needs a valid session link.");
