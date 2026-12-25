@@ -287,6 +287,42 @@ async function checkClockChanges(browser) {
   }
 }
 
+async function checkStaggeredTimes(browser) {
+  const page = await browser.newPage({ locale: "en-US", timezoneId: "UTC" });
+  const now = Date.UTC(2027, 0, 1, 12);
+  const rows = threads.slice(0, 2).map((thread, i) => ({
+    ...thread, updatedAt: now / 1000 - (i ? 119 : 61),
+  }));
+  try {
+    await page.clock.install({ time: new Date(now) });
+    await page.clock.pauseAt(new Date(now + 200));
+    await fixture([], ({ peer, id, method, params }) => {
+      if (method !== "thread/list") return false;
+      const data = params.sectionId || params.archived || params.sourceKinds?.length ? [] : rows;
+      peer.send(JSON.stringify({ id, result: { data, nextCursor: null } }));
+      return true;
+    })(page);
+    await page.goto(origin + "/#token=test");
+    await page.clock.runFor(100);
+    const labels = page.locator(".session-row .row-time");
+    assert.deepEqual(await labels.allTextContents(), ["1m ago", "1m ago"]);
+    await page.evaluate(() => {
+      const list = document.getElementById("session-list");
+      const query = list.querySelectorAll.bind(list);
+      window.catalogTimeScans = 0;
+      list.querySelectorAll = (selector) => {
+        if (selector === ".row-time[datetime]") window.catalogTimeScans++;
+        return query(selector);
+      };
+    });
+    await page.clock.runFor(1000);
+    assert.deepEqual(await labels.allTextContents(), ["1m ago", "2m ago"]);
+    assert.equal(await page.evaluate(() => window.catalogTimeScans), 0);
+  } finally {
+    await page.close();
+  }
+}
+
 async function checkFinder(browser, phone) {
   const zone = phone ? "Asia/Tokyo" : "America/Los_Angeles";
   const before = phone ? Date.UTC(2026, 11, 31, 14, 59) : epoch;
@@ -355,6 +391,7 @@ async function checkFinder(browser, phone) {
   ).launch();
   try {
     await checkClockChanges(browser);
+    await checkStaggeredTimes(browser);
     for (const phone of [false, true]) {
       await check(browser, phone);
       await checkFinder(browser, phone);
