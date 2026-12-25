@@ -12558,13 +12558,16 @@ export function createAgentClient({
     const adopted = handshake.takeFrames(peer);
     const buffered = adopted?.frames;
     let resumeRegistered;
+    const expectResume = (threadId) => {
+      resumeRegistered = new Promise(resolve => { bootResume = { threadId, resolve }; });
+    };
     if (adopted?.resume) {
       if (adopted.resume !== state.mainId || state.selectedId !== state.mainId || scopedDirect !== state.mainId) {
         peer.close();
         disconnected(peer);
         return;
       }
-      resumeRegistered = new Promise(resolve => { bootResume = { threadId: adopted.resume, resolve }; });
+      expectResume(adopted.resume);
     }
     const adoptCatalog = pages => pages?.map(q => {
       const promise = request(q.method, null, undefined, AbortSignal.timeout(READ_TIMEOUT_MS), q.id);
@@ -12573,16 +12576,17 @@ export function createAgentClient({
     });
     bootCatalog = adoptCatalog(adopted?.catalog);
     bootOpening = null;
-    if (adopted?.opening) {
-      const promise = request("web/session/opening", null, undefined, undefined, handshake.openingId);
+    const expectOpening = (threadId, promise) => {
       promise.catch(() => {
-        if (bootResume?.threadId === adopted.opening && socket === peer) {
+        if (bootResume?.threadId === threadId && socket === peer) {
           bootResume.resolve();
           bootResume = null;
         }
       });
-      bootOpening = { threadId: adopted.opening, promise };
-    }
+      bootOpening = { threadId, promise };
+    };
+    if (adopted?.opening)
+      expectOpening(adopted.opening, request("web/session/opening", null, undefined, undefined, handshake.openingId));
     peer.addEventListener("close", () => disconnected(peer));
     peer.addEventListener("message", ({ data }) => {
       if (peer === socket) receive(data);
@@ -12625,7 +12629,14 @@ export function createAgentClient({
           typeof initialized?.codexHome === "string"
             ? `${initialized.codexHome.replaceAll("\\", "/").replace(/\/+$/, "")}/archived_sessions/`
             : null;
-        if (!adopted?.resume) peer.send(JSON.stringify({ method: "initialized" }));
+        if (!adopted?.opening && !removed && !filePreviewOnly && scopedDirect && state.mainId === scopedDirect &&
+            state.selectedId === scopedDirect && !hasLoadedHistory(scopedDirect) &&
+            savedOpeningSupported && initialized.webSavedOpeningResume === true) {
+          expectResume(scopedDirect);
+          expectOpening(scopedDirect, request("web/session/opening", {
+            threadId: scopedDirect, preview: false, resumeId: handshake.resumeId,
+          }));
+        } else if (!adopted?.resume) peer.send(JSON.stringify({ method: "initialized" }));
         state.connection = "connected";
         onConnected?.();
         subscribeFilePreview();

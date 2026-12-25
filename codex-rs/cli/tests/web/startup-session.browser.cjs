@@ -12,6 +12,12 @@ async function verify(browser, mode) {
   let release, opening, savedPeer, freshPeer;
   const held = new Promise(resolve => { release = resolve; });
   const resumes = [];
+  const combined = mode.startsWith("combined");
+  const turnLink = mode === "turn" || mode === "combined turn";
+  const result = threadId => ({
+    thread:{id:threadId, name:"Saved session", cwd:"/project", status:{type:"idle"}, historyMode:"paginated", canAcceptDirectInput:true},
+    initialTurnsPage:{data:[{id:"t", status:"inProgress", items:[{id:"a", type:"agentMessage", text:threadId === id ? "First reply" : "Second session"}]}], nextCursor:null},
+  });
   const denied = ["logout", "archive", "new token", "pagehide", "disconnect", "overflow"].includes(mode);
   try {
     if (mode === "back") await page.addInitScript(id => {
@@ -29,22 +35,29 @@ async function verify(browser, mode) {
       if (method === "initialize") {
         savedPeer ??= peer;
         if (savedPeer !== peer) freshPeer = peer;
-        reply({userAgent:"ccx/0.181.0", webSavedOpening:mode !== "old gateway", webBootResume:mode !== "legacy"});
+        reply({userAgent:"ccx/0.181.0", webSavedOpening:mode !== "old gateway", webBootResume:mode !== "legacy", webSavedOpeningResume:combined});
       } else if (method === "web/session/opening") {
         if (mode === "route" && params.threadId === other) reply({threadId:other, message:""});
         else if (freshPeer && denied) peer.send(JSON.stringify({id:requestId,error:{code:-32000,message:"Session unavailable"}}));
         else if (freshPeer) reply({threadId:id, message:null});
         else {
-          assert.equal(params.preview, mode !== "turn");
-          opening = threadId => reply({threadId, message:mode === "empty" ? null : preview});
+          assert.equal(params.preview, !turnLink);
+          assert.equal(params.resumeId, combined ? "web-boot-resume" : undefined);
+          opening = threadId => {
+            if (mode === "combined denied") {
+              peer.send(JSON.stringify({id:requestId,error:{code:-32000,message:"Session unavailable"}}));
+              return;
+            }
+            reply({threadId, message:mode === "empty" || turnLink ? null : preview});
+            if (combined) {
+              peer.send(JSON.stringify({id:params.resumeId, result:result(threadId)}));
+              peer.send(JSON.stringify({method:"item/agentMessage/delta",params:{threadId,turnId:"t",itemId:"a",delta:" and more"}}));
+            }
+          };
         }
       } else if (method === "thread/resume") {
         resumes.push(params);
-        const result = {
-          thread:{id:params.threadId, name:"Saved session", cwd:"/project", status:{type:"idle"}, historyMode:"paginated", canAcceptDirectInput:true},
-          initialTurnsPage:{data:[{id:"t", status:"inProgress", items:[{id:"a", type:"agentMessage", text:params.threadId === id ? "First reply" : "Second session"}]}], nextCursor:null},
-        };
-        reply(result);
+        reply(result(params.threadId));
         peer.send(JSON.stringify({method:"item/agentMessage/delta",params:{threadId:params.threadId,turnId:"t",itemId:"a",delta:" and more"}}));
       } else return false;
       return true;
@@ -54,7 +67,7 @@ async function verify(browser, mode) {
       if (mode === "module failure") await route.abort();
       else await route.fallback();
     });
-    const extra = mode === "turn" ? "&focusTurn=t" : mode === "session window" ? "&view=session" : "";
+    const extra = turnLink ? "&focusTurn=t" : (mode === "session window" || mode === "combined session window") ? "&view=session" : "";
     await page.goto(origin + "/?thread=" + id + extra + "#token=fixture", {waitUntil:"commit"});
     const excerpt = page.locator("#opening-message");
     if (mode === "old gateway") {
@@ -71,6 +84,24 @@ async function verify(browser, mode) {
     await expect.poll(() => Boolean(opening)).toBe(true);
     await expect(excerpt).toBeHidden();
     assert.equal(resumes.length, 0);
+    if (combined) {
+      await expect(page.locator("#conversation-empty")).toHaveText("Opening conversation…");
+      await expect(page.locator("#message")).toBeDisabled();
+      opening(id);
+      if (mode === "combined denied") {
+        release();
+        await expect(page.getByText(/Session unavailable/i).first()).toBeVisible();
+        await expect(page.locator("#messages")).not.toContainText("First reply");
+      } else {
+        if (turnLink) await expect(excerpt).toBeHidden();
+        else await expect(excerpt).toHaveText(preview);
+        release();
+        await expect(page.locator("#messages")).toContainText("First reply and more");
+        await expect(page.locator("#message")).toBeEnabled();
+      }
+      assert.equal(resumes.length, 0);
+      return;
+    }
     opening(mode === "wrong member" ? other : id);
     if (mode !== "wrong member" && mode !== "legacy") {
       await expect.poll(() => resumes.length).toBe(1);
@@ -133,7 +164,7 @@ async function verify(browser, mode) {
 (async () => {
   const browser = await (process.argv.includes("--webkit") ? webkit : chromium).launch();
   try {
-    for (const mode of ["valid", "session window", "legacy", "old gateway", "wrong member", "empty", "turn", "hidden",
+    for (const mode of ["valid", "session window", "combined", "combined turn", "combined session window", "combined denied", "legacy", "old gateway", "wrong member", "empty", "turn", "hidden",
       "no navigation", "logout", "archive", "new token", "route", "back", "pagehide", "disconnect", "overflow", "module failure"]) {
       try { await verify(browser, mode); } catch (error) { throw new Error(mode, {cause:error}); }
     }
