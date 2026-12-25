@@ -6030,6 +6030,29 @@ test("pending previews follow moved rows and discard removed or superseded versi
   assert.equal(client.state.threads[0].lastMessage, "Updated reply");
 });
 
+test("catalog attention tracks status and membership across ordinary row updates", async t => {
+  const thread = projectRow(4);
+  const { client, peer } = await fixture(t, (p, q) => {
+    if (q.method !== "thread/list") return false;
+    p.respond(q, page(q.params.sectionId || q.params.sourceKinds.length ? [] : [thread]));
+    return true;
+  });
+  await until(() => client.catalogSessionById(thread.id) && !client.catalogPreviewsPending);
+  const initial = client.catalogAttentionRevision;
+  peer.notify("thread/name/updated", { threadId: thread.id, threadName: "Updated" });
+  assert.equal(client.catalogSessionById(thread.id).name, "Updated");
+  assert.equal(client.catalogAttentionRevision, initial);
+  peer.notify("thread/status/changed", {
+    threadId: thread.id, status: { type: "active", activeFlags: ["waitingOnApproval"] },
+  });
+  const waiting = client.catalogAttentionRevision;
+  assert.notEqual(waiting, initial);
+  assert.deepEqual(client.catalogSessionById(thread.id).status.activeFlags, ["waitingOnApproval"]);
+  peer.notify("thread/archived", { threadId: thread.id });
+  assert.equal(client.catalogSessionById(thread.id), null);
+  assert.notEqual(client.catalogAttentionRevision, waiting);
+});
+
 test("open child previews share workers with visible rows and revalidate after an account change", async t => {
   const parent = projectRow(11);
   const child = (n, owner = parent.id) => projectRow(n, n, {
