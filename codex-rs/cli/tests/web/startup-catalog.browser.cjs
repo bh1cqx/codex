@@ -136,10 +136,45 @@ async function verify(browser, mode) {
     await page.close();
   }
 }
+async function adoptPushedPages(browser) {
+  const page = await browser.newPage();
+  const listing = [];
+  let initialize, releaseInit;
+  const receivedInit = new Promise(resolve => { initialize = resolve; });
+  try {
+    await fixture(ids, ({ peer, id, method, params }) => {
+      if (method === "initialize") {
+        assert.equal(params.webCatalogPages, true);
+        releaseInit = () => {
+          peer.send(JSON.stringify({ id, result: { userAgent: "codex/0.181.0", webCatalogBoot: true,
+            webCatalogPages: true } }));
+          const row = { id: ids[0], name: "Pipelined session", cwd: "/work", source: "cli", updatedAt: 99,
+            historyMode: "paginated", status: { type: "idle" } };
+          for (const [i, data] of [[0, [row]], [1, []]])
+            peer.send(JSON.stringify({ id: "web-boot-catalog-" + i, result: { data, nextCursor: null, readStates: {} } }));
+        };
+        initialize();
+        return true;
+      }
+      if (method === "thread/list" && ["recency_at", "section_position"].includes(params.sortKey))
+        listing.push(params);
+      return false;
+    })(page);
+    await page.goto(origin + "/#token=fixture", { waitUntil: "load" });
+    await receivedInit;
+    releaseInit();
+    await page.locator("#session-list:not([data-boot-rows]) .session-row").getByText("Pipelined session").waitFor();
+    assert.deepEqual(listing, []);
+  } finally {
+    await page.close();
+  }
+}
+
 (async () => {
   const browser = await (process.argv.includes("--webkit") ? webkit : chromium).launch();
   try {
     for (const mode of ["focus", "account", "activate", "legacy", "back before opening", "logout before opening", "long", "fallback"]) await verify(browser, mode);
+    await adoptPushedPages(browser);
   } finally {
     await browser.close();
   }
