@@ -101,6 +101,26 @@ test("only unique unanswered native IDs are actionable, even across paged histor
   assert.deepEqual(merged.sources.get(source)[1].answers, ["typed"]);
 });
 
+test("reused question entries pair answers against the current transcript", () => {
+  const cache = new WeakMap();
+  const source = agent("q", ["Keep it?"]);
+  const original = { items: [source] };
+  const response = user("r", envelope(answer(key("q", 0), "Keep it?", "Yes")));
+  const later = { items: [response] };
+  const project = (...turns) => questionProjection(turns, cache);
+
+  const initial = project(original);
+  const joined = project({ items: [user("p", "A previous prompt")] }, original, later);
+  assert.deepEqual(joined.sources.get(source)[0].answers, ["Yes"]);
+  assert.equal(joined.sources.get(source)[0].order, 2);
+  assert.deepEqual(initial.sources.get(source)[0].answers, []);
+  assert.equal(initial.sources.get(source)[0].questionItemId, key("q", 0));
+  assert.deepEqual(project(later, original).fallbacks.get(response)[0].answers, ["Yes"]);
+  const duplicate = { items: [agent("q", ["Keep it?"])] };
+  assert.deepEqual(project(original, duplicate, later).sources.get(source)[0].answers, []);
+  assert.deepEqual(project(original, later).fallbacks.get(response), []);
+});
+
 test("formats native tagged single answers with bounded UTF-8 titles and literal exact choices", () => {
   const title = "🌵".repeat(126) + "\r\n界界界";
   const id = key("item", 3),

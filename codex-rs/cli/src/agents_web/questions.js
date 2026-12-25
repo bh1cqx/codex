@@ -238,22 +238,37 @@ function register(map, key, value) {
   map.set(key, map.has(key) ? null : value);
 }
 
-export function questionProjection(turns) {
+function questionEntries(items, entriesByItems) {
+  const cached = entriesByItems?.get(items);
+  if (cached) return cached;
+  const entries = [];
+  for (let index = 0; index < items.length; index++) {
+    const item = items[index];
+    const questions = nativeQuestions(item);
+    const batch = parseQuestionReply(item);
+    if (questions || batch) entries.push({ item, index, questions, batch });
+  }
+  entriesByItems?.set(items, entries);
+  return entries;
+}
+
+export function questionProjection(turns, entriesByItems) {
   const sources = new Map(),
     replies = new Map(),
     byId = new Map(),
     legacy = new Map();
   let sequence = 0;
   for (const turn of turns) {
-    for (const item of turn.items ?? []) {
-      sequence++;
-      const questions = nativeQuestions(item);
+    const items = turn.items;
+    if (!items?.length) continue;
+    for (const { item, index, questions, batch } of questionEntries(items, entriesByItems)) {
+      const order = sequence + index + 1;
       if (questions) {
         const rows = questions.map((q) => ({
           prompt: q.title,
           answers: [],
           options: q.options,
-          order: sequence,
+          order,
         }));
         sources.set(item, rows);
         register(legacy, item.id, rows);
@@ -261,9 +276,9 @@ export function questionProjection(turns) {
           for (const [i, row] of rows.entries())
             register(byId, asyncQuestionId(item.id, i), row);
       }
-      const parsed = parseQuestionReply(item);
-      if (parsed) replies.set(item, { batch: parsed, order: sequence });
+      if (batch) replies.set(item, { batch, order });
     }
+    sequence += items.length;
   }
   const fallbacks = new Map();
   for (const [item, { batch, order }] of replies) {
