@@ -156,6 +156,21 @@ async function verify(browser, width) {
     assert.equal(await selected.getAttribute("aria-pressed"), "true");
     assert.deepEqual(catalogLimits.slice(limitsBeforeMore), [50, 50]);
 
+    await activate();
+    const catalog = page.locator("#catalog");
+    await catalog.dispatchEvent(width === 320 ? "touchmove" : "wheel");
+    await catalog.evaluate((el) => {
+      el.scrollTop = 0;
+    });
+    await finishRead();
+    await row.nth(74).waitFor({ state: "attached" });
+    await page.waitForFunction(
+      () =>
+        !document.getElementById("more-sessions").hasAttribute("aria-disabled"),
+    );
+    assert(await focused(more));
+    assert.equal(await catalog.evaluate((el) => el.scrollTop), 0);
+
     await page.reload();
     await finishRead();
     await query.fill("Review");
