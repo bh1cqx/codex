@@ -573,6 +573,50 @@ async fn browser_assets_report_the_same_revision_in_each_window() -> anyhow::Res
 }
 
 #[test]
+fn only_a_requested_supported_direct_opening_is_advertised() -> anyhow::Result<()> {
+    let thread = "00000000-0000-4000-8000-000000000001";
+    for (hint, version, expected) in [
+        (
+            json!({"threadId": thread, "preview": true}),
+            "codex/0.181.0",
+            true,
+        ),
+        (
+            json!({"threadId": thread, "preview": false}),
+            "codex/0.177.0",
+            false,
+        ),
+        (
+            json!({"threadId": "bad", "preview": true}),
+            "codex/0.181.0",
+            false,
+        ),
+        (Value::Null, "codex/0.181.0", false),
+    ] {
+        let mut tab = BrowserTab::default();
+        let request = json!({"id":"init","method":"initialize","params":{
+            "webSavedOpening":true,"webInitialOpening":hint}});
+        let Ok(Some(BrowserRequest::Forward(forward))) =
+            client_message(&request.to_string(), &mut tab, "/test")
+        else {
+            panic!("expected an initialize request");
+        };
+        assert!(!forward.contains("webInitialOpening"));
+        let reply =
+            json!({"id":"init","result":{"userAgent":version,"webInitialOpening":"ignored"}});
+        let result: Value = serde_json::from_str(
+            &browser_daemon_message(&reply.to_string(), &mut tab, true)
+                .context("initialize reply")?,
+        )?;
+        assert_eq!(
+            result["result"]["webInitialOpening"].as_str(),
+            expected.then_some(thread)
+        );
+    }
+    Ok(())
+}
+
+#[test]
 fn initial_catalog_reads_require_a_request_and_supported_daemon() -> anyhow::Result<()> {
     for (requested, version, expect) in [
         (true, "codex/0.181.0", true),

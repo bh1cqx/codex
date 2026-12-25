@@ -12,7 +12,7 @@ async function verify(browser, mode) {
   let release, opening, savedPeer, freshPeer, finishResume;
   const held = new Promise(resolve => { release = resolve; });
   const resumes = [];
-  const combined = mode.startsWith("combined");
+  const combined = (mode.startsWith("combined") || mode === "pushed");
   const turnLink = mode === "turn" || mode === "combined turn";
   const result = threadId => ({
     thread:{id:threadId, name:"Saved session", cwd:"/project", status:{type:"idle"}, historyMode:"paginated", canAcceptDirectInput:true},
@@ -43,8 +43,17 @@ async function verify(browser, mode) {
       if (method === "initialize") {
         savedPeer ??= peer;
         if (savedPeer !== peer) freshPeer = peer;
-        reply({userAgent:"ccx/0.181.0", webSavedOpening:mode !== "old gateway", webBootResume:mode !== "legacy", webSavedOpeningResume:combined});
+        if (mode === "pushed") {
+          assert.deepEqual(params.webInitialOpening, { threadId: id, preview: true });
+          reply({userAgent:"ccx/0.181.0", webSavedOpening:true, webBootResume:true, webSavedOpeningResume:true, webInitialOpening:id});
+          opening = threadId => {
+            peer.send(JSON.stringify({id:"web-boot-opening",result:{threadId,message:preview}}));
+            peer.send(JSON.stringify({id:"web-boot-resume",result:result(threadId)}));
+            peer.send(JSON.stringify({method:"item/agentMessage/delta",params:{threadId,turnId:"t",itemId:"a",delta:" and more"}}));
+          };
+        } else reply({userAgent:"ccx/0.181.0", webSavedOpening:mode !== "old gateway", webBootResume:mode !== "legacy", webSavedOpeningResume:combined});
       } else if (method === "web/session/opening") {
+        assert.notEqual(mode, "pushed");
         if (mode === "route" && params.threadId === other) reply({threadId:other, message:""});
         else if (mode === "handoff logout" && params.preview === false) peer.send(JSON.stringify({id:requestId,error:{code:-32000,message:"Session unavailable"}}));
         else if (freshPeer && denied) peer.send(JSON.stringify({id:requestId,error:{code:-32000,message:"Session unavailable"}}));
@@ -205,7 +214,7 @@ async function verify(browser, mode) {
 (async () => {
   const browser = await (process.argv.includes("--webkit") ? webkit : chromium).launch();
   try {
-    for (const mode of ["valid", "session window", "combined", "combined turn", "combined session window", "combined denied", "legacy", "old gateway", "wrong member", "empty", "turn", "hidden", "handoff", "handoff logout", "handoff hidden", "handoff route", "handoff writer",
+    for (const mode of ["valid", "session window", "combined", "pushed", "combined turn", "combined session window", "combined denied", "legacy", "old gateway", "wrong member", "empty", "turn", "hidden", "handoff", "handoff logout", "handoff hidden", "handoff route", "handoff writer",
       "no navigation", "logout", "archive", "new token", "route", "back", "pagehide", "disconnect", "overflow", "module failure"]) {
       try { await verify(browser, mode); } catch (error) { throw new Error(mode, {cause:error}); }
     }
