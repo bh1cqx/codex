@@ -14675,6 +14675,35 @@ test("a saved side link checks membership while the main attaches and reuses onl
   }
 });
 
+test("a read-only parent opens only a currently verified saved side", async t => {
+  const fallback = sideResponses();
+  let found, lookup;
+  const {client, peer} = await fixture(t, (p, q) => {
+    if (q.method === "initialize")
+      p.respond(q, {userAgent:"codex/0.181.0",webSideLinkOpen:true});
+    else if (q.method === "thread/resume" && q.params.threadId === sideParent)
+      p.receive({id:q.id,error:{code:-32000,message:`thread ${sideParent} already has an active writer`}});
+    else if (q.method === "web/catalog/linkedSide") {
+      lookup = q;
+      p.respond(q, {side:{id:sideChild,attachedToThreadId:found ? sideParent : otherMain}});
+    } else return fallback(p, q);
+    return true;
+  }, {singleThreadId:sideParent});
+  await until(() => client.state.thread?.id === sideParent && !client.state.loadingThread);
+  assert.equal(client.state.thread.canAcceptDirectInput, false);
+  const start = peer.messages.length;
+  await assert.rejects(client.openSideChat(sideChild), /unavailable/);
+  assert.equal(client.state.thread.id, sideParent);
+  found = true;
+  await client.openSideChat(sideChild);
+  assert.deepEqual(lookup.params, {threadId:sideParent,sideThreadId:sideChild,forOpen:true});
+  assert.equal(client.state.thread.id, sideChild);
+  assert.equal(client.state.thread.canAcceptDirectInput, true);
+  const messages = peer.messages.slice(start);
+  assert.deepEqual(messages.filter(q => q.method === "thread/resume").map(q => q.params.threadId), [sideChild]);
+  assert(!messages.some(q => q.method === "web/sideConversation/open"));
+});
+
 test("an outstanding saved-side lookup cannot open a new selection", async t => {
   let verify;
   const fallback = sideResponses();
