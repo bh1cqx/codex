@@ -13813,6 +13813,55 @@ test("activity discovers an unlisted sibling, coalesces repeated status, and kee
 
 });
 
+test("returning to a visible tab discovers a hidden child's activity under its current catalog parent", async t => {
+  const parents = [projectRow(101), projectRow(103)];
+  const hint = projectRow(312).id;
+  const calls = [], fallback = sideResponses();
+  const doc = { hidden: false };
+  globalThis.document = doc;
+  t.after(() => { delete globalThis.document; });
+  const { client, peer } = await fixture(t, (p, q) => {
+    if (q.method === "web/sideConversation/recent") {
+      calls.push(q);
+      if (!q.params.activeThreadId) p.respond(q, { chats: [] });
+    } else if (q.method === "thread/list" && !q.params.sectionId && !q.params.sourceKinds?.length) {
+      p.respond(q, page(parents));
+    } else return fallback(p, q);
+    return true;
+  });
+  await client.openThread(sideParent);
+  await until(() => calls.some(q => q.params.threadIds?.includes(otherMain)));
+  const active = threadId => peer.notify("thread/status/changed", { threadId, status: { type: "active" } });
+  doc.hidden = true;
+  active(hint);
+  active(hint);
+  await client.openThread(otherMain);
+  await setImmediate();
+  const hints = () => calls.filter(q => q.params.activeThreadId);
+  assert.equal(hints().length, 0);
+  doc.hidden = false;
+  client.checkSideAvailability({ force: true });
+  await until(() => hints().length === 1);
+  assert.deepEqual(hints()[0].params, { activeThreadId: hint });
+  peer.respond(hints()[0], { threadIds: [sideParent], chats: [{
+    parentId: sideParent, id: hint, name: "Side", preview: "", active: true,
+    updatedAt: Math.floor(Date.now() / 1000), storage: "attached",
+  }] });
+  await until(() => client.state.recentSideChats.get(sideParent)?.[0].id === hint);
+  assert.equal(client.state.recentSideChats.get(sideParent)[0].active, true);
+  assert.equal(client.state.recentSideChats.has(otherMain), false);
+  assert.equal(client.state.selectedId, otherMain);
+
+  doc.hidden = true;
+  active(projectRow(313).id);
+  peer.notify("account/updated", { authMode: "chatgpt" });
+  doc.hidden = false;
+  await client.refresh(true);
+  await setImmediate();
+  assert.equal(hints().length, 1);
+  assert.equal(client.state.recentSideChats.size, 0);
+});
+
 test("recent side chat batches cover loaded catalog parents without overlapping or blocking pagination", async t => {
   const rows = Array.from({ length: 126 }, (_, i) => projectRow(1000 + i));
   const calls = [];
