@@ -9203,13 +9203,16 @@ export function createAgentClient({
       });
   }
 
+  function checkedOpeningMessage(id, result) {
+    if (result?.threadId !== id) throw new Error("This saved session is unavailable for the current account.");
+    return typeof result.message === "string" ? result.message : "";
+  }
+
   async function savedRootOpening(id, peer, current) {
     if (savedOpeningSupported) {
       const opening = bootOpening?.threadId === id ? bootOpening.promise : null;
       bootOpening = null;
-      const result = await (opening ?? request("web/session/opening", { threadId: id, preview: false }));
-      if (result?.threadId !== id) throw new Error("This saved session is unavailable for the current account.");
-      return typeof result.message === "string" ? result.message : "";
+      return opening ?? checkedOpeningMessage(id, await request("web/session/opening", { threadId: id, preview: false }));
     }
     // Older servers may ignore an unfamiliar filter. Require the release that added account scoping.
     if (!daemonVersionAtLeast(daemonVersion, 170))
@@ -12577,13 +12580,14 @@ export function createAgentClient({
     bootCatalog = adoptCatalog(adopted?.catalog);
     bootOpening = null;
     const expectOpening = (threadId, promise) => {
-      promise.catch(() => {
+      const checked = promise.then(result => checkedOpeningMessage(threadId, result));
+      checked.catch(() => {
         if (bootResume?.threadId === threadId && socket === peer) {
           bootResume.resolve();
           bootResume = null;
         }
       });
-      bootOpening = { threadId, promise };
+      bootOpening = { threadId, promise: checked };
     };
     if (adopted?.opening)
       expectOpening(adopted.opening, request("web/session/opening", null, undefined, undefined, handshake.openingId));
