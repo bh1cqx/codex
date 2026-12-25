@@ -34,6 +34,9 @@ pub struct DrainState {
     /// Running turns with at least one outstanding approval or user-input request.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub waiting_for_user: Option<usize>,
+    /// Running turns in threads spawned by another agent.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub child_agent_turns: Option<usize>,
     /// Unix seconds when this daemon entered managed restart.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub started_at: Option<u64>,
@@ -61,7 +64,13 @@ impl Default for DrainControl {
 }
 
 impl DrainControl {
-    pub fn begin(&self, running_turns: usize, pending_requests: usize, waiting_for_user: usize) {
+    pub fn begin(
+        &self,
+        running_turns: usize,
+        pending_requests: usize,
+        waiting_for_user: usize,
+        child_agent_turns: usize,
+    ) {
         self.state.send_if_modified(|state| {
             if state.draining {
                 return false;
@@ -73,6 +82,7 @@ impl DrainControl {
                 running_turns: Some(running_turns),
                 pending_requests: Some(pending_requests),
                 waiting_for_user: Some(waiting_for_user),
+                child_agent_turns: Some(child_agent_turns),
                 started_at: SystemTime::now()
                     .duration_since(UNIX_EPOCH)
                     .ok()
@@ -87,18 +97,21 @@ impl DrainControl {
         running_turns: usize,
         pending_requests: usize,
         waiting_for_user: usize,
+        child_agent_turns: usize,
     ) {
         self.state.send_if_modified(|state| {
             if !state.draining
                 || (state.running_turns == Some(running_turns)
                     && state.pending_requests == Some(pending_requests)
-                    && state.waiting_for_user == Some(waiting_for_user))
+                    && state.waiting_for_user == Some(waiting_for_user)
+                    && state.child_agent_turns == Some(child_agent_turns))
             {
                 return false;
             }
             state.running_turns = Some(running_turns);
             state.pending_requests = Some(pending_requests);
             state.waiting_for_user = Some(waiting_for_user);
+            state.child_agent_turns = Some(child_agent_turns);
             true
         });
     }
@@ -125,6 +138,7 @@ impl DrainControl {
                 current.running_turns = None;
                 current.pending_requests = None;
                 current.waiting_for_user = None;
+                current.child_agent_turns = None;
                 current.started_at = None;
             }
             if sent != Some(current) {

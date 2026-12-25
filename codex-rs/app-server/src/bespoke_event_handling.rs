@@ -166,7 +166,10 @@ pub(crate) async fn apply_bespoke_event_handling(
         EventMsg::TurnStarted(payload) => {
             outgoing.abort_pending_server_requests().await;
             thread_watch_manager
-                .note_turn_started(&conversation_id.to_string())
+                .note_turn_started(
+                    &conversation_id.to_string(),
+                    conversation.session_source().parent_thread_id().is_some(),
+                )
                 .await;
             let turn = Turn {
                 id: payload.turn_id.clone(),
@@ -3382,7 +3385,7 @@ mod tests {
         let child_thread_id_string = child_thread_id.to_string();
         let thread_watch_manager = ThreadWatchManager::new();
         thread_watch_manager
-            .note_turn_started(&child_thread_id_string)
+            .note_turn_started(&child_thread_id_string, true)
             .await;
         assert_eq!(thread_watch_manager.running_turn_count().await, 1);
         let (tx, mut rx) = mpsc::channel(CHANNEL_CAPACITY);

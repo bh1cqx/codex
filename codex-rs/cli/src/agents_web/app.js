@@ -23223,10 +23223,11 @@ activateOnEnterRelease(drainAction, () => client.forceDaemonRestart(state.daemon
 const drainProgress = $("daemon-drain-progress");
 let drainTick, drainMinute;
 function showDrainProgress() {
-  const { runningTurns, startedAt, pendingRequests, waitingForUser } = state?.daemonDrain ?? {};
+  const { runningTurns, startedAt, pendingRequests, waitingForUser, childAgentTurns } = state?.daemonDrain ?? {};
   const now = Date.now();
   const minutes = startedAt == null ? null : Math.floor((now - startedAt * 1000) / 60_000);
-  const count = runningTurns == null ? "" : `${runningTurns} active turn${runningTurns === 1 ? "" : "s"}`;
+  const children = childAgentTurns > 0 ? ` (${childAgentTurns} child agent${childAgentTurns === 1 ? "" : "s"})` : "";
+  const count = runningTurns == null ? "" : `${runningTurns} active turn${runningTurns === 1 ? "" : "s"}${children}`;
   const elapsed = minutes == null || minutes < 0 ? "" : minutes ? `${minutes} min elapsed` : "Less than 1 min elapsed";
   const requests = pendingRequests > 0 ? `${pendingRequests} pending request${pendingRequests === 1 ? "" : "s"}` : "";
   const waiting = waitingForUser > 0 ? `${waitingForUser} awaiting approval or input` : "";
