@@ -46,11 +46,22 @@ async function verify(browser, mode) {
       await expect(preview).toHaveText("");
       return;
     }
+    // The reply can arrive between frames while the loading view is already on screen.
+    await page.evaluate(() => {
+      const previous = window.requestAnimationFrame;
+      const pending = [];
+      window.requestAnimationFrame = callback => { pending.push(callback); return 0x40000000 + pending.length; };
+      window.releaseOpeningFrames = () => {
+        window.requestAnimationFrame = previous;
+        for (const callback of pending) previous.call(window, callback);
+      };
+    });
     resume();
     await expect(page.locator("#messages")).toContainText(other);
     await expect(preview).toHaveText("");
     await expect(input).toHaveValue("A draft while opening");
     await expect(page.locator("#send")).toBeEnabled();
+    await page.evaluate(() => window.releaseOpeningFrames());
     await expect(item).toContainText("Draft");
     const draftRow = await item.elementHandle();
     await page.goBack();
