@@ -6773,6 +6773,20 @@ function updateCatalogSideChats(entry, parent, title, siblings, matchingChats, m
     },
   })));
 }
+function refreshCatalogSideLabels(before, after) {
+  if (before.size !== after.size) return false;
+  for (const [parent, chats] of after) {
+    const previous = before.get(parent);
+    if (previous === chats) continue;
+    // Adding, removing or moving a button can change the catalog's focus and scroll position.
+    if (previous?.length !== chats.length || chats.some((chat, i) => chat.id !== previous[i].id))
+      return false;
+    const entry = $(`session-entry-${parent}`);
+    if (entry?.catalogSearch)
+      updateCatalogSideChats(entry, parent, entry.catalogSearch.title, chats, null, null);
+  }
+  return true;
+}
 function updateRowTerminal(entry, thread, title) {
   const terminal = catalogTerminalState(thread);
   let control = entry.terminalShortcut;
@@ -8902,13 +8916,15 @@ function renderCatalog(calendarChanged = false) {
   ]);
   const now = Date.now();
   const wakesChanged = now < catalogWakesFrom || now >= catalogWakesUntil;
-  if (
-    now >= catalogOperationsFrom && now < catalogOperationsUntil &&
-    !wakesChanged &&
-    catalogOptions === options &&
-    catalogColors === colors &&
-    catalogRecentSideChats === state.recentSideChats
-  ) {
+  const sameView = now >= catalogOperationsFrom && now < catalogOperationsUntil &&
+    !wakesChanged && catalogOptions === options && catalogColors === colors;
+  if (sameView && catalogThreads === threads && !query && !calendarChanged &&
+      catalogRecentSideChats !== state.recentSideChats &&
+      refreshCatalogSideLabels(catalogRecentSideChats, state.recentSideChats)) {
+    catalogRecentSideChats = state.recentSideChats;
+    refreshScopedSessions(selectedRuntime?.[1], calendarChanged, agentRevision);
+  }
+  if (sameView && catalogRecentSideChats === state.recentSideChats) {
     // Tool labels can affect search matches. Otherwise they only change the existing snippets.
     if (operationRows === threads && !query && !calendarChanged && !previewReadingAnchor &&
         !rowMenu.focusedTrigger && !pendingCatalogReturn &&
