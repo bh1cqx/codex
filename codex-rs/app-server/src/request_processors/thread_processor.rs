@@ -53,6 +53,8 @@ use codex_app_server_protocol::ThreadSampleParams;
 use codex_app_server_protocol::ThreadSampleResponse;
 use codex_app_server_protocol::ThreadSavedCountResponse;
 use codex_app_server_protocol::ThreadSavedIdsResponse;
+use codex_app_server_protocol::ThreadSavedMembershipParams;
+use codex_app_server_protocol::ThreadSavedMembershipResponse;
 use codex_app_server_protocol::ThreadSearchPartialNotification;
 use codex_app_server_protocol::ThreadSection;
 use codex_app_server_protocol::ThreadSectionAppearance;
@@ -1348,6 +1350,59 @@ impl ThreadRequestProcessor {
             }
         }
         Ok(Some(counts.into()))
+    }
+
+    pub(crate) async fn thread_saved_membership(
+        &self,
+        params: ThreadSavedMembershipParams,
+    ) -> Result<Option<ClientResponsePayload>, JSONRPCErrorError> {
+        let id = ThreadId::from_string(&params.thread_id)
+            .map_err(|err| invalid_request(format!("invalid thread id: {err}")))?;
+        let store = self
+            .local_store()
+            .ok_or_else(|| unsupported_thread_store_operation("thread/savedMembership"))?;
+        let db = store
+            .state_db()
+            .await
+            .ok_or_else(|| unsupported_thread_store_operation("thread/savedMembership"))?;
+        let listed = db
+            .saved_thread_listing(id)
+            .await
+            .map_err(|err| internal_error(format!("failed to check saved thread: {err}")))?;
+        let visible = if let Some((source, path)) = listed
+            && (codex_rollout::state_db::stored_session_sources(
+                &codex_rollout::INTERACTIVE_SESSION_SOURCES,
+            )
+            .contains(&source)
+                || source_kind_matches(
+                    &codex_state::session_source_from_storage(source),
+                    &[
+                        ThreadSourceKind::Cli,
+                        ThreadSourceKind::VsCode,
+                        ThreadSourceKind::Exec,
+                        ThreadSourceKind::AppServer,
+                        ThreadSourceKind::SubAgent,
+                        ThreadSourceKind::Unknown,
+                    ],
+                )) {
+            match self.local_history_account(true) {
+                Some(account) => {
+                    account
+                        .includes(
+                            &self.config.codex_home,
+                            id,
+                            Some(&codex_rollout::plain_rollout_path(&path)),
+                            &[id],
+                            &mut None,
+                        )
+                        .await
+                }
+                None => true,
+            }
+        } else {
+            false
+        };
+        Ok(Some(ThreadSavedMembershipResponse { visible }.into()))
     }
 
     pub(crate) async fn thread_latest_reply(

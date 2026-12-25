@@ -1060,6 +1060,12 @@ client_request_definitions! {
         serialization: None,
         response: v2::ThreadTurnsCountByStatusResponse,
     },
+    #[experimental("thread/savedMembership")]
+    ThreadSavedMembership => "thread/savedMembership" {
+        params: v2::ThreadSavedMembershipParams,
+        serialization: None,
+        response: v2::ThreadSavedMembershipResponse,
+    },
     #[experimental("thread/latestReply")]
     ThreadLatestReply => "thread/latestReply" {
         params: v2::ThreadLatestReplyParams,
