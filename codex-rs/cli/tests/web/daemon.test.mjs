@@ -15698,6 +15698,9 @@ test("legacy turn links use the unique native cursor and keep the header fallbac
   const unique = client.requireUniqueTurn("one", "old");
   peer.respond(located, { turnCursor: "at-old" });
   assert.equal(await unique, "at-old");
+  const recent = client.requireUniqueTurn("one", "latest");
+  peer.respond(located, { turnCursor: "at-latest" });
+  assert.equal(await recent, undefined);
   const absent = client.requireUniqueTurn("one", "missing");
   peer.respond(located, { turnCursor: null });
   await assert.rejects(absent, /no longer in saved history/);
