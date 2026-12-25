@@ -380,8 +380,26 @@ async function verify(browser, width) {
       });
       await call.locator(".command-output").filter({ hasText: mark }).waitFor();
     };
+    await page.addInitScript(() => {
+      const initial = [];
+      window.initialTranscriptBatches = initial;
+      document.addEventListener("DOMContentLoaded", () => {
+        const observer = new MutationObserver(records => {
+          for (const record of records) {
+            if (record.addedNodes.length)
+              initial.push(Array.from(record.addedNodes, node => node.dataset.itemId));
+          }
+          if (initial.length) observer.disconnect();
+        });
+        observer.observe(document.getElementById("messages"), { childList: true });
+      });
+    });
     await page.goto(`${origin}/?thread=${threadId}#token=test`);
     await call.locator(".command-output").waitFor();
+    const batches = await page.evaluate(() => window.initialTranscriptBatches);
+    assert.equal(batches.length, 1);
+    assert.deepEqual(batches[0].filter(id => id?.startsWith("prior-")),
+      items.slice(0, 26).map(item => item.id));
     await page.getByText("Working", { exact: true }).last().waitFor();
     await expectBottom(page, "active group opened");
     await stream("Read the first section.");
