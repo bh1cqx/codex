@@ -1,4 +1,3 @@
-import { installDirectoryPicker } from "./directory-picker.js";
 import {
   agentName, agentOutcomeText, agentRowIssue, confirmedAgentOutcome, installSessionTree, spawnedSessionParent,
 } from "./session-tree.js";
@@ -227,15 +226,30 @@ $("notice").querySelector('[aria-label="Dismiss notice"]').onclick = () => {
 
 const { params: launchParams, view, sessionWindow, singleThreadId, sessionIdPattern } = ccxBoot.route();
 const token = ccxBoot.launchToken();
-const hostDirectoryPicker = installDirectoryPicker({
-  list: (path, signal, nearestParent) =>
-    fileRequest("directories", { path, nearestParent }, { signal }),
-  displayPath: directoryPathText,
-  activate: activateOnEnterRelease,
-  icon,
-});
+let hostDirectoryPicker, directoryPickerLoading, directoryPickerRetries = 0;
+function loadDirectoryPicker() {
+  if (!directoryPickerLoading) {
+    const module = directoryPickerRetries
+      ? import(`/directory-picker.js?retry=${directoryPickerRetries}`)
+      : import("./directory-picker.js");
+    directoryPickerLoading = module.then(({ installDirectoryPicker }) => {
+      hostDirectoryPicker = installDirectoryPicker({
+        list: (path, signal, nearestParent) => fileRequest("directories", { path, nearestParent }, { signal }),
+        displayPath: directoryPathText,
+        activate: activateOnEnterRelease,
+        icon,
+      });
+      return hostDirectoryPicker;
+    }).catch(error => {
+      directoryPickerRetries++;
+      directoryPickerLoading = null;
+      throw error;
+    });
+  }
+  return directoryPickerLoading;
+}
 $("dialog").addEventListener("close", () => {
-  if (!$("dialog").open) hostDirectoryPicker.close(false);
+  if (!$("dialog").open) hostDirectoryPicker?.close(false);
 });
 
 const diffWindow = view === "diff";
@@ -602,7 +616,7 @@ const client = createAgentClient({
       }
     }
     if (next.connection !== "connected" || (state && next.catalogAccount !== state.catalogAccount))
-      hostDirectoryPicker.close(false);
+      hostDirectoryPicker?.close(false);
     if (next.connection === "disconnected") {
       filterOwnerCheck = null;
       if (!savedFilterOwner) unverifiedDirectory = catalogDirectory;
@@ -18704,7 +18718,7 @@ $("dialog").addEventListener("close", (event) => {
 function dialog(title, body, buttons, account = null, initialFocus = null) {
   cancelDialogRead?.();
   cancelDialogRead = null;
-  hostDirectoryPicker.close(false);
+  hostDirectoryPicker?.close(false);
   backgroundCommandView?.close();
   dialogAccount = account;
   const node = $("dialog");
@@ -20191,10 +20205,20 @@ function directoryFieldRow(label, field, getPath, fallback, choose, enabled = ()
   const account = state.catalogAccount;
   const current = () => field.isConnected && $("dialog").open && state.connection === "connected"
     && state.catalogAccount === account && !field.readOnly && !field.disabled && enabled();
-  const browse = button("Browse folders", "secondary", () => {
-    let path;
-    try { path = getPath(); } catch { /* A partially edited path can still be replaced by browsing. */ }
-    hostDirectoryPicker.open(browse, (path && exactDirectoryPath(path) && path) || fallback || null, choose, current);
+  const browse = button("Browse folders", "secondary", async () => {
+    if (browse.disabled || !current()) return;
+    browse.disabled = true;
+    try {
+      const picker = hostDirectoryPicker ?? await loadDirectoryPicker();
+      if (!current()) return;
+      let path;
+      try { path = getPath(); } catch { /* A partially edited path can still be replaced by browsing. */ }
+      picker.open(browse, (path && exactDirectoryPath(path) && path) || fallback || null, choose, current);
+    } catch (error) {
+      if (current()) showError(error);
+    } finally {
+      browse.disabled = false;
+    }
   });
   browse.setAttribute("aria-haspopup", "dialog");
   browse.setAttribute("aria-controls", "host-directory-dialog");
