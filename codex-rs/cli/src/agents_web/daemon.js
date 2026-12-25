@@ -7260,7 +7260,23 @@ export function createAgentClient({
     listing = batch;
     const currentListing = () => listing === batch && socket === peer && batch.account === catalogAccount;
     batch.promise = Promise.all([
-      listCatalog(visible, reuseOlder),
+      listCatalog(visible, reuseOlder).then(pages => {
+        if (currentListing() && state.catalogStatus === "loading" && !state.threads.length &&
+            batch.filterPage === filterPage) {
+          const rows = new Map();
+          for (const page of pages) {
+            for (const row of page.rows) {
+              if (!batch.archived.has(row.id) && activeOriginSession(row) && !row.parentThreadId && !row.source?.subAgent)
+                rows.set(row.id, { ...row, isPinned: threadIsPinned(row), ...batch.patches.get(row.id) });
+            }
+          }
+          if (rows.size) {
+            replaceCatalogRows([...rows.values()].sort(byCatalogOrder).slice(0, visible));
+            changed();
+          }
+        }
+        return pages;
+      }),
       loadedIds(),
       listPins(),
       request("web/scheduledWakes", {}).catch(() => ({ wakes: {} })),
@@ -12549,7 +12565,7 @@ export function createAgentClient({
       resumeRegistered = new Promise(resolve => { bootResume = { threadId: adopted.resume, resolve }; });
     }
     const adoptCatalog = pages => pages?.map(q => {
-      const promise = request(q.method, null, undefined, undefined, q.id);
+      const promise = request(q.method, null, undefined, AbortSignal.timeout(READ_TIMEOUT_MS), q.id);
       promise.catch(() => {});
       return { ...q, promise };
     });
