@@ -282,7 +282,7 @@ async function sideChats(browser, touch) {
     { parentId: id(32), id: id(36), preview: "Release checklist\nSecond line" },
   ].map((chat, index) => ({ active: false, storage: "attached", preview: "", updatedAt: Math.floor(Date.now() / 1000) - index, ...chat }));
   const opens = [];
-  let peerSocket;
+  let peerSocket, holdRecent = false, releaseRecent;
   const draft = "Review the agenda.";
   try {
     await page.addInitScript(({ parent, draft }) => sessionStorage.setItem("codex-draft:" + parent, draft), { parent: id(31), draft });
@@ -294,7 +294,9 @@ async function sideChats(browser, touch) {
         const data = params.archived || params.sectionId || params.sourceKinds?.length ? [] : parents;
         send({ data, nextCursor: null });
       } else if (method === "web/sideConversation/recent") {
-        send({ chats: sides.filter(chat => params.threadIds.includes(chat.parentId)) });
+        const reply = () => send({ chats: sides.filter(chat => params.threadIds.includes(chat.parentId)) });
+        if (holdRecent) releaseRecent = reply;
+        else reply();
       } else if (method === "web/sideConversation/open") {
         opens.push(params);
         assert(sides.some(chat => chat.parentId === params.threadId && chat.id === params.sideThreadId));
@@ -394,7 +396,15 @@ async function sideChats(browser, touch) {
     assert.equal(route.get("thread"), id(31));
     assert.equal(route.get("side"), id(34));
 
+    holdRecent = true;
+    await page.reload();
+    await expect(page.locator("#side-context")).toBeVisible();
+    await expect.poll(() => Boolean(releaseRecent)).toBe(true);
     await page.locator("#back").click();
+    await expect(page.locator("#workspace")).not.toHaveClass(/reading/);
+    holdRecent = false;
+    releaseRecent();
+
     await expect(pick(34)).toBeFocused();
     await expect(query).toHaveValue("Index notes");
     await pick(34).press("Enter");
