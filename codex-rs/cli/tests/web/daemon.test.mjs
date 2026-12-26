@@ -5580,6 +5580,62 @@ test("a drain-only history visit queues only a verified saved session", async t 
   assert.equal(peer.messages.filter(q => q.method === "thread/queue/add").length, 1);
 });
 
+test("a drain add reuses an in-flight queue snapshot only if it includes the acknowledged input", async t => {
+  const id = projectRow(1).id, pending = [], queued = [];
+  let hold = false;
+  const { client, peer } = await fixture(t, (p, q) => {
+    if (q.method === "thread/resume")
+      p.respond(q, { thread: row(id, 1, { ephemeral: false }), initialTurnsPage: page() });
+    else if (q.method === "thread/list" && q.params.includedThreadIds)
+      p.respond(q, page([row(id, 1, { ephemeral: false })]));
+    else if (q.method === "thread/queue/list") {
+      if (hold) pending.push(q);
+      else p.respond(q, page(queued));
+    } else if (q.method === "turn/start") p.receive({ id: q.id, error: drainingError });
+    else if (q.method === "thread/queue/add") {
+      const item = { id: "queued-" + queued.length, ...q.params };
+      queued.push(item);
+      p.notify("thread/queue/changed", { threadId: id });
+      p.respond(q, { queuedSubmission: item });
+    } else return;
+    return true;
+  });
+  await client.openThread(id);
+  await client.refreshQueue(id);
+  hold = true;
+  await client.send("First", [], "one");
+  assert.equal(pending.length, 1);
+  peer.respond(pending[0], page(queued));
+  await until(() => client.state.queued.length === 1);
+  assert.equal(pending.length, 1);
+  await client.queue("Second", [], "two");
+  assert.equal(pending.length, 2);
+  peer.respond(pending[1], page(queued.slice(0, 1)));
+  await until(() => pending.length === 3);
+  peer.respond(pending[2], page(queued));
+  await until(() => client.state.queued.length === 2);
+});
+
+test("leaving a verified drain queue drops its queue-only listener", async t => {
+  const entry = projectRow(1, 1, { ephemeral: false });
+  const { client, peer } = await fixture(t, (p, q) => {
+    if (q.method === "thread/resume")
+      p.receive({ id: q.id, error: { ...drainingError, data: { ...drainingError.data, queueDuringDrain: true } } });
+    else if (q.method === "thread/list" && q.params.includedThreadIds) p.respond(q, page([entry]));
+    else if (q.method === "thread/read") p.respond(q, { thread: entry });
+    else if (q.method === "thread/queue/list") p.respond(q, page());
+    else return;
+    return true;
+  });
+  await client.openThread(entry.id);
+  assert(client.queueDuringDrain);
+  await client.openThread(null);
+  assert.deepEqual(peer.messages.filter(q => q.method === "thread/unsubscribe").map(q => q.params.threadId), [entry.id]);
+  const reads = peer.messages.filter(q => q.method === "thread/queue/list").length;
+  peer.notify("thread/queue/changed", { threadId: entry.id });
+  assert.equal(peer.messages.filter(q => q.method === "thread/queue/list").length, reads);
+});
+
 test("a draining daemon without a cold writer check keeps a newly opened session read-only", async t => {
   const entry = projectRow(1, 1, {ephemeral: false});
   let member = true;

@@ -1689,7 +1689,12 @@ impl MessageProcessor {
                 .map(|response| Some(response.into())),
             ClientRequest::ThreadQueueList { params, .. } => self
                 .thread_queue_processor
-                .list(params)
+                .list(
+                    params,
+                    self.turn_admission
+                        .recovering_queues()
+                        .then_some((&self.thread_processor, connection_id)),
+                )
                 .await
                 .map(|response| Some(response.into())),
             ClientRequest::ThreadQueueUpdate { params, .. } => self
