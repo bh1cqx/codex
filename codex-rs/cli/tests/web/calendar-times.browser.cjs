@@ -293,10 +293,12 @@ async function checkStaggeredTimes(browser) {
   const rows = threads.slice(0, 2).map((thread, i) => ({
     ...thread, updatedAt: now / 1000 - (i ? 119 : 61),
   }));
+  let socket;
   try {
     await page.clock.install({ time: new Date(now) });
     await page.clock.pauseAt(new Date(now + 200));
     await fixture([], ({ peer, id, method, params }) => {
+      socket = peer;
       if (method !== "thread/list") return false;
       const data = params.sectionId || params.archived || params.sourceKinds?.length ? [] : rows;
       peer.send(JSON.stringify({ id, result: { data, nextCursor: null } }));
@@ -315,6 +317,11 @@ async function checkStaggeredTimes(browser) {
         return query(selector);
       };
     });
+    rows[0].name = "Updated session";
+    socket.send(JSON.stringify({ method: "thread/name/updated",
+      params: { threadId: rows[0].id, threadName: rows[0].name } }));
+    await page.clock.runFor(100);
+    await page.getByText("Updated session", { exact: true }).first().waitFor();
     await page.clock.runFor(1000);
     assert.deepEqual(await labels.allTextContents(), ["1m ago", "2m ago"]);
     assert.equal(await page.evaluate(() => window.catalogTimeScans), 0);
