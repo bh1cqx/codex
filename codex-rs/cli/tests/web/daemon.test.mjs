@@ -14604,6 +14604,54 @@ test("activity discovers an unlisted sibling, coalesces repeated status, and kee
   await until(() => client.state.recentSideChats.get(sideParent)?.some(row => row.id === finished));
   assert.equal(client.state.recentSideChats.get(sideParent)[0].active,false);
 
+  const resuming = projectRow(313).id;
+  active(resuming);
+  await until(() => calls.length === 5);
+  peer.notify("thread/status/changed", {threadId:resuming,status:{type:"idle"}});
+  active(resuming);
+  peer.respond(calls[4], {threadIds:[],chats:[]});
+  await until(() => calls.length === 6);
+  assert.deepEqual(calls[5].params, {activeThreadId:resuming});
+  peer.respond(calls[5], {threadIds:[sideParent],chats:[summary(resuming,true)]});
+  await until(() => client.state.recentSideChats.get(sideParent)?.[0]?.id === resuming);
+  assert.equal(client.state.recentSideChats.get(sideParent)[0].active,true);
+  assert.equal(calls.length,6);
+});
+
+test("a burst of unlisted active children refreshes their catalog parents together", async t => {
+  const parents = [projectRow(101), projectRow(103), projectRow(105)];
+  const ids = parents.map(row => row.id);
+  const children = [310, 311, 312, 313].map(n => projectRow(n).id);
+  const calls = [];
+  const {client, peer} = await fixture(t, (p, q) => {
+    if (q.method === "web/sideConversation/recent") calls.push(q);
+    else if (q.method === "thread/list" && !q.params.sectionId && !q.params.sourceKinds?.length)
+      p.respond(q, page(parents));
+    else return false;
+    return true;
+  });
+  await until(() => calls.length === 1);
+  peer.respond(calls[0], { chats: [] });
+  await setImmediate();
+  const status = (threadId, type) => peer.notify("thread/status/changed", {threadId, status:{type}});
+  for (const child of children) status(child, "active");
+  assert.deepEqual(calls[1].params, {activeThreadId:children[0]});
+  peer.respond(calls[1], {threadIds:[], chats:[]});
+  await until(() => calls.length === 3);
+  assert.deepEqual(new Set(calls[2].params.threadIds), new Set(ids));
+  status(children[1], "idle");
+  peer.notify("thread/archived", {threadId:children[2]});
+  status(children[3], "idle");
+  status(children[3], "active");
+  const now = Math.floor(Date.now() / 1000);
+  peer.respond(calls[2], { chats: children.slice(1).map((id, i) => ({
+    id, parentId:ids[i], name:null, preview:"", updatedAt:now, storage:"attached", active:id !== children[3],
+  })) });
+  await until(() => client.state.recentSideChats.has(ids[2]));
+  assert.equal(client.state.recentSideChats.get(ids[0])[0].active, false);
+  assert.equal(client.state.recentSideChats.has(ids[1]), false);
+  assert.equal(client.state.recentSideChats.get(ids[2])[0].active, true);
+  assert.equal(calls.length, 3);
 });
 
 test("returning to a visible tab discovers a hidden child's activity under its current catalog parent", async t => {
