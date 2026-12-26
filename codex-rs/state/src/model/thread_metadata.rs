@@ -220,6 +220,22 @@ pub struct ThreadMetadata {
 }
 
 impl ThreadMetadata {
+    /// Returns the exclusive list cursor for this row in the requested ordering.
+    pub fn list_anchor(&self, sort_key: SortKey) -> Option<Anchor> {
+        let ts = match sort_key {
+            SortKey::CreatedAt => self.created_at,
+            SortKey::UpdatedAt => self.updated_at,
+            SortKey::RecencyAt => self.recency_at,
+            SortKey::SectionPosition => {
+                DateTime::<Utc>::from_timestamp_millis(self.section_position?)?
+            }
+        };
+        Some(Anchor {
+            ts,
+            id: Some(self.id),
+        })
+    }
+
     /// Preserve SQLite-owned Git fields when rollout-derived metadata is reconciled.
     pub fn prefer_existing_git_info(&mut self, existing: &Self) {
         if matches!(self.history_mode, ThreadHistoryMode::Paginated)
@@ -568,19 +584,6 @@ impl TryFrom<ThreadRow> for ThreadMetadata {
                 .and_then(|origin_url| SanitizedGitUrl::try_from(origin_url).ok()),
         })
     }
-}
-
-pub(crate) fn anchor_from_item(item: &ThreadMetadata, sort_key: SortKey) -> Option<Anchor> {
-    let ts = match sort_key {
-        SortKey::CreatedAt => item.created_at,
-        SortKey::UpdatedAt => item.updated_at,
-        SortKey::RecencyAt => item.recency_at,
-        SortKey::SectionPosition => DateTime::<Utc>::from_timestamp_millis(item.section_position?)?,
-    };
-    Some(Anchor {
-        ts,
-        id: Some(item.id),
-    })
 }
 
 pub(crate) fn datetime_to_epoch_millis(dt: DateTime<Utc>) -> i64 {
