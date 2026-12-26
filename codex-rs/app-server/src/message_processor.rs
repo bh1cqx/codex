@@ -615,6 +615,7 @@ impl MessageProcessor {
             thread_watch_manager.clone(),
             Arc::clone(&thread_list_state_permit),
             thread_goal_processor.clone(),
+            turn_admission.clone(),
             state_db.clone(),
             log_db,
             Arc::clone(&skills_watcher),

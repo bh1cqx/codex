@@ -80,6 +80,7 @@ impl ThreadRequestProcessor {
                 || self.can_recover_queued_thread(id, false).await)
                 && self.continue_daemon_turn(id, &saved.turn).await
                     == Some(codex_core::NotSubmittedReason::ServerDraining)
+                && self.turn_admission.recovering_queues()
             {
                 saved.awaiting_admission = true;
                 self.pending_daemon_turns
