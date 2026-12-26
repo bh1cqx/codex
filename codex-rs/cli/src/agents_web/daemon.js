@@ -8286,8 +8286,10 @@ export function createAgentClient({
     }
     if (recentSideRequest) return;
     if (!owners.size) recentActiveHints.clear();
+    // One complete parent page can resolve a burst of unknown children in one round trip.
+    const hintPage = !focused && recentActiveHints.size > 1 && owners.size <= recentActiveHints.size;
     const now = Date.now();
-    const ids = [...owners].filter(id => (recentSideChecks.get(id) ?? 0) <= now).slice(0, THREAD_LIST_ID_LIMIT);
+    const ids = [...owners].filter(id => hintPage || (recentSideChecks.get(id) ?? 0) <= now).slice(0, THREAD_LIST_ID_LIMIT);
     const hint = !ids.length && owners.size && recentActiveHints.values().next().value;
     if (!ids.length && !hint) return;
     if (hint) {
@@ -8308,7 +8310,13 @@ export function createAgentClient({
     }
     publishRecentSides(unexpired);
     if (recentSidesUnsupported) return;
-    const batch = recentSideRequest = { hint, hintIdle: false, ids: hint ? owners : new Set(ids), controller: new AbortController(), removed: new Set(), updated: new Set() };
+    const activity = new Map();
+    if (hint) activity.set(hint, null);
+    if (hintPage) {
+      for (const id of recentActiveHints) activity.set(id, null);
+      recentActiveHints.clear();
+    }
+    const batch = recentSideRequest = { activity, ids: hint ? owners : new Set(ids), controller: new AbortController(), removed: new Set(), updated: new Set() };
     batch.done = request("web/sideConversation/recent", hint ? { activeThreadId: hint } : { threadIds: ids }, undefined, batch.controller.signal)
       .then(result => {
         if (recentSideRequest !== batch || !Array.isArray(result?.chats)) return;
@@ -8329,10 +8337,10 @@ export function createAgentClient({
               (chat.name != null && typeof chat.name !== "string") || typeof chat.preview !== "string" ||
               !(chat.storage === "attached" || (chat.storage === "temporary" && chat.id === state.temporarySideId))) continue;
           seen.add(chat.id);
-          if (chat.active) recentActiveHints.delete(chat.id);
+          const active = batch.activity.get(chat.id) ?? chat.active;
+          if (active) recentActiveHints.delete(chat.id);
           if (!rows.has(chat.parentId)) rows.set(chat.parentId, new Map());
-          const nextChat = chat.id === hint && batch.hintIdle ? { ...chat, active: false } : chat;
-          rows.get(chat.parentId).set(chat.id, nextChat);
+          rows.get(chat.parentId).set(chat.id, active === chat.active ? chat : { ...chat, active });
         }
         let nextSides = state.recentSideChats;
         for (const parent of batch.ids) {
@@ -8383,11 +8391,18 @@ export function createAgentClient({
     const start = method === "turn/started", end = method === "turn/completed", status = method === "thread/status/changed";
     const prompt = method === "item/completed" && p.item?.type === "userMessage";
     if (!removed && !closed && !start && !end && !status && !prompt && method !== "thread/name/updated") return;
-    if (removed || (closed && state.temporarySideId === id)) recentSideRequest?.removed.add(id);
+    if (removed || (closed && state.temporarySideId === id)) {
+      recentSideRequest?.removed.add(id);
+      recentActiveHints.delete(id);
+    }
     let chat = recentSideById.get(id);
     let parent = chat?.parentId;
-    if (recentSideRequest?.hint === id && (start || end || status || closed)) {
-      recentSideRequest.hintIdle = end || closed || (status && p.status?.type !== "active");
+    if (recentSideRequest?.activity.has(id) && (start || end || status || closed)) {
+      const active = start || (status && p.status?.type === "active");
+      if (active && recentSideRequest.activity.get(id) === false && recentActiveHints.size < THREAD_LIST_ID_LIMIT)
+        recentActiveHints.add(id);
+      if (!active) recentActiveHints.delete(id);
+      recentSideRequest.activity.set(id, active);
     }
     if (status && p.status?.type !== "active" && !chat?.active) return;
     if (!chat && (start || end || status || prompt)) {
@@ -8401,7 +8416,7 @@ export function createAgentClient({
     if (!chat && status && p.status?.type === "active" && id === exactSessionId(id) &&
         !catalogRow(id) && id !== state.mainId &&
         !recentSidesUnsupported && !recentHintsUnsupported && recentSideChecks.size &&
-        recentSideRequest?.hint !== id && recentActiveHints.size < THREAD_LIST_ID_LIMIT) {
+        !recentSideRequest?.activity.has(id) && recentActiveHints.size < THREAD_LIST_ID_LIMIT) {
       recentActiveHints.add(id);
       refreshRecentSides();
     }
