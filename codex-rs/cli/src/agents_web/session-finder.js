@@ -1751,10 +1751,7 @@ export function installSessionFinder({
     if (turn) {
       const items = new Map();
       for (const entry of turn.items) {
-        if (
-          entry.type === "agentMessage" &&
-          entry.text?.includes(":codex-followup[")
-        ) {
+        if (hasFollowupPrompt(entry)) {
           items.set(entry.id, entry);
           projectedItems.delete(searchItemKey(item, entry.id));
         }
@@ -1842,12 +1839,12 @@ export function installSessionFinder({
   }
 
   // A saved excerpt can start inside a hidden prompt. Use the complete local item when available.
+  function hasFollowupPrompt(item) {
+    return item?.type === "agentMessage" && item.text?.includes(":codex-followup[");
+  }
+
   function indexedItemPreview(key, item, turn, query, occurrence) {
-    if (
-      item?.type !== "agentMessage" ||
-      !item.text?.includes(":codex-followup[")
-    )
-      return null;
+    if (!item) return null;
     let projected = projectedItems.get(key);
     if (projected === null) return null;
     if (!projected) {
@@ -1925,13 +1922,20 @@ export function installSessionFinder({
       const rows = cursor ? matches : [];
       const appendFrom = rows.length;
       const options = messageOptions();
+      let previousHit, turn, followup;
       for (const hit of page.data) {
         const key = searchItemKey(hit);
         const occurrence = messageCounts.get(key) || 0;
         messageCounts.set(key, occurrence + 1);
-        const turn = client.loadedSearchTurn(hit);
-        const item = turn?.items?.find((entry) => entry.id === hit.itemId);
-        const previews = indexedItemPreview(key, item, turn, query, occurrence) ?? [
+        // Consecutive occurrences in one saved message share its loaded content.
+        if (!previousHit || previousHit.turnId !== hit.turnId ||
+            previousHit.itemId !== hit.itemId || previousHit.turnCursor !== hit.turnCursor) {
+          previousHit = hit;
+          turn = client.loadedSearchTurn(hit);
+          const item = turn?.items?.find((entry) => entry.id === hit.itemId);
+          followup = hasFollowupPrompt(item) ? item : null;
+        }
+        const previews = indexedItemPreview(key, followup, turn, query, occurrence) ?? [
           {
             occurrence,
             title: hit.snippet,

@@ -1385,8 +1385,21 @@ async function literalOptions(browser, phone) {
     await rows.first().waitFor();
     assert.equal(calls.at(-1).caseSensitive, true);
     assert.equal(calls.at(-1).wholeWord, undefined);
+    await page.evaluate(text => {
+      const includes = String.prototype.includes;
+      let checks = 0;
+      String.prototype.includes = function (term, position) {
+        if (term === ":codex-followup[" && String(this) === text) checks++;
+        return includes.call(this, term, position);
+      };
+      window.finishFollowupChecks = () => {
+        String.prototype.includes = includes;
+        return checks;
+      };
+    }, itemText);
     await activate(more);
     await rows.nth(5).waitFor();
+    assert.equal(await page.evaluate(() => window.finishFollowupChecks()), 1);
     await activate(rows.first());
     await dialog.waitFor({ state: "hidden" });
     const position = await page.evaluate(() => [...CSS.highlights.get("conversation-find")][0].startOffset);
