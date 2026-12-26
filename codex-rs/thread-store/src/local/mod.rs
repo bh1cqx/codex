@@ -665,6 +665,22 @@ impl LocalThreadStore {
         .await
     }
 
+    /// Read complete page items in rollout order, including items inherited from a fork.
+    pub async fn list_turns_with_full_items(
+        &self,
+        mut params: ListTurnsParams,
+        images: ImageHydration,
+    ) -> ThreadStoreResult<TurnPage> {
+        params.items_view = crate::StoredTurnItemsView::NotLoaded;
+        let options = thread_history::TurnReadOptions {
+            full_items: true,
+            images,
+            ..Default::default()
+        };
+        self.with_history_recovery(|| thread_history::list_turns(self, params.clone(), options))
+            .await
+    }
+
     /// Lists metadata-only turns with bounded response bytes and same-snapshot cursors.
     pub async fn list_turn_headers(&self, params: ListTurnsParams) -> ThreadStoreResult<TurnPage> {
         self.read_turn_headers(params, TurnErrorProjection::All)
