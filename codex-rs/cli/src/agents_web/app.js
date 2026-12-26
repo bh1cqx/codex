@@ -15,6 +15,7 @@ import {
   checkpointPrompt,
   conversationBlock,
   continuedItemOutput,
+  continuedOutputIndex,
   commandSummary,
   goalBudgetValue,
   goalTokenCount,
@@ -14870,10 +14871,11 @@ function renderHistory(changedThread) {
       pendingTurnLink?.owner !== state.selectedId;
   const anchor =
     !followingLatest && historyReadingAnchor(renderedUnread !== unreadKey);
-  if (sameContext && liveTurn && continuedItemOutput(previousTurns, state.turns)) {
+  const outputIndex = sameContext && liveTurn ? continuedOutputIndex(previousTurns, state.turns) : -1;
+  if (outputIndex !== -1) {
     const turn = state.turns.at(-1);
-    const item = turn.items.at(-1);
-    const old = previousTurns.at(-1).items.at(-1);
+    const item = turn.items[outputIndex];
+    const old = previousTurns.at(-1).items[outputIndex];
     const command = item.type === "commandExecution";
     const messages = $("messages");
     const record = command
