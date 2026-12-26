@@ -8762,6 +8762,12 @@ export function createAgentClient({
     return job;
   }
 
+  function leaveDrainQueue() {
+    if (drainQueueVisit && socket?.readyState === 1)
+      request("thread/unsubscribe", { threadId: drainQueueVisit.id }).catch(() => {});
+    drainQueueVisit = null;
+  }
+
   function clearThread() {
     state.openingMessage = null;
     stopWriterRetry();
@@ -8780,7 +8786,7 @@ export function createAgentClient({
     state.autoAnswer = null;
     pendingRead = null;
     frozenReceipt = false;
-    drainQueueVisit = null;
+    leaveDrainQueue();
     holdUnread = false;
     state.readConflictRevision = null;
     permissionCatalog = null;
@@ -11564,7 +11570,7 @@ export function createAgentClient({
       state.daemonDrain = null;
       drainingPeer = null;
       canCheckDrainWriter = false;
-      drainQueueVisit = null;
+      leaveDrainQueue();
     }
     changed();
   }
@@ -11734,7 +11740,7 @@ export function createAgentClient({
         clearThread();
       }
       attachedReadUntil = new Map();
-      drainQueueVisit = null;
+      leaveDrainQueue();
       stopWriterRetry();
       state.waitingForResponse = false;
       respondingTurnId = null;
@@ -13350,14 +13356,24 @@ export function createAgentClient({
     }
     try {
       const result = await request("thread/queue/add", params);
-      if (drainingPeer === peer && peer === socket && account === catalogAccount && generation === selection)
-        void refreshQueue(threadId);
+      if (drainingPeer === peer && peer === socket && account === catalogAccount && generation === selection) {
+        const confirmed = result?.queuedSubmission;
+        const present = rows => confirmed?.id && confirmed.clientUserMessageId === key &&
+          rows?.some(row => row.id === confirmed.id && row.clientUserMessageId === key);
+        if (!present(state.queued)) {
+          const current = sessionVisit(threadId);
+          const reading = queueRead?.current() && queueRead.promise;
+          // A change notification can start reading the committed row before the add reply arrives.
+          if (reading) void reading.then(rows => { if (current() && !present(rows)) refreshQueue(threadId); });
+          else void refreshQueue(threadId);
+        }
+      }
       return result;
     } catch (error) {
       if (error.deliveryUnconfirmed && !temporary) error.queueUnconfirmed = true;
       if (peer === socket && generation === selection && account === catalogAccount &&
           drainQueueVisit?.id === threadId && error.message === `thread ${threadId} already has an active writer`) {
-        drainQueueVisit = null;
+        leaveDrainQueue();
         state.error = ACTIVE_WRITER_NOTICE;
         changed();
       }
