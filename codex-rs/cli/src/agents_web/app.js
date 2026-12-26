@@ -486,7 +486,7 @@ const client = createAgentClient({
     clearedCatalogFilters = null;
     if (!pendingReading && !pendingTurnLink && !openingUnread &&
         readingOwner?.saved && !readingOwner.temporary && readingOwner.id === current.selectedId) {
-      const saved = captureReadingPosition();
+      const saved = captureReadingPosition(followingLatest);
       if (saved && (!followingLatest || saved.output))
         pendingReading = { saved, owner: readingOwner, reconnecting: true, atTail: followingLatest };
     }
@@ -14280,8 +14280,18 @@ function cancelReadingPosition() {
   $("continue-reading").hidden = true;
 }
 
-function captureReadingPosition() {
-  const anchor = historyReadingAnchor();
+function captureReadingPosition(atTail = false) {
+  let anchor;
+  if (atTail) {
+    const output = document.activeElement;
+    const row = output?.matches(".command-output") && output.closest(openCommands);
+    if (row && scroller.contains(row)) {
+      const bounds = output.getBoundingClientRect(), view = scroller.getBoundingClientRect();
+      if (bounds.height && bounds.top < view.bottom && bounds.bottom > view.top)
+        anchor = { row, top: row.getBoundingClientRect().top };
+    }
+  }
+  anchor ??= historyReadingAnchor();
   if (!anchor) return;
   let turn = anchor.row.dataset.turnId;
   if (!turn) {
