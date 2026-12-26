@@ -347,11 +347,12 @@ const ccxBoot = (() => {
       discard();
       return;
     }
-    frames.push(data);
+    let msg;
+    try { msg = JSON.parse(data); } catch { return discard(); }
+    if (!msg || typeof msg !== "object" || Array.isArray(msg)) return discard();
+    frames.push(msg);
     // Refresh account, membership and order from the live connection after an intervening change.
     if (catalog) {
-      let msg;
-      try { msg = JSON.parse(data); } catch { return discard(); }
       if (handshake.catalogNotice(msg.method ?? "")) {
         clearRowPress();
         hideCatalog();
@@ -374,30 +375,25 @@ const ccxBoot = (() => {
       }
     }
     if (!direct && !ordinaryCatalog) return;
-    if (opening === undefined && catalog === undefined && data.includes(handshake.id)) {
+    if (opening === undefined && catalog === undefined && msg.id === handshake.id) {
       try {
-        const reply = JSON.parse(data);
-        if (reply.id !== handshake.id) return;
-        canResume = reply.result?.webSavedOpening === true && reply.result.webBootResume === true;
-        canOpenAndResume = canResume && reply.result.webSavedOpeningResume === true;
-        canLocate = reply.result?.webTurnLocation === true && /^[a-f0-9]{40}$/i.test(reply.result.buildCommit ?? "") &&
-          reply.result.webServerBuildCommit === reply.result.buildCommit;
-        if (direct && reply.result?.webSavedOpening === true) {
+        canResume = msg.result?.webSavedOpening === true && msg.result.webBootResume === true;
+        canOpenAndResume = canResume && msg.result.webSavedOpeningResume === true;
+        canLocate = msg.result?.webTurnLocation === true && /^[a-f0-9]{40}$/i.test(msg.result.buildCommit ?? "") &&
+          msg.result.webServerBuildCommit === msg.result.buildCommit;
+        if (direct && msg.result?.webSavedOpening === true) {
           const combined = canOpenAndResume && Boolean(window.navigation);
-          openSavedSession(combined, combined && reply.result.webInitialOpening === direct);
-        } else if (ordinaryCatalog && reply.result?.webCatalogBoot === true) {
+          openSavedSession(combined, combined && msg.result.webInitialOpening === direct);
+        } else if (ordinaryCatalog && msg.result?.webCatalogBoot === true) {
           catalog = [...catalogPages(), ...["thread/loaded/list", "web/scheduledWakes"].map((method, i) =>
             ({ id: "web-boot-catalog-" + (i + 2), method, params: {} }))];
           // A supporting gateway already sent both list requests when its daemon initialized.
-          for (const request of catalog.slice(reply.result.webCatalogPages === true ? 2 : 0))
+          for (const request of catalog.slice(msg.result.webCatalogPages === true ? 2 : 0))
             pending.send(JSON.stringify(request));
         }
       } catch { discard(); }
-    } else if (opening && (data.includes(handshake.openingId) || (canLocate && linkedTurn && data.includes(handshake.resumeId)) || data.includes('"account/updated"') ||
-                            data.includes('"thread/archived"') || data.includes('"thread/deleted"') ||
-                            data.includes('"thread/closed"'))) {
+    } else if (opening) {
       try {
-        const msg = JSON.parse(data);
         if (invalidatesOpening(msg)) {
           if (resume) return discard();
           clearPreview();
