@@ -2832,6 +2832,7 @@ export function createAgentClient({
   let archivePreviewSupported = false;
   const archiveMatchOrigins = new WeakMap();
   let acceptsSearchRole = true;
+  let acceptsSearchTurn = true;
   let legacySearchUnavailable = false;
   const previewQueue = new Map();
   const previewChildren = new Map();
@@ -11131,7 +11132,7 @@ export function createAgentClient({
     savedSearchVisit ??= new AbortController();
     const { signal } = savedSearchVisit;
     const read = (method, params) => request(method, params, undefined, signal);
-    const params = { threadId, searchTerm, cursor, limit: 25, ...(turnId && { turnId }) };
+    const params = { threadId, searchTerm, cursor, limit: 25, ...(turnId && acceptsSearchTurn && { turnId }) };
     if (options?.caseSensitive) params.caseSensitive = true;
     if (options?.wholeWord) params.wholeWord = true;
     const unconfirmedOptions = () => Object.assign(new Error("The daemon did not confirm the matching options."), { unconfirmedMessageOptions: true });
@@ -11152,6 +11153,8 @@ export function createAgentClient({
           (error.code === -32601 && error.message === "Unsupported browser request") ||
           ([-32600, -32602].includes(error.code) && /unknown field [`'"]turnId[`'"]/i.test(error.message))
         )) {
+          // A generic rejection can also refer to the author filter.
+          if (error.code !== -32601 || !params.role) acceptsSearchTurn = false;
           delete params.turnId;
           continue;
         }
@@ -12602,6 +12605,7 @@ export function createAgentClient({
     unsupportedCatalogThread = undefined;
     archivePreviewSupported = false;
     acceptsSearchRole = true;
+    acceptsSearchTurn = true;
     legacySearchAnchors.clear();
     legacySearchUnavailable = false;
     projectListing = null;
