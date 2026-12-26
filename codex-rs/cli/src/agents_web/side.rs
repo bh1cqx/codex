@@ -671,35 +671,75 @@ async fn supports_attached(
     }
 }
 
-pub(super) async fn first_prompt(
+pub(super) async fn fill_prompt_previews<'a>(
     peer: &mut super::DaemonRpc,
-    id: ThreadId,
-) -> anyhow::Result<String> {
-    let mut params = json!({
-        "threadId":id, "sortDirection":"asc", "deferImages":true, "omitAudioData":true,
-        "deferOutput":{"commandExecution":true, "mcpToolCall":true}
-    });
-    // Most chats start with a prompt. Look through the first 16 items when they don't.
-    for limit in [1, 15] {
-        params["limit"] = json!(limit);
-        let page = peer.call("thread/items/list", params.clone()).await?;
-        for entry in page["data"]
-            .as_array()
-            .context("Invalid side chat item page")?
-        {
-            let item = &entry["item"];
-            if item["type"] == "userMessage"
-                && let Some(text) = prompt_preview(item)
-            {
-                return Ok(text);
+    mut previews: impl Iterator<Item = (ThreadId, &'a mut String)>,
+) {
+    loop {
+        let mut next: Vec<_> = previews
+            .by_ref()
+            .take(4)
+            .map(|(id, preview)| (id, preview, Value::Null))
+            .collect();
+        if next.is_empty() {
+            return;
+        }
+        // Most chats start with a prompt. Look through the first 16 items when they don't.
+        for limit in [1, 15] {
+            let mut waiting = HashMap::new();
+            for (id, preview, cursor) in next.drain(..) {
+                let mut params = json!({"threadId":id, "sortDirection":"asc", "limit":limit,
+                    "deferImages":true, "omitAudioData":true,
+                    "deferOutput":{"commandExecution":true, "mcpToolCall":true}});
+                if !cursor.is_null() {
+                    params["cursor"] = cursor;
+                }
+                peer.id += 1;
+                let request = json!({"id": peer.id, "method":"thread/items/list", "params":params});
+                if peer
+                    .socket
+                    .send(DaemonMessage::text(request.to_string()))
+                    .await
+                    .is_err()
+                {
+                    return;
+                }
+                waiting.insert(u64::from(peer.id), (id, preview));
+            }
+            let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
+            while !waiting.is_empty() {
+                let frame = tokio::time::timeout_at(deadline, peer.socket.next()).await;
+                let Ok(Some(Ok(frame))) = frame else { return };
+                let DaemonMessage::Text(text) = frame else {
+                    continue;
+                };
+                let Ok(reply) = serde_json::from_str::<Value>(&text) else {
+                    return;
+                };
+                if reply.get("method").is_some() {
+                    continue;
+                }
+                let Some((id, preview)) = reply["id"].as_u64().and_then(|id| waiting.remove(&id))
+                else {
+                    continue;
+                };
+                let page = &reply["result"];
+                let Some(rows) = page["data"].as_array() else {
+                    continue;
+                };
+                if let Some(text) = rows
+                    .iter()
+                    .map(|entry| &entry["item"])
+                    .filter(|item| item["type"] == "userMessage")
+                    .find_map(prompt_preview)
+                {
+                    *preview = text;
+                } else if limit == 1 && page["nextCursor"].is_string() {
+                    next.push((id, preview, page["nextCursor"].clone()));
+                }
             }
         }
-        let Some(cursor) = page["nextCursor"].as_str() else {
-            break;
-        };
-        params["cursor"] = json!(cursor);
     }
-    Ok(String::new())
 }
 
 fn prompt_preview(item: &Value) -> Option<String> {
@@ -798,14 +838,21 @@ async fn saved_chats(
                     .get(&id)
                     .map(|e| (e.thread_name.as_str(), e.updated_at.as_str())),
             );
-            let preview = if name.is_none() {
-                first_prompt(peer, id).await.unwrap_or_default()
-            } else {
-                String::new()
-            };
-            chats.push(Chat { id, name, preview });
+            chats.push(Chat {
+                id,
+                name,
+                preview: String::new(),
+            });
         }
         let Some(next) = page["nextCursor"].as_str() else {
+            fill_prompt_previews(
+                peer,
+                chats
+                    .iter_mut()
+                    .filter(|chat| chat.name.is_none())
+                    .map(|chat| (chat.id, &mut chat.preview)),
+            )
+            .await;
             return Ok(chats);
         };
         ensure!(
