@@ -6231,15 +6231,29 @@ test("catalog attention tracks status and membership across ordinary row updates
   peer.notify("thread/name/updated", { threadId: thread.id, threadName: "Updated" });
   assert.equal(client.catalogSessionById(thread.id).name, "Updated");
   assert.equal(client.catalogAttentionRevision, initial);
-  peer.notify("thread/status/changed", {
-    threadId: thread.id, status: { type: "active", activeFlags: ["waitingOnApproval"] },
+  const notifyStatus = (type, activeFlags) => peer.notify("thread/status/changed", {
+    threadId: thread.id, status: { type, ...(activeFlags && { activeFlags }) },
   });
+  notifyStatus("active", []);
+  assert.equal(client.catalogSessionById(thread.id).status.type, "active");
+  assert.equal(client.catalogAttentionRevision, initial);
+  notifyStatus("idle");
+  assert.equal(client.catalogAttentionRevision, initial);
+  notifyStatus("active", ["waitingOnApproval"]);
   const waiting = client.catalogAttentionRevision;
   assert.notEqual(waiting, initial);
-  assert.deepEqual(client.catalogSessionById(thread.id).status.activeFlags, ["waitingOnApproval"]);
+  notifyStatus("active", ["waitingOnUserInput"]);
+  assert.deepEqual(client.catalogSessionById(thread.id).status.activeFlags, ["waitingOnUserInput"]);
+  assert.equal(client.catalogAttentionRevision, waiting);
+  notifyStatus("active", []);
+  const running = client.catalogAttentionRevision;
+  assert.notEqual(running, waiting);
+  notifyStatus("systemError");
+  const error = client.catalogAttentionRevision;
+  assert.notEqual(error, running);
   peer.notify("thread/archived", { threadId: thread.id });
   assert.equal(client.catalogSessionById(thread.id), null);
-  assert.notEqual(client.catalogAttentionRevision, waiting);
+  assert.notEqual(client.catalogAttentionRevision, error);
 });
 
 test("open child previews share workers with visible rows and revalidate after an account change", async t => {
