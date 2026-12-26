@@ -549,7 +549,7 @@ const client = createAgentClient({
         renderCatalog();
     });
   },
-  connect: () => ccxBoot.takeSocket(token),
+  connect: (route) => ccxBoot.takeSocket(token, route),
   handshake: ccxBoot.handshake,
   scheduleHistory(read) {
     const route = new URLSearchParams(location.search);
