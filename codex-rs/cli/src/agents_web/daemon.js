@@ -1634,6 +1634,7 @@ export function createAgentClient({
   initialSideId = null,
   filePreviewOnly = false,
   retrySessionWriter = !filePreviewOnly,
+  restoringEarlierTurn,
   beforeSavedHistoryReplaced,
   monitorHost = true,
   hostResourcesVisible = () => true,
@@ -8949,6 +8950,9 @@ export function createAgentClient({
     const account = catalogAccount;
     const direct = id && !sideStorage && id === scopedDirect && !fromOrigin;
     const reopening = !fromOrigin && frozenReceipt && hasLoadedHistory(id);
+    // A returning reader needs the earlier turns in the first window.
+    const initialPage = history === INITIAL_HISTORY && !sideStorage && !fromOrigin && restoringEarlierTurn?.(id)
+      ? HISTORY : history;
     const sameVisit = () => selection === generation && socket === peer;
     const current = () =>
       sameVisit() && (!(direct || fromOrigin || reopening) || account === catalogAccount);
@@ -9133,7 +9137,7 @@ export function createAgentClient({
         try {
           // Install the snapshot at its frame boundary, before dispatching any subsequent delta.
           const warmSide = fromOrigin?.kind === "side";
-          const projection = conversationPage(history, sideStorage);
+          const projection = conversationPage(initialPage, sideStorage);
           const earlyResume = direct && !reopening && bootResume?.threadId === id ? bootResume : null;
           if (earlyResume) {
             bootResume = null;
@@ -9274,7 +9278,7 @@ export function createAgentClient({
           }
           const page = filePreviewOnly
             ? null
-            : await request("thread/turns/list", { threadId: id, ...conversationPage(history, sideStorage) });
+            : await request("thread/turns/list", { threadId: id, ...conversationPage(initialPage, sideStorage) });
           if (!current() || (draining && account !== catalogAccount) || (fromOrigin && (!fromOrigin.current() || (fromOrigin.verifyRead && !(await fromOrigin.verifyRead())))))
             return;
           show(
