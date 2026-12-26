@@ -1377,7 +1377,7 @@ function openThread(id, push = true, side = null, turn = null, direct = false) {
   pendingCatalogReturn = null;
   if (!sessionWindow && id && state?.mainId !== id) {
     catalogReturn = push
-      ? rememberCatalogRow(id)
+      ? rememberCatalogRow(id, side)
       : history.state?.catalogReturn;
   }
   const sameTurnOwner =
@@ -6759,8 +6759,10 @@ function updateCatalogSideChats(entry, parent, title, siblings, matchingChats, m
         if (!current()) return;
         if (state.selectedId === chat.id && state.thread?.id === chat.id)
           messageBox.focus({ preventScroll: true });
-        else if (state.mainId === parent && state.thread) enterSide("pick", chat.id).catch(showError);
-        else openThread(parent, true, chat.id);
+        else if (state.mainId === parent && state.thread) {
+          catalogReturn = rememberCatalogRow(parent, chat.id);
+          enterSide("pick", chat.id).catch(showError);
+        } else openThread(parent, true, chat.id);
       }, current);
       item.append(pick);
       return item;
@@ -8061,33 +8063,37 @@ function captureCatalogPosition() {
   };
 }
 
-function rememberCatalogRow(id) {
+function catalogReturnId(control) {
+  const data = control?.dataset;
+  return data?.sideId || data?.threadId || data?.linkTarget;
+}
+function catalogSideControl(entry, id) {
+  return id && entry?.querySelector(`.catalog-side-chat[data-side-id="${CSS.escape(id)}"]:enabled`);
+}
+function rememberCatalogRow(id, sideId) {
   const catalog = $("catalog");
-  const row = $(`session-entry-${id}`)?.querySelector(".session-row");
+  const entry = $(`session-entry-${id}`);
+  const side = catalogSideControl(entry, sideId);
+  const row = side || entry?.querySelector(".session-row");
   if (!row?.getClientRects().length) return null;
   const top =
     row.getBoundingClientRect().top - catalog.getBoundingClientRect().top;
   if (top + row.offsetHeight <= 0 || top >= catalog.clientHeight) return null;
-  const order = [...(renderedLists.get($("session-list"))?.keys() ?? [])];
-  const visible = [
-    ...$("session-list").querySelectorAll(
-      ".session-entry:not([hidden]) .session-row",
-    ),
-  ];
-  const index = visible.indexOf(row);
   const scope = catalogReturnScope();
   const saved = {
     id,
     account: state.catalogAccount,
     top,
-    order,
+    sideId: side?.dataset.sideId,
+    order: sessionSelection.visibleOrder,
     bookmark: scope && {
       id,
       top,
       scope,
+      sideId: side?.dataset.sideId,
       limit: client.catalogPageLimit,
-      before: visible[index - 1]?.dataset.threadId,
-      after: visible[index + 1]?.dataset.threadId,
+      before: visibleSession(entry.previousElementSibling, "previousElementSibling")?.dataset.threadId,
+      after: visibleSession(entry.nextElementSibling, "nextElementSibling")?.dataset.threadId,
     },
   };
   const lookup = catalogLookupBookmark();
@@ -8131,6 +8137,7 @@ function restoreCatalogRow(id) {
       limit: saved.limit,
       before: saved.before,
       after: saved.after,
+      sideId: exactSessionId(saved.sideId),
       scope: saved.scope,
       account: state.catalogAccount,
       lookup: validCatalogLookup(saved.lookup, catalogQueryText()),
@@ -8145,13 +8152,13 @@ function restoreCatalogRow(id) {
     saved.id === id &&
     saved.account === state.catalogAccount &&
     saved.bookmark?.scope === catalogReturnScope() &&
-    target.matches(".session-row") &&
+    target.matches(".session-row, .catalog-side-chat") &&
     document.activeElement === target
   ) {
     const returning = {
       ...saved.bookmark,
       account: saved.account,
-      focusedId: target.dataset.threadId || target.dataset.linkTarget,
+      focusedId: catalogReturnId(target),
     };
     pendingCatalogReturn = returning;
     settleCatalogReturn(returning);
@@ -8259,12 +8266,12 @@ function resumeCatalogReturn() {
         .map((id) => id && $(`session-entry-${id}`))
         .find((row) => row && !row.hidden)?.querySelector(".session-row")
     : focusCatalogRow(saved.id, { ...saved, order });
-  if (!target?.matches(".session-row")) {
+  if (!target?.matches(".session-row, .catalog-side-chat")) {
     if (saved.scrollOnly) lastCatalogPosition = null;
     pendingCatalogReturn = null;
     return;
   }
-  saved.focusedId = target.dataset.threadId || target.dataset.linkTarget;
+  saved.focusedId = catalogReturnId(target);
   settleCatalogReturn(saved);
 }
 
@@ -8280,7 +8287,7 @@ function settleCatalogReturn(saved) {
       ? $(`session-entry-${saved.focusedId}`)?.querySelector(".session-row")
       : document.activeElement;
     if (
-      (target?.dataset.threadId || target?.dataset.linkTarget) === saved.focusedId &&
+      catalogReturnId(target) === saved.focusedId &&
       !state.selectedId &&
       saved.scope === catalogReturnScope()
     ) {
@@ -8362,9 +8369,7 @@ for (const type of [
       const internalFocus =
         event.target === $("catalog-title") ||
         (pendingCatalogReturn?.focusedId &&
-          (event.target.dataset?.threadId ||
-            event.target.dataset?.linkTarget) ===
-            pendingCatalogReturn.focusedId);
+          catalogReturnId(event.target) === pendingCatalogReturn.focusedId);
       if (event.type !== "focusin" || !internalFocus) {
         const canceledRestore = reloadCatalogPosition || pendingCatalogReturn?.scrollOnly;
         pendingCatalogReturn = null;
@@ -8388,7 +8393,7 @@ function focusCatalogRow(id, saved) {
     ? list.querySelector(
         `.group-toggle[aria-controls~="${CSS.escape(entry.id)}"]`,
       )
-    : entry?.querySelector(".session-row");
+    : (same && catalogSideControl(entry, saved.sideId)) || entry?.querySelector(".session-row");
   if (!target && same) target = adjacentCatalogRow(list, saved.order, id);
   if (
     !target &&
@@ -8403,7 +8408,7 @@ function focusCatalogRow(id, saved) {
         : $("catalog-title");
   if (pendingCatalogReturn)
     pendingCatalogReturn.focusedId =
-      target.dataset.threadId || target.dataset.linkTarget;
+      catalogReturnId(target);
   target.focus({ preventScroll: true });
   if (same && list.contains(target)) positionCatalogRow(target, saved.top);
   else target.scrollIntoView({ block: "nearest" });
