@@ -1290,7 +1290,7 @@ async function scopedTurnSearch(browser, phone) {
     assert.equal(await results.count(), 2);
     assert.equal(await results.filter({ hasText: "outside" }).count(), 0);
     assert.deepEqual(requests.slice(fallback).map(p => [p.turnId ?? null, p.cursor]), [
-      ["target", null], [null, null], ["target", "skip"], [null, "skip"], ["target", "more"], [null, "more"],
+      ["target", null], [null, null], [null, "skip"], [null, "more"],
     ]);
     await input.press("Escape");
     const knownRequests = requests.length;
