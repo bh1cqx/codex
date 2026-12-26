@@ -452,7 +452,11 @@ async fn starting_a_selected_item_preserves_the_remaining_queue() -> anyhow::Res
     let test = test_codex().build_with_auto_env(&server).await?;
     let thread_id = test.session_configured.thread_id;
     let queue = loaded_thread_queue(&test)?;
-    let service = QueuedItemService::new(queue, Weak::new(), Arc::new(NoopExtensionEventSink));
+    let service = QueuedItemService::new(
+        Arc::clone(&queue),
+        Weak::new(),
+        Arc::new(NoopExtensionEventSink),
+    );
     let first = service
         .enqueue_item(EnqueueRequest::new(thread_id, user_input("first")))
         .await?;
@@ -467,6 +471,10 @@ async fn starting_a_selected_item_preserves_the_remaining_queue() -> anyhow::Res
         )
         .await?;
 
+    let unreadable = queue
+        .enqueue(thread_id, "invalid neighbor payload".to_string())
+        .await?;
+
     let submission = service
         .start(
             test.codex.as_ref(),
@@ -479,6 +487,11 @@ async fn starting_a_selected_item_preserves_the_remaining_queue() -> anyhow::Res
         anyhow::bail!("selected queue item did not start");
     };
     assert!(!turn_id.is_empty());
+    assert_eq!(
+        queue.get(thread_id, &unreadable.id).await?,
+        Some(unreadable.clone())
+    );
+    assert!(queue.delete(thread_id, unreadable.id).await?);
     assert_eq!(vec![first], service.list(thread_id).await?);
     let started = wait_for_event_match(test.codex.as_ref(), |event| match event {
         EventMsg::TurnStarted(event) => Some(event.clone()),
