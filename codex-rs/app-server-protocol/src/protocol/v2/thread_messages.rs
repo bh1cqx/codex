@@ -31,6 +31,9 @@ pub struct ThreadSavedMembershipParams {
     /// Check whether a saved parent can reopen attached side conversations.
     #[ts(optional = nullable)]
     pub include_side_workspace: Option<bool>,
+    /// Include the latest saved reply after confirming the session is still visible.
+    #[ts(optional = nullable)]
+    pub include_latest_reply: Option<bool>,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, JsonSchema, TS)]
@@ -42,6 +45,17 @@ pub struct ThreadSavedMembershipResponse {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[ts(optional = nullable)]
     pub side_workspace_enabled: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub latest_reply: Option<SavedReplyPreview>,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, JsonSchema, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export_to = "v2/")]
+pub struct SavedReplyPreview {
+    /// Null when a visible session has no available saved reply.
+    pub message: Option<String>,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, JsonSchema, TS)]
