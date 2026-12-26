@@ -1483,10 +1483,8 @@ async function followThreadLink(id, replace = false) {
   }
 }
 
-function threadAnchor(id) {
+function sessionAnchor(url, navigate, current) {
   const anchor = el("a");
-  // The destination may be a saved side conversation whose owner is known only after a read.
-  const url = sessionUrl(`codex://threads/${id}`);
   anchor.href = url.href;
   if (sessionWindow) {
     anchor.target = "_blank";
@@ -1494,6 +1492,10 @@ function threadAnchor(id) {
   }
   anchor.onclick = anchor.onauxclick = (event) => {
     if (event.defaultPrevented || event.altKey || event.button > 1) return;
+    if (current && !current()) {
+      event.preventDefault();
+      return;
+    }
     if (
       sessionWindow ||
       event.button ||
@@ -1508,9 +1510,14 @@ function threadAnchor(id) {
       return;
     }
     event.preventDefault();
-    void followThreadLink(id);
+    void navigate();
   };
   return anchor;
+}
+
+function threadAnchor(id) {
+  // The destination may be a saved side conversation whose owner is known only after a read.
+  return sessionAnchor(sessionUrl(`codex://threads/${id}`), () => followThreadLink(id));
 }
 function copySessionLink(thread, side, stillVisible) {
   return copyText(
@@ -13839,34 +13846,13 @@ function renderChildAgents(reset) {
       build() {
         const row = el("li");
         row.dataset.childId = id;
-        const name = el(sessionWindow ? "bdi" : "a");
+        const url = sessionUrl(id);
+        if (sessionWindow) url.searchParams.set("view", "session");
+        const name = sessionAnchor(url, () => openThread(id), () =>
+          state.selectedId === childSession && !accountResetting && !draftScope.pending &&
+          (!savedChildren || (savedChildren.current() && !savedChildren.removed.has(id))));
         name.dir = "auto";
         name.title = id;
-        if (!sessionWindow) {
-          const url = new URL(location.pathname, location.origin);
-          url.searchParams.set("thread", id);
-          name.href = url.href;
-          name.onclick = (event) => {
-            if (
-              state.selectedId !== childSession ||
-              (savedChildren &&
-                (!savedChildren.current() || savedChildren.removed.has(id)))
-            ) {
-              event.preventDefault();
-              return;
-            }
-            if (
-              event.button ||
-              event.ctrlKey ||
-              event.metaKey ||
-              event.shiftKey ||
-              event.altKey
-            )
-              return;
-            event.preventDefault();
-            openThread(id);
-          };
-        }
         row.append(name, el("span", "child-status"));
         return row;
       },

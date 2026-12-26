@@ -165,7 +165,7 @@ async function verify(browser, fixed) {
   try {
     const rpc = setup(),
       page = await ctx.newPage();
-    await fixture([parent], rpc.handle)(page);
+    await fixture([parent, alpha], rpc.handle)(ctx);
     await page.goto(
       origin + `/?thread=${parent}${fixed ? "&view=session" : ""}#token=test`,
     );
@@ -260,13 +260,25 @@ async function verify(browser, fixed) {
       ).length,
       0,
     );
-    if (fixed) {
-      assert.equal(await panel.getByRole("link").count(), 0);
-    } else {
-      const link = panel.getByRole("link", {
-        name: `${parentPath}/alpha`,
-        exact: true,
-      });
+    const link = panel.getByRole("link", {
+      name: `${parentPath}/alpha`,
+      exact: true,
+    });
+    const destination = new URL(await link.getAttribute("href"));
+    assert.equal(destination.searchParams.get("thread"), alpha);
+    assert.equal(destination.hash, "");
+    assert.equal(destination.searchParams.get("view"), fixed ? "session" : null);
+    const [child] = await Promise.all([
+      ctx.waitForEvent("page"),
+      fixed ? link.tap() : link.click({ modifiers: ["Control"] }),
+    ]);
+    await child.getByText("Fixture child result.", { exact: true }).waitFor();
+    assert.equal(new URL(child.url()).searchParams.get("thread"), alpha);
+    assert.equal(await child.evaluate(() => window.opener), null);
+    assert.equal(new URL(page.url()).searchParams.get("thread"), parent);
+    assert.ok(await child.locator("#message").isDisabled());
+    await child.close();
+    if (!fixed) {
       await link.click();
       await page.getByText("Fixture child result.", { exact: true }).waitFor();
       assert.equal(new URL(page.url()).searchParams.get("thread"), alpha);
