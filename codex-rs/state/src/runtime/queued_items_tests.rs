@@ -350,6 +350,34 @@ async fn concurrent_inserts_enforce_the_queue_limit() {
 }
 
 #[tokio::test]
+async fn retrying_an_ordinary_prompt_during_drain_marks_the_existing_item() {
+    let (runtime, thread) = runtime_with_thread().await;
+    let queue = runtime.thread_queue();
+    let client = "same prompt";
+    let first = queue
+        .enqueue(
+            thread,
+            r#"{"UserInput":{"client_id":"same prompt","content":[]}}"#,
+        )
+        .await
+        .unwrap();
+    let next = queue.enqueue(thread, "old-format").await.unwrap();
+    let healthy_retry = queue
+        .enqueue_with_recovery(thread, "retry", Some(client), false)
+        .await
+        .unwrap();
+    assert_eq!(healthy_retry, first);
+    assert!(!queue.has_drain_recovery(thread).await.unwrap());
+    let retry = queue
+        .enqueue_with_recovery(thread, "retry", Some(client), true)
+        .await
+        .unwrap();
+    assert_eq!(retry, first);
+    assert!(queue.has_drain_recovery(thread).await.unwrap());
+    assert_eq!(queue.list_page(thread, 0, 3).await.unwrap(), [first, next]);
+}
+
+#[tokio::test]
 async fn only_pending_drain_submissions_trigger_recovery_and_retries_keep_the_first_row() {
     let (runtime, thread) = runtime_with_thread().await;
     let other = StateRuntime::init(runtime.sqlite().clone(), "test-provider".to_owned())
