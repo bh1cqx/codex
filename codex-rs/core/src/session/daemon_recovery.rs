@@ -23,6 +23,9 @@ use tokio_util::sync::CancellationToken;
 /// Holds queue and goal idle hooks while the successor checks a saved turn.
 pub struct PendingDaemonContinuation;
 
+/// Closes the interrupted turn only after its replacement has obtained startup admission.
+pub(crate) struct InterruptedTurnToClose(pub(crate) codex_protocol::protocol::TurnAbortedEvent);
+
 /// The initial input and turn-start injections have entered the rollout writer.
 #[derive(Default)]
 pub(crate) struct RecordedTurnInput {
