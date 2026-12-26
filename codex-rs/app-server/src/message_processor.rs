@@ -938,10 +938,11 @@ impl MessageProcessor {
             let snapshot = &snapshot;
             async move {
                 let _permit = permit;
+                let Ok(id) = ThreadId::from_string(&thread_id) else {
+                    return;
+                };
+                self.thread_processor.admit_saved_daemon_turn(id);
                 if queued.contains(&thread_id) {
-                    let Ok(id) = ThreadId::from_string(&thread_id) else {
-                        return;
-                    };
                     let marked = self.thread_processor.has_drain_queue(id).await;
                     let owner_checked = snapshot.owner_checked.contains(&thread_id);
                     if (!marked && !snapshot.loaded.contains(&thread_id) && !owner_checked)
