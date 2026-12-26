@@ -31,7 +31,8 @@ const turns = [
   briefTurn("lower", "Review the conclusion"),
   { id: "first-turn", status: "completed", items: [
     prompt("original", first + "\n\n```js\n" + code + "\n```\n\n" + "Use the supplied Unicode data. ".repeat(40)),
-    reply("first-answer"), prompt("correction", correction), reply("corrected-answer"),
+    { ...reply("first-answer"), text: Array.from({ length: 200 }, (_, i) => `Paragraph ${i + 1}.`).join("\n\n") },
+    prompt("correction", correction), reply("corrected-answer"),
   ] },
   { id: "without-prompt", status: "completed", items: [reply("background-answer")] },
   { id: "current-turn", status: "inProgress", items: [prompt("latest-prompt", current), reply("live-answer")] },
@@ -114,6 +115,33 @@ async function verify(browser, phone, large = false) {
     await setPreference(phone ? "desktop" : "mobile");
     assert(await pin.isHidden(), "Changing the other device must not enable pinning here");
     await setPreference(phone ? "mobile" : "desktop");
+    if (!large) {
+      const answer = item(page, "first-answer");
+      await answer.evaluate(node => node.scrollIntoView({ block: "center" }));
+      await settle(page);
+      const query = await answer.evaluate(node => {
+        const box = document.getElementById("pinned-turn-prompt").getBoundingClientRect();
+        for (const paragraph of node.querySelectorAll("p")) {
+          const range = new Range();
+          range.selectNodeContents(paragraph);
+          const first = range.getClientRects()[0];
+          if (first && first.top >= box.top && first.top < box.bottom)
+            return paragraph.textContent;
+        }
+      });
+      assert(query, "The fixture needs a search match covered by the pinned prompt");
+      await use(page.locator('.turn-recap[data-turn-id="first-turn"]').getByRole("button", { name: "Search this turn" }));
+      await page.locator("#navigator-search").fill(query);
+      await use(page.getByRole("option").filter({ hasText: query }));
+      await page.locator("#navigator").waitFor({ state: "hidden" });
+      await settle(page);
+      assert(await answer.evaluate((node, query) => {
+        const [hit] = CSS.highlights.get("conversation-find");
+        const first = hit.getClientRects()[0];
+        return hit.toString() === query && document.activeElement === node &&
+          first.top >= document.getElementById("pinned-turn-prompt").getBoundingClientRect().bottom - 1;
+      }, query), "Reveal the selected passage below the pinned prompt");
+    }
     await place(page, "image-answer", -160);
     await pin.getByText("Attached image", { exact: false }).waitFor();
     assert.equal(await pin.locator("img").count(), 0, "Pin the attachment label without duplicating the image");
