@@ -387,6 +387,7 @@ async fn linked_side_reads_a_saved_boundary_only_after_confirming_the_parent() -
 #[tokio::test]
 async fn side_recent_link_from_read_only_parent_opens_only_its_verified_child() -> anyhow::Result<()>
 {
+    BuildInfo::initialize("0123456789abcdef0123456789abcdef01234567");
     let home = tempfile::tempdir()?;
     let sessions = home.path().join(codex_rollout::SESSIONS_SUBDIR);
     std::fs::create_dir(&sessions)?;
@@ -413,16 +414,23 @@ async fn side_recent_link_from_read_only_parent_opens_only_its_verified_child() 
         home.path(),
     )?);
     let fake = tokio::spawn(async move {
-        for indexed in [false, true] {
+        let ours = BuildInfo::get().git_commit();
+        for (indexed, commit) in [
+            (false, None),
+            (true, None),
+            (true, Some("1111111111111111111111111111111111111111")),
+            (true, ours.as_deref()),
+        ] {
             for target in [Some(child), Some(foreign), Some(local), None] {
                 let mut peer = tokio_tungstenite::accept_async(listener.accept().await?.0).await?;
                 let mut pages = 0;
+                let mut probes = 0;
                 while let Some(Ok(DaemonMessage::Text(frame))) = peer.next().await {
                     let req: Value = serde_json::from_str(&frame)?;
                     let params = &req["params"];
                     let result = match req["method"].as_str() {
                         Some("initialize") => {
-                            json!({"userAgent":if indexed {"codex/0.180.0"} else {"codex/0.170.0"}})
+                            json!({"userAgent":if indexed {"codex/0.180.0"} else {"codex/0.170.0"}, "buildCommit": commit})
                         }
                         Some("initialized") => continue,
                         Some("thread/read") => {
@@ -433,6 +441,7 @@ async fn side_recent_link_from_read_only_parent_opens_only_its_verified_child() 
                             json!({"data":[{"name":"tui_workspace","enabled":true}]})
                         }
                         Some("thread/list") if params.get("parentThreadId").is_some() => {
+                            probes += 1;
                             peer.send(DaemonMessage::text(json!({"id":req["id"],"error":{"code":-32600,"message":INVALID_RELATION}}).to_string())).await?;
                             continue;
                         }
@@ -472,11 +481,13 @@ async fn side_recent_link_from_read_only_parent_opens_only_its_verified_child() 
                     Some(_) => 3,
                 };
                 assert_eq!(pages, expected);
+                let same_build = commit.is_some() && commit == ours.as_deref();
+                assert_eq!(probes, usize::from(!same_build && target != Some(local)));
             }
         }
         anyhow::Ok(())
     });
-    for _ in [false, true] {
+    for _ in 0..4 {
         for (mode, target) in [
             (Mode::Reuse, Some(child)),
             (Mode::Reuse, Some(foreign)),

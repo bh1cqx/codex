@@ -221,7 +221,11 @@ impl InitializeRequestProcessor {
             build_commit: if web_client
                 || matches!(
                     name.as_str(),
-                    "codex_agents_web_export" | "codex_agents_web_queue_edit" | "codex-tui"
+                    "codex_agents_web_catalog"
+                        | "codex_agents_web_export"
+                        | "codex_agents_web_queue_edit"
+                        | "codex_agents_web_side"
+                        | "codex-tui"
                 ) {
                 BuildInfo::get().git_commit()
             } else {

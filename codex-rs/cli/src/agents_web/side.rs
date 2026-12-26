@@ -597,6 +597,7 @@ async fn supports_attached(
     peer: &mut super::DaemonRpc,
     parent: ThreadId,
     meta: &Value,
+    initialized: &Value,
 ) -> anyhow::Result<bool> {
     if meta["ephemeral"] == true || meta["historyMode"] != "paginated" {
         return Ok(false);
@@ -651,6 +652,13 @@ async fn supports_attached(
     };
     if !workspace {
         return Ok(false);
+    }
+    // A matching daemon implements the attachment filter without a compatibility probe.
+    if BuildInfo::get()
+        .git_commit()
+        .is_some_and(|commit| initialized["buildCommit"].as_str() == Some(commit.as_str()))
+    {
+        return Ok(true);
     }
     let result=peer.call("thread/list",json!({"attachedToThreadId":parent,"parentThreadId":parent,"limit":1,"currentAccountOnly":true})).await;
     match result {
@@ -952,7 +960,8 @@ pub(super) async fn linked_side(
     child: ThreadId,
     for_open: bool,
 ) -> anyhow::Result<Value> {
-    let mut peer = DaemonRpc::new(socket, "codex_agents_web_catalog").await?;
+    let (mut peer, initialized) =
+        DaemonRpc::initialized(socket, "codex_agents_web_catalog", true).await?;
     if !catalog_membership::has_main(&mut peer, parent).await? {
         return Ok(Value::Null);
     }
@@ -967,7 +976,7 @@ pub(super) async fn linked_side(
         if meta["id"] != parent.to_string()
             || !meta["attachedToThreadId"].is_null()
             || meta["threadSource"] == SOURCE
-            || !supports_attached(&mut peer, parent, meta).await?
+            || !supports_attached(&mut peer, parent, meta, &initialized).await?
         {
             return Ok(Value::Null);
         }
@@ -1070,12 +1079,9 @@ pub(super) async fn run(
                 ..
             })
     );
-    let mut peer = super::DaemonRpc::new_with_human_approval(
-        &service.socket,
-        "codex_agents_web_side",
-        !reads_saved,
-    )
-    .await?;
+    let (mut peer, initialized) =
+        super::DaemonRpc::initialized(&service.socket, "codex_agents_web_side", !reads_saved)
+            .await?;
     let read = peer
         .call(
             "thread/read",
@@ -1114,7 +1120,7 @@ pub(super) async fn run(
     {
         return Ok(ResultView::Reply(opened(child, true)));
     }
-    let attached = supports_attached(&mut peer, parent, meta).await?;
+    let attached = supports_attached(&mut peer, parent, meta, &initialized).await?;
     if let Some(child) = target
         && peer.account_lookup == super::catalog_membership::AccountLookup::Indexed
     {
