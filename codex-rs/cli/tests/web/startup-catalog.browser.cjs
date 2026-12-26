@@ -4,7 +4,7 @@ const { expect } = require("playwright/test");
 const { fixture, origin } = require("./row-actions.browser.cjs");
 
 const ids = ["00000000-0000-4000-8000-000000000001", "00000000-0000-4000-8000-000000000002"];
-const section = "__CODEX_PINNED_SECTION_ID__";
+const section = "01984de2-8f74-7c91-a3b2-5c5e937cf318";
 const empty = { data: [], nextCursor: null };
 const longPrompt = "x".repeat(238) + "e\u0301" + "🧶".repeat(200_000);
 async function verify(browser, mode) {
