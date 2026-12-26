@@ -533,11 +533,11 @@ const client = createAgentClient({
   },
   // Recheck the time zone on a poll even when the tab never loses focus.
   onCatalogRefresh: stopCalendarTimer,
-  onCatalogOperationChange(id, before, after) {
-    if (before !== catalogThreads && before !== operationRows) return;
-    if (before === catalogThreads) changedOperations.clear();
-    operationRows = after;
-    changedOperations.add(id);
+  onCatalogSnippetChange(id, before, after) {
+    if (before !== catalogThreads && before !== snippetRows) return;
+    if (before === catalogThreads) changedSnippets.clear();
+    snippetRows = after;
+    changedSnippets.add(id);
   },
   onInitialCatalogPages(rows) {
     // Paint each verified startup page before the next full application frame.
@@ -7031,6 +7031,16 @@ function updateOwnerTerminalList(entry, thread, title, query, match, shells, vis
   browser.query = query;
   renderTerminalChoices(group, entry, id, title, query, match, expanded ? others : [], false);
 }
+function catalogSnippet(thread, key, draft, lastTurnFailed, match) {
+  return {
+    latestPrompt: thread.latestPrompt,
+    promptAttachment: thread.latestPromptAttachment,
+    lastMessage: thread.lastMessage,
+    pairedPreview: Boolean(!match && !draft && !lastTurnFailed &&
+      (key === "idle" || key === "saved") &&
+      (thread.latestPrompt || thread.latestPromptAttachment) && thread.lastMessage),
+  };
+}
 function updateCatalogRowSearch(node, thread, search) {
   const {
     title,
@@ -8663,8 +8673,8 @@ function keepCatalogSessionVisible() {
 }
 
 let catalogThreads, catalogOptions, catalogColors, catalogOwner, catalogRecentSideChats;
-let operationRows;
-const changedOperations = new Set();
+let snippetRows;
+const changedSnippets = new Set();
 let firstSidebarTimer;
 function matchesCatalogColor(id) {
   if (catalogColor === "none" && !state.preferences) return false;
@@ -8976,25 +8986,35 @@ function renderCatalog(calendarChanged = false) {
     refreshScopedSessions(selectedRuntime?.[1], calendarChanged, agentRevision);
   }
   if (sameView && catalogRecentSideChats === state.recentSideChats) {
-    // Tool labels can affect search matches. Otherwise they only change the existing snippets.
-    if (operationRows === threads && !query && !calendarChanged && !previewReadingAnchor &&
+    // Snippet text can affect search matches and the position of a scrolled row.
+    if (snippetRows === threads && !query && !calendarChanged && !previewReadingAnchor &&
         !rowMenu.focusedTrigger && !pendingCatalogReturn &&
         (!catalogShown || !$("catalog").scrollTop)) {
       refreshScopedSessions(selectedRuntime?.[1], calendarChanged, agentRevision);
-      if (catalogShown) for (const id of changedOperations) {
+      const focused = document.activeElement;
+      const keepFocus = catalogShown && !browsingCatalogByScroll &&
+        focused?.closest("#session-list .session-entry:not([data-pinned])") &&
+        focused.matches(":focus-visible") && catalogControlInView(focused);
+      if (catalogShown) for (const id of changedSnippets) {
         const node = $(`session-entry-${id}`);
         if (!node?.catalogSearch) continue;
         const thread = client.catalogSessionById(id);
         if (!thread) {
-          operationRows = undefined;
+          snippetRows = undefined;
           break;
         }
-        const operation = id === state.selectedId ? selectedOperation : catalogOperation(thread, catalogStatus(thread)[0]);
-        updateCatalogRowSearch(node, thread, { ...node.catalogSearch, operation });
+        const [key] = catalogStatus(thread);
+        const operation = id === state.selectedId ? selectedOperation : catalogOperation(thread, key);
+        updateCatalogRowSearch(node, thread, {
+          ...node.catalogSearch, operation,
+          ...catalogSnippet(thread, key, hasDraft(id), hasFailedLastTurn(thread, key), null),
+        });
       }
-      if (operationRows === threads) catalogThreads = threads;
-      operationRows = undefined;
-      changedOperations.clear();
+      if (keepFocus && !catalogControlInView(focused))
+        revealCatalogFocus(() => focused, { center: true });
+      if (snippetRows === threads) catalogThreads = threads;
+      snippetRows = undefined;
+      changedSnippets.clear();
     }
     if (catalogThreads === threads) {
       if (catalogShown && !document.hidden && (now < lastCatalogTick || now >= nextCatalogTick))
@@ -9002,8 +9022,8 @@ function renderCatalog(calendarChanged = false) {
       return;
     }
   }
-  operationRows = undefined;
-  changedOperations.clear();
+  snippetRows = undefined;
+  changedSnippets.clear();
   catalogOperationsFrom = -Infinity;
   catalogOperationsUntil = Infinity;
   catalogWakesFrom = -Infinity;
@@ -9237,17 +9257,7 @@ function renderCatalog(calendarChanged = false) {
       title: match ? title : ccxBoot.catalogLabel(title),
       preview: savedMatch === "title" && thread.preview,
       operation,
-      latestPrompt: thread.latestPrompt,
-      promptAttachment,
-      lastMessage: thread.lastMessage,
-      pairedPreview: Boolean(
-        !match &&
-          !draft &&
-          !lastTurnFailed &&
-          (key === "idle" || key === "saved") &&
-          (thread.latestPrompt || promptAttachment) &&
-          thread.lastMessage,
-      ),
+      ...catalogSnippet(thread, key, draft, lastTurnFailed, match),
       directoryLabel: rowDirectorySuffixes.get(thread.cwd),
       statusText,
       failureReason,
