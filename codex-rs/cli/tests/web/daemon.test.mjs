@@ -5640,7 +5640,8 @@ test("a saved side link verifies its parent before queueing on a draining daemon
     return true;
   });
   const opening = client.openThread(parent.id, child.id);
-  await until(() => inFlight && client.serverDraining);
+  await until(() => inFlight);
+  assert(!peer.messages.some(q => q.method === "thread/resume"));
   const confirm = inFlight;
   inFlight = null;
   confirm();
@@ -15016,8 +15017,14 @@ test("a recent catalog side reuses its verified loaded parent and acquires the c
   assert.deepEqual(peer.messages.slice(start).filter(q => q.method === "thread/resume").map(q => q.params.threadId), [sideChild]);
 });
 
-test("a saved side link checks membership while the main attaches and reuses only a confirmed match", async t => {
-  for (const match of [true, false]) {
+test("a direct side link uses the verified parent or resumes it when the lookup lacks a usable parent", async t => {
+  const parent = row(sideParent, 1, {canAcceptDirectInput:true, ephemeral:false});
+  for (const [attachedToThreadId, parentThread, reusesParent] of [
+    [sideParent, parent, true],
+    [sideParent, undefined, false],
+    [sideParent, {...parent, status:{type:"notLoaded"}}, false],
+    [otherMain, parent, false],
+  ]) {
     let verify, resume, switched = false;
     const fallback = sideResponses();
     const {client, peer} = await fixture(t, (p,q) => {
@@ -15032,15 +15039,19 @@ test("a saved side link checks membership while the main attaches and reuses onl
       }
       return true;
     }, {singleThreadId:sideParent,initialSideId:sideChild});
-    await until(() => verify && resume);
+    await until(() => verify);
     assert.deepEqual(verify.params, {threadId:sideParent,sideThreadId:sideChild,forOpen:true});
-    assert.deepEqual(resume.params, {threadId:sideParent,excludeTurns:true});
-    peer.respond(verify, {side:{id:sideChild,attachedToThreadId:match ? sideParent : otherMain}});
-    await setImmediate();
-    assert(!peer.messages.some(q => q.method === "thread/resume" && q.params.threadId === sideChild));
-    peer.respond(resume, {thread:row(sideParent)});
+    assert(!peer.messages.some(q => q.method === "thread/resume"));
+    peer.respond(verify, {side:{id:sideChild,attachedToThreadId,parentThread}});
+    if (!reusesParent) {
+      await until(() => resume);
+      assert.deepEqual(resume.params, {threadId:sideParent,excludeTurns:true});
+      assert(!peer.messages.some(q => q.method === "thread/resume" && q.params.threadId === sideChild));
+      peer.respond(resume, {thread:parent});
+    }
     await until(() => client.state.thread?.id === sideChild);
-    assert.equal(switched, !match);
+    assert.equal(Boolean(resume), !reusesParent);
+    assert.equal(switched, attachedToThreadId !== sideParent);
     assert.equal(client.state.sideStorage, "attached");
     assert.equal(client.state.mainThread.id, sideParent);
   }
@@ -15119,7 +15130,7 @@ test("an outstanding saved-side lookup cannot open a new selection", async t => 
     return true;
   });
   const opening=client.openThread(sideParent,sideChild);
-  await until(() => verify && client.state.mainThread?.id === sideParent);
+  await until(() => verify);
   await client.openThread(otherMain);
   const start=peer.messages.length;
   peer.respond(verify,{side:null});
