@@ -218,15 +218,29 @@ pub(super) async fn read_thread_by_rollout_path(
     include_history: bool,
 ) -> ThreadStoreResult<StoredThread> {
     let path = resolve_requested_rollout_path(store, rollout_path).await?;
-    let mut thread = read_thread_from_rollout_path(store, &path).await?;
-    if !include_archived && thread.archived_at.is_some() {
+    let header = read_required_session_meta_line(&path).await?;
+    let archived = rollout_path_is_archived(store.config.codex_home.as_path(), &path);
+    if archived && !include_archived {
         return Err(ThreadStoreError::InvalidRequest {
-            message: format!("thread {} is archived", thread.thread_id),
+            message: format!("thread {} is archived", header.meta.id),
         });
     }
-    if let Some(mut metadata) = read_sqlite_metadata(store, thread.thread_id).await {
+    let mut metadata = read_sqlite_metadata(store, header.meta.id).await;
+    // An active paginated rollout needs only its header; its display fields live in SQLite.
+    if !archived
+        && header.meta.history_mode == ThreadHistoryMode::Paginated
+        && let Some(mut metadata) = metadata.take()
+    {
+        metadata.rollout_path = path;
+        metadata.archived_at = None;
+        if include_history {
+            reject_paginated_history_mode(header.meta.history_mode)?;
+        }
+        return Ok(stored_thread_from_metadata(store, metadata, Some(header.meta)).await);
+    }
+    let mut thread = read_rollout_summary(store, &path, header, archived).await?;
+    if let Some(mut metadata) = metadata {
         if thread.history_mode == ThreadHistoryMode::Paginated {
-            // Paginated display metadata lives in SQLite because rollout history may be partial.
             metadata.rollout_path = path;
             metadata.archived_at = thread.archived_at;
             thread = stored_thread_from_sqlite_metadata(store, metadata).await?;
@@ -354,9 +368,18 @@ async fn read_thread_from_rollout_path(
     store: &LocalThreadStore,
     path: &std::path::Path,
 ) -> ThreadStoreResult<StoredThread> {
+    let header = read_required_session_meta_line(path).await?;
     let archived = rollout_path_is_archived(store.config.codex_home.as_path(), path);
+    read_rollout_summary(store, path, header, archived).await
+}
+
+async fn read_rollout_summary(
+    store: &LocalThreadStore,
+    path: &std::path::Path,
+    header: SessionMetaLine,
+    archived: bool,
+) -> ThreadStoreResult<StoredThread> {
     let Some(item) = read_thread_item_from_rollout(path.to_path_buf()).await else {
-        let header = read_required_session_meta_line(path).await?;
         return Ok(stored_thread_from_meta_line(store, header, path, archived));
     };
     let mut thread = stored_thread_from_rollout_item(
@@ -367,7 +390,12 @@ async fn read_thread_from_rollout_path(
     .ok_or_else(|| ThreadStoreError::Internal {
         message: format!("failed to read thread id from {}", path.display()),
     })?;
-    let meta = read_required_session_meta_line(path).await?.meta;
+    let meta = header.meta;
+    if thread.thread_id != meta.id {
+        return Err(ThreadStoreError::Internal {
+            message: format!("thread id changed while reading rollout {}", path.display()),
+        });
+    }
     thread.creator_user_id = meta.creator_user_id;
     thread.creator_account_id = meta.creator_account_id;
     thread.forked_from_id = meta.forked_from_id;
@@ -1026,13 +1054,23 @@ mod tests {
             .expect("read thread");
         let thread_by_path = store
             .read_thread_by_rollout_path(
-                rollout_path,
+                rollout_path.clone(),
                 /*include_archived*/ false,
                 /*include_history*/ false,
             )
             .await
             .expect("read thread by rollout path");
 
+        let history = store
+            .read_thread_by_rollout_path(rollout_path, false, true)
+            .await
+            .expect_err("paginated metadata cannot supply legacy history");
+        assert!(matches!(
+            history,
+            ThreadStoreError::Unsupported {
+                operation: "paginated_threads"
+            }
+        ));
         for thread in [thread_by_id, thread_by_path] {
             assert_eq!(
                 (
