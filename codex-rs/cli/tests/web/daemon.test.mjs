@@ -5616,6 +5616,63 @@ test("a drain-only history visit queues only a verified saved session", async t 
   assert.equal(peer.messages.filter(q => q.method === "thread/queue/add").length, 1);
 });
 
+test("a verified drain queue appears before history and reconciles delivery against the restored turns", async t => {
+  const entry = projectRow(1, 1, { ephemeral: false });
+  const reads = [], snapshots = [];
+  let history;
+  const { client, peer } = await fixture(t, (p, q) => {
+    if (q.method === "thread/resume")
+      p.receive({ id: q.id, error: { ...drainingError, data: { ...drainingError.data, queueDuringDrain: true } } });
+    else if (q.method === "thread/list" && q.params.includedThreadIds)
+      p.respond(q, page(q.params.currentAccountOnly ? [entry] : []));
+    else if (q.method === "thread/read") p.respond(q, { thread: entry });
+    else if (q.method === "thread/turns/list") history = q;
+    else if (q.method === "thread/queue/list") reads.push(q);
+    else return;
+    return true;
+  }, { onQueueSnapshot: (id, rows) => snapshots.push([id, rows, client.state.turns.map(t => t.id)]) });
+  const opening = client.openThread(entry.id);
+  await until(() => history && reads.length === 1);
+  assert.equal(reads[0].params.watchDuringDrain, true);
+  peer.respond(reads[0], page([{ id: "first" }]));
+  await until(() => client.state.queued[0]?.id === "first");
+  assert.equal(client.queueDuringDrain, false);
+  peer.notify("thread/queue/changed", { threadId: entry.id });
+  await until(() => reads.length === 2);
+  peer.respond(reads[1], page());
+  await until(() => client.state.queued.length === 0);
+  assert.deepEqual(snapshots, []);
+  peer.respond(history, page([turn("delivered")]));
+  await opening;
+  assert.deepEqual(snapshots, [[entry.id, [], ["delivered"]]]);
+  assert.equal(client.queueDuringDrain, true);
+  assert.equal(reads.length, 2);
+});
+
+test("a failed transcript drops the pending early queue reply", async t => {
+  const entry = projectRow(1, 1, { ephemeral: false });
+  let history, queue;
+  const { client, peer } = await fixture(t, (p, q) => {
+    if (q.method === "thread/resume")
+      p.receive({ id: q.id, error: { ...drainingError, data: { ...drainingError.data, queueDuringDrain: true } } });
+    else if (q.method === "thread/list" && q.params.includedThreadIds) p.respond(q, page([entry]));
+    else if (q.method === "thread/read") p.respond(q, { thread: entry });
+    else if (q.method === "thread/turns/list") history = q;
+    else if (q.method === "thread/queue/list") queue = q;
+    else return;
+    return true;
+  });
+  const opening = client.openThread(entry.id);
+  await until(() => history && queue);
+  peer.receive({ id: history.id, error: { code: -32000, message: "History unavailable" } });
+  await assert.rejects(opening, /History unavailable/);
+  peer.respond(queue, page([{ id: "stale" }]));
+  await setImmediate();
+  assert.deepEqual(client.state.queued, []);
+  assert.equal(client.queueDuringDrain, false);
+  assert(peer.messages.some(q => q.method === "thread/unsubscribe" && q.params.threadId === entry.id));
+});
+
 test("a drain add reuses an in-flight queue snapshot only if it includes the acknowledged input", async t => {
   const id = projectRow(1).id, pending = [], queued = [];
   let hold = false;
