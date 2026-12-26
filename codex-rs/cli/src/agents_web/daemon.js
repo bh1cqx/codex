@@ -2590,6 +2590,12 @@ export function createAgentClient({
     return read.promise;
   }
 
+  function reportQueue(threadId, rows) {
+    // A missing queue entry may already be in the history being restored.
+    if (drainQueueVisit?.restoring) drainQueueVisit.restoring.snapshot = rows;
+    else onQueueSnapshot(threadId, rows);
+  }
+
   async function readQueue(threadId, read) {
     try {
       do {
@@ -2609,7 +2615,7 @@ export function createAgentClient({
             }
             if (!read.invalidated) throw error;
           });
-          if (!read.current()) return;
+          if (!read.current() || queueRead !== read) return;
           // An offset cursor belongs to the queue order on the page that issued it.
           if (read.invalidated) break;
           if (!Array.isArray(page?.data))
@@ -2624,12 +2630,12 @@ export function createAgentClient({
         if (read.invalidated) continue;
         state.queued = rows;
         state.queueStartingId = startingId;
-        onQueueSnapshot(threadId, rows);
+        reportQueue(threadId, rows);
         changed();
         return rows;
       } while (read.current());
     } catch {
-      if (read.current()) onQueueSnapshot(threadId, null);
+      if (read.current() && queueRead === read) reportQueue(threadId, null);
     } finally {
       if (queueRead === read) queueRead = null;
     }
@@ -9212,6 +9218,15 @@ export function createAgentClient({
           const metadata = await readThread(id);
           if (!current() || (draining && account !== catalogAccount) || (fromOrigin && !fromOrigin.current())) return;
           verify(metadata.thread);
+          const archived = archivedRoot && metadata.thread.path?.replaceAll("\\", "/").startsWith(archivedRoot);
+          const queueable = member && error.data?.queueDuringDrain === true && !writerRetry && !filePreviewOnly &&
+            metadata.thread.ephemeral === false && metadata.thread.archived !== true && !archived &&
+            canAcceptCatalogInput(metadata.thread);
+          // A saved queue can be displayed while the transcript downloads.
+          if (queueable && !fromOrigin && !reopening) {
+            drainQueueVisit = { id, account, restoring: {} };
+            void refreshQueue(id);
+          }
           const page = filePreviewOnly
             ? null
             : await request("thread/turns/list", { threadId: id, ...conversationPage(history, sideStorage) });
@@ -9226,18 +9241,29 @@ export function createAgentClient({
             busyWriter ? ACTIVE_WRITER_NOTICE : `Opened read-only. ${error.message || "Live session access is unavailable."}`,
           );
           if (member && !state.sessionUnavailable && state.thread?.id === id) {
-            if (error.data?.queueDuringDrain === true && !writerRetry && !filePreviewOnly &&
-                metadata.thread.ephemeral === false && metadata.thread.archived !== true &&
-                canAcceptCatalogInput(metadata.thread)) {
-              drainQueueVisit = { id, account };
+            if (queueable) {
+              drainQueueVisit ??= { id, account };
               state.error = null;
             }
-            void refreshQueue(id);
+            if (drainQueueVisit?.restoring) {
+              const { snapshot } = drainQueueVisit.restoring;
+              delete drainQueueVisit.restoring;
+              if (!queueRead?.current()) onQueueSnapshot(id, snapshot);
+            } else {
+              void refreshQueue(id);
+            }
           }
         }
       })
       .catch((error) => {
         if (!current()) return;
+        if (drainQueueVisit?.restoring) {
+          queueRead = null;
+          leaveDrainQueue();
+          state.queued = [];
+          state.queueStartingId = null;
+          onQueueSnapshot(id, null);
+        }
         if (fromOrigin || reopening) throw error;
         state.openingMessage = null;
         if (!singleThreadId || sideStorage) {
