@@ -2192,6 +2192,15 @@ function currentSideChoice(id) {
   const term = sideFilter.hidden ? "" : sideFilterText().trim().toLocaleLowerCase();
   if (chat && sideMatches(chat, term)) return chat;
 }
+function openRecentSideOnMiddleClick(button, parent, side, current) {
+  button.onauxclick = (event) => {
+    if (event.button !== 1 || event.defaultPrevented) return;
+    event.preventDefault();
+    if (button.disabled || !current() ||
+        !state.recentSideChats.get(parent)?.some(chat => chat.id === side && chat.storage === "attached")) return;
+    openPrivateTab(linkedWindowUrl({ main: parent, side }));
+  };
+}
 const recentSideNav = $("recent-side-chats");
 let recentSideHeader;
 function renderRecentSideChats(parent) {
@@ -2217,6 +2226,7 @@ function renderRecentSideChats(parent) {
         if (state.selectedId === chat.id) messageBox.focus({ preventScroll: true });
         else enterSide("pick", chat.id).catch(showError);
       }, current);
+      openRecentSideOnMiddleClick(pick, parent, chat.id, current);
       const active = el("span", "pill", "Active");
       active.dataset.status = "working";
       pick.append(icon("side-chat-icon"), el("bdi"), active);
@@ -6769,6 +6779,7 @@ function updateCatalogSideChats(entry, parent, title, siblings, matchingChats, m
           enterSide("pick", chat.id).catch(showError);
         } else openThread(parent, true, chat.id);
       }, current);
+      openRecentSideOnMiddleClick(pick, parent, chat.id, current);
       item.append(pick);
       return item;
     },
