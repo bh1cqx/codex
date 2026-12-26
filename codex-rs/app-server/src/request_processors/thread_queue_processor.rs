@@ -172,7 +172,8 @@ impl ThreadQueueRequestProcessor {
             .unwrap_or(THREAD_LIST_DEFAULT_LIMIT)
             .clamp(1, THREAD_LIST_MAX_LIMIT);
         let queue = self.service()?;
-        if params.cursor.is_none()
+        if params.watch_during_drain
+            && params.cursor.is_none()
             && let Some((processor, connection)) = drain_reader
         {
             processor

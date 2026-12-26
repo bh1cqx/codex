@@ -2598,11 +2598,15 @@ export function createAgentClient({
         const cursors = new Set();
         let cursor, startingId;
         do {
-          const page = await request("thread/queue/list", {
-            threadId,
-            limit: 50,
-            ...(cursor ? { cursor } : {}),
-          }, undefined, AbortSignal.timeout(READ_TIMEOUT_MS)).catch(error => {
+          const visit = drainQueueVisit;
+          const watch = !cursor && visit?.id === threadId && visit.account === catalogAccount && !visit.watchUnsupported;
+          const params = { threadId, limit: 50, ...(cursor && { cursor }), ...(watch && { watchDuringDrain: true }) };
+          const page = await request("thread/queue/list", params, undefined, AbortSignal.timeout(READ_TIMEOUT_MS)).catch(error => {
+            if (watch && visit === drainQueueVisit && read.current() &&
+                error.code === -32601 && error.message === "Unsupported browser request") {
+              visit.watchUnsupported = true;
+              read.invalidated = true;
+            }
             if (!read.invalidated) throw error;
           });
           if (!read.current()) return;

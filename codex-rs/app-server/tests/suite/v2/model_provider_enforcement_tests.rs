@@ -216,6 +216,7 @@ base_url = "{}/v1"
             request_id,
             params: ThreadQueueListParams {
                 thread_id: started.thread.id.clone(),
+                watch_during_drain: false,
                 cursor: None,
                 limit: None,
             },

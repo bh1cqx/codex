@@ -585,6 +585,7 @@ async fn remote_session_commands_with_workload_identity_use_server_auth() -> Res
             request_id: RequestId::Integer(2),
             params: ThreadQueueListParams {
                 thread_id: thread_id.clone(),
+                watch_during_drain: false,
                 cursor: None,
                 limit: None,
             },

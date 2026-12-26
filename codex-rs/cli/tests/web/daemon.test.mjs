@@ -5616,25 +5616,39 @@ test("a drain add reuses an in-flight queue snapshot only if it includes the ack
   await until(() => client.state.queued.length === 2);
 });
 
-test("leaving a verified drain queue drops its queue-only listener", async t => {
-  const entry = projectRow(1, 1, { ephemeral: false });
-  const { client, peer } = await fixture(t, (p, q) => {
-    if (q.method === "thread/resume")
-      p.receive({ id: q.id, error: { ...drainingError, data: { ...drainingError.data, queueDuringDrain: true } } });
-    else if (q.method === "thread/list" && q.params.includedThreadIds) p.respond(q, page([entry]));
-    else if (q.method === "thread/read") p.respond(q, { thread: entry });
-    else if (q.method === "thread/queue/list") p.respond(q, page());
-    else return;
-    return true;
+for (const supportsWatch of [true, false]) {
+  test(`a drain queue leaves its session with queue watches ${supportsWatch ? "enabled" : "unavailable"}`, async t => {
+    const entry = projectRow(1, 1, { ephemeral: false });
+    const { client, peer } = await fixture(t, (p, q) => {
+      if (q.method === "thread/resume")
+        p.receive({ id: q.id, error: { ...drainingError, data: { ...drainingError.data, queueDuringDrain: true } } });
+      else if (q.method === "thread/list" && q.params.includedThreadIds) p.respond(q, page([entry]));
+      else if (q.method === "thread/read") p.respond(q, { thread: entry });
+      else if (q.method === "thread/queue/list") {
+        if (q.params.watchDuringDrain && !supportsWatch)
+          p.receive({ id: q.id, error: { code: -32601, message: "Unsupported browser request" } });
+        else p.respond(q, page());
+      }
+      else return;
+      return true;
+    });
+    await client.openThread(entry.id);
+    assert(client.queueDuringDrain);
+    await client.refreshQueue(entry.id);
+    if (!supportsWatch) {
+      const watches = peer.messages.filter(q => q.method === "thread/queue/list").map(q => q.params.watchDuringDrain);
+      assert.equal(watches.filter(Boolean).length, 1);
+      assert.equal(watches.at(-1), undefined);
+    }
+    await client.openThread(null);
+    assert.deepEqual(peer.messages.filter(q => q.method === "thread/unsubscribe").map(q => q.params.threadId), [entry.id]);
+    const lists = peer.messages.filter(q => q.method === "thread/queue/list");
+    assert(lists.some(q => q.params.watchDuringDrain));
+    const reads = lists.length;
+    peer.notify("thread/queue/changed", { threadId: entry.id });
+    assert.equal(peer.messages.filter(q => q.method === "thread/queue/list").length, reads);
   });
-  await client.openThread(entry.id);
-  assert(client.queueDuringDrain);
-  await client.openThread(null);
-  assert.deepEqual(peer.messages.filter(q => q.method === "thread/unsubscribe").map(q => q.params.threadId), [entry.id]);
-  const reads = peer.messages.filter(q => q.method === "thread/queue/list").length;
-  peer.notify("thread/queue/changed", { threadId: entry.id });
-  assert.equal(peer.messages.filter(q => q.method === "thread/queue/list").length, reads);
-});
+}
 
 test("a draining daemon without a cold writer check keeps a newly opened session read-only", async t => {
   const entry = projectRow(1, 1, {ephemeral: false});
