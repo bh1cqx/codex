@@ -1582,17 +1582,19 @@ function turnLinkButton(turnId) {
     state.selectedId === owner &&
     canLinkTurn();
   const action = turnIconButton("Copy link to this turn", "link-icon", async () => {
+    if (!current()) return;
+    const attempt = ++copyAttempt;
+    const currentCopy = () => attempt === copyAttempt && current();
     try {
-      if (!current()) return;
       await client.requireUniqueTurn(owner, turnId);
-      if (current()) await copyText(
+      if (currentCopy()) await copyText(
         sessionUrl(main, owner === main ? null : owner, turnId).href,
         "Turn link copied",
         "Copy this turn link",
         false,
         current,
       );
-    } catch (error) { if (current()) showError(error); }
+    } catch (error) { if (currentCopy()) showError(error); }
   });
   return action;
 }

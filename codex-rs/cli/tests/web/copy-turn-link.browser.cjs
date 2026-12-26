@@ -16,7 +16,7 @@ const makeUrl = (turn, sideId) => {
   return url;
 };
 
-function backend({ holdHeaders, locate = false, temporary, longReplies = false, running } = {}) {
+function backend({ holdHeaders, holdLocation, locate = false, temporary, longReplies = false, running } = {}) {
   const records = [main, side, other].map((id) => ({
     id,
     name: "Field report",
@@ -24,7 +24,7 @@ function backend({ holdHeaders, locate = false, temporary, longReplies = false, 
     cwd: "/workspace/reports",
     updatedAt: 1800000000,
     status: { type: "idle" },
-    historyMode: "paginated",
+    historyMode: holdLocation ? "legacy" : "paginated",
     canAcceptDirectInput: true,
     ...(id === side &&
       (temporary
@@ -102,7 +102,8 @@ function backend({ holdHeaders, locate = false, temporary, longReplies = false, 
     setup: fixture([], ({ peer, id, method, params }) => {
       calls.push({ method, params });
       const send = (result) => peer.send(JSON.stringify({ id, result }));
-      if (method === "initialize") send({ userAgent: "codex/0.174.0", webTurnLocation: locate });
+      if (method === "initialize") send({ userAgent: "codex/0.174.0", webTurnLocation: locate,
+        ...(holdLocation && { buildCommit: "a".repeat(40), webServerBuildCommit: "a".repeat(40) }) });
       else if (method === "thread/list")
         send({
           data:
@@ -129,7 +130,9 @@ function backend({ holdHeaders, locate = false, temporary, longReplies = false, 
         });
       } else if (method === "thread/turns/locate") {
         const index = all.indexOf(params.turnId);
-        send({ turnCursor: index < 0 ? null : "offset/" + index });
+        const reply = () => send({ turnCursor: index < 0 ? null : "offset/" + index });
+        if (holdLocation) holdLocation(reply);
+        else reply();
       } else if (method === "thread/turns/list") {
         const reply = () => send(pageOfTurns(params.threadId, params));
         if (
@@ -429,6 +432,27 @@ async function backToPlainSession(browser, kind) {
   }
 }
 
+async function copyIdWhileLinkIsPending(browser) {
+  const page = await browser.newPage();
+  try {
+    const locate = Promise.withResolvers();
+    await backend({ locate: true, holdLocation: locate.resolve }).setup(page);
+    await page.addInitScript(() => {
+      window.copies = [];
+      Object.defineProperty(navigator, "clipboard", { value: { writeText: text => window.copies.push(text) } });
+    });
+    await page.goto(makeUrl().href + "#token=fixture");
+    const recap = page.locator(`.turn-recap[data-turn-id="${recent}"]`);
+    await recap.getByRole("button", { name: copyLabel }).click();
+    const release = await locate.promise;
+    await recap.getByRole("button", { name: "Copy turn ID", exact: true }).click();
+    await page.waitForFunction(id => window.copies[0] === id, recent);
+    release();
+    await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+    assert.deepEqual(await page.evaluate(() => window.copies), [recent]);
+  } finally { await page.close(); }
+}
+
 async function delayedTarget(browser) {
   const page = await browser.newPage();
   page.setDefaultTimeout(5000);
@@ -504,6 +528,7 @@ if (require.main === module)
       await run(browser);
       await run(browser, { phone: true, sideId: side });
       for (const phone of [false, true]) await runningTurnActions(browser, phone);
+      await copyIdWhileLinkIsPending(browser);
       await delayedTarget(browser);
       await backToPlainSession(browser);
       await backToPlainSession(browser, "reply");
