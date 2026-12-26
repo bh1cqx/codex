@@ -14391,6 +14391,34 @@ test("recent side chats stay scoped to the verified owner, connection and accoun
   assert(!peer.messages.some(q => q.method === "thread/resume" && q.params.threadId !== sideParent));
 });
 
+test("reconnect checks recent side chats while the saved parent resumes", async t => {
+  let hold, resume;
+  const calls = [], fallback = sideResponses();
+  const { client, peer, peers } = await fixture(t, (p, q) => {
+    if (q.method === "web/sideConversation/recent") {
+      calls.push(q);
+      p.respond(q, { chats: [{ parentId: sideParent, id: sideChild, name: hold ? "New title" : "Old title",
+        preview: "", active: true, updatedAt: Math.floor(Date.now() / 1000), storage: "attached" }] });
+    } else if (hold && q.method === "thread/resume") resume = q;
+    else return fallback(p, q);
+    return true;
+  });
+  await client.openThread(sideParent);
+  const title = () => client.state.recentSideChats.get(sideParent)?.[0]?.name;
+  await until(() => title() === "Old title");
+  peer.close();
+  assert.equal(title(), undefined);
+  hold = true;
+  client.retryConnection();
+  await until(() => resume && title() === "New title");
+  assert.equal(client.state.loadingThread, true);
+  assert.deepEqual(calls.map(q => q.params.threadIds), [[sideParent], [sideParent]]);
+  fallback(peers[1], resume);
+  await until(() => !client.state.loadingThread);
+  assert.equal(title(), "New title");
+  assert.equal(calls.length, 2);
+});
+
 test("live side-chat activity preserves new siblings from an in-flight discovery", async t => {
   const calls = [], fallback = sideResponses();
   const { client, peer } = await fixture(t, (p, q) => {
