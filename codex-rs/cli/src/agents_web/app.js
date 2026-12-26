@@ -12144,10 +12144,10 @@ pinnedPrompt.onclick = () => {
   revealBelowPinnedPrompt(prompt);
   $("jump").hidden = false;
 };
-function revealBelowPinnedPrompt(row) {
+function revealBelowPinnedPrompt(target) {
   updatePinnedPrompt();
   if (!pinnedPrompt.hidden) {
-    const overlap = pinnedPrompt.getBoundingClientRect().bottom - row.getBoundingClientRect().top;
+    const overlap = pinnedPrompt.getBoundingClientRect().bottom - target.getBoundingClientRect().top;
     if (overlap > 0) scroller.scrollTop -= overlap;
   }
 }
@@ -12720,7 +12720,10 @@ async function jumpToTurn(id, point, valid = () => true, close = () => {}) {
   dest.focus({ preventScroll: true });
   dest.scrollIntoView({ block: point.itemId && !point.answer ? "center" : "start" });
   if (point.answer) revealBelowPinnedPrompt(dest);
-  if (target) revealViewerRange(target, scroller);
+  if (target) {
+    revealViewerRange(target, scroller);
+    if (previousPinPrompt) revealBelowPinnedPrompt(target);
+  }
   $("jump").hidden = false;
   return true;
 }
