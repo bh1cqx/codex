@@ -24,19 +24,11 @@ const INVALID_RELATION: &str =
 #[derive(Clone, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct ParentSettings {
-    runtime_workspace_roots: Option<Vec<String>>,
-    service_tier: Option<String>,
+    pub(super) runtime_workspace_roots: Option<Vec<String>>,
+    pub(super) service_tier: Option<String>,
 }
 
 impl ParentSettings {
-    pub(super) fn service_tier(&self) -> Option<&str> {
-        self.service_tier.as_deref()
-    }
-
-    pub(super) fn workspace_roots(&self) -> Option<&[String]> {
-        self.runtime_workspace_roots.as_deref()
-    }
-
     pub(super) fn update(&mut self, settings: &Value) {
         if let Some(tier) = settings.get("serviceTier") {
             self.service_tier = tier.as_str().map(str::to_owned);

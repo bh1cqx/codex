@@ -105,7 +105,7 @@ pub(super) enum Step {
 pub(super) fn matches_view(thread: &ThreadDirectory, mode: ModeKind, tier: Option<&str>) -> bool {
     let selected = thread.collaboration_mode.as_deref().unwrap_or("default");
     serde_json::from_value::<ModeKind>(json!(selected)).ok() == Some(mode)
-        && thread.side_settings.service_tier() == tier
+        && thread.side_settings.service_tier.as_deref() == tier
 }
 
 impl Step {
