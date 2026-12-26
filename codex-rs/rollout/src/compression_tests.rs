@@ -410,7 +410,7 @@ async fn compressed_search_only_reports_stream_errors_before_a_match() -> anyhow
 }
 
 #[tokio::test]
-async fn compressed_search_stops_between_lines_when_cancelled() -> anyhow::Result<()> {
+async fn search_scan_stops_between_lines_when_cancelled() -> anyhow::Result<()> {
     struct NotifyOnDrop(Option<tokio::sync::oneshot::Sender<()>>);
     impl Drop for NotifyOnDrop {
         fn drop(&mut self) {
@@ -424,30 +424,37 @@ async fn compressed_search_stops_between_lines_when_cancelled() -> anyhow::Resul
     let thread_id = ThreadId::from_string(&uuid.to_string())?;
     let path = rollout_path(home.path(), "2025-01-03T12-00-00", uuid);
     write_rollout(&path, thread_id, "multiple lines are available")?;
-    compress_now(&path)?;
-    let reader = open_rollout_line_reader(&path).await?;
-    let calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
-    let seen = calls.clone();
-    let (entered, waiting) = tokio::sync::oneshot::channel();
-    let (release, blocked) = std::sync::mpsc::channel();
-    let (finished, done) = tokio::sync::oneshot::channel();
-    let guard = NotifyOnDrop(Some(finished));
-    let mut entered = Some(entered);
-    let handle = tokio::spawn(reader.find_map(move |_| {
-        let _guard = &guard;
-        seen.fetch_add(1, Ordering::SeqCst);
-        if let Some(entered) = entered.take() {
-            let _ = entered.send(());
-            let _ = blocked.recv();
+    for compressed in [false, true] {
+        if compressed {
+            compress_now(&path)?;
         }
-        None::<()>
-    }));
-    waiting.await?;
-    handle.abort();
-    assert!(handle.await.unwrap_err().is_cancelled());
-    release.send(())?;
-    tokio::time::timeout(Duration::from_secs(5), done).await??;
-    assert_eq!(calls.load(Ordering::SeqCst), 1);
+        let reader = open_scan(&path, /*max_bytes*/ None).await?;
+        let calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let seen = calls.clone();
+        let (entered, waiting) = tokio::sync::oneshot::channel();
+        let (release, blocked) = std::sync::mpsc::channel();
+        let (finished, done) = tokio::sync::oneshot::channel();
+        let guard = NotifyOnDrop(Some(finished));
+        let mut entered = Some(entered);
+        let handle = tokio::spawn(reader.read_lines(move |lines| {
+            for line in lines {
+                line?;
+                let _guard = &guard;
+                seen.fetch_add(1, Ordering::SeqCst);
+                if let Some(entered) = entered.take() {
+                    let _ = entered.send(());
+                    let _ = blocked.recv();
+                }
+            }
+            Ok(())
+        }));
+        waiting.await?;
+        handle.abort();
+        assert!(handle.await.unwrap_err().is_cancelled());
+        release.send(())?;
+        tokio::time::timeout(Duration::from_secs(5), done).await??;
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+    }
     Ok(())
 }
 
