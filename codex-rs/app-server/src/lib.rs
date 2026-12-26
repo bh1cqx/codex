@@ -1143,6 +1143,10 @@ pub async fn run_main_with_transport_options(
                 let active_admissions = *active_admissions_rx.borrow_and_update();
                 let running_turns = *running_turn_counts_rx.borrow_and_update();
                 if managed_daemon && shutdown_state.requested() {
+                    // Wake active waits even while an admitted request keeps the snapshot pending.
+                    if !snapshot_finished && snapshot.is_none() && drain_control.is_draining() {
+                        processor.begin_daemon_restart();
+                    }
                     drain_control.set_progress(
                         running_turns.total,
                         active_admissions,
