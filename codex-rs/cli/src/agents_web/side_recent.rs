@@ -212,12 +212,15 @@ async fn legacy_parents(
 fn list_params(
     parents: &[ThreadId],
     batched: bool,
-    since: i64,
+    since: Option<i64>,
     cursor: Option<&str>,
     limit: usize,
 ) -> Value {
     let mut params = json!({"attachedToThreadId":relation(parents, batched),"currentAccountOnly":true,"archived":false,"modelProviders":[],
-           "useStateDbOnly":true,"sortKey":"updated_at","sortDirection":"desc","updatedSince":since,"limit":limit});
+           "useStateDbOnly":true,"sortKey":"updated_at","sortDirection":"desc","limit":limit});
+    if let Some(since) = since {
+        params["updatedSince"] = json!(since);
+    }
     if let Some(cursor) = cursor {
         params["cursor"] = json!(cursor);
     }
@@ -338,7 +341,7 @@ async fn saved_recent(
     let first = peer
         .call(
             "thread/list",
-            list_params(&all, batched, since, None, first_page_size(all.len())),
+            list_params(&all, batched, None, None, first_page_size(all.len())),
         )
         .await;
     let (batched, groups, mut initial) = match first {
@@ -363,18 +366,7 @@ async fn saved_recent(
     if groups.is_empty() {
         return Ok(Vec::new());
     }
-    let snapshot = peer.call("thread/loaded/list", json!({})).await?;
-    ensure!(
-        snapshot["nextCursor"].is_null(),
-        "Incomplete loaded session list"
-    );
-    let loaded: Vec<_> = snapshot["data"]
-        .as_array()
-        .context("Invalid loaded session list")?
-        .iter()
-        .filter_map(id)
-        .filter(|id| !owners.contains_key(id))
-        .collect();
+    let mut loaded = None;
     let mut kept: HashMap<ThreadId, Vec<Saved>> = HashMap::new();
     let mut seen = HashSet::new();
     for mut group in groups {
@@ -385,7 +377,7 @@ async fn saved_recent(
             None => {
                 peer.call(
                     "thread/list",
-                    list_params(&group, batched, since, None, limit),
+                    list_params(&group, batched, None, None, limit),
                 )
                 .await?
             }
@@ -393,29 +385,47 @@ async fn saved_recent(
         let rows = page["data"]
             .as_array()
             .context("Invalid recent side chat page")?;
-        let listed: HashSet<_> = rows.iter().filter_map(|row| id(&row["id"])).collect();
-        let unseen: Vec<_> = loaded
-            .iter()
-            .copied()
-            .filter(|id| !listed.contains(id))
-            .collect();
-        for ids in unseen.chunks(MAX_IDS) {
-            let mut params = json!({"attachedToThreadId":scope,"includedThreadIds":ids,"currentAccountOnly":true,"archived":false,
-                          "modelProviders":[],"useStateDbOnly":true,"limit":ids.len()});
-            if page["nextCursor"].is_null() {
-                // A complete recent page already includes all active children in its time window.
-                params["updatedBefore"] = json!(since);
+        // A complete attachment page already includes older active children.
+        if !page["nextCursor"].is_null() {
+            let loaded = match &loaded {
+                Some(ids) => ids,
+                None => {
+                    let snapshot = peer.call("thread/loaded/list", json!({})).await?;
+                    ensure!(
+                        snapshot["nextCursor"].is_null(),
+                        "Incomplete loaded session list"
+                    );
+                    loaded.insert(
+                        snapshot["data"]
+                            .as_array()
+                            .context("Invalid loaded session list")?
+                            .iter()
+                            .filter_map(id)
+                            .filter(|id| !owners.contains_key(id))
+                            .collect::<Vec<_>>(),
+                    )
+                }
+            };
+            let listed: HashSet<_> = rows.iter().filter_map(|row| id(&row["id"])).collect();
+            let unseen: Vec<_> = loaded
+                .iter()
+                .copied()
+                .filter(|id| !listed.contains(id))
+                .collect();
+            for ids in unseen.chunks(MAX_IDS) {
+                let params = json!({"attachedToThreadId":scope,"includedThreadIds":ids,"currentAccountOnly":true,"archived":false,
+                              "modelProviders":[],"useStateDbOnly":true,"limit":ids.len()});
+                let active = peer.call("thread/list", params).await?;
+                let rows = active["data"]
+                    .as_array()
+                    .context("Invalid loaded side chat page")?;
+                ensure!(
+                    rows.iter()
+                        .all(|r| id(&r["id"]).is_some_and(|child| ids.contains(&child))),
+                    "Unexpected loaded side chat"
+                );
+                keep_rows(home, rows, &group, since, true, &mut seen, &mut kept).await?;
             }
-            let active = peer.call("thread/list", params).await?;
-            let rows = active["data"]
-                .as_array()
-                .context("Invalid loaded side chat page")?;
-            ensure!(
-                rows.iter()
-                    .all(|r| id(&r["id"]).is_some_and(|child| ids.contains(&child))),
-                "Unexpected loaded side chat"
-            );
-            keep_rows(home, rows, &group, since, true, &mut seen, &mut kept).await?;
         }
         let mut cursors = HashSet::new();
         loop {
@@ -433,6 +443,9 @@ async fn saved_recent(
                 .filter(|s| !s.is_empty())
                 .context("Invalid side chat cursor")?;
             let oldest = rows.last().and_then(|r| r["updatedAt"].as_i64());
+            if oldest.is_some_and(|time| time < since) {
+                break;
+            }
             let before = group.len();
             // Rows with the same update second can still outrank the last link by ID.
             group.retain(|parent| {
@@ -464,7 +477,7 @@ async fn saved_recent(
             page = peer
                 .call(
                     "thread/list",
-                    list_params(&group, batched, since, cursor, limit),
+                    list_params(&group, batched, Some(since), cursor, limit),
                 )
                 .await?;
         }
