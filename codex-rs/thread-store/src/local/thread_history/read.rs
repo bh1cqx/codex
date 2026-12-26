@@ -503,9 +503,9 @@ pub(super) async fn prepare_paginated_read(
         return Err(ThreadStoreError::Unsupported { operation });
     };
     let check_index = || async {
-        let Some(metadata) =
+        let Some((mode, archived)) =
             state_db
-                .get_thread(thread_id)
+                .thread_history_access(thread_id)
                 .await
                 .map_err(|err| ThreadStoreError::Internal {
                     message: format!("failed to read thread metadata: {err}"),
@@ -513,12 +513,12 @@ pub(super) async fn prepare_paginated_read(
         else {
             return Ok(false);
         };
-        if metadata.archived_at.is_some() && !include_archived {
+        if archived && !include_archived {
             return Err(ThreadStoreError::InvalidRequest {
                 message: format!("thread {thread_id} is archived"),
             });
         }
-        match metadata.history_mode {
+        match mode {
             ThreadHistoryMode::Legacy => Err(ThreadStoreError::Unsupported { operation }),
             ThreadHistoryMode::Paginated => Ok(true),
         }
