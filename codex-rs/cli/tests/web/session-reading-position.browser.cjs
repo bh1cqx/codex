@@ -49,9 +49,11 @@ async function verify(browser, phone, mode) {
   p.setDefaultTimeout(5000);
   const count = mode.startsWith("deep") ? 160 : 40;
   const turns = makeTurns(count);
-  const command = mode === "command" || mode === "command-retry";
+  const command = mode === "command" || mode === "command-retry" || mode === "command-tail";
   const output = command && Array.from({ length: 120 }, (_, i) => `Line ${i} ${"detail ".repeat(32)}`).join("\n");
-  if (command) turns[4].items.unshift({
+  if (mode === "command-tail") turns[0].items[0].text = "Done.";
+  const commandTurn = turns[mode === "command-tail" ? 0 : 4];
+  if (command) commandTurn.items.unshift({
     id: "report", type: "commandExecution", command: "cat report", cwd: "/fixture",
     commandActions: [], status: "completed", exitCode: 0, completedAtMs: 1000,
     aggregatedOutput: null, webOutputDeferred: true,
@@ -139,10 +141,10 @@ async function verify(browser, phone, mode) {
           },
         });
       } else if (command && method === "thread/items/read") {
-        assert.deepEqual(params, { threadId: main, turnId: "turn-36", itemIds: ["report"] });
+        assert.deepEqual(params, { threadId: main, turnId: commandTurn.id, itemIds: ["report"] });
         if (mode === "command-retry" && calls.filter(c => c.method === method).length === 2)
           peer.send(JSON.stringify({ id, error: { code: -1, message: "Read failed" } }));
-        else reply({ data: [{ turnId: "turn-36", item: { ...turns[4].items[0], aggregatedOutput: output } }] });
+        else reply({ data: [{ turnId: params.turnId, item: { ...commandTurn.items[0], aggregatedOutput: output } }] });
       } else if (method === "thread/turns/list") {
         const start = Number(params.cursor || 0),
           all = params.threadId === main ? turns : [];
@@ -229,6 +231,26 @@ async function verify(browser, phone, mode) {
       return hist.evaluate(
         (h) => h.scrollHeight - h.clientHeight - h.scrollTop,
       );
+    }
+    if (mode === "command-tail") {
+      await hist.evaluate(el => el.scrollTop = el.scrollHeight);
+      await p.locator("#jump").waitFor({ state: "hidden" });
+      const before = await gap();
+      assert(before <= 1);
+      const prior = peer;
+      prior.close({ code: 1012, reason: "Restart fixture" });
+      await p.waitForFunction(() => document.getElementById("connection").dataset.state !== "connected");
+      await p.waitForFunction(() => document.getElementById("connection").dataset.state === "connected");
+      await p.waitForFunction(() => document.querySelector('[data-item-id="report"] .command-output')?.scrollTop === 800 &&
+        !document.getElementById("messages").inert);
+      await settle(p);
+      assert.notEqual(peer, prior);
+      assert.equal(calls.filter(c => c.method === "thread/items/read").length, 2);
+      assert.equal(await anchor.locator(".command-output").textContent(), output);
+      assert.equal(await anchor.getByRole("button", { name: "Wrap lines" }).getAttribute("aria-pressed"), "true");
+      assert(await p.locator("#jump").isHidden());
+      assert(Math.abs(await gap() - before) <= 1);
+      return;
     }
     if (mode !== "tail") {
       await anchor.evaluate((n) => {
@@ -643,6 +665,7 @@ async function verify(browser, phone, mode) {
         "previous",
         "command",
         "command-retry",
+        "command-tail",
         "list",
         "reconnect",
         "reopen",
