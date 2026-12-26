@@ -6856,12 +6856,17 @@ test("loads a deferred legacy output from an ordinary older gateway turn page", 
     result: { content: [{ type: "text", text: "Saved report" }] },
   };
   const reads = [];
+  let ambiguous = true;
   const { client } = await fixture(t, (p, q) => {
     if (q.method === "thread/resume")
       p.respond(q, {
         thread: row("one", 1, { historyMode: "legacy" }),
         initialTurnsPage: page([turn("target", [pending])]),
       });
+    else if (q.method === "thread/turns/list" && q.params.itemsView === "notLoaded")
+      p.respond(q, page(ambiguous ? [turn("target"), turn("target")] : [turn("target")]));
+    else if (q.method === "thread/read" && q.params.includeTurns)
+      p.respond(q, {thread: row("one", 1, {historyMode: "legacy", turns: [turn("target"), turn("target")]})});
     else if (
       q.method === "thread/turns/list" &&
       q.params.webToolOutput?.itemIds
@@ -6877,15 +6882,44 @@ test("loads a deferred legacy output from an ordinary older gateway turn page", 
     return true;
   });
   await client.openThread("one");
-  await client.loadSavedToolOutputs("one", "target", [
-    client.state.turns[0].items[0],
-  ]);
-  assert.deepEqual(reads, [undefined, "earlier"]);
+  const load = () => client.loadSavedToolOutputs("one", "target", [client.state.turns[0].items[0]]);
+  await assert.rejects(load(), /multiple attempts/);
+  assert.equal(client.state.turns[0].items[0].webOutputDeferred, true);
+  ambiguous = false;
+  await load();
+  assert.deepEqual(reads, [undefined, "earlier", undefined, "earlier"]);
   assert.deepEqual(
     client.state.turns[0].items[0].result.content,
     full.result.content,
   );
   assert.equal(client.state.turns[0].items[0].webOutputDeferred, undefined);
+});
+
+test("reads legacy tool output at its saved occurrence when a newer attempt reuses both IDs", async t => {
+  const first = { type: "commandExecution", id: "tool", completedAtMs: 1, webOutputDeferred: true };
+  const { client } = await fixture(t, (p, q) => {
+    if (q.method === "thread/resume") {
+      p.respond(q, {thread: row("one", 1, {historyMode: "legacy"}),
+        initialTurnsPage: {...page([turn("repeat", [first])]), backwardsCursor: "first"}});
+    } else if (q.params?.webToolOutput?.itemIds) {
+      assert.equal(q.params.cursor, "first");
+      assert.equal(q.params.limit, 1);
+      p.respond(q, {matchedTurn: true, backwardsCursor: echoed, data: [{turnId: "repeat",
+        item: {...first, aggregatedOutput: echoed === "first" ? "First report" : "Other report"}}]});
+    } else return false;
+    return true;
+  }, {scheduleHistory() {}});
+  await client.openThread("one");
+  const pending = client.state.turns[0].items[0];
+  const load = () => client.loadSavedToolOutputs("one", "repeat", [pending]);
+  let echoed;
+  for (echoed of ["other", null]) {
+    await assert.rejects(load(), /distinguish this saved item/);
+    assert.equal(client.state.turns[0].items[0], pending);
+  }
+  echoed = "first";
+  await load();
+  assert.equal(client.state.turns[0].items[0].aggregatedOutput, "First report");
 });
 
 test("a saved legacy attempt keeps its inclusive cursor through live deltas and completion", async t => {
