@@ -22,7 +22,10 @@ where
     T: Send + 'static,
     F: FnOnce(&mut dyn Iterator<Item = io::Result<String>>) -> io::Result<T> + Send + 'static,
 {
-    read_lines(path, /*max_bytes*/ None, read).await
+    open_scan(path, /*max_bytes*/ None)
+        .await?
+        .read_lines(read)
+        .await
 }
 
 /// Like [`read_rollout_lines`], with a limit on decoded bytes including line delimiters.
@@ -36,16 +39,25 @@ where
     T: Send + 'static,
     F: FnOnce(&mut dyn Iterator<Item = io::Result<String>>) -> io::Result<T> + Send + 'static,
 {
-    read_lines(path, Some(max_bytes), read).await
+    open_scan(path, Some(max_bytes))
+        .await?
+        .read_lines(read)
+        .await
 }
 
-async fn read_lines<T, F>(path: &Path, max_bytes: Option<usize>, read: F) -> io::Result<T>
-where
-    T: Send + 'static,
-    F: FnOnce(&mut dyn Iterator<Item = io::Result<String>>) -> io::Result<T> + Send + 'static,
-{
-    let (reader, metrics) = open_scan(path, max_bytes).await?;
-    scan_lines(reader.lines(), metrics, read).await
+pub(crate) struct RolloutScan {
+    reader: BlockingLineReader,
+    metrics: ReadMetrics,
+}
+
+impl RolloutScan {
+    pub(crate) async fn read_lines<T, F>(self, read: F) -> io::Result<T>
+    where
+        T: Send + 'static,
+        F: FnOnce(&mut dyn Iterator<Item = io::Result<String>>) -> io::Result<T> + Send + 'static,
+    {
+        scan_lines(self.reader.lines(), self.metrics, read).await
+    }
 }
 
 /// Reads decoded records with their newline delimiters intact, including an unfinished final line.
@@ -54,7 +66,10 @@ where
     T: Send + 'static,
     F: FnOnce(&mut dyn Iterator<Item = io::Result<Vec<u8>>>) -> io::Result<T> + Send + 'static,
 {
-    let (mut reader, metrics) = open_scan(path, None).await?;
+    let RolloutScan {
+        mut reader,
+        metrics,
+    } = open_scan(path, None).await?;
     let records = std::iter::from_fn(move || {
         let mut record = Vec::new();
         match reader.read_until(b'\n', &mut record) {
@@ -66,10 +81,7 @@ where
     scan_lines(records, metrics, read).await
 }
 
-async fn open_scan(
-    path: &Path,
-    max_bytes: Option<usize>,
-) -> io::Result<(BlockingLineReader, ReadMetrics)> {
+pub(crate) async fn open_scan(path: &Path, max_bytes: Option<usize>) -> io::Result<RolloutScan> {
     let reader = open_line_reader(path, max_bytes).await?;
     let input: BlockingLineReader = match reader.inner {
         RolloutLineReaderInner::Plain(lines) => {
@@ -82,7 +94,10 @@ async fn open_scan(
             return Err(io::Error::other("compressed rollout reader is busy"));
         }
     };
-    Ok((input, reader.metrics))
+    Ok(RolloutScan {
+        reader: input,
+        metrics: reader.metrics,
+    })
 }
 
 /// Runs a consumer over measured lines, retaining metrics if the caller drops the future.
