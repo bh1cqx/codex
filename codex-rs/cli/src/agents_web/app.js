@@ -6389,7 +6389,7 @@ function reconcile(container, entries) {
     }
     if (record.node !== next) {
       structureChanged = true;
-      const focused = document.activeElement;
+      const focused = record.node.isConnected ? document.activeElement : null;
       const keepFocus =
         focused?.matches(
           ".row-pin, .row-more, .row-terminal, .session-row, .catalog-side-chat, .agent-branch-toggle, .agent-bell-open, .group-row button, .group-select input",
