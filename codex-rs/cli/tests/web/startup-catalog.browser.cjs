@@ -19,6 +19,15 @@ async function verify(browser, mode) {
   const reads = new Promise(resolve => { gotReads = resolve; });
   const first = new Set(), fresh = new Set(), resumed = [];
   try {
+    if (mode === "focus") await page.addInitScript(() => {
+      const parse = JSON.parse;
+      window.recentPageParses = 0;
+      JSON.parse = function(text, ...args) {
+        const value = parse(text, ...args);
+        if (value?.id === "web-boot-catalog-0" && value.result?.data) window.recentPageParses++;
+        return value;
+      };
+    });
     if (mode === "fallback")
       await page.addInitScript(() => Object.defineProperty(Intl, "Segmenter", { value: undefined }));
     await fixture(ids, msg => {
@@ -186,6 +195,7 @@ async function verify(browser, mode) {
     }
     const rows = page.locator("#session-list:not([data-boot-rows]) .session-row");
     await rows.getByText(accountChange ? "New account" : "Pinned", { exact: true }).waitFor();
+    if (mode === "focus") assert.equal(await page.evaluate(() => window.recentPageParses), 1);
     assert.deepEqual(await rows.evaluateAll(nodes => nodes.map(n => n.dataset.threadId)),
       accountChange ? [ids[0]] : [ids[1], ids[0]]);
     assert.equal(fresh.size, accountChange ? 4 : 0);
