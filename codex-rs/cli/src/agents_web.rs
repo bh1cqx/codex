@@ -4509,7 +4509,7 @@ impl ForkWorkspaceRoots {
     ) -> Result<(), &'static str> {
         const INVALID: &str = "The source session reported invalid workspace folders.";
         let roots = match self {
-            Self::TopLevel => settings.workspace_roots(),
+            Self::TopLevel => settings.runtime_workspace_roots.as_deref(),
             Self::Local(roots) => Some(roots.as_slice()),
             Self::Unavailable => None,
             Self::Invalid => return Err(INVALID),
@@ -4564,8 +4564,9 @@ struct ThreadViewReply {
 #[serde(rename_all = "camelCase")]
 struct ThreadView {
     collaboration_mode: Option<serde_json::Value>,
-    #[serde(flatten)]
-    side_settings: side::ParentSettings,
+    // Explicit fields let Serde skip the initial turn page while reading attachment metadata.
+    runtime_workspace_roots: Option<Vec<String>>,
+    service_tier: Option<String>,
     thread: ThreadDirectory,
     model: Option<String>,
     cwd: Option<PathBuf>,
@@ -5162,7 +5163,10 @@ impl BrowserTab {
                 self.resume_selection = None;
                 self.read_state = result.read_state;
                 let mut thread = result.thread;
-                thread.side_settings = result.side_settings;
+                thread.side_settings = side::ParentSettings {
+                    runtime_workspace_roots: result.runtime_workspace_roots,
+                    service_tier: result.service_tier,
+                };
                 thread.collaboration_mode = result
                     .collaboration_mode
                     .and_then(|m| m["mode"].as_str().map(str::to_owned));
