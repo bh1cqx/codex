@@ -314,8 +314,11 @@ Turns containing only tools have an empty `items` array.
 
 With `experimentalApi`, `thread/savedMembership` accepts a `threadId` and
 returns `{"visible": true}` when the unarchived, unattached session appears
-in the current account’s local saved-session list. Recheck membership before releasing
-a separately requested saved reply. With
+in the current account’s local saved-session list. Pass
+`includeLatestReply: true` to receive `latestReply` in the same response.
+The daemon rechecks visibility after reading the excerpt. The object is absent
+for an invisible session, and its `message` is null when no reply is available.
+Clients using a separate reply request recheck membership before releasing it. With
 `includeSideWorkspace: true`, a visible parent also reports
 `sideWorkspaceEnabled` using its current config or its saved working directory
 if the parent is unloaded. An invisible session does not return feature state.
