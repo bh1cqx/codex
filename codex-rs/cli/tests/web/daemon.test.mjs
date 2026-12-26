@@ -7,6 +7,7 @@ import {
   activityOrder,
   checkpointPrompt,
   continuedItemOutput,
+  continuedOutputIndex,
   catalogOperationLabel,
   createAgentClient,
   earlyStreamClose,
@@ -14112,6 +14113,11 @@ test("a streaming reply keeps the latest running tool until its activity changes
   assert.equal(current().id, "newer");
   notify("item/agentMessage/delta", { itemId: "reply", delta: " More." });
   assert.equal(current().id, "newer");
+  notify("item/commandExecution/outputDelta", { itemId: "older", delta: "early output" });
+  assert.equal(current().id, "newer");
+  notify("item/commandExecution/outputDelta", { itemId: "newer", delta: "latest output" });
+  assert.equal(current(), client.state.turns.at(-1).items[0]);
+  assert.equal(current().aggregatedOutput, "latest output");
   notify("item/completed", { item: command("newer", 30, "completed") });
   assert.equal(current().id, "older");
   notify("item/started", { item: command("untimed", null) });
@@ -14175,7 +14181,7 @@ test("coalesced reply appends belong to one uninterrupted live item in one sessi
   assert(!continuedItemOutput(initial, later));
 });
 
-test("command output appends span only consecutive updates of the same live tail", async (t) => {
+test("parallel command output appends span consecutive updates of the same item", async (t) => {
   const command = (id, status = "inProgress") => ({
     id, type: "commandExecution", command: "build", status, aggregatedOutput: "",
   });
@@ -14200,15 +14206,22 @@ test("command output appends span only consecutive updates of the same live tail
   assert(continuedItemOutput(initial, second));
   assert(continuedItemOutput(first, second));
   const overlap = append("first");
-  assert(!continuedItemOutput(second, overlap));
+  assert.equal(continuedOutputIndex(second, overlap), 0);
+  assert.equal(continuedOutputIndex(initial, overlap), -1);
   const next = append("last");
-  assert(continuedItemOutput(overlap, next));
+  assert.equal(continuedOutputIndex(overlap, next), 1);
   assert(!continuedItemOutput(second, next));
   notify("item/completed", { item: command("last", "completed") });
   const finished = client.state.turns;
   assert(!continuedItemOutput(next, finished));
   assert(!continuedItemOutput(finished, append("last")));
   assert(!continuedItemOutput(finished, append("unknown")));
+  notify("item/commandExecution/outputDelta", { itemId: "first", delta: "still running" });
+  const running = client.state.turns;
+  notify("turn/completed", { turn: turn("current", [], "interrupted") });
+  assert.equal(continuedOutputIndex(running, client.state.turns), -1);
+  assert.equal(client.state.activeTurnId, null);
+  assert.equal(continuedOutputIndex(running, append("first")), -1);
 });
 
 test("response waiting belongs to the live selected turn and only responds to assistant output", async (t) => {

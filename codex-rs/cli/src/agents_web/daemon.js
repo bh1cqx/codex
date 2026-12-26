@@ -1279,17 +1279,22 @@ function indexTurnItems(items) {
   return positions;
 }
 
-// One render frame may span several output appends on the same live item.
+// A frame can span several output appends to one live item, including an earlier parallel command.
 const priorOutputTurns = new WeakMap();
 const replyHasText = new WeakMap();
-export function continuedItemOutput(before, after) {
-  return priorOutputTurns.get(after)?.has(before) ?? false;
+export function continuedOutputIndex(before, after) {
+  const run = priorOutputTurns.get(after);
+  return run?.snapshots.has(before) ? run.index : -1;
 }
-function recordOutputAppend(before, after) {
-  const prior = priorOutputTurns.get(before) ?? new WeakSet();
+export function continuedItemOutput(before, after) {
+  return continuedOutputIndex(before, after) !== -1;
+}
+function recordOutputAppend(before, after, index) {
+  let run = priorOutputTurns.get(before);
+  if (run?.index !== index) run = { index, snapshots: new WeakSet() };
   priorOutputTurns.delete(before);
-  prior.add(before);
-  priorOutputTurns.set(after, prior);
+  run.snapshots.add(before);
+  priorOutputTurns.set(after, run);
 }
 
 // A turn notification can omit its items even after the server has streamed them.
@@ -12459,32 +12464,31 @@ export function createAgentClient({
           positions.set(item.id, { first: turn.items.length, last: turn.items.length });
         streamedItemPositions.set(items, positions);
       }
-      if (
-        executingToolByItems.has(turn.items) &&
-        !executableTools.has(item.type) &&
-        !executableTools.has(previous?.type)
-      ) {
-        executingToolByItems.set(items, executingToolByItems.get(turn.items));
+      const commandOutput = method === "item/commandExecution/outputDelta" &&
+        previous?.type === "commandExecution" && previous === turn.items[itemIndex];
+      if (executingToolByItems.has(turn.items) && (
+        commandOutput || (!executableTools.has(item.type) && !executableTools.has(previous?.type))
+      )) {
+        const latest = executingToolByItems.get(turn.items);
+        executingToolByItems.set(items, commandOutput && latest === previous ? item : latest);
       }
       state.turns = replaceAt(state.turns, turnIndex, { ...turn, items });
       if (
         typeof p.delta === "string" && p.delta && turn === before.at(-1) &&
         turn.id === state.activeTurnId && turn.status === "inProgress" &&
-        previous && previous === turn.items.at(-1)
+        previous
       ) {
         if (
           method === "item/agentMessage/delta" && previous.type === "agentMessage" &&
+          previous === turn.items.at(-1) &&
           previous[itemLifecycle] !== "item/completed" && !previous.questions?.length &&
           typeof previous.text === "string"
         ) {
           const hadText = replyHasText.get(previous) ?? /\S/.test(previous.text);
           replyHasText.set(item, hadText || /\S/.test(p.delta));
-          if (hadText) recordOutputAppend(before, state.turns);
-        } else if (
-          method === "item/commandExecution/outputDelta" && previous.type === "commandExecution" &&
-          isExecutingTool(previous)
-        ) {
-          recordOutputAppend(before, state.turns);
+          if (hadText) recordOutputAppend(before, state.turns, itemIndex);
+        } else if (commandOutput && isExecutingTool(previous)) {
+          recordOutputAppend(before, state.turns, itemIndex);
         }
       }
       if (item.type === "agentMessage" && !previous?.text && item.text)
