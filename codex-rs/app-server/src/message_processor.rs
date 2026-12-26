@@ -857,6 +857,10 @@ impl MessageProcessor {
         Arc::downgrade(&self.thread_processor.thread_manager)
     }
 
+    pub(crate) fn begin_daemon_restart(&self) {
+        self.thread_processor.thread_manager.begin_daemon_restart();
+    }
+
     pub(crate) async fn save_daemon_snapshot(
         &self,
         path: std::path::PathBuf,
@@ -865,9 +869,6 @@ impl MessageProcessor {
         candidates: Option<Vec<ThreadId>>,
     ) -> Vec<ThreadId> {
         let initial = candidates.is_none();
-        if cooperative && initial {
-            self.thread_processor.thread_manager.begin_daemon_restart();
-        }
         let candidates = match candidates {
             Some(ids) => ids,
             None => self.thread_processor.thread_manager.list_thread_ids().await,
