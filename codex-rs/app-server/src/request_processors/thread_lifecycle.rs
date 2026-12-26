@@ -1049,7 +1049,7 @@ async fn handle_thread_listener_command(
         }
         ThreadListenerCommand::EmitThreadQueueChanged => {
             let subscribed_connection_ids = thread_state_manager
-                .subscribed_connection_ids(conversation_id)
+                .queue_connection_ids(conversation_id)
                 .await;
             let outgoing = ThreadScopedOutgoingMessageSender::new(
                 Arc::clone(outgoing),
