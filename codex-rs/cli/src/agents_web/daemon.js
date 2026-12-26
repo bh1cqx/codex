@@ -8246,8 +8246,9 @@ export function createAgentClient({
   function refreshRecentSides(focused = false, activeParents = []) {
     if (filePreviewOnly || state.connection !== "connected" || globalThis.document?.hidden) return;
     const owners = new Set();
-    if (!state.sessionUnavailable && state.mainThread?.id === state.mainId && activeOriginSession(state.mainThread) &&
-        hasLoadedHistory(state.selectedId) && state.mainId === exactSessionId(state.mainId)) owners.add(state.mainId);
+    if (!state.sessionUnavailable && state.mainThread?.id === state.mainId &&
+        activeOriginSession(state.mainThread) && (hasLoadedHistory(state.selectedId) || state.loadingThread) &&
+        state.mainId === exactSessionId(state.mainId)) owners.add(state.mainId);
     if (!focused) {
       // Check parents with active side chats in the first batch.
       for (const id of activeParents)
@@ -12832,6 +12833,8 @@ export function createAgentClient({
         };
         let opening;
         if (state.mainId && !removed) {
+          // The gateway rechecks side-chat ownership independently of the resumed transcript.
+          refreshRecentSides(true);
           const main = state.mainId;
           const side = state.selectedId !== main ? state.selectedId : null;
           opening = openThread(main, side, main === scopedDirect).catch(reportIfConnected);
