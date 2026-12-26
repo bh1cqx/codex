@@ -465,8 +465,13 @@ export function installSessionFinder({
       return;
     }
     if (item.sideChat) {
-      refreshLocalSessions();
-      if (!matches.some(row => row.id === item.id && row.link?.main === item.link.main)) return;
+      if (!current(generation) || client.state.connection !== "connected" ||
+          !client.hasCatalogMembership(item.link.main)) return;
+      const parent = client.catalogSessionById(item.link.main);
+      const siblings = client.state.recentSideChats.get(item.link.main);
+      const chat = siblings?.find(chat => chat.id === item.id);
+      if (!parent || !withinSessionDateRange(parent, dateRange) || chat?.storage !== item.sideChat.storage ||
+          !activeSideRow(parent, chat, siblings, sessionSearchPattern(input.value.trim()))) return;
       if (destinationTab) destinationTab.finish(linkedWindowUrl(item.link));
       else {
         dialog.close();
@@ -2328,25 +2333,33 @@ export function installSessionFinder({
     };
   }
 
+  function activeSideRow(parent, chat, siblings, match, exactId) {
+    if (!chat?.active) return;
+    const title = recentSideTitle(chat, siblings);
+    const detail = `${scope === "active" ? "Side chat" : "Active side chat"} · ${threadTitle(parent)}`;
+    if (!match || match.test(title) || match.test(detail) || match.test(chat.id))
+      return { id: chat.id, title, titleMatch: catalogMatch(title, match), detail,
+        exact: chat.id === exactId, link: { main: parent.id, side: chat.id }, sideChat: chat };
+  }
+
   function localSessionMatches(query, match, exactId, confirmed, agentState = agentOutcomes()) {
     if (searchDirectory || (query && author.value !== "all")) return [];
     const rows = [];
     const search = { query, match, exactId };
+    const showSides = scope === "active" || (!scope && !dateRange && !searchBranch && !catalogLinkScope);
     for (const thread of client.state.threads) {
       if (searchBranch && recordedGitBranch(thread.gitInfo) !== searchBranch) continue;
       if (!withinSessionDateRange(thread, dateRange)) continue;
-      if (scope === "active") {
-        if (client.state.connection !== "connected" || !client.hasCatalogMembership(thread.id)) continue;
-        const siblings = client.state.recentSideChats.get(thread.id);
-        for (const chat of siblings ?? []) {
-          if (!chat.active) continue;
-          const title = recentSideTitle(chat, siblings);
-          const detail = `Side chat · ${threadTitle(thread)}`;
-          if (!match || match.test(title) || match.test(detail) || match.test(chat.id))
-            rows.push({ id: chat.id, title, titleMatch: catalogMatch(title, match), detail,
-              exact: chat.id === exactId, link: { main: thread.id, side: chat.id }, sideChat: chat });
+      const siblings = showSides && client.state.recentSideChats.get(thread.id);
+      const firstSide = rows.length;
+      if (siblings && client.state.connection === "connected" && client.hasCatalogMembership(thread.id)) {
+        for (const chat of siblings) {
+          const row = activeSideRow(thread, chat, siblings, match, exactId);
+          if (row) rows.push(row);
         }
-        if (!isActiveSession(thread)) continue;
+      }
+      if (scope === "active") {
+        if (client.state.connection !== "connected" || !client.hasCatalogMembership(thread.id) || !isActiveSession(thread)) continue;
       } else if (scope && sessionGroup(thread) !== scope) continue;
       if (thread.id === exactId && !confirmed) continue;
       const metadata = match ? searchMetadata(thread, agentState) : undefined;
@@ -2361,7 +2374,8 @@ export function installSessionFinder({
       }
       const row = sessionEntry(thread, search, metadata);
       if (scope === "active") row.operation = activeOperation?.(thread);
-      rows.push(row);
+      if (!scope && !query && rows.length !== firstSide) rows.splice(firstSide, 0, row);
+      else rows.push(row);
     }
     return rows;
   }
@@ -2429,6 +2443,7 @@ export function installSessionFinder({
   function refreshMetadataMatches(search, activating = false) {
     const agentState = agentOutcomes();
     const exact = search.exactId && client.catalogSessionById(search.exactId);
+    search.recentSides = client.state.recentSideChats;
     const local = localSessionMatches(
       search.query.toLowerCase(),
       search.match,
@@ -2958,6 +2973,7 @@ export function installSessionFinder({
       exactId,
       checkedId: Boolean(confirmed),
       saved: new Map(),
+      recentSides: client.state.recentSideChats,
       metadataRevision: client.state.catalogMetadataRevision,
       catalog: client.state.threads,
       sort: searchSort,
@@ -2968,6 +2984,7 @@ export function installSessionFinder({
       account: client.state.catalogAccount,
     });
     const local = localSessionMatches(query, match, exactId, confirmed);
+    if (exactId && local.some(row => row.id === exactId && row.sideChat)) search.checkedId = true;
     draw(
       orderSessionMatches(local, searchSort, query),
       note || (local.length ? "" : "Searching sessions…"),
@@ -3746,14 +3763,15 @@ export function installSessionFinder({
         const rowsChanged = search.catalog !== client.state.threads;
         const statusChanged = search.selectedStatus !== selectedStatus;
         const agentsChanged = search.agentRevision !== agentRevision;
-        if (revised || rowsChanged || statusChanged || agentsChanged || calendarChanged) {
+        const sidesChanged = search.recentSides !== client.state.recentSideChats;
+        if (revised || rowsChanged || statusChanged || agentsChanged || calendarChanged || sidesChanged) {
           search.catalog = client.state.threads;
           search.selectedStatus = selectedStatus;
           search.agentRevision = agentRevision;
           search.metadataRevision = client.state.catalogMetadataRevision;
           if (!search.exactId && !searchDirectory && (revised || rowsChanged))
             client.loadProjectNames();
-          if (revised || rowsChanged || !search.exactId) refreshMetadataMatches(search);
+          if (revised || rowsChanged || sidesChanged || !search.exactId) refreshMetadataMatches(search);
         }
       }
       if (
