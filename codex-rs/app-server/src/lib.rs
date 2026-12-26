@@ -744,7 +744,7 @@ pub async fn run_main_with_transport_options(
     );
     let outgoing_message_sender = Arc::new(
         OutgoingMessageSender::new(outgoing_tx, analytics_events_client.clone())
-            .with_queue_write_receipts(managed_daemon),
+            .with_managed_write_receipts(managed_daemon),
     );
     let feedback = CodexFeedback::new();
 

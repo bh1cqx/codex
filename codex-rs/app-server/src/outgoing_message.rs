@@ -74,7 +74,7 @@ pub(crate) struct RequestContext {
     pub(crate) cancellation: tokio_util::sync::CancellationToken,
     cancellation_scope: RequestCancellationScope,
     is_process_request: bool,
-    is_queue_write: bool,
+    needs_managed_receipt: bool,
     span: Span,
     parent_trace: Option<W3cTraceContext>,
     _diagnostics_guard: Arc<GaugeGuard>,
@@ -103,9 +103,10 @@ impl RequestContext {
                 method,
                 "process/spawn" | "process/writeStdin" | "process/resizePty" | "process/kill"
             ),
-            is_queue_write: matches!(
+            needs_managed_receipt: matches!(
                 method,
-                "thread/queue/add"
+                "thread/start"
+                    | "thread/queue/add"
                     | "thread/queue/update"
                     | "thread/queue/delete"
                     | "thread/queue/reorder"
@@ -168,7 +169,7 @@ pub(crate) struct OutgoingMessageSender {
     next_server_request_id: AtomicI64,
     sender: mpsc::Sender<OutgoingEnvelope>,
     process_reply_sender: mpsc::Sender<OutgoingEnvelope>,
-    flush_queue_writes: bool,
+    flush_managed_replies: bool,
     request_id_to_callback: Arc<Mutex<HashMap<RequestId, PendingCallbackEntry>>>,
     /// Incoming requests that are still waiting on a final response or error.
     /// We keep them here because this is where responses, errors, and
@@ -357,7 +358,7 @@ impl OutgoingMessageSender {
             approval_reconnects: Mutex::new(HashMap::new()),
             next_server_request_id: AtomicI64::new(0),
             process_reply_sender: sender.clone(),
-            flush_queue_writes: false,
+            flush_managed_replies: false,
             sender,
             request_id_to_callback: Arc::new(Mutex::new(HashMap::new())),
             request_contexts: Mutex::new(HashMap::new()),
@@ -365,8 +366,8 @@ impl OutgoingMessageSender {
         }
     }
 
-    pub(crate) fn with_queue_write_receipts(mut self, enabled: bool) -> Self {
-        self.flush_queue_writes = enabled;
+    pub(crate) fn with_managed_write_receipts(mut self, enabled: bool) -> Self {
+        self.flush_managed_replies = enabled;
         self
     }
 
@@ -1272,12 +1273,12 @@ impl OutgoingMessageSender {
         } else {
             &self.sender
         };
-        // Managed queue writes hold their admission permit until the transport writes the reply.
-        let queue_receipt = self.flush_queue_writes
+        // Return the new session ID or queue acknowledgement before the daemon can drain.
+        let managed_receipt = self.flush_managed_replies
             && request_context
                 .as_ref()
-                .is_some_and(|ctx| ctx.is_queue_write);
-        let (written_tx, written_rx) = (queue_receipt || !sender.same_channel(&self.sender))
+                .is_some_and(|ctx| ctx.needs_managed_receipt);
+        let (written_tx, written_rx) = (managed_receipt || !sender.same_channel(&self.sender))
             .then(oneshot::channel)
             .unzip();
         let send_fut = sender.send(OutgoingEnvelope::ToConnection {
@@ -1838,13 +1839,14 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn managed_queue_reply_waits_for_the_transport_write() {
+    async fn managed_start_and_queue_replies_wait_for_the_transport_write() {
         let (tx, mut rx) = mpsc::channel(1);
         let outgoing = Arc::new(
             OutgoingMessageSender::new(tx, codex_analytics::AnalyticsEventsClient::disabled())
-                .with_queue_write_receipts(true),
+                .with_managed_write_receipts(true),
         );
         for method in [
+            "thread/start",
             "thread/queue/add",
             "thread/queue/update",
             "thread/queue/delete",
