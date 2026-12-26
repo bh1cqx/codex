@@ -7728,6 +7728,37 @@ test("a visible saved session retries its writer without rereading history or st
   assert.ok(!peer.messages.some(({ method }) => method.startsWith("turn/")));
 });
 
+test("a contended spawned thread waits for its live input capability", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const source = { subAgent: { thread_spawn: { parent_thread_id: "parent", depth: 1 } } };
+  let conflicts, capability;
+  const { client, peer } = await fixture(t, (p, q) => {
+    const id = q.params?.threadId;
+    if (q.method === "thread/read") p.respond(q, { thread: row(id, 1, { source }) });
+    else if (q.method === "thread/resume" && conflicts)
+      p.receive({ id: q.id, error: { code: -32600, message: `thread ${id} already has an active writer` } });
+    else if (q.method === "thread/resume")
+      p.respond(q, { thread: row(id, 1, { source, canAcceptDirectInput: capability }), initialTurnsPage: page() });
+    else return false;
+    return true;
+  });
+  for (const confirmed of [true, false, null]) {
+    const id = "child-" + confirmed;
+    conflicts = true;
+    await client.openThread(id);
+    assert.equal(client.waitingForWriter, true);
+    assert.equal(client.state.thread.canAcceptDirectInput, false);
+    await assert.rejects(client.send("wait for release"), /read-only/);
+    conflicts = false;
+    capability = confirmed;
+    peer.notify("web/session/writerReleased", { threadId: id });
+    await until(() => !client.waitingForWriter);
+    assert.equal(client.state.thread.canAcceptDirectInput, confirmed === true);
+    if (confirmed !== true) await assert.rejects(client.send("wait for parent"), /read-only/);
+  }
+  assert(!peer.messages.some(q => q.method === "turn/start" || q.method === "turn/steer"));
+});
+
 test("writer retries stop on selection, account and ownership changes", async (t) => {
   t.mock.timers.enable({ apis: ["setTimeout"] });
   let pending, reason, metadata, attempts = 0;
