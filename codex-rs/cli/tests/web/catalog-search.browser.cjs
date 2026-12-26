@@ -599,6 +599,7 @@ async function verify(browser, width) {
       });
       return () => { delete button.offsetWidth; return reads; };
     });
+    let markedTitle, plainPreview;
     for (const term of [
       "Cedar",
       "Cedar [v2]",
@@ -624,10 +625,16 @@ async function verify(browser, width) {
         ),
       );
       assert(await query.evaluate((node) => node === document.activeElement));
-      if (term)
+      if (term) {
         assert.equal(await row(0).locator(".row-title mark").innerText(), term);
-      else assert.equal(await row(0).locator("mark").count(), 0);
+        markedTitle ??= await row(0).locator(".row-title mark").elementHandle();
+        plainPreview ??= await row(0).locator(".snippet").evaluateHandle(node => node.firstChild);
+        assert(await markedTitle.evaluate(mark => mark.isConnected));
+        assert(await plainPreview.evaluate(line => line.isConnected));
+      } else assert.equal(await row(0).locator("mark").count(), 0);
     }
+    await markedTitle.dispose();
+    await plainPreview.dispose();
     await stable.dispose();
     assert.equal(await countLayoutReads.evaluate(finish => finish()), 0);
     await countLayoutReads.dispose();
