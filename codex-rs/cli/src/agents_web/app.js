@@ -8280,7 +8280,7 @@ function resumeCatalogReturn() {
     saved.lastLimit = depth;
     saved.loading = true;
     client
-      .loadMoreCatalogThreads()
+      .loadMoreCatalogThreads(saved.limit - depth)
       .catch(() => {
         if (pendingCatalogReturn === saved) pendingCatalogReturn = null;
       })
