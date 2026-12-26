@@ -11369,8 +11369,7 @@ export function createAgentClient({
           !await loadIndexedUserEdits(threadId, turn, userItem, current) || !current()) return false;
     }
     if (recentTurn) {
-      state.historyTurn = null;
-      changed();
+      clearHistoryTurn();
       return true;
     }
     if (earlier) return true;
@@ -11438,6 +11437,13 @@ export function createAgentClient({
     return true;
   }
 
+  function clearHistoryTurn() {
+    if (state.historyTurn) {
+      state.historyTurn = null;
+      changed();
+    }
+  }
+
   function hasSearchMessage(turn, itemId, role) {
     if (!itemId) return true;
     const items = turn.items.filter(item => item.id === itemId);
@@ -11465,8 +11471,7 @@ export function createAgentClient({
       if (!sameSearchMessages(target, loaded)) return false;
       if (userItem && !rememberUserEdits(target.items.find(row => row.id === userItem),
           loaded.items.find(row => row.id === userItem) ?? null)) return false;
-      state.historyTurn = null;
-      changed();
+      clearHistoryTurn();
       return turnViewId(loaded);
     }
     if (userItem) rememberUserEdits(target.items.find(row => row.id === userItem));
@@ -13868,12 +13873,7 @@ export function createAgentClient({
     searchTurnCursor,
     searchMessages,
     locateTurn,
-    clearHistoryTurn() {
-      if (state.historyTurn) {
-        state.historyTurn = null;
-        changed();
-      }
-    },
+    clearHistoryTurn,
     createSession,
     prepareTerminalSession,
     canContinueDirectory,
