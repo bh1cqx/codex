@@ -82,6 +82,7 @@ pub(in crate::request_processors) async fn test_processor(
         thread_watch_manager,
         Arc::new(ThreadListState::default()),
         thread_goal_processor,
+        Default::default(),
         /*state_db*/ None,
         /*log_db*/ None,
         skills_watcher,
