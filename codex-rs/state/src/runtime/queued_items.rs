@@ -111,15 +111,34 @@ impl SqliteQueueStore {
         recover_after_drain: bool,
     ) -> anyhow::Result<QueuedUserSubmissionRecord> {
         let mut transaction = self.pool.begin_immediate().await?;
-        if let Some(client_id) = client_id && let Some(existing) = sqlx::query(
-            "SELECT id, thread_id, payload_json FROM queued_items WHERE thread_id = ? AND restart_client_id = ?"
-        ).bind(thread_id.to_string()).bind(client_id).fetch_optional(&mut *transaction).await? {
+        let id = thread_id.to_string();
+        if let Some(client_id) = client_id
+            && let Some(existing) = sqlx::query(
+                "SELECT id, thread_id, payload_json, restart_client_id FROM queued_items
+                 WHERE thread_id = ? AND pending_client_id = ?
+                 ORDER BY restart_client_id IS NULL, queue_order LIMIT 1",
+            )
+            .bind(&id)
+            .bind(client_id)
+            .fetch_optional(&mut *transaction)
+            .await?
+        {
             let item = QueuedUserSubmissionRecord::try_from_row(&existing)?;
+            if recover_after_drain
+                && existing
+                    .try_get::<Option<String>, _>("restart_client_id")?
+                    .is_none()
+            {
+                sqlx::query("UPDATE queued_items SET restart_client_id = ? WHERE id = ?")
+                    .bind(client_id)
+                    .bind(&item.id)
+                    .execute(&mut *transaction)
+                    .await?;
+            }
             transaction.commit().await?;
             return Ok(item);
         }
         let now_ms = datetime_to_epoch_millis(Utc::now());
-        let id = thread_id.to_string();
         let row = sqlx::query(
             "INSERT INTO queued_items (
                 id, thread_id, payload_json, queue_order,
