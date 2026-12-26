@@ -11,6 +11,7 @@ use codex_rollout::search_rollout_matches_with_progress;
 use codex_utils_absolute_path::normalize_windows_device_path;
 use futures::FutureExt;
 use futures::future::pending;
+use tokio::sync::OnceCell;
 use tokio::sync::mpsc;
 
 use super::LocalThreadStore;
@@ -430,14 +431,13 @@ async fn finish_search(
             .iter()
             .filter_map(|item| item.thread_id)
             .collect();
-        let mut original_paths = None;
+        let original_paths = OnceCell::new();
         for item in page.items {
             let logical_path = rollout_search_path(item.path.as_path());
             if !remaining_rollouts.remove(logical_path.as_path()) {
                 continue;
             }
-            if !eligible_search_item(store, params, &item, &page_thread_ids, &mut original_paths)
-                .await
+            if !eligible_search_item(store, params, &item, &page_thread_ids, &original_paths).await
             {
                 continue;
             }
@@ -532,7 +532,7 @@ async fn eligible_search_item(
     params: &SearchThreadsParams,
     item: &codex_rollout::ThreadItem,
     ids: &[codex_protocol::ThreadId],
-    originals: &mut Option<HashMap<codex_protocol::ThreadId, PathBuf>>,
+    originals: &OnceCell<HashMap<codex_protocol::ThreadId, PathBuf>>,
 ) -> bool {
     if !matches_source(params, item) {
         return false;

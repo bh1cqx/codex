@@ -5,8 +5,14 @@ use std::path::Path;
 use std::path::PathBuf;
 
 use codex_protocol::ThreadId;
+use futures::StreamExt;
 use serde::Deserialize;
 use serde::Serialize;
+use tokio::sync::OnceCell;
+
+use crate::StoredThread;
+
+const CONCURRENT_HEADER_READS: usize = 8;
 
 /// The current ChatGPT identity for account-scoped local history discovery.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -24,7 +30,7 @@ impl LocalHistoryAccount {
         thread_id: ThreadId,
         rollout_path: Option<&Path>,
         page_thread_ids: &[ThreadId],
-        original_paths: &mut Option<HashMap<ThreadId, PathBuf>>,
+        original_paths: &OnceCell<HashMap<ThreadId, PathBuf>>,
     ) -> bool {
         let Some(path) = rollout_path else {
             return false;
@@ -41,16 +47,12 @@ impl LocalHistoryAccount {
         {
             // An older binary can drop the marker on revert; consult the original rollout.
             // Resolve the page together so each reverted thread does not rescan all history.
-            if original_paths.is_none() {
-                *original_paths = Some(
+            let paths = original_paths
+                .get_or_init(|| {
                     codex_rollout::find_rollout_paths_by_rollout_ids(codex_home, page_thread_ids)
-                        .await,
-                );
-            }
-            let Some(original) = original_paths
-                .as_ref()
-                .and_then(|paths| paths.get(&thread_id))
-            else {
+                })
+                .await;
+            let Some(original) = paths.get(&thread_id) else {
                 return false;
             };
             let Ok(header) = codex_rollout::read_session_meta_line(original).await else {
@@ -63,5 +65,31 @@ impl LocalHistoryAccount {
                 || ((meta.creator_user_id.is_none() || meta.creator_user_id == self.user_id)
                     && (meta.creator_account_id.is_none()
                         || meta.creator_account_id == self.account_id)))
+    }
+
+    /// Check rollout headers concurrently and keep matching threads in catalog order.
+    pub async fn filter_threads(
+        &self,
+        codex_home: &Path,
+        threads: Vec<StoredThread>,
+    ) -> Vec<StoredThread> {
+        let page_thread_ids: Vec<_> = threads.iter().map(|thread| thread.thread_id).collect();
+        let original_paths = OnceCell::new();
+        let checks = threads.into_iter().map(|thread| async {
+            self.includes(
+                codex_home,
+                thread.thread_id,
+                thread.rollout_path.as_deref(),
+                &page_thread_ids,
+                &original_paths,
+            )
+            .await
+            .then_some(thread)
+        });
+        futures::stream::iter(checks)
+            .buffered(CONCURRENT_HEADER_READS)
+            .filter_map(std::future::ready)
+            .collect()
+            .await
     }
 }
