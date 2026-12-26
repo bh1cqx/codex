@@ -2696,9 +2696,14 @@ function foldIndexedPart(part) {
   return (newerLowercase.get(part) ?? part).toUpperCase();
 }
 
+const specialIndexedCase = new RegExp(
+  `[ı${[...newerLowercase.keys()].join("")}\\u{10d50}-\\u{10d65}\\u{16ea0}-\\u{16eb8}]`, "u",
+);
+
 export function foldIndexedText(text) {
   if (!/[a-z]|[^\x00-\x7f]/.test(text)) return text;
-  // An older browser can classify a character in the newer case tables as unassigned.
+  // Only dotless i and the newer case mappings need per-character handling.
+  if (!specialIndexedCase.test(text)) return text.toLowerCase().toUpperCase();
   return text.replace(/[\x00-\x7f]+|[\p{Cased}\p{Unassigned}]/gu, foldIndexedPart);
 }
 
