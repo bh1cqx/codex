@@ -787,6 +787,16 @@ impl StaticAsset {
     }
 }
 
+// The HTML parser reaches the asset tags after the inline boot script.
+static HTML_PRELOADS: LazyLock<HeaderValue> = LazyLock::new(|| {
+    let urls = &ASSET_MANIFEST.urls;
+    HeaderValue::from_str(&format!(
+        "<{}>; rel=preload; as=style, <{}>; rel=preload; as=script; crossorigin=anonymous",
+        urls["/style.css"], urls["/app.js"]
+    ))
+    .expect("bundled asset URLs are valid header values")
+});
+
 static HTML_ASSETS: LazyLock<[StaticAsset; 4]> = LazyLock::new(|| {
     // Let the browser fetch the entry's static dependencies while it downloads app.js.
     let preloads = JS_DIGESTS
@@ -1034,6 +1044,11 @@ async fn static_asset(uri: http::Uri, headers: HeaderMap) -> Response {
             response,
         )
             .into_response();
+    }
+    if path == "/" {
+        response
+            .headers_mut()
+            .insert(header::LINK, HTML_PRELOADS.clone());
     }
     let coding = match encoding {
         AssetEncoding::Brotli => Some("br"),
