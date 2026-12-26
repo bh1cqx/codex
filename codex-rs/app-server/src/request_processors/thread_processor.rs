@@ -1443,7 +1443,7 @@ impl ThreadRequestProcessor {
                             id,
                             Some(&codex_rollout::plain_rollout_path(&path)),
                             &[id],
-                            &mut None,
+                            &Default::default(),
                         )
                         .await
                 }
@@ -7524,50 +7524,36 @@ impl ThreadRequestProcessor {
                 .await
                 .map_err(thread_store_list_error)?;
 
-            let page_thread_ids: Vec<_> = page.items.iter().map(|item| item.thread_id).collect();
-            let mut original_paths = None;
-            let mut filtered = Vec::with_capacity(page.items.len());
-            for it in page.items {
-                if excluded_thread_ids.contains(&it.thread_id)
-                    || source_kind_filter
-                        .as_ref()
-                        .is_some_and(|filter| !source_kind_matches(&it.source, filter))
-                {
-                    continue;
-                }
-                if let Some(account) = account
-                    && !account
-                        .includes(
-                            &self.config.codex_home,
-                            it.thread_id,
-                            it.rollout_path.as_deref(),
-                            &page_thread_ids,
-                            &mut original_paths,
-                        )
-                        .await
-                {
-                    continue;
-                }
-                let provider = if it.model_provider.is_empty() {
-                    &self.config.model_provider_id
-                } else {
-                    &it.model_provider
-                };
-                if (requested_providers.is_empty() || requested_providers.contains(provider))
-                    && git_branch.as_deref().is_none_or(|branch| {
-                        it.git_info.as_ref().and_then(|git| git.branch.as_deref()) == Some(branch)
-                    })
-                    && cwd_filters.as_ref().is_none_or(|expected_cwds| {
-                        codex_rollout::matches_cwd_filters(&it.cwd, expected_cwds)
-                    })
-                {
-                    filtered.push(it);
-                    if filtered.len() >= remaining {
-                        break;
-                    }
-                }
+            let mut filtered: Vec<_> = page
+                .items
+                .into_iter()
+                .filter(|it| {
+                    let provider = if it.model_provider.is_empty() {
+                        &self.config.model_provider_id
+                    } else {
+                        &it.model_provider
+                    };
+                    !excluded_thread_ids.contains(&it.thread_id)
+                        && source_kind_filter
+                            .as_ref()
+                            .is_none_or(|filter| source_kind_matches(&it.source, filter))
+                        && (requested_providers.is_empty()
+                            || requested_providers.contains(provider))
+                        && git_branch.as_deref().is_none_or(|branch| {
+                            it.git_info.as_ref().and_then(|git| git.branch.as_deref())
+                                == Some(branch)
+                        })
+                        && cwd_filters.as_ref().is_none_or(|expected_cwds| {
+                            codex_rollout::matches_cwd_filters(&it.cwd, expected_cwds)
+                        })
+                })
+                .collect();
+            if let Some(account) = account {
+                filtered = account
+                    .filter_threads(&self.config.codex_home, filtered)
+                    .await;
             }
-            items.extend(filtered);
+            items.extend(filtered.into_iter().take(remaining));
             remaining = requested_page_size.saturating_sub(items.len());
 
             next_cursor = page.next_cursor;
