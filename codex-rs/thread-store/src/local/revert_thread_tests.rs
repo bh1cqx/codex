@@ -14,6 +14,7 @@ use pretty_assertions::assert_eq;
 use tempfile::TempDir;
 
 use super::super::LocalThreadStore;
+use super::super::read_thread::stored_thread_from_state_metadata;
 use super::super::test_support::test_config;
 use crate::AppendThreadItemsParams;
 use crate::ArchiveThreadParams;
@@ -149,7 +150,7 @@ async fn revert_keeps_thread_id_and_hides_suffix_across_repeated_reverts() {
                     thread_id,
                     Some(&first_replacement_path),
                     &[thread_id],
-                    /*original_paths*/ &mut None,
+                    /*original_paths*/ &Default::default(),
                 )
                 .await,
             expected
@@ -312,7 +313,7 @@ async fn revert_preserves_legacy_scope_and_resolved_multi_agent_version() {
                         thread_id,
                         Some(&path),
                         &[thread_id],
-                        /*original_paths*/ &mut None,
+                        /*original_paths*/ &Default::default(),
                     )
                     .await
             );
@@ -321,29 +322,27 @@ async fn revert_preserves_legacy_scope_and_resolved_multi_agent_version() {
             .archive_thread(ArchiveThreadParams { thread_id })
             .await
             .expect("archive reverted legacy thread");
-        let path = state_db
+        let metadata = state_db
             .get_thread(thread_id)
             .await
             .expect("read archived metadata")
-            .expect("archived thread")
-            .rollout_path;
-        archived_threads.push((thread_id, path));
+            .expect("archived thread");
+        archived_threads.push(stored_thread_from_state_metadata(&store, metadata, None));
     }
-    let page_thread_ids: Vec<_> = archived_threads.iter().map(|(id, _)| *id).collect();
-    let mut original_paths = None;
-    for (thread_id, path) in archived_threads {
-        assert!(
-            other_account
-                .includes(
-                    home.path(),
-                    thread_id,
-                    Some(&path),
-                    &page_thread_ids,
-                    &mut original_paths,
-                )
-                .await
-        );
-    }
+    let expected: Vec<_> = archived_threads
+        .iter()
+        .map(|thread| thread.thread_id)
+        .collect();
+    let visible = other_account
+        .filter_threads(home.path(), archived_threads)
+        .await;
+    assert_eq!(
+        visible
+            .into_iter()
+            .map(|thread| thread.thread_id)
+            .collect::<Vec<_>>(),
+        expected
+    );
 }
 
 async fn rollout_paths_for_thread(
