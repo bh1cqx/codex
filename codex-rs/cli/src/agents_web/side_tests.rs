@@ -835,6 +835,69 @@ async fn pipelined_side_previews_match_their_replies_and_continuations() -> anyh
 }
 
 #[tokio::test]
+async fn preview_deadlines_cover_blocked_writes_and_preserve_received_labels() -> anyhow::Result<()>
+{
+    use tokio_tungstenite::tungstenite::protocol::Role;
+    let blocked_send = async {
+        let (client, _server) = UnixStream::pair()?;
+        client.writable().await?;
+        loop {
+            match client.try_write(&[0; 8192]) {
+                Ok(_) => (),
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => break,
+                Err(e) => return Err(e.into()),
+            }
+        }
+        let socket = WebSocketStream::from_raw_socket(client, Role::Client, None).await;
+        let mut peer = DaemonRpc {
+            socket,
+            id: 0,
+            account_lookup: Default::default(),
+        };
+        let mut label = String::new();
+        fill_prompt_previews(&mut peer, std::iter::once((ThreadId::new(), &mut label))).await;
+        assert!(label.is_empty());
+        anyhow::Ok(())
+    };
+    let missing_reply = async {
+        let (client, server) = UnixStream::pair()?;
+        let (socket, mut server) = tokio::join!(
+            WebSocketStream::from_raw_socket(client, Role::Client, None),
+            WebSocketStream::from_raw_socket(server, Role::Server, None)
+        );
+        let mut peer = DaemonRpc {
+            socket,
+            id: 0,
+            account_lookup: Default::default(),
+        };
+        let mut labels: [String; 2] = Default::default();
+        let read = fill_prompt_previews(&mut peer, labels.iter_mut().map(|s| (ThreadId::new(), s)));
+        let respond = async {
+            let first: Value = serde_json::from_str(
+                &server
+                    .next()
+                    .await
+                    .context("missing preview")??
+                    .into_text()?,
+            )?;
+            let _second = server.next().await.context("missing preview")??;
+            let reply = json!({"id":first["id"],"result":{"data":[{"item":{"type":"userMessage","content":[{"type":"text","text":"Received"}]}}]}});
+            server.send(DaemonMessage::text(reply.to_string())).await?;
+            anyhow::Ok(())
+        };
+        let (_, sent) = tokio::join!(read, respond);
+        sent?;
+        assert_eq!(labels, ["Received", ""]);
+        anyhow::Ok(())
+    };
+    tokio::time::timeout(Duration::from_secs(40), async {
+        tokio::try_join!(blocked_send, missing_reply)
+    })
+    .await??;
+    Ok(())
+}
+
+#[tokio::test]
 async fn side_recent_ranks_verified_children_and_skips_empty_legacy_parents() -> anyhow::Result<()>
 {
     let dir = tempfile::tempdir()?;
