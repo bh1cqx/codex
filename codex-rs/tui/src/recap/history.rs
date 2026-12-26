@@ -196,18 +196,8 @@ pub(super) async fn collect(
             return None;
         }
         let rollout = rollout_id_from_path(&path)?;
-        // Resolve legacy reverts together, then give each visibility check only its
-        // own original path. No worker holds the shared cache across a file read.
-        let mut original = if rollout != id && !header.account_scoped {
-            let paths = originals
-                .get_or_init(|| codex_rollout::find_rollout_paths_by_rollout_ids(home, ids))
-                .await;
-            Some(HashMap::from([(id, paths.get(&id)?.clone())]))
-        } else {
-            None
-        };
         if !account
-            .includes(home, id, Some(&path), &[id], &mut original)
+            .includes(home, id, Some(&path), ids, originals)
             .await
         {
             return None;

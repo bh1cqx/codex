@@ -211,7 +211,7 @@ impl ThreadRequestProcessor {
                             id,
                             row.rollout_path.as_deref(),
                             &[id],
-                            &mut None,
+                            &Default::default(),
                         )
                         .await
                 {

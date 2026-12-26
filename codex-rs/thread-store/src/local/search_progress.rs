@@ -14,6 +14,7 @@ use codex_rollout::RolloutSnippetMatcher;
 use codex_rollout::state_db::list_threads_db_with_window;
 use std::collections::HashMap;
 use std::collections::HashSet;
+use tokio::sync::OnceCell;
 use tokio::sync::mpsc;
 
 const PROGRESS_RESULT_LIMIT: usize = 8;
@@ -102,14 +103,13 @@ impl SearchProgressContext<'_, '_> {
                 .into_iter()
                 .filter_map(|item| item.thread_id.map(|id| (id, item)))
                 .collect::<HashMap<_, _>>();
-            let mut originals = None;
+            let originals = OnceCell::new();
             for (id, path) in hits {
                 let Some(item) = items.remove(&id) else {
                     continue;
                 };
                 if rollout_search_path(&item.path) != path
-                    || !eligible_search_item(self.store, self.params, &item, &ids, &mut originals)
-                        .await
+                    || !eligible_search_item(self.store, self.params, &item, &ids, &originals).await
                 {
                     continue;
                 }
