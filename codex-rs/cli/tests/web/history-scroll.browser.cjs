@@ -520,6 +520,16 @@ async function verify(browser, width) {
         await latest.getByText("3 new messages", { exact: true }).waitFor();
         assert.equal(await page.evaluate(() => window.laterReads), 0);
         assert(Math.abs((await anchor.boundingBox()).y - after) <= 1);
+        for (const itemId of ["late-text", "early-text"])
+          notify("item/started", { item: { id: itemId, type: "agentMessage", phase: "commentary", text: "" } });
+        for (const itemId of ["early-text", "late-text"])
+          notify("item/agentMessage/delta", { itemId, delta: itemId });
+        await latest.getByText("5 new messages", { exact: true }).waitFor();
+        await page.locator('[data-item-id="late-text"]').evaluate((row) => {
+          const history = document.getElementById("history");
+          history.scrollTop += row.getBoundingClientRect().bottom - history.getBoundingClientRect().bottom + 2;
+        });
+        await latest.getByText("1 new message", { exact: true }).waitFor();
       }
       await toggle(latest);
       await expectBottom(page, "Latest resumes following");
