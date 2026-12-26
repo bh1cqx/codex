@@ -51,7 +51,7 @@ function host(catalogIds = ids, loaded = []) {
     setPinned(id, value) {
       if (value) pins.add(id);
       else pins.delete(id);
-      notify("thread/section/changed", { threadId: id, sectionId: value ? "__CODEX_PINNED_SECTION_ID__" : null });
+      notify("thread/section/changed", { threadId: id, sectionId: value ? "01984de2-8f74-7c91-a3b2-5c5e937cf318" : null });
     },
     delayTmuxList() {
       let release;
