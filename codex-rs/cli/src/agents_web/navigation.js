@@ -4318,8 +4318,9 @@ export function installResourceMonitor(button, showDetails, processDemandChanged
   let last = null,
     visible = false,
     mountKey,
-    miniCards = [],
-    cards = [],
+    mounts = [],
+    miniCards,
+    cards,
     interval = 3000,
     samples = [],
     clearSample, placeSample;
@@ -4350,16 +4351,17 @@ export function installResourceMonitor(button, showDetails, processDemandChanged
     );
   }
   function updateDetail(reset = false) {
+    cards ??= build(grid, false, mounts);
     updateTime();
     for (const card of cards) card.update(samples, interval, reset);
   }
   function update(data, enabled = true, preferredMounts) {
     const has = Array.isArray(data?.samples) && data.samples.length > 0;
     const requested = preferredMounts ?? data?.selectedMounts ?? [];
-    const mounts = Array.isArray(requested)
+    const nextMounts = Array.isArray(requested)
       ? [...new Set(requested.filter((m) => typeof m === "string"))]
       : [];
-    const key = JSON.stringify(mounts);
+    const key = JSON.stringify(nextMounts);
     if (
       last === data &&
       visible === Boolean(enabled && has) &&
@@ -4372,8 +4374,8 @@ export function installResourceMonitor(button, showDetails, processDemandChanged
     if (key !== mountKey) {
       clearSample = placeSample = undefined;
       mountKey = key;
-      miniCards = build(mini, true, mounts);
-      cards = build(grid, false, mounts);
+      mounts = nextMounts;
+      miniCards = cards = undefined;
     }
     interval =
       Number.isFinite(data?.intervalMs) && data.intervalMs > 0
@@ -4389,6 +4391,7 @@ export function installResourceMonitor(button, showDetails, processDemandChanged
         (i === 0 || s.atMs > ordered[i - 1].atMs),
     );
     if (visible) {
+      miniCards ??= build(mini, true, mounts);
       const recent = samples.filter(
         (sample) => sample.atMs >= end - resourceMinute,
       );
