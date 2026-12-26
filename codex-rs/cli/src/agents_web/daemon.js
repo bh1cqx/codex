@@ -8626,21 +8626,18 @@ export function createAgentClient({
         if (!operation.current() || !operation.opened || state.selectedId !== requested)
           throw new Error("Session selection changed.");
       } else if (restoring) {
-        const saved = requested && sideLinkOpenSupported && !savedDuringDrain() && requested !== state.temporarySideId
-          ? request("web/catalog/linkedSide", { threadId: parent, sideThreadId: requested, forOpen: true })
+        const lookup = requested && sideLinkOpenSupported && !savedDuringDrain() && requested !== state.temporarySideId;
+        const saved = lookup
+          ? await request("web/catalog/linkedSide", { threadId: parent, sideThreadId: requested, forOpen: true })
               .then(({ side }) => side?.id === requested && side.attachedToThreadId === parent ? side : null, () => null)
           : null;
-        const listed = saved && recentSideById.get(requested)?.parentId === parent && catalogSessionById(parent);
         let thread, resumed = false;
+        ensureCurrent();
         try {
-          // A catalog link can reuse its verified, already-loaded parent without taking its writer.
-          const parentView = listed && ["idle", "active"].includes(listed.status?.type)
-            ? (await saved)?.parentThread : null;
-          ensureCurrent();
+          const parentView = saved?.parentThread;
           if (parentView?.id === parent && activeOriginSession(parentView) &&
               ["idle", "active"].includes(parentView.status?.type) && typeof parentView.canAcceptDirectInput === "boolean") {
             thread = parentView;
-            side = attached;
           } else {
             ({ thread } = await request("thread/resume", { threadId: parent, excludeTurns: true }));
             resumed = true;
@@ -8649,12 +8646,10 @@ export function createAgentClient({
           const draining = serverDraining(error) && savedDuringDrain();
           if (!draining && (!saved || error.message !== `thread ${parent} already has an active writer`))
             throw error;
-          const confirmed = await saved;
           ensureCurrent();
-          if (!draining && !confirmed) throw error;
           state.mainThread = null;
-          side = confirmed ? attached : await verifySavedSide();
-          thread = confirmed?.parentThread ?? (await readThread(parent)).thread;
+          side = saved ? attached : await verifySavedSide();
+          thread = saved?.parentThread ?? (await readThread(parent)).thread;
           thread = { ...thread, canAcceptDirectInput: false };
         }
         if (!current() || generation !== selection) {
@@ -8678,11 +8673,7 @@ export function createAgentClient({
           throw new Error(state.sessionUnavailable);
         }
         state.mainThread = thread;
-        if (resumed && saved) {
-          const verified = await saved;
-          ensureCurrent();
-          if (verified) side = attached;
-        }
+        if (saved) side = attached;
       }
       if (warm) side = attached;
       if (!side && !restoring && requested && frozenReceipt &&
