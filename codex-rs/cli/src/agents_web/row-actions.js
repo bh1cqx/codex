@@ -13,25 +13,22 @@ export function installSessionSelection(list, { onChange = () => {}, refreshGrou
   const index = new Map();
   const groups = new Map();
   // Filtering removes rows and collapsed groups hide their entries. Offscreen rows still count.
-  const eligible = (row) =>
-    !row.disabled &&
-    !row.hidden &&
-    !row.closest(".session-entry")?.matches("[hidden], [inert]");
+  const eligible = (row, entry) => !row.disabled && !row.hidden && !entry.hidden && !entry.inert;
   function visibleRow(id) {
-    const row = index.get(id)?.row;
-    return row &&
-      row.dataset.threadId === id &&
-      list.contains(row) &&
-      eligible(row)
+    const item = index.get(id);
+    if (!item) return null;
+    const { row, entry } = item;
+    return row.dataset.threadId === id &&
+      list.contains(entry) && entry.contains(row) && eligible(row, entry)
       ? row
       : null;
   }
 
-  function paint(row, pressed) {
+  function paint(row, entry, pressed) {
     if (row.getAttribute("aria-pressed") !== String(pressed))
       row.setAttribute("aria-pressed", String(pressed));
     row.toggleAttribute("data-selected", pressed);
-    row.closest(".session-entry")?.toggleAttribute("data-selected", pressed);
+    entry.toggleAttribute("data-selected", pressed);
   }
 
   function paintGroup({ label, expanded, members, count }) {
@@ -129,9 +126,9 @@ export function installSessionSelection(list, { onChange = () => {}, refreshGrou
       const row = entry.querySelector("button.session-row[data-thread-id]");
       if (!row) continue;
       const id = row.dataset.threadId;
-      const enabled = eligible(row);
+      const enabled = eligible(row, entry);
       if (enabled) {
-        index.set(id, { row, position: visibleIds.length, group });
+        index.set(id, { row, entry, position: visibleIds.length, group });
         visibleIds.push(id);
         if (selected.has(id)) retained.add(id);
         if (group) {
@@ -139,7 +136,7 @@ export function installSessionSelection(list, { onChange = () => {}, refreshGrou
           if (selected.has(id)) group.count++;
         }
       }
-      paint(row, enabled && selected.has(id));
+      paint(row, entry, enabled && selected.has(id));
     }
     selected = retained;
     if (!index.has(anchor)) anchor = null;
@@ -155,8 +152,8 @@ export function installSessionSelection(list, { onChange = () => {}, refreshGrou
     const next = new Set(ordered);
     const touched = new Set();
     function changedRow(id, pressed) {
-      const { row, group } = index.get(id);
-      paint(row, pressed);
+      const { row, entry, group } = index.get(id);
+      paint(row, entry, pressed);
       if (group) {
         group.count += pressed ? 1 : -1;
         touched.add(group);
