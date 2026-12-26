@@ -294,9 +294,14 @@ async function verify(browser, phone, mode) {
       assert.equal(await p.locator("#thread-status .pill").innerText(), "Saved");
       assert(await p.locator("#turn-status").isHidden());
       assert(await p.locator("#stop").isHidden());
-      assert(await p.locator("#message").isDisabled());
-      assert.equal(await p.locator("#message").inputValue(), "Unsent reply");
-      assert.match(await p.locator("#composer-status").textContent(), /Retrying automatically/);
+      const draft = p.locator("#message"), send = p.locator("#send");
+      assert(await draft.isEditable());
+      assert.equal(await draft.inputValue(), "Unsent reply");
+      assert.match(await p.locator("#composer-status").textContent(), /You can draft/);
+      await draft.fill("Revised while waiting");
+      assert(await send.isDisabled());
+      await draft.press("Control+Enter");
+      assert.equal(await draft.inputValue(), "Revised while waiting");
       assert(await p.locator("#notice").isVisible());
       turns[0].status = "completed";
       visited = true;
@@ -307,7 +312,8 @@ async function verify(browser, phone, mode) {
         return item && Math.abs(item.getBoundingClientRect().top - h.getBoundingClientRect().top - y) <= 2;
       }, { key: `answer-${tid}`, y: before });
       assert(await p.locator("#message").isEnabled());
-      assert.equal(await p.locator("#message").inputValue(), "Unsent reply");
+      assert.equal(await draft.inputValue(), "Revised while waiting");
+      assert(await send.isEnabled());
       assert(await p.locator("#notice").isHidden());
       assert(!calls.some(({ method }) => ["turn/start", "turn/steer", "thread/queue/add"].includes(method)));
       assert.equal(await saved.count(), 0);
