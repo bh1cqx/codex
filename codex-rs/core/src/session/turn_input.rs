@@ -45,6 +45,7 @@ use codex_protocol::error::Result as CodexResult;
 use codex_protocol::models::ResponseItem;
 use codex_protocol::protocol::AdditionalContextEntry;
 use codex_protocol::protocol::AdditionalContextKind;
+use codex_protocol::protocol::EventMsg;
 use codex_protocol::protocol::NonSteerableTurnKind;
 use codex_protocol::protocol::SessionSource;
 use codex_protocol::protocol::SubAgentSource;
@@ -729,7 +730,13 @@ async fn start_if_idle(
     let idle_admission = turn_extension_init
         .as_ref()
         .and_then(codex_extension_api::ExtensionDataInit::get::<DaybreakTurnAdmission>);
-    if idle_admission.is_some() {
+    let interrupted =
+        turn_extension_init.as_ref().and_then(
+            codex_extension_api::ExtensionDataInit::get::<
+                super::daemon_recovery::InterruptedTurnToClose,
+            >,
+        );
+    if idle_admission.is_some() || interrupted.is_some() {
         turn_extension_init = None;
     }
     let input_metadata =
@@ -856,6 +863,18 @@ async fn start_if_idle(
             return Err(error);
         }
     };
+    if let Some(previous) = interrupted
+        && !session
+            .persist_rollout_items(
+                &[codex_history::RolloutItem::EventMsg(EventMsg::TurnAborted(
+                    previous.0.clone(),
+                ))],
+            )
+            .await
+    {
+        session.clear_inactive_turn(&turn_state).await;
+        return Err(std::io::Error::other("failed to close interrupted turn history").into());
+    }
     // Only recovery reuses a turn ID. ContinueIfIdle starts a fresh chain.
     if recovering {
         turn_context.turn_metadata_state.sampling.mark_unknown();

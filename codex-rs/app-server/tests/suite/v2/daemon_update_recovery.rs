@@ -1078,6 +1078,106 @@ async fn a_queued_thread_recovers_while_another_loads_configuration() -> Result<
 
 #[cfg(unix)]
 #[tokio::test]
+async fn another_restart_keeps_a_continuation_still_loading_its_project() -> Result<()> {
+    use std::io::Write;
+
+    let home = TempDir::new()?;
+    let project = TempDir::new()?;
+    let (_hold, gate) = oneshot::channel();
+    let (mock, _) = start_streaming_sse_server(vec![
+        vec![stream_chunk(Some(gate), "Pending reply")?],
+        vec![stream_chunk(None, "Resumed reply")?],
+    ])
+    .await;
+    create_config_toml(home.path(), mock.uri(), "never")?;
+    let socket = home.path().join("control/server.sock");
+    let mut first = spawn_server(home.path(), &socket)?;
+    let mut client = connect_default_daemon_client(&socket).await?;
+    let tid = start_thread(&mut client, 2, json!({"cwd":project.path()}))
+        .await?
+        .thread
+        .id;
+    start_turn(&mut client, 3, &tid).await?;
+    wait_for_requests(&mock, 1).await?;
+    request_restart(&first, &socket).await?;
+    wait_success(&mut first).await?;
+    drop(client);
+
+    let file = daemon_recovery_file_path(home.path());
+    let mut saved = daemon_recovery::read_snapshot(&file)?;
+    let original = saved
+        .interrupted
+        .get(&tid)
+        .context("original turn")?
+        .clone();
+    saved.loaded.remove(&tid);
+    saved.owner_checked.insert(tid.clone());
+    daemon_recovery::write_snapshot(&file, &saved)?;
+    let catalog = project.path().join("catalog");
+    std::fs::create_dir(project.path().join(".git"))?;
+    std::fs::create_dir(project.path().join(".codex"))?;
+    std::fs::write(
+        project.path().join(".codex/config.toml"),
+        format!("model_catalog_json = {}\n", json!(catalog)),
+    )?;
+    writeln!(
+        std::fs::OpenOptions::new()
+            .append(true)
+            .open(home.path().join("config.toml"))?,
+        "\n[projects.{}]\ntrust_level = \"trusted\"",
+        json!(project.path())
+    )?;
+    assert!(StdCommand::new("mkfifo").arg(&catalog).status()?.success());
+    let mut middle = spawn_server(home.path(), &socket)?;
+    let writer = timeout(DEFAULT_READ_TIMEOUT, async {
+        loop {
+            if let Ok(pipe) = tokio::net::unix::pipe::OpenOptions::new().open_sender(&catalog) {
+                return pipe;
+            }
+            sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await?
+    .into_blocking_fd()?;
+    request_restart(&middle, &socket).await?;
+    let mut client = connect_default_daemon_client(&socket).await?;
+    timeout(DEFAULT_READ_TIMEOUT, async {
+        loop {
+            if request(
+                &mut client,
+                2,
+                "thread/resume",
+                json!({"threadId": "no-such-thread"}),
+            )
+            .await
+            .is_err_and(|e| e.to_string().contains("Server is draining"))
+            {
+                break;
+            }
+            sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await?;
+    drop(client);
+    std::fs::remove_file(&catalog)?;
+    let models = serde_json::to_vec(&codex_models_manager::bundled_models_response()?)?;
+    std::fs::write(&catalog, &models)?;
+    std::fs::File::from(writer).write_all(&models)?;
+    wait_success(&mut middle).await?;
+    let saved = daemon_recovery::read_snapshot(&file)?;
+    assert_eq!(saved.interrupted.get(&tid), Some(&original));
+    assert!(saved.owner_checked.contains(&tid));
+    assert!(!saved.loaded.contains(&tid));
+    let mut last = spawn_server(home.path(), &socket)?;
+    wait_for_requests(&mock, 2).await?;
+    request_shutdown(&last, &socket).await?;
+    wait_success(&mut last).await?;
+    assert_eq!(mock.requests().await.len(), 2);
+    Ok(())
+}
+
+#[cfg(unix)]
+#[tokio::test]
 async fn managed_restart_continues_work_before_loading_idle_history() -> Result<()> {
     use std::io::Write;
 

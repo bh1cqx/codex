@@ -20,6 +20,7 @@ use tracing::warn;
 pub(super) struct SavedDaemonTurn {
     turn: InterruptedTurn,
     owner_checked: bool,
+    awaiting_admission: bool,
 }
 
 impl ThreadRequestProcessor {
@@ -38,9 +39,21 @@ impl ThreadRequestProcessor {
                     SavedDaemonTurn {
                         turn,
                         owner_checked,
+                        awaiting_admission: true,
                     },
                 );
             }
+        }
+    }
+
+    pub(crate) fn admit_saved_daemon_turn(&self, id: ThreadId) {
+        if let Some(saved) = self
+            .pending_daemon_turns
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get_mut(&id)
+        {
+            saved.awaiting_admission = false;
         }
     }
 
@@ -61,12 +74,19 @@ impl ThreadRequestProcessor {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .remove(&id);
-        if let Some(saved) = saved {
+        if let Some(mut saved) = saved {
             // Apply the same queue-owner check when a reconnect wins cold resume.
-            if !(saved.owner_checked || self.has_drain_queue(id).await)
-                || self.can_recover_queued_thread(id, false).await
+            if (!(saved.owner_checked || self.has_drain_queue(id).await)
+                || self.can_recover_queued_thread(id, false).await)
+                && self.continue_daemon_turn(id, &saved.turn).await
+                    == Some(codex_core::NotSubmittedReason::ServerDraining)
             {
-                self.continue_daemon_turn(&id.to_string(), saved.turn).await;
+                saved.awaiting_admission = true;
+                self.pending_daemon_turns
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .insert(id, saved);
+                return;
             }
             thread
                 .thread_extension_data()
@@ -311,6 +331,26 @@ impl ThreadRequestProcessor {
                         },
                     );
                 }
+            }
+        }
+        if initial {
+            let pending = self
+                .pending_daemon_turns
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            // A second drain can close admission before the startup restore reaches every turn.
+            for (id, saved) in pending.iter().filter(|(_, saved)| saved.awaiting_admission) {
+                let id = id.to_string();
+                if saved.owner_checked {
+                    snapshot.loaded.remove(&id);
+                    snapshot.owner_checked.insert(id.clone());
+                } else {
+                    snapshot.loaded.insert(id.clone());
+                }
+                snapshot
+                    .interrupted
+                    .entry(id)
+                    .or_insert_with(|| saved.turn.clone());
             }
         }
         (snapshot, retry)
