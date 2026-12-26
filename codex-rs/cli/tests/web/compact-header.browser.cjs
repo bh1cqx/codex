@@ -364,8 +364,12 @@ async function catalogHeader(browser) {
     hasTouch: true,
   });
   try {
-    let socket;
-    await fixture([id], ({ peer }) => {
+    let socket, offline = false;
+    await fixture([id], ({ peer, method }) => {
+      if (offline && method === "initialize") {
+        peer.close({ code: 1001, reason: "Test disconnected" });
+        return true;
+      }
       socket = peer;
       return false;
     })(page);
@@ -434,6 +438,7 @@ async function catalogHeader(browser) {
       await page.locator(`${dialog}[open]`).waitFor();
       await page.keyboard.press("Escape");
     }
+    offline = true;
     await socket.close();
     await page.getByText("Reconnecting", { exact: true }).waitFor();
     assert(await label.evaluate(readable), "Reconnecting remains fully readable");
