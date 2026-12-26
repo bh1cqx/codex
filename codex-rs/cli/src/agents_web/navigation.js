@@ -2035,11 +2035,12 @@ export function installRowMenu(
     setExpanded(row, true);
     const count = selection?.count ?? 1;
     const summary = count > 1 ? `${count} selected` : "";
+    const name = (!summary && clippedTitle?.(row)) || "";
     menu.setAttribute(
       "aria-label",
       summary
         ? `Actions for ${summary} sessions`
-        : more.getAttribute("aria-label"),
+        : name ? `Actions for ${name}` : more.getAttribute("aria-label"),
     );
     if (tmuxGroup && (!connected() || !desktopViewport.matches)) {
       const hadFocus = tmuxGroup.contains(document.activeElement);
@@ -2048,7 +2049,6 @@ export function installRowMenu(
       if (hadFocus)
         menu.querySelector(menuChoices)?.focus({ preventScroll: true });
     }
-    const name = (!summary && clippedTitle?.(row)) || "";
     if (titleCaption.textContent !== name) {
       titleCaption.textContent = name;
       if (name) menu.prepend(titleCaption);
