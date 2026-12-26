@@ -668,8 +668,15 @@ async fn browser_assets_report_the_same_revision_in_each_window() -> anyhow::Res
     assert_eq!(revision.len(), 64);
     assert!(revision.bytes().all(|byte| byte.is_ascii_hexdigit()));
     let meta = format!(r#"name="codex-web-revision" content="{revision}""#);
+    let urls = &ASSET_MANIFEST.urls;
+    let hints = format!(
+        "<{}>; rel=preload; as=style, <{}>; rel=preload; as=script; crossorigin=anonymous",
+        urls["/style.css"], urls["/app.js"]
+    );
+    assert!(!css.headers().contains_key(header::LINK));
     for location in ["/", "/?view=session", "/?view=diff", "/?view=file"] {
         let response = static_asset(location.parse()?, HeaderMap::new()).await;
+        assert_eq!(response.headers()[header::LINK], hints.as_str());
         let bytes = axum::body::to_bytes(response.into_body(), 1 << 20).await?;
         let html = std::str::from_utf8(&bytes)?;
         assert!(html.contains(&meta));
