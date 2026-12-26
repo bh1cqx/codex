@@ -66,21 +66,25 @@ impl<'a> RolloutSnippetMatcher<'a> {
         path: &Path,
         format: impl Fn(&str, std::ops::Range<usize>) -> Option<T> + Send + 'static,
     ) -> io::Result<Option<T>> {
-        let lines = compression::open_rollout_line_reader(path).await?;
+        let scan = compression::open_scan(path, /*max_bytes*/ None).await?;
         // Share the regexes across file scans to reuse their scratch caches.
         let patterns = Arc::clone(self.compiled_patterns()?);
         let role = self.role;
-        lines
-            .find_map(move |line| {
-                let (json_search_term, search_term) = patterns.as_ref();
-                if !json_search_term.is_match(line) {
-                    return None;
+        scan.read_lines(move |lines| {
+            let (json_search_term, search_term) = patterns.as_ref();
+            for line in lines {
+                let line = line?;
+                if json_search_term.is_match(&line)
+                    && let Ok(rollout) = crate::parse_rollout_line(line.trim())
+                    && let Some(text) = conversation_text_from_item(&rollout.item, role)
+                    && let Some(matched) = search_term.find(&text)
+                    && let Some(value) = format(&text, matched.range())
+                {
+                    return Ok(Some(value));
                 }
-                let rollout = crate::parse_rollout_line(line.trim()).ok()?;
-                let text = conversation_text_from_item(&rollout.item, role)?;
-                let matched = search_term.find(&text)?;
-                format(&text, matched.range())
-            })
-            .await
+            }
+            Ok(None)
+        })
+        .await
     }
 }
