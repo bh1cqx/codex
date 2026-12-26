@@ -245,6 +245,38 @@ async function verify(browser, phone) {
     append(" | ---\r\nOne | Two");
     await page.locator(rich).getByRole("cell", { name: "Two" }).waitFor();
     assert.equal(await page.evaluate(() => window.newCodeBlocks), 0);
+    append("\r\n[Guide](https://example.org/guide) | Selected cell\r\n");
+    const table = page.locator(rich).getByRole("table");
+    await table.getByRole("cell", { name: "Selected cell" }).waitFor();
+    const guide = table.getByRole("link", { name: "Guide" });
+    await guide.focus();
+    await table.getByText("Selected cell").evaluate(cell => {
+      const range = document.createRange();
+      range.selectNodeContents(cell.firstChild);
+      getSelection().removeAllRanges();
+      getSelection().addRange(range);
+      window.streamedCells = 0;
+      const insert = HTMLTableRowElement.prototype.insertCell;
+      HTMLTableRowElement.prototype.insertCell = function (...args) {
+        window.streamedCells++;
+        return insert.apply(this, args);
+      };
+    });
+    append("Three | **Four**\r\n");
+    await table.getByRole("cell", { name: "Four" }).waitFor();
+    assert.equal(await page.evaluate(() => window.streamedCells), 2);
+    append("Five");
+    await page.locator(rich + " > p").getByText("Five", { exact: true }).waitFor();
+    append(" | Six");
+    await table.getByRole("cell", { name: "Six" }).waitFor();
+    assert.equal(await page.locator(rich + " > p").getByText("Five", { exact: true }).count(), 0);
+    append(" more\r");
+    append("\nAfter the table\n\n");
+    await table.getByRole("cell", { name: "Six more" }).waitFor();
+    await page.locator(rich + " > p").getByText("After the table", { exact: true }).waitFor();
+    assert.equal(await table.getByRole("row").count(), 5);
+    assert.equal(await page.evaluate(() => getSelection().toString()), "Selected cell");
+    assert(await guide.evaluate(link => link === document.activeElement));
     notify("item/completed", {
       item: { id: "reply", type: "agentMessage", text: "Final replacement." },
     });
