@@ -578,17 +578,22 @@ impl QueuedItemService {
     ) -> Result<StartIfIdleSubmission, QueueServiceError> {
         let thread_id = thread.startup_metadata().thread_id;
         let _dispatch_guard = self.dispatch_guard(thread_id).await;
-        let item = self
-            .list(thread_id)
-            .await?
-            .into_iter()
-            .find(|item| queued_item_id.as_ref().is_none_or(|id| item.id == *id))
-            .ok_or_else(|| ThreadStoreError::InvalidRequest {
-                message: queued_item_id.as_ref().map_or_else(
-                    || "queue is empty".to_string(),
-                    |id| format!("queued submission not found: {id}"),
-                ),
-            })?;
+        let record = match queued_item_id.as_deref() {
+            Some(id) => self.queue.get(thread_id, id).await?,
+            None => self
+                .queue
+                .list_page(thread_id, 0, 1)
+                .await?
+                .into_iter()
+                .next(),
+        }
+        .ok_or_else(|| ThreadStoreError::InvalidRequest {
+            message: queued_item_id.as_ref().map_or_else(
+                || "queue is empty".to_string(),
+                |id| format!("queued submission not found: {id}"),
+            ),
+        })?;
+        let item = QueuedItem::try_from(record)?;
         let queued_item_id = item.id.clone();
         if !matches!(item.input, TurnInput::UserInput { .. }) {
             return Err(QueueServiceError::InvalidInput);
