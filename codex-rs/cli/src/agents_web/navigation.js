@@ -3507,14 +3507,25 @@ export function installNavigator(options) {
       else if (!lookup.hidden && !drafts) lookup.click();
       return;
     }
-    let rows = fromQuery
-      ? [...list.querySelectorAll(queryResult)]
-      : (catalogKeyRows ??= [...list.querySelectorAll(catalogControls)]);
-    if (fromQuery && !rows.length) {
-      const query = event.target.value.trim();
-      if (!exactSessionId(query) && !pastedSessionLink(query))
-        rows = [...list.querySelectorAll(foldedGroups)];
+    const keyRows = () => catalogKeyRows ??= [...list.querySelectorAll(catalogControls)];
+    if (fromQuery) {
+      const last = event.key === "ArrowUp";
+      const endpoint = selector => last
+        ? keyRows().findLast(row => row.matches(selector))
+        : list.querySelector(selector);
+      let target = endpoint(queryResult);
+      if (!target) {
+        const query = catalogQuery.value.trim();
+        if (!exactSessionId(query) && !pastedSessionLink(query)) target = endpoint(foldedGroups);
+      }
+      if (target) {
+        event.preventDefault();
+        if (last) focusCatalogBoundary(list, target);
+        else target.focus();
+      }
+      return;
     }
+    const rows = keyRows();
     const index = rows.indexOf(document.activeElement);
     const last = rows.length - 1;
     if (last < 0) return;
@@ -3526,7 +3537,7 @@ export function installNavigator(options) {
       focusCatalogBoundary(list, rows[last]);
       return;
     }
-    if (index < 0 && !fromQuery) return;
+    if (index < 0) return;
     if (
       index === last &&
       ["ArrowDown", "PageDown"].includes(event.key) &&
@@ -3536,7 +3547,7 @@ export function installNavigator(options) {
       footer.focus();
       return;
     }
-    if (event.key === "End" || (fromQuery && step < 0)) {
+    if (event.key === "End") {
       event.preventDefault();
       focusCatalogBoundary(list, rows[last]);
       return;
