@@ -3,8 +3,10 @@ use super::DaemonRpc;
 use anyhow::Context;
 use anyhow::ensure;
 use codex_app_server_protocol::RequestId;
+use codex_app_server_protocol::SavedReplyPreview;
 use codex_app_server_protocol::ThreadLatestReplyResponse;
 use codex_app_server_protocol::ThreadLoadedListResponse;
+use codex_app_server_protocol::ThreadSavedMembershipResponse;
 use codex_app_server_protocol::ThreadSearchOccurrencesResponse;
 use codex_app_server_protocol::ThreadSearchRole;
 use codex_app_server_protocol::rpc::JSONRPCRequest;
@@ -175,22 +177,29 @@ async fn check_opening_membership(
     peer: &mut DaemonRpc,
     thread: ThreadId,
     narrow: &mut bool,
-) -> anyhow::Result<()> {
+    preview: bool,
+) -> anyhow::Result<Option<SavedReplyPreview>> {
     if *narrow {
         let method = "thread/savedMembership";
-        match peer.call(method, json!({"threadId":thread})).await {
+        let mut params = json!({"threadId":thread});
+        if preview {
+            params["includeLatestReply"] = true.into();
+        }
+        match peer.call(method, params).await {
             Ok(result) => {
+                let result: ThreadSavedMembershipResponse = serde_json::from_value(result)?;
                 ensure!(
-                    result["visible"] == true,
+                    result.visible,
                     "This session is not in the active account’s saved session list."
                 );
-                return Ok(());
+                return Ok(result.latest_reply);
             }
             Err(err) if super::method_unavailable(&err, method) => *narrow = false,
             Err(err) => return Err(err),
         }
     }
-    check_saved_membership(peer, thread, None, None).await
+    check_saved_membership(peer, thread, None, None).await?;
+    Ok(None)
 }
 
 pub(super) async fn saved_opening(
@@ -201,8 +210,19 @@ pub(super) async fn saved_opening(
     let mut peer =
         DaemonRpc::new_with_human_approval(socket, "codex_agents_web_catalog", false).await?;
     let mut narrow = peer.account_lookup == AccountLookup::Indexed;
-    check_opening_membership(&mut peer, thread, &mut narrow).await?;
-    let message = if preview {
+    let checked = match check_opening_membership(&mut peer, thread, &mut narrow, preview).await {
+        Err(error) if preview && error.is::<tokio::time::error::Elapsed>() => {
+            // A slow excerpt can be skipped once a fresh check confirms the session.
+            check_opening_membership(&mut peer, thread, &mut narrow, false).await?;
+            Some(SavedReplyPreview { message: None })
+        }
+        result => result?,
+    };
+    let message = if !preview {
+        None
+    } else if let Some(reply) = checked {
+        reply.message
+    } else {
         let message = tokio::time::timeout(
             std::time::Duration::from_secs(30),
             saved_reply(&mut peer, thread),
@@ -211,10 +231,8 @@ pub(super) async fn saved_opening(
         .ok()
         .and_then(Result::ok)
         .flatten();
-        check_opening_membership(&mut peer, thread, &mut narrow).await?;
+        check_opening_membership(&mut peer, thread, &mut narrow, false).await?;
         message
-    } else {
-        None
     };
     Ok(json!({"threadId":thread,"message":message}))
 }
@@ -644,7 +662,11 @@ mod tests {
                         Some("initialized") => continue,
                         Some("thread/savedMembership") => {
                             probes += 1;
-                            assert_eq!(request["params"], json!({"threadId":thread}));
+                            assert_eq!(request["params"]["threadId"], thread.to_string());
+                            assert_eq!(
+                                request["params"].get("includeLatestReply"),
+                                (!read).then_some(&Value::Bool(true))
+                            );
                             if old {
                                 json!({"error":{"code":-32601,"message":"unknown method"}})
                             } else {
@@ -679,6 +701,58 @@ mod tests {
             let error = saved_opening(&path, thread, true).await.unwrap_err();
             assert!(error.to_string().contains("account’s saved session list"));
         }
+        daemon.await??;
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn opening_uses_only_a_visible_checked_excerpt() -> anyhow::Result<()> {
+        use futures::SinkExt;
+        use futures::StreamExt;
+        use tokio_tungstenite::tungstenite::Message;
+
+        let thread = ThreadId::new();
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("opening.sock");
+        let listener = tokio::net::UnixListener::bind(&path)?;
+        let daemon = tokio::spawn(async move {
+            for (visible, text) in [
+                (true, Some("Saved reply")),
+                (true, None),
+                (false, Some("Hidden")),
+            ] {
+                let (stream, _) = listener.accept().await?;
+                let mut peer = tokio_tungstenite::accept_async(stream).await?;
+                while let Some(Ok(Message::Text(frame))) = peer.next().await {
+                    let req: Value = serde_json::from_str(&frame)?;
+                    let result = match req["method"].as_str() {
+                        Some("initialize") => json!({"userAgent":"codex/0.181.0"}),
+                        Some("initialized") => continue,
+                        Some("thread/savedMembership") => {
+                            assert_eq!(
+                                req["params"],
+                                json!({"threadId":thread,"includeLatestReply":true})
+                            );
+                            json!({"visible":visible,"latestReply":{"message":text}})
+                        }
+                        _ => panic!("unexpected opening call"),
+                    };
+                    peer.send(Message::text(
+                        json!({"id":req["id"],"result":result}).to_string(),
+                    ))
+                    .await?;
+                }
+            }
+            anyhow::Ok(())
+        });
+        for message in [Some("Saved reply"), None] {
+            assert_eq!(
+                saved_opening(&path, thread, true).await?,
+                json!({"threadId":thread,"message":message})
+            );
+        }
+        assert!(saved_opening(&path, thread, true).await.is_err());
         daemon.await??;
         Ok(())
     }
