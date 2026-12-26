@@ -579,20 +579,36 @@ async fn managed_shutdown_skips_nonpersistent_threads_and_tolerates_save_failure
     Ok(())
 }
 
+#[test_case::test_case(false; "ordinary shutdown")]
+#[test_case::test_case(true; "managed restart wakes a wait before the admitted resume finishes")]
 #[tokio::test]
-async fn managed_shutdown_preserves_admitted_resume() -> Result<()> {
+async fn managed_shutdown_preserves_admitted_resume(restart: bool) -> Result<()> {
+    use core_test_support::responses;
     let home = TempDir::new()?;
     let mock = wiremock::MockServer::start().await;
     let (mcp, control) =
         core_test_support::apps_test_server::AppsTestServer::mount_with_startup_control(&mock)
             .await?;
-    let release = control.hold_next_successful_initialize();
-    create_config_toml(home.path(), "http://127.0.0.1:1", "never")?;
+    responses::mount_response_handler(&mock, |req| {
+        let item = if req.function_call_output_text("held-sleep").is_some() {
+            responses::ev_assistant_message("done", "The wait finished.")
+        } else {
+            responses::ev_function_call_with_namespace(
+                "held-sleep",
+                "clock",
+                "sleep",
+                r#"{"duration_ms":60000}"#,
+            )
+        };
+        responses::sse_response(responses::sse(vec![item, responses::ev_completed("reply")]))
+    })
+    .await;
+    create_config_toml(home.path(), &mock.uri(), "never")?;
     let config = home.path().join("config.toml");
     std::fs::write(
         &config,
         format!(
-            "{}\n[mcp_servers.stalled]\nurl = {:?}\nrequired = true\nstartup_timeout_sec = 120\nhttp_headers = {{ Authorization = \"Bearer synthetic-test-token\" }}\n",
+            "{}\n[features.current_time_reminder]\nenabled=true\nsleep_tool=true\n[mcp_servers.stalled]\nurl = {:?}\nrequired = true\nstartup_timeout_sec = 120\nhttp_headers = {{ Authorization = \"Bearer synthetic-test-token\" }}\n",
             std::fs::read_to_string(&config)?,
             format!("{}/api/codex/ps/mcp", mcp.chatgpt_base_url),
         ),
@@ -608,7 +624,19 @@ async fn managed_shutdown_preserves_admitted_resume() -> Result<()> {
     let socket = home.path().join("control/server.sock");
     let mut server = spawn_server(home.path(), &socket)?;
     let mut client = connect_default_daemon_client(&socket).await?;
-    client
+    let mut expected = std::collections::BTreeSet::from([id.clone()]);
+    let mut resuming = connect_default_daemon_client(&socket).await?;
+    if restart {
+        let active = start_thread(&mut client, 3, json!({})).await?.thread.id;
+        start_turn(&mut client, 4, &active).await?;
+        wait_for_item_start(&mut client, "held-sleep")
+            .await
+            .context("active thread did not begin sleeping")?;
+        expected.insert(active);
+    }
+    let attempts = control.initialize_attempts();
+    let release = control.hold_next_successful_initialize();
+    resuming
         .send(Message::Text(
             json!({"id":2,"method":"thread/resume","params":{"threadId":id}})
                 .to_string()
@@ -617,13 +645,32 @@ async fn managed_shutdown_preserves_admitted_resume() -> Result<()> {
         .await?;
     // Required MCP startup holds the admitted resume before its runtime is registered.
     timeout(DEFAULT_READ_TIMEOUT, async {
-        while control.initialize_attempts() == 0 {
+        while control.initialize_attempts() == attempts {
             sleep(Duration::from_millis(25)).await;
         }
     })
     .await
     .context("required MCP initialization did not begin")?;
-    request_shutdown(&server, &socket).await?;
+    if restart {
+        request_restart(&server, &socket).await?;
+        timeout(DEFAULT_READ_TIMEOUT, async {
+            loop {
+                if let JSONRPCMessage::Notification(note) = next_message(&mut client).await?
+                    && note.method == "item/completed"
+                    && note
+                        .params
+                        .as_ref()
+                        .is_some_and(|p| p["item"]["id"] == "held-sleep")
+                {
+                    return anyhow::Ok(());
+                }
+            }
+        })
+        .await
+        .context("sleep did not finish while the admitted resume was pending")??;
+    } else {
+        request_shutdown(&server, &socket).await?;
+    }
     assert_still_running(&mut server, "shutdown must wait for the admitted resume").await;
     assert!(!daemon_recovery_file_path(home.path()).exists());
     release
@@ -632,7 +679,7 @@ async fn managed_shutdown_preserves_admitted_resume() -> Result<()> {
     wait_success(&mut server).await?;
     assert_eq!(
         daemon_recovery::read_candidates(&daemon_recovery_file_path(home.path()))?,
-        [id].into(),
+        expected,
     );
     Ok(())
 }
