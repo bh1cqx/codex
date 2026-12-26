@@ -84,6 +84,22 @@ async function check(browser, popout) {
     await expect(progress).toHaveText("2 active turns · Less than 1 min elapsed");
     if (popout) await expect(active).toBeHidden();
     else {
+      await page.locator("#switch-session").press("Enter");
+      const finder = page.locator("#navigator"), filter = finder.locator("#navigator-search");
+      const directSide = finder.locator(`#navigator-session-${side.id}`);
+      await expect(directSide).toHaveAccessibleName(/Side investigation.*Active side chat · Observations/);
+      const parent = finder.locator(`#navigator-session-${id}`);
+      assert(await parent.evaluate(el => el.nextElementSibling?.id.endsWith("86")));
+      await filter.fill(side.name);
+      await expect(filter).toHaveAttribute("aria-activedescendant", `navigator-session-${side.id}`);
+      await expect(directSide.locator("mark")).toHaveText(side.name);
+      await expect(finder.locator(`#navigator-session-${foreign.id}`)).toHaveCount(0);
+      socket.send(JSON.stringify({method:"thread/status/changed", params:{threadId:side.id,status:{type:"idle"}}}));
+      await page.clock.runFor(80);
+      await expect(directSide).toHaveCount(0);
+      await filter.press("Escape");
+      socket.send(JSON.stringify({method:"thread/status/changed", params:{threadId:side.id,status:{type:"active",activeFlags:[]}}}));
+      await page.clock.runFor(80);
       await active.click();
       const dialog = page.getByRole("dialog", {name:"Active sessions in this catalog"});
       await expect(dialog).toBeVisible();
