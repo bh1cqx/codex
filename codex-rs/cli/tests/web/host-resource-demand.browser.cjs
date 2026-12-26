@@ -9,6 +9,14 @@ async function verify(browser) {
     const disk = "/studio";
     const requests = [];
     await page.clock.install();
+    await page.addInitScript(() => {
+      window.resourceGridBuilds = 0;
+      const replace = Element.prototype.replaceChildren;
+      Element.prototype.replaceChildren = function (...nodes) {
+        if (this.classList.contains("resource-grid")) window.resourceGridBuilds++;
+        return replace.apply(this, nodes);
+      };
+    });
     await fixture([session], ({ id, method, params, peer }) => {
       let result;
       if (method === "web/preferences/get") {
@@ -38,6 +46,8 @@ async function verify(browser) {
     await expectPollingStopped();
     assert.equal(requests.length, 0);
     assert(await header.isHidden());
+    assert.equal(await header.locator(".resource-mini").count(), 0);
+    assert.equal(await page.evaluate(() => window.resourceGridBuilds), 0);
 
     await page.locator("#preferences").click();
     await dialog.getByRole("heading", { name: "Preferences" }).waitFor();
@@ -54,8 +64,11 @@ async function verify(browser) {
     await page.setViewportSize({ width: 390, height: 850 });
     await header.waitFor();
     await page.waitForFunction((count) => document.getElementById("host-resources").title.endsWith((count + 1) + "%"), before);
+    assert.equal(await page.evaluate(() => window.resourceGridBuilds), 0);
     await header.click();
     await dialog.getByRole("heading", { name: "Host resources" }).waitFor();
+    assert(await dialog.getByRole("slider").count() > 0);
+    assert.equal(await page.evaluate(() => window.resourceGridBuilds), 1);
     await page.setViewportSize({ width: 1360, height: 850 });
     await header.waitFor({ state: "hidden" });
     const prior = requests.length;
