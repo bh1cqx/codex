@@ -62,6 +62,7 @@ async function check(browser, popout) {
     const button = banner.getByRole("button", {name:"Force restart now"});
     const active = banner.getByRole("button", {name:"View active sessions"});
     const progress = banner.locator("#daemon-drain-progress");
+    const decisions = banner.getByRole("button", { name: "Review pending decisions" });
     const hit = target => popout ? target.tap() : target.click();
     if (!popout) {
       await expect(banner).toBeHidden();
@@ -120,12 +121,26 @@ async function check(browser, popout) {
     await expect(progress).toHaveText("2 active turns · 4 min elapsed · Counts unchanged for 1 min");
     await page.clock.fastForward(50_000);
     await expect(progress).toHaveText("2 active turns · 4 min elapsed · Counts unchanged for 2 min");
+    await expect(decisions).toBeHidden();
     current = {...current, countsChangedAt:current.startedAt + 290, waitingForUser:1, childAgentTurns:1};
     publish();
     await expect(progress).toHaveText("2 active turns (1 child agent) · 1 awaiting approval or input · 4 min elapsed");
+    if (popout) await expect(decisions).toBeHidden();
+    else {
+      await decisions.press("Enter");
+      const inbox = page.locator("#decision-inbox");
+      await expect(inbox).toBeVisible();
+      await expect(inbox.locator(`[data-inbox-thread="${approval.id}"]`)).toBeVisible();
+      await expect(decisions).toBeHidden();
+      await inbox.locator("#inbox-close").click();
+      await page.clock.runFor(64);
+      await expect(decisions).toBeFocused();
+      assert.deepEqual(forces, []);
+    }
     current = {...current, runningTurns:1, waitingForUser:null, childAgentTurns:0};
     publish();
     await expect(progress).toHaveText("1 active turn · 4 min elapsed");
+    await expect(decisions).toBeHidden();
     current = {...current, runningTurns:0};
     publish();
     await expect(progress).toHaveText("0 active turns · 4 min elapsed");
