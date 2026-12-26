@@ -569,6 +569,42 @@ async fn writer_close_rechecks_the_lease_when_the_lock_file_remains() -> anyhow:
     Ok(())
 }
 
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn contended_tabs_share_only_a_pending_watch_for_the_same_home_and_thread()
+-> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let home = dir.path();
+    let state = WebState::new(&home.join("daemon.sock"), 8080, TEST_TOKEN, home, home)?;
+    let locks = Arc::new(codex_rollout::WriterLockCoordinator::new(home));
+    let id = ThreadId::new();
+    let guard = locks.acquire(id)?;
+    let first = state.watch_writer(home.into(), id);
+    let second = state.watch_writer(home.into(), id);
+    assert!(first.ptr_eq(&second));
+    assert!(!first.ptr_eq(&state.watch_writer(home.join("other"), id)));
+    assert!(!first.ptr_eq(&state.watch_writer(home.into(), ThreadId::new())));
+
+    let slot = first.downgrade().unwrap();
+    drop(first);
+    assert!(slot.upgrade().is_some());
+    drop(second);
+    assert!(slot.upgrade().is_none());
+
+    let unpolled = state.watch_writer(home.into(), id);
+    drop(guard);
+    assert_eq!(unpolled.clone().await, Some(id));
+    let _next_owner = locks.acquire(id)?;
+    let next = state.watch_writer(home.into(), id);
+    assert!(!next.ptr_eq(&unpolled));
+    assert!(
+        tokio::time::timeout(Duration::from_millis(50), next)
+            .await
+            .is_err()
+    );
+    Ok(())
+}
+
 #[test]
 fn writer_watches_require_the_current_native_conflict() -> anyhow::Result<()> {
     let dir = tempfile::tempdir()?;
