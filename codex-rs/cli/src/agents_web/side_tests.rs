@@ -768,6 +768,73 @@ fn side_recent_requests_accept_one_catalog_page_of_distinct_canonical_ids() {
 
 #[cfg(unix)]
 #[tokio::test]
+async fn pipelined_side_previews_match_their_replies_and_continuations() -> anyhow::Result<()> {
+    let (client, server) = UnixStream::pair()?;
+    let (client, mut server) = tokio::join!(
+        WebSocketStream::from_raw_socket(
+            client,
+            tokio_tungstenite::tungstenite::protocol::Role::Client,
+            None
+        ),
+        WebSocketStream::from_raw_socket(
+            server,
+            tokio_tungstenite::tungstenite::protocol::Role::Server,
+            None
+        )
+    );
+    let children: [ThreadId; 4] = std::array::from_fn(|_| ThreadId::new());
+    let daemon = tokio::spawn(async move {
+        let mut ids = Vec::new();
+        for child in children {
+            let request: Value = serde_json::from_str(
+                &server
+                    .next()
+                    .await
+                    .context("missing preview")??
+                    .into_text()?,
+            )?;
+            assert_eq!(request["params"]["threadId"], child.to_string());
+            assert_eq!(request["params"]["limit"], 1);
+            ids.push(request["id"].clone());
+        }
+        let marker = json!({"item":{"type":"userMessage","content":[{"type":"image"}]}});
+        for (index, response) in [
+            (3, json!({"result":{"data":[],"nextCursor":"fourth"}})),
+            (0, json!({"result":{"data":[marker]}})),
+            (2, json!({"error":{"code":-32000,"message":"Unavailable"}})),
+            (1, json!({"result":{"data":[]}})),
+        ] {
+            let mut reply = response;
+            reply["id"] = ids[index].clone();
+            server.send(DaemonMessage::text(reply.to_string())).await?;
+        }
+        let next: Value = serde_json::from_str(
+            &server
+                .next()
+                .await
+                .context("missing continuation")??
+                .into_text()?,
+        )?;
+        assert_eq!(next["params"]["threadId"], children[3].to_string());
+        assert_eq!(next["params"]["cursor"], "fourth");
+        assert_eq!(next["params"]["limit"], 15);
+        let reply = json!({"id":next["id"],"result":{"data":[{"item":{"type":"userMessage","content":[{"type":"text","text":"Fourth line\nrest"}]}}]}});
+        server.send(DaemonMessage::text(reply.to_string())).await?;
+        anyhow::Ok(())
+    });
+    let mut peer = DaemonRpc {
+        socket: client,
+        id: 0,
+        account_lookup: Default::default(),
+    };
+    let mut previews: [String; 4] = Default::default();
+    fill_prompt_previews(&mut peer, children.into_iter().zip(&mut previews)).await;
+    daemon.await??;
+    assert_eq!(previews, ["[Image]", "", "", "Fourth line"]);
+    Ok(())
+}
+
+#[tokio::test]
 async fn side_recent_ranks_verified_children_and_skips_empty_legacy_parents() -> anyhow::Result<()>
 {
     let dir = tempfile::tempdir()?;

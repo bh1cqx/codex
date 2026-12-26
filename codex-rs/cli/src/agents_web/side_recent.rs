@@ -552,11 +552,6 @@ pub(super) async fn list(
                 .get(&chat.id)
                 .map(|e| (e.thread_name.as_str(), e.updated_at.as_str())),
         );
-        if chat.name.is_none() {
-            chat.preview = side::first_prompt(&mut peer, chat.id)
-                .await
-                .unwrap_or_default();
-        }
         chats.push(chat);
     }
     if let Some(chat) = temporary
@@ -572,6 +567,14 @@ pub(super) async fn list(
         *count += 1;
         chat.active || *count <= RECENT_SLOTS
     });
+    side::fill_prompt_previews(
+        &mut peer,
+        chats
+            .iter_mut()
+            .filter(|chat| chat.storage == "attached" && chat.name.is_none())
+            .map(|chat| (chat.id, &mut chat.preview)),
+    )
+    .await;
     Ok(Page {
         owners: owners.into_keys().collect(),
         chats,
