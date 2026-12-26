@@ -60,6 +60,7 @@ pub enum TurnErrorProjection<'a> {
 
 #[derive(Clone, Copy, Default)]
 pub(super) struct TurnReadOptions<'a> {
+    pub full_items: bool,
     pub include_sources: bool,
     pub header_budget: Option<crate::TurnHeaderPageBudget>,
     pub started_at_range: codex_app_server_protocol::ThreadTurnStartRange,

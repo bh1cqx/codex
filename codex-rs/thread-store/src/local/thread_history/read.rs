@@ -12,6 +12,8 @@ use std::collections::HashMap;
 
 use super::super::LocalThreadStore;
 use super::super::rollout_lineage::LineageWalk;
+use super::super::rollout_lineage::RolloutLineage;
+use super::super::rollout_lineage::RolloutLineageSegment;
 use super::ImageHydration;
 use super::TurnReadOptions;
 use super::images::hydrate_projected_payloads;
@@ -208,21 +210,26 @@ pub(in crate::local) async fn list_turns(
             },
         ));
     }
-    let items = turns
-        .iter_mut()
-        .flat_map(|(ordinal, turn)| {
-            turn.items
-                .iter_mut()
-                .map(move |item| (*ordinal, &mut item.payload))
-        })
-        .collect::<Vec<_>>();
-    hydrate_projected_payloads(
-        store,
-        &lineage.into_resolved_lineage(),
-        items,
-        options.images,
-    )
-    .await?;
+    if options.full_items && !turns.is_empty() {
+        let lineage = lineage.finish().await?;
+        load_full_turn_items(store, pool, &lineage, &mut turns, options.images).await?;
+    } else {
+        let items = turns
+            .iter_mut()
+            .flat_map(|(ordinal, turn)| {
+                turn.items
+                    .iter_mut()
+                    .map(move |item| (*ordinal, &mut item.payload))
+            })
+            .collect::<Vec<_>>();
+        hydrate_projected_payloads(
+            store,
+            &lineage.into_resolved_lineage(),
+            items,
+            options.images,
+        )
+        .await?;
+    }
 
     Ok(TurnPage {
         turns: turns.into_iter().map(|(_, turn)| turn).collect(),
@@ -315,24 +322,11 @@ impl LocalThreadStore {
         let mut items = vec![Vec::new(); turns.len()];
         let mut db = self.thread_history_db().await?.begin().await?;
         for segment in lineage.segments() {
-            let mut query = QueryBuilder::<Sqlite>::new(
-                "SELECT turn_id, item_json FROM thread_items INDEXED BY idx_thread_items_by_turn_page WHERE thread_id = ",
-            );
-            query
-                .push_bind(segment.rollout_id().to_string())
-                .push(" AND rollout_ordinal >= ")
-                .push_bind(sqlite_integer(segment.start_ordinal(), "rollout ordinal")?);
-            if let Some(end) = segment.end_ordinal() {
-                query
-                    .push(" AND rollout_ordinal < ")
-                    .push_bind(sqlite_integer(end, "rollout ordinal")?);
-            }
-            query.push(" AND turn_id IN (");
-            let mut ids = query.separated(", ");
-            for id in turn_indices.keys() {
-                ids.push_bind(*id);
-            }
-            ids.push_unseparated(")");
+            let mut query = selected_turn_items(
+                "SELECT turn_id, item_json",
+                segment,
+                turn_indices.keys().copied(),
+            )?;
             // Older index rows store the kind only inside the payload.
             query.push(
                 " AND (item_type IN ('userMessage', 'agentMessage')
@@ -350,6 +344,82 @@ impl LocalThreadStore {
         db.commit().await?;
         Ok(items)
     }
+}
+
+async fn load_full_turn_items(
+    store: &LocalThreadStore,
+    pool: &sqlx::SqlitePool,
+    lineage: &RolloutLineage,
+    turns: &mut [(Option<u64>, StoredTurn)],
+    images: ImageHydration,
+) -> ThreadStoreResult<()> {
+    let indices: HashMap<_, _> = turns
+        .iter()
+        .enumerate()
+        .map(|(index, (_, turn))| (turn.turn_id.as_str(), index))
+        .collect();
+    let mut items: Vec<Vec<StoredThreadItemRow>> = turns.iter().map(|_| Vec::new()).collect();
+    let mut db = pool.begin().await?;
+    for segment in lineage.segments() {
+        let mut query = selected_turn_items(
+            "SELECT turn_id, item_id, rollout_ordinal, updated_at_ordinal, created_at_ms, started_at_ms, completed_at_ms, item_json",
+            segment,
+            indices.keys().copied(),
+        )?;
+        query.push(" ORDER BY turn_id, rollout_ordinal");
+        let mut rows = query.build().fetch(&mut *db);
+        while let Some(row) = rows.try_next().await? {
+            let row = stored_thread_item_row(row)?;
+            items[indices[row.item.turn_id.as_str()]].push(row);
+        }
+    }
+    db.commit().await?;
+    for ((_, turn), mut rows) in turns.iter_mut().zip(items) {
+        let policy = if matches!(turn.status, StoredTurnStatus::InProgress) {
+            ImageHydration::Eager
+        } else {
+            images
+        };
+        hydrate_projected_payloads(
+            store,
+            lineage,
+            rows.iter_mut().map(|row| {
+                (
+                    u64::try_from(row.position.rollout_ordinal).ok(),
+                    &mut row.item.payload,
+                )
+            }),
+            policy,
+        )
+        .await?;
+        turn.items = rows.into_iter().map(|row| row.item).collect();
+    }
+    Ok(())
+}
+
+fn selected_turn_items<'a>(
+    columns: &'static str,
+    segment: &RolloutLineageSegment,
+    turn_ids: impl Iterator<Item = &'a str>,
+) -> ThreadStoreResult<QueryBuilder<Sqlite>> {
+    let mut query = QueryBuilder::new(columns);
+    query
+        .push(" FROM thread_items INDEXED BY idx_thread_items_by_turn_page WHERE thread_id = ")
+        .push_bind(segment.rollout_id().to_string())
+        .push(" AND rollout_ordinal >= ")
+        .push_bind(sqlite_integer(segment.start_ordinal(), "rollout ordinal")?);
+    if let Some(end) = segment.end_ordinal() {
+        query
+            .push(" AND rollout_ordinal < ")
+            .push_bind(sqlite_integer(end, "rollout ordinal")?);
+    }
+    query.push(" AND turn_id IN (");
+    let mut ids = query.separated(", ");
+    for id in turn_ids {
+        ids.push_bind(id);
+    }
+    ids.push_unseparated(")");
+    Ok(query)
 }
 
 pub(in crate::local) async fn list_items(

@@ -172,6 +172,21 @@ async fn message_turns_keep_visible_fork_items_and_skip_tool_bodies() {
         .await
         .unwrap();
     assert_eq!(item_ids(&full), ["ask", "reply", "tool", "reply"]);
+    let params = turn_params(
+        child,
+        None,
+        100,
+        SortDirection::Desc,
+        StoredTurnItemsView::NotLoaded,
+    );
+    let page = store
+        .list_turns_with_full_items(params, ImageHydration::Eager)
+        .await
+        .unwrap();
+    assert_eq!(turn_ids(&page), ["empty", "b", "a"]);
+    assert!(page.turns[0].items.is_empty());
+    assert_eq!(page.turns[1].items[0].item_id, "last");
+    assert_eq!(page.turns[2].items, full.items);
     let one = store
         .list_turns(turn_params(
             child,
