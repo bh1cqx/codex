@@ -671,13 +671,14 @@ test("network recovery starts one attempt and retains the timer if that attempt 
   client.retryConnection();
   assert.equal(attempts, 1);
   peers[0].close();
-  t.mock.timers.tick(300);
+  t.mock.timers.tick(249);
+  assert.equal(attempts, 1);
   fail = true;
   client.retryConnection();
   assert.equal(attempts, 2);
   assert.equal(client.state.connection, "disconnected");
   fail = false;
-  t.mock.timers.tick(1_999);
+  t.mock.timers.tick(499);
   assert.equal(attempts, 2);
   t.mock.timers.tick(1);
   assert.equal(attempts, 3);
@@ -954,7 +955,7 @@ test("a saved active tab requires a scoped native reconnect before voting ready"
   assert.equal(peers.length,3);
   await until(()=>client.state.connection==="connected");
   peers[2].close();
-  t.mock.timers.tick(1999);
+  t.mock.timers.tick(249);
   assert.equal(peers.length,3);
   t.mock.timers.tick(1);
   assert.equal(peers.length,4);

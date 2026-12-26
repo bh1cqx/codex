@@ -11663,11 +11663,7 @@ export function createAgentClient({
         const blocker = restartBlocker(preparedRestartVisit?.() === true);
         retryPrepareVisit = preparedRestartVisit;
         preparedRestartVisit = undefined;
-        if (!blocker) {
-          // The approved gateway is handing this tab to its replacement.
-          reconnectDelay = 250;
-          return socket.close();
-        }
+        if (!blocker) return socket.close();
         deferredRestartRound = p.round;
         state.restartWaiting = blocker;
         changed();
@@ -12822,7 +12818,7 @@ export function createAgentClient({
             threadId: scopedDirect, preview: false, resumeId: handshake.resumeId,
           }));
         } else if (!resumeRegistered) peer.send(JSON.stringify({ method: "initialized" }));
-        reconnectDelay = 2000;
+        reconnectDelay = 250;
         state.connection = "connected";
         onConnected?.();
         subscribeFilePreview();
