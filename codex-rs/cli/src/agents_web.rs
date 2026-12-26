@@ -797,6 +797,7 @@ static HTML_ASSETS: LazyLock<[StaticAsset; 4]> = LazyLock::new(|| {
                     | "/session-finder.js"
                     | "/diff-panel.js"
                     | "/diff-patch.js"
+                    | "/patch-view.js"
                     | "/workspace-terminal.js"
                     | "/xterm.js"
                     | "/xterm-fit.js"
@@ -834,14 +835,14 @@ static HTML_ASSETS: LazyLock<[StaticAsset; 4]> = LazyLock::new(|| {
     ]
     .map(|root| {
         let mut page = html.replacen("<html ", root, 1);
-        let panel = if root.contains("data-file-window") {
-            Some("/file-preview.js")
-        } else if root.contains("data-diff-window") {
-            Some(ASSET_MANIFEST.urls["/diff-panel.js"].as_str())
-        } else {
-            None
-        };
-        if let Some(panel) = panel {
+        for panel in match root {
+            "<html data-session-window data-file-window " => vec!["/file-preview.js"],
+            "<html data-session-window data-diff-window " => vec![
+                ASSET_MANIFEST.urls["/diff-panel.js"].as_str(),
+                ASSET_MANIFEST.urls["/patch-view.js"].as_str(),
+            ],
+            _ => Vec::new(),
+        } {
             page = page.replace(
                 "</head>",
                 &format!(r#"<link rel="modulepreload" href="{panel}"></head>"#),
