@@ -49,10 +49,11 @@ async function verify(browser, phone, mode) {
   p.setDefaultTimeout(5000);
   const count = mode.startsWith("deep") ? 160 : 40;
   const turns = makeTurns(count);
-  const atTail = mode === "command-tail" || mode === "command-focused-tail";
+  const writerTail = mode === "writer-command-tail";
+  const atTail = mode === "command-tail" || mode === "command-focused-tail" || writerTail;
   const command = mode === "command" || mode === "command-retry" || atTail;
   const output = command && Array.from({ length: 120 }, (_, i) => `Line ${i} ${"detail ".repeat(32)}`).join("\n");
-  if (atTail) turns[0].items[0].text = mode === "command-tail" ? "Done." :
+  if (atTail) turns[0].items[0].text = mode !== "command-focused-tail" ? "Done." :
     Array.from({ length: 6 }, (_, i) => `Later paragraph ${i}.`).join("\n\n");
   const commandTurn = turns[atTail ? 0 : 4];
   if (command) commandTurn.items.unshift({
@@ -60,7 +61,7 @@ async function verify(browser, phone, mode) {
     commandActions: [], status: "completed", exitCode: 0, completedAtMs: 1000,
     aggregatedOutput: null, webOutputDeferred: true,
   });
-  const savedWriter = mode === "reopen" || mode === "writer-release";
+  const savedWriter = mode === "reopen" || mode === "writer-release" || writerTail;
   if (savedWriter) {
     turns[0].status = "inProgress";
     await p.addInitScript((id) => sessionStorage.setItem(`codex-draft:${id}`, "Unsent reply"), main);
@@ -247,13 +248,21 @@ async function verify(browser, phone, mode) {
         }), "The focused command should remain visible above the transcript midpoint");
       }
       const prior = peer;
-      prior.close({ code: 1012, reason: "Restart fixture" });
-      await p.waitForFunction(() => document.getElementById("connection").dataset.state !== "connected");
-      await p.waitForFunction(() => document.getElementById("connection").dataset.state === "connected");
+      if (writerTail) {
+        await p.locator("#reopen-session").waitFor();
+        visited = true;
+        turns[0].status = "completed";
+        peer.send(JSON.stringify({ method: "web/session/writerReleased", params: { threadId: main } }));
+        await p.locator("#reopen-session").waitFor({ state: "hidden" });
+      } else {
+        prior.close({ code: 1012, reason: "Restart fixture" });
+        await p.waitForFunction(() => document.getElementById("connection").dataset.state !== "connected");
+        await p.waitForFunction(() => document.getElementById("connection").dataset.state === "connected");
+      }
       await p.waitForFunction(() => document.querySelector('[data-item-id="report"] .command-output')?.scrollTop === 800 &&
         !document.getElementById("messages").inert);
       await settle(p);
-      assert.notEqual(peer, prior);
+      assert.equal(peer === prior, writerTail);
       assert.equal(calls.filter(c => c.method === "thread/items/read").length, 2);
       assert.equal(await anchor.locator(".command-output").textContent(), output);
       assert.equal(await anchor.getByRole("button", { name: "Wrap lines" }).getAttribute("aria-pressed"), "true");
@@ -682,6 +691,7 @@ async function verify(browser, phone, mode) {
         "command-retry",
         "command-tail",
         "command-focused-tail",
+        "writer-command-tail",
         "list",
         "reconnect",
         "reopen",
