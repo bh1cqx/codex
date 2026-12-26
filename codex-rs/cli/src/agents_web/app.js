@@ -3429,8 +3429,8 @@ let duoDiffVisible = false;
 
 function loadDiffPanel() {
   if (!loadingDiffPanel) {
-    loadingDiffPanel = import("./diff-panel.js")
-      .then(({ installDiffPanel }) => {
+    loadingDiffPanel = Promise.all([import("./diff-panel.js"), import("./patch-view.js")])
+      .then(([{ installDiffPanel }]) => {
         diffPanel = installDiffPanel(diffPanelOptions);
         diffPanel.setDuoVisible(duoDiffVisible);
         return diffPanel;

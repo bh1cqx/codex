@@ -673,11 +673,13 @@ async fn browser_assets_report_the_same_revision_in_each_window() -> anyhow::Res
         let bytes = axum::body::to_bytes(response.into_body(), 1 << 20).await?;
         let html = std::str::from_utf8(&bytes)?;
         assert!(html.contains(&meta));
-        let panel = &ASSET_MANIFEST.urls["/diff-panel.js"];
-        assert_eq!(
-            html.contains(&format!(r#"<link rel="modulepreload" href="{panel}">"#)),
-            location == "/?view=diff"
-        );
+        for path in ["/diff-panel.js", "/patch-view.js"] {
+            let url = &ASSET_MANIFEST.urls[path];
+            assert_eq!(
+                html.contains(&format!(r#"<link rel="modulepreload" href="{url}">"#)),
+                location == "/?view=diff"
+            );
+        }
         assert_eq!(
             html.contains(r#"<link rel="modulepreload" href="/file-preview.js">"#),
             location == "/?view=file"
