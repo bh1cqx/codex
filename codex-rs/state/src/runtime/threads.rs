@@ -4,6 +4,7 @@ use crate::sqlite::SqlitePoolWriteExt;
 use crate::sqlite::SqliteWriteQueryExt;
 use codex_protocol::SanitizedGitUrl;
 use codex_protocol::protocol::SessionSource;
+use codex_protocol::protocol::ThreadHistoryMode;
 use std::sync::atomic::AtomicI64;
 use std::sync::atomic::Ordering;
 
@@ -68,6 +69,21 @@ WHERE threads.id = ?
         .fetch_optional(self.pool.as_ref())
         .await?;
         row.map(|row| ThreadRow::try_from_row(&row).and_then(ThreadMetadata::try_from))
+            .transpose()
+    }
+
+    /// Returns the history mode and archive flag used to admit paginated reads.
+    pub async fn thread_history_access(
+        &self,
+        id: ThreadId,
+    ) -> anyhow::Result<Option<(ThreadHistoryMode, bool)>> {
+        let row = sqlx::query_as::<_, (String, bool)>(
+            "SELECT history_mode, archived_at IS NOT NULL FROM threads WHERE id = ?",
+        )
+        .bind(id.to_string())
+        .fetch_optional(self.pool.as_ref())
+        .await?;
+        row.map(|(mode, archived)| Ok((mode.parse().map_err(anyhow::Error::msg)?, archived)))
             .transpose()
     }
 
@@ -2159,11 +2175,19 @@ mod tests {
             ThreadId::from_string("00000000-0000-0000-0000-000000000124").expect("valid thread id");
         let metadata = test_thread_metadata(&codex_home, thread_id, codex_home.clone());
 
+        assert_eq!(
+            runtime.thread_history_access(thread_id).await.unwrap(),
+            None
+        );
         runtime
             .upsert_thread(&metadata)
             .await
             .expect("upsert should succeed");
 
+        assert_eq!(
+            runtime.thread_history_access(thread_id).await.unwrap(),
+            Some((ThreadHistoryMode::Legacy, false))
+        );
         assert!(
             runtime
                 .mark_thread_paginated(thread_id, /*legacy_name*/ None)
@@ -2180,10 +2204,15 @@ mod tests {
 
         let mut stale_metadata = metadata;
         stale_metadata.history_mode = ThreadHistoryMode::Legacy;
+        stale_metadata.archived_at = Some(stale_metadata.updated_at);
         runtime
             .upsert_thread(&stale_metadata)
             .await
             .expect("upsert stale legacy metadata");
+        assert_eq!(
+            runtime.thread_history_access(thread_id).await.unwrap(),
+            Some((ThreadHistoryMode::Paginated, true))
+        );
         assert_eq!(
             runtime
                 .get_thread(thread_id)
