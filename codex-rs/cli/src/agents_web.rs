@@ -4441,7 +4441,7 @@ fn allow_client_request(req: &JSONRPCRequest) -> bool {
         "thread/archive" | "thread/unarchive" => &["threadId"],
         "thread/fork" => &["threadId", "excludeTurns", "lastTurnId", "beforeTurnId"],
         "thread/queue/add" => &["threadId", "input", "clientUserMessageId"],
-        "thread/queue/list" => &["threadId", "limit", "cursor"],
+        "thread/queue/list" => &["threadId", "limit", "cursor", "watchDuringDrain"],
         "thread/queue/delete" => &["threadId", "queuedSubmissionId"],
         "thread/queue/reorder" => &["threadId", "queuedSubmissionIds"],
         "thread/goal/get" => &["threadId"],
