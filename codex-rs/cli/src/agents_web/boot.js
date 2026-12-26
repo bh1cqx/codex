@@ -492,12 +492,12 @@ const ccxBoot = (() => {
       if (token !== initialToken) discard();
       return token;
     },
-    takeSocket(token) {
+    takeSocket(token, route) {
       const peer = pending;
       if (peer && peer.readyState < WebSocket.CLOSING && token === initialToken && sameVisit())
         return peer;
       discard();
-      return connect(token);
+      return connect(token, route);
     },
   };
 })();
