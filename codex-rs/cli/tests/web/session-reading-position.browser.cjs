@@ -177,7 +177,26 @@ async function verify(browser, phone, mode) {
     if (tid === 8) {
       for (let read = 0; !(await anchor.count()); read++) {
         assert(read < count, "Older must advance toward the target turn");
+        if (mode === "old" && read === 0) {
+          await p.evaluate(() => {
+            const messages = document.getElementById("messages");
+            const batches = window.prependedAnswerBatches = [];
+            const observer = new MutationObserver(records => {
+              for (const record of records) {
+                const answers = Array.from(record.addedNodes, n => n.dataset.itemId).filter(Boolean);
+                if (answers.length) batches.push(answers);
+              }
+              if (batches.length) observer.disconnect();
+            });
+            observer.observe(messages, { childList: true });
+          });
+        }
         await p.locator("#older").click();
+        if (mode === "old" && read === 0) {
+          await p.locator(`[data-item-id="answer-${count - 8}"]`).waitFor({ state: "attached" });
+          const batches = await p.evaluate(() => window.prependedAnswerBatches);
+          assert.deepEqual(batches, [Array.from({ length: 8 }, (_, i) => `answer-${count - 15 + i}`)]);
+        }
         await settle(p);
       }
     }

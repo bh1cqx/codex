@@ -6315,10 +6315,15 @@ function reconcile(container, entries) {
     }
   const batchAppend = container.id === "session-list" || container.id === "queued-list" ||
     (container.id === "messages" && !container.firstElementChild);
-  let appended;
   let next = container.firstElementChild;
+  const prefixEnd = container.id === "messages" ? next : null;
+  let fragment;
   for (const { key, version, build, update, group, toolState } of entries) {
     const previous = remaining.get(key);
+    if (fragment && previous) {
+      container.insertBefore(fragment, next);
+      fragment = null;
+    }
     let record = previous;
     let restoreFocus, restoreOutputFocus;
     if (record && !group && record.node.classList.contains("activity-group")) {
@@ -6389,9 +6394,9 @@ function reconcile(container, entries) {
         focused?.matches(
           ".row-pin, .row-more, .row-terminal, .session-row, .catalog-side-chat, .agent-branch-toggle, .agent-bell-open, .group-row button, .group-select input",
         ) && record.node.contains(focused);
-      if (batchAppend && !next && !record.node.parentNode) {
-        appended ??= document.createDocumentFragment();
-        appended.append(record.node);
+      if (!record.node.parentNode && (next ? next === prefixEnd : batchAppend)) {
+        fragment ??= document.createDocumentFragment();
+        fragment.append(record.node);
       } else container.insertBefore(record.node, next);
       if (keepFocus && document.activeElement !== focused)
         focused.focus({ preventScroll: true });
@@ -6418,10 +6423,10 @@ function reconcile(container, entries) {
             record.node;
       focus.focus({ preventScroll: true });
     }
-    next = record.node.nextElementSibling;
+    if (!fragment) next = record.node.nextElementSibling;
     if (record !== previous) remaining.set(key, record);
   }
-  if (appended) container.append(appended);
+  if (fragment) container.insertBefore(fragment, next);
   renderedLists.set(container, remaining);
   return structureChanged;
 }
