@@ -41,6 +41,10 @@ const ccxBoot = (() => {
     id: "web-boot-init",
     openingId: "web-boot-opening",
     resumeId: "web-boot-resume",
+    locateId: "web-boot-locate",
+    linkedTurn(threadId) {
+      return threadId === direct && sameVisit() ? linkedTurn : null;
+    },
     catalogNotice(method) {
       return method.startsWith("account/") || method.startsWith("thread/") || method.startsWith("turn/");
     },
@@ -64,7 +68,7 @@ const ccxBoot = (() => {
     },
     takeFrames(peer) {
       if (peer !== pending) return;
-      const saved = frames && { frames, opening, catalog, resume };
+      const saved = frames && { frames, opening, catalog, resume, locating };
       // The application takes over this verified excerpt on its first render.
       stopBuffering(previewShown && sameVisit());
       return saved;
@@ -81,6 +85,10 @@ const ccxBoot = (() => {
   const initialSearch = location.search;
   let openingSearch = initialSearch;
   const wantsPreview = !params.has("focusTurn");
+  const turn = params.get("focusTurn");
+  const linkedTurn = direct && params.getAll("view").length <= 1 && params.getAll("focusTurn").length === 1 &&
+    turn?.trim() && /^[^\u0000-\u001f\u007f-\u009f\uD800-\uDFFF]{1,512}$/u.test(turn) ? turn : null;
+  let canLocate = false, confirmed = false, locating;
   let previewEvents, refreshCatalog, previewShown = false;
   function catalogPages() {
     const sectionId = document.querySelector('meta[name="codex-pinned-section"]').content;
@@ -372,6 +380,8 @@ const ccxBoot = (() => {
         if (reply.id !== handshake.id) return;
         canResume = reply.result?.webSavedOpening === true && reply.result.webBootResume === true;
         canOpenAndResume = canResume && reply.result.webSavedOpeningResume === true;
+        canLocate = reply.result?.webTurnLocation === true && /^[a-f0-9]{40}$/i.test(reply.result.buildCommit ?? "") &&
+          reply.result.webServerBuildCommit === reply.result.buildCommit;
         if (direct && reply.result?.webSavedOpening === true) {
           const combined = canOpenAndResume && Boolean(window.navigation);
           openSavedSession(combined, combined && reply.result.webInitialOpening === direct);
@@ -383,7 +393,7 @@ const ccxBoot = (() => {
             pending.send(JSON.stringify(request));
         }
       } catch { discard(); }
-    } else if (opening && (data.includes(handshake.openingId) || data.includes('"account/updated"') ||
+    } else if (opening && (data.includes(handshake.openingId) || (canLocate && linkedTurn && data.includes(handshake.resumeId)) || data.includes('"account/updated"') ||
                             data.includes('"thread/archived"') || data.includes('"thread/deleted"') ||
                             data.includes('"thread/closed"'))) {
       try {
@@ -392,8 +402,19 @@ const ccxBoot = (() => {
           if (resume) return discard();
           clearPreview();
           opening = null;
+        } else if (msg.id === handshake.resumeId && resume === direct && confirmed && canLocate && linkedTurn && !locating) {
+          const thread = msg.result?.thread, page = msg.result?.initialTurnsPage;
+          if (!sameVisit()) return discard();
+          if (thread?.id === direct && !thread.ephemeral && !thread.archived && !thread.attachedToThreadId &&
+              Array.isArray(page?.data) && (thread.historyMode === "legacy" ||
+                (page.nextCursor && !page.data.some(row => row.id === linkedTurn)))) {
+            locating = linkedTurn;
+            pending.send(JSON.stringify({ id: handshake.locateId, method: "thread/turns/locate",
+              params: { threadId: direct, turnId: linkedTurn } }));
+          }
         } else if (msg.id === handshake.openingId && !msg.error && msg.result?.threadId === direct) {
           if (!sameVisit()) return discard();
+          confirmed = true;
           if (canResume && !resume) {
             resume = direct;
             pending.send(JSON.stringify({ method: "initialized" }));
@@ -441,7 +462,7 @@ const ccxBoot = (() => {
     pending = undefined;
     frames = undefined;
     frameSize = 0;
-    opening = catalog = resume = undefined;
+    opening = catalog = resume = locating = undefined;
     canResume = false;
   }
   function discard() {
