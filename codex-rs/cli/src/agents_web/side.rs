@@ -686,6 +686,7 @@ pub(super) async fn fill_prompt_previews<'a>(
         }
         // Most chats start with a prompt. Look through the first 16 items when they don't.
         for limit in [1, 15] {
+            let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
             let mut waiting = HashMap::new();
             for (id, preview, cursor) in next.drain(..) {
                 let mut params = json!({"threadId":id, "sortDirection":"asc", "limit":limit,
@@ -696,17 +697,12 @@ pub(super) async fn fill_prompt_previews<'a>(
                 }
                 peer.id += 1;
                 let request = json!({"id": peer.id, "method":"thread/items/list", "params":params});
-                if peer
-                    .socket
-                    .send(DaemonMessage::text(request.to_string()))
-                    .await
-                    .is_err()
-                {
+                let send = peer.socket.send(DaemonMessage::text(request.to_string()));
+                if !matches!(tokio::time::timeout_at(deadline, send).await, Ok(Ok(()))) {
                     return;
                 }
                 waiting.insert(u64::from(peer.id), (id, preview));
             }
-            let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
             while !waiting.is_empty() {
                 let frame = tokio::time::timeout_at(deadline, peer.socket.next()).await;
                 let Ok(Some(Ok(frame))) = frame else { return };
