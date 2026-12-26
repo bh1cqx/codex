@@ -609,6 +609,42 @@ test("combined creation pages use exact timestamps and legacy pages retain their
   assert.deepEqual(groups.slice(1), [["interactive", "exec", "appServer", "subAgent"]]);
 });
 
+test("a reconnect only requests startup pages that match the current catalog", async t => {
+  for (const view of ["recent", "creation", "expanded"]) {
+    const routes = [], peers = [];
+    const client = createAgentClient({
+      handshake, pinnedSectionId: "pins", onChange() {},
+      connect(route) {
+        routes.push(route);
+        const peer = new Peer((p, q) => {
+          if (q.method !== "initialize") return;
+          p.respond(q, { userAgent: "codex/0.181.0" });
+          return true;
+        });
+        peers.push(peer);
+        queueMicrotask(() => peer.open());
+        return peer;
+      },
+    });
+    t.after(() => client.close());
+    client.start();
+    await until(() => client.state.catalogStatus === "ready");
+    if (view === "creation") client.setCatalogFilter(null, null, "", "asc");
+    if (view === "expanded") await client.loadMoreThreads();
+    peers[0].close();
+    client.retryConnection();
+    await until(() => client.state.catalogStatus === "ready");
+    assert.deepEqual(routes, ["catalog", view === "recent" ? "catalog" : undefined]);
+    const calls = peers[1].messages;
+    assert.equal(calls.find(q => q.method === "initialize").params.webCatalogPages, view === "recent" ? true : undefined);
+    const firstPages = calls.filter(q => q.method === "thread/list" && q.params.cursor === null && q.params.sourceKinds.includes("interactive"));
+    assert(firstPages.some(q => q.params.sectionId === "pins"));
+    assert(firstPages.some(q => !q.params.sectionId && q.params.limit === (view === "expanded" ? 51 : 26) &&
+      q.params.sortKey === (view === "creation" ? "created_at" : "recency_at")));
+    client.close();
+  }
+});
+
 test("network recovery starts one attempt and retains the timer if that attempt fails", async (t) => {
   t.mock.timers.enable({ apis: ["setTimeout", "setInterval"] });
   const peers = [];
