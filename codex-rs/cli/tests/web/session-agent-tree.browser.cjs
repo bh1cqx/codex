@@ -395,6 +395,14 @@ async function sideChats(browser, touch) {
     assert.equal(route.get("side"), id(34));
 
     await page.locator("#back").click();
+    await expect(pick(34)).toBeFocused();
+    await expect(query).toHaveValue("Index notes");
+    await pick(34).press("Enter");
+    await expect(page.locator("#side-context")).toBeVisible();
+    rename(34, "Another subject");
+    await page.goBack();
+    await expect(row).toBeFocused();
+    await expect(pick(34)).toHaveCount(0);
     await query.fill("Release");
     await expect(count).toHaveText(twoMatches);
     const releaseRow = entry(32).locator(".session-row");
@@ -421,6 +429,7 @@ async function sideChats(browser, touch) {
     assert.equal(sideRoute.get("thread"), id(32));
     assert.equal(sideRoute.get("side"), id(36));
     assert.deepEqual(opens, [
+      { threadId: id(31), mode: "reuse", sideThreadId: id(34) },
       { threadId: id(31), mode: "reuse", sideThreadId: id(34) },
       { threadId: id(32), mode: "reuse", sideThreadId: id(36) },
     ]);
