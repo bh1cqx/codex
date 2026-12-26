@@ -13325,7 +13325,8 @@ function updateCommandOutput(node, text) {
     node.hasAttribute("data-live") && !node.closest("details:not([open])");
   if (!pre) {
     const output = appendCommandOutput(node.lastElementChild, text);
-    if (live) output.scrollTop = output.scrollHeight;
+    if (node.outputPosition !== undefined) restoreCommandOutput(node);
+    else if (live) output.scrollTop = output.scrollHeight;
     return;
   }
   const follow =
