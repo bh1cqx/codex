@@ -12687,8 +12687,10 @@ export function createAgentClient({
     state.connection = "connecting";
     state.error = state.sessionUnavailable;
     changed();
+    const startupCatalog = !state.mainId && !singleThreadId && !filePreviewOnly && pinnedSectionId &&
+      !catalogCreationOrder && visible === THREAD_PAGE;
     try {
-      socket = connect();
+      socket = connect(startupCatalog ? "catalog" : undefined);
     } catch (error) {
       report(error);
       disconnected(socket);
@@ -12737,9 +12739,11 @@ export function createAgentClient({
         const openingThread = !removed && !filePreviewOnly && scopedDirect && state.mainId === scopedDirect &&
           state.selectedId === scopedDirect && !hasLoadedHistory(scopedDirect) ? scopedDirect : null;
         const started = buffered || (handshake.startupProtocol && peer.protocol === handshake.startupProtocol);
-        const initParams = !started && openingThread
-          ? { ...handshake.params, webInitialOpening: { threadId: openingThread, preview: false } }
-          : handshake.params;
+        const requestPages = !started && startupCatalog;
+        let initParams = handshake.params;
+        if (requestPages) initParams = { ...initParams, webCatalogPages: true };
+        else if (!started && openingThread)
+          initParams = { ...initParams, webInitialOpening: { threadId: openingThread, preview: false } };
         const initialized = await request("initialize", initParams, result => {
           if (!adopted?.opening && result?.webInitialOpening && result.webSavedOpeningResume === true) {
             if (result.webInitialOpening !== openingThread || scopedDirect !== openingThread || state.selectedId !== openingThread) {
@@ -12750,7 +12754,7 @@ export function createAgentClient({
             expectOpening(openingThread, request("web/session/opening", null, undefined, undefined, handshake.openingId));
           }
           daemonDrainSupported = result?.webDaemonDrain === true;
-          if (started && adopted?.catalog === undefined && result?.webCatalogPages === true)
+          if ((started || requestPages) && adopted?.catalog === undefined && result?.webCatalogPages === true)
             bootCatalog = adoptCatalog(handshake.catalogPages());
         }, undefined, started ? handshake.id : undefined);
         if (peer !== socket) return;
