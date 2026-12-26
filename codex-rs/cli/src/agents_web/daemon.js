@@ -152,6 +152,7 @@ function rejectsPinQuery(error) {
   return /\b(?:thread sections?|section[- ]ordered (?:thread )?list(?:ing)?|section_position|section_?id) (?:is |are )?(?:not supported|not enabled|unsupported|disabled|unavailable without sqlite state)\b/.test(reason);
 }
 export const THREAD_PAGE = 25;
+const CATALOG_READ_PAGE = 100;
 const AGENT_INDEX_PAGE = 100;
 const READ_TIMEOUT_MS = 30_000;
 const CATALOG_PAGE_TTL_MS = 60_000;
@@ -5326,7 +5327,7 @@ export function createAgentClient({
       try {
         const remaining = readLimit - rows.length;
         // Check a short tie first, then take full native pages through a long tie.
-        const pageSize = remaining > 0 ? Math.min(100, remaining) : remaining === 0 ? THREAD_PAGE : 100;
+        const pageSize = remaining > 0 ? Math.min(CATALOG_READ_PAGE, remaining) : remaining === 0 ? THREAD_PAGE : CATALOG_READ_PAGE;
         page = await catalogPage(
           sourceKinds, pageSize, cursor,
           pinned ? { sectionId: pinnedSectionId, sortKey: "section_position", sortDirection: "asc" } : sort,
@@ -7729,17 +7730,19 @@ export function createAgentClient({
     return batch.promise;
   }
 
-  async function loadMoreThreads() {
+  async function loadMoreThreads(count = THREAD_PAGE) {
     if (singleThreadId) return;
-    visible += THREAD_PAGE;
+    visible += count;
     await listing?.promise;
     await refresh();
   }
 
-  async function loadMoreCatalogThreads() {
-    if (!usesFilterPage()) return loadMoreThreads();
+  async function loadMoreCatalogThreads(remaining = THREAD_PAGE) {
+    // Restore a deeper bookmark one native page at a time.
+    const count = Math.min(remaining, CATALOG_READ_PAGE);
+    if (!usesFilterPage()) return loadMoreThreads(count);
     if (filterPage.status !== "more") return;
-    filterPage.limit += THREAD_PAGE;
+    filterPage.limit += count;
     await listing?.promise;
     await refresh(true);
   }

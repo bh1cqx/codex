@@ -458,6 +458,11 @@ async function check(browser, phone) {
         i > 25,
       );
       assert(pageLimits.every((limit) => limit <= 100));
+      if (i === 111) {
+        assert(pageLimits.includes(100));
+        assert(pageLimits.every((limit) => ![50, 75].includes(limit)),
+          "a deep bookmark skips intermediate catalog refreshes");
+      }
     }
     for (const cancel of ["Preferences", "selection"]) {
       await open(38);
