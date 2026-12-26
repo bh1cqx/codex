@@ -857,6 +857,16 @@ function questionTitlesChanged(before, after) {
   );
 }
 
+function statusNeedsAttention(row) {
+  return row.status?.type === "systemError" || Boolean(waitingForDecision(row));
+}
+
+function waitingForDecision(row) {
+  return row.status?.activeFlags?.some(
+    (flag) => flag === "waitingOnApproval" || flag === "waitingOnUserInput",
+  );
+}
+
 function carryStatusOrder(status, previous) {
   if (
     !previous?.[activityOrder] ||
@@ -3377,9 +3387,10 @@ export function createAgentClient({
     const rows = state.threads;
     const next = { ...row, ...fields };
     state.threads = rows.with(index, next);
-    // Only these catalog fields can change a row's attention indicator.
+    // Ordinary idle/working transitions leave the tab attention indicator unchanged.
     const attentionRevision = attentionRevisions.get(rows);
-    if (attentionRevision !== undefined && next.status === row.status &&
+    if (attentionRevision !== undefined &&
+        (next.status === row.status || statusNeedsAttention(next) === statusNeedsAttention(row)) &&
         next.canAcceptDirectInput === row.canAcceptDirectInput &&
         next.hasPendingAsyncQuestion === row.hasPendingAsyncQuestion)
       attentionRevisions.set(state.threads, attentionRevision);
@@ -7735,11 +7746,6 @@ export function createAgentClient({
     else return;
     check.run?.abort();
     changed();
-  }
-  function waitingForDecision(row) {
-    return row.status.activeFlags?.some(
-      (flag) => flag === "waitingOnApproval" || flag === "waitingOnUserInput",
-    );
   }
   async function refreshDiscoveredRows(
     candidates,
