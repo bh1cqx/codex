@@ -14654,6 +14654,38 @@ test("a burst of unlisted active children refreshes their catalog parents togeth
   assert.equal(calls.length, 3);
 });
 
+test("returning to an earlier parent turn requests the reading window in the resume", async t => {
+  let bookmark, rev = 0;
+  const requests = [], fallback = sideResponses();
+  const { client } = await fixture(t, (peer, req) => {
+    if (req.method === "thread/resume" && req.params.threadId === sideParent) {
+      const limit = req.params.initialTurnsPage.limit;
+      requests.push(limit);
+      rev++;
+      peer.respond(req, {
+        thread: row(sideParent, 10, { ephemeral: false, canAcceptDirectInput: true, historyMode: "paginated" }),
+        initialTurnsPage: page(Array.from({ length: limit }, (_, i) => turn(`turn-${rev}-${i}`)), limit === 8 ? "older" : null),
+      });
+      return true;
+    }
+    return fallback(peer, req);
+  }, { restoringEarlierTurn: id => id === bookmark });
+
+  await client.openThread(sideParent);
+  await client.openSideChat(sideChild);
+  bookmark = sideParent;
+  await client.openMain();
+  assert.deepEqual(requests, [1, 8]);
+  assert.equal(client.state.turns.length, 8);
+  assert.equal(client.state.turns.at(-1).id, "turn-2-0");
+  assert.equal(client.state.hasOlderTurns, true);
+  assert(!client.initialHistory);
+  await client.openSideChat(sideChild);
+  bookmark = undefined;
+  await client.openMain();
+  assert.deepEqual(requests, [1, 8, 1]);
+});
+
 test("returning to a visible tab discovers a hidden child's activity under its current catalog parent", async t => {
   const parents = [projectRow(101), projectRow(103)];
   const hint = projectRow(312).id;
