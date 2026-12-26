@@ -418,6 +418,41 @@ mod tests {
     use codex_utils_absolute_path::AbsolutePathBuf;
     use pretty_assertions::assert_eq;
 
+    #[tokio::test]
+    async fn drain_queue_reader_follows_its_last_queue_without_retaining_threads() {
+        let manager = ThreadStateManager::new();
+        let reader = ConnectionId(1);
+        let unrelated = ConnectionId(2);
+        let first = ThreadId::new();
+        let next = ThreadId::new();
+        for id in [reader, unrelated] {
+            manager
+                .connection_initialized(id, ConnectionCapabilities::default())
+                .await;
+        }
+        manager.watch_drain_queue(first, reader).await;
+        assert_eq!(manager.queue_connection_ids(first).await, [reader]);
+        assert!(manager.subscribed_connection_ids(first).await.is_empty());
+        assert!(!manager.has_subscribers(first).await);
+
+        manager.watch_drain_queue(next, reader).await;
+        manager
+            .unsubscribe_connection_from_thread(first, reader)
+            .await;
+        assert!(manager.queue_connection_ids(first).await.is_empty());
+        assert_eq!(manager.queue_connection_ids(next).await, [reader]);
+        manager
+            .unsubscribe_connection_from_thread(next, reader)
+            .await;
+        assert!(manager.queue_connection_ids(next).await.is_empty());
+
+        manager.watch_drain_queue(first, reader).await;
+        manager.remove_connection(reader).await;
+        manager.watch_drain_queue(next, reader).await;
+        assert!(manager.queue_connection_ids(first).await.is_empty());
+        assert!(manager.queue_connection_ids(next).await.is_empty());
+    }
+
     impl ThreadStateManager {
         pub(crate) async fn block_connection_registration(&self) -> impl Drop + '_ {
             self.state.lock().await
@@ -638,6 +673,7 @@ impl ThreadEntry {
 struct ThreadStateManagerInner {
     live_connections: HashMap<ConnectionId, ConnectionCapabilities>,
     threads: HashMap<ThreadId, ThreadEntry>,
+    drain_queue_readers: HashMap<ConnectionId, ThreadId>,
     thread_ids_by_connection: HashMap<ConnectionId, HashSet<ThreadId>>,
 }
 
@@ -799,6 +835,33 @@ impl ThreadStateManager {
             .get(&thread_id)
             .map(|thread_entry| thread_entry.subscriptions.keys().copied().collect())
             .unwrap_or_default()
+    }
+
+    // Queue readers during shutdown receive only queue changes and never retain a thread.
+    pub(crate) async fn watch_drain_queue(&self, thread_id: ThreadId, connection: ConnectionId) {
+        let mut state = self.state.lock().await;
+        if state.live_connections.contains_key(&connection) {
+            state.drain_queue_readers.insert(connection, thread_id);
+        }
+    }
+
+    pub(crate) async fn queue_connection_ids(&self, thread_id: ThreadId) -> Vec<ConnectionId> {
+        let state = self.state.lock().await;
+        let subscribers = state
+            .threads
+            .get(&thread_id)
+            .map(|entry| &entry.subscriptions);
+        let mut recipients: HashSet<_> = subscribers
+            .into_iter()
+            .flat_map(|subs| subs.keys().copied())
+            .collect();
+        recipients.extend(
+            state
+                .drain_queue_readers
+                .iter()
+                .filter_map(|(&connection, &id)| (id == thread_id).then_some(connection)),
+        );
+        recipients.into_iter().collect()
     }
 
     pub(crate) async fn owns_subscription(
@@ -972,6 +1035,9 @@ impl ThreadStateManager {
     ) -> bool {
         let stop = {
             let mut state = self.state.lock().await;
+            if state.drain_queue_readers.get(&connection_id) == Some(&thread_id) {
+                state.drain_queue_readers.remove(&connection_id);
+            }
             if !state
                 .thread_ids_by_connection
                 .get(&connection_id)
@@ -1027,6 +1093,7 @@ impl ThreadStateManager {
             live_connections,
             threads,
             thread_ids_by_connection,
+            ..
         } = &mut *state;
         // A parent listener can attach after its children. Resolve all explicitly
         // opened ancestors directly, under the same lock as subscription changes.
@@ -1103,6 +1170,7 @@ impl ThreadStateManager {
         {
             let mut state = self.state.lock().await;
             state.live_connections.remove(&connection_id);
+            state.drain_queue_readers.remove(&connection_id);
             let thread_ids = state
                 .thread_ids_by_connection
                 .remove(&connection_id)

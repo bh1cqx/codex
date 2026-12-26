@@ -5,6 +5,7 @@ use std::sync::Arc;
 
 use crate::error_code::internal_error;
 use crate::error_code::invalid_request;
+use crate::outgoing_message::ConnectionId;
 use crate::outgoing_message::ConnectionRequestId;
 use crate::outgoing_message::OutgoingMessageSender;
 use codex_app_server_protocol::JSONRPCErrorError;
@@ -155,6 +156,7 @@ impl ThreadQueueRequestProcessor {
     pub(crate) async fn list(
         &self,
         params: ThreadQueueListParams,
+        drain_reader: Option<(&ThreadRequestProcessor, ConnectionId)>,
     ) -> Result<ThreadQueueListResponse, JSONRPCErrorError> {
         let (thread_id, ..) = self.require_thread(&params.thread_id).await?;
         let offset = params
@@ -169,8 +171,16 @@ impl ThreadQueueRequestProcessor {
             .map(|value| value as usize)
             .unwrap_or(THREAD_LIST_DEFAULT_LIMIT)
             .clamp(1, THREAD_LIST_MAX_LIMIT);
-        let mut items = self
-            .service()?
+        let queue = self.service()?;
+        if params.cursor.is_none()
+            && let Some((processor, connection)) = drain_reader
+        {
+            processor
+                .thread_state_manager
+                .watch_drain_queue(thread_id, connection)
+                .await;
+        }
+        let mut items = queue
             .list_page(thread_id, offset, limit.saturating_add(1))
             .await
             .map_err(queue_error)?;
@@ -181,7 +191,7 @@ impl ThreadQueueRequestProcessor {
             None
         };
         Ok(ThreadQueueListResponse {
-            supports_expected_input: self.service()?.supports_expected_input(),
+            supports_expected_input: queue.supports_expected_input(),
             data: items
                 .into_iter()
                 .map(api_queued_submission)

@@ -223,9 +223,8 @@ impl ExtensionEventSink for AppServerExtensionEventSink {
                 let outgoing = Arc::clone(&self.outgoing);
                 let thread_state_manager = self.thread_state_manager.clone();
                 tokio::spawn(async move {
-                    let subscribed_connection_ids = thread_state_manager
-                        .subscribed_connection_ids(thread_id)
-                        .await;
+                    let subscribed_connection_ids =
+                        thread_state_manager.queue_connection_ids(thread_id).await;
                     let outgoing = ThreadScopedOutgoingMessageSender::new(
                         outgoing,
                         subscribed_connection_ids,
