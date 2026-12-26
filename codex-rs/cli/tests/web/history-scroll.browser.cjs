@@ -506,6 +506,19 @@ async function verify(browser, width) {
         });
         await latest.getByText("2 new messages", { exact: true }).waitFor();
         assert.equal(await latest.getAttribute("aria-label"), "Jump to latest, 2 new messages from Codex below");
+        const later = page.locator('[data-item-id="final-reply"]');
+        await later.evaluate(row => {
+          const rect = row.getBoundingClientRect.bind(row);
+          row.getBoundingClientRect = () => {
+            window.laterReads++;
+            return rect();
+          };
+        });
+        await settle(page);
+        await page.evaluate(() => { window.laterReads = 0; });
+        notify("item/agentMessage/delta", { itemId: "continued-reply", delta: "More details." });
+        await latest.getByText("3 new messages", { exact: true }).waitFor();
+        assert.equal(await page.evaluate(() => window.laterReads), 0);
         assert(Math.abs((await anchor.boundingBox()).y - after) <= 1);
       }
       await toggle(latest);

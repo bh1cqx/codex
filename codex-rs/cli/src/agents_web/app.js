@@ -12147,9 +12147,16 @@ function updateNewMessageNotice() {
   if (followingLatest) newHistoryMessages.clear();
   else if (!state.loadingThread && state.thread?.id === renderedThread && scroller.clientHeight) {
     const bottom = scroller.getBoundingClientRect().bottom;
+    const rows = renderedLists.get(history);
+    let below;
     for (const key of newHistoryMessages) {
-      const row = renderedLists.get(history)?.get(key)?.node;
-      if (!row || row.getBoundingClientRect().bottom <= bottom + 1) newHistoryMessages.delete(key);
+      const row = rows?.get(key)?.node;
+      if (!row) newHistoryMessages.delete(key);
+      // Rows after an unread message below the viewport are also below it.
+      else if (!below || !(below.compareDocumentPosition(row) & Node.DOCUMENT_POSITION_FOLLOWING)) {
+        if (row.getBoundingClientRect().bottom <= bottom + 1) newHistoryMessages.delete(key);
+        else below = row;
+      }
     }
   }
   const count = newHistoryMessages.size;
