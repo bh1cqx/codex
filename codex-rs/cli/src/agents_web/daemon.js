@@ -7668,7 +7668,7 @@ export function createAgentClient({
         onCatalogRefresh?.();
         changed();
         loadPreviews();
-        refreshRecentSides();
+        refreshRecentSides(false, sideParents.values());
         void discoverCatalogAgents(peer);
       })
       .catch((error) => {
@@ -8232,12 +8232,15 @@ export function createAgentClient({
     state.recentSideChats = new Map();
   }
 
-  function refreshRecentSides(focused = false) {
+  function refreshRecentSides(focused = false, activeParents = []) {
     if (filePreviewOnly || state.connection !== "connected" || globalThis.document?.hidden) return;
     const owners = new Set();
     if (!state.sessionUnavailable && state.mainThread?.id === state.mainId && activeOriginSession(state.mainThread) &&
         hasLoadedHistory(state.selectedId) && state.mainId === exactSessionId(state.mainId)) owners.add(state.mainId);
     if (!focused) {
+      // Check parents with active side chats in the first batch.
+      for (const id of activeParents)
+        if (hasCatalogMembership(id) && activeOriginSession(catalogRow(id))) owners.add(id);
       for (const row of state.threads)
         if (hasCatalogMembership(row.id) && row.id === exactSessionId(row.id) && activeOriginSession(row)) owners.add(row.id);
       let kept = state.recentSideChats;
