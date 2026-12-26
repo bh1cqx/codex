@@ -81,7 +81,7 @@ const ccxBoot = (() => {
   const initialSearch = location.search;
   let openingSearch = initialSearch;
   const wantsPreview = !params.has("focusTurn");
-  let previewEvents, previewShown = false;
+  let previewEvents, refreshCatalog, previewShown = false;
   function catalogPages() {
     const sectionId = document.querySelector('meta[name="codex-pinned-section"]').content;
     const scope = { sourceKinds: ["interactive", "exec", "appServer", "subAgent"],
@@ -107,7 +107,7 @@ const ccxBoot = (() => {
   function clearPreview() {
     hidePreview();
     previewEvents?.abort();
-    previewEvents = undefined;
+    previewEvents = refreshCatalog = undefined;
   }
   function watchOpening(show, hide) {
     previewEvents = new AbortController();
@@ -125,6 +125,7 @@ const ccxBoot = (() => {
     window.addEventListener("storage", update, { signal });
     pending.addEventListener("close", discard, { signal });
     update();
+    return update;
   }
   function watchPreview(message) {
     watchOpening(() => {
@@ -159,11 +160,19 @@ const ccxBoot = (() => {
     rowPress = null;
   }
   function pressRow(event, button) {
+    const keyboard = event.type === "keydown";
+    if (keyboard && event.key !== " ") return;
+    if (keyboard && event.repeat) {
+      if (rowPress) event.preventDefault();
+      return;
+    }
     clearRowPress();
-    if (!event.isPrimary || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+    if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey ||
+        (!keyboard && (!event.isPrimary || event.button !== 0))) return;
     const press = rowPress = new AbortController();
     const options = { capture: true, signal: press.signal };
-    const rect = button.getBoundingClientRect(), pointer = event.pointerId, catalogSocket = pending;
+    const rect = !keyboard && button.getBoundingClientRect(), pointer = event.pointerId, catalogSocket = pending;
+    const id = button.dataset.threadId;
     const cancel = () => { if (rowPress === press) clearRowPress(); };
     document.addEventListener("pointerdown", cancel, options);
     document.addEventListener("pointercancel", cancel, options);
@@ -173,14 +182,22 @@ const ccxBoot = (() => {
     window.navigation?.addEventListener("currententrychange", () => { if (!sameVisit()) cancel(); }, options);
     window.addEventListener("blur", cancel, { signal: press.signal });
     catalogSocket.addEventListener("close", cancel, options);
+    if (keyboard) {
+      event.preventDefault();
+      document.addEventListener("keydown", next => { if (!next.repeat || next.key !== " ") cancel(); }, options);
+    }
     const finish = up => {
-      if (up.pointerId !== pointer) return;
+      if (keyboard ? up.key !== " " : up.pointerId !== pointer) return;
       cancel();
-      if (button.isConnected || up.button !== 0 || up.metaKey || up.ctrlKey || up.shiftKey || up.altKey ||
-          document.hidden || !sameVisit() ||
-          catalogSocket.readyState !== WebSocket.OPEN || !document.getElementById("session-list").contains(up.target) ||
-          up.clientX < rect.left || up.clientX >= rect.right || up.clientY < rect.top || up.clientY >= rect.bottom) return;
-      const id = button.dataset.threadId;
+      if (up.metaKey || up.ctrlKey || up.shiftKey || up.altKey || document.hidden || !sameVisit() ||
+          catalogSocket.readyState !== WebSocket.OPEN) return;
+      if (keyboard) {
+        if (up.target.dataset?.threadId !== id || !up.target.matches("#session-list .session-row")) return;
+        up.preventDefault();
+      } else if (up.button !== 0 || !document.getElementById("session-list").contains(up.target) ||
+          up.clientX < rect.left || up.clientX >= rect.right || up.clientY < rect.top || up.clientY >= rect.bottom ||
+          button.contains(up.pointerType === "touch" ? document.elementFromPoint(up.clientX, up.clientY) : up.target))
+        return;
       const early = catalog && document.querySelector(`#session-list[data-boot-rows] [data-thread-id="${CSS.escape(id)}"]`);
       if (up.pointerType === "touch") {
         // A touch can generate a second click on the control now under the finger.
@@ -198,7 +215,7 @@ const ccxBoot = (() => {
       if (early) early.click();
       else openCatalogRow?.(id);
     };
-    document.addEventListener("pointerup", finish, options);
+    document.addEventListener(keyboard ? "keyup" : "pointerup", finish, options);
   }
   function catalogLabel(text) {
     const limit = 239;
@@ -232,6 +249,37 @@ const ccxBoot = (() => {
     document.getElementById("list-empty").hidden = false;
     if (focused) document.getElementById("catalog-title").focus({ preventScroll: true });
   }
+  function catalogEntry(list, id) {
+    const entry = document.createElement("li");
+    entry.className = "session-entry";
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = "session-row";
+    button.dataset.threadId = id;
+    const title = document.createElement("bdi");
+    title.className = "row-title";
+    button.append(title);
+    button.onkeydown = button.onpointerdown = event => pressRow(event, button);
+    button.onclick = () => {
+      if (!button.isConnected || button.closest("[data-boot-rows]") !== list) return;
+      if (!catalog || !sameVisit() || document.hidden || pending?.readyState !== WebSocket.OPEN) return discard();
+      hideCatalog();
+      clearPreview();
+      catalog = null;
+      const url = new URL(location.href);
+      rememberToken(fragmentToken());
+      url.searchParams.set("thread", id);
+      openingSearch = url.search;
+      history.pushState({}, "", url);
+      if (!canResume) return discard();
+      direct = id.toLowerCase();
+      try {
+        openSavedSession(canOpenAndResume);
+      } catch { discard(); }
+    };
+    entry.append(button);
+    return entry;
+  }
   function watchCatalog() {
     // A reload or history traversal can restore filters, ordering, selection and scroll.
     if (!window.navigation || performance.getEntriesByType("navigation")[0]?.type !== "navigate") return;
@@ -239,57 +287,44 @@ const ccxBoot = (() => {
       if (window.navigation.activation?.navigationType === "replace" &&
           sessionStorage.getItem("codex-web-catalog-view")) return;
     } catch {}
-    watchOpening(() => {
+    const refresh = watchOpening(() => {
       const list = document.getElementById("session-list");
-      if (!list || list.childElementCount || document.getElementById("query").value ||
-          document.getElementById("grouping").value !== "recent") return;
+      if (!list || (list.childElementCount && !list.hasAttribute("data-boot-rows"))) return;
+      if (document.getElementById("query").value || document.getElementById("grouping").value !== "recent")
+        return hideCatalog();
+      const focused = list.contains(document.activeElement) ? document.activeElement : null;
+      const existing = new Map(Array.from(list.children, entry => [entry.firstElementChild.dataset.threadId, entry]));
       const seen = new Set();
-      const rows = document.createDocumentFragment();
+      let next = list.firstElementChild;
+      const batch = !next && document.createDocumentFragment();
       for (const row of [...(pinnedRows ?? []), ...(recentRows ?? [])]) {
         if (!row || typeof row.id !== "string" || !sessionIdPattern.test(row.id) ||
             seen.has(row.id) || row.ephemeral || row.archived || row.attachedToThreadId ||
             row.threadSource === "tui_side_chat" || row.parentThreadId || row.source?.subAgent) continue;
         seen.add(row.id);
-        const entry = document.createElement("li");
-        entry.className = "session-entry";
-        const button = document.createElement("button");
-        button.type = "button";
-        button.className = "session-row";
-        button.dataset.threadId = row.id;
-        const title = document.createElement("bdi");
-        title.className = "row-title";
-        title.textContent = catalogLabel(
-          row.name || row.preview?.trim() || row.agentNickname || "Untitled session"
-        );
-        button.append(title);
-        button.onpointerdown = event => pressRow(event, button);
-        button.onclick = () => {
-          if (!button.isConnected || button.closest("[data-boot-rows]") !== list) return;
-          if (!catalog || !sameVisit() || document.hidden || pending?.readyState !== WebSocket.OPEN) return discard();
-          hideCatalog();
-          clearPreview();
-          catalog = null;
-          const url = new URL(location.href);
-          rememberToken(fragmentToken());
-          url.searchParams.set("thread", row.id);
-          openingSearch = url.search;
-          history.pushState({}, "", url);
-          if (!canResume) return discard();
-          direct = row.id.toLowerCase();
-          try {
-            openSavedSession(canOpenAndResume);
-          } catch { discard(); }
-        };
-        entry.append(button);
-        rows.append(entry);
+        const entry = existing.get(row.id) ?? catalogEntry(list, row.id);
+        existing.delete(row.id);
+        const title = entry.firstElementChild.firstElementChild;
+        const label = catalogLabel(row.name || row.preview?.trim() || row.agentNickname || "Untitled session");
+        if (title.textContent !== label) title.textContent = label;
+        if (batch) batch.append(entry);
+        else if (entry === next) next = next.nextElementSibling;
+        else if (entry.isConnected && list.moveBefore) list.moveBefore(entry, next);
+        else list.insertBefore(entry, next);
         if (seen.size === 25) break;
       }
-      if (!rows.childElementCount) return;
-      list.setAttribute("data-boot-rows", "");
-      list.append(rows);
-      document.getElementById("list-empty").hidden = true;
+      if (!seen.size) return hideCatalog();
+      for (const entry of existing.values()) entry.remove();
+      if (batch) {
+        list.setAttribute("data-boot-rows", "");
+        list.append(batch);
+        document.getElementById("list-empty").hidden = true;
+      }
+      if (focused && focused !== document.activeElement)
+        (focused.isConnected ? focused : document.getElementById("catalog-title")).focus({ preventScroll: true });
     }, hideCatalog);
     if (!previewEvents) return;
+    refreshCatalog = refresh;
     const options = { signal: previewEvents.signal };
     for (const event of ["input", "change"])
       document.addEventListener(event, () => { catalog = null; hideCatalog(); clearPreview(); }, options);
@@ -325,13 +360,7 @@ const ccxBoot = (() => {
           // Combine replies that arrive together and preserve focus if the order changes later.
           if (!catalogFrame) catalogFrame = requestAnimationFrame(() => {
             catalogFrame = 0;
-            if (!catalog) return;
-            const focused = document.querySelector("#session-list[data-boot-rows] .session-row:focus")?.dataset.threadId;
-            hideCatalog();
-            clearPreview();
-            watchCatalog();
-            if (focused)
-              document.querySelector(`#session-list[data-boot-rows] [data-thread-id="${CSS.escape(focused)}"]`)?.focus({ preventScroll: true });
+            if (catalog) (refreshCatalog ?? watchCatalog)();
           });
         }
       }
