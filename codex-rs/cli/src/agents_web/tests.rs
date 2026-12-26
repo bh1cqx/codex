@@ -531,6 +531,44 @@ async fn initializing_tab_rechecks_once_and_catalog_refresh_keeps_its_vote() -> 
     Ok(())
 }
 
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn writer_close_rechecks_the_lease_when_the_lock_file_remains() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let locks = Arc::new(codex_rollout::WriterLockCoordinator::new(dir.path()));
+    let id = ThreadId::new();
+    let path = locks.lock_path(id);
+    let owner = locks.acquire(id)?;
+    let wait = wait_for_writer_close(dir.path(), id);
+    tokio::pin!(wait);
+    assert!(
+        tokio::time::timeout(Duration::from_millis(50), &mut wait)
+            .await
+            .is_err()
+    );
+    assert_eq!(
+        locks.acquire(id).err().unwrap().kind(),
+        std::io::ErrorKind::WouldBlock
+    );
+    assert!(
+        tokio::time::timeout(Duration::from_millis(50), &mut wait)
+            .await
+            .is_err()
+    );
+    let coordination = std::fs::File::open(path.parent().unwrap().join(".coordination.lock"))?;
+    coordination.lock_shared()?;
+    drop(owner);
+    assert!(path.exists());
+    drop(coordination);
+    tokio::time::timeout(Duration::from_secs(2), &mut wait).await??;
+    tokio::time::timeout(
+        Duration::from_secs(2),
+        wait_for_writer_close(dir.path(), id),
+    )
+    .await??;
+    Ok(())
+}
+
 #[test]
 fn writer_watches_require_the_current_native_conflict() -> anyhow::Result<()> {
     let dir = tempfile::tempdir()?;
@@ -574,14 +612,11 @@ fn writer_watches_require_the_current_native_conflict() -> anyhow::Result<()> {
         if n == 0 {
             assert!(result.is_none());
         } else {
-            let Some(BrowserRequest::WatchWriter(id, path)) = result else {
+            let Some(BrowserRequest::WatchWriter(id, home)) = result else {
                 panic!("expected writer watch")
             };
             assert_eq!(id, thread);
-            assert_eq!(
-                path,
-                codex_rollout::WriterLockCoordinator::new(dir.path()).lock_path(thread)
-            );
+            assert_eq!(home, dir.path());
         }
     }
     assert!(watch(&mut tab, ThreadId::new()).is_none());
