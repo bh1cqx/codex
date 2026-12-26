@@ -1842,7 +1842,7 @@ export function createAgentClient({
   let unavailableParent = null;
   let openingOrigin;
   let subscription = null;
-  let savedOpeningSupported = false, bootOpening, bootResume;
+  let savedOpeningSupported = false, bootOpening, bootResume, linkedLocation;
   let scopedDirect = directThreadId, directAccount = null;
   function checkingDirectSession(id) {
     return Boolean(scopedDirect && id === scopedDirect && directAccount !== catalogAccount);
@@ -9160,6 +9160,15 @@ export function createAgentClient({
                   "The daemon did not return a live session snapshot.",
                 );
               show(sessionMetadata(result), result.initialTurnsPage);
+              if (earlyResume && current() && hasLoadedHistory(id) && turnLocationSupported && matchingBuilds) {
+                const turnId = handshake.linkedTurn?.(id);
+                if (turnId && (state.thread.historyMode === "legacy" || (olderCursor && !state.turns.some(t => t.id === turnId)))) {
+                  const promise = earlyResume.location?.turnId === turnId ? earlyResume.location.promise :
+                    request("thread/turns/locate", { threadId: id, turnId }, undefined, AbortSignal.timeout(READ_TIMEOUT_MS));
+                  promise.catch(() => {});
+                  linkedLocation = { turnId, promise, current: sessionVisit(id) };
+                }
+              }
               if (!filePreviewOnly && current()) {
                 receiptReads.delete(id);
                 loadSelectedReceipt(id, generation, peer);
@@ -12515,6 +12524,10 @@ export function createAgentClient({
   function receive(data) {
     const message = JSON.parse(data);
     if (bootCatalog && message.method && handshake.catalogNotice(message.method)) bootCatalog = null;
+    if (linkedLocation && (message.method?.startsWith("account/") ||
+        (message.params?.threadId === state.selectedId && [
+          "turn/started", "turn/completed", "thread/reverted", "thread/archived", "thread/deleted", "thread/closed",
+        ].includes(message.method)))) linkedLocation = null;
     if (message.method === "web/sideConversation/attaching" && message.id === undefined) {
       const { requestId, threadId, sideThreadId } = message.params ?? {};
       if (sideOpen?.kind === "side" && sideOpen.requestId === requestId &&
@@ -12594,7 +12607,7 @@ export function createAgentClient({
 
   function disconnected(peer) {
     if (peer !== socket) return;
-    bootCatalog = null;
+    bootCatalog = linkedLocation = null;
     state.openingMessage = null;
     directAccount = null;
     if (bootResume) bootResume.resolve();
@@ -12752,6 +12765,11 @@ export function createAgentClient({
         return;
       }
       expectResume(adopted.resume);
+      if (adopted.locating) {
+        const promise = request("thread/turns/locate", null, undefined, AbortSignal.timeout(READ_TIMEOUT_MS), handshake.locateId);
+        promise.catch(() => {});
+        bootResume.location = { turnId: adopted.locating, promise };
+      }
     }
     const adoptCatalog = pages => pages?.map(q => {
       const promise = request(q.method, null, undefined, AbortSignal.timeout(READ_TIMEOUT_MS), q.id);
@@ -12970,16 +12988,20 @@ export function createAgentClient({
     return legacySearchAnchors.get(id) === null || matches(state.historyTurn) || state.turns.some(matches);
   }
 
-  async function requireUniqueTurn(threadId, turnId) {
+  async function requireUniqueTurn(threadId, turnId, linked = false) {
+    const prepared = linked && linkedLocation;
+    if (linked) linkedLocation = null;
+    const location = prepared?.turnId === turnId && prepared.current() &&
+      handshake.linkedTurn?.(threadId) === turnId ? prepared.promise : null;
     if (isRepeatedTurn(turnId)) throw new Error(repeatedTurnNotice + " Choose another turn.");
-    if (state.thread?.historyMode !== "legacy") return;
+    if (state.thread?.historyMode !== "legacy" && !location) return;
     if (state.connection !== "connected") throw new Error("Reconnect to check whether this turn ID is unique.");
     const verify = historyAccess(threadId, "The session changed. Choose the turn again.");
     const current = () => { verify(); return true; };
     if (turnLocationSupported && matchingBuilds) {
       const method = "thread/turns/locate";
       try {
-        const found = await request(method, { threadId, turnId });
+        const found = await (location ?? request(method, { threadId, turnId }));
         verify();
         if (found?.turnCursor === null) throw new Error("The turn is no longer in saved history.");
         if (typeof found?.turnCursor !== "string" || !found.turnCursor)
@@ -12994,6 +13016,7 @@ export function createAgentClient({
         if (!unavailableHistoryMethod(error, method)) throw error;
       }
     }
+    if (state.thread.historyMode !== "legacy") return;
     let count = 0;
     const reliable = (matchingBuilds || !legacyHasLiveTurn()) && await scanLegacyHeaders(threadId, current, turn => {
       if (turn.id === turnId) count++;
