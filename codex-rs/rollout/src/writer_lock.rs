@@ -158,6 +158,11 @@ impl WriterLockCoordinator {
         Ok((!Self::is_locked(&path)?).then_some(coordination_lock))
     }
 
+    /// Checks the kernel lock under coordination so the probe cannot deny a concurrent writer.
+    pub fn writer_is_available(&self, thread_id: ThreadId) -> io::Result<bool> {
+        Ok(self.try_acquire_for_publication(thread_id)?.is_some())
+    }
+
     /// Checks whether the newest unfinished turn in a saved snapshot could belong to its writer.
     pub fn writer_may_own_turn(&self, thread_id: ThreadId, turn_id: &str) -> io::Result<bool> {
         let path = self.lock_path(thread_id);
@@ -186,7 +191,7 @@ impl WriterLockCoordinator {
     }
 
     fn is_locked(path: &Path) -> io::Result<bool> {
-        match OpenOptions::new().read(true).write(true).open(path) {
+        match File::open(path) {
             Ok(file) => match file.try_lock_shared() {
                 Ok(()) => Ok(false),
                 Err(std::fs::TryLockError::WouldBlock) => Ok(true),
