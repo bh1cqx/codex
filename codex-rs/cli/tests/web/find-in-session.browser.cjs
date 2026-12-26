@@ -104,6 +104,7 @@ async function check(browser, phone) {
     holdOccurrence = false,
     firstProbeError = false,
     failThirdPage = true,
+    offline = false,
     savedPeer;
   try {
     await fixture(
@@ -112,7 +113,8 @@ async function check(browser, phone) {
         savedPeer = peer;
         calls.push({ method, params });
         const send = (result) => peer.send(JSON.stringify({ id, result }));
-        if (method === "initialize")
+        if (method === "initialize" && offline) peer.close();
+        else if (method === "initialize")
           send({ webCatalogOccurrenceSearch: true, userAgent: phone ? "test/0.178.0" : "test/0.174.0", webItemTypes: phone });
         else if (method === "web/preferences/get" && phone)
           send({
@@ -587,6 +589,7 @@ async function check(browser, phone) {
       await options.first().locator("strong").textContent(),
       older.items[0].text,
     );
+    offline = true;
     await savedPeer.close();
     await p.waitForFunction(
       () =>
@@ -629,6 +632,7 @@ async function check(browser, phone) {
     if (await p.evaluate(() => !!CSS.highlights))
       assert.deepEqual(offlineRanges, ["İ"]);
     assert.equal(occurrences().length, scopedReads);
+    offline = false;
     await p.waitForFunction(
       () => document.getElementById("connection").dataset.state === "connected",
     );
