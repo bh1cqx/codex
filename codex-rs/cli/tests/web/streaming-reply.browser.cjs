@@ -5,7 +5,7 @@ const { fixture, origin } = require("./row-actions.browser.cjs");
 const threadId = "00000000-0000-4000-8000-000000000001";
 const turnId = "current";
 const sections = Array.from({ length: 60 }, (_, i) =>
-  `### Section ${i + 1}\n\nA finished paragraph.\n\n`);
+  `### Section ${i + 1}\n\nA finished paragraph.\nIts wrapped line.\n\n`);
 const message = "Read this finished paragraph with a [guide](https://example.com/guide) " +
   "and a [file](src/guide.md) in a [checkout](/checkout).\n\n" +
   sections.join("") + "Current answer with **bold** and text";
@@ -76,6 +76,9 @@ async function verify(browser, phone) {
     const append = (delta) => notify("item/agentMessage/delta", { delta });
     await page.goto(`${origin}/?thread=${threadId}&view=session#token=test`);
     await page.locator(rich).getByText("bold", { exact: true }).waitFor();
+    const wrapped = page.locator(rich + " p").filter({hasText:"A finished paragraph."}).first();
+    assert.deepEqual(await wrapped.evaluate(p => [...p.childNodes].map(n => n.textContent)),
+      ["A finished paragraph.\nIts wrapped line."]);
     const directory = page.locator("#thread-location");
     if (phone) await page.locator("#session-details-toggle").tap();
     await directory.waitFor();
