@@ -1365,9 +1365,9 @@ async fn relay(
                             browser.send(BrowserMessage::text(rpc_error(Some(&id), -32600, "The restart check has ended."))).await?;
                         }
                     }
-                    Ok(Some(BrowserRequest::WatchWriter(thread, path))) => {
+                    Ok(Some(BrowserRequest::WatchWriter(thread, home))) => {
                         if writer_watch.is_none() {
-                            let watch = wait_for_writer_release(state.socket.clone(), path, thread);
+                            let watch = wait_for_writer_release(state.socket.clone(), home, thread);
                             writer_watch = Some(Box::pin(watch));
                             writer_scope = (tab.selection_generation, account_generation);
                         }
@@ -2861,11 +2861,48 @@ struct DaemonRpc {
     account_lookup: catalog_membership::AccountLookup,
 }
 
+#[cfg(target_os = "linux")]
+async fn wait_for_writer_close(home: &Path, id: ThreadId) -> anyhow::Result<()> {
+    use rustix::fs::inotify;
+    use tokio::io::unix::AsyncFd;
+
+    let locks = Arc::new(codex_rollout::WriterLockCoordinator::new(home));
+    let path = locks.lock_path(id);
+    loop {
+        // A crash or contended cleanup closes the writer without unlinking its file.
+        let fd = inotify::init(inotify::CreateFlags::CLOEXEC | inotify::CreateFlags::NONBLOCK)?;
+        match inotify::add_watch(
+            &fd,
+            &path,
+            inotify::WatchFlags::CLOSE_WRITE
+                | inotify::WatchFlags::DELETE_SELF
+                | inotify::WatchFlags::MOVE_SELF,
+        ) {
+            Err(rustix::io::Errno::NOENT) => return Ok(()),
+            result => {
+                result?;
+            }
+        }
+        let owner = Arc::clone(&locks);
+        if tokio::task::spawn_blocking(move || owner.writer_is_available(id)).await?? {
+            return Ok(());
+        }
+        // Another contender can also close a descriptor. Re-arm and recheck actual ownership.
+        let events = AsyncFd::new(fd)?;
+        let _ready = events.readable().await?;
+    }
+}
+
 async fn wait_for_writer_release(
     socket: PathBuf,
-    lock: PathBuf,
+    home: PathBuf,
     id: ThreadId,
 ) -> anyhow::Result<ThreadId> {
+    #[cfg(target_os = "linux")]
+    if wait_for_writer_close(&home, id).await.is_ok() {
+        return Ok(id);
+    }
+    let lock = codex_rollout::WriterLockCoordinator::new(&home).lock_path(id);
     let mut peer =
         DaemonRpc::new_with_human_approval(&socket, "codex_agents_web_writer_wait", false).await?;
     // Register before checking the file so a release during setup isn't missed.
@@ -4137,10 +4174,7 @@ fn client_message(
                 .and_then(|id| ThreadId::from_string(id).ok());
             return Ok(thread
                 .filter(|id| tab.contended_writer == Some(*id))
-                .and_then(|thread| {
-                    let locks = codex_rollout::WriterLockCoordinator::new(tab.home.as_deref()?);
-                    Some(BrowserRequest::WatchWriter(thread, locks.lock_path(thread)))
-                }));
+                .and_then(|thread| Some(BrowserRequest::WatchWriter(thread, tab.home.clone()?))));
         }
         JSONRPCMessage::Notification(note) if note.method == "initialized" => (),
         JSONRPCMessage::Notification(_) => return Ok(None),
