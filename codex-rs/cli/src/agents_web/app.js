@@ -5522,9 +5522,9 @@ const {
   restorePrompt,
 });
 window.addEventListener("popstate", () => {
-  // Read the destination entry even when two file entries share a cell URL.
+  // A keyboard-stepped cell may not have reached the address bar yet.
   clearTimeout(fileCellTimer);
-  openedFileRoute = null;
+  if (openedFileRoute?.target.cell) openedFileRoute = null;
   if (closingFileHistory && !history.state?.fileDepth) {
     closingFileHistory = false;
     // A direct file link can still name the preview after unwinding its history.
