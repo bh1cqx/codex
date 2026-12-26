@@ -1164,6 +1164,10 @@ pub struct ThreadQueueAddResponse {
 #[ts(export_to = "v2/")]
 pub struct ThreadQueueListParams {
     pub thread_id: String,
+    /// Observe changes to this queue on this connection during a managed restart.
+    /// Listing a different queue with this flag replaces the prior observation.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub watch_during_drain: bool,
     /// Opaque pagination cursor returned by a previous call.
     #[ts(optional = nullable)]
     pub cursor: Option<String>,

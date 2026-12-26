@@ -114,6 +114,7 @@ async fn queue_requires_experimental_handshake() -> Result<()> {
             "thread/queue/list",
             Some(serde_json::to_value(ThreadQueueListParams {
                 thread_id: thread.id,
+                watch_during_drain: false,
                 cursor: None,
                 limit: None,
             })?),
@@ -413,6 +414,7 @@ async fn queue_list_returns_ordered_pages_and_lightweight_notifications() -> Res
             request_id,
             params: ThreadQueueListParams {
                 thread_id: thread_id.clone(),
+                watch_during_drain: false,
                 cursor: None,
                 limit: Some(1),
             },
@@ -425,6 +427,7 @@ async fn queue_list_returns_ordered_pages_and_lightweight_notifications() -> Res
             request_id,
             params: ThreadQueueListParams {
                 thread_id: thread_id.clone(),
+                watch_during_drain: false,
                 cursor: first_page.next_cursor,
                 limit: Some(1),
             },
@@ -1307,6 +1310,7 @@ async fn list_queue(app: &mut TestAppServer, thread_id: &str) -> Result<ThreadQu
                 request_id,
                 params: ThreadQueueListParams {
                     thread_id: thread_id.to_string(),
+                    watch_during_drain: false,
                     cursor,
                     limit: None,
                 },
