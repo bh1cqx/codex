@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::env;
 use std::fs;
 use std::io;
@@ -48,6 +49,85 @@ fn encode(out: &Path, name: &str, body: &[u8]) -> io::Result<()> {
     Ok(())
 }
 
+fn write_pages(out: &Path, assets: &Path, urls: &BTreeMap<String, String>) -> io::Result<()> {
+    let mut imports = BTreeMap::new();
+    let mut preloads = String::new();
+    for (path, url) in urls.iter().filter(|(path, _)| path.ends_with(".js")) {
+        // An open tab can request a lazy module after a gateway restart.
+        let target = match path.as_str() {
+            "/directory-picker.js"
+            | "/file-preview.js"
+            | "/patch-view.js"
+            | "/session-finder.js"
+            | "/xterm.js"
+            | "/xterm-fit.js"
+            | "/xterm-search.js" => path,
+            "/workspace-terminal.js" => "/assets/workspace-terminal.js",
+            _ => url,
+        };
+        imports.insert(path.clone(), target);
+        imports.insert(format!("/assets{path}"), target);
+        if target == url
+            && !matches!(
+                path.as_str(),
+                "/app.js" | "/diff-panel.js" | "/diff-patch.js"
+            )
+        {
+            preloads.push_str(&format!(
+                r#"<link rel="modulepreload" fetchpriority="low" href="{url}">"#
+            ));
+        }
+    }
+    let import_map = serde_json::json!({"imports": imports}).to_string();
+    fs::write(out.join("web-import-map.json"), &import_map)?;
+    let index = fs::read_to_string(assets.join("index.html"))?;
+    let boot = fs::read_to_string(assets.join("boot.js"))?;
+
+    let mut hash = Sha256::new();
+    for part in [index.as_str(), &boot, &import_map] {
+        hash.update((part.len() as u64).to_le_bytes());
+        hash.update(part.as_bytes());
+    }
+    let mut ordered: Vec<_> = urls.values().collect();
+    ordered.sort_unstable();
+    for url in ordered {
+        hash.update((url.len() as u64).to_le_bytes());
+        hash.update(url.as_bytes());
+    }
+    let revision = format!("{:x}", hash.finalize());
+    fs::write(out.join("web-revision"), &revision)?;
+    let html = index.replace(r#"<script src="/boot.js"></script>"#, &format!("<script>{boot}</script>"))
+        .replace("__CODEX_WEB_REVISION__", &revision)
+        .replace(r#"href="/style.css""#, &format!(r#"href="{}""#, urls["/style.css"]))
+        .replace(r#"<script id="browser-app" type="module" src="/app.js"></script>"#, &format!(
+            r#"<script type="importmap">{import_map}</script><script id="browser-app" type="module" src="{}"></script>{preloads}"#, urls["/app.js"]));
+    for (file, attributes, panels) in [
+        ("catalog.html", "", &[][..]),
+        ("session.html", "data-session-window ", &[][..]),
+        (
+            "diff.html",
+            "data-session-window data-diff-window ",
+            &[urls["/diff-panel.js"].as_str(), "/patch-view.js"][..],
+        ),
+        (
+            "file.html",
+            "data-session-window data-file-window ",
+            &["/file-preview.js"][..],
+        ),
+    ] {
+        let mut page = html.replacen("<html ", &format!("<html {attributes}"), 1);
+        for panel in panels {
+            page = page.replace(
+                "</head>",
+                &format!(r#"<link rel="modulepreload" href="{panel}"></head>"#),
+            );
+        }
+        fs::write(out.join(file), &page)?;
+        encode(out, file, page.as_bytes())?;
+    }
+    Ok(())
+}
+
 fn main() -> io::Result<()> {
     if env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("macos") {
         println!("cargo:rustc-link-arg=-ObjC");
@@ -64,16 +144,36 @@ fn main() -> io::Result<()> {
         .join("\n");
     fs::write(out.join("agents_web_style.css"), &stylesheet)?;
     encode(out, "style.css", stylesheet.as_bytes())?;
+    let mut modules = BTreeMap::new();
     for entry in fs::read_dir(assets)? {
         let file = entry?.path();
         if file.extension().is_some_and(|ext| ext == "js") {
-            let name = file.file_name().expect("directory entry has a name");
-            encode(
-                out,
-                name.to_str().expect("web asset names are UTF-8"),
-                &fs::read(&file)?,
-            )?;
+            let name = file
+                .file_name()
+                .and_then(|n| n.to_str())
+                .expect("web asset names are UTF-8");
+            // The boot script is embedded in every page.
+            if name != "boot.js" {
+                modules.insert(name.to_owned(), name.to_owned());
+                encode(out, name, &fs::read(&file)?)?;
+            }
         }
     }
-    Ok(())
+    modules.insert("diff-patch.js".into(), "patch-view.js".into());
+    let mut declaration = String::from("web_modules! {\n");
+    for (path, file) in &modules {
+        declaration.push_str(&format!(
+            "    {path:?} => {file:?},\n",
+            path = format!("/{path}")
+        ));
+    }
+    declaration.push_str("}\n");
+    fs::write(out.join("web-modules.rs"), declaration)?;
+    modules.insert("style.css".into(), "style.css".into());
+    let mut urls = BTreeMap::new();
+    for (path, file) in modules {
+        let digest = fs::read_to_string(out.join(format!("{file}.sha256")))?;
+        urls.insert(format!("/{path}"), format!("/assets/{digest}-{path}"));
+    }
+    write_pages(out, assets, &urls)
 }

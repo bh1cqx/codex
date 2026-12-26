@@ -18,6 +18,7 @@ codex_rust_crate(
     },
     build_script_data = glob([
         "src/agents_web/*.css",
+        "src/agents_web/*.html",
         "src/agents_web/*.js",
     ]),
     crate_name = "codex_cli",

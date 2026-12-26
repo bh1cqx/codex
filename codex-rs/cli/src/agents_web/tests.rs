@@ -680,6 +680,9 @@ async fn browser_assets_report_the_same_revision_in_each_window() -> anyhow::Res
         let bytes = axum::body::to_bytes(response.into_body(), 1 << 20).await?;
         let html = std::str::from_utf8(&bytes)?;
         assert!(html.contains(&meta));
+        assert!(html.contains(&format!(
+            r#"<meta name="codex-pinned-section" content="{PINNED_THREAD_SECTION_ID}" />"#
+        )));
         for url in [
             ASSET_MANIFEST.urls["/diff-panel.js"].as_str(),
             "/patch-view.js",
@@ -1007,42 +1010,42 @@ async fn detached_windows_are_marked_before_scripts_load() -> anyhow::Result<()>
 
 #[test]
 fn negotiates_encodings_for_embedded_assets() {
+    use AssetEncoding::Brotli;
     use AssetEncoding::Gzip;
     use AssetEncoding::Identity;
 
     let cases: &[(&[&str], Option<AssetEncoding>)] = &[
         (&[], Some(Identity)),
         (&[""], Some(Identity)),
-        (&["br, deflate"], Some(Identity)),
+        (&["br, deflate"], Some(Brotli)),
         (&["identity"], Some(Identity)),
-        (&["br, GZip"], Some(Gzip)),
+        (&["br, GZip"], Some(Brotli)),
         (&["x-gzip"], Some(Gzip)),
         (&["gzip;q=0.001"], Some(Gzip)),
         (&["gzip;q=0.5, identity;q=0.8"], Some(Identity)),
         (&["gzip;q=0.500", "identity;Q=0.5"], Some(Gzip)),
         (&["gzip;q=1.000", "IDENTITY;q=0"], Some(Gzip)),
-        (&["gzip;q=0", "br, *;q=1"], Some(Identity)),
+        (&["gzip;q=0", "br, *;q=1"], Some(Brotli)),
         (&[" gzip ; Q=0.000, gzip "], Some(Identity)),
         (&["gzip", "GZIP;q=0"], Some(Identity)),
         (&["*;q=0", "gzip;q=0.3"], Some(Gzip)),
         (&["*;q=0", "identity;q=1"], Some(Identity)),
-        (&["*", "gzip;q=0"], Some(Identity)),
-        (&["*, identity;q=0"], Some(Gzip)),
+        (&["*", "gzip;q=0"], Some(Brotli)),
+        (&["*, identity;q=0"], Some(Brotli)),
         (&["*;q=0"], None),
-        (&["identity;q=0, gzip;q=0, br"], None),
+        (&["identity;q=0, gzip;q=0, br"], Some(Brotli)),
         (&["identity;q=0"], None),
         (&["gzip;q=1.1", "identity"], Some(Identity)),
-        (&["gzip;q=0.1000, *;q=1"], Some(Identity)),
+        (&["gzip;q=0.1000, *;q=1"], Some(Brotli)),
     ];
     for &(fields, expected) in cases {
         let mut headers = HeaderMap::new();
         for &field in fields {
             headers.append(header::ACCEPT_ENCODING, HeaderValue::from_static(field));
         }
-        assert_eq!(asset_encoding(&headers, false), expected, "{fields:?}");
+        assert_eq!(asset_encoding(&headers), expected, "{fields:?}");
     }
 
-    use AssetEncoding::Brotli;
     use AssetEncoding::Zstd;
     for (field, expected) in [
         ("gzip, deflate, br, zstd", Some(Brotli)),
@@ -1063,20 +1066,13 @@ fn negotiates_encodings_for_embedded_assets() {
     ] {
         let mut headers = HeaderMap::new();
         headers.insert(header::ACCEPT_ENCODING, HeaderValue::from_static(field));
-        assert_eq!(asset_encoding(&headers, true), expected, "{field}");
+        assert_eq!(asset_encoding(&headers), expected, "{field}");
     }
 }
 
 #[tokio::test]
 async fn gzip_decodes_to_each_original_asset_and_window() -> anyhow::Result<()> {
     use std::io::Read as _;
-
-    let asset = StaticAsset::new("Example static module");
-    assert!(asset.gzip.get().is_none());
-    assert!(matches!(
-        (asset.gzipped(), asset.gzipped()),
-        (Ok(first), Ok(next)) if std::ptr::eq(first, next)
-    ));
 
     let mut gzip = HeaderMap::new();
     gzip.insert(header::ACCEPT_ENCODING, HeaderValue::from_static("gzip"));
@@ -1115,12 +1111,20 @@ async fn gzip_decodes_to_each_original_asset_and_window() -> anyhow::Result<()> 
 
 #[tokio::test]
 async fn bundled_encodings_use_the_original_asset_and_distinct_validators() -> anyhow::Result<()> {
-    for (path, plain) in JS_MODULES
+    let documents = ["/", "/?view=session", "/?view=diff", "/?view=file"];
+    let mut assets = JS_MODULES
         .iter()
         .copied()
         .chain([("/style.css", STYLESHEET)])
-    {
-        let uri = ASSET_MANIFEST.urls[path].parse::<http::Uri>()?;
+        .map(|(path, plain)| (ASSET_MANIFEST.urls[path].as_str(), plain.as_bytes()))
+        .collect::<Vec<_>>();
+    assets.extend(
+        documents
+            .into_iter()
+            .zip(HTML_ASSETS.iter().map(|view| view.body.as_ref())),
+    );
+    for (path, plain) in assets {
+        let uri = path.parse::<http::Uri>()?;
         let mut headers = HeaderMap::new();
         headers.insert(
             header::ACCEPT_ENCODING,
@@ -1131,7 +1135,7 @@ async fn bundled_encodings_use_the_original_asset_and_distinct_validators() -> a
         assert_eq!(compressed.headers()[header::CONTENT_ENCODING], "zstd");
         let etag = compressed.headers()[header::ETAG].clone();
         let bytes = axum::body::to_bytes(compressed.into_body(), 1 << 20).await?;
-        assert_eq!(zstd::stream::decode_all(bytes.as_ref())?, plain.as_bytes());
+        assert_eq!(zstd::stream::decode_all(bytes.as_ref())?, plain);
         headers.insert(header::IF_NONE_MATCH, etag.clone());
         assert_eq!(
             static_asset(uri.clone(), headers.clone()).await.status(),
@@ -1147,7 +1151,7 @@ async fn bundled_encodings_use_the_original_asset_and_distinct_validators() -> a
         let bytes = axum::body::to_bytes(br.into_body(), 1 << 20).await?;
         let mut restored = Vec::new();
         brotli::BrotliDecompress(&mut bytes.as_ref(), &mut restored)?;
-        assert_eq!(restored, plain.as_bytes(), "{path}");
+        assert_eq!(restored, plain, "{path}");
         headers.insert(header::IF_NONE_MATCH, br_etag.clone());
         let unchanged = static_asset(uri.clone(), headers.clone()).await;
         assert_eq!(unchanged.status(), StatusCode::NOT_MODIFIED);
