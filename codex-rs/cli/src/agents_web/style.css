@@ -2774,6 +2774,10 @@ kbd {
   width: 100%;
   margin-block: 4px;
 }
+.side-chat-active {
+  margin-inline-start: 0.4em;
+  color: var(--working);
+}
 .side-chat-id {
   display: block;
   color: var(--muted);
