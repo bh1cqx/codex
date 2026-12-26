@@ -10120,12 +10120,22 @@ function markdown(text, documentTarget, citations, ranges = false, tail, fileEnv
       node.setAttribute("data-incomplete-heading", "");
     return node;
   }
-  let paragraph, paragraphStart, quote;
+  let paragraphStart, quote;
+  function finishParagraph(end, node) {
+    if (paragraphStart === undefined) return;
+    node ??= el("p");
+    node.dir = "auto";
+    const source = end === paragraphStart + 1 ? lines[paragraphStart] : lines.slice(paragraphStart, end).join("\n");
+    inline(node, source);
+    body.append(node);
+    paragraphStart = undefined;
+  }
   const lists = [];
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i];
     const fence = /^ {0,3}(`{3,}|~{3,})[\t ]*([^`\s]*)/.exec(line);
     if (fence) {
+      finishParagraph(i);
       const code = [];
       const close = new RegExp(
         `^ {0,3}${fence[1][0]}{${fence[1].length},}\\s*$`,
@@ -10139,7 +10149,7 @@ function markdown(text, documentTarget, citations, ranges = false, tail, fileEnv
         ),
       );
       markBlockEnd(i);
-      paragraph = quote = null;
+      quote = null;
       lists.length = 0;
       continue;
     }
@@ -10149,6 +10159,7 @@ function markdown(text, documentTarget, citations, ranges = false, tail, fileEnv
       ) && tableCells(lines[i + 1]);
     const headings = divider && tableCells(line);
     if (headings && headings.length === divider.length) {
+      finishParagraph(i);
       const wrap = el("markdown-table-scroll", "table-scroll");
       const table = el("table");
       const headers = table.createTHead().insertRow();
@@ -10179,12 +10190,13 @@ function markdown(text, documentTarget, citations, ranges = false, tail, fileEnv
         tail.tableBlock = body.childElementCount - 1;
         tail.tableRows = rows.rows.length - Number(i === lines.length - 1);
       }
-      paragraph = quote = null;
+      quote = null;
       lists.length = 0;
       continue;
     }
     const li = /^(\s*)([-+*]|\d+[.)])\s+(.+)$/.exec(line);
     if (li) {
+      finishParagraph(i);
       const indent = li[1].replace(/\t/g, "    ").length;
       while (lists.length && lists.at(-1).indent > indent) lists.pop();
       const ordered = /^\d/.test(li[2]);
@@ -10215,53 +10227,45 @@ function markdown(text, documentTarget, citations, ranges = false, tail, fileEnv
       inline(entry, check ? check[2] : li[3]);
       if (box) box.setAttribute("aria-label", entry.textContent);
       lists.at(-1).node.append(entry);
-      paragraph = quote = null;
+      quote = null;
       continue;
     }
     lists.length = 0;
     if (line.startsWith(">")) {
+      finishParagraph(i);
       if (!quote) {
         quote = el("blockquote");
         quote.dir = "auto";
         body.append(quote);
       } else quote.append("\n");
       inline(quote, line.replace(/^> ?/, ""));
-      paragraph = null;
       continue;
     }
     quote = null;
     if (!line.trim()) {
-      paragraph = null;
+      finishParagraph(i);
       markBlockEnd(i);
       continue;
     }
     const atx = /^ {0,3}(#{1,6})[ \t]+(.+?)(?:[ \t]+#+)?[ \t]*$/.exec(line);
-    const underline = paragraph && /^ {0,3}(=+|-+)[ \t]*$/.exec(line);
+    const underline = paragraphStart !== undefined && /^ {0,3}(=+|-+)[ \t]*$/.exec(line);
     if (underline && !/^(?: {4}| {0,3}\t)/.test(lines[paragraphStart])) {
-      const node = heading(underline[1][0] === "=" ? 1 : 2, i);
-      while (paragraph.firstChild) node.append(paragraph.firstChild);
-      paragraph.replaceWith(node);
-      paragraph = null;
+      finishParagraph(i, heading(underline[1][0] === "=" ? 1 : 2, i));
     } else if (atx) {
+      finishParagraph(i);
       const node = heading(atx[1].length, i);
       inline(node, atx[2]);
       body.append(node);
-      paragraph = null;
     } else if (
       /^ {0,3}(?:(?:-\s*){3,}|(?:\*\s*){3,}|(?:_\s*){3,})$/.test(line)
     ) {
+      finishParagraph(i);
       body.append(el("hr"));
-      paragraph = null;
     } else {
-      if (!paragraph) {
-        paragraph = el("p");
-        paragraphStart = i;
-        paragraph.dir = "auto";
-        body.append(paragraph);
-      } else paragraph.append("\n");
-      inline(paragraph, line);
+      paragraphStart ??= i;
     }
   }
+  finishParagraph(lines.length);
   return body;
 }
 function assistantMarkdown(text, live = false, fileEnvironment, body) {
