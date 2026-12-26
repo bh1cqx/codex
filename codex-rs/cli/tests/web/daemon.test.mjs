@@ -6906,6 +6906,9 @@ test("reads legacy tool output at its saved occurrence when a newer attempt reus
       assert.equal(q.params.limit, 1);
       p.respond(q, {matchedTurn: true, backwardsCursor: echoed, data: [{turnId: "repeat",
         item: {...first, aggregatedOutput: echoed === "first" ? "First report" : "Other report"}}]});
+    } else if (q.method === "thread/turns/list" && q.params.itemsView === "notLoaded") {
+      assert.equal(q.params.cursor, "first");
+      p.respond(q, {...page([turn("repeat")]), backwardsCursor: "another"});
     } else return false;
     return true;
   }, {scheduleHistory() {}});
@@ -6913,7 +6916,7 @@ test("reads legacy tool output at its saved occurrence when a newer attempt reus
   const pending = client.state.turns[0].items[0];
   const load = () => client.loadSavedToolOutputs("one", "repeat", [pending]);
   let echoed;
-  for (echoed of ["other", null]) {
+  for (echoed of ["other", null, undefined]) {
     await assert.rejects(load(), /distinguish this saved item/);
     assert.equal(client.state.turns[0].items[0], pending);
   }
@@ -6959,6 +6962,7 @@ test("keeps separate legacy attempts across pages, saved output reads and live u
   const deferred = () => ({ type: "commandExecution", id: "tool", aggregatedOutput: null, completedAtMs: 3, webOutputDeferred: true });
   const prior = turn(id, [user("user", "Earlier"), deferred()]);
   const current = turn(id, [user("user", "Later"), deferred()]);
+  let collided = true;
   const {client, peer} = await fixture(t, (p, q) => {
     if (q.method === "thread/resume") {
       p.respond(q, {thread: row("one", 1, {historyMode: "legacy"}),
@@ -6972,7 +6976,7 @@ test("keeps separate legacy attempts across pages, saved output reads and live u
       assert.equal(q.params.limit, 1);
       p.respond(q, page([turn("middle")], "prior"));
     } else if (q.method === "thread/turns/list" && q.params.itemsView === "notLoaded" && ["prior","current"].includes(q.params.cursor)) {
-      p.respond(q, {...page([turn(id)]), backwardsCursor: q.params.cursor});
+      p.respond(q, {...page([turn(id)]), backwardsCursor: collided ? "current" : q.params.cursor});
     } else if (q.method === "thread/turns/list" && q.params.webToolOutput?.itemIds) {
       assert.equal(q.params.limit, 1);
       assert.ok(["prior","current"].includes(q.params.cursor));
@@ -6987,6 +6991,10 @@ test("keeps separate legacy attempts across pages, saved output reads and live u
   assert.notEqual(turnViewId(older), turnViewId(latest));
   assert.equal(await client.locateTurn("one", turnViewId(older)), true);
   await assert.rejects(client.requireUniqueTurn("one", id), /multiple attempts/);
+  await assert.rejects(client.loadSavedToolOutputs("one",turnViewId(latest),[latest.items[1]]),
+    /distinguish this saved item/);
+  assert.equal(client.state.turns.at(-1).items[1].webOutputDeferred,true);
+  collided = false;
   await Promise.all([older,latest].map(t => client.loadSavedToolOutputs("one",turnViewId(t),[t.items[1]])));
   assert.deepEqual(client.state.turns.filter(t=>t.id===id).map(t=>t.items[1].aggregatedOutput), ["prior","current"]);
   peer.notify("turn/started",{threadId:"one",turn:turn(id,[user("user","Again")],"inProgress")});
@@ -15529,6 +15537,8 @@ test("legacy search uses the exact attempt for a saved message and its deferred 
           assert.equal(args.limit, 1);
           p.respond(q, {...page([turn("island")], "after-island"), backwardsCursor:"island"});
         } else if (args.cursor === "after-island") {
+          p.respond(q, {...page([turn(id)]), backwardsCursor:"north"});
+        } else if (args.cursor === "north") {
           p.respond(q, {...page([turn(id)]), backwardsCursor:"north"});
         } else {
           assert.equal(args.cursor,"after-middle");
