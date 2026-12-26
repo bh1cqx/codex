@@ -191,6 +191,13 @@ test("indexed conversation search counts all spellings and preserves source offs
   assert.deepEqual(spans("anything", ""), []);
 });
 
+test("turn search folds text on both sides of an exceptional case mapping", () => {
+  const term = "ΟΣİı\u{16ea0}StraßeΣ";
+  const text = "ςσİI\u{16ebb}STRASSEσ / οςi\u0307ı\u{16ebb}STRASSEς";
+  const start = text.indexOf("/") + 2;
+  assert.deepEqual([...indexedMessageMatches(text, term)], [{ start, end: text.length }]);
+});
+
 test("search maps repeated characters of different widths back to the original message", () => {
   const part = "ß漢🙂ﬃ𐐀", text = part.repeat(512) + " Finish";
   const last = part.length * 511;
