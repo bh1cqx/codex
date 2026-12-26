@@ -82,7 +82,8 @@ async function verify(browser, mode) {
     assert.deepEqual(await early.evaluateAll(nodes => nodes.map(n => n.dataset.threadId)), [ids[1], ids[0]]);
     const firstButton = early.first();
     assert.equal(await firstButton.innerText(), "Pinned");
-    if (mode === "press handoff" || touch) {
+    const space = mode === "space handoff";
+    if (mode === "press handoff" || space || touch) {
       const bounds = await early.last().boundingBox();
       const x = bounds.x + 8, y = bounds.y + 8;
       const session = touch && await page.context().newCDPSession(page);
@@ -91,6 +92,9 @@ async function verify(browser, mode) {
           if (event.isTrusted && event.detail) window.retargetedClick = event;
         }, true));
         await session.send("Input.dispatchTouchEvent", {type: "touchStart", touchPoints: [{x, y, id: 1}]});
+      } else if (space) {
+        await early.last().focus();
+        await page.keyboard.down("Space");
       } else {
         await page.mouse.move(x, y);
         await page.mouse.down();
@@ -100,7 +104,8 @@ async function verify(browser, mode) {
       if (touch) {
         await session.send("Input.dispatchTouchEvent", {type: "touchEnd", touchPoints: []});
         await expect.poll(() => page.evaluate(() => window.retargetedClick?.defaultPrevented)).toBe(true);
-      } else await page.mouse.up();
+      } else if (space) await page.keyboard.up("Space");
+      else await page.mouse.up();
       await expect.poll(() => resumed).toEqual([ids[0]]);
       assert.equal(new URL(page.url()).searchParams.get("thread"), ids[0]);
       return;
@@ -191,7 +196,7 @@ async function verify(browser, mode) {
     await page.close();
   }
 }
-async function adoptPushedPages(browser, { early, click, losePins, changeAccount, regular, legacy, holdFrame } = {}) {
+async function adoptPushedPages(browser, { early, click, press, losePins, changeAccount, regular, legacy, holdFrame } = {}) {
   const page = await browser.newPage();
   const listing = [];
   let initialize, peer, releaseApp, pinsRequested = 0, newAccount = false;
@@ -285,16 +290,36 @@ async function adoptPushedPages(browser, { early, click, losePins, changeAccount
       assert.equal(new URL(page.url()).searchParams.get("thread"), ids[0]);
       pushed(1, [pin]);
     } else {
+      const original = early && await first.elementHandle();
       await first.focus();
+      if (press === "space") await page.keyboard.down("Space");
+      if (press === "mouse") {
+        const { x, y, width, height } = await first.boundingBox();
+        await page.mouse.move(x + width / 2, y + height / 2);
+        await page.mouse.down();
+      }
       if (losePins) {
         await page.clock.fastForward(30_100);
         await page.clock.runFor(2_100);
-      } else pushed(1, [pin]);
+      } else pushed(1, press ? [pin, row(ids[0], "Recent session renamed", true)] : [pin]);
       await expect.poll(() => rows.evaluateAll(nodes => nodes.map(n => n.dataset.threadId))).toEqual([ids[1], ids[0]]);
       await expect(first).toBeFocused();
+      if (original) {
+        assert(await original.evaluate(button => button === document.activeElement));
+        await original.dispose();
+      }
+      if (press) {
+        await expect(first).toHaveText("Recent session renamed");
+        if (press === "mouse") await page.mouse.up();
+        else await page.keyboard.up("Space");
+        await expect.poll(() => new URL(page.url()).searchParams.get("thread")).toBe(ids[0]);
+      }
       releaseApp();
-      await page.locator("#session-list:not([data-boot-rows]) .session-row").first().waitFor();
-      await expect(first).toBeFocused();
+      if (press) await expect(page.locator("#message")).toBeEditable();
+      else {
+        await page.locator("#session-list:not([data-boot-rows]) .session-row").first().waitFor();
+        await expect(first).toBeFocused();
+      }
       if (losePins) assert(pinsRequested >= (regular ? 2 : 1));
       else assert.equal(pinsRequested, 0);
     }
@@ -308,13 +333,14 @@ async function adoptPushedPages(browser, { early, click, losePins, changeAccount
 (async () => {
   const browser = await (process.argv.includes("--webkit") ? webkit : chromium).launch();
   try {
-    for (const mode of ["press handoff", "focus", "account", "activate", "combined", "slow module", "unavailable", "legacy", "back before opening", "logout before opening", "long", "fallback"]) await verify(browser, mode);
+    for (const mode of ["press handoff", "space handoff", "focus", "account", "activate", "combined", "slow module", "unavailable", "legacy", "back before opening", "logout before opening", "long", "fallback"]) await verify(browser, mode);
     if (browser.browserType().name() === "chromium") await verify(browser, "touch handoff");
     for (const early of [true, false]) {
       await adoptPushedPages(browser, { early });
       await adoptPushedPages(browser, { early, click: true });
       await adoptPushedPages(browser, { early, changeAccount: true });
     }
+    for (const press of ["space", "mouse"]) await adoptPushedPages(browser, { early: true, press });
     await adoptPushedPages(browser, { losePins: true });
     await adoptPushedPages(browser, { losePins: true, regular: true });
     await adoptPushedPages(browser, { losePins: true, regular: true, legacy: true });
