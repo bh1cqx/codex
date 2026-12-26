@@ -1748,6 +1748,42 @@ fn attached_fork_tab(
 }
 
 #[test]
+fn attached_session_reads_launch_settings_without_decoding_the_initial_page() -> anyhow::Result<()>
+{
+    let parent = ThreadId::new().to_string();
+    let mut tab = BrowserTab::default();
+    client_message(
+        &json!({"id":1,"method":"thread/resume","params":{"threadId":parent}}).to_string(),
+        &mut tab,
+        "/fixture",
+    )
+    .map_err(anyhow::Error::msg)?;
+    let mut wire = json!({"id":1,"result":{
+        "thread":{"id":parent,"cwd":"/fixture","canAcceptDirectInput":true},
+        "serviceTier":"priority","runtimeWorkspaceRoots":["/project/Inputs"],
+        "initialTurnsPage":{"data":[{"items":[{"futureItemField":"value"}]}]}
+    }})
+    .to_string();
+    // Unknown transcript fields can exceed the nesting limit for a materialized JSON value.
+    wire = wire.replace(
+        r#""value""#,
+        &format!("{}0{}", "[".repeat(160), "]".repeat(160)),
+    );
+    assert!(forward_daemon(&wire, &mut tab));
+    let thread = tab.thread.expect("the verified session was attached");
+    assert_eq!(thread.id, parent);
+    assert_eq!(
+        thread.side_settings.service_tier.as_deref(),
+        Some("priority")
+    );
+    assert_eq!(
+        thread.side_settings.runtime_workspace_roots,
+        Some(vec!["/project/Inputs".to_owned()])
+    );
+    Ok(())
+}
+
+#[test]
 fn forks_inherit_the_attached_daemons_local_workspace_folders() -> anyhow::Result<()> {
     let parent = ThreadId::new().to_string();
     let local = json!({"environmentId":"local","runtimeWorkspaceRoots":["/project/Inputs","/project/Reports"]});
