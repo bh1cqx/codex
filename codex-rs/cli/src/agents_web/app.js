@@ -7159,8 +7159,22 @@ function updateCatalogRowSearch(node, thread, search) {
     );
   }
   const snippet = node.querySelector(".snippet");
-  snippet.replaceChildren();
   const pathExcerpt = pathMatch && !inlinePathMatch;
+  // A title-only filter leaves the ordinary prompt and reply preview unchanged.
+  const fields = match
+    ? sessionSearchFields(thread, search.projectName, undefined, search.failureReason)
+    : [];
+  const matchedPreview = pathExcerpt || savedMatch || (match && (
+    match.test(thread.id) || fields.some(([, text]) => text && match.test(text)) ||
+    [search.promptAttachment || thread.latestPrompt, thread.lastMessage, search.question,
+      attachmentName, operation].some(text => text && match.test(text))
+  ));
+  const plainPreview = !matchedPreview && [filter === "drafts", thread.latestPrompt, thread.lastMessage,
+    search.promptAttachment, draftPreview, search.question, attachmentName, attachmentCount, operation];
+  snippet.classList.toggle("paired-preview", search.pairedPreview);
+  if (plainPreview && sameRowVersion(snippet.plainPreview, plainPreview)) return;
+  snippet.plainPreview = plainPreview;
+  snippet.replaceChildren();
   if (pathExcerpt) {
     const line = el("span", "snippet-line directory-match");
     line.title = rawPath;
@@ -7178,9 +7192,7 @@ function updateCatalogRowSearch(node, thread, search) {
     snippet.append(line);
   }
   let contextMatch = Boolean(pathExcerpt);
-  for (const [label, text] of match
-    ? sessionSearchFields(thread, search.projectName, undefined, search.failureReason)
-    : []) {
+  for (const [label, text] of fields) {
     const failure = label === "Failure reason";
     const found = catalogTextMatch(text, match, failure ? "words" : true);
     if (!found) continue;
@@ -7284,7 +7296,6 @@ function updateCatalogRowSearch(node, thread, search) {
   const empty = !snippet.childNodes.length;
   node.classList.toggle("no-preview", empty && !failure);
   if (empty) snippet.append(el("span", "snippet-line empty-snippet", "—"));
-  snippet.classList.toggle("paired-preview", search.pairedPreview);
   if (empty) snippet.removeAttribute("title");
   else {
     // Expose line descriptions on the stable hover target.

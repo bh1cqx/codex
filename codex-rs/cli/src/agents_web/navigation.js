@@ -3075,8 +3075,16 @@ export function markCatalogMatch(parent, text, match, excerpt = false) {
       parent.textContent = text;
     return false;
   }
-  if (parent.firstChild) parent.replaceChildren();
-  appendSearchMatch(parent, parts);
+  const mark = parent.firstElementChild;
+  if (mark?.tagName === "MARK" && parent.childNodes.length === 3 &&
+      parent.firstChild.nodeType === Node.TEXT_NODE && parent.lastChild.nodeType === Node.TEXT_NODE) {
+    if (parent.firstChild.data !== parts[0]) parent.firstChild.data = parts[0];
+    if (mark.textContent !== parts[1]) mark.textContent = parts[1];
+    if (parent.lastChild.data !== parts[2]) parent.lastChild.data = parts[2];
+  } else {
+    parent.replaceChildren();
+    appendSearchMatch(parent, parts);
+  }
   return true;
 }
 export function appendSearchMatch(node, [before, match, after]) {
