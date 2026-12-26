@@ -17885,7 +17885,7 @@ function addImages(files, replacementId) {
     accountResetting ||
     !files.length ||
     !thread ||
-    (thread.canAcceptDirectInput === false && !client.queueDuringDrain) ||
+    (thread.canAcceptDirectInput === false && !client.queueDuringDrain && !canDraftWhileWaiting()) ||
     state.loadingThread
   )
     return;
@@ -18128,6 +18128,11 @@ function canCompose(queueOnly = false) {
     (queueOnly && client.serverDraining ? client.queueDuringDrain : state.thread.canAcceptDirectInput !== false)
   );
 }
+function canDraftWhileWaiting() {
+  return client.waitingForWriter && state.thread?.id === state.selectedId &&
+    (!pendingSideRoute || pendingSideRoute === state.selectedId) &&
+    !accountResetting && !draftScope.pending && !state.creatingSide && !state.loadingThread;
+}
 function terminalDraftTarget(writable = state && canCompose(true)) {
   const id = state?.selectedId;
   if (!writable || !id || state.sessionUnavailable || state.thread?.id !== id ||
@@ -18195,9 +18200,10 @@ function composerState() {
   const online = state.connection === "connected";
   const writable = canCompose(true);
   const queueOnly = client.queueDuringDrain;
+  const waitingDraft = canDraftWhileWaiting();
   $("message").disabled =
     (pendingSideRoute && pendingSideRoute !== state.selectedId) ||
-    (readOnly && !queueOnly) || !state.selectedId || (sideSelected() && !state.thread);
+    (readOnly && !queueOnly && !waitingDraft) || !state.selectedId || (sideSelected() && !state.thread);
   messageBox.readOnly = draftScope.pending || sending.get(state.selectedId) === "retained";
   if (composerEdit && !composerEdit.available()) clearComposerEdit();
   const messageLabel = sideSelected() ? "Message side conversation" : "Message Codex";
@@ -18227,8 +18233,8 @@ function composerState() {
     action.disabled =
       messageBox.readOnly ||
       sending.get(state.selectedId) === "command" ||
-      (!writable && action.classList.contains("reattach-image"));
-  $("attach-image").disabled = !writable;
+      (!writable && !waitingDraft && action.classList.contains("reattach-image"));
+  $("attach-image").disabled = !writable && !waitingDraft;
   renderDraftActions(writable, images);
   $("command-trigger").disabled = $("skill-trigger").disabled =
     !writable || messageBox.readOnly;
@@ -18260,7 +18266,7 @@ function composerState() {
           ? "Shift + Enter for a new line"
           : "";
   if (queueOnly) hint = "Finishing active turns. You can queue prompts here.";
-  if (!queueOnly && client.waitingForWriter) hint = "Waiting for write access. Retrying automatically.";
+  if (!queueOnly && waitingDraft) hint = "Waiting for write access. You can draft while CCX retries.";
   if (messageBox.readOnly) hint = "Sending…";
   else if (
     !readOnly &&
