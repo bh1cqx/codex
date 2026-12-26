@@ -587,6 +587,37 @@ async function recentSideHeader(browser, mobile) {
     await page.close();
   }
 }
+async function openRecentSideInTab(browser) {
+  const context = await browser.newContext({ viewport: { width: 1360, height: 800 } });
+  try {
+    const api = backend();
+    await fixture([main, other], api.handle)(context);
+    const page = await context.newPage();
+    await page.goto(`${origin}/?thread=${main}#token=test`);
+    await body(page, "Parent reference only");
+    await input(page).fill("Keep my parent draft");
+    for (const control of [
+      page.locator("#recent-side-chats button").filter({ hasText: "Existing side" }),
+      page.locator(`.catalog-side-chat[data-side-id="${saved}"]`),
+    ]) {
+      const [tab] = await Promise.all([
+        context.waitForEvent("page"),
+        control.locator("bdi").click({ button: "middle" }),
+      ]);
+      await side(tab, saved, "Saved side response");
+      assert.equal(new URL(tab.url()).searchParams.get("view"), "session");
+      assert.equal(await tab.evaluate(() => window.opener), null);
+      assert.equal(await input(tab).inputValue(), "");
+      await tab.close();
+      await page.bringToFront();
+      await route(page, main, null);
+      assert.equal(await input(page).inputValue(), "Keep my parent draft");
+    }
+  } finally {
+    await context.close();
+  }
+}
+
 async function newFromChooser(browser) {
   const ctx = await browser.newContext();
   try {
@@ -1002,6 +1033,11 @@ async function temporary(browser) {
     await send(p, "/btw Temporary note");
     await route(p, other, temp);
     await body(p, "Reply to Temporary note");
+    const temporaryLink = p.locator("#recent-side-chats button").filter({ hasText: "Temporary side" });
+    await temporaryLink.waitFor();
+    await p.evaluate(() => { window.open = () => { window.openedTemporaryTab = true; }; });
+    await temporaryLink.click({ button: "middle" });
+    assert.equal(await p.evaluate(() => window.openedTemporaryTab), undefined);
     assert.equal(await p.getByRole("button", { name: "Copy turn ID" }).count(), 0);
     await p.locator("#find-prompt").click();
     await p.locator("#navigator-search").fill("Temporary note");
@@ -1543,6 +1579,7 @@ if (require.main === module)
         await filterSideChats(b, mobile);
         await temporaryReadingPosition(b, mobile);
       }
+      await openRecentSideInTab(b);
       await sideOwnerBeforePaint(b);
       await sideChoiceBeforePaint(b);
       await externalSideAvailability(b);
