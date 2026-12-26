@@ -19103,8 +19103,11 @@ function applyTextSizes(preferences, draft) {
     }
   }
 }
+let appliedAppearance;
 function applyTheme(preferences, draft = appearanceDraft) {
-  if (!preferences) return;
+  if (!preferences || (!draft && appliedAppearance === preferences)) return;
+  // The editor mutates its draft in place and restores saved preferences on close.
+  appliedAppearance = draft ? undefined : preferences;
   const { dataset } = document.documentElement;
   const palette = draft?.palette ?? preferences.palette;
   const colorScheme = draft?.colorScheme ?? preferences.colorScheme;

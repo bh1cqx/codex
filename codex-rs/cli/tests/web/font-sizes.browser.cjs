@@ -67,8 +67,10 @@ function host() {
     mobileViewerFontSize: 12,
   });
   const patches = [];
+  const peers = new Set();
   async function setup(context) {
     await fixture([thread], (req) => {
+      peers.add(req.peer);
       if (req.method === "web/preferences/update") {
         const patch = { ...req.params };
         patches.push(req.params);
@@ -114,7 +116,13 @@ function host() {
       });
     });
   }
-  return { patches, setup };
+  return {
+    patches, setup,
+    rename(name) {
+      for (const peer of peers)
+        peer.send(JSON.stringify({ method: "thread/name/updated", params: { threadId: thread, threadName: name } }));
+    },
+  };
 }
 
 const font = (element, px) => expect(element).toHaveCSS("font-size", `${px}px`);
@@ -213,6 +221,23 @@ async function verify(browser, capture = async () => {}) {
     }
     await capture(d, "desktop-default");
     await capture(m, "mobile-default");
+
+    await d.evaluate(() => {
+      const style = document.documentElement.style;
+      const get = style.getPropertyValue;
+      window.fontSizeReads = 0;
+      style.getPropertyValue = function(name) {
+        if (/^--(?:desktop|mobile)-(?:prompt|reply|other)-font-size$/.test(name))
+          window.fontSizeReads++;
+        return get.call(this, name);
+      };
+    });
+    shared.rename("Updated weekly report");
+    await expect(d.locator("#conversation-title")).toHaveText("Updated weekly report");
+    assert.equal(await d.evaluate(() => {
+      delete document.documentElement.style.getPropertyValue;
+      return window.fontSizeReads;
+    }), 0);
 
     const draft = await preferences(m);
     await preview(draft, defaults);
