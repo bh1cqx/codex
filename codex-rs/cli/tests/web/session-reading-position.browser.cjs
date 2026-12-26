@@ -49,10 +49,12 @@ async function verify(browser, phone, mode) {
   p.setDefaultTimeout(5000);
   const count = mode.startsWith("deep") ? 160 : 40;
   const turns = makeTurns(count);
-  const command = mode === "command" || mode === "command-retry" || mode === "command-tail";
+  const atTail = mode === "command-tail" || mode === "command-focused-tail";
+  const command = mode === "command" || mode === "command-retry" || atTail;
   const output = command && Array.from({ length: 120 }, (_, i) => `Line ${i} ${"detail ".repeat(32)}`).join("\n");
-  if (mode === "command-tail") turns[0].items[0].text = "Done.";
-  const commandTurn = turns[mode === "command-tail" ? 0 : 4];
+  if (atTail) turns[0].items[0].text = mode === "command-tail" ? "Done." :
+    Array.from({ length: 6 }, (_, i) => `Later paragraph ${i}.`).join("\n\n");
+  const commandTurn = turns[atTail ? 0 : 4];
   if (command) commandTurn.items.unshift({
     id: "report", type: "commandExecution", command: "cat report", cwd: "/fixture",
     commandActions: [], status: "completed", exitCode: 0, completedAtMs: 1000,
@@ -232,11 +234,18 @@ async function verify(browser, phone, mode) {
         (h) => h.scrollHeight - h.clientHeight - h.scrollTop,
       );
     }
-    if (mode === "command-tail") {
+    if (atTail) {
+      if (mode === "command-focused-tail") await anchor.locator(".command-output").focus();
       await hist.evaluate(el => el.scrollTop = el.scrollHeight);
       await p.locator("#jump").waitFor({ state: "hidden" });
       const before = await gap();
       assert(before <= 1);
+      if (mode === "command-focused-tail") {
+        assert(await anchor.locator(".command-output").evaluate(pre => {
+          const h = document.getElementById("history").getBoundingClientRect(), rect = pre.getBoundingClientRect();
+          return document.activeElement === pre && rect.bottom > h.top && rect.bottom < (h.top + h.bottom) / 2;
+        }), "The focused command should remain visible above the transcript midpoint");
+      }
       const prior = peer;
       prior.close({ code: 1012, reason: "Restart fixture" });
       await p.waitForFunction(() => document.getElementById("connection").dataset.state !== "connected");
@@ -666,6 +675,7 @@ async function verify(browser, phone, mode) {
         "command",
         "command-retry",
         "command-tail",
+        "command-focused-tail",
         "list",
         "reconnect",
         "reopen",
