@@ -4439,6 +4439,15 @@ impl ThreadRequestProcessor {
         &self,
         thread_id: ThreadId,
     ) -> Result<Option<ThreadHistoryMode>, JSONRPCErrorError> {
+        // History paging only needs the contract in the selected rollout's header.
+        if let Some(store) = self.local_store()
+            && let Some(db) = store.state_db().await
+            && let Ok(Some(path)) = db.find_rollout_path_by_id(thread_id, None).await
+            && let Ok(header) = codex_rollout::read_session_meta_line(&path).await
+            && header.meta.id == thread_id
+        {
+            return Ok(Some(header.meta.history_mode));
+        }
         let thread = self
             .read_stored_thread_for_read(thread_id, /*include_history*/ false)
             .await
