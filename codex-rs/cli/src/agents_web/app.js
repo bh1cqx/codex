@@ -23522,6 +23522,12 @@ const restartNoticeHome = restartNotice.previousElementSibling;
 const drainNotice = $("daemon-drain"), drainAction = $("force-daemon-restart");
 activateOnEnterRelease(drainAction, () => client.forceDaemonRestart(state.daemonDrain), () => state.daemonDrain);
 const drainProgress = $("daemon-drain-progress"), drainSessions = $("drain-active-sessions");
+const drainDecisions = $("drain-decisions");
+activateOnEnterRelease(drainDecisions, () => {
+  if (!state.daemonDrain?.waitingForUser || sessionWindow || state.connection !== "connected" ||
+      accountResetting || draftScope.pending || document.querySelector("dialog[open]")) return;
+  openDecisionInbox(true);
+}, () => state.daemonDrain);
 drainSessions.onclick = () => {
   if (state.daemonDrain && !accountResetting && !draftScope.pending) showActiveSessions();
 };
@@ -23531,6 +23537,7 @@ function showDrainProgress() {
   const now = Date.now();
   const minutes = startedAt == null ? null : Math.floor((now - startedAt * 1000) / 60_000);
   drainSessions.hidden = sessionWindow || !(runningTurns > 0) || state.connection !== "connected";
+  drainDecisions.hidden = sessionWindow || !(waitingForUser > 0) || state.connection !== "connected";
   const children = childAgentTurns > 0 ? ` (${childAgentTurns} child agent${childAgentTurns === 1 ? "" : "s"})` : "";
   const count = runningTurns == null ? "" : `${runningTurns} active turn${runningTurns === 1 ? "" : "s"}${children}`;
   const elapsed = minutes == null || minutes < 0 ? "" : minutes ? `${minutes} min elapsed` : "Less than 1 min elapsed";
