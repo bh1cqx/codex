@@ -402,10 +402,18 @@ async function sideChats(browser, touch) {
     await page.locator('[data-filter="all"]').click();
     await expect(count).toHaveText(twoMatches);
 
+    await list.evaluate(el => {
+      const scan = el.querySelectorAll;
+      el.querySelectorAll = function(selector) {
+        if (selector.startsWith("[data-query-result]")) throw Error("An endpoint key enumerated every match");
+        return scan.call(this, selector);
+      };
+    });
     await query.press("ArrowDown");
     await expect(pick(33)).toBeFocused();
     await query.press("ArrowUp");
     await expect(pick(34)).toBeFocused();
+    await list.evaluate(el => { delete el.querySelectorAll; });
     if (touch) await pick(34).tap(); else await pick(34).press("Enter");
     await expect(page.locator("#side-context")).toBeVisible();
     assert.deepEqual(opens, [{ threadId: id(31), mode: "reuse", sideThreadId: id(34) }]);
