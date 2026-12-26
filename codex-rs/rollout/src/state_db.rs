@@ -436,10 +436,10 @@ pub async fn list_threads_db_with_window(
         };
         let page = match relation_filter {
             Some(relation) => {
-                ctx.list_threads_by_relation(page_size - items.len(), relation, filters)
+                ctx.list_threads_by_relation(page_size, relation, filters)
                     .await
             }
-            None => ctx.list_threads(page_size - items.len(), filters).await,
+            None => ctx.list_threads(page_size, filters).await,
         }
         .inspect_err(|err| warn!("state db list_threads failed: {err}"))
         .ok()?;
@@ -452,13 +452,22 @@ pub async fn list_threads_db_with_window(
         num_scanned_rows = num_scanned_rows.saturating_add(page.num_scanned_rows);
         next_anchor = page.next_anchor;
 
-        for item in page.items {
+        let mut rows = page.items.into_iter();
+        while let Some(mut item) = rows.next() {
             if let Some(existing_path) =
                 crate::compression::existing_rollout_path(item.rollout_path.as_path()).await
             {
-                let mut item = item;
                 item.rollout_path = existing_path;
                 items.push(item);
+                if items.len() == page_size {
+                    if !rows.as_slice().is_empty() {
+                        // A refill can satisfy the request before the end of the database page.
+                        next_anchor = items
+                            .last()
+                            .and_then(|row| row.list_anchor(sort_key.into()));
+                    }
+                    break;
+                }
             } else {
                 warn!(
                     "state db list_threads returned stale rollout path for thread {}: {}",
