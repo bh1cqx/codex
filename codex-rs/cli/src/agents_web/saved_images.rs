@@ -70,7 +70,10 @@ impl Selection {
                     self.source_key.as_deref(),
                 )
             });
-        Some(json!({"matchedTurn":turn.is_some(),"image":image,"nextCursor":result["nextCursor"]}))
+        Some(
+            json!({"matchedTurn":turn.is_some(),"image":image,"nextCursor":result["nextCursor"],
+            "backwardsCursor":result["backwardsCursor"]}),
+        )
     }
 }
 
@@ -195,7 +198,7 @@ mod tests {
             reference,
             &json!({"turnId":"t","itemId":"u","index":4,"width":1,"height":1,"sourceKey":"message:3"})
         );
-        let page = json!({"data":[{"id":"t","items":[raw]}],"nextCursor":"older"});
+        let page = json!({"data":[{"id":"t","items":[raw]}],"nextCursor":"older","backwardsCursor":"attempt"});
         let read = |key| {
             Selection::parse(json!({"turnId":"t","itemId":"u","index":4,"sourceKey":key}))
                 .unwrap()
@@ -204,7 +207,7 @@ mod tests {
         };
         assert_eq!(
             read("message:3"),
-            json!({"matchedTurn":true,"image":{"url":PNG},"nextCursor":"older"})
+            json!({"matchedTurn":true,"image":{"url":PNG},"nextCursor":"older","backwardsCursor":"attempt"})
         );
         assert_eq!(read("message:0")["image"], Value::Null);
     }
