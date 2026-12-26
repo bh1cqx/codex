@@ -802,6 +802,30 @@ impl CodexThread {
         .await
     }
 
+    /// Start an internal continuation and close the previous turn under the same admission.
+    pub async fn continue_interrupted_turn_if_idle(
+        &self,
+        request: TurnInputRequest,
+        previous_turn_id: String,
+        client_turn_id: Option<String>,
+    ) -> CodexResult<TurnInputSubmission> {
+        let mut data = codex_extension_api::ExtensionDataInit::new();
+        data.insert(crate::session::daemon_recovery::InterruptedTurnToClose(
+            codex_protocol::protocol::TurnAbortedEvent {
+                root_turn_id: None,
+                turn_id: Some(previous_turn_id.clone()),
+                client_turn_id,
+                reason: codex_protocol::protocol::TurnAbortReason::Interrupted,
+                error: None,
+                started_at: None,
+                completed_at: None,
+                duration_ms: None,
+            },
+        ));
+        self.continue_turn_if_idle(WithTurnExtensionData::new(request, data), previous_turn_id)
+            .await
+    }
+
     /// Resumes an interrupted regular turn only when the thread is idle.
     ///
     /// Recovery starts no new user input and preserves the turn ID that was
