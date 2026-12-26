@@ -399,8 +399,7 @@ const client = createAgentClient({
   filePreviewOnly,
   retrySessionWriter: !fileWindow && !diffWindow,
   beforeSavedHistoryReplaced() {
-    const saved = pendingReading?.saved ?? (!followingLatest && captureReadingPosition());
-    if (saved && readingOwner) pendingReading = { saved, owner: readingOwner };
+    if (readingOwner) pendingReading = readingBeforeHistoryReplacement();
   },
   monitorHost: !diffWindow && !fileWindow,
   hostResourcesVisible,
@@ -486,9 +485,8 @@ const client = createAgentClient({
     clearedCatalogFilters = null;
     if (!pendingReading && !pendingTurnLink && !openingUnread &&
         readingOwner?.saved && !readingOwner.temporary && readingOwner.id === current.selectedId) {
-      const saved = captureReadingPosition(followingLatest);
-      if (saved && (!followingLatest || saved.output))
-        pendingReading = { saved, owner: readingOwner, reconnecting: true, atTail: followingLatest };
+      pendingReading = readingBeforeHistoryReplacement();
+      if (pendingReading) pendingReading.reconnecting = true;
     }
     reconnectFilter =
       !sessionWindow && !accountResetting && !draftScope.pending &&
@@ -14278,6 +14276,12 @@ function cancelReadingPosition() {
   readingPositions.delete(pendingReading.owner.key);
   pendingReading = null;
   $("continue-reading").hidden = true;
+}
+
+function readingBeforeHistoryReplacement() {
+  const saved = pendingReading?.saved ?? captureReadingPosition(followingLatest);
+  if (saved && (pendingReading || !followingLatest || saved.output))
+    return { saved, owner: readingOwner, atTail: pendingReading?.atTail ?? followingLatest };
 }
 
 function captureReadingPosition(atTail = false) {
