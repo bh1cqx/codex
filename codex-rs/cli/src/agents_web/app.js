@@ -10860,7 +10860,11 @@ function savedOutputControl(item, turnId) {
       await client.loadSavedToolOutputs(owner, turnId, [item]);
       if (focused)
         requestAnimationFrame(() => {
-          if (visit() && document.activeElement === document.body) {
+          if (
+            visit() &&
+            document.activeElement === document.body &&
+            getSelection()?.isCollapsed
+          ) {
             $("messages")
               .querySelector(
                 `.tool[data-turn-id="${CSS.escape(turnId)}"][data-item-id="${CSS.escape(item.id)}"] > summary`,
@@ -13286,8 +13290,8 @@ function patchCommandOutput(node, old, item) {
   if (
     old?.type !== "commandExecution" ||
     item?.type !== old.type ||
-    old.aggregatedOutput === item.aggregatedOutput ||
-    old.webOutputDeferred !== item.webOutputDeferred ||
+    item.webOutputDeferred ||
+    (!old.webOutputDeferred && old.aggregatedOutput === item.aggregatedOutput) ||
     old.command !== item.command ||
     old.commandActions !== item.commandActions ||
     old.cwd !== item.cwd ||
@@ -13306,6 +13310,7 @@ function patchCommandOutput(node, old, item) {
 
 function updateCommandOutput(node, text) {
   const pre = node.querySelector(".command-output");
+  if (!pre) node.querySelector(".saved-output")?.remove();
   if (!text) {
     if (pre) {
       node.querySelector(".output-copy")?.remove();
