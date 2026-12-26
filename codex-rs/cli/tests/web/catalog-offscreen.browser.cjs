@@ -112,7 +112,13 @@ async function check(browser, touch) {
     if (touch) await page.addStyleTag({ content: ":root { --other-font-size: 18px !important; }" });
     const last = page.locator(`#session-entry-${ids.at(-1)}`);
     await last.waitFor({ state: "attached" });
-    assert.deepEqual(await page.evaluate(() => window.catalogInsertions), [rows.length]);
+    // Confirmed recent rows can paint before the loaded-session lookup finishes.
+    const insertions = await page.evaluate(() => window.catalogInsertions);
+    assert(
+      insertions.length === 1 || insertions.length === 2 && insertions[0] === 25,
+      "Each catalog page attaches its rows in a single batch",
+    );
+    assert.equal(insertions.reduce((total, count) => total + count, 0), rows.length);
     if (await page.evaluate(() => CSS.supports("content-visibility", "auto"))) {
       // The last row stays mounted and contributes height while its contents skip layout.
       await page.waitForFunction(
