@@ -10037,6 +10037,14 @@ function tableCells(line) {
   if (!cells.at(-1)) cells.pop();
   return cells.map((cell) => cell.trim());
 }
+function markdownTableRow(rows, cells, columns, inline) {
+  const row = rows.insertRow();
+  for (let index = 0; index < columns; index++) {
+    const cell = row.insertCell();
+    cell.dir = "auto";
+    inline(cell, cells[index] || "");
+  }
+}
 function couldCompleteTableDivider(header, prefix) {
   const columns = tableCells(header)?.length;
   if (!columns) return false;
@@ -10157,15 +10165,16 @@ function markdown(text, documentTarget, citations, ranges = false, tail, fileEnv
       let cells;
       while ((cells = tableCells(lines[i + 1]))) {
         i++;
-        const row = rows.insertRow();
-        headings.forEach((_, index) => {
-          const cell = row.insertCell();
-          cell.dir = "auto";
-          inline(cell, cells[index] || "");
-        });
+        markdownTableRow(rows, cells, headings.length, inline);
       }
       wrap.append(table);
       body.append(wrap);
+      // Completed table rows can be retained while the last line is still growing.
+      if (tail && (i === lines.length - 1 && rows.rows.length > 0 ||
+          i === lines.length - 2 && lines.at(-1) === "")) {
+        tail.tableBlock = body.childElementCount - 1;
+        tail.tableRows = rows.rows.length - Number(i === lines.length - 1);
+      }
       paragraph = quote = null;
       lists.length = 0;
       continue;
@@ -10262,7 +10271,35 @@ function assistantMarkdown(text, live = false, fileEnvironment, body) {
     previous.route === location.href &&
     previous.worktreeGeneration === worktreeLinks?.generation;
   let offset = resume ? previous.offset : 0;
-  const blocks = resume ? previous.blocks : 0;
+  let blocks = resume ? previous.blocks : 0;
+  let table = resume && previous.table;
+  if (table) {
+    const wrapper = body.children[table.block];
+    const rows = wrapper.firstElementChild.tBodies[0];
+    const columns = rows.parentElement.tHead.rows[0].cells.length;
+    const inline = (node, part) => inlineText(node, part, undefined, true, undefined, true, fileEnvironment);
+    const fresh = document.createElement("tbody");
+    const pending = rows.rows[table.rows] ?? null;
+    const lines = text.slice(table.offset).split(/\r?\n/);
+    let index = 0;
+    let complete = 0;
+    for (; index < lines.length; index++) {
+      const cells = tableCells(lines[index]);
+      if (!cells) break;
+      markdownTableRow(fresh, cells, columns, inline);
+      if (index < lines.length - 1) complete++;
+    }
+    updateMarkdownChildren(rows, fresh, pending);
+    for (let i = 0; i < complete; i++) table.offset = text.indexOf("\n", table.offset) + 1;
+    table.rows += complete;
+    if (index === lines.length || (index === lines.length - 1 && !lines[index])) {
+      wrapper.nextSibling?.remove();
+      return body;
+    }
+    offset = table.offset;
+    blocks = table.block + 1;
+    if (index < lines.length - 1) table = null;
+  }
   const tail = resumable ? { line: 0, blocks: 0 } : null;
   const source = offset ? text.slice(offset) : text;
   const prepared = resumable
@@ -10280,8 +10317,11 @@ function assistantMarkdown(text, live = false, fileEnvironment, body) {
   else body = fresh;
   if (tail) {
     for (let i = 0; i < tail.line; i++) offset = text.indexOf("\n", offset) + 1;
+    if (tail.tableRows !== undefined) {
+      table = { block: blocks + tail.tableBlock, rows: tail.tableRows, offset: text.lastIndexOf("\n") + 1 };
+    }
     body.markdownTail = {
-      offset, blocks: blocks + tail.blocks, cwd, route: location.href,
+      offset, blocks: blocks + tail.blocks, table, cwd, route: location.href,
       worktreeGeneration: worktreeLinks?.generation,
     };
   } else if (previous) delete body.markdownTail;
