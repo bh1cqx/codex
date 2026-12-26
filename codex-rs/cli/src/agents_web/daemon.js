@@ -10512,18 +10512,19 @@ export function createAgentClient({
     let selected = start?.inclusive;
     if (!selected && start?.anchor && !isRepeatedTurn(turnId))
       selected = await savedAttemptCursor(threadId, turnId, start, current);
-    if (!selected && isRepeatedTurn(turnId)) {
+    if (isRepeatedTurn(turnId)) {
       const cursors = new Set();
       for (const turn of state.turns.filter((turn) => turn.id === turnId)) {
         const location = savedItemPages.get(turn.items)
           ?? turn.items.map((item) => savedItemPages.get(item)).find(Boolean)
           ?? (turn === state.turns.at(-1) ? { index: 0, sortDirection: "desc" } : null);
         if (!location || (!location.anchor && turn !== state.turns.at(-1))) throw new Error(unavailable);
-        const anchor = await savedAttemptCursor(threadId, turnId, location, current);
+        const anchor = location.inclusive || await savedAttemptCursor(threadId, turnId, location, current);
         if (!anchor || cursors.has(anchor))
           throw new Error(unavailable);
         cursors.add(anchor);
         if (location === start) selected = anchor;
+        else if (anchor === start?.inclusive) throw new Error(unavailable);
       }
       if (!selected) throw new Error(unavailable);
     }
@@ -10532,7 +10533,10 @@ export function createAgentClient({
         threadId, cursor: selected, sortDirection: "asc", limit: 1, itemsView: "full", ...projection,
       });
       current();
-      if (page.backwardsCursor !== undefined && page.backwardsCursor !== selected) throw new Error(unavailable);
+      const echoed = page.backwardsCursor === undefined
+        ? await savedAttemptCursor(threadId, turnId, {anchor: selected, sortDirection: "asc"}, current)
+        : page.backwardsCursor;
+      if (echoed !== selected) throw new Error(unavailable);
       if (page.matchedTurn === true) return page;
       if (page.matchedTurn === undefined && page.data?.length === 1 && page.data[0].id === turnId)
         return { turn: page.data[0] };
