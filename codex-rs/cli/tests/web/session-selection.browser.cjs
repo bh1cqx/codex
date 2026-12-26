@@ -118,6 +118,17 @@ async function check(browser, touch) {
       document.querySelector('[data-thread-id="disabled"]').disabled = true;
       selection.sync();
     });
+    await page.evaluate(() => {
+      const row = document.querySelector('[data-thread-id="b"]');
+      const entry = row.closest(".session-entry");
+      entry.inert = true;
+      if (selection.targetsFor("b").length) throw Error("An inert entry must not be selected");
+      entry.inert = false;
+      const face = row.parentElement;
+      document.getElementById("sessions").append(row);
+      if (selection.targetsFor("b").length) throw Error("A moved row must wait for its index to refresh");
+      face.prepend(row);
+    });
     const focused = () =>
       page.evaluate(() => document.activeElement.dataset.threadId);
     await row("c").focus();
