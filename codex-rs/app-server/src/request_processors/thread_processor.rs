@@ -1413,45 +1413,7 @@ impl ThreadRequestProcessor {
         if db.sqlite() != self.config.sqlite_config() {
             return Err(internal_error("Saved thread database location changed."));
         }
-        let listed = db
-            .saved_thread_listing(id)
-            .await
-            .map_err(|err| internal_error(format!("failed to check saved thread: {err}")))?;
-        let visible = if let Some((source, path)) = listed
-            && (codex_rollout::state_db::stored_session_sources(
-                &codex_rollout::INTERACTIVE_SESSION_SOURCES,
-            )
-            .contains(&source)
-                || source_kind_matches(
-                    &codex_state::session_source_from_storage(source),
-                    &[
-                        ThreadSourceKind::Cli,
-                        ThreadSourceKind::VsCode,
-                        ThreadSourceKind::Exec,
-                        ThreadSourceKind::AppServer,
-                        ThreadSourceKind::SubAgent,
-                        ThreadSourceKind::Unknown,
-                    ],
-                ))
-            && let Some(path) = codex_rollout::existing_rollout_path(&path).await
-        {
-            match self.local_history_account(true) {
-                Some(account) => {
-                    account
-                        .includes(
-                            &self.config.codex_home,
-                            id,
-                            Some(&codex_rollout::plain_rollout_path(&path)),
-                            &[id],
-                            &Default::default(),
-                        )
-                        .await
-                }
-                None => true,
-            }
-        } else {
-            false
-        };
+        let mut visible = self.saved_thread_visible(&db, id).await?;
         let side_workspace_enabled = if visible && params.include_side_workspace == Some(true) {
             let config = if let Ok(thread) = self.thread_manager.get_thread(id).await {
                 let config = thread.config().await;
@@ -1481,13 +1443,70 @@ impl ThreadRequestProcessor {
         } else {
             None
         };
+        let latest_reply = if visible && params.include_latest_reply == Some(true) {
+            // A failed preview still allows a verified session to resume.
+            let message = self.latest_saved_reply(id).await.ok().flatten();
+            visible = self.saved_thread_visible(&db, id).await?;
+            visible.then_some(codex_app_server_protocol::SavedReplyPreview { message })
+        } else {
+            None
+        };
         Ok(Some(
             ThreadSavedMembershipResponse {
                 visible,
-                side_workspace_enabled,
+                side_workspace_enabled: side_workspace_enabled.filter(|_| visible),
+                latest_reply,
             }
             .into(),
         ))
+    }
+
+    async fn saved_thread_visible(
+        &self,
+        db: &codex_state::StateRuntime,
+        id: ThreadId,
+    ) -> Result<bool, JSONRPCErrorError> {
+        let listed = db
+            .saved_thread_listing(id)
+            .await
+            .map_err(|err| internal_error(format!("failed to check saved thread: {err}")))?;
+        Ok(
+            if let Some((source, path)) = listed
+                && (codex_rollout::state_db::stored_session_sources(
+                    &codex_rollout::INTERACTIVE_SESSION_SOURCES,
+                )
+                .contains(&source)
+                    || source_kind_matches(
+                        &codex_state::session_source_from_storage(source),
+                        &[
+                            ThreadSourceKind::Cli,
+                            ThreadSourceKind::VsCode,
+                            ThreadSourceKind::Exec,
+                            ThreadSourceKind::AppServer,
+                            ThreadSourceKind::SubAgent,
+                            ThreadSourceKind::Unknown,
+                        ],
+                    ))
+                && let Some(path) = codex_rollout::existing_rollout_path(&path).await
+            {
+                match self.local_history_account(true) {
+                    Some(account) => {
+                        account
+                            .includes(
+                                &self.config.codex_home,
+                                id,
+                                Some(&codex_rollout::plain_rollout_path(&path)),
+                                &[id],
+                                &Default::default(),
+                            )
+                            .await
+                    }
+                    None => true,
+                }
+            } else {
+                false
+            },
+        )
     }
 
     pub(crate) async fn thread_latest_reply(
@@ -1496,6 +1515,11 @@ impl ThreadRequestProcessor {
     ) -> Result<Option<ClientResponsePayload>, JSONRPCErrorError> {
         let id = ThreadId::from_string(&params.thread_id)
             .map_err(|err| invalid_request(format!("invalid thread id: {err}")))?;
+        let message = self.latest_saved_reply(id).await?;
+        Ok(Some(ThreadLatestReplyResponse { message }.into()))
+    }
+
+    async fn latest_saved_reply(&self, id: ThreadId) -> Result<Option<String>, JSONRPCErrorError> {
         let message = if self.stored_turns_history_mode(id).await?
             == Some(ThreadHistoryMode::Paginated)
         {
@@ -1517,12 +1541,7 @@ impl ThreadRequestProcessor {
                     _ => None,
                 })
         };
-        Ok(Some(
-            ThreadLatestReplyResponse {
-                message: message.map(ThreadLatestReplyResponse::excerpt),
-            }
-            .into(),
-        ))
+        Ok(message.map(ThreadLatestReplyResponse::excerpt))
     }
 
     pub(crate) async fn thread_turns_messages(
