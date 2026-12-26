@@ -911,11 +911,13 @@ function refreshCatalogTimes(calendarChanged = false, tick = false) {
   clearTimeout(catalogClock);
   if (document.hidden) {
     catalogTimeDeadlines.clear();
+    lastCatalogTick = undefined;
     return;
   }
   const now = Date.now();
   if (!catalogIsShown()) {
     catalogTimeDeadlines.clear();
+    lastCatalogTick = undefined;
     if ($("navigator").open && Number.isFinite(catalogWakesUntil))
       catalogClock = setTimeout(schedule, Math.min(catalogWakesUntil - now, 86_400_000));
     return;
@@ -9113,6 +9115,7 @@ function renderCatalog(calendarChanged = false) {
   const waitingAgents = new Map();
   const agentState = catalogAgentOutcomes();
   let visibilityChanged = false;
+  let timestampsChanged = false;
   let earliest;
   const moreToCheck = filterStatus
     ? filterStatus !== "done"
@@ -9341,6 +9344,7 @@ function renderCatalog(calendarChanged = false) {
             node.unreadDot.classList.toggle("unread-dot", unread);
           }
           if (node.catalogTime !== catalogTime || node.timeLabel !== timeLabel) {
+            timestampsChanged = true;
             const time = node.querySelector(".row-time");
             setTime(time, catalogTime, "", timeLabel);
             node.timeLabel = timeLabel;
@@ -9509,7 +9513,8 @@ function renderCatalog(calendarChanged = false) {
   if (previewAnchor) settlePreviewReadingRow(previewAnchor);
   client.setCatalogPreviewPriority(preferred, Boolean(query || filter !== "all"));
   if (document.hidden) client.setFocusedPreview(null);
-  refreshCatalogTimes();
+  const sameTimes = !structureChanged && !visibilityChanged && !timestampsChanged && lastCatalogTick !== undefined;
+  refreshCatalogTimes(calendarChanged, sameTimes);
   rowMenu.finishRowLayout(menuBeforeLayout);
   const noGroupChoice = catalogGroupChoices.length < 2;
   const groupAction = $("choose-catalog-group");
