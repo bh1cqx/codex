@@ -675,9 +675,12 @@ static ASSET_MANIFEST: LazyLock<AssetManifest> = LazyLock::new(|| {
         let name = path.trim_start_matches('/');
         let url = format!("/assets/{digest}-{name}");
         if path.ends_with(".js") {
-            // An open tab can request its first finder, viewer or terminal after a gateway restart.
+            // Open tabs can request these modules for the first time after a gateway restart.
             let target = match path {
-                "/directory-picker.js" | "/file-preview.js" | "/session-finder.js" => path,
+                "/directory-picker.js"
+                | "/file-preview.js"
+                | "/patch-view.js"
+                | "/session-finder.js" => path,
                 "/workspace-terminal.js" => "/assets/workspace-terminal.js",
                 "/xterm.js" | "/xterm-fit.js" | "/xterm-search.js" => path,
                 _ => &url,
@@ -839,7 +842,7 @@ static HTML_ASSETS: LazyLock<[StaticAsset; 4]> = LazyLock::new(|| {
             "<html data-session-window data-file-window " => vec!["/file-preview.js"],
             "<html data-session-window data-diff-window " => vec![
                 ASSET_MANIFEST.urls["/diff-panel.js"].as_str(),
-                ASSET_MANIFEST.urls["/patch-view.js"].as_str(),
+                "/patch-view.js",
             ],
             _ => Vec::new(),
         } {

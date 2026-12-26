@@ -673,8 +673,10 @@ async fn browser_assets_report_the_same_revision_in_each_window() -> anyhow::Res
         let bytes = axum::body::to_bytes(response.into_body(), 1 << 20).await?;
         let html = std::str::from_utf8(&bytes)?;
         assert!(html.contains(&meta));
-        for path in ["/diff-panel.js", "/patch-view.js"] {
-            let url = &ASSET_MANIFEST.urls[path];
+        for url in [
+            ASSET_MANIFEST.urls["/diff-panel.js"].as_str(),
+            "/patch-view.js",
+        ] {
             assert_eq!(
                 html.contains(&format!(r#"<link rel="modulepreload" href="{url}">"#)),
                 location == "/?view=diff"
@@ -852,7 +854,10 @@ async fn document_pins_its_stylesheet_and_module_graph() -> anyhow::Result<()> {
         let url = format!("/assets/{digest}-{name}");
         if path.ends_with(".js") {
             let expected = match path {
-                "/directory-picker.js" | "/file-preview.js" | "/session-finder.js" => path,
+                "/directory-picker.js"
+                | "/file-preview.js"
+                | "/patch-view.js"
+                | "/session-finder.js" => path,
                 "/workspace-terminal.js" => "/assets/workspace-terminal.js",
                 "/xterm.js" | "/xterm-fit.js" | "/xterm-search.js" => path,
                 _ => &url,
