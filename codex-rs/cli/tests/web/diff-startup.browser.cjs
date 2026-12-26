@@ -10,8 +10,12 @@ async function verify(browser) {
   let release;
   const hold = new Promise(resolve => { release = resolve; });
   let count = 0;
+  let rendererRequests = 0;
   try {
     await fixture([thread])(page);
+    page.on("request", request => {
+      if (new URL(request.url()).pathname === "/patch-view.js") rendererRequests++;
+    });
     await page.route("**/diff-panel.js", async route => {
       count++;
       await hold;
@@ -21,12 +25,15 @@ async function verify(browser) {
     const row = page.locator("[data-thread-id]").first();
     await expect(row).toBeVisible();
     assert.equal(count, 0);
+    assert.equal(rendererRequests, 0);
     await row.click();
     const diff = page.locator("#show-diff");
     await expect(diff).toBeVisible();
     assert.equal(count, 0);
+    assert.equal(rendererRequests, 0);
     await diff.click();
     await expect.poll(() => count).toBe(1);
+    await expect.poll(() => rendererRequests).toBe(1);
     await page.goBack();
     await expect.poll(() => new URL(page.url()).searchParams.has("diff")).toBe(false);
     release();
@@ -35,6 +42,7 @@ async function verify(browser) {
     await diff.click();
     await expect(page.locator("#diff-panel")).toBeVisible();
     assert.equal(count, 1);
+    assert.equal(rendererRequests, 1);
   } finally {
     release();
     await page.close();
