@@ -130,7 +130,7 @@ test("adopting a boot socket preserves notifications and approval ordering", asy
     approval(70),
     { method: "serverRequest/resolved", params: { threadId, requestId: 70 } },
     approval(71),
-  ].map(frame => JSON.stringify(frame));
+  ];
   const peer = new Peer(() => {});
   peer.open();
   const client = createAgentClient({

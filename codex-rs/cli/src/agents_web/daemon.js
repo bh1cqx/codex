@@ -12545,8 +12545,7 @@ export function createAgentClient({
     changed();
   }
 
-  function receive(data) {
-    const message = JSON.parse(data);
+  function receive(message) {
     if (bootCatalog && message.method && handshake.catalogNotice(message.method)) bootCatalog = null;
     if (linkedLocation && (message.method?.startsWith("account/") ||
         (message.params?.threadId === state.selectedId && [
@@ -12816,7 +12815,7 @@ export function createAgentClient({
       expectOpening(adopted.opening, request("web/session/opening", null, undefined, undefined, handshake.openingId));
     peer.addEventListener("close", () => disconnected(peer));
     peer.addEventListener("message", ({ data }) => {
-      if (peer === socket) receive(data);
+      if (peer === socket) receive(JSON.parse(data));
     });
     const initialize = async () => {
       try {
@@ -12929,11 +12928,12 @@ export function createAgentClient({
       if (buffered) {
         // Let each reply run its continuation before replaying the next queued event.
         (async () => {
-          for (const data of buffered) {
+          for (const frame of buffered) {
             if (peer !== socket || peer.readyState !== 1) break;
-            receive(data);
+            const message = typeof frame === "string" ? JSON.parse(frame) : frame;
+            receive(message);
             // Register the early resume's snapshot callback before replaying its reply and later deltas.
-            if (resumeRegistered && data.includes(handshake.openingId) && JSON.parse(data).id === handshake.openingId)
+            if (resumeRegistered && message.id === handshake.openingId)
               await resumeRegistered;
             else await Promise.resolve();
           }
