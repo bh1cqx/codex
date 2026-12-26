@@ -399,6 +399,7 @@ const client = createAgentClient({
   directThreadId: singleThreadId,
   filePreviewOnly,
   retrySessionWriter: !fileWindow && !diffWindow,
+  restoringEarlierTurn: id => pendingReading?.owner.id === id && pendingReading.saved.beforeLatest,
   beforeSavedHistoryReplaced() {
     if (readingOwner) pendingReading = readingBeforeHistoryReplacement();
   },
@@ -14376,6 +14377,7 @@ function captureReadingPosition(atTail = false) {
       wrapped: anchor.row.hasAttribute("data-output-wrap"),
     } : undefined,
     ...(cursor && { nativeTurnId: earlier.id, turnCursor: cursor }),
+    beforeLatest: turn !== turnViewId(previousTurns?.at(-1)) && turn !== turnViewId(earlier),
     pageCursors: client.readingPageCursors(previousTurns, turn),
     item: anchor.row.dataset.itemId,
     disclosure: anchor.row.dataset.disclosureKey,
