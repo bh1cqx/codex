@@ -8259,6 +8259,19 @@ function resumeCatalogReturn() {
       });
     return;
   }
+  if (saved.sideId && !entry?.hidden && !catalogSideControl(entry, saved.sideId)) {
+    // A reloaded catalog can paint the parent before its verified side links arrive.
+    const pending = client.pendingRecentSides(saved.id);
+    if (pending) {
+      saved.loading = true;
+      pending.finally(() => {
+        if (pendingCatalogReturn !== saved) return;
+        saved.loading = false;
+        schedule();
+      });
+      return;
+    }
+  }
   saved.loading = true;
   const order = [saved.before, saved.id, saved.after].filter(Boolean);
   const target = saved.scrollOnly

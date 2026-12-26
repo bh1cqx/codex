@@ -8274,7 +8274,7 @@ export function createAgentClient({
     publishRecentSides(unexpired);
     if (recentSidesUnsupported) return;
     const batch = recentSideRequest = { hint, hintIdle: false, ids: hint ? owners : new Set(ids), controller: new AbortController(), removed: new Set(), updated: new Set() };
-    request("web/sideConversation/recent", hint ? { activeThreadId: hint } : { threadIds: ids }, undefined, batch.controller.signal)
+    batch.done = request("web/sideConversation/recent", hint ? { activeThreadId: hint } : { threadIds: ids }, undefined, batch.controller.signal)
       .then(result => {
         if (recentSideRequest !== batch || !Array.isArray(result?.chats)) return;
         if (hint) {
@@ -13681,6 +13681,11 @@ export function createAgentClient({
       if (id === focusedPreviewId) return;
       focusedPreviewId = id;
       if (id) loadPreviews();
+    },
+    pendingRecentSides(parent) {
+      if (recentSideRequest && (recentSideRequest.ids.has(parent) ||
+          (!recentSideChecks.has(parent) && hasCatalogMembership(parent))))
+        return recentSideRequest.done;
     },
     get catalogPreviewsPending() {
       return previewJobs.size > 0 || previewQueue.size > 0;
