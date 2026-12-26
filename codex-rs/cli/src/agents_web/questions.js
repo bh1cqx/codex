@@ -1625,7 +1625,7 @@ export function installDecisionInbox({
       requestAnimationFrame(() => {
         if (
           !panel.open &&
-          document.activeElement === focusAfterClose &&
+          (document.activeElement === focusAfterClose || document.activeElement === document.body) &&
           target.isConnected &&
           target.getClientRects().length
         )

@@ -3116,7 +3116,7 @@ kbd {
   color: var(--attention);
   font-size: var(--other-font-size, 14px);
 }
-dialog #drain-active-sessions { display: none; }
+dialog #drain-active-sessions, dialog #drain-decisions { display: none; }
 @media (pointer: coarse) {
   #daemon-drain button { min-height: 44px; }
 }
