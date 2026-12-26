@@ -1037,14 +1037,28 @@ impl LiteralMatcher {
         &self,
         text: &str,
         window: Range<usize>,
-        map: impl Fn(char) -> I,
+        mut map: impl FnMut(char) -> I,
         mut visit: impl FnMut(Range<usize>) -> bool,
     ) {
         // A match can begin in the middle of a folded source character.
         let mut starts = VecDeque::new();
         let mut length = 0;
+        let first = self.pattern[0];
         for (offset, character) in text[window.clone()].char_indices() {
+            if length == 0 && character.is_ascii() {
+                let folded = if self.exact_needle.is_some() {
+                    character
+                } else {
+                    character.to_ascii_lowercase()
+                };
+                if folded != first {
+                    continue;
+                }
+            }
             for folded in map(character) {
+                if length == 0 && folded != first {
+                    continue;
+                }
                 if starts.len() == self.pattern.len() {
                     starts.pop_front();
                 }
@@ -1293,6 +1307,28 @@ mod tests {
         assert_eq!(ranges("s!!", "ß!!", false, true), [0..4]);
         assert!(ranges("s!!", "ß!!", true, true).is_empty());
         assert_eq!(ranges("aa", "aaa", true, false), [0..2]);
+    }
+
+    #[test]
+    fn folded_search_skips_unrelated_ascii_but_keeps_unicode_offsets() {
+        let matcher = LiteralMatcher::new("kss");
+        let text = "ordinary text Kß KSS xkß";
+        let mut ranges = Vec::new();
+        let mut mapped = Vec::new();
+        matcher.visit_mapped(
+            text,
+            0..text.len(),
+            |c| {
+                mapped.push(c);
+                super::fold_char(c)
+            },
+            |range| {
+                ranges.push(&text[range]);
+                true
+            },
+        );
+        assert_eq!(ranges, ["Kß", "KSS", "kß"]);
+        assert_eq!(mapped, ['K', 'ß', 'K', 'S', 'S', 'k', 'ß']);
     }
 
     #[test]
