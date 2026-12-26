@@ -106,6 +106,72 @@ async fn list_threads_db_rejects_mismatched_sqlite_config_without_cleanup() -> a
 }
 
 #[tokio::test]
+async fn refill_with_stale_paths_resumes_after_last_returned_row() -> anyhow::Result<()> {
+    let home = TempDir::new()?;
+    let runtime = codex_state::StateRuntime::init(
+        codex_state::SqliteConfig::new_for_testing(home.path().abs()),
+        "test-provider".to_string(),
+    )
+    .await?;
+    let mut ids = Vec::new();
+    for i in 0..11 {
+        let id = ThreadId::new();
+        let path = home.path().join(format!("{id}.jsonl"));
+        let mut item = ThreadMetadataBuilder::new(
+            id,
+            path.clone(),
+            DateTime::from_timestamp(1_780_000_000 + i, 0).unwrap(),
+            SessionSource::Cli,
+        )
+        .build("test-provider");
+        item.preview = Some(format!("session {i}"));
+        runtime.upsert_thread(&item).await?;
+        if !matches!(i, 2..=6) {
+            std::fs::write(path, "")?;
+            ids.push(id);
+        }
+    }
+    for direction in [SortDirection::Asc, SortDirection::Desc] {
+        let mut cursor = None;
+        let mut listed = Vec::new();
+        loop {
+            let page = list_threads_db(
+                Some(&runtime),
+                runtime.sqlite(),
+                3,
+                cursor.as_ref(),
+                ThreadSortKey::CreatedAt,
+                direction,
+                &[],
+                None,
+                None,
+                None,
+                None,
+                false,
+                None,
+                None,
+                None,
+            )
+            .await
+            .expect("state page");
+            listed.extend(page.items.iter().map(|item| item.id));
+            assert!(listed.len() <= ids.len());
+            let Some(anchor) = page.next_anchor else {
+                break;
+            };
+            assert_eq!(anchor.id, listed.last().copied());
+            cursor = Some(anchor.into());
+        }
+        let mut expected = ids.clone();
+        if matches!(direction, SortDirection::Desc) {
+            expected.reverse();
+        }
+        assert_eq!(listed, expected);
+    }
+    Ok(())
+}
+
+#[tokio::test]
 async fn try_init_waits_for_concurrent_startup_backfill() -> anyhow::Result<()> {
     let home = TempDir::new().expect("temp dir");
     let runtime = codex_state::StateRuntime::init(

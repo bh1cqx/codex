@@ -620,7 +620,7 @@ ON CONFLICT(child_thread_id) DO NOTHING
             }
             items
                 .last()
-                .and_then(|item| anchor_from_item(item, filters.sort_key))
+                .and_then(|item| item.list_anchor(filters.sort_key))
         } else {
             None
         };
