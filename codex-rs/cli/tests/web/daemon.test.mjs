@@ -11748,6 +11748,28 @@ function catalogHistory(threads, histories, intercept) {
   };
 }
 
+test("a saved root preview only patches its snippet when catalog membership and status stay the same", async t => {
+  const parent = row("00000000-0000-4000-8000-000000000001", 3);
+  const failed = row("00000000-0000-4000-8000-000000000002", 2);
+  const child = row("00000000-0000-4000-8000-000000000003", 1, {
+    parentThreadId: parent.id, source: { subAgent: { thread_spawn: { parent_thread_id: parent.id } } },
+  });
+  const entries = [parent, failed, child];
+  const histories = new Map(entries.map(rec => [rec.id, [
+    turn(rec.id, [user("question", "Review"), assistant("reply", "Ready")], rec === failed ? "failed" : "completed"),
+  ]]));
+  const patches = [];
+  const { client } = await fixture(t, catalogHistory(entries, histories), {
+    onCatalogSnippetChange: (id, before, after) => patches.push([id, before, after]),
+  });
+  await until(() => client.state.threads.filter(r => r.lastMessage === "Ready").length === 3);
+  assert.deepEqual(patches.map(([id]) => id), [parent.id]);
+  const [, before, after] = patches[0];
+  assert.notEqual(before, after);
+  assert.equal(after.find(r => r.id === parent.id).latestPrompt, "Review");
+  assert.equal(client.state.threads.find(r => r.id === failed.id).latestTurn.status, "failed");
+});
+
 test("catalog refresh keeps an observed operation until its item or turn finishes", async (t) => {
   const rec = row("live-report", 1, { status: { type: "active", activeFlags: [] } });
   const live = { ...turn("review", [user("prompt", "Review the report")], "inProgress"), startedAt: 100 };
@@ -11756,7 +11778,7 @@ test("catalog refresh keeps an observed operation until its item or turn finishe
   const operations = [];
   const { client, peer } = await fixture(t, catalogHistory([rec], index, (_, request) => {
     if (request.method === "thread/items/list") pages++;
-  }), { onCatalogOperationChange: (...change) => operations.push(change) });
+  }), { onCatalogSnippetChange: (...change) => operations.push(change) });
   const current = () => client.state.threads[0];
   const op = () => current()?.currentOperation;
   const first = { id: "one", type: "dynamicToolCall", tool: "check", status: "inProgress", startedAtMs: 100100 };

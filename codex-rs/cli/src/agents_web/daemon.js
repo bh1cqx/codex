@@ -1608,7 +1608,7 @@ export function createAgentClient({
   onConnected,
   onCatalogRefresh,
   onInitialCatalogPages,
-  onCatalogOperationChange,
+  onCatalogSnippetChange,
   onDrainProgress,
   beforeDisconnect,
   restartUiBlocker = () => "",
@@ -4056,7 +4056,7 @@ export function createAgentClient({
     updateRow(row.id, fields);
     if (itemEvent && previous !== state.threads &&
         Object.keys(fields).every(key => key === "currentOperation" || row[key] === fields[key]))
-      onCatalogOperationChange?.(row.id, previous, state.threads);
+      onCatalogSnippetChange?.(row.id, previous, state.threads);
     changed();
   }
 
@@ -4289,7 +4289,16 @@ export function createAgentClient({
           retryAfter,
           ...exchange,
         });
-        updateRow(row.id, { ...exchange.snippet, lastConfirmedFailure: null });
+        const previous = state.threads;
+        const prior = catalogRow(row.id);
+        const snippet = exchange.snippet;
+        updateRow(row.id, { ...snippet, lastConfirmedFailure: null });
+        // A completed preview on an idle root only changes its snippet.
+        if (
+          previous !== state.threads && (prior.status.type === "idle" || prior.status.type === "notLoaded") &&
+          !spawnedSessionParent(prior) && !prior.lastConfirmedFailure && prior.latestTurn?.status !== "failed" &&
+          snippet.latestTurn?.status !== "failed" && !prior.hasPendingAsyncQuestion && !snippet.hasPendingAsyncQuestion
+        ) onCatalogSnippetChange?.(row.id, previous, state.threads);
         changed();
       })
       .catch(() => {
