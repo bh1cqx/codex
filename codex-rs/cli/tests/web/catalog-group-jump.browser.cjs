@@ -227,6 +227,7 @@ async function verify(browser, phone, split = false) {
       await page.waitForTimeout(150);
       if (before === api.calls.length) break;
     }
+    await page.evaluate(() => { window.holdCatalogPoll = true; });
     const first = api.calls.length;
     await fn();
     await page.waitForTimeout(230);
@@ -241,9 +242,17 @@ async function verify(browser, phone, split = false) {
           "web/catalog/projectNames",
         ].includes(m),
       );
+    await page.evaluate(() => { window.holdCatalogPoll = false; });
     assert.deepEqual(later, [], "Jump should use the loaded catalog");
   }
   try {
+    await page.addInitScript(() => {
+      const interval = window.setInterval;
+      window.setInterval = (callback, delay, ...args) => interval(
+        delay === 4000 ? (...values) => { if (!window.holdCatalogPoll) callback(...values); } : callback,
+        delay, ...args,
+      );
+    });
     await api.setup(page);
     await page.goto(`${origin}/#token=fixture`);
     await row(api.threads[0].id).waitFor();
