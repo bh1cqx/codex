@@ -290,6 +290,7 @@ async function sideChats(browser, touch) {
       peerSocket = peer;
       const send = result => peer.send(JSON.stringify({ id: seq, result }));
       if (method === "initialize") send({ userAgent: "codex/0.178.0" });
+      else if (method === "web/catalogViews/owner") send({ owner: "a".repeat(64) });
       else if (method === "thread/list") {
         const data = params.archived || params.sectionId || params.sourceKinds?.length ? [] : parents;
         send({ data, nextCursor: null });
@@ -396,6 +397,8 @@ async function sideChats(browser, touch) {
     assert.equal(route.get("thread"), id(31));
     assert.equal(route.get("side"), id(34));
 
+    const bookmark = await page.evaluate(() => history.state.catalogReturn);
+    assert.equal(bookmark.sideId, id(34));
     holdRecent = true;
     await page.reload();
     await expect(page.locator("#side-context")).toBeVisible();
@@ -439,6 +442,7 @@ async function sideChats(browser, touch) {
     assert.equal(sideRoute.get("thread"), id(32));
     assert.equal(sideRoute.get("side"), id(36));
     assert.deepEqual(opens, [
+      { threadId: id(31), mode: "reuse", sideThreadId: id(34) },
       { threadId: id(31), mode: "reuse", sideThreadId: id(34) },
       { threadId: id(31), mode: "reuse", sideThreadId: id(34) },
       { threadId: id(32), mode: "reuse", sideThreadId: id(36) },

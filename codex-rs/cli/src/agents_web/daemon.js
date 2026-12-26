@@ -13684,7 +13684,7 @@ export function createAgentClient({
     },
     pendingRecentSides(parent) {
       if (recentSideRequest && (recentSideRequest.ids.has(parent) ||
-          (!recentSideChecks.has(parent) && hasCatalogMembership(parent))))
+          (hasCatalogMembership(parent) && (recentSideChecks.get(parent) ?? 0) <= Date.now())))
         return recentSideRequest.done;
     },
     get catalogPreviewsPending() {
