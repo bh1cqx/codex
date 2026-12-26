@@ -49,6 +49,13 @@ async function verify(browser, phone, mode) {
   p.setDefaultTimeout(5000);
   const count = mode.startsWith("deep") ? 160 : 40;
   const turns = makeTurns(count);
+  const command = mode === "command" || mode === "command-retry";
+  const output = command && Array.from({ length: 120 }, (_, i) => `Line ${i} ${"detail ".repeat(32)}`).join("\n");
+  if (command) turns[4].items.unshift({
+    id: "report", type: "commandExecution", command: "cat report", cwd: "/fixture",
+    commandActions: [], status: "completed", exitCode: 0, completedAtMs: 1000,
+    aggregatedOutput: null, webOutputDeferred: true,
+  });
   const savedWriter = mode === "reopen" || mode === "writer-release";
   if (savedWriter) {
     turns[0].status = "inProgress";
@@ -131,6 +138,11 @@ async function verify(browser, phone, mode) {
             nextCursor: thread.id === main ? "1" : null,
           },
         });
+      } else if (command && method === "thread/items/read") {
+        assert.deepEqual(params, { threadId: main, turnId: "turn-36", itemIds: ["report"] });
+        if (mode === "command-retry" && calls.filter(c => c.method === method).length === 2)
+          peer.send(JSON.stringify({ id, error: { code: -1, message: "Read failed" } }));
+        else reply({ data: [{ turnId: "turn-36", item: { ...turns[4].items[0], aggregatedOutput: output } }] });
       } else if (method === "thread/turns/list") {
         const start = Number(params.cursor || 0),
           all = params.threadId === main ? turns : [];
@@ -173,7 +185,13 @@ async function verify(browser, phone, mode) {
       savedWriter || delayedLookup || ["old", "deep", "deep-latest", "legacy"].includes(mode)
         ? 8
         : 36;
-    const anchor = p.locator(`[data-item-id="answer-${tid}"]`);
+    const anchor = p.locator(`[data-item-id="${command ? "report" : "answer-" + tid}"]`);
+    if (command) {
+      await anchor.locator("summary").click();
+      await anchor.getByRole("button", { name: "Load saved output" }).click();
+      await anchor.getByRole("button", { name: "Wrap lines" }).click();
+      await anchor.locator(".command-output").evaluate(pre => pre.scrollTop = 800);
+    }
     if (tid === 8) {
       for (let read = 0; !(await anchor.count()); read++) {
         assert(read < count, "Older must advance toward the target turn");
@@ -215,11 +233,12 @@ async function verify(browser, phone, mode) {
     if (mode !== "tail") {
       await anchor.evaluate((n) => {
         const h = document.getElementById("history");
+        const inset = n.matches("details") ? (h.clientHeight - n.offsetHeight) / 2 : 75;
         h.dispatchEvent(
           new WheelEvent("wheel", { deltaY: -200, bubbles: true }),
         );
         h.scrollTop +=
-          n.getBoundingClientRect().top - h.getBoundingClientRect().top - 75;
+          n.getBoundingClientRect().top - h.getBoundingClientRect().top - inset;
       });
       await p.locator("#jump").waitFor();
       await settle(p);
@@ -315,6 +334,17 @@ async function verify(browser, phone, mode) {
       await p.locator(`.session-row[data-thread-id="${main}"]`).click();
     } else await p.goBack();
     await recent.waitFor({ state: "attached" });
+    if (command) {
+      if (mode === "command-retry") {
+        await anchor.getByRole("button", { name: "Load saved output" }).click();
+      }
+      await p.waitForFunction(() => document.querySelector('[data-item-id="report"] .command-output')?.scrollTop === 800);
+      assert.equal(await anchor.locator(".command-output").textContent(), output);
+      assert.equal(await anchor.getByRole("button", { name: "Wrap lines" }).getAttribute("aria-pressed"), "true");
+      if (mode === "command") assert(Math.abs(await inset() - before) <= 2);
+      assert.equal(calls.filter(c => c.method === "thread/items/read").length, mode === "command-retry" ? 3 : 2);
+      return;
+    }
     if (mode.startsWith("deep")) {
       for (let batch = 1; batch <= 2; batch++) {
         const more = p.getByRole("button", {
@@ -611,6 +641,8 @@ async function verify(browser, phone, mode) {
       for (const scenario of [
         "back",
         "previous",
+        "command",
+        "command-retry",
         "list",
         "reconnect",
         "reopen",
