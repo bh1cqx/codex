@@ -4752,8 +4752,7 @@ impl ThreadRequestProcessor {
             SortDirection::Asc => StoreSortDirection::Asc,
             SortDirection::Desc => StoreSortDirection::Desc,
         };
-        // `Full` is only a temporary compatibility path. Keep it out of ThreadStore's API:
-        // load turn shells here, then hydrate their items below.
+        // The local store hydrates full pages together. Other stores supply items per turn.
         let stored_items_view = match items_view {
             TurnItemsView::NotLoaded => StoredTurnItemsView::NotLoaded,
             TurnItemsView::Summary => StoredTurnItemsView::Summary,
@@ -4771,7 +4770,14 @@ impl ThreadRequestProcessor {
         let metadata_store = images
             .filter(|_| items_view == TurnItemsView::Summary)
             .zip(self.local_store());
-        let page = if items_view == TurnItemsView::NotLoaded
+        let local_full = self
+            .local_store()
+            .filter(|_| items_view == TurnItemsView::Full);
+        let page = if let Some(store) = local_full {
+            store
+                .list_turns_with_full_items(params, images.unwrap_or_default())
+                .await
+        } else if items_view == TurnItemsView::NotLoaded
             && let Some(store) = self.local_store()
         {
             store
@@ -4797,7 +4803,7 @@ impl ThreadRequestProcessor {
             )
             .await;
             let mut turn = stored_turn_to_api_turn(turn, items_view);
-            if matches!(items_view, TurnItemsView::Full) {
+            if matches!(items_view, TurnItemsView::Full) && local_full.is_none() {
                 let images = if turn.status == TurnStatus::InProgress {
                     ImageHydration::Eager
                 } else {
