@@ -111,10 +111,21 @@ async function verify(browser, touch) {
       reads,
       Array(2).fill({ threadId, turnId, itemIds: [item.id] }),
     );
+    const command = details.locator(".command");
+    const selected = await command.evaluate((pre) => {
+      const range = document.createRange();
+      range.selectNodeContents(pre);
+      const selection = getSelection();
+      selection.removeAllRanges();
+      selection.addRange(range);
+      return selection.toString();
+    });
+    assert(selected.includes("echo report"));
     finish();
     await expect(details.locator(".command-output")).toHaveText(
       "Original output\nSaved result",
     );
+    assert.equal(await page.evaluate(() => getSelection().toString()), selected);
     await activate(details.locator(":scope > summary"));
     await activate(details.locator(":scope > summary"));
     await expect(
