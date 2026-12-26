@@ -12148,15 +12148,10 @@ function updateNewMessageNotice() {
   else if (!state.loadingThread && state.thread?.id === renderedThread && scroller.clientHeight) {
     const bottom = scroller.getBoundingClientRect().bottom;
     const rows = renderedLists.get(history);
-    let below;
     for (const key of newHistoryMessages) {
       const row = rows?.get(key)?.node;
-      if (!row) newHistoryMessages.delete(key);
-      // Rows after an unread message below the viewport are also below it.
-      else if (!below || !(below.compareDocumentPosition(row) & Node.DOCUMENT_POSITION_FOLLOWING)) {
-        if (row.getBoundingClientRect().bottom <= bottom + 1) newHistoryMessages.delete(key);
-        else below = row;
-      }
+      if (row && row.getBoundingClientRect().bottom > bottom + 1) break;
+      newHistoryMessages.delete(key);
     }
   }
   const count = newHistoryMessages.size;
@@ -15129,6 +15124,12 @@ function renderHistory(changedThread) {
   }
   const restoreSelection = selectedCommandOutput();
   reconcile($("messages"), entries);
+  if (newHistoryMessages.size > 1) {
+    // Preserve transcript order so viewport checks can stop at the first message below.
+    for (const { key } of entries) {
+      if (newHistoryMessages.delete(key)) newHistoryMessages.add(key);
+    }
+  }
   syncReadingMarkers(pinPrompt);
   restoreSelection?.();
   renderedResult =
