@@ -12912,10 +12912,11 @@ async function restoreTurnReturn(position) {
     if (mark?.contains(document.activeElement))
       $("conversation-title").focus({ preventScroll: true });
     mark?.removeAttribute("data-catchup-target");
-    followingLatest = position.latest;
-    renderHistory(false);
     const anchor = typeof restored === "string" && position.anchor?.turnCursor === position.earlierCursor
       ? { ...position.anchor, turn: restored } : position.anchor;
+    if (!position.latest && anchor?.output && !await loadReadingOutput(anchor, owner, current)) return;
+    followingLatest = position.latest;
+    renderHistory(false);
     if (followingLatest) alignHistoryBottom();
     else if (!placeReadingPosition(anchor)) scroller.scrollTop = position.top;
     $("jump").hidden = followingLatest;
@@ -14277,8 +14278,14 @@ function captureReadingPosition() {
   if (!turn) return;
   const earlier = previousHistoryTurn;
   const cursor = earlier && turn === turnViewId(earlier) && client.searchTurnCursor(earlier);
+  const output = anchor.row.matches(openCommands) && anchor.row.querySelector(".command-output");
   return {
     turn,
+    output: output?.clientHeight ? {
+      top: commandOutputPosition(output),
+      left: output.scrollLeft,
+      wrapped: anchor.row.hasAttribute("data-output-wrap"),
+    } : undefined,
     ...(cursor && { nativeTurnId: earlier.id, turnCursor: cursor }),
     pageCursors: client.readingPageCursors(previousTurns, turn),
     item: anchor.row.dataset.itemId,
@@ -14387,7 +14394,13 @@ function placeReadingPosition(saved, exact = false) {
       saved.expanded,
     );
     dest.open = saved.expanded;
-    if (dest.open) dest.ensureBody?.();
+    if (dest.open) {
+      if (saved.output && dest.dataset.itemType === "commandExecution") {
+        dest.toggleAttribute("data-output-wrap", saved.output.wrapped);
+        dest.outputPosition = saved.output;
+      }
+      dest.ensureBody?.();
+    }
   }
   if (
     exact &&
@@ -14410,6 +14423,21 @@ function placeReadingPosition(saved, exact = false) {
     state.temporaryReplayComplete ||
     Math.abs(scroller.scrollTop - destination) <= 1
   );
+}
+
+async function loadReadingOutput(saved, owner, current) {
+  if (client.historyAvailability(owner) === "online") {
+    const turn = checkpointTurns().find(turn => turnViewId(turn) === saved.turn);
+    const item = turn?.items.find(item => item.id === saved.item && item.type === "commandExecution");
+    if (item?.webOutputDeferred) {
+      try {
+        await client.loadSavedToolOutputs(owner, saved.turn, [item]);
+      } catch {
+        // Keep the command visible so the reader can retry.
+      }
+    }
+  }
+  return current();
 }
 
 async function restoreReadingPosition() {
@@ -14482,6 +14510,7 @@ async function restoreReadingPosition() {
       await new Promise(requestAnimationFrame);
       if (!current()) return;
     }
+    if (saved.output && !await loadReadingOutput(saved, owner.id, current)) return;
     followingLatest = false;
     renderHistory(false);
     if (!placeReadingPosition(saved)) return;
