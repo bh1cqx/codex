@@ -5203,7 +5203,7 @@ const sessionSelection = installSessionSelection($("session-list"), {
       (hide && selectionBar.contains(focused)) ||
       (!count && focused === $("selection-actions"));
     selectionBar.hidden = hide;
-    $("session-selection-count").textContent = `${count} selected`;
+    if (!hide) setText($("session-selection-count"), `${count} selected`);
     syncSelectionActions(count);
     const toggle = $("select-sessions");
     toggle.setAttribute("aria-pressed", String(mode));
@@ -8106,10 +8106,10 @@ function rememberCatalogRow(id, sideId) {
   const entry = $(`session-entry-${id}`);
   const side = catalogSideControl(entry, sideId);
   const row = side || entry?.querySelector(".session-row");
-  if (!row?.getClientRects().length) return null;
-  const top =
-    row.getBoundingClientRect().top - catalog.getBoundingClientRect().top;
-  if (top + row.offsetHeight <= 0 || top >= catalog.clientHeight) return null;
+  const bounds = row?.getBoundingClientRect();
+  if (!bounds?.height) return null;
+  const top = bounds.top - catalog.getBoundingClientRect().top;
+  if (top + bounds.height <= 0 || top >= catalog.clientHeight) return null;
   const scope = catalogReturnScope();
   const saved = {
     id,
