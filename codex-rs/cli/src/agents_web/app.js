@@ -484,10 +484,11 @@ const client = createAgentClient({
     filePreview?.disconnect();
     decisionInbox.clearDrafts();
     clearedCatalogFilters = null;
-    if (!followingLatest && !pendingReading && !pendingTurnLink && !openingUnread &&
+    if (!pendingReading && !pendingTurnLink && !openingUnread &&
         readingOwner?.saved && !readingOwner.temporary && readingOwner.id === current.selectedId) {
       const saved = captureReadingPosition();
-      if (saved) pendingReading = { saved, owner: readingOwner, reconnecting: true };
+      if (saved && (!followingLatest || saved.output))
+        pendingReading = { saved, owner: readingOwner, reconnecting: true, atTail: followingLatest };
     }
     reconnectFilter =
       !sessionWindow && !accountResetting && !draftScope.pending &&
@@ -14525,11 +14526,12 @@ async function restoreReadingPosition() {
       if (!current()) return;
     }
     if (saved.output && !await loadReadingOutput(saved, owner.id, current)) return;
-    followingLatest = false;
+    followingLatest = Boolean(pending.atTail);
     renderHistory(false);
     if (!placeReadingPosition(saved)) return;
-    $("jump").hidden = false;
     pendingReading = null;
+    if (followingLatest) alignHistoryBottom();
+    $("jump").hidden = followingLatest;
   } finally {
     if (pendingReading === pending && !pending.paused) {
       pendingReading = null;
