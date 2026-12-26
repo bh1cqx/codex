@@ -206,11 +206,24 @@ async function verify(browser, fixed) {
     assert.equal(await status(beta).textContent(), "Unknown");
     assert.equal(await status(gamma).textContent(), "Interrupted");
     if (!fixed) assert.equal(await status(saved).textContent(), "Saved");
+    const untouched = rows.locator(`xpath=self::*[@data-child-id="${beta}"]`);
+    await untouched.evaluate(row => {
+      const first = Object.getOwnPropertyDescriptor(Element.prototype, "firstElementChild").get;
+      row.visits = 0;
+      Object.defineProperty(row, "firstElementChild", { configurable: true, get() {
+        row.visits++;
+        return first.call(this);
+      } });
+    });
     // A live update to an earlier-positioned item takes priority over an older completed row.
     rpc.emit(
       tool("async-update", "wait", [alpha], { [alpha]: { status: "errored" } }),
     );
     await status(alpha).getByText("Failed", { exact: true }).waitFor();
+    assert.equal(await untouched.evaluate(row => {
+      delete row.firstElementChild;
+      return row.visits;
+    }), 0, "An unchanged sibling keeps its rendered fields");
     assert.ok(
       (await page.locator("#child-outcomes").textContent()).includes(
         "1 failed",

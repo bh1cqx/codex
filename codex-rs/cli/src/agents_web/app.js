@@ -13646,6 +13646,7 @@ let childSession,
   childThreads,
   savedChildren,
   renderedChildren,
+  renderedChildRows,
   childRowsRevision;
 
 async function findChildAgents(id) {
@@ -13750,13 +13751,22 @@ function renderGoal() {
   $("goal-usage").hidden = !parts.length;
 }
 
+function updateChildAgentRow(row, label, status) {
+  setText(row.firstElementChild, label);
+  const badge = row.lastElementChild;
+  if (badge.textContent !== status) {
+    badge.textContent = status;
+    badge.dataset.status = status;
+  }
+}
+
 function renderChildAgents(reset) {
   const panel = $("child-agents"),
     parent = state.thread;
   if (!parent || parent.id !== state.selectedId) {
     panel.hidden = true;
     panel.open = false;
-    childSession = renderedChildren = savedChildren = undefined;
+    childSession = renderedChildren = renderedChildRows = savedChildren = undefined;
     return;
   }
   if (savedChildren && !savedChildren.current()) savedChildren = null;
@@ -13811,8 +13821,18 @@ function renderChildAgents(reset) {
   const outcomes = $("child-outcomes");
   setText(outcomes, agentOutcomeText(counts));
   outcomes.toggleAttribute("data-failed", counts.has("Failed"));
+  const list = $("child-agent-list"), previous = renderedChildRows;
+  renderedChildRows = rows;
+  if (!changed && previous?.length === rows.length && rows.every((row, i) => row.id === previous[i].id)) {
+    const existing = renderedLists.get(list);
+    for (const [i, child] of rows.entries()) {
+      if (child.label !== previous[i].label || child.status !== previous[i].status)
+        updateChildAgentRow(existing.get(child.id).node, child.label, child.status);
+    }
+    return;
+  }
   reconcile(
-    $("child-agent-list"),
+    list,
     rows.map(({ id, label, status }) => ({
       key: id,
       version: id,
@@ -13821,6 +13841,7 @@ function renderChildAgents(reset) {
         row.dataset.childId = id;
         const name = el(sessionWindow ? "bdi" : "a");
         name.dir = "auto";
+        name.title = id;
         if (!sessionWindow) {
           const url = new URL(location.pathname, location.origin);
           url.searchParams.set("thread", id);
@@ -13849,16 +13870,7 @@ function renderChildAgents(reset) {
         row.append(name, el("span", "child-status"));
         return row;
       },
-      update(row) {
-        const name = row.firstElementChild,
-          badge = row.lastElementChild;
-        if (name.textContent !== label) name.textContent = label;
-        name.title = id;
-        if (badge.textContent !== status) {
-          badge.textContent = status;
-          badge.dataset.status = status;
-        }
-      },
+      update(row) { updateChildAgentRow(row, label, status); },
     })),
   );
 }
