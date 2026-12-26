@@ -1,5 +1,7 @@
+import { MAX_PATCH_LINES } from "./diff.js";
+export { readPickLink } from "./diff.js";
+
 // Keep generated patches selectable as one text node when decorating every line would stall the page.
-const MAX_LINES = 4000;
 const MAX_CHARS = 1024 * 1024;
 const MAX_WORD_DIFF = 4096;
 const hunkHeader = /^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@(?:[ \t].*)?$/;
@@ -7,32 +9,6 @@ const fileHeader =
   /^(?:diff --git |index |--- |\+\+\+ |old mode |new mode |new file mode |deleted file mode |similarity index |dissimilarity index |rename from |rename to |copy from |copy to )/;
 const noNewline = /^\\ No newline at end of file$/;
 const binary = /^(?:GIT binary patch(?:\r?$)|Binary files .+ differ\r?$)/m;
-
-export function readPickLink(value) {
-  try {
-    const parts = JSON.parse(value);
-    if (!Array.isArray(parts) || parts.length !== 4) return null;
-    const [turn, path, digest, mask] = parts;
-    if (
-      typeof turn !== "string" ||
-      !turn ||
-      !(path === null || typeof path === "string") ||
-      typeof digest !== "string" ||
-      !/^[0-9a-f]{64}$/.test(digest) ||
-      typeof mask !== "string" ||
-      !mask ||
-      mask.length > 4 * Math.ceil(MAX_LINES / 24)
-    )
-      return null;
-    const bits = atob(mask);
-    if (bits.length > Math.ceil(MAX_LINES / 8) ||
-        !bits.charCodeAt(bits.length - 1) || btoa(bits) !== mask) return null;
-    return { turn, path, digest, mask, bits };
-  } catch {
-    return null;
-  }
-}
-
 
 function lineRange(firstText, countText) {
   const first = Number(firstText);
@@ -104,7 +80,7 @@ export function parsePatch(text, kind) {
     return model;
   const raw = [];
   for (const match of text.matchAll(/[^\n]*\n|[^\n]+$/g)) {
-    if (raw.length === MAX_LINES) return model;
+    if (raw.length === MAX_PATCH_LINES) return model;
     raw.push(match[0]);
   }
   const lines = [];

@@ -856,3 +856,30 @@ export function worktreeDiff(text, root) {
   }
   return { files, other };
 }
+
+export const MAX_PATCH_LINES = 4000;
+
+export function readPickLink(value) {
+  try {
+    const parts = JSON.parse(value);
+    if (!Array.isArray(parts) || parts.length !== 4) return null;
+    const [turn, path, digest, mask] = parts;
+    if (
+      typeof turn !== "string" ||
+      !turn ||
+      !(path === null || typeof path === "string") ||
+      typeof digest !== "string" ||
+      !/^[0-9a-f]{64}$/.test(digest) ||
+      typeof mask !== "string" ||
+      !mask ||
+      mask.length > 4 * Math.ceil(MAX_PATCH_LINES / 24)
+    )
+      return null;
+    const bits = atob(mask);
+    if (bits.length > Math.ceil(MAX_PATCH_LINES / 8) ||
+        !bits.charCodeAt(bits.length - 1) || btoa(bits) !== mask) return null;
+    return { turn, path, digest, mask, bits };
+  } catch {
+    return null;
+  }
+}

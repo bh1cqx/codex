@@ -1,6 +1,6 @@
 import { selectionMarkdown } from "./copy-markdown.js";
 import { installFindSelection } from "./viewer-display.js";
-import { readPickLink } from "./patch-view.js";
+import { readPickLink } from "./diff.js";
 import { inlineMarkdownTokens } from "./file-citations.js";
 import {
   canAcceptCatalogInput,
