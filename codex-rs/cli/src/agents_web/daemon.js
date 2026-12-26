@@ -10509,7 +10509,9 @@ export function createAgentClient({
 
   async function readSavedTurn(threadId, turnId, projection, start, current) {
     const unavailable = "The daemon cannot distinguish this saved item’s turn. Reopen the session to refresh its history.";
-    let selected = start?.inclusive && start.cursor === start.inclusive ? start.inclusive : null;
+    let selected = start?.inclusive;
+    if (!selected && start?.anchor && !isRepeatedTurn(turnId))
+      selected = await savedAttemptCursor(threadId, turnId, start, current);
     if (!selected && isRepeatedTurn(turnId)) {
       const cursors = new Set();
       for (const turn of state.turns.filter((turn) => turn.id === turnId)) {
@@ -10530,8 +10532,10 @@ export function createAgentClient({
         threadId, cursor: selected, sortDirection: "asc", limit: 1, itemsView: "full", ...projection,
       });
       current();
+      if (page.backwardsCursor !== undefined && page.backwardsCursor !== selected) throw new Error(unavailable);
       if (page.matchedTurn === true) return page;
-      if (page.matchedTurn === undefined && page.data?.[0]?.id === turnId) return { turn: page.data[0] };
+      if (page.matchedTurn === undefined && page.data?.length === 1 && page.data[0].id === turnId)
+        return { turn: page.data[0] };
       throw new Error(unavailable);
     }
     // A saved legacy turn can move onto a different page while the conversation is open.
@@ -10560,10 +10564,10 @@ export function createAgentClient({
       } while (cursor);
       return null;
     }
+    let found;
     if (start) {
       try {
-        const page = await scan(start.cursor, start.sortDirection);
-        if (page) return page;
+        found = await scan(start.cursor, start.sortDirection);
       } catch (error) {
         if (
           !/cursor/i.test(error.message) ||
@@ -10573,7 +10577,10 @@ export function createAgentClient({
         current();
       }
     }
-    return scan(undefined);
+    found ??= await scan(undefined);
+    if (found) await requireUniqueTurn(threadId, turnId);
+    current();
+    return found;
   }
 
   async function savedTurnOutputs(threadId, turnId, ids, start, current) {
