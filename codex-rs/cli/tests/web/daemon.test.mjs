@@ -8630,7 +8630,8 @@ test("active saved side chats bring their verified off-page parents into the cat
     { threadSource: "subagent" }]) {
     sides.push({ ...sides[0], ...extra, id: projectRow(20 + sides.length).id, attachedToThreadId: unlisted.id });
   }
-  const parentBatches = [];
+  const pins = Array.from({ length: 100 }, (_, i) => projectRow(i + 1000));
+  const parentBatches = [], sideBatches = [];
   let switched = false, hold, release;
   const { client, peer } = await fixture(t, (p, q) => {
     const { method, params } = q;
@@ -8647,13 +8648,16 @@ test("active saved side chats bring their verified off-page parents into the cat
       } else if (ids) {
         parentBatches.push(ids);
         rows = switched ? [] : [owner, archived, temporary].filter(row => ids.includes(row.id));
-      } else if (!params.sectionId && !params.ancestorThreadId) rows = [recent];
+      } else if (params.sectionId) {
+        rows = pins.map(row => ({ ...row, section: { id: params.sectionId } }));
+      } else if (!params.ancestorThreadId) rows = [recent];
       const reply = () => p.respond(q, { ...page(rows), readStates: {} });
       if (hold && ids?.includes(owner.id)) {
         hold = false;
         release = reply;
       } else reply();
     } else if (method === "web/sideConversation/recent") {
+      sideBatches.push(params.threadIds);
       const child = sides[0];
       const chats = !switched && params.threadIds?.includes(owner.id) && child.status.type === "active"
         ? [{ id: child.id, parentId: owner.id, name: "Saved side", storage: "attached",
@@ -8662,9 +8666,12 @@ test("active saved side chats bring their verified off-page parents into the cat
     } else if (method === "web/catalog/loadedMembership") p.respond(q, { excludedThreadIds: params.threadIds });
     else return;
     return true;
-  }, { visiblePreviewIds: new Set() });
+  }, { visiblePreviewIds: new Set(), pinnedSectionId: "shared-pins" });
   await until(() => client.state.recentSideChats.has(owner.id));
-  assert.deepEqual(new Set(client.state.threads.map(row => row.id)), new Set([recent.id, owner.id]));
+  assert(sideBatches[0].includes(owner.id));
+  assert.equal(sideBatches[0].length, 100);
+  assert(!sideBatches.flat().some(id => [foreign.id, archived.id, temporary.id, unlisted.id].includes(id)));
+  assert.deepEqual(new Set(client.state.threads.map(row => row.id)), new Set([recent.id, owner.id, ...pins.map(row => row.id)]));
   assert(!parentBatches.flat().includes(unlisted.id));
   assert(sides.every(child => !client.hasCatalogMembership(child.id)));
   assert.equal(client.state.recentSideChats.get(owner.id)[0].name, "Saved side");
