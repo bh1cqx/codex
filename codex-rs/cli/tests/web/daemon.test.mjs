@@ -15482,6 +15482,28 @@ test("scopes indexed search to an author and uses the role on each reported hit"
   assert.ok(!peer.messages.some(q => q.method === "thread/items/read"));
 });
 
+test("an unsupported search role leaves turn scoping available", async (t) => {
+  const requests = [];
+  const { client } = await fixture(t, (p, q) => {
+    if (q.method === "thread/resume")
+      p.respond(q, { thread: row("one"), initialTurnsPage: page() });
+    else if (q.method === "thread/searchOccurrences") {
+      const { turnId, role } = q.params;
+      requests.push([turnId, role]);
+      if (role) p.receive({ id: q.id, error: { code: -32601, message: "Unsupported browser request" } });
+      else p.respond(q, { ...page(), appliedTurnId: turnId });
+    } else return false;
+    return true;
+  });
+  await client.openThread("one");
+  const search = role => client.searchMessages("one", "blue", null, role, undefined, "selected");
+  await search("agentMessage");
+  await search("all");
+  assert.deepEqual(requests, [
+    ["selected", "assistant"], [undefined, "assistant"], [undefined, undefined], ["selected", undefined],
+  ]);
+});
+
 test("canceling a message search stops pending author lookups", async (t) => {
   const hit = { turnId: "previous", itemId: "answer" };
   let search, lookup;
