@@ -2059,28 +2059,33 @@ function sideTitle(chat, fallback = "Side conversation") {
     fallback
   );
 }
-const recentSideTitles = new WeakMap();
-function recentSideTitle(chat, siblings) {
-  let labels = recentSideTitles.get(siblings);
+const recentSideTitles = new WeakMap(), sideChooserTitles = new WeakMap();
+function sideLabels(chats, chooser = false) {
+  const cache = chooser ? sideChooserTitles : recentSideTitles;
+  let labels = cache.get(chats);
   if (!labels) {
     labels = new Map();
     const names = new Set(), repeated = new Set(), tails = new Set(), shared = new Set();
-    for (const sibling of siblings) {
-      const name = sideTitle(sibling, ""), key = name.toLocaleLowerCase(), tail = sibling.id.slice(-8);
+    for (const chat of chats) {
+      const title = sideTitle(chat, chooser ? "Side conversation" : "");
+      const key = title.toLocaleLowerCase(), tail = chat.id.slice(-8);
       if (names.has(key)) repeated.add(key);
       if (tails.has(tail)) shared.add(tail);
       names.add(key);
       tails.add(tail);
-      labels.set(sibling.id, name);
+      labels.set(chat.id, { title, key, tail });
     }
-    for (const [id, name] of labels) {
-      if (name && !repeated.has(name.toLocaleLowerCase())) continue;
-      const tail = id.slice(-8);
-      labels.set(id, `${name || "Side chat"} · ${shared.has(tail) ? id : tail}`);
+    for (const [id, label] of labels) {
+      if (!label.title || repeated.has(label.key))
+        label.identity = shared.has(label.tail) ? id : label.tail;
     }
-    recentSideTitles.set(siblings, labels);
+    cache.set(chats, labels);
   }
-  return labels.get(chat.id);
+  return labels;
+}
+function recentSideTitle(chat, siblings) {
+  const { title, identity } = sideLabels(siblings).get(chat.id);
+  return identity ? `${title || "Side chat"} · ${identity}` : title;
 }
 function selectedSideTitle() {
   if (state.thread?.name) return state.thread.name;
@@ -2187,7 +2192,7 @@ function canArchiveSide() {
   );
 }
 function sideMatches(chat, term) {
-  return !term || sideTitle(chat).toLocaleLowerCase().includes(term) ||
+  return !term || sideLabels(state.sideChats, true).get(chat.id).key.includes(term) ||
     chat.id.toLowerCase().includes(term);
 }
 function currentSideChoice(id) {
@@ -2306,8 +2311,9 @@ function renderSideNavigation(checkAvailability = true) {
   sideFilter.hidden = !filterable;
   const term = filterable ? sideFilterText().trim().toLocaleLowerCase() : "";
   const canCreate = Boolean(state.thread) && parent?.canAcceptDirectInput !== false;
+  const recent = state.recentSideChats.get(state.mainId);
   const version = [
-    chats, term, filterable, state.mainId, state.selectedId, state.sideStorage, state.sideError,
+    chats, recent, term, filterable, state.mainId, state.selectedId, state.sideStorage, state.sideError,
     state.creatingSide, state.sideLoading, online, canCreate,
   ];
   if (sameRowVersion(sideChooserVersion, version)) {
@@ -2315,13 +2321,8 @@ function renderSideNavigation(checkAvailability = true) {
     return;
   }
   sideChooserVersion = version;
-  const titleCounts = new Map(), tailCounts = new Map();
-  for (const chat of chats) {
-    const label = sideTitle(chat).toLocaleLowerCase();
-    const tail = chat.id.slice(-8);
-    titleCounts.set(label, (titleCounts.get(label) ?? 0) + 1);
-    tailCounts.set(tail, (tailCounts.get(tail) ?? 0) + 1);
-  }
+  const labels = sideLabels(chats, true);
+  const active = new Set(recent?.filter(chat => chat.active).map(chat => chat.id));
   const matches = term ? chats.filter((chat) => sideMatches(chat, term)) : chats;
   const error = state.sideError;
   const busy = state.creatingSide || state.sideLoading;
@@ -2365,7 +2366,8 @@ function renderSideNavigation(checkAvailability = true) {
         pick.dataset.sideId = chat.id;
         pick.dir = "auto";
         if (hasDraft(chat.id)) pick.append(draftMarker());
-        pick.append(el("span", "side-chat-title", sideTitle(chat)));
+        pick.append(el("span", "side-chat-title", labels.get(chat.id).title));
+        pick.append(el("small", "side-chat-active", " Active"));
         li.append(pick);
         if (state.sideStorage === "attached") {
           const more = el("button", "side-more");
@@ -2382,14 +2384,12 @@ function renderSideNavigation(checkAvailability = true) {
       },
       update(li) {
         const pick = li.firstElementChild;
-        const label = sideTitle(chat);
+        const { title: label, identity } = labels.get(chat.id);
         const title = pick.querySelector(".side-chat-title");
+        pick.querySelector(".side-chat-active").hidden = !active.has(chat.id);
         if (title.firstChild.data !== label) title.firstChild.data = label;
         let detail = pick.querySelector(".side-chat-id");
-        const duplicate = titleCounts.get(label.toLocaleLowerCase()) > 1;
-        const tail = chat.id.slice(-8);
-        const identity = tailCounts.get(tail) > 1 ? chat.id : tail;
-        if (duplicate) {
+        if (identity) {
           if (!detail) {
             detail = el("span", "side-chat-id");
             detail.dir = "ltr";
@@ -2398,12 +2398,12 @@ function renderSideNavigation(checkAvailability = true) {
           const text = `ID ${identity}`;
           if (detail.textContent !== text) detail.textContent = text;
         } else detail?.remove();
-        const tooltip = duplicate ? `${label} · ${chat.id}` : label;
+        const tooltip = identity ? `${label} · ${chat.id}` : label;
         if (pick.title !== tooltip) pick.title = tooltip;
         pick.disabled = !online || state.creatingSide;
         const more = pick.nextElementSibling;
         if (more) {
-          const actions = duplicate ? `Actions for ${label}, ID ${identity}` : `Actions for ${label}`;
+          const actions = identity ? `Actions for ${label}, ID ${identity}` : `Actions for ${label}`;
           if (more.title !== actions) {
             more.title = actions;
             more.setAttribute("aria-label", actions);

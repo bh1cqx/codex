@@ -653,6 +653,7 @@ async function filterSideChats(browser, phone) {
   const roster = Array.from({ length: 9 }, (_, i) => ({
     id: `00000000-0000-4000-9000-${String(i + 10).padStart(12, "0")}`,
     name: i === 6 ? null : i < 2 ? "Review notes" : `Report ${i}`,
+    ...(i === 6 && {status: { type: "active", activeFlags: [] }}),
     preview: i === 6 ? "Check outstanding deductions." : "",
   }));
   const api = backend(true, roster);
@@ -668,6 +669,9 @@ async function filterSideChats(browser, phone) {
     await page.locator(`#side-chat-list [data-side-id="${roster[0].id}"]`).waitFor();
     assert.equal(await search.count(), 1);
     await search.waitFor();
+    const active = list.locator(`button[data-side-id="${roster[6].id}"]`);
+    await active.getByText("Active", { exact: true }).waitFor();
+    assert(await list.locator(`button[data-side-id="${roster[0].id}"]`).getByText("Active", { exact: true }).isHidden());
     const before = api.rpc.length;
     if (browser.browserType().name() === "chromium") {
       const ime = await context.newCDPSession(page);
@@ -685,7 +689,7 @@ async function filterSideChats(browser, phone) {
       await ime.send("Input.imeSetComposition", {text: "研", selectionStart: 1, selectionEnd: 1});
       assert.deepEqual(await list.locator("[data-side-id]").evaluateAll(nodes => nodes.map(n => n.dataset.sideId)), expected);
       await ime.send("Input.insertText", {text: "deductions"});
-      await list.getByRole("button", {name:"Check outstanding deductions.", exact:true}).waitFor();
+      await list.getByRole("button", {name:"Check outstanding deductions. Active", exact:true}).waitFor();
       const events = await page.evaluate(() => window.sideImeEvents);
       assert(events.some(e => e.type === "compositionstart" && e.trusted));
       assert(events.some(e => e.type === "compositionupdate" && e.trusted));
@@ -719,7 +723,7 @@ async function filterSideChats(browser, phone) {
       input.value = "deductions";
       input.dispatchEvent(new CompositionEvent("compositionend", { bubbles: true, data: input.value }));
     });
-    await list.getByRole("button", { name: "Check outstanding deductions.", exact: true }).waitFor();
+    await list.getByRole("button", { name: "Check outstanding deductions. Active", exact: true }).waitFor();
     assert.equal(api.opened.length, 0);
     api.renameChat(roster[0].id, "Review notes");
     await search.fill("other parent only");
@@ -727,7 +731,7 @@ async function filterSideChats(browser, phone) {
     assert(await page.locator("#new-side").isEnabled());
     await search.fill("deductions");
     assert.equal(await list.locator("[data-side-id]").count(), 1);
-    await list.getByRole("button", { name: "Check outstanding deductions.", exact: true }).waitFor();
+    await list.getByRole("button", { name: "Check outstanding deductions. Active", exact: true }).waitFor();
     await search.fill("Review notes");
     const labels = await list.ariaSnapshot();
     for (const chat of roster.slice(0, 2)) assert(labels.includes(chat.id.slice(-8)));
