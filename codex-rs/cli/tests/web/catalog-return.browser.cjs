@@ -192,8 +192,13 @@ async function check(browser, phone) {
     const open = async (i) => {
       const target = row(i);
       await center(target);
+      const count = page.locator("#session-selection-count");
+      const previous = await count.evaluateHandle((node) => node.firstChild);
       if (phone) await target.tap();
       else await target.press("Enter");
+      assert(await count.evaluate((node, prior) => node.firstChild === prior, previous),
+        "opening a row leaves the hidden selection count alone");
+      await previous.dispose();
       await page
         .locator("#conversation-title")
         .getByText(threads[i].name, { exact: true })
