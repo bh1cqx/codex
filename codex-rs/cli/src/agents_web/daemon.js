@@ -9017,13 +9017,14 @@ export function createAgentClient({
           if (readOnlyNotice) {
             state.error = readOnlyNotice;
             frozenReceipt = true;
+            // Stored spawned threads omit the live input capability until resume succeeds.
             if (readOnlyNotice === ACTIVE_WRITER_NOTICE && retrySessionWriter &&
-                !thread.ephemeral && !thread.archived && !archivedPath && canAcceptCatalogInput(thread))
+                !thread.ephemeral && !thread.archived && !archivedPath && thread.canAcceptDirectInput !== false)
               waitForWriter(id);
           }
           state.thread = {
             ...thread,
-            ...((fromOrigin || readOnlyNotice) && {
+            ...((fromOrigin || readOnlyNotice || (reopening && thread.source?.subAgent?.thread_spawn)) && {
               canAcceptDirectInput: !readOnlyNotice && thread.canAcceptDirectInput === true,
             }),
             isPinned: threadIsPinned(thread),
