@@ -44,8 +44,12 @@ use codex_websocket_auth::authorize_upgrade;
 use codex_websocket_auth::policy_from_settings;
 use flate2::Compression;
 use flate2::write::GzEncoder;
+use futures::FutureExt;
 use futures::SinkExt;
 use futures::StreamExt;
+use futures::future::BoxFuture;
+use futures::future::Shared;
+use futures::future::WeakShared;
 use http::HeaderMap;
 use http::HeaderValue;
 use http::StatusCode;
@@ -242,10 +246,13 @@ fn restart_vote_reason(reason: Option<&str>) -> &'static str {
     }
 }
 
+type WriterWatch = BoxFuture<'static, Option<ThreadId>>;
+
 struct WebState {
     socket: PathBuf,
     host_drain_socket: Option<PathBuf>,
     native_drain_monitors: daemon_drain::Monitors,
+    writer_watches: std::sync::Mutex<HashMap<(PathBuf, ThreadId), WeakShared<WriterWatch>>>,
     host_drain_monitors: daemon_drain::Monitors,
     requests: std::sync::Mutex<TaskTracker>,
     restarts: tokio::sync::broadcast::Sender<Restart>,
@@ -277,6 +284,27 @@ struct WebState {
 }
 
 impl WebState {
+    fn watch_writer(&self, home: PathBuf, thread: ThreadId) -> Shared<WriterWatch> {
+        let mut watches = self
+            .writer_watches
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let key = (home, thread);
+        if let Some(watch) = watches.get(&key).and_then(WeakShared::upgrade)
+            && watch.peek().is_none()
+        {
+            return watch;
+        }
+        // The last waiting tab to leave drops the native watch.
+        watches.retain(|_, slot| slot.upgrade().is_some_and(|watch| watch.peek().is_none()));
+        let wait = wait_for_writer_release(self.socket.clone(), key.0.clone(), thread);
+        let watch = wait.map(Result::ok).boxed().shared();
+        if let Some(slot) = watch.downgrade() {
+            watches.insert(key, slot);
+        }
+        watch
+    }
+
     fn admit_request(&self) -> Option<TaskTrackerToken> {
         let requests = self.requests.lock().unwrap_or_else(|err| err.into_inner());
         (!requests.is_closed()).then(|| requests.token())
@@ -385,6 +413,7 @@ impl WebState {
             statusline_changes: tokio::sync::watch::channel(()).0,
             socket: socket.to_owned(),
             native_drain_monitors: Default::default(),
+            writer_watches: Default::default(),
             host_drain_monitors: Default::default(),
             host_drain_socket: std::env::var_os("CCX_DAEMON_DRAIN_SOCKET")
                 .map(PathBuf::from)
@@ -1204,7 +1233,7 @@ async fn relay(
     let mut directory_results = tokio::task::JoinSet::new();
     let mut directory_reads = HashMap::new();
     let mut file_preview: Option<local_files::watch::Subscription> = None;
-    let mut writer_watch = None::<futures::future::BoxFuture<'static, anyhow::Result<ThreadId>>>;
+    let mut writer_watch = None::<Shared<WriterWatch>>;
     let mut writer_scope = (0, 0);
     let mut preferences = state.preferences.subscribe();
     let mut auto_answer_runs = state.auto_answers.subscribe();
@@ -1308,7 +1337,7 @@ async fn relay(
         tokio::select! {
             result = async { writer_watch.as_mut().expect("active writer watch").await }, if writer_watch.is_some() => {
                 writer_watch = None;
-                if let Ok(id) = result {
+                if let Some(id) = result {
                     browser.send(BrowserMessage::text(json!({"method":"web/session/writerReleased","params":{"threadId":id}}).to_string())).await?;
                 }
             }
@@ -1367,8 +1396,7 @@ async fn relay(
                     }
                     Ok(Some(BrowserRequest::WatchWriter(thread, home))) => {
                         if writer_watch.is_none() {
-                            let watch = wait_for_writer_release(state.socket.clone(), home, thread);
-                            writer_watch = Some(Box::pin(watch));
+                            writer_watch = Some(state.watch_writer(home, thread));
                             writer_scope = (tab.selection_generation, account_generation);
                         }
                     }
