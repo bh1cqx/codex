@@ -12747,19 +12747,21 @@ async function jumpToTurn(id, point, valid = () => true, close = () => {}) {
   followingLatest = false;
   renderSessionContext();
   renderHistory(false);
-  const dest = point.itemId
-    ? $("messages").querySelector(
-        `[data-turn-id="${CSS.escape(viewId)}"][data-item-id="${CSS.escape(point.itemId)}"]`,
-      )
-    : $("messages").querySelector(
-        `[data-turn-start="${CSS.escape(viewId)}"]`,
-      );
+  const messages = $("messages");
+  const key = point.itemId ? `${viewId}/${point.itemId}` : `turn-anchor/${viewId}`;
+  let dest = renderedLists.get(messages)?.get(key)?.node;
+  if (point.itemId) {
+    if (dest?.dataset.turnId !== viewId || dest.dataset.itemId !== point.itemId)
+      dest = messages.querySelector(`[data-turn-id="${CSS.escape(viewId)}"][data-item-id="${CSS.escape(point.itemId)}"]`);
+  } else if (dest?.dataset.turnStart !== viewId) {
+    dest = messages.querySelector(`[data-turn-start="${CSS.escape(viewId)}"]`);
+  }
   if (!dest) return false;
   const savedLegacy = point.turnCursor && state.thread.historyMode === "legacy";
   const target = highlightSearchHit(dest, point, savedLegacy);
   if (savedLegacy && !target) return false;
   close();
-  $("messages")
+  messages
     .querySelector("[data-catchup-target]")
     ?.removeAttribute("data-catchup-target");
   dest.toggleAttribute("data-catchup-target", true);

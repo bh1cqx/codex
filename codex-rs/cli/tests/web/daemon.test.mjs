@@ -106,6 +106,7 @@ async function fixture(t, handler = () => {}, options = {}) {
   const client = createAgentClient({
     handshake,
     scheduleHistory: (read) => setImmediate().then(read),
+    onChange() {},
     ...options,
     connect() {
       const peer = new Peer(handler);
@@ -113,7 +114,6 @@ async function fixture(t, handler = () => {}, options = {}) {
       queueMicrotask(() => peer.open());
       return peer;
     },
-    onChange() {},
   });
   t.after(() => client.close());
   client.start();
@@ -16181,7 +16181,7 @@ test("paginated turn links locate an older ID, validate hydration and remember u
 test("historical search jumps validate the inclusive cursor, preserve the live suffix, and discard stale owners", async (t) => {
   const old = turn("old", [assistant("match", "old match")]),
     latest = turn("latest", [user("latest-u", "Latest")]);
-  let pending, search;
+  let pending, search, changes = 0;
   const { client, peer } = await fixture(t, (p, q) => {
     if (q.method === "thread/resume")
       p.respond(q, {
@@ -16196,7 +16196,7 @@ test("historical search jumps validate the inclusive cursor, preserve the live s
     else if (q.method === "thread/searchOccurrences") search = q;
     else return;
     return true;
-  });
+  }, { onChange: () => changes++ });
   await client.openThread("one");
   const reading = client.locateTurn("one", "old", "old-cursor");
   await until(() => pending);
@@ -16225,6 +16225,12 @@ test("historical search jumps validate the inclusive cursor, preserve the live s
     ["latest", "new"],
   );
   assert.equal(client.state.activeTurnId, "new");
+  const beforeReturn = changes;
+  assert(await client.locateTurn("one", "latest"));
+  assert.equal(client.state.historyTurn, null);
+  assert.equal(changes, beforeReturn + 1);
+  assert(await client.locateTurn("one", "latest"));
+  assert.equal(changes, beforeReturn + 1);
   const abandoned = client.searchMessages("one", "text", null);
   await until(() => search);
   await client.openThread("two");
