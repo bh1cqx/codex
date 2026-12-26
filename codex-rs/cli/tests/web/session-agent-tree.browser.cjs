@@ -282,6 +282,8 @@ async function sideChats(browser, touch) {
     { parentId: id(32), id: id(36), preview: "Release checklist\nSecond line" },
   ].map((chat, index) => ({ active: false, storage: "attached", preview: "", updatedAt: Math.floor(Date.now() / 1000) - index, ...chat }));
   const opens = [];
+  // Hold startup preview replies through the side-name render check.
+  let pendingPreviews = [];
   let peerSocket, holdRecent = false, releaseRecent;
   const draft = "Review the agenda.";
   try {
@@ -290,6 +292,8 @@ async function sideChats(browser, touch) {
       peerSocket = peer;
       const send = result => peer.send(JSON.stringify({ id: seq, result }));
       if (method === "initialize") send({ userAgent: "codex/0.178.0" });
+      else if (method === "thread/turns/list" && pendingPreviews && parents.some(p => p.id === params.threadId))
+        pendingPreviews.push(() => send({ data: [], nextCursor: null }));
       else if (method === "web/catalogViews/owner") send({ owner: "a".repeat(64) });
       else if (method === "thread/list") {
         const data = params.archived || params.sectionId || params.sourceKinds?.length ? [] : parents;
@@ -337,6 +341,8 @@ async function sideChats(browser, touch) {
     await expect(pick(34)).toHaveAccessibleName("Index notes");
     await expect(pick(34)).toBeFocused();
     assert.equal(await page.evaluate(() => window.finishRowCheck()), 0);
+    for (const reply of pendingPreviews) reply();
+    pendingPreviews = null;
     rename(33, "Index notes");
     await expect(pick(33)).toHaveAccessibleName(/Index notes · 00000033 Active/);
     const releaseChat = entry(32).getByRole("button", { name: "Release checklist", exact: true });
