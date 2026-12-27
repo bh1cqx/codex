@@ -275,12 +275,13 @@ async function verify(browser, phone) {
 }
 
 async function verifyScheduledSearch(browser, phone) {
+  const checkFormatChange = !phone && browser.browserType().name() === "chromium";
   const page = await browser.newPage({
     viewport: { width: phone ? 390 : 1280, height: 800 },
     isMobile: phone,
     hasTouch: phone,
-    locale: "en-US",
-    timezoneId: "America/Los_Angeles",
+    locale: checkFormatChange ? undefined : "en-US",
+    timezoneId: checkFormatChange ? undefined : "America/Los_Angeles",
   });
   const before = Date.parse("2027-01-01T07:59:58Z");
   const wake = { atMs: before + 40 * 60_000, check: true, unit: "daily" };
@@ -297,6 +298,11 @@ async function verifyScheduledSearch(browser, phone) {
   let catalogReads = 0;
   let socket;
   try {
+    const cdp = checkFormatChange && await page.context().newCDPSession(page);
+    if (cdp) {
+      await cdp.send("Emulation.setLocaleOverride", {locale: "en-US"});
+      await cdp.send("Emulation.setTimezoneOverride", {timezoneId: "America/Los_Angeles"});
+    }
     await page.clock.install({ time: new Date(before) });
     await page.clock.pauseAt(new Date(before + 1000));
     await fixture([], ({ peer, method, params, id }) => {
@@ -373,11 +379,43 @@ async function verifyScheduledSearch(browser, phone) {
     await row.waitFor({ state: "detached" });
     assert.deepEqual(searches, ["Jan 1", "Checks at"]);
     assert.equal(catalogReads, readsBeforeMidnight);
+    await query.fill("");
+    await page.clock.setSystemTime(wake.atMs - 2000);
+    if (phone) await row.tap();
+    else await row.click();
+    await page.clock.runFor(100);
+    const badge = await page.locator("#thread-status .pill.scheduled").elementHandle();
+    socket.send(JSON.stringify({ method: "thread/name/updated",
+      params: { threadId: scheduled.id, threadName: "Renamed scheduled ledger" } }));
+    await page.clock.runFor(60);
+    assert.equal(await page.locator("#conversation-title").textContent(), "Renamed scheduled ledger");
+    assert(await badge.evaluate(node => node.isConnected));
+    if (cdp) {
+      await cdp.send("Emulation.setTimezoneOverride", {timezoneId: "UTC"});
+      socket.send(JSON.stringify({method: "thread/name/updated",
+        params: {threadId: scheduled.id, threadName: "Scheduled ledger in UTC"}}));
+      await page.clock.runFor(60);
+      const current = page.locator("#thread-status .pill.scheduled");
+      const clock = new Date(wake.atMs).toISOString().slice(11, 19);
+      assert((await current.textContent()).includes(clock));
+      assert((await current.getAttribute("aria-label")).includes(clock));
+      assert((await current.getAttribute("title")).includes("UTC"));
+      await cdp.send("Emulation.setLocaleOverride", {locale: "ar-EG"});
+      socket.send(JSON.stringify({method: "thread/name/updated",
+        params: {threadId: scheduled.id, threadName: "Localized scheduled ledger"}}));
+      await page.clock.runFor(60);
+      const local = await page.evaluate(at => {
+        const when = new Date(at);
+        return [when.toLocaleTimeString(undefined, {hour:"2-digit",minute:"2-digit",second:"2-digit",hourCycle:"h23"}),
+          when.toLocaleString(undefined, {timeZoneName:"short"})];
+      }, wake.atMs);
+      assert.notEqual(local[0], clock);
+      assert((await current.textContent()).includes(local[0]));
+      assert((await current.getAttribute("aria-label")).includes(local[0]));
+      assert((await current.getAttribute("title")).endsWith(local[1]));
+      await cdp.detach();
+    }
     if (phone) {
-      await query.fill("");
-      await page.clock.setSystemTime(wake.atMs - 2000);
-      await row.tap();
-      await page.clock.runFor(100);
       assert(await page.locator("#catalog").isHidden());
       await page.keyboard.press("Control+k");
       await field.fill("Checks at");

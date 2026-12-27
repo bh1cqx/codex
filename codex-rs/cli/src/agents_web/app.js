@@ -855,6 +855,12 @@ function catalogStatusText(thread, [key, label] = catalogStatus(thread)) {
 }
 function pill(thread, previous, [key, label] = status(thread), match) {
   const wake = (key === "idle" || key === "saved") && upcomingWake(thread);
+  const format = wake && Intl.DateTimeFormat().resolvedOptions();
+  const priorWake = previous?.scheduledWake;
+  if (wake && priorWake?.atMs === wake.atMs && priorWake.check === wake.check &&
+      priorWake.unit === wake.unit && previous.wakeFormat.timeZone === format.timeZone &&
+      previous.wakeFormat.locale === format.locale && previous.dataset.status === key &&
+      previous.statusLabel === label && previous.statusMatch === match) return previous;
   const reuse = !wake && previous?.dataset.status === key && !previous.classList.contains("scheduled");
   if (reuse && previous.statusLabel === label && previous.statusMatch === match) return previous;
   const node = reuse ? previous : el("span", "pill");
@@ -864,6 +870,8 @@ function pill(thread, previous, [key, label] = status(thread), match) {
   node.statusLabel = label;
   node.statusMatch = match;
   if (wake) {
+    node.scheduledWake = wake;
+    node.wakeFormat = format;
     node.classList.add("scheduled");
     node.refreshClock = (today) => {
       const scheduled = scheduledStatus(wake, today);
