@@ -2261,7 +2261,7 @@ function renderRecentSideChats(parent) {
 function renderSideNavigation(checkAvailability = true) {
   const side = sideSelected();
   const parent =
-    state.mainThread || (state.mainId && state.threads.find((t) => t.id === state.mainId));
+    state.mainThread || (state.mainId && client.catalogRow(state.mainId));
   const trigger = $("side-conversations");
   const open = Boolean(sideChooserFor && sideChooserFor === state.mainId);
   const online = state.connection === "connected";
@@ -23974,8 +23974,7 @@ function render() {
     setTabTitle("Agents");
     return;
   }
-  const thread =
-    state.thread || state.threads.find((thread) => thread.id === id);
+  const thread = state.thread || client.catalogRow(id);
   const title = sideSelected()
     ? selectedSideTitle()
     : thread
