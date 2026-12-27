@@ -325,8 +325,11 @@ async function adoptPushedPages(browser, { early, click, press, losePins, change
         await expect.poll(() => new URL(page.url()).searchParams.get("thread")).toBe(ids[0]);
       }
       releaseApp();
-      if (press) await expect(page.locator("#message")).toBeEditable();
-      else {
+      if (press) {
+        await expect(page.locator("#message")).toBeEditable();
+        const adopted = page.locator("#session-list:not([data-boot-rows]) .session-row");
+        await expect(adopted.filter({ hasText: pin.name })).toBeVisible();
+      } else {
         await page.locator("#session-list:not([data-boot-rows]) .session-row").first().waitFor();
         await expect(first).toBeFocused();
       }
