@@ -13,7 +13,9 @@ use codex_rollout::ResumedHistory;
 use codex_thread_store::LocalHistoryAccount;
 use codex_thread_store::PersistContext;
 use codex_thread_store::ReadThreadParams;
+use codex_thread_store::StoredThread;
 use futures::StreamExt;
+use std::collections::HashSet;
 use tokio::sync::mpsc;
 use tracing::warn;
 
@@ -77,7 +79,7 @@ impl ThreadRequestProcessor {
         if let Some(mut saved) = saved {
             // Apply the same queue-owner check when a reconnect wins cold resume.
             if (!(saved.owner_checked || self.has_drain_queue(id).await)
-                || self.can_recover_queued_thread(id, false).await)
+                || self.can_recover_queued_thread(id).await)
                 && self.continue_daemon_turn(id, &saved.turn).await
                     == Some(codex_core::NotSubmittedReason::ServerDraining)
                 && self.turn_admission.recovering_queues()
@@ -234,32 +236,47 @@ impl ThreadRequestProcessor {
         }
     }
 
-    // Queue admission already checked direct input. Normal resume rechecks parent-owned agents.
-    pub(crate) async fn can_recover_queued_thread(&self, id: ThreadId, shared_only: bool) -> bool {
-        let Ok(row) = self
-            .thread_store
+    async fn active_queued_thread(&self, id: ThreadId) -> Option<StoredThread> {
+        self.thread_store
             .read_thread(ReadThreadParams {
                 thread_id: id,
                 include_archived: false,
                 include_history: false,
             })
             .await
-        else {
-            return false;
-        };
-        if row.archived_at.is_some() {
-            return false;
+            .ok()
+            .filter(|row| row.thread_id == id && row.archived_at.is_none())
+    }
+
+    // Older successors can safely recover shared queues only.
+    pub(crate) async fn legacy_drain_queue_ids(&self) -> Vec<(String, bool)> {
+        let ids = self.queued_drain_threads().await;
+        let active = futures::stream::iter(ids.iter().copied())
+            .map(|id| self.active_queued_thread(id))
+            .buffer_unordered(MAX_CONCURRENT_DAEMON_RECOVERIES)
+            .filter_map(std::future::ready)
+            .collect()
+            .await;
+        let shared: HashSet<_> = LocalHistoryAccount {
+            user_id: None,
+            account_id: None,
         }
-        // Older successors cannot recheck the current login. Only hand them shared queues.
-        let account = if shared_only {
-            Some(LocalHistoryAccount {
-                user_id: None,
-                account_id: None,
-            })
-        } else {
-            self.local_history_account(true)
+        .filter_threads(&self.config.codex_home, active)
+        .await
+        .into_iter()
+        .map(|row| row.thread_id)
+        .collect();
+        ids.into_iter()
+            .map(|id| (id.to_string(), shared.contains(&id)))
+            .collect()
+    }
+
+    // Queue admission already checked direct input. Normal resume rechecks parent-owned agents.
+    pub(crate) async fn can_recover_queued_thread(&self, id: ThreadId) -> bool {
+        let Some(row) = self.active_queued_thread(id).await else {
+            return false;
         };
-        match account {
+        match self.local_history_account(true) {
             None => true,
             Some(account) => {
                 account
