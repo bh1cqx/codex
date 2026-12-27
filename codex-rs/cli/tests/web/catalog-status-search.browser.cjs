@@ -343,9 +343,9 @@ async function verifyScheduledSearch(browser, phone) {
     if (phone) await switcher.tap();
     else await switcher.click();
     await field.fill("Jan 1");
-    await page.clock.runFor(400);
     assert.equal(await row.locator(".pill mark").textContent(), "Checks at");
     assert.equal(await option.locator(".pill mark").textContent(), "Jan 1");
+    await page.clock.runFor(400);
     assert.deepEqual(searches, ["Jan 1"]);
     saved.name = "Jan 1 receipts received";
     socket.send(
