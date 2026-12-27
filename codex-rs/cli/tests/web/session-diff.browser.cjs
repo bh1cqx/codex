@@ -468,6 +468,27 @@ async function verifyFileEnvironments(browser) {
     await panel(page).getByRole("heading", { name: remoteUri, exact: true }).waitFor();
     assert.deepEqual(await texts(page), [secondPatch]);
     assert.deepEqual(reads, ["/other/a#b.txt"]);
+    await page.locator("#diff-close").click();
+    const file = localLinks("local-edit").first();
+    await page.evaluate(() => {
+      const url = new URL(location.href);
+      url.searchParams.append("tag", "one");
+      url.searchParams.append("tag", "two");
+      url.searchParams.append("thread", "stale");
+      url.searchParams.set("side", "stale");
+      url.searchParams.set("diff", "old");
+      url.searchParams.set("cell", "B2");
+      url.searchParams.append("line", "50");
+      url.searchParams.append("line", "51");
+      history.replaceState(history.state, "", url);
+    });
+    await file.click();
+    await page.locator("#file-preview").getByText("The recorded local file", { exact: true }).waitFor();
+    const opened = new URL(page.url());
+    assert.deepEqual(opened.searchParams.getAll("tag"), ["one", "two"]);
+    assert.deepEqual(opened.searchParams.getAll("thread"), [threadId]);
+    assert.equal(opened.searchParams.get("file"), "/other/a#b.txt");
+    for (const key of ["side", "diff", "cell", "line"]) assert.equal(opened.searchParams.has(key), false, key);
   } finally {
     await context.close();
   }

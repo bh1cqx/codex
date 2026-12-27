@@ -2826,23 +2826,23 @@ function fileThread(url) {
 let openedFileRoute;
 let fileCellTimer;
 let closingFileHistory = false;
+let fileLinkRoute, fileLinkBase;
 function fileHref(target) {
-  const url = new URL(location.href);
-  clearFileTarget(url);
-  for (const key of [
-    "diff",
-    "pick",
-    "scope",
-    "turn",
-    "worktree",
-    "compare",
-    "focusTurn",
-  ])
-    url.searchParams.delete(key);
+  const href = location.href;
+  if (href !== fileLinkRoute) {
+    const base = new URL(href);
+    clearFileTarget(base);
+    for (const key of ["diff", "pick", "scope", "turn", "worktree", "compare", "focusTurn"])
+      base.searchParams.delete(key);
+    base.hash = "";
+    fileLinkBase = base.href;
+    fileLinkRoute = href;
+  }
+  const url = new URL(fileLinkBase);
   if (state?.mainId) {
     url.searchParams.set("thread", state.mainId);
     if (sideSelected()) url.searchParams.set("side", state.selectedId);
-    else url.searchParams.delete("side");
+    else if (url.searchParams.has("side")) url.searchParams.delete("side");
   }
   url.searchParams.set("file", target.path);
   if (target.fromPreview) {
@@ -2858,7 +2858,6 @@ function fileHref(target) {
     if (target[key] != null) url.searchParams.set(key, target[key]);
   const cell = routeTableCell(url, target.path, target.cell);
   if (cell) url.searchParams.set("cell", cell);
-  url.hash = "";
   return url.href;
 }
 function openFile(target, replace = false) {
