@@ -1470,6 +1470,10 @@ async fn wait_for_path(path: &Path) -> Result<()> {
 }})]; "empty assistant output metadata")]
 #[test_case::test_case(vec![core_test_support::responses::ev_reasoning_item_added("empty", &[])]; "empty reasoning item")]
 #[test_case::test_case(vec![json!({"type":"response.output_item.added","item":{
+    "type":"reasoning","id":"empty","summary":[{"type":"summary_text","text":""}],
+    "content":[{"type":"reasoning_text","text":""},{"type":"text","text":""}]
+}})]; "empty reasoning text parts")]
+#[test_case::test_case(vec![json!({"type":"response.output_item.added","item":{
     "type":"custom_tool_call","name":"apply_patch","call_id":"uncommitted","input":""
 }})]; "empty custom tool input")]
 #[test_case::test_case(vec![core_test_support::responses::ev_reasoning_item_added("empty", &[]),
