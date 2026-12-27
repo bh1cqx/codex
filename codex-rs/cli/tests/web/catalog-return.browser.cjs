@@ -20,7 +20,7 @@ async function check(browser, phone) {
       historyMode: "paginated",
       canAcceptDirectInput: true,
     }));
-    let socket, loadedId, releasePage, pageStarted;
+    let socket, loadedIds = [], releasePage, pageStarted;
     const pageLimits = [];
     let delayedPreviews = false;
     const archived = new Set();
@@ -33,7 +33,7 @@ async function check(browser, phone) {
         else if (method === "web/catalogViews/owner")
           result = { owner: "a".repeat(64) };
         else if (method === "thread/loaded/list")
-          result = { data: loadedId ? [loadedId] : [], nextCursor: null };
+          result = { data: loadedIds, nextCursor: null };
         else if (method === "thread/list") {
           const eligible =
             params.archived || params.sectionId || params.sourceKinds?.length
@@ -400,8 +400,10 @@ async function check(browser, phone) {
       await row(i).waitFor();
       await row(i).locator(".snippet-line.agent").waitFor();
       const y = await open(i);
-      // A resumed older session can appear on its own below the first catalog page.
-      loadedId = threads[i].id;
+      // Loaded neighbors can appear with a deep row before its saved catalog page is fetched.
+      loadedIds = i === 111
+        ? threads.slice(i - 1, i + 2).map((thread) => thread.id)
+        : [threads[i].id];
       delayedPreviews = true;
       await page.reload();
       await page
@@ -526,7 +528,7 @@ async function check(browser, phone) {
       undefined,
     );
     await fresh.close();
-    loadedId = null;
+    loadedIds = [];
     await query.fill("");
     await grouping.selectOption("recent");
     while (!(await row(119).count())) {
