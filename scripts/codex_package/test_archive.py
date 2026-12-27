@@ -4,6 +4,7 @@ import gzip
 from pathlib import Path
 import subprocess
 import sys
+import tarfile
 import tempfile
 import unittest
 
@@ -13,6 +14,26 @@ from codex_package.archive import resolve_zstd_command, write_archive
 
 
 class TarArchiveTest(unittest.TestCase):
+    def test_ccx_alias_extracts_beside_the_regular_codex_entrypoint(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for suffix in ("", ".exe"):
+                package = root / ("package" + suffix)
+                (package / "bin").mkdir(parents=True)
+                entrypoint = "bin/codex" + suffix
+                alias = "bin/ccx" + suffix
+                (package / entrypoint).write_bytes(b"CLI")
+                (package / alias).hardlink_to(package / entrypoint)
+                archive = root / (package.name + ".tar.gz")
+                write_archive(package, archive, force=False)
+                with tarfile.open(archive) as contents:
+                    self.assertTrue(contents.getmember(entrypoint).isfile())
+                    self.assertEqual(contents.getmember(alias).linkname, entrypoint)
+                visible = root / ("visible" + suffix)
+                visible.mkdir()
+                subprocess.run(["tar", "-xzf", archive, "-C", visible], check=True)
+                self.assertTrue((visible / alias).samefile(visible / entrypoint))
+
     def test_fast_compression_preserves_the_tar_stream(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
             root = Path(temp_dir)

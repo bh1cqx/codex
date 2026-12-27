@@ -130,5 +130,9 @@ def write_zip_archive(package_dir: Path, archive_path: Path) -> None:
 def package_entries(package_dir: Path) -> list[Path]:
     return sorted(
         package_dir.rglob("*"),
-        key=lambda path: path.relative_to(package_dir).as_posix(),
+        # Keep bin/codex a regular tar member and point its hardlink alias back to it.
+        key=lambda path: (
+            path.relative_to(package_dir).as_posix() in {"bin/ccx", "bin/ccx.exe"},
+            path.relative_to(package_dir).as_posix(),
+        ),
     )

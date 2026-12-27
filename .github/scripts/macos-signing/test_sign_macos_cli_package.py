@@ -98,6 +98,7 @@ class MacosSigningTests(ProvisioningTestCase):
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text("#!/bin/sh\nexit 0\n")
             path.chmod(0o755)
+        (package / "bin/ccx").hardlink_to(package / "bin/codex")
         (package / "codex-package.json").write_text(
             json.dumps(
                 {
@@ -295,6 +296,7 @@ class MacosSigningTests(ProvisioningTestCase):
                         self.assertEqual(
                             archive.read("bin/codex").decode(), bundle.LAUNCHER
                         )
+                        self.assertEqual(archive.read("bin/ccx"), archive.read("bin/codex"))
                         self.assertTrue(
                             all(
                                 helper in archive.namelist()

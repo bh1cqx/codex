@@ -166,6 +166,13 @@ def main(configuration: bundle.ProfileConfiguration | None = None):
                     f"Bundled helper {name} must not have signing entitlements"
                 )
 
+    # The signer or provisioned launcher can replace the original entrypoint inode.
+    alias = package / "bin/ccx"
+    entrypoint = package / "bin/codex"
+    if signing and alias.exists() and not alias.samefile(entrypoint):
+        alias.unlink()
+        alias.hardlink_to(entrypoint)
+
     if provisioned and args.operation == "sign":
         archive = Path(os.environ["RUNNER_TEMP"]) / "provisioned-cli.zip"
         subprocess.run(["zip", "-q", "-r", str(archive), "."], cwd=package, check=True)
