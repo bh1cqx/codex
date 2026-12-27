@@ -21,6 +21,7 @@ codex-exec-server = { workspace = true }
 codex-features = { workspace = true }
 codex-http-client = { workspace = true }
 codex-install-context = { workspace = true }
+codex-protocol = { workspace = true }
 codex-utils-home-dir = { workspace = true }
 codex-utils-process = { workspace = true }
 codex-uds = { workspace = true }
@@ -28,6 +29,7 @@ futures = { workspace = true }
 libc = { workspace = true }
 serde = { workspace = true, features = ["derive"] }
 serde_json = { workspace = true }
+sha2 = { workspace = true }
 semver = { workspace = true }
 blake3 = { workspace = true }
 tokio = { workspace = true, features = [

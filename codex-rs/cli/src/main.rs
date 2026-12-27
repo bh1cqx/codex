@@ -735,6 +735,9 @@ enum AppServerDaemonSubcommand {
         /// Defer package replacement while the managed daemon is running or starting.
         #[arg(long, requires = "from_cli")]
         if_stopped: bool,
+        /// Update only an existing CCX daemon installation.
+        #[arg(long, requires = "from_cli")]
+        if_ccx: bool,
         /// Confirm replacing the daemon package without an interactive prompt.
         #[arg(short = 'y', long, requires = "from_cli")]
         yes: bool,
@@ -1637,12 +1640,20 @@ async fn dispatch_cli(
                     AppServerDaemonSubcommand::Update {
                         from_cli: true,
                         if_stopped,
+                        if_ccx,
                         yes,
                     } => {
                         let confirm = |request: &codex_app_server_daemon::InstallRequest| {
                             daemon_install::confirm_install(request, yes)
                         };
-                        let result = if if_stopped {
+                        let result = if if_ccx {
+                            codex_app_server_daemon::update_ccx_daemon_if_owned(
+                                &std::env::current_exe()?,
+                                if_stopped,
+                                confirm,
+                            )
+                            .await
+                        } else if if_stopped {
                             codex_app_server_daemon::update_from_cli_if_stopped(confirm).await
                         } else {
                             codex_app_server_daemon::update_from_cli(confirm).await
@@ -5075,6 +5086,7 @@ enabled = true
                 subcommand: AppServerDaemonSubcommand::Update {
                     from_cli: true,
                     if_stopped: true,
+                    if_ccx: false,
                     yes: true
                 }
             }))
