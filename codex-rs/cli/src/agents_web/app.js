@@ -10094,17 +10094,21 @@ function fencedCode(language, text, inTranscript) {
 }
 function tableCells(line) {
   if (!line?.includes("|")) return null;
-  const cells = [""];
-  let fence = 0;
-  for (const [chunk] of line.trim().matchAll(/\\.|`+|\||[^\\`|]+|\\/g)) {
-    if (chunk === "|" && !fence) cells.push("");
-    else {
-      if (chunk.startsWith("`") && (!fence || fence === chunk.length))
-        fence = fence ? 0 : chunk.length;
-      cells[cells.length - 1] += chunk;
+  const text = line.trim();
+  let cells;
+  if (/[\\`]/.test(text)) {
+    cells = [""];
+    let fence = 0;
+    for (const [chunk] of text.matchAll(/\\.|`+|\||[^\\`|]+|\\/g)) {
+      if (chunk === "|" && !fence) cells.push("");
+      else {
+        if (chunk.startsWith("`") && (!fence || fence === chunk.length))
+          fence = fence ? 0 : chunk.length;
+        cells[cells.length - 1] += chunk;
+      }
     }
-  }
-  if (cells.length < 2) return null;
+    if (cells.length < 2) return null;
+  } else cells = text.split("|");
   if (!cells[0]) cells.shift();
   if (!cells.at(-1)) cells.pop();
   return cells.map((cell) => cell.trim());
