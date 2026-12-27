@@ -1231,10 +1231,32 @@ async fn handle_pending_thread_resume_request(
             let sort_direction = params.sort_direction.unwrap_or(SortDirection::Desc);
             let active_turn_is_in_page = page.data.iter().any(|turn| turn.id == active_turn.id);
             if matches!(sort_direction, SortDirection::Desc) && !active_turn_is_in_page {
-                if let Some(page_with_active_slot) =
-                    pending.paginated_initial_turns_page_with_active_slot.take()
-                {
-                    page = page_with_active_slot;
+                if let Some(read_cursor) = pending.displaced_turn_cursor.take() {
+                    // Keep the original payloads. Newer writes must not move this page boundary.
+                    let shorter = match read_cursor.await {
+                        Ok(page) => page,
+                        Err(error) => {
+                            outgoing.send_error(request_id, error).await;
+                            return;
+                        }
+                    };
+                    let retained = &page.data[..page.data.len() - 1];
+                    if shorter.next_cursor.is_none()
+                        || !retained
+                            .iter()
+                            .map(|turn| &turn.id)
+                            .eq(shorter.turns.iter().map(|turn| &turn.turn_id))
+                    {
+                        outgoing
+                            .send_error(
+                                request_id,
+                                invalid_request("Saved turns changed during resume. Try again."),
+                            )
+                            .await;
+                        return;
+                    }
+                    page.data.pop();
+                    page.next_cursor = shorter.next_cursor;
                 } else if thread_turns_page_size(params.limit) == 1 {
                     // The live turn takes the only slot. Keep the omitted durable row reachable.
                     page.next_cursor.clone_from(&page.backwards_cursor);

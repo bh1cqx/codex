@@ -497,6 +497,62 @@ async fn header_window_does_not_reveal_a_shadowed_parent_turn()
 }
 
 #[tokio::test]
+async fn descending_resume_cursor_keeps_the_original_head_when_new_turns_arrive() {
+    let (home, store, thread_id) = store_with_mode(ThreadHistoryMode::Paginated).await;
+    materialize_to_sqlite(&store, thread_id, &rollout_path(home.path(), thread_id))
+        .await
+        .unwrap();
+    let db = history_db(&store).await;
+    for (id, ordinal) in [("older", 1), ("saved-head", 2)] {
+        insert_turn(db, thread_id, id, ordinal, "completed", None, None, None).await;
+    }
+    let params = ListTurnsParams {
+        thread_id,
+        include_archived: true,
+        cursor: None,
+        page_size: 2,
+        sort_direction: SortDirection::Desc,
+        items_view: StoredTurnItemsView::NotLoaded,
+    };
+    let saved = store.list_turns(params.clone()).await.unwrap();
+    assert_eq!(
+        saved
+            .turns
+            .iter()
+            .map(|row| row.turn_id.as_str())
+            .collect::<Vec<_>>(),
+        ["saved-head", "older"]
+    );
+    for (id, ordinal) in [("live-at-resume", 3), ("successor", 4)] {
+        insert_turn(db, thread_id, id, ordinal, "completed", None, None, None).await;
+    }
+    let shorter = store
+        .list_turns(ListTurnsParams {
+            cursor: Some(saved.backwards_cursor.unwrap()),
+            page_size: 1,
+            ..params.clone()
+        })
+        .await
+        .unwrap();
+    assert_eq!(shorter.turns[0].turn_id, "saved-head");
+    let rest = store
+        .list_turns(ListTurnsParams {
+            cursor: Some(shorter.next_cursor.unwrap()),
+            ..params
+        })
+        .await
+        .unwrap();
+    assert_eq!(
+        rest.turns
+            .iter()
+            .map(|row| row.turn_id.as_str())
+            .collect::<Vec<_>>(),
+        ["older"]
+    );
+    assert!(rest.next_cursor.is_none());
+}
+
+#[tokio::test]
 async fn read_history_head_tracks_turn_and_item_cursors_independently() {
     let (home, store, thread_id) = store_with_mode(ThreadHistoryMode::Paginated).await;
     materialize_to_sqlite(&store, thread_id, &rollout_path(home.path(), thread_id))
