@@ -142,13 +142,26 @@ async function verify(browser, touch) {
       }
       return true;
     })(page);
-    await page.goto(origin + "/?thread=" + one + "#token=test");
+    const modules = [];
+    await page.route("**/statusline.js*", route => {
+      modules.push(route.request().url());
+      if (touch && modules.length === 1) return route.abort();
+      return route.fallback();
+    });
+    await page.goto(origin + "/#token=test");
+    const firstRow = page.locator(`.session-row[data-thread-id="${one}"]`);
+    await expect(firstRow).toBeVisible();
+    assert.deepEqual(modules, []);
+    await click(firstRow);
     const footer = page.locator("#provider-statusline"),
       menu = page.getByRole("button", { name: "Session actions", exact: true });
     await expect(menu).toBeEnabled();
     await expect(footer).toBeHidden();
     const input = page.locator("#message");
     if (touch) {
+      await expect(page.locator("#notice")).toBeVisible();
+      await page.getByRole("button", { name: "Dismiss notice" }).click();
+      assert.equal(modules.length, 1);
       await click(menu);
       await click(page.getByRole("menuitem", { name: "Status line…" }));
     } else {
@@ -219,6 +232,8 @@ async function verify(browser, touch) {
         (r) => r.threadId === two && r.snapshot.thread.name === "Second report",
       ),
     );
+    assert.equal(modules.length, touch ? 2 : 1);
+    if (touch) assert.notEqual(modules[0], modules[1]);
     assert.deepEqual(model, []);
   } finally {
     await page.close();
