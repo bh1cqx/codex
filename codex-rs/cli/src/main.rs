@@ -2729,6 +2729,12 @@ async fn run_interactive_tui(
     remote_auth_token_env: Option<String>,
     arg0_paths: Arg0DispatchPaths,
 ) -> std::io::Result<AppExitInfo> {
+    #[cfg(not(debug_assertions))]
+    codex_tui::set_update_available_for_install(|| {
+        std::env::current_exe()
+            .and_then(|path| path.canonicalize())
+            .is_ok_and(|path| ccx_update::owns_install(&path).unwrap_or(false))
+    });
     if interactive.no_daemon && remote.is_some() {
         return Ok(AppExitInfo::fatal(
             "--no-daemon cannot be used with --remote.",

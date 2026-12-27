@@ -1,23 +1,16 @@
 use super::*;
-use pretty_assertions::assert_eq;
 use tempfile::tempdir;
 
-#[tokio::test]
-async fn dismiss_version_creates_cache_file_when_missing() {
-    let codex_home = tempdir().expect("temp codex home");
-    let version_file = version_filepath(codex_home.path());
-
-    dismiss_version(codex_home.path(), "999.0.0")
-        .await
-        .expect("dismiss version");
-
-    let info = read_version_info(&version_file).expect("read version info");
-    assert_eq!(info.last_checked_at, DateTime::<Utc>::UNIX_EPOCH);
-    assert_eq!(
-        (
-            info.latest_version.as_str(),
-            info.dismissed_version.as_deref()
-        ),
-        ("999.0.0", Some("999.0.0"))
-    );
+#[test]
+fn a_refresh_cannot_undo_dismissal_and_old_cache_choices_still_work() -> anyhow::Result<()> {
+    let home = tempdir()?;
+    let path = version_filepath(home.path());
+    let old = r#"{"latest_version":"old","dismissed_version":"old","last_checked_at":"2026-05-01T00:00:00Z"}"#;
+    std::fs::write(&path, old)?;
+    assert!(is_dismissed(home.path(), "old"));
+    dismiss_version(home.path(), "new")?;
+    std::fs::write(path, old)?;
+    assert!(is_dismissed(home.path(), "new"));
+    assert!(!is_dismissed(home.path(), "old"));
+    Ok(())
 }
