@@ -36,6 +36,125 @@ pub struct InstallRequest {
     pub restart_required: bool,
 }
 
+/// Check the command aliases and all mandatory tools for this platform.
+pub fn standalone_cli_package_complete(package: &Path) -> bool {
+    let suffix = std::env::consts::EXE_SUFFIX;
+    validate_package(package, &format!("bin/codex{suffix}")).is_ok()
+        && [
+            format!("bin/ccx{suffix}"),
+            format!("bin/codex-exec-server{suffix}"),
+        ]
+        .iter()
+        .all(|name| {
+            let Ok(meta) = package.join(name).metadata() else {
+                return false;
+            };
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                if meta.permissions().mode() & 0o111 == 0 {
+                    return false;
+                }
+            }
+            meta.is_file()
+        })
+}
+
+/// Select a locally built standalone release only while the invoking package still owns current.
+pub async fn select_standalone_cli_release(
+    root: &Path,
+    previous: &Path,
+    staged: Option<&Path>,
+    commit: &str,
+) -> Result<PathBuf> {
+    anyhow::ensure!(
+        commit.len() == 40 && commit.bytes().all(|b| b.is_ascii_hexdigit()),
+        "expected a full Git commit"
+    );
+    let releases = root.join("releases").canonicalize()?;
+    anyhow::ensure!(
+        previous.parent() == Some(&releases),
+        "unexpected standalone package root"
+    );
+    let mut release = if staged.is_some() {
+        releases.join(format!("ccx-{commit}"))
+    } else {
+        previous.to_owned()
+    };
+    let home = root
+        .parent()
+        .and_then(Path::parent)
+        .context("invalid standalone root")?;
+    let expected = || -> Result<PathBuf> {
+        let current = root.join("current").canonicalize()?;
+        anyhow::ensure!(
+            current == previous || current == release,
+            "the selected standalone installation changed during the update; run the installed ccx update again"
+        );
+        Ok(current)
+    };
+    expected()?;
+    // Old daemons share current with the CLI. Migrate while their saved PID still matches it.
+    if managed_install::package_root(home) == root {
+        let executable = staged
+            .unwrap_or(previous)
+            .join("bin")
+            .join(format!("codex{}", std::env::consts::EXE_SUFFIX));
+        let _outcome = ccx::update_ccx_daemon(&executable).await?;
+    }
+    let _lock = acquire_install_lock(root).await?;
+    let current = expected()?;
+    anyhow::ensure!(
+        managed_install::package_root(home) != root,
+        "another daemon still owns the shared standalone selection; update it separately and retry ccx update"
+    );
+    if let Some(staged) = staged {
+        let mut repair_number = 0_u32;
+        while release.try_exists()? && !standalone_cli_package_complete(&release) {
+            anyhow::ensure!(
+                release.canonicalize()? == release,
+                "unexpected standalone repair path"
+            );
+            repair_number += 1;
+            release = releases.join(format!("ccx-{commit}-repair-{repair_number}"));
+        }
+        if release.try_exists()? {
+            anyhow::ensure!(
+                release.canonicalize()? == release
+                    && package_tree(&release, None, &mut BTreeMap::new())?
+                        == package_tree(staged, None, &mut BTreeMap::new())?,
+                "the existing release differs from the newly built CCX package"
+            );
+        } else {
+            std::fs::rename(staged, &release)?;
+        }
+    }
+    let marker = root.join("auto-update-version");
+    if marker.try_exists()? {
+        std::fs::remove_file(marker)?;
+    }
+    if current != release {
+        select_package(root, &release, Some(&current))?;
+    }
+    Ok(release)
+}
+
+fn select_package(root: &Path, release: &Path, previous: Option<&Path>) -> Result<()> {
+    #[cfg(unix)]
+    {
+        let temporary = tempfile::TempDir::new_in(root)?;
+        let link = temporary.path().join("current");
+        std::os::unix::fs::symlink(release, &link)?;
+        std::fs::rename(link, root.join("current"))?;
+    }
+    #[cfg(windows)]
+    windows::select_release(root, release)?;
+    if let Err(error) = crate::release_pruning::record_selection(root, previous) {
+        tracing::warn!(%error, "failed to record package selection for pruning");
+    }
+    Ok(())
+}
+
 /// Prepare a missing package while the caller holds the daemon operation lock.
 pub(super) async fn prepare(daemon: &Daemon, settings: &DaemonSettings) -> Result<()> {
     let source = InstallContext::current().package_layout.as_ref();
@@ -640,20 +759,7 @@ async fn prepare_from_package(
         std::fs::remove_file(marker)?;
     }
     if previous_release.as_deref() != Some(release.as_path()) {
-        #[cfg(unix)]
-        {
-            let temporary = tempfile::TempDir::new_in(&root)?;
-            let link = temporary.path().join("current");
-            std::os::unix::fs::symlink(&release, &link)?;
-            std::fs::rename(link, root.join("current"))?;
-        }
-        #[cfg(windows)]
-        windows::select_release(&root, &release)?;
-        if let Err(error) =
-            crate::release_pruning::record_selection(&root, previous_release.as_deref())
-        {
-            tracing::warn!(%error, "could not record daemon selection for pruning");
-        }
+        select_package(&root, &release, previous_release.as_deref())?;
     }
     if backend.is_some() {
         let selected = Daemon {
