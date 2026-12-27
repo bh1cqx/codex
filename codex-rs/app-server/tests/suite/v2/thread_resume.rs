@@ -6236,6 +6236,14 @@ async fn thread_resume_rejoins_running_paginated_thread_with_initial_page() -> R
                 responses::ev_completed("resp-1"),
             ]),
         }],
+        vec![StreamingSseChunk {
+            gate: None,
+            body: responses::sse(vec![
+                responses::ev_response_created("saved"),
+                responses::ev_assistant_message("saved-message", "Saved"),
+                responses::ev_completed("saved"),
+            ]),
+        }],
         vec![
             StreamingSseChunk {
                 gate: None,
@@ -6292,6 +6300,25 @@ async fn thread_resume_rejoins_running_paginated_thread_with_initial_page() -> R
         .await?;
     let TurnStartResponse { turn: seed_turn } =
         timeout(DEFAULT_READ_TIMEOUT, primary.read_response(seed_turn_id)).await??;
+    timeout(
+        DEFAULT_READ_TIMEOUT,
+        primary.read_stream_until_notification_message("turn/completed"),
+    )
+    .await??;
+    primary.clear_message_buffer();
+
+    let newer_seed = primary
+        .send_turn_start_request(TurnStartParams {
+            thread_id: thread.id.clone(),
+            input: vec![UserInput::Text {
+                text: "another saved turn".to_string(),
+                text_elements: Vec::new(),
+            }],
+            ..Default::default()
+        })
+        .await?;
+    let TurnStartResponse { turn: newer_seed } =
+        timeout(DEFAULT_READ_TIMEOUT, primary.read_response(newer_seed)).await??;
     timeout(
         DEFAULT_READ_TIMEOUT,
         primary.read_stream_until_notification_message("turn/completed"),
@@ -6523,6 +6550,44 @@ async fn thread_resume_rejoins_running_paginated_thread_with_initial_page() -> R
             assert_eq!(full_turn.items, full_live_items);
         }
     }
+
+    // A live turn missing from storage displaces one saved turn on a full page.
+    let id = primary
+        .send_raw_request(
+            "thread/resume",
+            Some(json!({
+                "threadId": thread.id, "excludeTurns": true,
+                "initialTurnsPage": {"limit": 2, "sortDirection": "desc", "itemsView": "full"}
+            })),
+        )
+        .await?;
+    let resumed: ThreadResumeResponse =
+        timeout(DEFAULT_READ_TIMEOUT, primary.read_response(id)).await??;
+    let page = resumed.initial_turns_page.expect("requested turns page");
+    assert_eq!(
+        page.data.iter().map(|turn| &turn.id).collect::<Vec<_>>(),
+        [&running_turn.id, &newer_seed.id]
+    );
+    let cursor = page.next_cursor.expect("displaced turn remains reachable");
+    let id = primary
+        .send_raw_request(
+            "thread/turns/list",
+            Some(json!({
+                "threadId": thread.id, "cursor": cursor, "limit": 2, "sortDirection": "desc"
+            })),
+        )
+        .await?;
+    let older: codex_app_server_protocol::ThreadTurnsListResponse =
+        timeout(DEFAULT_READ_TIMEOUT, primary.read_response(id)).await??;
+    assert_eq!(
+        older
+            .data
+            .iter()
+            .map(|row| &row.turn.id)
+            .collect::<Vec<_>>(),
+        [&seed_turn.id]
+    );
+    assert!(older.next_cursor.is_none());
 
     // An unreadable item only fails requests that need its text.
     sqlx::query("UPDATE thread_items SET item_json = json_set(item_json, '$.text', '') WHERE turn_id = ? AND item_id = 'earlier'")

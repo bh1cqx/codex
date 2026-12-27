@@ -91,6 +91,7 @@ use codex_thread_store::ThreadSearchObserver;
 use codex_thread_store::ThreadSearchSourceKind;
 use codex_thread_store::TurnErrorProjection;
 use codex_utils_path_uri::LegacyAppPathString;
+use futures::FutureExt;
 use std::ops::ControlFlow;
 use tokio::sync::mpsc;
 
@@ -5007,22 +5008,6 @@ impl ThreadRequestProcessor {
         .map(Into::into)
     }
 
-    async fn paginated_resume_initial_turns_page_with_active_slot(
-        &self,
-        thread_id: ThreadId,
-        params: &ThreadResumeInitialTurnsPageParams,
-        images: ImageHydration,
-    ) -> Result<codex_app_server_protocol::TurnsPage, JSONRPCErrorError> {
-        // A running resume overlays the newest live turn on this durable page.
-        // Reserve one row so the overlay keeps the requested limit and the
-        // durable next cursor still starts after the last returned stored turn.
-        let page_size = thread_turns_page_size(params.limit);
-        let mut params = params.clone();
-        params.limit = Some((page_size - 1) as u32);
-        self.paginated_resume_initial_turns_page(thread_id, &params, images)
-            .await
-    }
-
     pub(super) async fn read_history_head(
         thread_store: &dyn ThreadStore,
         thread_id: ThreadId,
@@ -6312,28 +6297,37 @@ impl ThreadRequestProcessor {
                 })
                 .filter(|turn_id| !turn_id.is_empty())
                 .filter(|_| !paginated_resume || thread_summary.forked_from_id.is_none());
-            let paginated_initial_turns_page_with_active_slot = if paginated_resume {
-                match params.initial_turns_page.as_ref() {
-                    Some(params)
-                        if matches!(
-                            params.sort_direction.unwrap_or(SortDirection::Desc),
-                            SortDirection::Desc
-                        ) && thread_turns_page_size(params.limit) > 1 =>
-                    {
-                        Some(
-                            self.paginated_resume_initial_turns_page_with_active_slot(
-                                existing_thread_id,
-                                params,
-                                ImageHydration::for_display(defer_images),
-                            )
-                            .await?,
-                        )
+            let displaced_turn_cursor = paginated_initial_turns_page
+                .as_ref()
+                .zip(params.initial_turns_page.as_ref())
+                .filter(|(page, params)| {
+                    let limit = thread_turns_page_size(params.limit);
+                    params.sort_direction != Some(SortDirection::Asc)
+                        && limit > 1
+                        && page.data.len() >= limit
+                })
+                .map(|(page, params)| {
+                    let store = Arc::clone(&self.thread_store);
+                    let anchor = page.backwards_cursor.clone();
+                    let page_size = thread_turns_page_size(params.limit) - 1;
+                    async move {
+                        let anchor = anchor.ok_or_else(|| {
+                            internal_error("missing cursor for the saved resume page")
+                        })?;
+                        store
+                            .list_turns(StoreListTurnsParams {
+                                thread_id: existing_thread_id,
+                                include_archived: true,
+                                cursor: Some(anchor),
+                                page_size,
+                                sort_direction: StoreSortDirection::Desc,
+                                items_view: StoredTurnItemsView::NotLoaded,
+                            })
+                            .await
+                            .map_err(paginated_history_list_error)
                     }
-                    Some(_) | None => None,
-                }
-            } else {
-                None
-            };
+                    .boxed()
+                });
             let resume_cursor_store = paginated_resume.then(|| Arc::clone(&self.thread_store));
 
             let (completion_tx, completion_rx) = tokio::sync::oneshot::channel();
@@ -6351,7 +6345,7 @@ impl ThreadRequestProcessor {
                     initial_turns_page: params.initial_turns_page.clone(),
                     paginated_turns,
                     paginated_initial_turns_page,
-                    paginated_initial_turns_page_with_active_slot,
+                    displaced_turn_cursor,
                     defer_images,
                     resume_cursor_store,
                     redact_resume_payloads,
