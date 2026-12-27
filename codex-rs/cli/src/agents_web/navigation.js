@@ -3984,9 +3984,7 @@ function setProcessReading(output, key, field, reading) {
   }
 }
 
-function processTable(onDemand) {
-  const pane = resourceElement("section", "process-pane");
-  pane.id = "resource-processes";
+function processTable(pane, onDemand) {
   const controls = resourceElement("div", "process-controls");
   const sortLabel = resourceElement("label", "", "Rank by");
   const sort = resourceElement("select");
@@ -4276,7 +4274,8 @@ function processTable(onDemand) {
     sort.value = "cpu";
     render(null);
   }
-  return { pane, render, reset, request };
+  reset();
+  return { render, reset, request };
 }
 
 export function installResourceMonitor(button, showDetails, processDemandChanged) {
@@ -4291,11 +4290,13 @@ export function installResourceMonitor(button, showDetails, processDemandChanged
   const overview = resourceElement("section");
   overview.id = "resource-overview";
   overview.append(note, help, grid);
-  const processes = processTable(processDemandChanged);
+  const processPane = resourceElement("section", "process-pane");
+  processPane.id = "resource-processes";
+  let processes;
   const views = resourceElement("div", "resource-views");
   views.setAttribute("role", "group");
   views.setAttribute("aria-label", "Resource view");
-  const choices = [overview, processes.pane].map((panel, i) => {
+  const choices = [overview, processPane].map((panel, i) => {
     const choice = resourceElement("button", "", i ? "Top processes" : "Overview");
     choice.type = "button";
     choice.setAttribute("aria-controls", panel.id);
@@ -4303,27 +4304,30 @@ export function installResourceMonitor(button, showDetails, processDemandChanged
     views.append(choice);
     return choice;
   });
-  detail.append(views, overview, processes.pane);
+  detail.append(views, overview, processPane);
   function selectView(open, notify = true) {
-    if (notify && processes.pane.hidden === !open) return;
-    if (open) clearSample?.();
+    if (notify && processPane.hidden === !open) return;
+    if (open) {
+      clearSample?.();
+      processes ??= processTable(processPane, processDemandChanged);
+    }
     overview.hidden = open;
-    processes.pane.hidden = !open;
+    processPane.hidden = !open;
     choices[0].setAttribute("aria-pressed", String(!open));
     choices[1].setAttribute("aria-pressed", String(open));
     if (!open) {
-      processes.reset();
+      processes?.reset();
       if (notify && detail.closest("dialog[open]")) updateDetail();
     }
     if (detail.parentElement) detail.parentElement.scrollTop = 0;
     if (notify) processDemandChanged?.();
   }
   function processRequest() {
-    return !processes.pane.hidden && detail.closest("dialog[open]") &&
-      processes.pane.checkVisibility({ visibilityProperty: true }) ? processes.request() : null;
+    return !processPane.hidden && detail.closest("dialog[open]") &&
+      processPane.checkVisibility({ visibilityProperty: true }) ? processes.request() : null;
   }
   byId("dialog").addEventListener("close", () => {
-    if (!processes.pane.hidden && !detail.closest("dialog[open]")) selectView(false);
+    if (!processPane.hidden && !detail.closest("dialog[open]")) selectView(false);
   });
   selectView(false, false);
   let last = null,
@@ -4423,5 +4427,5 @@ export function installResourceMonitor(button, showDetails, processDemandChanged
     showDetails(detail);
     if (detail.parentElement) detail.parentElement.scrollTop = 0;
   };
-  return { update, updateTime, processRequest, updateProcesses: processes.render };
+  return { update, updateTime, processRequest, updateProcesses: (snapshot, error) => processes?.render(snapshot, error) };
 }
