@@ -19,6 +19,9 @@ mod managed_install;
 mod prepare_install;
 mod release_pruning;
 pub use prepare_install::InstallRequest;
+pub use prepare_install::update_ccx_daemon;
+pub use prepare_install::update_ccx_daemon_for_standalone;
+pub use prepare_install::update_ccx_daemon_if_owned;
 pub use prepare_install::update_from_cli;
 pub use prepare_install::update_from_cli_if_stopped;
 mod remote_control_client;
@@ -1354,6 +1357,7 @@ mod tests {
     #[test]
     fn restart_decision_preserves_forced_refreshes() {
         let current_info = ProbeInfo {
+            pid: None,
             cooperative_restart: false,
             app_server_version: "0.1.0".to_string(),
         };

@@ -53,6 +53,182 @@ fn package(root: &Path, version: &str) -> PathBuf {
     bin
 }
 
+#[test]
+fn cargo_replacement_updates_the_voice_manifest_and_both_command_names() -> anyhow::Result<()> {
+    use sha2::Digest;
+    let temp = tempfile::tempdir()?;
+    let stage = temp.path().join("stage");
+    package(&stage, "1.0.0");
+    let voice = stage.join("codex-resources/voice/manifest.json");
+    std::fs::create_dir_all(voice.parent().unwrap())?;
+    std::fs::write(
+        &voice,
+        r#"{"schemaVersion":1,"appVersion":"1.0.0","sha256":{"bin/codex":"prior","helper":"preserved"}}"#,
+    )?;
+    let executable = package(&temp.path().join("new"), "2.0.0");
+    let bytes = std::fs::read(&executable)?;
+    let identity = crate::managed_install::executable_identity_from_reader(&bytes[..])?;
+    let mut digests = BTreeMap::new();
+    let hash = super::ccx::replace_executable(
+        &stage,
+        "bin/codex",
+        &executable,
+        "2.0.0",
+        &identity,
+        &mut digests,
+    )?;
+    let manifest: serde_json::Value = serde_json::from_slice(&std::fs::read(voice)?)?;
+    assert_eq!(manifest["appVersion"], "2.0.0");
+    assert_eq!(
+        manifest["sha256"]["bin/codex"],
+        format!("{:x}", sha2::Sha256::digest(&bytes))
+    );
+    assert_eq!(manifest["sha256"]["helper"], "preserved");
+    assert_eq!(std::fs::read(stage.join("bin/ccx"))?, bytes);
+    assert_eq!(
+        super::package_tree(&stage, None, &mut BTreeMap::new())?,
+        hash
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn superseded_standalone_update_keeps_the_selected_daemon() -> anyhow::Result<()> {
+    let temp = tempfile::tempdir()?;
+    let home = temp.path().join("home");
+    let daemon = daemon(&home);
+    let root = home.join("packages/app-server-daemon");
+    let release = root.join("releases/initial");
+    let executable = package(&release, "1.0.0");
+    std::fs::write(
+        executable,
+        b"#!/bin/sh\n[ \"$1\" = agents ] && echo '  --web-token-stdin'\n",
+    )?;
+    std::os::unix::fs::symlink(&release, root.join("current"))?;
+    let cli = home.join("packages/standalone");
+    let first = cli.join("releases/first");
+    let second = cli.join("releases/second");
+    let updated = package(&first, "2.0.0");
+    package(&second, "3.0.0");
+    std::os::unix::fs::symlink(&first, cli.join("current"))?;
+    let mode = InstallMode::Ccx {
+        if_stopped: false,
+        standalone: Some((&cli, &first)),
+    };
+    let result = prepare_from_package(
+        &daemon,
+        &DaemonSettings::default(),
+        mode,
+        Some(&first),
+        &updated,
+        |_| {
+            std::fs::remove_file(cli.join("current"))?;
+            std::os::unix::fs::symlink(&second, cli.join("current"))?;
+            Ok(true)
+        },
+    )
+    .await;
+    assert!(result.unwrap_err().to_string().contains("superseded"));
+    assert_eq!(cli.join("current").canonicalize()?, second.canonicalize()?);
+    assert_eq!(
+        root.join("current").canonicalize()?,
+        release.canonicalize()?
+    );
+    assert_eq!(std::fs::read_dir(root.join("releases"))?.count(), 1);
+    Ok(())
+}
+
+#[tokio::test]
+async fn unknown_socket_owner_wins_even_when_it_never_completes_a_handshake() -> anyhow::Result<()>
+{
+    let temp = tempfile::tempdir()?;
+    let home = temp.path().join("home");
+    let root = home.join("packages/app-server-daemon");
+    let release = root.join("releases/initial");
+    let selected = package(&release, "1.0.0");
+    std::fs::write(
+        selected,
+        b"#!/bin/sh\n[ \"$1\" = agents ] && echo '  --web-token-stdin'\n",
+    )?;
+    std::os::unix::fs::symlink(&release, root.join("current"))?;
+    let source = temp.path().join("source");
+    let installed = package(&source, "1.1.0");
+    let daemon = daemon(&home);
+    std::fs::create_dir_all(daemon.socket_path.parent().unwrap())?;
+    let listener = std::cell::OnceCell::new();
+    let mode = InstallMode::Ccx {
+        if_stopped: true,
+        standalone: None,
+    };
+    let run = async |open: bool| {
+        prepare_from_package(
+            &daemon,
+            &DaemonSettings::default(),
+            mode,
+            Some(&source),
+            &installed,
+            |_| {
+                assert!(open);
+                listener
+                    .set(std::os::unix::net::UnixListener::bind(&daemon.socket_path)?)
+                    .unwrap();
+                Ok(true)
+            },
+        )
+        .await
+    };
+    assert_eq!(run(true).await?, Some(UpdateStatus::Unsupported));
+    assert_eq!(run(false).await?, Some(UpdateStatus::Unsupported));
+    assert_eq!(
+        root.join("current").canonicalize()?,
+        release.canonicalize()?
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn ccx_update_rechecks_ownership_after_confirmation() -> anyhow::Result<()> {
+    let temp = tempfile::tempdir()?;
+    let home = temp.path().join("home");
+    let root = home.join("packages/app-server-daemon");
+    let release = root.join("releases/initial");
+    let selected = package(&release, "1.0.0");
+    std::os::unix::fs::symlink(&release, root.join("current"))?;
+    let official = std::fs::read(&selected)?;
+    let source = temp.path().join("source");
+    let installed = package(&source, "1.1.0");
+    let daemon = daemon(&home);
+    let mode = InstallMode::Ccx {
+        if_stopped: false,
+        standalone: None,
+    };
+    let settings = DaemonSettings::default();
+    assert_eq!(
+        prepare_from_package(&daemon, &settings, mode, Some(&source), &installed, |_| {
+            panic!("official daemon prompted for replacement")
+        })
+        .await?,
+        Some(UpdateStatus::Unsupported)
+    );
+    std::fs::write(
+        &selected,
+        b"#!/bin/sh\n[ \"$1\" = agents ] && echo '  --web-token-stdin'\n",
+    )?;
+    let outcome = prepare_from_package(&daemon, &settings, mode, Some(&source), &installed, |_| {
+        std::fs::write(&selected, &official)?;
+        Ok(true)
+    })
+    .await?;
+    assert_eq!(outcome, Some(UpdateStatus::Unsupported));
+    assert_eq!(
+        root.join("current").canonicalize()?,
+        release.canonicalize()?
+    );
+    assert_eq!(std::fs::read(selected)?, official);
+    assert_eq!(std::fs::read_dir(root.join("releases"))?.count(), 1);
+    Ok(())
+}
+
 #[tokio::test]
 async fn seeds_full_package() {
     let temp = tempfile::TempDir::new().expect("temp");
