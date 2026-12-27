@@ -1,5 +1,6 @@
 const assert = require("node:assert/strict");
 const { chromium, webkit } = require("playwright");
+const { expect } = require("playwright/test");
 const { fixture, origin } = require("./row-actions.browser.cjs");
 
 async function check(browser, phone) {
@@ -730,6 +731,63 @@ async function check(browser, phone) {
     await context.close();
   }
 }
+async function checkPendingPreviewReturn(browser) {
+  const page = await browser.newPage({ viewport: { width: 1280, height: 640 } });
+  const ids = Array.from({ length: 50 }, (_, i) => `00000000-0000-4000-8000-${String(i + 1).padStart(12, "0")}`);
+  const id = ids[12];
+  let previewReads = 0;
+  try {
+    await fixture(ids, ({ method }) => {
+      if (method !== "thread/turns/list" && method !== "thread/items/list") return false;
+      previewReads++;
+      return true;
+    })(page);
+    await page.goto(origin + "/#token=fixture");
+    const row = page.locator(`.session-row[data-thread-id="${id}"]`);
+    await row.waitFor();
+    await expect.poll(() => previewReads).toBeGreaterThan(0);
+    const top = await row.evaluate(button => {
+      const pane = document.getElementById("catalog");
+      pane.style.overflowAnchor = "none";
+      button.focus({ preventScroll: true });
+      pane.scrollTop += button.getBoundingClientRect().top - pane.getBoundingClientRect().top - 200;
+      return button.getBoundingClientRect().top - pane.getBoundingClientRect().top;
+    });
+    await row.press("Enter");
+    await page.getByRole("heading", { name: "Fixture 12", exact: true }).waitFor();
+    await page.locator("#back").click();
+    const atBookmark = ({ id, top }) => {
+      const button = document.querySelector(`.session-row[data-thread-id="${id}"]`);
+      const y = button.getBoundingClientRect().top - document.getElementById("catalog").getBoundingClientRect().top;
+      return document.activeElement === button && Math.abs(y - top) <= 2;
+    };
+    await page.waitForFunction(atBookmark, { id, top });
+    const displaced = await row.evaluate(async button => {
+      for (let n = 0; n < 8; n++) await new Promise(requestAnimationFrame);
+      const above = button.closest("li").previousElementSibling;
+      const before = button.getBoundingClientRect().top;
+      above.style.minHeight = `${above.getBoundingClientRect().height + 110}px`;
+      return button.getBoundingClientRect().top - before;
+    });
+    assert(displaced > 100);
+    await page.waitForFunction(atBookmark, { id, top }, { timeout: 2500 });
+    await row.hover();
+    await page.mouse.wheel(0, 120);
+    await page.waitForFunction(({ id, top }) => {
+      const button = document.querySelector(`.session-row[data-thread-id="${id}"]`);
+      return button.getBoundingClientRect().top - document.getElementById("catalog").getBoundingClientRect().top < top - 20;
+    }, { id, top });
+    assert(await row.evaluate(async (button, top) => {
+      const pane = document.getElementById("catalog");
+      button.closest("li").previousElementSibling.style.minHeight = "";
+      for (let n = 0; n < 5; n++) await new Promise(requestAnimationFrame);
+      return document.activeElement === button && button.getBoundingClientRect().top - pane.getBoundingClientRect().top < top - 20;
+    }, top), "a deliberate scroll releases the bookmark");
+  } finally {
+    await page.close();
+  }
+}
+
 async function checkImmediateDeparture(browser, phone) {
   const page = await browser.newPage({
     viewport: { width: phone ? 320 : 1120, height: 750 },
@@ -877,6 +935,7 @@ async function checkImmediateDeparture(browser, phone) {
       : {},
   );
   try {
+    await checkPendingPreviewReturn(browser);
     for (const phone of [false, true]) {
       await check(browser, phone);
       await checkImmediateDeparture(browser, phone);
