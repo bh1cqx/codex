@@ -3333,8 +3333,7 @@ export function createAgentClient({
   const attentionRevisions = new WeakMap();
   let nextAttentionRevision = 0;
   const positionsByCatalog = new WeakMap();
-  function catalogRowPositions() {
-    const rows = state.threads;
+  function catalogRowPositions(rows = state.threads) {
     let positions = positionsByCatalog.get(rows);
     if (!positions) {
       positions = new Map();
@@ -3344,8 +3343,8 @@ export function createAgentClient({
     return positions;
   }
 
-  function catalogRow(id) {
-    return state.threads[catalogRowPositions().get(id)];
+  function catalogRow(id, rows = state.threads) {
+    return rows[catalogRowPositions(rows).get(id)];
   }
 
   function updateRow(id, fields) {
@@ -6829,7 +6828,7 @@ export function createAgentClient({
         }
         if (rows === null) {
           for (const id of page.extra) {
-            const row = batch.previous.get(id);
+            const row = catalogRow(id, batch.previous);
             if (row && !candidates.has(id) && !batch.archived.has(id))
               candidates.set(id, row);
           }
@@ -6841,7 +6840,7 @@ export function createAgentClient({
       const fetched = new Set(missing);
       for (const id of requested) {
         if (!page.checked.has(id)) continue;
-        const row = fetched.has(id) ? rows.get(id) : batch.previous.get(id);
+        const row = fetched.has(id) ? rows.get(id) : catalogRow(id, batch.previous);
         if (!row || !visibleThread(row) || batch.archived.has(id)) continue;
         candidates.set(id, row);
         if (fetched.has(id)) fresh.add(id);
@@ -7011,14 +7010,11 @@ export function createAgentClient({
     if (notify) changed();
   }
 
-  function replaceCatalogRows(rows, previous) {
+  function replaceCatalogRows(rows, previous = state.threads) {
     if (
       rows.length !== state.threads.length ||
       rows.some((row) => {
-        previous ??= new Map(
-          state.threads.map((thread) => [thread.id, thread]),
-        );
-        const old = previous.get(row.id);
+        const old = catalogRow(row.id, previous);
         return (
           !old ||
           questionTitlesChanged(
@@ -7184,9 +7180,8 @@ export function createAgentClient({
             if (!page.removed.has(id)) found.set(id, row);
           }
         }
-        const previous = new Map(state.threads.map((row) => [row.id, row]));
         const hits = [...found.values()].sort(byCatalogOrder).slice(0, page.limit);
-        const rows = new Map(previous);
+        const rows = new Map(state.threads.map((row) => [row.id, row]));
         for (const id of page.extra) rows.delete(id);
         const more = found.size > page.limit || sources.some((s) => s.cursor);
         const retained =
@@ -7199,9 +7194,8 @@ export function createAgentClient({
         replaceCatalogRows(
           mergeCatalogSearchRows(rows, [
             ...retained,
-            ...hits.map((row) => previous.get(row.id) ?? row),
+            ...hits.map((row) => catalogRow(row.id) ?? row),
           ]),
-          previous,
         );
         page.status = more ? "more" : "done";
       }
@@ -7266,7 +7260,7 @@ export function createAgentClient({
       page.directoryPages.clear();
       page.status = "retry";
       for (const id of page.extra) {
-        const row = batch.previous.get(id);
+        const row = catalogRow(id, batch.previous);
         if (row && !candidates.has(id) && !batch.archived.has(id))
           candidates.set(id, row);
       }
@@ -7287,7 +7281,7 @@ export function createAgentClient({
           found.set(row.id, row);
           fetched.add(row.id);
         } else if (!found.has(row.id)) {
-          found.set(row.id, batch.previous.get(row.id) ?? row);
+          found.set(row.id, catalogRow(row.id, batch.previous) ?? row);
         }
       }
     }
@@ -7298,7 +7292,7 @@ export function createAgentClient({
       if (candidates.has(row.id)) continue;
       page.extra.add(row.id);
       candidates.set(row.id, row);
-      if (fetched.has(row.id) || !batch.previous.has(row.id)) fresh.add(row.id);
+      if (fetched.has(row.id) || !catalogRow(row.id, batch.previous)) fresh.add(row.id);
     }
     page.status =
       found.size > page.limit || sources.some((s) => s.cursor)
@@ -7350,7 +7344,7 @@ export function createAgentClient({
       patches: new Map(),
       created: new Map(),
       archived: new Set(),
-      previous: new Map(state.threads.map((row) => [row.id, row])),
+      previous: state.threads,
       account: catalogAccount,
       pinRevision,
     };
@@ -7361,7 +7355,7 @@ export function createAgentClient({
     let firstPaint = state.threads;
     let firstPins = [], firstRecent = [];
     function showFirstPage(source, pinned) {
-      if (!currentListing() || state.catalogStatus !== "loading" || batch.previous.size ||
+      if (!currentListing() || state.catalogStatus !== "loading" || batch.previous.length ||
           batch.filterPage !== filterPage || batch.pinRevision !== pinRevision || state.threads !== firstPaint) return;
       const page = new Map();
       for (const row of source) {
@@ -7379,7 +7373,7 @@ export function createAgentClient({
     }
     batch.promise = Promise.all([
       listCatalog(visible, reuseOlder).then(pages => {
-        if (state.catalogStatus === "loading" && !batch.previous.size)
+        if (state.catalogStatus === "loading" && !batch.previous.length)
           showFirstPage(pages.flatMap(page => page.rows), false);
         return pages;
       }),
@@ -7567,7 +7561,7 @@ export function createAgentClient({
         for (const row of candidates.values()) {
           if (visibleThread(row) && !batch.archived.has(row.id)) {
             const cached = details.get(row.id);
-            const previous = batch.previous.get(row.id);
+            const previous = catalogRow(row.id, batch.previous);
             const entry = {
               ...row,
               ...(!fresh.has(row.id) &&
