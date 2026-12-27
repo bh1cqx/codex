@@ -280,7 +280,6 @@ const ccxBoot = (() => {
       if (!catalog || !sameVisit() || document.hidden || pending?.readyState !== WebSocket.OPEN) return discard();
       hideCatalog();
       clearPreview();
-      catalog = null;
       const url = new URL(location.href);
       rememberToken(fragmentToken());
       url.searchParams.set("thread", id);
@@ -363,9 +362,10 @@ const ccxBoot = (() => {
       if (handshake.catalogNotice(msg.method ?? "")) {
         clearRowPress();
         hideCatalog();
-        clearPreview();
+        if (!direct) clearPreview();
         catalog = null;
-      } else if (msg.id === catalog[0].id || msg.id === catalog[1].id) {
+      // A row opened before app.js keeps its catalog replies for the sidebar.
+      } else if (!direct && (msg.id === catalog[0].id || msg.id === catalog[1].id)) {
         const pins = msg.id === catalog[1].id, page = msg.result;
         if (!msg.error && Array.isArray(page?.data) &&
             page.data.length <= (pins ? 100 : 26) &&
@@ -376,7 +376,7 @@ const ccxBoot = (() => {
           // Combine replies that arrive together and preserve focus if the order changes later.
           if (!catalogFrame) catalogFrame = requestAnimationFrame(() => {
             catalogFrame = 0;
-            if (catalog) (refreshCatalog ?? watchCatalog)();
+            if (catalog && !direct) (refreshCatalog ?? watchCatalog)();
           });
         }
       }
