@@ -8,6 +8,17 @@ use anyhow::Result;
 
 const INSTALL: &str = "cargo install --locked --git https://github.com/bh1cqx/codex --branch dev/browser-command-center --bin codex --bin ccx codex-cli";
 
+#[cfg(any(not(debug_assertions), test))]
+pub(super) fn owns_install(exe: &Path) -> Result<bool> {
+    if let Some(home) = std::env::home_dir()
+        && desktop_updater(&home, exe)?.is_some()
+    {
+        return Ok(true);
+    }
+    Ok(crate::cargo_update::install_root(exe)?.is_some()
+        || crate::standalone_update::selected_package(exe)?.is_some())
+}
+
 pub(super) async fn run() -> Result<()> {
     let exe = std::env::current_exe()?.canonicalize()?;
     if let Some(home) = std::env::home_dir()

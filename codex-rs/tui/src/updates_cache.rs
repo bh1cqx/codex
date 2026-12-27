@@ -27,26 +27,23 @@ pub(crate) fn read_version_info(version_file: &Path) -> anyhow::Result<VersionIn
     Ok(serde_json::from_str(&contents)?)
 }
 
-/// Persist a dismissal for the current latest version so we don't show
-/// the update popup again for this version.
-pub(crate) async fn dismiss_version(codex_home: &Path, version: &str) -> anyhow::Result<()> {
-    let version_file = version_filepath(codex_home);
-    let mut info = match read_version_info(&version_file) {
-        Ok(info) => info,
-        Err(_) => VersionInfo {
-            latest_version: version.to_string(),
-            checked_commit: None,
-            last_checked_at: DateTime::<Utc>::UNIX_EPOCH,
-            dismissed_version: None,
-        },
-    };
-    info.dismissed_version = Some(version.to_string());
-    let json_line = format!("{}\n", serde_json::to_string(&info)?);
-    if let Some(parent) = version_file.parent() {
-        tokio::fs::create_dir_all(parent).await?;
+const DISMISSED_FILE: &str = "ccx-dismissed-version";
+
+pub(crate) fn is_dismissed(codex_home: &Path, version: &str) -> bool {
+    match std::fs::read_to_string(codex_home.join(DISMISSED_FILE)) {
+        Ok(saved) => saved == version,
+        // Older CCX builds kept the user's choice inside the network cache.
+        Err(_) => read_version_info(&version_filepath(codex_home))
+            .is_ok_and(|info| info.dismissed_version.as_deref() == Some(version)),
     }
-    tokio::fs::write(version_file, json_line).await?;
-    Ok(())
+}
+
+/// Store the user's choice independently of concurrent release checks.
+pub(crate) fn dismiss_version(codex_home: &Path, version: &str) -> anyhow::Result<()> {
+    Ok(codex_utils_path::write_atomically(
+        &codex_home.join(DISMISSED_FILE),
+        version,
+    )?)
 }
 
 #[cfg(test)]

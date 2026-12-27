@@ -32,7 +32,7 @@ pub fn get_upgrade_version(
         return None;
     }
 
-    let action = update_action::get_update_action();
+    let action = Some(update_action::get_update_action()?);
     let build = codex_build_info::BuildInfo::get();
     let current = build.build_commit();
     if action == Some(UpdateAction::Ccx) {
@@ -167,11 +167,10 @@ async fn check_for_update(
     };
 
     let json_line = format!("{}\n", serde_json::to_string(&info)?);
-    if let Some(parent) = version_file.parent() {
-        tokio::fs::create_dir_all(parent).await?;
-    }
-    tokio::fs::write(version_file, json_line).await?;
-    Ok(())
+    Ok(codex_utils_path::write_atomically(
+        version_file,
+        &json_line,
+    )?)
 }
 
 async fn fetch_latest_github_release_version(
@@ -197,11 +196,7 @@ pub fn get_upgrade_version_for_popup(
     policy: &codex_http_client::NetworkPolicy,
 ) -> Option<String> {
     let latest = get_upgrade_version(config, policy)?;
-    let version_file = version_filepath(&config.codex_home);
-    // If the user dismissed this exact version previously, do not show the popup.
-    if let Ok(info) = read_version_info(&version_file)
-        && info.dismissed_version.as_deref() == Some(latest.as_str())
-    {
+    if crate::updates_cache::is_dismissed(&config.codex_home, &latest) {
         return None;
     }
     Some(latest)

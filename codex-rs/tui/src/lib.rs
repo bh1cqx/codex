@@ -329,6 +329,8 @@ pub use update_action::DaemonUpdateSource;
 pub use update_action::UpdateAction;
 #[cfg(not(debug_assertions))]
 pub use update_action::get_update_action;
+#[cfg(not(debug_assertions))]
+pub use update_action::set_update_available_for_install;
 mod gateway_organization_notice;
 mod update_prompt;
 mod update_versions;
