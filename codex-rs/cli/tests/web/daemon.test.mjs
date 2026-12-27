@@ -8017,6 +8017,47 @@ test("a burst of queue changes discards obsolete pages and publishes the latest 
   assert.deepEqual(snapshots, [["a", ["first", "second"]]]);
 });
 
+test("a queue edit compares attachment values across snapshots without serializing them", async t => {
+  const image = { type: "image", url: "data:image/png;base64,queued-image" };
+  const prompt = { type: "text", text: "Original", text_elements: [] };
+  let input = [prompt, image];
+  const edits = [];
+  const { client } = await fixture(t, (p, q) => {
+    if (q.method === "initialize") p.respond(q, { userAgent: "codex/0.181.0" });
+    else if (q.method === "thread/resume")
+      p.respond(q, { thread: row("a", 1, { canAcceptDirectInput: true }), initialTurnsPage: page() });
+    else if (q.method === "thread/queue/list") p.respond(q, page([{ id: "queued", input }]));
+    else if (q.method === "web/queue/edit") {
+      edits.push(q.params);
+      p.respond(q, { updated: true });
+    } else return;
+    return true;
+  });
+  await client.openThread("a");
+  await until(() => client.state.queued.length === 1);
+  const stringify = JSON.stringify;
+  t.mock.method(JSON, "stringify", function (value, ...args) {
+    assert(!(Array.isArray(value) && value.some(part => part?.type === "image")),
+      "a queue revision check must not encode image data");
+    return stringify(value, ...args);
+  });
+  const edit = client.editQueued("a", client.state.queued[0]);
+  assert.equal(edit.present(), true);
+  input = [prompt, { url: image.url, type: "image" }];
+  await client.refreshQueue("a");
+  assert.equal(edit.present(), true);
+  const confirmed = t.mock.fn();
+  await edit.save(["Corrected"], confirmed);
+  assert.equal(confirmed.mock.callCount(), 1);
+  assert.deepEqual(edits.map(p => p.expectedInput), [[prompt, image]]);
+
+  input = [prompt, { ...image, url: "data:image/png;base64,replacement" }];
+  await client.refreshQueue("a");
+  assert.equal(edit.present(), false);
+  await assert.rejects(edit.save(["Wrong version"], confirmed), /changed or has already started/);
+  assert.equal(edits.length, 1);
+});
+
 test("an invalidated queue read recovers from a missing reply and ignores its late page", async t => {
   const reads = [];
   let hold = false;
