@@ -1016,6 +1016,24 @@ async function filterFilesByKeyboard(browser, mobile) {
     await page.keyboard.press("Enter");
     await group(page, source).waitFor();
     assert.equal(currentFile(), source);
+    await openDiffControl(page, "files");
+    const updates = await nav(page, decomposed).evaluate(button => {
+      const observer = new MutationObserver(() => {});
+      observer.observe(button.closest("#diff-files"), {
+        subtree: true, attributeFilter: ["aria-pressed", "aria-description"],
+      });
+      button.click();
+      const records = observer.takeRecords();
+      observer.disconnect();
+      return records.map(({ target, attributeName }) => [
+        target.dataset.path, attributeName, target.getAttribute(attributeName),
+      ]);
+    });
+    assert.deepEqual(updates.sort(), [
+      [source, "aria-pressed", "false"], [decomposed, "aria-pressed", "true"],
+    ].sort());
+    await group(page, decomposed).waitFor();
+    assert.equal(currentFile(), decomposed);
   } finally {
     await page.close();
   }
