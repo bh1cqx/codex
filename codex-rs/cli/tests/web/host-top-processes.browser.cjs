@@ -166,6 +166,7 @@ async function profile(browser, engine, width, font, out) {
     );
     await expect(tabOverview).toHaveAttribute("aria-pressed", "true");
     await expect(dialog.locator(".resource-grid")).toBeVisible();
+    await expect(dialog.locator("#resource-processes")).toBeEmpty();
     assert.equal(requests.length, 0);
     if (mobile) await processes.tap();
     else {
