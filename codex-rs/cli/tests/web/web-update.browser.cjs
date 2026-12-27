@@ -113,12 +113,10 @@ async function verify(browser, width) {
     const cycle = async (v) => {
       revision = v;
       const n = heads;
-      peer.close({ code: 1001, reason: "Replacement fixture" });
-      await p.waitForFunction(
-        () =>
-          document.getElementById("connection").dataset.state !== "connected",
-      );
+      const previous = peer;
+      previous.close({ code: 1001, reason: "Replacement fixture" });
       await waitHeads(n + 1);
+      assert.notEqual(peer, previous);
       await p.waitForFunction(
         () =>
           document.getElementById("connection").dataset.state === "connected",
