@@ -8271,11 +8271,11 @@ function resumeCatalogReturn() {
   const depth = client.catalogPageLimit;
   if (
     !entry?.hidden &&
-    (!entry || !nearby) &&
     depth < saved.limit &&
     client.hasMoreCatalogThreads &&
     !moreSessions.hidden &&
-    depth !== saved.lastLimit
+    depth !== saved.lastLimit &&
+    (!entry || !nearby || needsCatalogReturnDepth(entry, saved))
   ) {
     saved.lastLimit = depth;
     saved.loading = true;
@@ -8317,6 +8317,16 @@ function resumeCatalogReturn() {
   }
   saved.focusedId = catalogReturnId(target);
   settleCatalogReturn(saved);
+}
+
+function needsCatalogReturnDepth(entry, saved) {
+  // Loaded sessions can include both neighbors without enough scroll range to restore the row.
+  const row = catalogSideControl(entry, saved.sideId) || entry.querySelector(".session-row");
+  if (!row) return false;
+  const catalog = $("catalog"), box = row.getBoundingClientRect();
+  const inset = Math.min(Math.max(0, saved.top), Math.max(0, catalog.clientHeight - box.height));
+  const scroll = catalog.scrollTop + box.top - catalog.getBoundingClientRect().top - inset;
+  return scroll < -1 || scroll > catalog.scrollHeight - catalog.clientHeight + 1;
 }
 
 function settleCatalogReturn(saved) {
