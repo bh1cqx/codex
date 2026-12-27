@@ -3681,6 +3681,28 @@ fn restart_waits_for_assistant_text_and_nonempty_output_metadata() {
 }
 
 #[test]
+fn restart_waits_for_nonempty_reasoning_output() {
+    for (summary, reasoning, text, encrypted, can_pause) in [
+        ("", "", "", None, true),
+        ("summary", "", "", None, false),
+        ("", "reasoning", "", None, false),
+        ("", "", "text", None, false),
+        ("", "", "", Some("opaque"), false),
+    ] {
+        let item = serde_json::from_value::<ResponseItem>(json!({
+            "type":"reasoning", "summary":[{"type":"summary_text", "text":summary}],
+            "content":[{"type":"reasoning_text", "text":reasoning}, {"type":"text", "text":text}],
+            "encrypted_content":encrypted
+        }))
+        .unwrap();
+        assert_eq!(
+            super::can_pause_before_response_output(&ResponseEvent::OutputItemAdded(item)),
+            can_pause
+        );
+    }
+}
+
+#[test]
 fn restart_ignores_only_empty_function_headers_before_dispatch() {
     let header = |args: &str, secret: serde_json::Value, extra: serde_json::Value| {
         let mut item = serde_json::json!({
