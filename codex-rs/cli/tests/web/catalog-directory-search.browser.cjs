@@ -383,13 +383,19 @@ async function check(browser, phone) {
       `.session-row[data-thread-id="${firstNewId}"]`,
     );
     await firstNew.and(page.locator(":focus")).waitFor();
+    const beforeRefresh = await firstNew.elementHandle();
+    await page.locator("#refresh").evaluate((control) => control.click());
+    await page.waitForFunction(() => !document.getElementById("refresh").disabled);
     assert(
-      await firstNew.evaluate((r) => {
+      await firstNew.evaluate((r, before) => {
+        if (r !== before || r !== document.activeElement) return false;
         const box = r.getBoundingClientRect();
         const view = r.closest("#catalog").getBoundingClientRect();
         return box.top >= view.top && box.bottom <= view.bottom;
-      }),
+      }, beforeRefresh),
+      "refreshing an unchanged title match keeps its focused row and scroll position",
     );
+    await beforeRefresh.dispose();
     assert(queries.some((p) => p.searchTerm === term && p.cursor));
     await row(sessions[55]).locator(".row-title mark").waitFor();
     await row(sessions[0]).waitFor();
