@@ -543,11 +543,11 @@ export function installDiffPanel({
     job,
     failure = "",
     pendingJump;
-  let lastTurns, lastCwd, diff, lastSelection;
+  let lastTurns, lastCwd, diff, lastSelection, selectedPath = null;
   const fileRows = new Map(),
     groups = new Map(),
     remainingPaths = new Set();
-  let matchingFileButtons;
+  let matchingFileButtons, viewedFilesChanged = false;
   const reviewScopes = new Map();
   const bookmarks = diffReviewBookmarks(readReviewOwner);
   let reviewKey,
@@ -602,6 +602,7 @@ export function installDiffPanel({
       .then((matches) => {
         if (!matches || !current()) return;
         viewed.add(path);
+        viewedFilesChanged = true;
         paintReview();
       })
       .catch(() => {});
@@ -1394,7 +1395,7 @@ export function installDiffPanel({
     findIndex = -1,
     findTerm = "",
     findAnchor, revealedHit,
-    findDiff, findPath = null,
+    findDiff,
     painted,
     incompleteFind = false,
     skippedRaw = false,
@@ -1484,7 +1485,7 @@ export function installDiffPanel({
         wholeWords: findWords.checked,
       });
       // Only a typed query scans patches. Stop at a bounded number of locations.
-      const paths = scope === "current" ? [findPath] : [
+      const paths = scope === "current" ? [selectedPath] : [
         ...diff.files.map((file) => file.path),
         ...(diff.other.length ? [null] : []),
       ];
@@ -2143,13 +2144,22 @@ export function installDiffPanel({
           : "Mark viewed",
     );
   }
+  function setFileViewed(path, checked) {
+    viewedFilesChanged ||= viewed.has(path) !== checked;
+    if (checked) {
+      viewed.add(path);
+      folded.add(path);
+    } else {
+      viewed.delete(path);
+      folded.delete(path);
+    }
+    remember(path, filesByPath.get(path), checked);
+  }
   function advance(path) {
     const files = diff.files;
     const index = files.findIndex((f) => f.path === path);
     if (index < 0) return;
-    viewed.add(path);
-    remember(path, filesByPath.get(path), true);
-    folded.add(path);
+    setFileViewed(path, true);
     remainingPaths.delete(path);
     const next =
       files.find((f, i) => i > index && remainingPaths.has(f.path)) ??
@@ -2369,14 +2379,7 @@ export function installDiffPanel({
         label.append(check, "Viewed");
         header.append(label);
         check.onchange = () => {
-          remember(path, filesByPath.get(path), check.checked);
-          if (check.checked) {
-            viewed.add(path);
-            folded.add(path);
-          } else {
-            viewed.delete(path);
-            folded.delete(path);
-          }
+          setFileViewed(path, check.checked);
           redraw();
         };
       }
@@ -2631,7 +2634,8 @@ export function installDiffPanel({
       );
     }
     let revealFind = false;
-    if (changed || layoutChanged || lastSelection !== reference) {
+    const refreshFileList = changed || viewedFilesChanged;
+    if (refreshFileList || layoutChanged || lastSelection !== reference) {
       const selected =
         reference === null
           ? null
@@ -2640,11 +2644,12 @@ export function installDiffPanel({
             files.find((file) => file.path === reference) ||
             resolveDiffFile?.(files, reference, cwd, false, turnId);
       const path = selected?.path ?? reference;
-      if (findScope.value === "current" && path !== findPath) {
+      const previousPath = selectedPath;
+      if (findScope.value === "current" && path !== previousPath) {
         findDiff = undefined;
         revealFind = path !== null;
       }
-      findPath = path;
+      selectedPath = path;
       findCurrent.disabled = path === null;
       if (findCurrent.disabled && findScope.value === "current") findScope.value = "all";
       lastSelection = reference;
@@ -2668,7 +2673,13 @@ export function installDiffPanel({
           n >= 0 ? `Turn ${n + 1} changes` : "This turn",
         );
       }
-      fileList(files, selected?.path);
+      if (refreshFileList) {
+        viewedFilesChanged = false;
+        fileList(files, selected?.path);
+      } else if (path !== previousPath) {
+        fileRows.get(previousPath)?.li.firstElementChild.setAttribute("aria-pressed", "false");
+        fileRows.get(path)?.li.firstElementChild.setAttribute("aria-pressed", "true");
+      }
       const ordinals = new Map(
         git ? [] : state.turns.map((turn, i) => [turn.id, i + 1]),
       );
