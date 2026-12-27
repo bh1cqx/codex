@@ -3395,10 +3395,11 @@ impl ThreadRequestProcessor {
         let thread_state = self.thread_state_manager.thread_state(thread_id).await;
         self.ensure_listener_task_running(thread_id, Arc::clone(&codex_thread), thread_state)
             .await?;
+        let config_snapshot = codex_thread.configured_snapshot().await;
         let mut thread = self
             .load_thread_from_resume_source_or_send_internal(
-                thread_id,
                 codex_thread.as_ref(),
+                &config_snapshot,
                 &response_history,
                 rollout_path.as_path(),
                 Some(resume_source_thread),
@@ -5817,10 +5818,11 @@ impl ThreadRequestProcessor {
                     "thread",
                 );
 
+                let config_snapshot = codex_thread.configured_snapshot().await;
                 let mut thread = match self
                     .load_thread_from_resume_source_or_send_internal(
-                        thread_id,
                         codex_thread.as_ref(),
+                        &config_snapshot,
                         &response_history,
                         rollout_path.as_path(),
                         resume_source_thread,
@@ -5836,11 +5838,7 @@ impl ThreadRequestProcessor {
                         return Ok(ControlFlow::Break(()));
                     }
                 };
-                thread.thread_source = codex_thread
-                    .config_snapshot()
-                    .await
-                    .thread_source
-                    .map(Into::into);
+                thread.thread_source = config_snapshot.thread_source.clone().map(Into::into);
                 if let Some(materialized_turns) = materialized_turns {
                     thread.turns = materialized_turns;
                 }
@@ -5858,7 +5856,6 @@ impl ThreadRequestProcessor {
                     /*has_live_in_progress_turn*/ false,
                     /*running_turn_id*/ None,
                 );
-                let config_snapshot = codex_thread.config_snapshot().await;
                 let history_head =
                     if matches!(config_snapshot.history_mode, ThreadHistoryMode::Paginated) {
                         match Self::read_history_head(self.thread_store.as_ref(), thread_id).await {
@@ -6569,15 +6566,15 @@ impl ThreadRequestProcessor {
 
     async fn load_thread_from_resume_source_or_send_internal(
         &self,
-        thread_id: ThreadId,
         loaded_thread: &CodexThread,
+        config_snapshot: &ThreadConfigSnapshot,
         thread_history: &InitialHistory,
         rollout_path: &Path,
         resume_source_thread: Option<StoredThread>,
         include_turns: bool,
     ) -> std::result::Result<Thread, String> {
-        let config_snapshot = loaded_thread.config_snapshot().await;
-        let session_id = loaded_thread.startup_metadata().session_id.to_string();
+        let metadata = loaded_thread.startup_metadata();
+        let thread_id = metadata.thread_id;
         let can_accept_direct_input = can_accept_direct_input(
             loaded_thread.multi_agent_version(),
             &config_snapshot.session_source,
@@ -6639,7 +6636,7 @@ impl ThreadRequestProcessor {
                 }
             }
             InitialHistory::Forked(items) => {
-                let mut thread = build_thread_from_loaded_snapshot(loaded_thread, &config_snapshot)
+                let mut thread = build_thread_from_loaded_snapshot(loaded_thread, config_snapshot)
                     .map_err(|error| error.message)?;
                 thread.preview = preview_from_rollout_items(items);
                 Ok(thread)
@@ -6649,10 +6646,10 @@ impl ThreadRequestProcessor {
             )),
         };
         let mut thread = thread?;
-        apply_live_thread_settings(&mut thread, loaded_thread, &config_snapshot);
+        apply_live_thread_settings(&mut thread, loaded_thread, config_snapshot);
         thread.can_accept_direct_input = Some(can_accept_direct_input);
         thread.id = thread_id.to_string();
-        thread.session_id = session_id;
+        thread.session_id = metadata.session_id.to_string();
         thread.path = Some(rollout_path.to_path_buf());
         if include_turns {
             let history_items = thread_history.get_rollout_items();

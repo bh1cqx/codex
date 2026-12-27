@@ -669,11 +669,17 @@ async fn assert_thread_resume_rejects_writer_owned_by_another_process(
             ..Default::default()
         })
         .await?;
-    let _: ThreadResumeResponse = timeout(
+    let reopened: ThreadResumeResponse = timeout(
         DEFAULT_READ_TIMEOUT,
         secondary.read_response(next_resume_id),
     )
     .await??;
+    assert_eq!(reopened.thread.session_id, thread.session_id);
+    assert_eq!(reopened.thread.source, thread.source);
+    assert_eq!(reopened.thread.thread_source, thread.thread_source);
+    assert_eq!(reopened.thread.can_accept_direct_input, Some(true));
+    assert_eq!(reopened.model, "gpt-5.4");
+    assert_eq!(reopened.thread.model.as_deref(), Some("gpt-5.4"));
     timeout(
         DEFAULT_READ_TIMEOUT,
         secondary.start_turn_and_wait_for_completion(TurnStartParams {
