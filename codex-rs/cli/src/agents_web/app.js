@@ -8370,6 +8370,11 @@ function settleCatalogReturn(saved) {
   settle();
 }
 
+// Skipped rows can acquire their measured heights while a catalog preview is still pending.
+new ResizeObserver(() => {
+  if (pendingCatalogReturn?.focusedId) settleCatalogReturn(pendingCatalogReturn);
+}).observe($("session-list"));
+
 for (const type of [
   "pointerdown",
   "wheel",
