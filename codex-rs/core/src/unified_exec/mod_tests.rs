@@ -169,8 +169,9 @@ async fn exec_command_with_tty(
     }
 
     let deadline = started_at + Duration::from_millis(yield_time_ms);
-    let collected_output = UnifiedExecProcessManager::collect_output_until_deadline(
+    let (collected_output, _) = UnifiedExecProcessManager::collect_output_until_deadline(
         process.output_handles(),
+        /*daemon_restart*/ None,
         Some(session.subscribe_elicitation_pause_state()),
         deadline,
     )
@@ -993,10 +994,12 @@ async fn unified_exec_uses_remote_exec_server_when_configured() -> anyhow::Resul
 
     let collected = UnifiedExecProcessManager::collect_output_until_deadline(
         process.output_handles(),
+        /*daemon_restart*/ None,
         /*pause_state*/ None,
         Instant::now() + Duration::from_millis(2_500),
     )
     .await
+    .0
     .to_bytes_with_omission_marker();
 
     assert!(String::from_utf8_lossy(&collected).contains("remote-unified-exec"));

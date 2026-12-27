@@ -550,6 +550,7 @@ impl UnifiedExecProcessManager {
         let command = &prepared.resolved.command;
         let cwd = prepared.cwd.clone();
         let process_id = request.reservation.id;
+        let daemon_restart = context.pending_daemon_restart();
         let (attempt, mut deferred_network_approval) =
             self.open_session_with_sandbox(&request, context).await?;
         let UnifiedExecAttempt {
@@ -755,7 +756,8 @@ impl UnifiedExecProcessManager {
             .ok_or_else(|| UnifiedExecError::process_failed("timeout_ms is too large".into()))?;
         let elicitations = &context.session.services.elicitations;
         let delivery = (!attribution_interrupted).then(|| elicitations.tool_results.subscribe());
-        let collected_output = if let Some(completion) = completion.as_mut() {
+        let (collected_output, yielded_for_restart) = if let Some(completion) = completion.as_mut()
+        {
             let output = Self::collect_one_shot_output(
                 &process,
                 delivery,
@@ -764,12 +766,13 @@ impl UnifiedExecProcessManager {
             )
             .await;
             completion.timed_out = process.timed_out();
-            output
+            (output, false)
         } else if let Some(output) = tokio::select! {
             biased;
             _ = context.cancellation_token.cancelled() => None,
             output = Self::collect_output_until_deadline(
                 process.output_handles(),
+                daemon_restart.filter(|_| process_stored),
                 delivery,
                 deadline,
             ) => Some(output),
@@ -779,7 +782,7 @@ impl UnifiedExecProcessManager {
             return Err(UnifiedExecError::Cancelled);
         } else {
             process.output_drained_notify().notified().await;
-            HeadTailBuffer::default()
+            (HeadTailBuffer::default(), false)
         };
         let wall_time = Instant::now().saturating_duration_since(start);
 
@@ -837,7 +840,9 @@ impl UnifiedExecProcessManager {
             return Err(UnifiedExecError::process_failed(message));
         }
         let (response_process_id, exit_code) = if process_stored {
-            let retention = if completion.is_some() {
+            let retention = if yielded_for_restart {
+                OutputRetention::AfterRestartYield
+            } else if completion.is_some() {
                 OutputRetention::UntilExit
             } else {
                 OutputRetention::UntilCollected
@@ -1009,6 +1014,7 @@ impl UnifiedExecProcessManager {
         request: WriteStdinRequest<'_>,
     ) -> Result<ExecCommandToolOutput, UnifiedExecError> {
         let process_id = request.terminal.process_id;
+        let daemon_restart = context.pending_daemon_restart();
         let locked_process = &request.terminal.process;
         if let Some(call_id) = trace_id(&request.terminal.call_id) {
             tracing::Span::current().record("original_exec_call_id", call_id);
@@ -1154,8 +1160,9 @@ impl UnifiedExecProcessManager {
         };
         let start = Instant::now();
         let deadline = start + Duration::from_millis(yield_time_ms);
-        let collected_output =
-            Self::collect_output_until_deadline(&output, pause_state, deadline).await;
+        let (collected_output, yielded_for_restart) =
+            Self::collect_output_until_deadline(&output, daemon_restart, pause_state, deadline)
+                .await;
         let wall_time = Instant::now().saturating_duration_since(start);
 
         let original_token_count = usize::try_from(approx_tokens_from_byte_count(
@@ -1181,9 +1188,13 @@ impl UnifiedExecProcessManager {
             return Err(UnifiedExecError::process_failed(message));
         }
 
-        // Only finalize remote sessions after both process exit and output collection.
+        let retention = if yielded_for_restart {
+            OutputRetention::AfterRestartYield
+        } else {
+            OutputRetention::UntilCollected
+        };
         let status = self
-            .refresh_process_state(process_id, locked_process, OutputRetention::UntilCollected)
+            .refresh_process_state(process_id, locked_process, retention)
             .await;
         let (process_id, exit_code, event_call_id) = match status {
             ProcessStatus::Alive {
@@ -1265,8 +1276,9 @@ impl UnifiedExecProcessManager {
             let output = entry.process.output_handles();
             // Never wait for output under the shared process-store lock. Retain busy output
             // for another poll; closed, empty output cannot grow again.
-            if retention == OutputRetention::UntilCollected
-                && output.drain_policy == OutputDrainPolicy::WaitForOutputClosure
+            if (retention == OutputRetention::AfterRestartYield
+                || (retention == OutputRetention::UntilCollected
+                    && output.drain_policy == OutputDrainPolicy::WaitForOutputClosure))
                 && !entry.process.termination_requested.load(Ordering::Acquire)
                 && (!output.output_closed.is_cancelled()
                     || output
@@ -1679,13 +1691,15 @@ impl UnifiedExecProcessManager {
     )]
     pub(super) async fn collect_output_until_deadline<const MAX_BYTES: usize>(
         output: &OutputHandles<MAX_BYTES>,
+        daemon_restart: Option<&CancellationToken>,
         mut pause_state: Option<watch::Receiver<bool>>,
         mut deadline: Instant,
-    ) -> HeadTailBuffer<MAX_BYTES> {
+    ) -> (HeadTailBuffer<MAX_BYTES>, bool) {
         enum StopReason {
             OutputClosed,
             Deadline,
             PostExitDeadline,
+            DaemonRestart,
         }
 
         let OutputHandles {
@@ -1710,8 +1724,13 @@ impl UnifiedExecProcessManager {
             let notified = output_notify.notified();
             let closed = output_closed.is_cancelled();
             let drained_output = std::mem::take(&mut output_buffer.lock().await.pending);
+            let exit_signal_received = cancellation_token.is_cancelled();
+            if !exit_signal_received && daemon_restart.is_some_and(CancellationToken::is_cancelled)
+            {
+                collected.push_buffer(drained_output);
+                break StopReason::DaemonRestart;
+            }
             if drained_output.total_bytes() == 0 {
-                let exit_signal_received = cancellation_token.is_cancelled();
                 if exit_signal_received && closed {
                     break StopReason::OutputClosed;
                 }
@@ -1741,6 +1760,11 @@ impl UnifiedExecProcessManager {
                     _ = notified => {}
                     _ = cancellation_token.cancelled() => {}
                     _ = tokio::time::sleep(remaining) => break StopReason::Deadline,
+                    () = async {
+                        if let Some(restart) = daemon_restart {
+                            restart.cancelled().await;
+                        }
+                    }, if daemon_restart.is_some() => {}
                     _ = Self::wait_for_pause_change(pause_state.as_ref()) => {}
                 }
                 continue;
@@ -1760,12 +1784,13 @@ impl UnifiedExecProcessManager {
                 StopReason::OutputClosed => "output_closed",
                 StopReason::Deadline => "deadline",
                 StopReason::PostExitDeadline => "post_exit_deadline",
+                StopReason::DaemonRestart => "daemon_restart",
             },
         );
         span.record("exit_signaled", cancellation_token.is_cancelled());
         span.record("output_closed", output_closed.is_cancelled());
         span.record("outcome", "completed");
-        collected
+        (collected, matches!(stop_reason, StopReason::DaemonRestart))
     }
 
     pub(super) async fn collect_one_shot_output(
@@ -1804,8 +1829,14 @@ impl UnifiedExecProcessManager {
                 process.fail_and_terminate(err.to_string());
             }
         }
-        Self::collect_output_until_deadline(process.output_handles(), delivery, drain_deadline)
-            .await
+        Self::collect_output_until_deadline(
+            process.output_handles(),
+            /*daemon_restart*/ None,
+            delivery,
+            drain_deadline,
+        )
+        .await
+        .0
     }
 
     async fn wait_while_paused(receiver: &mut watch::Receiver<bool>) -> Duration {
@@ -2002,6 +2033,7 @@ impl UnifiedExecProcessManager {
 enum OutputRetention {
     UntilExit,
     UntilCollected,
+    AfterRestartYield,
 }
 
 enum ProcessStatus {
