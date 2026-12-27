@@ -9346,7 +9346,7 @@ function renderCatalog(calendarChanged = false) {
         key: thread.id,
         version: [
           state.catalogAccount,
-          thread.isPinned,
+          Boolean(thread.isPinned),
           client.pinTarget(thread.id),
           draft,
           filter === "drafts",
