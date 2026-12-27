@@ -857,6 +857,15 @@ fn run_update_action(
     action: UpdateAction,
     cli_executable: Option<&std::path::Path>,
 ) -> anyhow::Result<()> {
+    if action == UpdateAction::Ccx {
+        let executable =
+            cli_executable.ok_or_else(|| anyhow::anyhow!("Cannot locate the launching CCX CLI"))?;
+        let status = std::process::Command::new(executable)
+            .arg("update")
+            .status()?;
+        anyhow::ensure!(status.success(), "CCX update failed ({status})");
+        return Ok(());
+    }
     if let UpdateAction::Daemon(source) = action {
         let executable = cli_executable
             .ok_or_else(|| anyhow::anyhow!("Cannot locate the launching Codex CLI"))?;

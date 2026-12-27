@@ -37,3 +37,19 @@ fn daemon_handoff_uses_selected_executable_and_propagates_failure() -> anyhow::R
     assert!(error.to_string().contains("Daemon update failed"));
     Ok(())
 }
+
+#[test]
+fn terminal_update_uses_the_launching_ccx_executable() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let exe = dir.path().join("ccx launcher");
+    codex_utils_cargo_bin::write_executable(
+        &exe,
+        "#!/bin/sh\nprintf '%s\\n' \"$@\" > \"$0.args\"\n",
+    )?;
+    run_update_action(UpdateAction::Ccx, Some(&exe))?;
+    assert_eq!(
+        std::fs::read_to_string(dir.path().join("ccx launcher.args"))?,
+        "update\n"
+    );
+    Ok(())
+}
