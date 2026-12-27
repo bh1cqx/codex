@@ -4,7 +4,6 @@ const { fixture, origin } = require("./row-actions.browser.cjs");
 
 const id = "00000000-0000-4000-8000-000000000087";
 const wide = Array.from({ length: 60 }, (_, i) => `Station ${i + 1}`);
-const narrow = ["Port", "Units"];
 const line = (cells) => `| ${cells.join(" | ")} |`;
 const table = (headers, values) =>
   [line(headers), line(headers.map(() => "---")), line(values)].join("\n");
@@ -15,7 +14,15 @@ const surrounded = (content, name) => [
 ].join("\n\n");
 const wideTable = surrounded(table(wide, wide.map((_, i) =>
   i === 0 ? "[Port guide](https://example.test/port)" : String(100 + i))), "stations");
-const smallTable = surrounded(table(narrow, ["A", "12"]), "ports");
+const smallTable = surrounded([
+  "Port | Units",
+  ":--- | ---:",
+  "| A | 12",
+  "|| blank |",
+  "B ||",
+  "code | `a|b`",
+  "| escaped | a\\|b |",
+].join("\n"), "ports");
 const markdown = wideTable + "\n\n" + smallTable;
 
 async function focusIs(locator) {
@@ -33,6 +40,10 @@ async function checkKeys(page, body) {
   assert.equal(await region.getByRole("columnheader").count(), wide.length);
   assert.equal(await region.getByRole("cell").count(), wide.length);
   assert.equal(await fit.getAttribute("tabindex"), null);
+  assert.deepEqual(await fit.locator("tbody tr").evaluateAll(rows =>
+    rows.map(row => [...row.cells].map(cell => cell.textContent))), [
+    ["A", "12"], ["", "blank"], ["B", ""], ["code", "a|b"], ["escaped", "a|b"],
+  ]);
 
   await before.focus();
   await page.keyboard.press("Tab");
