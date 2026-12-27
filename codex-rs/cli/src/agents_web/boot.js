@@ -117,7 +117,7 @@ const ccxBoot = (() => {
     previewEvents?.abort();
     previewEvents = refreshCatalog = undefined;
   }
-  function watchOpening(show, hide) {
+  function watchOpening(readyId, show, hide) {
     previewEvents = new AbortController();
     const { signal } = previewEvents;
     function update() {
@@ -125,9 +125,16 @@ const ccxBoot = (() => {
       if (document.hidden) hide();
       else show();
     }
-    // The parser can reach interactive before the module finishes downloading.
-    if (document.readyState === "loading")
-      document.addEventListener("readystatechange", update, { once: true, signal });
+    if (document.readyState === "loading" && !document.getElementById(readyId)) {
+      const observer = new MutationObserver(() => {
+        if (document.getElementById(readyId)) {
+          observer.disconnect();
+          update();
+        }
+      });
+      observer.observe(document.documentElement, { childList: true, subtree: true });
+      signal.addEventListener("abort", () => observer.disconnect(), { once: true });
+    }
     document.addEventListener("visibilitychange", update, { signal });
     window.navigation.addEventListener("currententrychange", update, { signal });
     window.addEventListener("storage", update, { signal });
@@ -136,7 +143,7 @@ const ccxBoot = (() => {
     return update;
   }
   function watchPreview(message) {
-    watchOpening(() => {
+    watchOpening("opening-message", () => {
       if (previewShown) return;
       const preview = document.getElementById("opening-message");
       if (!preview) return;
@@ -295,7 +302,7 @@ const ccxBoot = (() => {
       if (window.navigation.activation?.navigationType === "replace" &&
           sessionStorage.getItem("codex-web-catalog-view")) return;
     } catch {}
-    const refresh = watchOpening(() => {
+    const refresh = watchOpening("session-list", () => {
       const list = document.getElementById("session-list");
       if (!list || (list.childElementCount && !list.hasAttribute("data-boot-rows"))) return;
       if (document.getElementById("query").value || document.getElementById("grouping").value !== "recent")

@@ -340,9 +340,70 @@ async function adoptPushedPages(browser, { early, click, press, losePins, change
   }
 }
 
+async function verifyStreamedCatalog(browser) {
+  const html = await require("node:fs/promises").readFile(
+    require("node:path").join(__dirname, "../../src/agents_web/index.html"), "utf8",
+  );
+  const split = html.indexOf('<div class="catalog-jump-slot">');
+  assert(split > html.indexOf('id="session-list"'));
+  const list = html.indexOf('id="session-list"');
+  const status = html.indexOf('id="list-empty"');
+  const first = html.lastIndexOf("<", Math.min(list, status));
+  let documentResponse, listChunk;
+  const server = require("node:http").createServer((_req, response) => {
+    documentResponse = response;
+    response.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
+    response.write(html.slice(0, first));
+    listChunk = () => response.write(html.slice(first, split));
+  });
+  await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
+  const base = "http://127.0.0.1:" + server.address().port;
+  const page = await browser.newPage();
+  const errors = [];
+  page.on("pageerror", error => errors.push(error.message));
+  try {
+    let catalogReply;
+    const sent = new Promise(resolve => { catalogReply = resolve; });
+    await fixture(ids, ({ peer, id, method, params }) => {
+      if (method === "initialize") {
+        peer.send(JSON.stringify({ id, result: { userAgent: "codex/0.181.0", webCatalogBoot: true } }));
+      } else if (method === "thread/list" && params.sourceKinds.includes("interactive")) {
+        const data = params.sectionId ? [] : [{
+          id: ids[0], name: "Streaming notes", source: "cli", status: { type: "idle" }, cwd: "/work",
+        }];
+        peer.send(JSON.stringify({ id, result: { ...empty, data } }));
+        if (data.length) catalogReply();
+      } else return false;
+      return true;
+    }, base)(page);
+    await page.route(base + "/", route => route.continue());
+    await page.goto(base + "/#token=fixture", { waitUntil: "commit" });
+    await sent;
+    await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+    listChunk();
+    const early = page.locator("#session-list[data-boot-rows] .session-row");
+    await expect(early).toHaveText("Streaming notes");
+    assert.equal(await page.evaluate(() => document.readyState), "loading");
+    await expect(page.locator("#list-empty")).toBeAttached();
+    await expect(page.locator("#list-empty")).toBeHidden();
+    await early.focus();
+    documentResponse.end(html.slice(split));
+    const full = page.locator("#session-list:not([data-boot-rows]) .session-row");
+    await expect(full).toBeFocused();
+    await expect(full).toContainText("Streaming notes");
+    assert.deepEqual(errors, []);
+  } finally {
+    documentResponse?.end();
+    await page.close();
+    server.closeAllConnections();
+    await new Promise(resolve => server.close(resolve));
+  }
+}
+
 (async () => {
   const browser = await (process.argv.includes("--webkit") ? webkit : chromium).launch();
   try {
+    await verifyStreamedCatalog(browser);
     for (const mode of ["press handoff", "space handoff", "focus", "account", "activate", "combined", "slow module", "unavailable", "legacy", "back before opening", "logout before opening", "long", "fallback"]) await verify(browser, mode);
     if (browser.browserType().name() === "chromium") await verify(browser, "touch handoff");
     for (const early of [true, false]) {
