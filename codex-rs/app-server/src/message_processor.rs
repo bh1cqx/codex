@@ -899,15 +899,7 @@ impl MessageProcessor {
     }
 
     pub(crate) async fn legacy_drain_queue_ids(&self) -> Vec<(String, bool)> {
-        let mut threads = Vec::new();
-        for id in self.thread_processor.queued_drain_threads().await {
-            let shared = self
-                .thread_processor
-                .can_recover_queued_thread(id, /*shared_only*/ true)
-                .await;
-            threads.push((id.to_string(), shared));
-        }
-        threads
+        self.thread_processor.legacy_drain_queue_ids().await
     }
 
     pub(crate) fn reserve_daemon_turns(
@@ -949,10 +941,7 @@ impl MessageProcessor {
                     let owner_checked = snapshot.owner_checked.contains(&thread_id);
                     if (!marked && !snapshot.loaded.contains(&thread_id) && !owner_checked)
                         || ((marked || owner_checked)
-                            && !self
-                                .thread_processor
-                                .can_recover_queued_thread(id, /*shared_only*/ false)
-                                .await)
+                            && !self.thread_processor.can_recover_queued_thread(id).await)
                     {
                         return;
                     }

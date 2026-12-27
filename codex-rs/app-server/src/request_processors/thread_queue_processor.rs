@@ -133,10 +133,7 @@ impl ThreadQueueRequestProcessor {
                     "cannot queue to an unloaded thread on this store during restart",
                 ));
             }
-            if !drain
-                .can_recover_queued_thread(thread_id, /*shared_only*/ false)
-                .await
-            {
+            if !drain.can_recover_queued_thread(thread_id).await {
                 return Err(invalid_request(
                     "cannot queue to this saved thread during restart",
                 ));
