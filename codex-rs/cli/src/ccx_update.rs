@@ -42,15 +42,14 @@ pub(super) async fn run() -> Result<()> {
     let updated = crate::cargo_update::update(&root)?;
     println!("CCX CLI is up to date at {}.", updated.display());
 
-    let status = updater_command(&updated)
-        .args(["app-server", "daemon", "update", "--from-cli", "--if-ccx", "--yes"])
-        .current_dir(updated.parent().context("updated CLI has no install directory")?)
-        .status()
-        .context("The CLI update succeeded, but the updated executable could not check the local CCX daemon.")?;
-    anyhow::ensure!(
-        status.success(),
-        "The CLI update succeeded. Run `ccx update` again to retry the CCX daemon update ({status})."
-    );
+    if let Some(output) = codex_app_server_daemon::update_ccx_daemon(&updated)
+        .await
+        .context(
+            "The CLI update succeeded. Run `ccx update` again to retry the CCX daemon update.",
+        )?
+    {
+        println!("{}", output.message);
+    }
     Ok(())
 }
 
