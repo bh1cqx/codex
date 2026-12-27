@@ -12665,7 +12665,7 @@ export function createAgentClient({
     bootResume = bootOpening = null;
     daemonDrainSupported = false;
     const drain = state.daemonDrain;
-    state.daemonDrain = drain?.force ? {
+    state.daemonDrain = drain ? {
       id: drain.id, canForce: false,
       force: drain.force === "sending" ? "unconfirmed" : drain.force,
     } : null;
