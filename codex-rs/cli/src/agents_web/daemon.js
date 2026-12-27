@@ -6678,6 +6678,7 @@ export function createAgentClient({
       catalogCreationOrder = order;
       visible = THREAD_PAGE;
       storedPages = new Map();
+      discardInitialCatalogPages(listing);
       listing = null;
       replaceCatalogRows(orderRows([...state.threads]));
     }
@@ -7326,6 +7327,17 @@ export function createAgentClient({
     return ids;
   }
 
+  function discardInitialCatalogPages(batch) {
+    const page = batch?.initialRows;
+    if (!page || state.catalogStatus !== "loading") return false;
+    // A session created in this tab can arrive before the initial catalog finishes.
+    const retained = state.threads === page
+      ? batch.previous
+      : state.threads.filter(row => batch.created.has(row.id) || !catalogRow(row.id, page));
+    replaceCatalogRows(retained);
+    return true;
+  }
+
   function refresh(recentOnly = false) {
     if (filePreviewOnly || singleThreadId || state.connection !== "connected")
       return Promise.resolve();
@@ -7362,11 +7374,11 @@ export function createAgentClient({
     listing = batch;
     const currentListing = () => listing === batch && socket === peer && batch.account === catalogAccount;
     // Show confirmed roots as either first page arrives, until the complete batch takes over.
-    let firstPaint = state.threads;
     let firstPins = [], firstRecent = [];
     function showFirstPage(source, pinned) {
       if (!currentListing() || state.catalogStatus !== "loading" || batch.previous.length ||
-          batch.filterPage !== filterPage || batch.pinRevision !== pinRevision || state.threads !== firstPaint) return;
+          batch.filterPage !== filterPage || batch.pinRevision !== pinRevision ||
+          state.threads !== (batch.initialRows ?? batch.previous)) return;
       const page = new Map();
       for (const row of source) {
         if (!batch.archived.has(row.id) && activeOriginSession(row) && !row.parentThreadId && !row.source?.subAgent)
@@ -7376,10 +7388,10 @@ export function createAgentClient({
       if (pinned) firstPins = [...page.values()];
       else firstRecent = [...page.values()].sort(byCatalogOrder).slice(0, visible);
       const pins = new Set(firstPins.map(row => row.id));
-      firstPaint = [...firstPins, ...firstRecent.filter(row => !pins.has(row.id))];
-      replaceCatalogRows(firstPaint);
+      batch.initialRows = [...firstPins, ...firstRecent.filter(row => !pins.has(row.id))];
+      replaceCatalogRows(batch.initialRows);
       changed();
-      onInitialCatalogPages?.(firstPaint);
+      onInitialCatalogPages?.(batch.initialRows);
     }
     batch.promise = Promise.all([
       listCatalog(visible, reuseOlder).then(pages => {
@@ -7715,6 +7727,7 @@ export function createAgentClient({
       })
       .catch((error) => {
         if (!currentListing()) return;
+        discardInitialCatalogPages(batch);
         state.catalogStatus = "error";
         changed();
         throw error;
@@ -7726,8 +7739,10 @@ export function createAgentClient({
             (batch.pinRevision !== pinRevision ||
               batch.filterPage !== filterPage) &&
             socket === peer
-          )
+          ) {
+            if (discardInitialCatalogPages(batch)) changed();
             return refresh(true);
+          }
         }
       });
     bootCatalog = null;
@@ -12747,6 +12762,7 @@ export function createAgentClient({
     catalogMarks.clear();
     storedPages.clear();
     forgetPreviews();
+    discardInitialCatalogPages(listing);
     state.threads = state.threads.map((row) => ({
       ...row,
       readState: undefined,
