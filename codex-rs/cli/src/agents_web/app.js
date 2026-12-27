@@ -9608,7 +9608,12 @@ function renderCatalog(calendarChanged = false) {
       catalogFocusTarget(list, previous.keys(), focusedId, control);
     const updated = $(`session-entry-${focusedId}`);
     const target = getControl();
-    if (
+    if (!updated && !threads.length && state.catalogStatus !== "ready" &&
+        !state.selectedId && focused.matches(".session-row")) {
+      const account = state.catalogAccount, scope = catalogReturnScope(), navigation = catalogNavigation;
+      ccxBoot.holdCatalogFocus(focusedId, () => state.catalogAccount === account && !state.selectedId &&
+        catalogReturnScope() === scope && catalogNavigation === navigation);
+    } else if (
       (!updated || updated.hidden || (!menuTrigger && !focused.isConnected)) &&
       target !== document.activeElement
     )

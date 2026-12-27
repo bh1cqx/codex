@@ -206,6 +206,40 @@ async function verify(browser, mode) {
     await page.close();
   }
 }
+async function verifyReconnectFocus(browser, moveFocus) {
+  const page = await browser.newPage();
+  let firstSocket, reconnect;
+  const recent = {id: ids[0], name: "Recent session", source: "cli", cwd: "/work",
+    historyMode: "paginated", status: {type: "idle"}, updatedAt: 99};
+  try {
+    await fixture([], ({peer, id, method, params}) => {
+      const reply = result => peer.send(JSON.stringify({id, result}));
+      if (method === "initialize") {
+        const start = () => reply({userAgent: "codex/0.181.0"});
+        if (firstSocket) reconnect = start;
+        else { firstSocket = peer; start(); }
+      } else if (method === "thread/list" && params.sectionId) {
+        if (peer !== firstSocket) reply(empty);
+      } else if (method === "thread/list" && params.sortKey === "recency_at") {
+        reply({...empty, data: [recent]});
+      } else return false;
+      return true;
+    })(page);
+    await page.goto(origin + "/#token=fixture");
+    const row = page.locator(`#session-entry-${recent.id} .session-row`), query = page.locator("#query");
+    await row.focus();
+    await firstSocket.close({code: 1000});
+    await expect(row).toHaveCount(0);
+    if (moveFocus) await query.focus();
+    await expect.poll(() => Boolean(reconnect)).toBe(true);
+    reconnect();
+    await expect(row).toBeVisible();
+    await expect(moveFocus ? query : row).toBeFocused();
+  } finally {
+    await page.close();
+  }
+}
+
 async function adoptPushedPages(browser, { early, click, press, losePins, changeAccount, regular, legacy, holdFrame } = {}) {
   const page = await browser.newPage();
   const listing = [];
@@ -407,6 +441,7 @@ async function verifyStreamedCatalog(browser) {
   const browser = await (process.argv.includes("--webkit") ? webkit : chromium).launch();
   try {
     await verifyStreamedCatalog(browser);
+    for (const move of [false, true]) await verifyReconnectFocus(browser, move);
     for (const mode of ["press handoff", "space handoff", "focus", "account", "activate", "combined", "slow module", "unavailable", "legacy", "back before opening", "logout before opening", "long", "fallback"]) await verify(browser, mode);
     if (browser.browserType().name() === "chromium") await verify(browser, "touch handoff");
     for (const early of [true, false]) {

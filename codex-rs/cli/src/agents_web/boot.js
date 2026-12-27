@@ -258,7 +258,7 @@ const ccxBoot = (() => {
     const list = document.getElementById("session-list");
     if (!list?.hasAttribute("data-boot-rows")) return;
     const focused = list.contains(document.activeElement);
-    catalogFocus = restoreFocus && focused ? document.activeElement.dataset.threadId : null;
+    catalogFocus = restoreFocus && focused ? { id: document.activeElement.dataset.threadId } : null;
     list.replaceChildren();
     list.removeAttribute("data-boot-rows");
     document.getElementById("list-empty").hidden = false;
@@ -468,10 +468,10 @@ const ccxBoot = (() => {
     opening = catalog = resume = locating = undefined;
     canResume = false;
   }
-  function discard() {
+  function discard({ keepRetryFocus = false } = {}) {
     const peer = pending;
     hideCatalog();
-    catalogFocus = null;
+    if (!keepRetryFocus) catalogFocus = null;
     clearRowPress();
     stopBuffering();
     peer?.close();
@@ -500,10 +500,14 @@ const ccxBoot = (() => {
     handleCatalogPress(open) { openCatalogRow = open; },
     handshake, catalogLabel,
     finishPreview() { if (!pending && previewShown) clearPreview(); },
+    holdCatalogFocus(id, current) {
+      catalogFocus = { id, current };
+      document.getElementById("catalog-title").focus({ preventScroll: true });
+    },
     restoreCatalogFocus(ready) {
       if (!catalogFocus) return;
-      const button = document.querySelector(`#session-entry-${CSS.escape(catalogFocus)} .session-row`);
-      if (document.activeElement !== document.getElementById("catalog-title")) catalogFocus = null;
+      const button = document.querySelector(`#session-entry-${CSS.escape(catalogFocus.id)} .session-row`);
+      if (document.activeElement !== document.getElementById("catalog-title") || catalogFocus.current?.() === false) catalogFocus = null;
       else if (button || ready) {
         catalogFocus = null;
         button?.focus({ preventScroll: true });
@@ -520,7 +524,7 @@ const ccxBoot = (() => {
       const peer = pending;
       if (peer && peer.readyState < WebSocket.CLOSING && token === initialToken && sameVisit())
         return peer;
-      discard();
+      discard({ keepRetryFocus: !peer && token === initialToken && catalogFocus?.current?.() });
       return connect(token, route);
     },
   };
