@@ -28,7 +28,7 @@ function fits(key, value) {
   }
 }
 
-// Only the small ordered references are read when the catalog opens.
+// Snapshot reference strings in storage order. Decode each one when its thread needs it.
 export class TabAttachmentDrafts {
   #threads = new Map();
   #saved = new Set();
@@ -40,35 +40,46 @@ export class TabAttachmentDrafts {
       for (const key of Object.keys(sessionStorage)) {
         if (!key.startsWith(scope + prefix)) continue;
         try {
-          const refs = JSON.parse(sessionStorage.getItem(key));
-          if (
-            Array.isArray(refs) &&
-            refs.length &&
-            refs.every(
-              (ref) =>
-                typeof ref?.id === "string" &&
-                typeof ref.name === "string" &&
-                typeof ref.part?.type === "string" &&
-                ref.part.type !== "text",
-            )
-          )
-            this.#threads.set(key.slice(scope.length + prefix.length), { refs });
+          const raw = sessionStorage.getItem(key);
+          if (raw) this.#threads.set(key.slice(scope.length + prefix.length), raw);
         } catch {
-          // A damaged draft must not hide the others.
+          // One unavailable draft must not hide the others.
         }
       }
     } catch {
       // Some browsers disable storage but still allow composing in memory.
     }
   }
-  has(thread) {
-    return this.#threads.has(thread);
+  #draft(thread) {
+    const draft = this.#threads.get(thread);
+    if (typeof draft !== "string") return draft;
+    try {
+      const refs = JSON.parse(draft);
+      if (
+        Array.isArray(refs) && refs.length &&
+        refs.every(ref =>
+          typeof ref?.id === "string" && typeof ref.name === "string" &&
+          typeof ref.part?.type === "string" && ref.part.type !== "text",
+        )
+      ) {
+        const stored = { refs };
+        this.#threads.set(thread, stored);
+        return stored;
+      }
+    } catch {
+      // A damaged draft must not hide the others.
+    }
+    this.#threads.delete(thread);
   }
-  keys() {
-    return this.#threads.keys();
+  has(thread) {
+    return Boolean(this.#draft(thread));
+  }
+  *keys() {
+    for (const thread of this.#threads.keys())
+      if (this.has(thread)) yield thread;
   }
   names(thread) {
-    const draft = this.#threads.get(thread);
+    const draft = this.#draft(thread);
     return (draft?.refs ?? draft ?? empty).map((file) => file.name);
   }
   isVolatile(file) {
@@ -86,7 +97,7 @@ export class TabAttachmentDrafts {
     return !this.volatileFiles().next().done;
   }
   get(thread) {
-    const draft = this.#threads.get(thread);
+    const draft = this.#draft(thread);
     if (!draft?.refs) return draft ?? empty;
     const files = draft.refs.map(({ id, name, part, body }) => {
       if (body) {
