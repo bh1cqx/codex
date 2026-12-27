@@ -5721,6 +5721,17 @@ export function createAgentClient({
     return roots;
   }
 
+  function catalogChildIds(rows) {
+    const children = new Map();
+    for (const row of rows.values()) {
+      const parent = spawnedSessionParent(row);
+      if (!parent) continue;
+      if (!children.has(parent)) children.set(parent, []);
+      children.get(parent).push(row.id);
+    }
+    return children;
+  }
+
   // Discover older children without making the first catalog page wait for every agent.
   async function discoverCatalogAgents(peer) {
     if (peer !== socket || !daemonVersionAtLeast(daemonVersion, 168) || state.connection !== "connected") return;
@@ -5733,7 +5744,8 @@ export function createAgentClient({
     const roots = scopedCatalogAgents ? catalogFamilyRoots() : null;
     if (same && sameCatalogIds(prior.roots, roots) && Date.now() < prior.expires) return;
     const scan = catalogAgents = { peer, account, roots, loading: true, expires: Infinity,
-      rows: same ? prior.rows : new Map(), removed: new Set(), patches: new Map() };
+      rows: same ? prior.rows : new Map(), children: same ? prior.children : null,
+      removed: new Set(), patches: new Map() };
     const current = () => catalogAgents === scan && socket === peer && catalogAccount === account;
     const rows = new Map();
     const ids = roots && [...roots];
@@ -5764,6 +5776,7 @@ export function createAgentClient({
       }
       const previous = scan.rows;
       scan.rows = rows;
+      scan.children = catalogChildIds(rows);
       // An unrelated agent discovered on an older host does not change this catalog view.
       const known = new Set(state.threads.map(row => row.id));
       const changedFamily = [...previous, ...rows].some(([id, row]) =>
@@ -5789,16 +5802,9 @@ export function createAgentClient({
   }
 
   async function includeCatalogFamilies(candidates, stored, listed, fresh, sideParents, peer, current) {
-    const index = catalogAgents?.peer === peer && catalogAgents.account === catalogAccount ? catalogAgents.rows : null;
-    const known = new Map(index);
-    for (const [id, row] of stored) known.set(id, row);
-    const families = new Map();
-    for (const row of known.values()) {
-      const parent = spawnedSessionParent(row);
-      if (!parent) continue;
-      if (!families.has(parent)) families.set(parent, []);
-      families.get(parent).push(row);
-    }
+    const index = catalogAgents?.peer === peer && catalogAgents.account === catalogAccount ? catalogAgents : null;
+    const indexedRows = index?.rows, indexedChildren = index?.children;
+    const storedChildren = catalogChildIds(stored);
     const attempted = new Set();
     let frontier = [...candidates.values()];
     function add(row, next) {
@@ -5811,10 +5817,15 @@ export function createAgentClient({
     while (frontier.length) {
       const next = [], missing = new Set();
       for (const row of frontier) {
-        for (const child of families.get(row.id) || []) add(child, next);
+        for (const id of indexedChildren?.get(row.id) || []) {
+          // A fresh listing can change the child's parent.
+          if (!stored.has(id)) add(indexedRows.get(id), next);
+        }
+        for (const id of storedChildren.get(row.id) || []) add(stored.get(id), next);
         const parent = spawnedSessionParent(row) || sideParents.get(row.id);
         if (!parent || candidates.has(parent) || attempted.has(parent)) continue;
-        if (known.has(parent)) add(known.get(parent), next);
+        const known = stored.get(parent) ?? indexedRows?.get(parent);
+        if (known) add(known, next);
         else if (acceptsListIds && daemonVersionAtLeast(daemonVersion, 168)) missing.add(parent);
         attempted.add(parent);
       }

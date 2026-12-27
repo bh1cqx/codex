@@ -466,6 +466,36 @@ test("catalog families query current roots, coalesce pagination and retain live 
   assert(reads.every(q => q.params.currentAccountOnly && Array.isArray(q.params.ancestorThreadId)));
 });
 
+test("a newer catalog page overrides an indexed agent's parent until that row leaves the page", async t => {
+  const roots = Array.from({length: 25}, (_, i) => projectRow(i + 1, 100 - i));
+  const child = (n, parent) => projectRow(n, 1, {
+    parentThreadId: parent.id, source: {subAgent: {thread_spawn: {parent_thread_id: parent.id}}},
+  });
+  const branch = child(40, roots[0]), leaf = child(41, branch);
+  const moved = child(40, projectRow(42));
+  let extra = [], scans = 0;
+  const {client} = await fixture(t, (peer, q) => {
+    if (q.method === "initialize") peer.respond(q, {userAgent: "codex/0.181.0"});
+    else if (q.method === "thread/list" && q.params.sourceKinds.includes("subAgentThreadSpawn")) {
+      scans++;
+      peer.respond(q, page([branch, leaf]));
+    } else if (q.method === "thread/list" && !q.params.sectionId && q.params.sortKey === "recency_at")
+      peer.respond(q, page([...roots, ...extra].slice(0, q.params.limit)));
+    else return;
+    return true;
+  }, {visiblePreviewIds: new Set()});
+  await until(() => client.catalogSessionById(leaf.id));
+  extra = [moved];
+  await client.refresh(true);
+  assert.equal(client.catalogSessionById(branch.id), null);
+  assert.equal(client.catalogSessionById(leaf.id), null);
+  extra = [];
+  await client.refresh(true);
+  assert.equal(client.catalogSessionById(branch.id).parentThreadId, roots[0].id);
+  assert.equal(client.catalogSessionById(leaf.id).parentThreadId, branch.id);
+  assert.equal(scans, 1);
+});
+
 test("a daemon that accepts only a single ancestor falls back once per connection", async t => {
   const root = projectRow(1), old = projectRow(2, 1, {
     parentThreadId: root.id, source: { subAgent: { thread_spawn: { parent_thread_id: root.id } } },
