@@ -71,6 +71,7 @@ function backend(acceptsSideInput = true, roster = []) {
     temps = new Set(),
     peers = new Set();
   const self = {
+    turns,
     savedIds,
     opened,
     sends,
@@ -860,6 +861,7 @@ async function sideOwnerBeforePaint(browser) {
   const page = await browser.newPage();
   try {
     const api = backend(true, [{id: sibling, name: "Other review"}]);
+    api.turns.set(sibling, [completed("second-turn", "Second side question", "Second side response")]);
     let resume, accept, reject;
     let requested = new Promise(resolve => { resume = resolve; });
     await page.addInitScript(() => {
@@ -916,6 +918,7 @@ async function sideOwnerBeforePaint(browser) {
     assert(!transition.old, "the destination displayed the previous side's history");
     assert(transition.interactive, "a confirmed side should accept a draft before its scheduled render");
     assert.equal(transition.draft,"");
+    await body(page,"Second side response");
     await send(page,"Send only to the second chat");
     await page.waitForFunction(() => !document.getElementById("message").value);
     await page.evaluate(() => {
