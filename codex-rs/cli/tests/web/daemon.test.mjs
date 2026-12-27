@@ -14760,6 +14760,33 @@ test("renaming a recent side chat retains sibling index entries and removes disp
   assert.equal(recent()[0].name, "Still listed");
 });
 
+test("streaming output leaves the saved side-chat roster untouched", async t => {
+  const fallback = sideResponses({ busySide: true });
+  const siblings = Array.from({ length: 64 }, (_, i) => ({ id: projectRow(2000 + i).id }));
+  const { client, peer } = await fixture(t, (p, q) => {
+    if (q.method !== "web/sideConversation/list") return fallback(p, q);
+    p.respond(q, { storage: "attached", chats: [...siblings, { id: sideChild }] });
+    return true;
+  });
+  await client.openThread(sideParent);
+  await client.listSideChats();
+  await client.openSideChat(sideChild);
+  let reads = 0;
+  for (const chat of client.state.sideChats) {
+    const id = chat.id;
+    Object.defineProperty(chat, "id", { get() { reads++; return id; } });
+  }
+  const params = { threadId: sideChild, turnId: "side work", itemId: "reply" };
+  peer.notify("item/started", { ...params, item: assistant("reply", "") });
+  for (let i = 0; i < 32; i++) peer.notify("item/agentMessage/delta", { ...params, delta: "x" });
+  assert.equal(client.state.turns.at(-1).items.at(-1).text, "x".repeat(32));
+  assert.equal(reads, 0);
+  peer.notify("thread/name/updated", { threadId: sideChild, threadName: "Revised" });
+  assert.equal(client.state.sideChats.at(-1).name, "Revised");
+  peer.notify("thread/archived", { threadId: siblings[0].id });
+  assert(!client.state.sideChats.some(chat => chat.id === siblings[0].id));
+});
+
 test("parent updates leave unrelated recent side links untouched", async t => {
   const owners = Array.from({ length: 25 }, (_, i) => projectRow(1000 + i));
   const children = new Map(owners.map((row, i) => [row.id, projectRow(2000 + i).id]));

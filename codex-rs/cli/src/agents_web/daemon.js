@@ -12034,7 +12034,6 @@ export function createAgentClient({
       }
       return;
     }
-    const side = state.sideChats.some((chat) => chat.id === id);
     const viewingSide = id === state.selectedId && id !== state.mainId;
     if (method === "thread/unarchived") {
       recentSideRequest?.removed.delete(id);
@@ -12046,7 +12045,7 @@ export function createAgentClient({
       sideProbe?.removed.delete(id);
       sideListRemovals?.delete(id);
     }
-    if ((side || viewingSide) && method === "thread/name/updated")
+    if (method === "thread/name/updated" && (viewingSide || state.sideChats.some(chat => chat.id === id)))
       state.sideChats = state.sideChats.map((chat) =>
         chat.id === id ? { ...chat, name: p.threadName ?? null } : chat,
       );
@@ -12065,10 +12064,10 @@ export function createAgentClient({
       if (archive) archive.confirmed = true;
       if (
         state.availableSideId === id ||
-        side ||
         viewingSide ||
         archive ||
-        sideOpen?.id === id
+        sideOpen?.id === id ||
+        state.sideChats.some(chat => chat.id === id)
       ) {
         removeSide(id, method.slice("thread/".length));
         return;
