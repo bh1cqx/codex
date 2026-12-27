@@ -1489,7 +1489,14 @@ impl ThreadManager {
     }
 
     pub async fn list_thread_ids(&self) -> Vec<ThreadId> {
-        self.state.list_thread_ids().await
+        self.state.map_visible_threads(|id, _| id).await
+    }
+
+    /// Snapshots visible runtimes so callers can inspect them outside the registry lock.
+    pub async fn list_loaded_threads(&self) -> Vec<(ThreadId, Arc<CodexThread>)> {
+        self.state
+            .map_visible_threads(|id, thread| (id, Arc::clone(thread)))
+            .await
     }
 
     /// Reserves a Guardian policy revision before a host loads thread startup configuration.
@@ -2364,14 +2371,16 @@ impl ThreadManagerState {
         self.agent_graph_store.clone()
     }
 
-    pub(crate) async fn list_thread_ids(&self) -> Vec<ThreadId> {
+    async fn map_visible_threads<T>(
+        &self,
+        map: impl Fn(ThreadId, &Arc<CodexThread>) -> T,
+    ) -> Vec<T> {
         self.threads
             .read()
             .await
             .iter()
-            .filter_map(|(thread_id, thread)| {
-                (!thread.session_source.is_internal()).then_some(*thread_id)
-            })
+            .filter(|(_, thread)| !thread.session_source.is_internal())
+            .map(|(thread_id, thread)| map(*thread_id, thread))
             .collect()
     }
 
