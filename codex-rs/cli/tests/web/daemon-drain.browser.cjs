@@ -20,7 +20,7 @@ async function check(browser, popout) {
   const side = named("86", "Side investigation");
   const foreign = named("87", "Other session");
   const catalog = [thread, working, approval, child];
-  let socket, connections = 0, current = {draining:false, drainId:null, canForce:false};
+  let socket, connections = 0, holdReconnect = false, current = {draining:false, drainId:null, canForce:false};
   if (popout) current = {draining:true, drainId:"first", canForce:true};
   const publish = () => socket.send(JSON.stringify({method:"web/daemon/drainState", params:current}));
   try {
@@ -54,7 +54,7 @@ async function check(browser, popout) {
         forces.push({params, reply, reject:message=>peer.send(JSON.stringify({id:request,error:{code:-32000,message}}))});
       } else return false;
       return true;
-    }, origin, method => { if (method === "initialized") publish(); })(page);
+    }, origin, method => { if (method === "initialized" && !holdReconnect) publish(); })(page);
     await page.goto(origin + (popout ? "/?view=session&thread=" + id : "/") + "#token=test");
     if (popout) await expect(page.locator("#message")).toBeEnabled();
     else await expect(page.locator(".session-row").first()).toBeVisible();
@@ -77,6 +77,16 @@ async function check(browser, popout) {
     await expect(button).toBeEnabled();
     await expect(status).toContainText("interrupts active work and can lose unsaved progress");
     await expect(progress).toBeHidden();
+    const resumed = connections + 1;
+    holdReconnect = true;
+    socket.close();
+    await expect(status).toHaveText("Connection lost during the daemon restart. Reconnecting…");
+    await expect(button).toBeHidden();
+    await expect.poll(() => connections).toBe(resumed);
+    holdReconnect = false;
+    publish();
+    await expect(button).toBeEnabled();
+    await expect(status).toContainText("interrupts active work");
     const start = new Date("2027-01-31T12:00:00Z");
     await page.clock.install({time:start});
     current = {...current, runningTurns:2, startedAt:start.getTime() / 1000};
@@ -220,7 +230,7 @@ async function check(browser, popout) {
     await expect(button).toBeDisabled();
     current = {draining:false, drainId:null, canForce:false};
     socket.close();
-    await expect.poll(() => connections).toBe(2);
+    await expect.poll(() => connections).toBe(resumed + 1);
     await expect(banner).toBeHidden();
     assert.equal(forces.length, 2);
     if (popout) await expect(page.locator("#message")).toHaveValue("Keep this draft");
