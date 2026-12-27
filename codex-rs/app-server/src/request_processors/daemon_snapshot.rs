@@ -15,7 +15,6 @@ use codex_thread_store::PersistContext;
 use codex_thread_store::ReadThreadParams;
 use codex_thread_store::StoredThread;
 use futures::StreamExt;
-use std::collections::HashSet;
 use tokio::sync::mpsc;
 use tracing::warn;
 
@@ -251,24 +250,35 @@ impl ThreadRequestProcessor {
     // Older successors can safely recover shared queues only.
     pub(crate) async fn legacy_drain_queue_ids(&self) -> Vec<(String, bool)> {
         let ids = self.queued_drain_threads().await;
-        let active = futures::stream::iter(ids.iter().copied())
-            .map(|id| self.active_queued_thread(id))
-            .buffer_unordered(MAX_CONCURRENT_DAEMON_RECOVERIES)
-            .filter_map(std::future::ready)
-            .collect()
-            .await;
-        let shared: HashSet<_> = LocalHistoryAccount {
+        let mut checked = Vec::with_capacity(ids.len());
+        let mut paths = Vec::new();
+        for id in ids {
+            if let Some(row) = self.active_queued_thread(id).await
+                && let Some(path) = row.rollout_path
+            {
+                paths.push((checked.len(), id, path));
+            }
+            checked.push((id.to_string(), false));
+        }
+
+        let page_ids: Vec<_> = paths.iter().map(|(_, id, _)| *id).collect();
+        let original_paths = Default::default();
+        let shared = LocalHistoryAccount {
             user_id: None,
             account_id: None,
+        };
+        for (index, id, path) in paths {
+            checked[index].1 = shared
+                .includes(
+                    &self.config.codex_home,
+                    id,
+                    Some(&path),
+                    &page_ids,
+                    &original_paths,
+                )
+                .await;
         }
-        .filter_threads(&self.config.codex_home, active)
-        .await
-        .into_iter()
-        .map(|row| row.thread_id)
-        .collect();
-        ids.into_iter()
-            .map(|id| (id.to_string(), shared.contains(&id)))
-            .collect()
+        checked
     }
 
     // Queue admission already checked direct input. Normal resume rechecks parent-owned agents.
