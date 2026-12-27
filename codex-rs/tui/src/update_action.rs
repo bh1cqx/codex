@@ -91,8 +91,19 @@ impl UpdateAction {
 }
 
 #[cfg(not(debug_assertions))]
+static UPDATE_AVAILABLE_FOR_INSTALL: std::sync::OnceLock<fn() -> bool> = std::sync::OnceLock::new();
+
+#[cfg(not(debug_assertions))]
+pub fn set_update_available_for_install(check: fn() -> bool) {
+    let _ = UPDATE_AVAILABLE_FOR_INSTALL.set(check);
+}
+
+#[cfg(not(debug_assertions))]
 pub fn get_update_action() -> Option<UpdateAction> {
-    Some(UpdateAction::Ccx)
+    UPDATE_AVAILABLE_FOR_INSTALL
+        .get()
+        .is_some_and(|check| check())
+        .then_some(UpdateAction::Ccx)
 }
 
 #[cfg(test)]

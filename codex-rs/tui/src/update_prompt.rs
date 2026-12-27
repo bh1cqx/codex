@@ -97,8 +97,7 @@ pub(crate) async fn run_update_prompt_if_needed(
         }
         Some(UpdateSelection::NotNow) | None => Ok(UpdatePromptOutcome::Continue),
         Some(UpdateSelection::DontRemind) => {
-            if let Err(err) =
-                updates::dismiss_version(&config.codex_home, screen.latest_version()).await
+            if let Err(err) = updates::dismiss_version(&config.codex_home, screen.latest_version())
             {
                 tracing::error!("Failed to persist update dismissal: {err}");
             }

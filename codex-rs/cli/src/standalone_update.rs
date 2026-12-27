@@ -14,19 +14,18 @@ use serde_json::Value;
 const FORK: &str = "https://github.com/bh1cqx/codex";
 const BRANCH: &str = "dev/browser-command-center";
 
-/// Build the complete fork package and swap the standalone installer's current selection.
-pub(super) async fn update(exe: &Path) -> Result<bool> {
+pub(super) fn selected_package(exe: &Path) -> Result<Option<(PathBuf, PathBuf, String)>> {
     let Some(layout) =
         InstallContext::from_exe(cfg!(target_os = "macos"), Some(exe), None).package_layout
     else {
-        return Ok(false);
+        return Ok(None);
     };
     let root = codex_core::config::find_codex_home()?
         .as_path()
         .join("packages/standalone");
     let release = layout.package_dir.as_path();
     if release.parent() != root.join("releases").canonicalize().ok().as_deref() {
-        return Ok(false);
+        return Ok(None);
     }
     let entry = format!("bin/codex{}", env::consts::EXE_SUFFIX);
     let metadata: Value = serde_json::from_slice(&fs::read(release.join("codex-package.json"))?)?;
@@ -40,7 +39,19 @@ pub(super) async fn update(exe: &Path) -> Result<bool> {
     );
     let target = metadata["target"]
         .as_str()
-        .context("missing package build target")?;
+        .context("missing package build target")?
+        .to_owned();
+    Ok(Some((root, release.to_path_buf(), target)))
+}
+
+/// Build the complete fork package and swap the standalone installer's current selection.
+pub(super) async fn update(exe: &Path) -> Result<bool> {
+    let Some((root, release, target)) = selected_package(exe)? else {
+        return Ok(false);
+    };
+    let entry = format!("bin/codex{}", env::consts::EXE_SUFFIX);
+    let release = release.as_path();
+    let target = target.as_str();
     let path = env::var_os("PATH").context("PATH is missing")?;
     let path = env::join_paths(env::split_paths(&path).filter(|dir| dir.is_absolute()))?;
     let git = program(&path, "git")?;
