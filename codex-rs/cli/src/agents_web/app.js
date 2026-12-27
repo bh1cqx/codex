@@ -8577,6 +8577,35 @@ function settlePreviewReadingRow(anchor) {
   });
 }
 
+$("session-list").addEventListener("pointerdown", (event) => {
+  if (!event.isTrusted || event.pointerType !== "mouse" || event.button !== 0 || event.altKey ||
+      event.ctrlKey || event.metaKey || event.shiftKey || sessionSelection.mode) return;
+  const row = event.target.closest?.(".session-row[data-thread-id]");
+  if (!row || row !== document.activeElement) return;
+  const watch = new AbortController();
+  const options = { capture: true, signal: watch.signal };
+  const cancel = () => watch.abort();
+  for (const type of ["pointerdown", "pointercancel", "dragstart", "keydown", "wheel", "blur"])
+    window.addEventListener(type, cancel, options);
+  window.addEventListener("pointermove", move => {
+    if (move.pointerId === event.pointerId && (move.clientX !== event.clientX || move.clientY !== event.clientY)) cancel();
+  }, options);
+  let released = false;
+  window.addEventListener("pointerup", up => {
+    released = up.pointerId === event.pointerId && up.button === 0 && up.clientX === event.clientX && up.clientY === event.clientY;
+  }, options);
+  const list = event.currentTarget;
+  window.addEventListener("click", click => {
+    cancel();
+    // A stationary click can land on the list background as skipped rows acquire their height.
+    if (!released || !click.isTrusted || click.defaultPrevented || !click.detail || click.button !== 0 ||
+        click.ctrlKey || click.metaKey || click.altKey || click.shiftKey ||
+        (click.target !== list && click.target !== list.parentElement) || row !== document.activeElement ||
+        !list.contains(row)) return;
+    click.stopPropagation();
+    row.dispatchEvent(new MouseEvent("click", click));
+  }, options);
+});
 $("session-list").addEventListener("focusin", (event) => {
   client.setFocusedPreview(
     event.target.closest(".session-row")?.dataset.threadId,
