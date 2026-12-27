@@ -222,6 +222,10 @@ async fn check_drain_queue_recovery(malformed_snapshot: bool) -> Result<()> {
     let mut client = connect_daemon_client(&socket, caps()).await?;
     let target = start_thread(&mut client, 2, json!({})).await?.thread.id;
     let ordinary = start_thread(&mut client, 3, json!({})).await?.thread.id;
+    let missing = start_thread(&mut client, 4, json!({})).await?.thread;
+    let alias = start_thread(&mut client, 5, json!({"historyMode":"legacy"}))
+        .await?
+        .thread;
     request_shutdown(&first, &socket).await?;
     wait_success(&mut first).await?;
     drop(client);
@@ -273,6 +277,23 @@ async fn check_drain_queue_recovery(malformed_snapshot: bool) -> Result<()> {
     let mut transient = add(&ordinary);
     transient["clientUserMessageId"] = json!("cancel-after-handoff");
     let transient = request(&mut client, 8, "thread/queue/add", transient).await?;
+    request(&mut client, 9, "thread/queue/add", add(&missing.id)).await?;
+    request(&mut client, 10, "thread/queue/add", add(&alias.id)).await?;
+    // A legacy filename can outlive its index row and disagree with the header inside it.
+    let sqlite = codex_state::SqliteConfig::new_for_testing(home.path().abs());
+    let pool = sqlite.open_read_write_pool(&sqlite.state_db_path()).await?;
+    sqlx::query("DELETE FROM threads WHERE id = ?")
+        .bind(&alias.id)
+        .execute(&pool)
+        .await?;
+    pool.close().await;
+    let alias_path = alias.path.as_ref().context("legacy thread path")?;
+    let contents = std::fs::read_to_string(alias_path)?;
+    let (header, tail) = contents.split_once('\n').context("session header")?;
+    let mut header: serde_json::Value = serde_json::from_str(header)?;
+    header["payload"]["id"] = json!(missing.id);
+    std::fs::write(alias_path, format!("{header}\n{tail}"))?;
+    std::fs::remove_file(missing.path.as_ref().context("saved thread path")?)?;
     drop(client);
     finish_guard.send(()).expect("guard response");
     wait_success(&mut draining).await?;
@@ -286,6 +307,8 @@ async fn check_drain_queue_recovery(malformed_snapshot: bool) -> Result<()> {
     let legacy: std::collections::BTreeSet<String> =
         serde_json::from_slice(&std::fs::read(&snapshot)?)?;
     assert!(legacy.contains(&target));
+    assert!(!legacy.contains(&missing.id));
+    assert!(!legacy.contains(&alias.id));
     let db = codex_state::StateRuntime::init(
         codex_state::SqliteConfig::new_for_testing(home.path().abs()),
         "mock_provider".into(),
