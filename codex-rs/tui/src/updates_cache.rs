@@ -8,13 +8,15 @@ use std::path::PathBuf;
 #[derive(Serialize, Deserialize, Debug, Clone)]
 pub(crate) struct VersionInfo {
     pub(crate) latest_version: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) checked_commit: Option<String>,
     // ISO-8601 timestamp (RFC3339)
     pub(crate) last_checked_at: DateTime<Utc>,
     #[serde(default)]
     pub(crate) dismissed_version: Option<String>,
 }
 
-const VERSION_FILENAME: &str = "version.json";
+const VERSION_FILENAME: &str = "ccx-version.json";
 
 pub(crate) fn version_filepath(codex_home: &Path) -> PathBuf {
     codex_home.join(VERSION_FILENAME)
@@ -33,6 +35,7 @@ pub(crate) async fn dismiss_version(codex_home: &Path, version: &str) -> anyhow:
         Ok(info) => info,
         Err(_) => VersionInfo {
             latest_version: version.to_string(),
+            checked_commit: None,
             last_checked_at: DateTime::<Utc>::UNIX_EPOCH,
             dismissed_version: None,
         },

@@ -28,31 +28,55 @@ pub fn get_upgrade_version(
     config: &LocalSettings,
     policy: &codex_http_client::NetworkPolicy,
 ) -> Option<String> {
-    if !config.check_for_update_on_startup || is_source_build_version(CODEX_CLI_VERSION) {
+    if !config.check_for_update_on_startup {
         return None;
     }
 
     let action = update_action::get_update_action();
+    let build = codex_build_info::BuildInfo::get();
+    let current = build.build_commit();
+    if action == Some(UpdateAction::Ccx) {
+        if current.len() != 40 || !current.bytes().all(|ch| ch.is_ascii_hexdigit()) {
+            return None;
+        }
+    } else if is_source_build_version(CODEX_CLI_VERSION) {
+        return None;
+    }
     let version_file = version_filepath(&config.codex_home);
     let info = read_version_info(&version_file).ok();
 
+    let checked_commit = (action == Some(UpdateAction::Ccx)).then_some(current);
     if match &info {
         None => true,
-        Some(info) => info.last_checked_at < Utc::now() - Duration::hours(20),
+        Some(info) => {
+            info.checked_commit.as_deref() != checked_commit
+                || info.last_checked_at < Utc::now() - Duration::hours(20)
+        }
     } {
         // Refresh the cached latest version in the background so TUI startup
         // isn’t blocked by a network call. The UI reads the previously cached
         // value (if any) for this run; the next run shows the banner if needed.
         let http_client_factory = config.http_client_factory(policy);
+        let checked_commit = checked_commit.map(str::to_owned);
         tokio::spawn(async move {
-            check_for_update(&version_file, action, http_client_factory)
+            check_for_update(&version_file, action, checked_commit, http_client_factory)
                 .await
                 .inspect_err(|e| tracing::error!("Failed to update version: {e}"))
         });
     }
 
     info.and_then(|info| {
-        if is_newer(&info.latest_version, CODEX_CLI_VERSION).unwrap_or(false) {
+        let available = if action == Some(UpdateAction::Ccx) {
+            info.latest_version.len() == 40
+                && info.latest_version.bytes().all(|ch| ch.is_ascii_hexdigit())
+                && info.latest_version != current
+                && info.checked_commit.as_deref() == checked_commit
+        } else {
+            is_newer(&info.latest_version, CODEX_CLI_VERSION).unwrap_or(false)
+        };
+        if available && action == Some(UpdateAction::Ccx) {
+            Some(format!("CCX {}", &info.latest_version[..12]))
+        } else if available {
             Some(info.latest_version)
         } else {
             None
@@ -77,6 +101,7 @@ struct HomebrewCaskInfo {
 async fn check_for_update(
     version_file: &Path,
     action: Option<UpdateAction>,
+    checked_commit: Option<String>,
     http_client_factory: HttpClientFactory,
 ) -> anyhow::Result<()> {
     let client_pool = RouteAwareClientPool::with_chatgpt_cloudflare_cookies(
@@ -85,6 +110,20 @@ async fn check_for_update(
     )
     .with_legacy_custom_ca_fallback();
     let latest_version = match action {
+        Some(UpdateAction::Ccx) => {
+            #[derive(Deserialize)]
+            struct Commit {
+                sha: String,
+            }
+            let head = client_pool
+                .get("https://api.github.com/repos/bh1cqx/codex/commits/dev%2Fbrowser-command-center")
+                .headers(default_headers()).send().await?.error_for_status()?.json::<Commit>().await?;
+            anyhow::ensure!(
+                head.sha.len() == 40 && head.sha.bytes().all(|ch| ch.is_ascii_hexdigit()),
+                "invalid CCX commit"
+            );
+            head.sha
+        }
         Some(UpdateAction::Daemon(_)) => return Ok(()),
         Some(UpdateAction::BrewUpgrade) => {
             let HomebrewCaskInfo { version } = client_pool
@@ -122,6 +161,7 @@ async fn check_for_update(
     let prev_info = read_version_info(version_file).ok();
     let info = VersionInfo {
         latest_version,
+        checked_commit,
         last_checked_at: Utc::now(),
         dismissed_version: prev_info.and_then(|p| p.dismissed_version),
     };

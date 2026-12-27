@@ -57,7 +57,11 @@ impl HistoryCell for UpdateAvailableHistoryCell {
             update_instruction,
             "",
             "See full release notes:",
-            "https://github.com/openai/codex/releases/latest"
+            self.update_action
+                .map_or(
+                    "https://github.com/openai/codex/releases/latest",
+                    UpdateAction::release_notes_url
+                )
                 .fg(accent_color())
                 .underlined(),
         ];
@@ -82,7 +86,10 @@ impl HistoryCell for UpdateAvailableHistoryCell {
             Line::from(update_instruction),
             Line::from(""),
             Line::from("See full release notes:"),
-            Line::from("https://github.com/openai/codex/releases/latest"),
+            Line::from(self.update_action.map_or(
+                "https://github.com/openai/codex/releases/latest",
+                UpdateAction::release_notes_url,
+            )),
         ]
     }
 
