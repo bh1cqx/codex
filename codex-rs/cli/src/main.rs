@@ -52,6 +52,8 @@ mod agents_web;
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 mod app_cmd;
 mod app_server_proxy;
+mod cargo_update;
+mod ccx_update;
 mod config_override_args;
 mod daemon_install;
 mod daemon_telemetry;
@@ -189,10 +191,9 @@ enum Subcommand {
     /// Generate shell completion scripts.
     Completion(CompletionCommand),
 
-    /// Update Codex to the latest version.
+    /// Update this CCX installation from the fork.
     ///
-    /// If automatic updates are enabled, this also updates the managed background
-    /// server. Restarting the server may interrupt active or queued work.
+    /// A running local CCX daemon restarts with the updated CLI.
     Update,
 
     /// Diagnose local Codex installation, config, auth, and runtime health.
@@ -937,73 +938,6 @@ fn resolve_windows_update_command_from_path(
         .ok_or_else(|| anyhow::anyhow!("could not find update command `{command}` on PATH"))
 }
 
-async fn run_update_command(root_config_overrides: &CliConfigOverrides) -> anyhow::Result<()> {
-    #[cfg(debug_assertions)]
-    {
-        let _ = root_config_overrides;
-        anyhow::bail!(
-            "`codex update` is not available in debug builds. Install a release build of Codex to use this command."
-        );
-    }
-
-    #[cfg(not(debug_assertions))]
-    {
-        let Some(action) = codex_tui::get_update_action() else {
-            anyhow::bail!(
-                "Could not detect the Codex installation method. Please update manually: https://developers.openai.com/codex/cli/"
-            );
-        };
-        update_cli_and_daemon(action, root_config_overrides).await
-    }
-}
-
-#[cfg(any(not(debug_assertions), all(test, unix)))]
-async fn update_cli_and_daemon(
-    action: UpdateAction,
-    root_config_overrides: &CliConfigOverrides,
-) -> anyhow::Result<()> {
-    use anyhow::Context;
-
-    // A replacement server would inherit this invocation's executor and credentials.
-    let pending = if codex_login::is_workload_identity_selected() {
-        eprintln!(
-            "Skipping the background server update because this shell uses workload identity."
-        );
-        Ok(None)
-    } else if codex_login::read_codex_access_token_from_env().is_some() {
-        eprintln!("Skipping the background server update because CODEX_ACCESS_TOKEN is set.");
-        Ok(None)
-    } else if std::env::var_os(codex_exec_server::CODEX_EXEC_SERVER_URL_ENV_VAR).is_some() {
-        eprintln!("Skipping the background server update because CODEX_EXEC_SERVER_URL is set.");
-        Ok(None)
-    } else {
-        // A standalone CLI update can replace a legacy daemon's pin marker.
-        codex_app_server_daemon::CliUpdate::pending().await
-    };
-    run_update_action(action, /*cli_executable*/ None)?;
-    async {
-        let Some(update) = pending? else {
-            return Ok::<_, anyhow::Error>(());
-        };
-        eprintln!("Updating the background server...");
-        let cli_overrides = root_config_overrides
-            .parse_overrides()
-            .map_err(anyhow::Error::msg)?;
-        let config = ConfigBuilder::default()
-            .without_project_context()
-            .cli_overrides(cli_overrides)
-            .build()
-            .await?;
-        let factory = updater_http_client_factory(Ok(config))?;
-        if let Some(output) = update.run(factory).await? {
-            println!("{}", output.message);
-        }
-        Ok(())
-    }
-    .await
-    .context("CLI update succeeded, but the background server update failed. Run `codex app-server daemon update` or use `/daemon` in Codex to retry. If the server failed to restart, run `codex app-server daemon start`.")
-}
-
 fn run_execpolicycheck(cmd: ExecPolicyCheckCommand) -> anyhow::Result<()> {
     cmd.run()
 }
@@ -1133,6 +1067,20 @@ fn stage_str(stage: Stage) -> &'static str {
 
 fn main() -> anyhow::Result<()> {
     codex_build_info::initialize!();
+    if std::env::args_os()
+        .skip(1)
+        .eq([std::ffi::OsStr::new("--ccx-build-info")])
+    {
+        println!(
+            "{}",
+            serde_json::json!({
+                "distribution": "ccx",
+                "repository": "https://github.com/bh1cqx/codex",
+                "commit": codex_build_info::BuildInfo::get().build_commit(),
+            })
+        );
+        return Ok(());
+    }
     // arg0_dispatch strips the credential before any helpers or threads start.
     let resume_token = std::env::var(codex_arg0::TERMINAL_RESUME_TOKEN_ENV).ok();
     let remote_control_disabled = codex_app_server::take_remote_control_disabled_env();
@@ -2025,7 +1973,7 @@ async fn dispatch_cli(
                 root_remote_auth_token_env.as_deref(),
                 "update",
             )?;
-            run_update_command(&root_config_overrides).await?;
+            ccx_update::run()?;
         }
         Some(Subcommand::Doctor(doctor_cli)) => {
             reject_remote_mode_for_subcommand(

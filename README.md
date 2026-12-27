@@ -11,6 +11,22 @@ If you want Codex in your code editor (VS Code, Cursor, Windsurf), <a href="http
 
 ## Quickstart
 
+### Installing and updating CCX
+
+Use the Rust toolchain pinned in the repository. Linux builds also need pkg-config and the libcap development headers. Install the fork under both command names with Cargo. [Build requirements](docs/install.md)
+
+```shell
+cargo install --locked --git https://github.com/bh1cqx/codex --branch dev/browser-command-center --bin codex --bin ccx codex-cli
+```
+
+Run `ccx update` or `codex update` from that installation to follow the fork’s development branch. The managed desktop installation uses its existing updater. A Cargo installation updates in its original install root. The command also updates a local CCX daemon and restarts it if it was running. An official Codex daemon keeps its installation and process.
+
+If you already use `cargo-update`, its Git mode updates the Cargo-installed binaries. Run `ccx update` afterward to apply the same executable to a running CCX daemon.
+
+```shell
+cargo install-update -g --locked codex-cli
+```
+
 ### Installing and running Codex CLI
 
 Run the following on Mac or Linux to install Codex CLI:
