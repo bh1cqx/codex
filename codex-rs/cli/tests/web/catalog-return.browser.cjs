@@ -687,10 +687,34 @@ async function check(browser, phone) {
     await returned(row(18), y);
     await row(17).waitFor({ state: "detached" });
     if (phone) await row(18).tap();
-    else await row(18).click();
+    else {
+      const restored = row(18);
+      let box = await restored.boundingBox();
+      let x = box.x + box.width / 2, y = box.y + box.height / 2;
+      await page.mouse.move(x, y);
+      await page.mouse.down();
+      await page.mouse.move(x, Math.max(0, box.y - 10), { steps: 4 });
+      await page.mouse.up();
+      assert(await page.locator("#workspace.reading").isHidden(), "dragging off cancels the press");
+      await restored.focus();
+      box = await restored.boundingBox();
+      x = box.x + box.width / 2;
+      y = box.y + box.height / 2;
+      await page.mouse.move(x, y);
+      await page.mouse.down();
+      await restored.evaluate((el, point) => {
+        const shift = point.y < window.innerHeight / 2 ? 100 : -100;
+        el.closest("li").style.transform = `translateY(${shift}px)`;
+        if (el.contains(document.elementFromPoint(point.x, point.y)))
+          throw Error("The restored row still covers the pointer.");
+      }, { x, y });
+      await page.mouse.up();
+      await restored.evaluate(el => { el.closest("li").style.transform = ""; });
+    }
     await page.getByRole("heading", { name: threads[18].name, exact: true }).waitFor();
+    const reopenedAt = phone ? y : await openingPosition(18);
     await back.click();
-    await returned(row(18), y);
+    await returned(row(18), reopenedAt);
     await row(18).press("ArrowDown");
     assert(await row(19).evaluate((el) => el === document.activeElement));
     const yArchived = await open(13);
