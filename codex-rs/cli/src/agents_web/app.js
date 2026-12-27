@@ -6316,16 +6316,26 @@ function sameRowVersion(a, b) {
       a.every((item, i) => item === b[i]))
   );
 }
+function sameListOrder(records, entries) {
+  if (entries.length !== records.size) return false;
+  let i = 0;
+  for (const key of records.keys())
+    if (key !== entries[i++].key) return false;
+  return true;
+}
 function reconcile(container, entries) {
   let structureChanged = false;
   const existing = renderedLists.get(container) || new Map();
-  const remaining = new Map();
-  for (const { key } of entries) remaining.set(key, existing.get(key));
-  for (const [key, record] of existing)
-    if (!remaining.has(key)) {
-      record.node.remove();
-      structureChanged = true;
-    }
+  let remaining = existing;
+  if (!sameListOrder(existing, entries)) {
+    remaining = new Map();
+    for (const { key } of entries) remaining.set(key, existing.get(key));
+    for (const [key, record] of existing)
+      if (!remaining.has(key)) {
+        record.node.remove();
+        structureChanged = true;
+      }
+  }
   const batchAppend = container.id === "session-list" || container.id === "queued-list" ||
     (container.id === "messages" && !container.firstElementChild);
   let next = container.firstElementChild;
