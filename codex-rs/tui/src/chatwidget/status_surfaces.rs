@@ -792,8 +792,8 @@ impl ChatWidget {
         selections: &StatusSurfaceSelections,
     ) -> PullRequestLookup {
         let lookup = if selections
-            .status_line_items
-            .contains(&StatusLineItem::PullRequestNumber)
+            .native_status_items()
+            .any(|item| item == StatusLineItem::PullRequestNumber)
         {
             self.pull_request_lookup()
         } else {
