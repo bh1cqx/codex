@@ -4135,50 +4135,44 @@ impl ThreadRequestProcessor {
         params: ThreadLoadedListParams,
     ) -> Result<ThreadLoadedListResponse, JSONRPCErrorError> {
         let ThreadLoadedListParams { cursor, limit } = params;
-        let mut data = Vec::new();
-        for thread_id in self.thread_manager.list_thread_ids().await {
-            if let Ok(thread) = self.thread_manager.get_thread(thread_id).await
-                && thread
+        let mut ids: Vec<_> = self
+            .thread_manager
+            .list_loaded_threads()
+            .await
+            .into_iter()
+            .filter_map(|(id, thread)| {
+                thread
                     .thread_extension_data()
                     .get::<SampleThread>()
                     .is_none()
-            {
-                data.push(thread_id.to_string());
-            }
-        }
+                    .then_some(id)
+            })
+            .collect();
 
-        if data.is_empty() {
+        if ids.is_empty() {
             return Ok(ThreadLoadedListResponse {
-                data,
+                data: Vec::new(),
                 next_cursor: None,
             });
         }
 
-        data.sort();
-        let total = data.len();
+        // UUID byte order matches the canonical cursor strings.
+        ids.sort_unstable();
         let start = match cursor {
             Some(cursor) => {
-                let cursor = match ThreadId::from_string(&cursor) {
-                    Ok(id) => id.to_string(),
-                    Err(_) => return Err(invalid_request(format!("invalid cursor: {cursor}"))),
-                };
-                match data.binary_search(&cursor) {
-                    Ok(idx) => idx + 1,
-                    Err(idx) => idx,
-                }
+                let id = ThreadId::from_string(&cursor)
+                    .map_err(|_| invalid_request(format!("invalid cursor: {cursor}")))?;
+                ids.partition_point(|thread_id| *thread_id <= id)
             }
             None => 0,
         };
 
-        let effective_limit = limit.unwrap_or(total as u32).max(1) as usize;
-        let end = start.saturating_add(effective_limit).min(total);
-        let page = data[start..end].to_vec();
-        let next_cursor = page.last().filter(|_| end < total).cloned();
+        let limit = limit.map_or(ids.len(), |size| size.max(1) as usize);
+        let end = start.saturating_add(limit).min(ids.len());
+        let data: Vec<_> = ids[start..end].iter().map(ToString::to_string).collect();
+        let next_cursor = data.last().filter(|_| end < ids.len()).cloned();
 
-        Ok(ThreadLoadedListResponse {
-            data: page,
-            next_cursor,
-        })
+        Ok(ThreadLoadedListResponse { data, next_cursor })
     }
 
     async fn thread_read_response_inner(
