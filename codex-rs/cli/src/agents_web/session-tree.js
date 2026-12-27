@@ -202,6 +202,7 @@ export function installSessionTree({ list, el, icon, reconcile, title, activate,
   const expanded = new Set(), foldedMatches = new Set(), browsed = new Set();
   const openBranches = [];
   let lastScope, account;
+  let hadAgents = false;
   list.addEventListener("keydown", navigateSessionTree);
 
   function updateRowIssue(node, label, match) {
@@ -331,6 +332,10 @@ export function installSessionTree({ list, el, icon, reconcile, title, activate,
       foldedMatches.clear();
       browsed.clear();
     }
+    openBranches.length = 0;
+    // Reconcile existing branch controls once when the last spawned agent disappears.
+    if (!view.agentStates.size && !hadAgents) return entries;
+    hadAgents = view.agentStates.size > 0;
     const roots = sessionForest(entries, threads, Boolean(view.scope), view.ringingOwners, view.waitingAgents);
     // Offer complete families only under rows already present in the search results.
     let families;
@@ -378,7 +383,6 @@ export function installSessionTree({ list, el, icon, reconcile, title, activate,
     }
 
     // A folded ancestor can still remember an open branch below it.
-    openBranches.length = 0;
     if (view.scope || expanded.size || browsed.size) {
       const pending = roots.map(branch => ({ branch, browsing: false }));
       for (const { branch, browsing } of pending) {
