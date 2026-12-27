@@ -20,6 +20,18 @@ use tokio::process::Command;
 
 impl PidBackend {
     pub(super) async fn start_inner(&self, replacement: Option<PidRecord>) -> Result<Option<u32>> {
+        self.start_scoped(replacement, false).await
+    }
+
+    pub(crate) async fn start_after_ccx_update(&self) -> Result<Option<u32>> {
+        self.start_scoped(None, true).await
+    }
+
+    async fn start_scoped(
+        &self,
+        replacement: Option<PidRecord>,
+        clean_session_env: bool,
+    ) -> Result<Option<u32>> {
         #[cfg(windows)]
         crate::backend::windows::ensure_not_elevated()?;
         let parent = self
@@ -48,7 +60,7 @@ impl PidBackend {
             (backend, guard)
         };
         backend
-            .start_in_pid_directory(&self.pid_file, replacement)
+            .start_in_pid_directory(&self.pid_file, replacement, clean_session_env)
             .await
     }
 
@@ -56,6 +68,7 @@ impl PidBackend {
         &self,
         original_pid_file: &std::path::Path,
         replacement: Option<PidRecord>,
+        clean_session_env: bool,
     ) -> Result<Option<u32>> {
         let parent = original_pid_file
             .parent()
@@ -128,6 +141,15 @@ impl PidBackend {
                 None
             };
         let mut command = Command::from(codex_utils_process::background_command(&codex_bin));
+        if clean_session_env {
+            for key in codex_protocol::shell_environment::NON_INHERITABLE_ENV_VARS {
+                command.env_remove(key);
+            }
+            command.env_remove("CODEX_ACCESS_TOKEN");
+            command.env_remove(codex_exec_server::CODEX_EXEC_SERVER_URL_ENV_VAR);
+            command.env_remove(codex_exec_server::CODEX_EXEC_SERVER_NOISE_REGISTRY_URL_ENV_VAR);
+            command.env_remove(codex_protocol::shell_environment::SPIFFE_ENDPOINT_SOCKET_ENV_VAR);
+        }
         let stderr_log = match self.open_stderr_log().await {
             Ok(stderr_log) => stderr_log,
             Err(err) => {

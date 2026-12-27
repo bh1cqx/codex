@@ -21,6 +21,12 @@ use crate::install_lock::acquire_install_lock;
 use crate::managed_install;
 use crate::settings::DaemonSettings;
 
+#[path = "ccx_install.rs"]
+mod ccx;
+pub use ccx::update_ccx_daemon;
+pub use ccx::update_ccx_daemon_for_standalone;
+pub use ccx::update_ccx_daemon_if_owned;
+
 /// The complete CLI package offered for a daemon installation.
 pub struct InstallRequest {
     pub source: PathBuf,
@@ -63,7 +69,7 @@ pub async fn update_from_cli_if_stopped(
 }
 
 async fn update_from_cli_with_mode(
-    mode: InstallMode,
+    mode: InstallMode<'_>,
     confirm: impl FnOnce(&InstallRequest) -> Result<bool>,
 ) -> Result<Option<crate::UpdateOutput>> {
     crate::ensure_supported_platform()?;
@@ -85,18 +91,31 @@ async fn update_from_cli_with_mode(
     else {
         return Ok(None);
     };
+    install_output(&daemon, status).await.map(Some)
+}
+
+async fn install_output(daemon: &Daemon, status: UpdateStatus) -> Result<crate::UpdateOutput> {
     let managed_codex_path = daemon.current_managed_codex_bin()?;
+    if status == UpdateStatus::Unsupported {
+        return Ok(crate::UpdateOutput {
+            status,
+            managed_codex_path,
+            installed_version: None,
+            running_version: None,
+            message: "Skipped the daemon update: no matching CCX daemon installation.".to_string(),
+        });
+    }
     if status == UpdateStatus::Deferred {
-        return Ok(Some(crate::UpdateOutput {
+        return Ok(crate::UpdateOutput {
             status,
             managed_codex_path,
             installed_version: None,
             running_version: None,
             message: "Daemon update deferred. Retry when the managed daemon has stopped."
                 .to_string(),
-        }));
+        });
     }
-    Ok(Some(crate::UpdateOutput {
+    Ok(crate::UpdateOutput {
         status,
         installed_version: Some(managed_install::managed_codex_version(&managed_codex_path).await?),
         running_version: crate::client::probe(&daemon.socket_path)
@@ -104,15 +123,23 @@ async fn update_from_cli_with_mode(
             .ok()
             .map(|info| info.app_server_version),
         managed_codex_path,
-        message: "The CLI package is selected and pinned. Run `codex app-server daemon update` to return to production updates.".to_string(),
-    }))
+        message: if status == UpdateStatus::NoUpdate {
+            "The daemon already uses the selected CLI package.".to_string()
+        } else {
+            "The CLI package is selected and pinned. Run `codex app-server daemon update` to return to production updates.".to_string()
+        },
+    })
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum InstallMode {
+enum InstallMode<'a> {
     Missing,
     Replace,
     ReplaceIfStopped,
+    Ccx {
+        if_stopped: bool,
+        standalone: Option<(&'a Path, &'a Path)>,
+    },
 }
 
 async fn managed_daemon_active(daemon: &Daemon, settings: &DaemonSettings) -> Result<bool> {
@@ -165,7 +192,7 @@ async fn deferred_update(
 async fn prepare_from_package(
     daemon: &Daemon,
     settings: &DaemonSettings,
-    mode: InstallMode,
+    mode: InstallMode<'_>,
     source: Option<&Path>,
     running_exe: &Path,
     confirm: impl FnOnce(&InstallRequest) -> Result<bool>,
@@ -194,12 +221,19 @@ async fn prepare_from_package(
             return Ok(Some(UpdateStatus::NoUpdate));
         }
     }
+    let ccx_only = matches!(mode, InstallMode::Ccx { .. });
+    if ccx_only && !ccx::owns_daemon(daemon, settings).await? {
+        return Ok(Some(UpdateStatus::Unsupported));
+    }
     std::fs::create_dir_all(&root)?;
     anyhow::ensure!(
         managed_install::package_root(home) == previous_root,
         "daemon package location changed; retry the command"
     );
-    let conditional = mode == InstallMode::ReplaceIfStopped;
+    let conditional = matches!(
+        mode,
+        InstallMode::ReplaceIfStopped | InstallMode::Ccx { if_stopped: true, .. }
+    );
     let running = if conditional {
         managed_daemon_active(daemon, settings).await?
     } else {
@@ -237,16 +271,27 @@ async fn prepare_from_package(
         mode != InstallMode::Missing || (previous_link.is_none() && !installed),
         "daemon selection changed; retry the command"
     );
-    let source = source.context(
-        "this CLI has no complete local package; install a packaged Codex CLI or use the standalone installer",
-    )?;
+    // For Cargo installs, copy helpers from the selected daemon and replace its executable in staging.
+    let loose = ccx_only && source.is_none();
+    let installed_layout = if loose {
+        InstallContext::from_exe(cfg!(target_os = "macos"), Some(&selected), None).package_layout
+    } else {
+        None
+    };
+    let source = source
+        .or_else(|| installed_layout.as_ref().map(|layout| layout.package_dir.as_path()))
+        .context("this CLI has no complete local package; install a packaged Codex CLI or use the standalone installer")?;
     anyhow::ensure!(
         !root.canonicalize()?.starts_with(source.canonicalize()?),
         "CODEX_HOME must be outside the source CLI package"
     );
     let manifest_bytes = std::fs::read(source.join("codex-package.json"))?;
     let manifest: CodexPackageManifest = serde_json::from_slice(&manifest_bytes)?;
-    let version = manifest.version.to_string();
+    let version = if loose {
+        managed_install::managed_codex_version(running_exe).await?
+    } else {
+        manifest.version.to_string()
+    };
     let target = platform_target()?;
     let mut metadata: serde_json::Value = serde_json::from_slice(&manifest_bytes)?;
     let entrypoint = if cfg!(windows) {
@@ -266,6 +311,9 @@ async fn prepare_from_package(
     // A local build may replace the executable while confirmation is pending.
     let running_identity = managed_install::executable_identity(running_exe).await?;
     if conditional && running {
+        if loose {
+            return Ok(Some(UpdateStatus::Deferred));
+        }
         return deferred_update(source, source_entrypoint, &running_identity).await;
     }
     if mode != InstallMode::Missing {
@@ -305,8 +353,32 @@ async fn prepare_from_package(
     };
     let settings = current_settings.as_ref().unwrap_or(settings);
     let _install_lock = acquire_install_lock(&root).await?;
+    let _standalone_lock = if let InstallMode::Ccx {
+        standalone: Some((standalone, expected)),
+        ..
+    } = mode
+    {
+        anyhow::ensure!(
+            standalone.canonicalize()? != root.canonicalize()?,
+            "invalid standalone installer root"
+        );
+        let lock = acquire_install_lock(standalone).await?;
+        anyhow::ensure!(
+            standalone.join("current").canonicalize()? == expected.canonicalize()?,
+            "a newer CLI update superseded this daemon update"
+        );
+        Some(lock)
+    } else {
+        None
+    };
+    if ccx_only && !ccx::owns_daemon(daemon, settings).await? {
+        return Ok(Some(UpdateStatus::Unsupported));
+    }
     // A concurrent start can create the initial selection and change the selected PID namespace.
     if conditional && managed_daemon_active(daemon, settings).await? {
+        if loose {
+            return Ok(Some(UpdateStatus::Deferred));
+        }
         return deferred_update(source, source_entrypoint, &running_identity).await;
     }
     anyhow::ensure!(
@@ -342,13 +414,27 @@ async fn prepare_from_package(
     anyhow::ensure!(
         package_tree(source, /*destination*/ None, &mut BTreeMap::new())? == digest
             && std::fs::read(stage.path().join("codex-package.json"))? == manifest_bytes
-            && staged_digests.get(staged_exe).map(blake3::Hash::as_bytes)
-                == Some(&running_identity.digest),
+            && (loose
+                || staged_digests.get(staged_exe).map(blake3::Hash::as_bytes)
+                    == Some(&running_identity.digest)),
         "the CLI package changed while preparing the daemon or differs from the running executable"
     );
     // Reverse the WinGet archive's root filenames only after verifying the copied
     // source. Hash the final tree for reuse, since it now differs from the source.
-    let digest = if winget {
+    let digest = if loose {
+        anyhow::ensure!(
+            source_entrypoint == entrypoint,
+            "unsupported installed CCX daemon package layout"
+        );
+        ccx::replace_executable(
+            stage.path(),
+            entrypoint,
+            running_exe,
+            &version,
+            &running_identity,
+            &mut staged_digests,
+        )?
+    } else if winget {
         std::fs::create_dir_all(stage.path().join("bin"))?;
         #[cfg(windows)]
         for (from, to) in [
@@ -393,7 +479,7 @@ async fn prepare_from_package(
     let binary_version =
         managed_install::managed_codex_version(&stage.path().join(entrypoint)).await?;
     anyhow::ensure!(
-        !stable || version == binary_version,
+        (!loose && !stable) || version == binary_version,
         "the CLI package version does not match its executable"
     );
     let mut name = if stable && mode == InstallMode::Missing {
@@ -474,6 +560,13 @@ async fn prepare_from_package(
         std::fs::rename(stage.path(), &release)?;
     }
     let release = release.canonicalize()?;
+    if ccx_only
+        && previous_root == root
+        && previous_release.as_ref() == Some(&release)
+        && !root.join("auto-update-version").exists()
+    {
+        return Ok(Some(UpdateStatus::NoUpdate));
+    }
     let standalone = home.join("packages/standalone");
     let canonical_source = source.canonicalize()?;
     let follows_latest = mode == InstallMode::Missing
@@ -509,9 +602,15 @@ async fn prepare_from_package(
                         "warning: failed to clear stale daemon recovery before replacement: {error}"
                     );
                 }
-                backend
-                    .stop_with_grace(settings.shutdown_grace_seconds)
-                    .await?;
+                if ccx_only {
+                    backend
+                        .stop_for_restart(settings.shutdown_grace_seconds)
+                        .await?;
+                } else {
+                    backend
+                        .stop_with_grace(settings.shutdown_grace_seconds)
+                        .await?;
+                }
             }
             Ok::<(), anyhow::Error>(())
         }
@@ -565,9 +664,13 @@ async fn prepare_from_package(
             managed_codex_bin: root.join("current").join(entrypoint),
             ..daemon.clone()
         };
-        selected.start_managed_backend(settings).await.context(
-            "daemon package selected but could not start; retry with `codex app-server daemon start`",
-        )?;
+        let backend = crate::backend::pid_backend(selected.backend_paths(settings));
+        let result = if ccx_only {
+            backend.start_after_ccx_update().await
+        } else {
+            backend.start().await
+        };
+        result.context("daemon package selected but could not start; retry with `codex app-server daemon start`")?;
         selected.wait_until_ready().await?;
     }
     if let Err(error) = crate::release_pruning::prune(daemon, &root, settings).await {

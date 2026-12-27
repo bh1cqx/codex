@@ -59,6 +59,22 @@ pub struct UnixStream {
 }
 
 impl UnixStream {
+    /// Returns the connected peer's process ID when provided by the OS.
+    pub fn peer_pid(&self) -> IoResult<Option<u32>> {
+        #[cfg(unix)]
+        {
+            Ok(self
+                .inner
+                .peer_cred()?
+                .pid()
+                .and_then(|pid| u32::try_from(pid).ok()))
+        }
+        #[cfg(windows)]
+        {
+            self.inner.peer_pid().map(Some)
+        }
+    }
+
     /// Requires the Windows peer to belong to the current user, with neither
     /// process elevated. Call before sending any application data.
     #[cfg(windows)]
@@ -209,6 +225,10 @@ mod platform {
     pub(super) struct Stream(Compat<Async<WindowsUnixStream>>);
 
     impl Stream {
+        pub(super) fn peer_pid(&self) -> IoResult<u32> {
+            crate::windows_peer::peer_pid(self.0.get_ref().get_ref().as_raw_socket())
+        }
+
         pub(super) fn ensure_non_elevated_peer(&self) -> IoResult<()> {
             crate::windows_peer::ensure_non_elevated_peer(
                 self.0.get_ref().get_ref().as_raw_socket(),

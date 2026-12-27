@@ -100,6 +100,19 @@ enum PidCommandKind {
 }
 
 impl PidBackend {
+    pub(crate) async fn owns_server(
+        &self,
+        pid: u32,
+        executable: &ExecutableIdentity,
+    ) -> Result<bool> {
+        let PidFileState::Running(record) = self.read_pid_file_state().await? else {
+            return Ok(false);
+        };
+        Ok(record.pid == pid
+            && record.executable_identity.as_ref() == Some(executable)
+            && self.record_is_active(&record).await?)
+    }
+
     pub(crate) async fn running_executable_identity(&self) -> Result<Option<ExecutableIdentity>> {
         match self.read_pid_file_state().await? {
             PidFileState::Running(record) if self.record_is_active(&record).await? => {
