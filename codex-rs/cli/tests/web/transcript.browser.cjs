@@ -133,6 +133,8 @@ function mockDaemon(patch) {
       }
       const thread = threads.find((t) => t.id === params?.threadId);
       let result = {};
+      if (method === "initialize") result = { webSavedOpening: true };
+      if (method === "web/session/opening" && thread) result = { threadId: thread.id };
       if (method === "web/permissionModes/list") result = { modes: [] };
       if (method === "web/preferences/get")
         result = {
@@ -285,7 +287,11 @@ async function verifyRecallUndo(browser, width) {
     const search = page.locator("#navigator-search");
     await search.fill("$results");
     if (phone) await page.locator("#navigator-list [role=option]").tap();
-    else await search.press("Enter");
+    else {
+      await page.locator('#navigator-list [role="option"][aria-selected="true"]')
+        .filter({ hasText: "$results" }).waitFor();
+      await search.press("Enter");
+    }
     await expectDraft(recalled, recalled.length, recalled.length);
     assert(
       await undo.isVisible(),
