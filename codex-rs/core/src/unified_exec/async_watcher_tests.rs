@@ -141,8 +141,9 @@ async fn completed_output_preserves_bytes_before_subscription(
     stdout_tx.send(b"early\n".to_vec())?;
     collected.await;
 
-    let model_output = UnifiedExecProcessManager::collect_output_until_deadline(
+    let (model_output, _) = UnifiedExecProcessManager::collect_output_until_deadline(
         process.output_handles(),
+        /*daemon_restart*/ None,
         /*pause_state*/ None,
         Instant::now(),
     )

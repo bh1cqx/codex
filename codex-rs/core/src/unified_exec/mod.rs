@@ -93,6 +93,18 @@ pub(crate) struct UnifiedExecContext {
 }
 
 impl UnifiedExecContext {
+    // A root checkpoints the completed tool output. A spawned child needs another step to report.
+    fn pending_daemon_restart(&self) -> Option<&CancellationToken> {
+        let restart = &self.session.services.local_agent_runtime.daemon_drain;
+        (matches!(
+            self.step_context.turn.session_source,
+            codex_protocol::protocol::SessionSource::SubAgent(
+                codex_protocol::protocol::SubAgentSource::ThreadSpawn { .. }
+            )
+        ) && !restart.is_cancelled())
+        .then_some(restart)
+    }
+
     pub fn new(
         session: Arc<Session>,
         step_context: Arc<StepContext>,
