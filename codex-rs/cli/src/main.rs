@@ -80,6 +80,7 @@ mod remote_control_cmd;
 mod sandbox_setup;
 mod sandbox_uninstall;
 mod sessions_cmd;
+mod standalone_update;
 mod state_db_recovery;
 mod turns_cmd;
 #[cfg(not(windows))]
@@ -1973,7 +1974,7 @@ async fn dispatch_cli(
                 root_remote_auth_token_env.as_deref(),
                 "update",
             )?;
-            ccx_update::run()?;
+            ccx_update::run().await?;
         }
         Some(Subcommand::Doctor(doctor_cli)) => {
             reject_remote_mode_for_subcommand(
