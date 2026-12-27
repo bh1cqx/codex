@@ -401,6 +401,7 @@ async fn output_collection_stays_bounded_across_repeated_drains() {
     };
     let collect = UnifiedExecProcessManager::collect_output_until_deadline(
         &output,
+        /*daemon_restart*/ None,
         /*pause_state*/ None,
         Instant::now() + Duration::from_secs(5),
     );
@@ -430,7 +431,9 @@ async fn output_collection_stays_bounded_across_repeated_drains() {
 
     let mut expected = HeadTailBuffer::<10>::default();
     expected.push_chunk(b"0123456789ABCDEFghijklmnopqrs");
-    assert_eq!(collect.await, expected);
+    let (collected, yielded_for_restart) = collect.await;
+    assert_eq!(collected, expected);
+    assert!(!yielded_for_restart);
     assert_eq!(output.output_buffer.lock().await.transcript, expected);
 }
 
@@ -455,13 +458,15 @@ async fn output_collection_preserves_omissions_from_drained_buffer() {
 
     output.output_closed.cancel();
     output.cancellation_token.cancel();
-    let collected = UnifiedExecProcessManager::collect_output_until_deadline(
+    let (collected, yielded) = UnifiedExecProcessManager::collect_output_until_deadline(
         &output,
+        /*daemon_restart*/ None,
         /*pause_state*/ None,
         Instant::now() + Duration::from_secs(1),
     )
     .await;
 
+    assert!(!yielded);
     assert_eq!(collected, expected);
 }
 
@@ -596,7 +601,33 @@ async fn remote_terminal(
     TerminalSession,
     tokio::sync::mpsc::UnboundedReceiver<Cleanup>,
 ) {
-    let (session, turn, _events) = crate::session::tests::make_session_and_context_with_rx().await;
+    let (process, observed) = remote_process_with_cleanup(
+        write_status,
+        /*terminate_error*/ None,
+        /*sandbox_type*/ None,
+    )
+    .await;
+    let (context, terminal) = register_terminal(process, tty).await;
+    (context, terminal, observed)
+}
+
+async fn register_terminal(
+    process: UnifiedExecProcess,
+    tty: bool,
+) -> (UnifiedExecContext, TerminalSession) {
+    let (session, mut turn, _events) =
+        crate::session::tests::make_session_and_context_with_rx().await;
+    Arc::get_mut(&mut turn)
+        .expect("unshared test turn")
+        .session_source = codex_protocol::protocol::SessionSource::SubAgent(
+        codex_protocol::protocol::SubAgentSource::ThreadSpawn {
+            parent_thread_id: codex_protocol::ThreadId::new(),
+            depth: 1,
+            agent_path: None,
+            agent_nickname: None,
+            agent_role: None,
+        },
+    );
     let manager = &session.services.unified_exec_manager;
     let context = UnifiedExecContext::new(
         Arc::clone(&session),
@@ -608,12 +639,6 @@ async fn remote_terminal(
         .initial_environments
         .resolve_env(/*target*/ None)
         .expect("default environment");
-    let (process, observed) = remote_process_with_cleanup(
-        write_status,
-        /*terminate_error*/ None,
-        /*sandbox_type*/ None,
-    )
-    .await;
     let process = Arc::new(process);
     let reservation = manager.reserve_process_id().await;
     start_streaming_output(&process, &context);
@@ -646,7 +671,7 @@ async fn remote_terminal(
         Arc::new(AtomicBool::new(false)),
     );
     let terminal = manager.resolve_terminal(reservation.id).await.unwrap();
-    (context, terminal, observed)
+    (context, terminal)
 }
 
 #[tokio::test(start_paused = true)]
@@ -690,6 +715,139 @@ async fn accepted_terminal_input_starts_the_output_window_immediately() {
     manager
         .release_process(terminal.process_id, &terminal.process)
         .await;
+}
+
+async fn poll_terminal(
+    context: &UnifiedExecContext,
+    terminal: &TerminalSession,
+) -> Result<ExecCommandToolOutput, UnifiedExecError> {
+    context
+        .session
+        .services
+        .unified_exec_manager
+        .write_stdin(
+            context,
+            WriteStdinRequest {
+                terminal,
+                input: "",
+                yield_time_ms: 10_000,
+                max_output_tokens: None,
+                truncation_policy: context
+                    .step_context
+                    .turn
+                    .model_info()
+                    .truncation_policy
+                    .into(),
+                interaction_event: None,
+            },
+        )
+        .await
+}
+
+#[tokio::test(start_paused = true)]
+async fn daemon_restart_yields_a_pending_terminal_poll_once_with_its_output() {
+    let (context, terminal, _cleanup) =
+        remote_terminal(codex_exec_server::WriteStatus::Accepted, /*tty*/ true).await;
+    let manager = &context.session.services.unified_exec_manager;
+    let mut pending = Box::pin(poll_terminal(&context, &terminal));
+    let output = terminal.process.output_handles();
+    output
+        .output_buffer
+        .lock()
+        .await
+        .push_chunk(ExecOutputStream::Stdout, b"first");
+    assert!(futures::poll!(&mut pending).is_pending());
+    assert_eq!(output.output_buffer.lock().await.pending.total_bytes(), 0);
+    context
+        .session
+        .services
+        .local_agent_runtime
+        .daemon_drain
+        .cancel();
+    let first = pending.await.unwrap();
+    assert_eq!(first.wall_time, Duration::ZERO);
+    assert_eq!(first.raw_output, CapturedStream::from("first"));
+    assert_eq!(first.process_id, Some(terminal.process_id));
+
+    output
+        .output_buffer
+        .lock()
+        .await
+        .push_chunk(ExecOutputStream::Stdout, b"next");
+    let next = poll_terminal(&context, &terminal).await.unwrap();
+    assert_eq!(next.wall_time, Duration::from_secs(10));
+    assert_eq!(next.raw_output, CapturedStream::from("next"));
+    assert_eq!(next.process_id, Some(terminal.process_id));
+    manager
+        .release_process(terminal.process_id, &terminal.process)
+        .await;
+}
+
+#[test_case::test_case(false; "local stdout arrives after the restart poll returns")]
+#[test_case::test_case(true; "local stdout closes after collection but before the restart poll returns")]
+#[tokio::test]
+async fn daemon_restart_preserves_terminal_output_racing_with_exit(
+    close_before_refresh: bool,
+) -> anyhow::Result<()> {
+    let (writer_tx, _writer_rx) = tokio::sync::mpsc::channel(1);
+    let (stdout_tx, stdout_rx) = tokio::sync::broadcast::channel(8);
+    let (exit_tx, exit_rx) = tokio::sync::oneshot::channel();
+    let spawned = codex_utils_pty::spawn_from_driver(codex_utils_pty::ProcessDriver {
+        writer_tx,
+        stdout_rx,
+        stderr_rx: None,
+        exit_rx,
+        terminator: None,
+        writer_handle: None,
+        resizer: None,
+        #[cfg(windows)]
+        tty: false,
+    });
+    let process = UnifiedExecProcess::from_spawned(spawned, SandboxType::None);
+    let (context, terminal) = register_terminal(process, /*tty*/ false).await;
+    let manager = &context.session.services.unified_exec_manager;
+    let output = terminal.process.output_handles();
+    output
+        .output_buffer
+        .lock()
+        .await
+        .push_chunk(ExecOutputStream::Stdout, b"first");
+    let mut pending = Box::pin(poll_terminal(&context, &terminal));
+    assert!(futures::poll!(&mut pending).is_pending());
+    assert_eq!(output.output_buffer.lock().await.pending.total_bytes(), 0);
+    let store = manager.process_store.lock().await;
+    context
+        .session
+        .services
+        .local_agent_runtime
+        .daemon_drain
+        .cancel();
+    assert!(futures::poll!(&mut pending).is_pending());
+    exit_tx.send(0).expect("terminal active");
+    output.cancellation_token.cancelled().await;
+    let late_stdout = async {
+        stdout_tx.send(b"last".to_vec())?;
+        drop(stdout_tx);
+        output.output_closed.cancelled().await;
+        anyhow::Ok(())
+    };
+    tokio::pin!(late_stdout);
+    if close_before_refresh {
+        (&mut late_stdout).await?;
+    }
+    drop(store);
+
+    let first = pending.await?;
+    assert_eq!(first.raw_output, CapturedStream::from("first"));
+    assert_eq!(first.process_id, Some(terminal.process_id));
+    if !close_before_refresh {
+        late_stdout.await?;
+    }
+    let last = poll_terminal(&context, &terminal).await?;
+    assert_eq!(last.raw_output, CapturedStream::from("last"));
+    assert_eq!(last.exit_code, Some(0));
+    assert_eq!(last.process_id, None);
+    Ok(())
 }
 
 #[tokio::test(start_paused = true)]
