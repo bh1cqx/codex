@@ -5,8 +5,8 @@ use codex_tui::DaemonUpdateSource;
 use pretty_assertions::assert_eq;
 use std::os::unix::fs::PermissionsExt;
 
-#[test]
-fn daemon_handoff_uses_selected_executable_and_propagates_failure() -> anyhow::Result<()> {
+#[tokio::test]
+async fn daemon_handoff_uses_selected_executable_and_propagates_failure() -> anyhow::Result<()> {
     let dir = tempfile::tempdir()?;
     let executable = dir.path().join("launching CLI");
     let receipt = dir.path().join("launching CLI.args");
@@ -25,7 +25,7 @@ fn daemon_handoff_uses_selected_executable_and_propagates_failure() -> anyhow::R
             "app-server\ndaemon\nupdate\n--from-cli\n--yes\n",
         ),
     ] {
-        run_update_action(UpdateAction::Daemon(source), Some(&executable))?;
+        run_update_action(UpdateAction::Daemon(source), Some(&executable)).await?;
         assert_eq!(std::fs::read_to_string(&receipt)?, expected);
     }
     codex_utils_cargo_bin::write_executable(&executable, "#!/bin/sh\nexit 7\n")?;
@@ -33,23 +33,25 @@ fn daemon_handoff_uses_selected_executable_and_propagates_failure() -> anyhow::R
         UpdateAction::Daemon(DaemonUpdateSource::ThisCli),
         Some(&executable),
     )
+    .await
     .unwrap_err();
     assert!(error.to_string().contains("Daemon update failed"));
     Ok(())
 }
 
-#[test]
-fn terminal_update_uses_the_launching_ccx_executable() -> anyhow::Result<()> {
+#[tokio::test]
+async fn terminal_update_rechecks_ownership_in_the_running_process() -> anyhow::Result<()> {
     let dir = tempfile::tempdir()?;
-    let exe = dir.path().join("ccx launcher");
-    codex_utils_cargo_bin::write_executable(
-        &exe,
-        "#!/bin/sh\nprintf '%s\\n' \"$@\" > \"$0.args\"\n",
-    )?;
-    run_update_action(UpdateAction::Ccx, Some(&exe))?;
-    assert_eq!(
-        std::fs::read_to_string(dir.path().join("ccx launcher.args"))?,
-        "update\n"
+    let replaced = dir.path().join("codex");
+    codex_utils_cargo_bin::write_executable(&replaced, "#!/bin/sh\ntouch \"$0.ran\"\n")?;
+    let error = run_update_action(UpdateAction::Ccx, Some(&replaced))
+        .await
+        .unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .contains("Could not identify the CCX installation")
     );
+    assert!(!replaced.with_extension("ran").exists());
     Ok(())
 }

@@ -822,7 +822,7 @@ fn parse_socket_path(raw: &str) -> Result<AbsolutePathBuf, String> {
 }
 
 /// Handle the app exit and print the results. Optionally run the update action.
-fn handle_app_exit(
+async fn handle_app_exit(
     exit_info: AppExitInfo,
     cli_executable: Option<&std::path::Path>,
 ) -> anyhow::Result<()> {
@@ -847,24 +847,18 @@ fn handle_app_exit(
         std::process::exit(1);
     }
     if let Some(action) = update_action {
-        run_update_action(action, cli_executable)?;
+        run_update_action(action, cli_executable).await?;
     }
     Ok(())
 }
 
 /// Run the update action and print the result.
-fn run_update_action(
+async fn run_update_action(
     action: UpdateAction,
     cli_executable: Option<&std::path::Path>,
 ) -> anyhow::Result<()> {
     if action == UpdateAction::Ccx {
-        let executable =
-            cli_executable.ok_or_else(|| anyhow::anyhow!("Cannot locate the launching CCX CLI"))?;
-        let status = std::process::Command::new(executable)
-            .arg("update")
-            .status()?;
-        anyhow::ensure!(status.success(), "CCX update failed ({status})");
-        return Ok(());
+        return ccx_update::run().await;
     }
     if let UpdateAction::Daemon(source) = action {
         let executable = cli_executable
@@ -1217,7 +1211,7 @@ async fn dispatch_cli(
         interactive.configure_terminal_resume(resume_token);
         let exit_info =
             run_interactive_tui(interactive, remote, auth_token_env, arg0_paths).await?;
-        handle_app_exit(exit_info, daemon_cli_executable.as_deref())
+        handle_app_exit(exit_info, daemon_cli_executable.as_deref()).await
     };
     let open_agents_overview = matches!(&subcommand, Some(Subcommand::Agents(_)));
     let session_options = |remote, config_overrides, interactive| {
