@@ -1159,6 +1159,10 @@ install_package_release() {
   fi
   ln -sf "bin/codex" "$stage_release/codex"
 
+  if ! check_visible_ccx "$stage_release"; then
+    rm -rf "$stage_release"
+    return 1
+  fi
   if [ -e "$release_dir" ] || [ -L "$release_dir" ]; then
     rm -rf "$release_dir"
   fi
@@ -1252,6 +1256,15 @@ release_codex_relative_path() {
   fi
 }
 
+check_visible_ccx() {
+  if [ "$DAEMON_ONLY" != "1" ] && [ -x "$1/bin/ccx" ] &&
+    { [ -e "$BIN_DIR/ccx" ] || [ -L "$BIN_DIR/ccx" ]; } &&
+    [ "$(readlink "$BIN_DIR/ccx" 2>/dev/null || true)" != "$CURRENT_LINK/bin/ccx" ]; then
+    echo "Cannot install CCX because $BIN_DIR/ccx belongs to another installation." >&2
+    return 1
+  fi
+}
+
 update_visible_command() {
   release_dir="$1"
   mkdir -p "$BIN_DIR"
@@ -1259,6 +1272,13 @@ update_visible_command() {
   codex_relative_path="$(release_codex_relative_path "$release_dir")"
 
   replace_path_with_symlink "$BIN_PATH" "$CURRENT_LINK/$codex_relative_path" "$tmp_link"
+  if [ -x "$release_dir/bin/ccx" ]; then
+    if [ "$(readlink "$BIN_DIR/ccx" 2>/dev/null || true)" != "$CURRENT_LINK/bin/ccx" ]; then
+      ln -s "$CURRENT_LINK/bin/ccx" "$BIN_DIR/ccx"
+    fi
+  elif [ "$(readlink "$BIN_DIR/ccx" 2>/dev/null || true)" = "$CURRENT_LINK/bin/ccx" ]; then
+    rm -f "$BIN_DIR/ccx"
+  fi
 
   if [ "$os" = "darwin" ] && [ -x "$release_dir/bin/codex-code-mode-host" ]; then
     replace_path_with_symlink \
@@ -1459,6 +1479,7 @@ if ! release_dir_is_complete "$release_dir" "$resolved_version" "$vendor_target"
   echo "Installed Codex command did not report expected version $resolved_version." >&2
   exit 1
 fi
+check_visible_ccx "$release_dir"
 if [ "$DAEMON_ONLY" = "1" ] && [ "${CODEX_INSTALL_DEFER_SELECTION:-0}" != "1" ]; then
   installed_codex="$release_dir/codex"
   if [ "$install_layout" = "package" ]; then

@@ -263,6 +263,10 @@ def assemble_package(args: argparse.Namespace) -> Path:
             and prebuilt is None
         ):
             strip_binary(package_dir / "bin" / filename, spec, tool=args.strip_tool)
+    if variant.name == "codex":
+        (package_dir / "bin" / f"ccx{spec.exe_suffix}").hardlink_to(
+            package_dir / "bin" / variant.entrypoint_name(spec)
+        )
     validate_package_dir(package_dir, variant, spec)
     return package_dir
 

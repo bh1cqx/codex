@@ -109,10 +109,10 @@ class InstallShTest(unittest.TestCase):
         self.assertIn("/codex-npm-", requests[1])
         self.assertNotIn("codex-package_SHA256SUMS", requests[1])
 
-    def test_macos_install_exposes_code_mode_host_beside_codex(self) -> None:
+    def test_macos_install_exposes_package_commands_beside_codex(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
             root = Path(temp_dir)
-            archive_path, checksum_path, metadata_json = create_package_release(root)
+            archive_path, checksum_path, metadata_json = create_package_release(root, ccx_alias=True)
 
             result, _requests = run_installer_in(
                 root,
@@ -129,11 +129,55 @@ class InstallShTest(unittest.TestCase):
             codex_path = install_bin / "codex"
             host_path = install_bin / "codex-code-mode-host"
             self.assertEqual(os.readlink(codex_path), str(current / "bin" / "codex"))
+            self.assertTrue((install_bin / "ccx").samefile(codex_path))
             self.assertEqual(
                 os.readlink(host_path),
                 str(current / "bin" / "codex-code-mode-host"),
             )
             self.assertTrue(os.access(host_path, os.X_OK))
+            again, _ = run_installer_in(
+                root, VERSION, metadata_json=metadata_json,
+                archive_path=archive_path, checksum_path=checksum_path, force_macos=True,
+            )
+            self.assertEqual(again.returncode, 0, again.stderr)
+            self.assertTrue((install_bin / "ccx").samefile(codex_path))
+
+    def test_foreign_ccx_survives_official_install_and_prevents_fork_cutover(self) -> None:
+        for layout in ("file", "link", "dangling", "directory"):
+            with self.subTest(layout=layout), tempfile.TemporaryDirectory() as temp:
+                root = Path(temp)
+                visible = root / "install-bin"
+                visible.mkdir()
+                alias = visible / "ccx"
+                if layout == "file":
+                    write_executable(alias, "#!/bin/sh\nexit 0\n")
+                elif layout == "directory":
+                    alias.mkdir()
+                else:
+                    destination = root / "other-tool"
+                    if layout == "link":
+                        write_executable(destination, "#!/bin/sh\nexit 0\n")
+                    alias.symlink_to(destination)
+                identity = alias.lstat()
+                for fork in (False, True):
+                    release = root / ("fork" if fork else "official")
+                    release.mkdir()
+                    version = MISMATCH_VERSION if fork else VERSION
+                    archive, checksum, metadata = create_package_release(
+                        release, metadata_version=version, binary_version=version, ccx_alias=fork
+                    )
+                    result, _ = run_installer_in(
+                        root, version, metadata_json=metadata, archive_path=archive,
+                        checksum_path=checksum, force_macos=True,
+                    )
+                    if fork:
+                        self.assertNotEqual(result.returncode, 0)
+                        self.assertIn("belongs to another installation", result.stderr)
+                        self.assertEqual((visible / "codex").resolve(), selected)
+                    else:
+                        self.assertEqual(result.returncode, 0, result.stderr)
+                        selected = (visible / "codex").resolve(strict=True)
+                    self.assertTrue(os.path.samestat(identity, alias.lstat()))
 
     def test_shell_lookup_after_adding_and_updating_profile(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
@@ -1319,6 +1363,7 @@ def create_package_release(
     binary_version: str = VERSION,
     target: str = "aarch64-apple-darwin",
     include_exec_server: bool = False,
+    ccx_alias: bool = False,
 ) -> tuple[Path, Path, str]:
     package_dir = root / "package"
     (package_dir / "bin").mkdir(parents=True)
@@ -1335,6 +1380,8 @@ def create_package_release(
         package_dir / "bin" / "codex",
         f"#!/bin/sh\nprintf 'codex-cli {binary_version}\\n'\n",
     )
+    if ccx_alias:
+        (package_dir / "bin/ccx").hardlink_to(package_dir / "bin/codex")
     write_executable(
         package_dir / "bin" / "codex-code-mode-host",
         "#!/bin/sh\nexit 0\n",
