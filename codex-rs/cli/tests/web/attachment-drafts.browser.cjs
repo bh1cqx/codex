@@ -354,11 +354,85 @@ async function run(browser, mobile) {
     await ctx.close();
   }
 }
+async function readAttachmentReferences(browser) {
+  const page = await browser.newPage();
+  try {
+    await fixture([])(page);
+    await page.route(origin + "/draft-test", route => route.fulfill({ contentType: "text/html", body: "" }));
+    await page.goto(origin + "/draft-test");
+    const result = await page.evaluate(async () => {
+      const { TabAttachmentDrafts } = await import("/attachment-drafts.js");
+      const scope = "codex-owner:example:", prefix = scope + "codex-attachments:";
+      const file = [{ id: "one", name: "Project.png", part: { type: "image" }, body: true }];
+      sessionStorage.setItem(prefix + "first", JSON.stringify(file));
+      sessionStorage.setItem(prefix + "second", JSON.stringify(file));
+      sessionStorage.setItem(prefix + "broken", "{");
+      sessionStorage.setItem("codex-attachments:other", JSON.stringify(file));
+      const get = Storage.prototype.getItem, parse = JSON.parse;
+      const parsed = [];
+      JSON.parse = function (text, ...rest) {
+        parsed.push(text);
+        return parse.call(this, text, ...rest);
+      };
+      const [first, second] = Object.keys(sessionStorage)
+        .filter(key => key === prefix + "first" || key === prefix + "second")
+        .map(key => key.slice(prefix.length));
+      const drafts = new TabAttachmentDrafts(() => {}, scope);
+      const initial = parsed.length;
+      const names = drafts.names(second);
+      const present = drafts.has(second);
+      const inspected = parsed.length;
+      const keys = [...drafts.keys()];
+      const total = parsed.length;
+      JSON.parse = parse;
+
+      const body = "data:image/png;base64,AAAA";
+      const bodyKey = thread => scope + "codex-attachment-body:" + thread + ":one";
+      sessionStorage.setItem(bodyKey(first), body);
+      sessionStorage.setItem(bodyKey(second), body);
+      const put = Storage.prototype.setItem;
+      Storage.prototype.setItem = function (key, value) {
+        if (key === "caption" && get.call(this, bodyKey(first)) &&
+            get.call(this, bodyKey(second)))
+          throw new DOMException("Full", "QuotaExceededError");
+        return put.call(this, key, value);
+      };
+      drafts.saveValue("caption", "Saved caption");
+      const firstBody = get.call(sessionStorage, bodyKey(first));
+      const remaining = new TabAttachmentDrafts(() => {}, scope).get(second)[0].part.url;
+
+      const recovered = new TabAttachmentDrafts(() => {}, scope);
+      Storage.prototype.getItem = function (key) {
+        if (key === prefix + second) throw new DOMException("Unavailable", "SecurityError");
+        return get.call(this, key);
+      };
+      const added = { id: "new", name: "New.png", part: { type: "localImage", path: "/new.png" } };
+      const append = [...recovered.get(second), added];
+      recovered.has(second);
+      recovered.set(second, append);
+      Storage.prototype.getItem = get;
+      const reloaded = new TabAttachmentDrafts(() => {}, scope).names(second);
+      return { initial, inspected, total, names, present, keys, order: [first, second], firstBody, remaining, body, reloaded };
+    });
+    assert.equal(result.initial, 0);
+    assert.equal(result.inspected, 1);
+    assert.equal(result.total, 3);
+    assert.deepEqual(result.names, ["Project.png"]);
+    assert.equal(result.present, true);
+    assert.deepEqual(result.keys, result.order);
+    assert.equal(result.firstBody, null);
+    assert.equal(result.remaining, result.body);
+    assert.deepEqual(result.reloaded, ["Project.png", "New.png"]);
+  } finally {
+    await page.close();
+  }
+}
 (async () => {
   const browser = await (
     process.argv.includes("--webkit") ? webkit : chromium
   ).launch();
   try {
+    await readAttachmentReferences(browser);
     for (const mobile of [false, true]) await run(browser, mobile);
   } finally {
     await browser.close();
