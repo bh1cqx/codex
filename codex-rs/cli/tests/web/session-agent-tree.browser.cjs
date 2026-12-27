@@ -236,6 +236,7 @@ async function accountChange(browser) {
   const page = await browser.newPage();
   const parent = {id:id(21),name:"Planning",cwd:"/workspace",source:"cli",updatedAt:9,status:{type:"idle"}};
   const saved = n => ({...parent,id:id(n),source:{subAgent:{thread_spawn:{parent_thread_id:parent.id,agent_path:"/root/agent-"+n}}}});
+  const agents = [saved(23)];
   let scope = 1, socket, finish;
   const scanning = Promise.withResolvers();
   try {
@@ -249,7 +250,7 @@ async function accountChange(browser) {
           else send({data:[],nextCursor:null});
         } else {
           const data = params.archived || params.sectionId ? [] : !kinds.length ? [parent]
-            : kinds.includes("subAgentThreadSpawn") ? [saved(23)] : [];
+            : kinds.includes("subAgentThreadSpawn") ? agents : [];
           send({data,nextCursor:null});
         }
       } else return false;
@@ -266,6 +267,15 @@ async function accountChange(browser) {
     finish();
     await expect(toggle).toHaveText("1 agent");
     await expect(page.locator("#session-entry-"+id(22))).toHaveCount(0);
+    const collapse = page.locator("#collapse-agent-branches");
+    await expect(collapse).toBeEnabled();
+    const parentRow = page.locator(`.session-row[data-thread-id="${parent.id}"]`);
+    await parentRow.focus();
+    agents.length = 0;
+    socket.send(JSON.stringify({ method: "thread/archived", params: { threadId: id(23) } }));
+    await expect(toggle).toHaveCount(0);
+    await expect(parentRow).toBeFocused();
+    await expect(collapse).toBeDisabled();
   } finally { await page.close(); }
 }
 
