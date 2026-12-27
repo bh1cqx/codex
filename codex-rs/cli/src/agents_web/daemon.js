@@ -8235,7 +8235,7 @@ export function createAgentClient({
     }
   }
 
-  function updateRecentSides(map, parent, chats) {
+  function updateRecentSides(map, parent, chats, changedId) {
     const cutoff = Math.floor(Date.now() / 1000) - 24 * 60 * 60;
     const next = chats.filter(chat => chat.active || chat.updatedAt >= cutoff)
       .sort((a, b) => Number(b.active) - Number(a.active) || b.updatedAt - a.updatedAt || b.id.localeCompare(a.id))
@@ -8244,8 +8244,15 @@ export function createAgentClient({
     if (previous.length === next.length && previous.every((chat, i) =>
       ["id", "name", "preview", "active", "updatedAt", "storage"].every(field => chat[field] === next[i][field]))) return map;
     if (map === state.recentSideChats) map = new Map(map);
-    for (const chat of previous) recentSideById.delete(chat.id);
-    for (const chat of next) recentSideById.set(chat.id, chat);
+    // A live event changes only one chat, but it can displace a recent idle sibling.
+    if (changedId && next.length === chats.length) {
+      const changed = chats.at(-1);
+      if (changed?.id === changedId) recentSideById.set(changedId, changed);
+      else recentSideById.delete(changedId);
+    } else {
+      for (const chat of previous) recentSideById.delete(chat.id);
+      for (const chat of next) recentSideById.set(chat.id, chat);
+    }
     if (next.length) map.set(parent, next);
     else map.delete(parent);
     return map;
@@ -8440,7 +8447,7 @@ export function createAgentClient({
       siblings.push({ ...chat, ...fields });
     }
     if (recentSideRequest?.ids.has(parent)) recentSideRequest.updated.add(id);
-    publishRecentSides(updateRecentSides(state.recentSideChats, parent, siblings));
+    publishRecentSides(updateRecentSides(state.recentSideChats, parent, siblings, id));
     if (removed || closed) invalidateRecentSides(parent);
   }
 
