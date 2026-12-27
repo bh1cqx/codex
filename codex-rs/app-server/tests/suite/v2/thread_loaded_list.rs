@@ -69,18 +69,32 @@ async fn thread_loaded_list_paginates() -> Result<()> {
     assert_eq!(first_page, vec![expected[0].clone()]);
     assert_eq!(next_cursor, Some(expected[0].clone()));
 
+    for (cursor, limit) in [
+        (next_cursor.clone(), 1),
+        (next_cursor.map(|id| id.to_ascii_uppercase()), 0),
+    ] {
+        let list_id = mcp
+            .send_thread_loaded_list_request(ThreadLoadedListParams {
+                cursor,
+                limit: Some(limit),
+            })
+            .await?;
+        let page: ThreadLoadedListResponse =
+            timeout(DEFAULT_READ_TIMEOUT, mcp.read_response(list_id)).await??;
+        assert_eq!(page.data, vec![expected[1].clone()]);
+        assert_eq!(page.next_cursor, None);
+    }
+
     let list_id = mcp
         .send_thread_loaded_list_request(ThreadLoadedListParams {
-            cursor: next_cursor,
-            limit: Some(1),
+            cursor: Some(expected[1].clone()),
+            limit: None,
         })
         .await?;
-    let ThreadLoadedListResponse {
-        data: second_page,
-        next_cursor,
-    } = timeout(DEFAULT_READ_TIMEOUT, mcp.read_response(list_id)).await??;
-    assert_eq!(second_page, vec![expected[1].clone()]);
-    assert_eq!(next_cursor, None);
+    let page: ThreadLoadedListResponse =
+        timeout(DEFAULT_READ_TIMEOUT, mcp.read_response(list_id)).await??;
+    assert!(page.data.is_empty());
+    assert_eq!(page.next_cursor, None);
 
     Ok(())
 }

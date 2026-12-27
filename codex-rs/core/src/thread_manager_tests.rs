@@ -1768,6 +1768,7 @@ async fn start_thread_keeps_internal_threads_hidden_from_normal_lookups() {
         .expect("internal thread should start");
 
     assert_eq!(manager.list_thread_ids().await, Vec::new());
+    assert!(manager.list_loaded_threads().await.is_empty());
     assert!(manager.get_thread(thread.thread_id).await.is_err());
     assert!(
         codex_diagnostics::snapshot()
