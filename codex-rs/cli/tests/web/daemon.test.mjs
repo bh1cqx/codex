@@ -8996,6 +8996,58 @@ test("loaded session batches share the catalog read limit and keep recency order
   assert.deepEqual(client.state.threads.map(row => row.id), ids);
 });
 
+test("a saved title search over existing rows retains their metadata revision", async t => {
+  const saved = [projectRow(1001), projectRow(1002)];
+  const { client } = await fixture(t, (p, q) => {
+    if (q.method !== "thread/list") return false;
+    const rows = !q.params.sectionId && !q.params.sourceKinds.length && !q.params.ancestorThreadId
+      ? saved.filter(row => !q.params.searchTerm || row.name.includes(q.params.searchTerm)) : [];
+    p.respond(q, page(rows));
+    return true;
+  });
+  await until(() => client.state.catalogStatus === "ready" && client.state.threads.length === 2);
+  const before = client.state.catalogMetadataRevision;
+  await client.searchCatalogTitles("Note");
+  assert.equal(client.catalogSearch.status, "done");
+  assert.deepEqual(client.catalogSearch.ids, new Set(saved.map(row => row.id)));
+  assert.equal(client.state.catalogMetadataRevision, before);
+});
+
+test("a refresh reuses the index of the rows it started with", async t => {
+  const saved = Array.from({ length: 20 }, (_, i) => ({
+    ...projectRow(1000 + i), name: `Project ${i}`, updatedAt: 100 - i,
+  }));
+  let hold = false, recent;
+  const {client, peer} = await fixture(t, (p, q) => {
+    if (q.method !== "thread/list") return false;
+    const match = !q.params.sectionId && !q.params.sourceKinds.length && !q.params.ancestorThreadId;
+    if (hold && match) recent = () => p.respond(q, page(saved));
+    else p.respond(q, page(match ? saved : []));
+    return true;
+  });
+  await until(() => client.state.catalogStatus === "ready" && client.state.threads.length === saved.length);
+  const initial = client.state.threads;
+  const id = saved[0].id;
+  const before = client.catalogSessionById(id);
+  assert.equal(before.name, "Project 0");
+  let reads = 0;
+  for (const row of initial) {
+    const key = row.id;
+    Object.defineProperty(row, "id", { get() { reads++; return key; } });
+  }
+  hold = true;
+  const refresh = client.refresh(true);
+  assert.equal(reads, 0);
+  await until(() => Boolean(recent));
+  peer.notify("thread/name/updated", { threadId: id, threadName: "Renamed while refreshing" });
+  assert.equal(before.name, "Project 0");
+  assert.equal(client.catalogSessionById(id).name, "Renamed while refreshing");
+  recent();
+  await refresh;
+  assert.equal(client.catalogSessionById(id).name, "Renamed while refreshing");
+  assert.equal(client.catalogSessionById(saved[1].id).name, "Project 1");
+});
+
 test("quiet polls skip attached metadata while discovering new and newly saved loaded sessions", async t => {
   t.mock.timers.enable({ apis: ["Date"], now: new Date("2026-06-12T12:00:00Z") });
   const parent = projectRow(1), attached = projectRow(2), scratch = projectRow(3), added = projectRow(4);
