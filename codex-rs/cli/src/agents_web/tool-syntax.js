@@ -81,6 +81,7 @@ const separators = new Set(["\n", ";", "&", "&&", "|", "||", "("]);
 
 const jsonTokens =
   /"(?:\\[\s\S]|[^"\\])*(?:"|$)|-?\b(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?|\b(?:false|true|null)\b|[{}\[\],:]/g;
+const jsonKeyEnd = /\s*:/y;
 const pythonTokens =
   /#[^\r\n]*|"""(?:\\[\s\S]|(?!""")[^\\])*(?:"""|$)|'''(?:\\[\s\S]|(?!''')[^\\])*(?:'''|$)|"(?:\\[^\r\n]|[^"\\\r\n])*"?|'(?:\\[^\r\n]|[^'\\\r\n])*'?|\b(?:0[xX][\da-fA-F_]+|0[bB][01_]+|\d[\d_]*(?:\.[\d_]*)?(?:[eE][+-]?[\d_]+)?)|[A-Za-z_]\w*|[-+*\/%=<>!&|^~:@]+/g;
 const shellTokens =
@@ -111,8 +112,8 @@ function* tokens(text, language, offset = 0) {
     if (word[0] === "\\") continue;
     if (word[0] === "#") kind = "comment";
     else if (/^["'`]/.test(word)) {
-      kind =
-        language === "json" && /^\s*:/.test(text.slice(end)) ? "key" : "string";
+      jsonKeyEnd.lastIndex = end;
+      kind = language === "json" && jsonKeyEnd.test(text) ? "key" : "string";
     } else if (language === "shell" && /^[\w./-]+$/.test(word)) {
       if (command && shellWords.has(word)) kind = "keyword";
       else if (

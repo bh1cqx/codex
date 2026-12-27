@@ -35,7 +35,7 @@ function rendered(source, language) {
 
 test("separates JSON keys, strings and scalar types without parsing markup or rewriting whitespace", () => {
   const raw =
-    '{\r\n  "message" : "</span><script>test</script>",\r\n  "list": [true, null, -0.73e+2, "\\\\\\""]\r\n}\n';
+    '{\r\n  "message" : "</span><script>test</script>",\r\n  "list"\r\n\t: [true, null, -0.73e+2, "\\\\\\""]\r\n}\n';
   const spans = rendered(raw, "json");
   assert.deepEqual(
     spans.filter(([t]) => t === "tool-token-key").map(([, s]) => s),
