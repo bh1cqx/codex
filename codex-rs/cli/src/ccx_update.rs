@@ -8,7 +8,7 @@ use anyhow::Result;
 
 const INSTALL: &str = "cargo install --locked --git https://github.com/bh1cqx/codex --branch dev/browser-command-center --bin codex --bin ccx codex-cli";
 
-pub(super) fn run() -> Result<()> {
+pub(super) async fn run() -> Result<()> {
     let exe = std::env::current_exe()?.canonicalize()?;
     if let Some(home) = std::env::home_dir()
         && let Some(updater) = desktop_updater(&home, &exe)?
@@ -30,18 +30,21 @@ pub(super) fn run() -> Result<()> {
         return Ok(());
     }
 
-    let Some(root) = crate::cargo_update::install_root(&exe)? else {
+    let updated = if let Some(root) = crate::cargo_update::install_root(&exe)? {
+        crate::cargo_update::update(&root)?
+    } else if let Some(updated) = crate::standalone_update::update(&exe).await? {
+        updated
+    } else {
         anyhow::bail!(
             "Could not identify the CCX installation that owns {}. To install both commands from the fork, run:\n{INSTALL}",
             exe.display()
         );
     };
-    let updated = crate::cargo_update::update(&root)?;
     println!("CCX CLI is up to date at {}.", updated.display());
 
     let status = updater_command(&updated)
         .args(["app-server", "daemon", "update", "--from-cli", "--if-ccx", "--yes"])
-        .current_dir(root)
+        .current_dir(updated.parent().context("updated CLI has no install directory")?)
         .status()
         .context("The CLI update succeeded, but the updated executable could not check the local CCX daemon.")?;
     anyhow::ensure!(
