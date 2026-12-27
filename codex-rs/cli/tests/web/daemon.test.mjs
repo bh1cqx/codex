@@ -8409,6 +8409,65 @@ test("opens an older pin before the recent and loaded pages finish", async t => 
   assert.deepEqual(ids(), ["older", "also-recent", "recent"]);
 });
 
+for (const interruption of ["pin error", "disconnect"]) {
+  test("an initial " + interruption + " drops provisional rows and keeps the new session", async t => {
+    const early = row("early"), created = row("created");
+    let pins, complete = false;
+    const {client, peer} = await fixture(t, (p, q) => {
+      if (q.method === "initialize") p.respond(q, {userAgent: "codex/0.181.0"});
+      else if (q.method === "thread/start") p.respond(q, {thread: created});
+      else if (q.method === "thread/list" && q.params.sectionId) {
+        if (complete) p.respond(q, page());
+        else pins = q;
+      } else if (q.method === "thread/list" && q.params.sortKey === "recency_at") {
+        p.respond(q, page(complete ? [early, created] : [early]));
+      } else return;
+      return true;
+    }, {pinnedSectionId: "pins", visiblePreviewIds: new Set()});
+    await until(() => pins && client.state.threads.some(r => r.id === early.id));
+    peer.notify("thread/name/updated", {threadId: early.id, threadName: "Renamed before completion"});
+    assert.equal(client.state.threads[0].name, "Renamed before completion");
+    assert.equal(await client.createSession("/work"), created.id);
+    if (interruption === "disconnect") peer.close();
+    else peer.receive({id: pins.id, error: {code: -32603, message: "Pins unavailable"}});
+    await until(() => client.state.connection === "disconnected" || client.state.catalogStatus === "error");
+    assert.deepEqual(client.state.threads.map(r => r.id), [created.id]);
+    assert.equal(client.state.thread.id, created.id);
+    if (interruption === "disconnect") return;
+    complete = true;
+    await client.refresh();
+    assert.equal(client.state.catalogStatus, "ready");
+    const saved = client.state.threads;
+    complete = false;
+    pins = null;
+    const refresh = client.refresh();
+    await until(() => pins);
+    peer.receive({id: pins.id, error: {code: -32603, message: "Pins unavailable"}});
+    await assert.rejects(refresh, /Pins unavailable/);
+    assert.equal(client.state.threads, saved);
+  });
+}
+
+for (const change of ["directory", "creation order"]) {
+  test("changing the " + change + " while loading retires the previous first page", async t => {
+    const pins = [];
+    const {client, peer} = await fixture(t, (p, q) => {
+      if (q.method === "initialize") p.respond(q, {userAgent: "codex/0.181.0"});
+      else if (q.method === "thread/list" && q.params.sectionId) pins.push(q);
+      else if (q.method === "thread/list") p.respond(q, page([row("early")]));
+      else return;
+      return true;
+    }, {pinnedSectionId: "pins", visiblePreviewIds: new Set()});
+    await until(() => pins.length && client.state.threads.length);
+    client.setCatalogFilter(null, null, change === "directory" ? "/work" : "", change === "creation order" ? "desc" : null);
+    peer.respond(pins[0], page());
+    await until(() => pins.length === 2);
+    peer.receive({id: pins[1].id, error: {code: -32603, message: "Pins unavailable"}});
+    await until(() => client.state.catalogStatus === "error");
+    assert.deepEqual(client.state.threads, []);
+  });
+}
+
 for (const change of ["rename", "archive", "unpin", "account"]) {
   test("an intervening " + change + " wins over a late recent page for a visible pin", async t => {
     const section = { id: "shared-pins" };
