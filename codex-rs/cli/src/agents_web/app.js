@@ -1419,15 +1419,9 @@ function openThread(id, push = true, side = null, turn = null, direct = false) {
     // Paint an explicitly opened catalog session as soon as its snapshot is ready.
     const visit = linkActivation;
     const opening = client.openThread(id, side, direct);
-    if (!id || !push || side || direct || turn || sessionWindow)
+    if (!id || !push || direct || turn || sessionWindow)
       return opening.catch(reportRouteError);
-    return opening.then(() => {
-      if (frame && visit === linkActivation && state.selectedId === id && state.thread?.id === id &&
-          !state.loadingThread && !draftScope.pending && !accountResetting && !document.hidden) {
-        cancelAnimationFrame(frame);
-        render();
-      }
-    }).catch(reportRouteError);
+    return opening.then(() => renderOpenedThread(side ?? id, visit)).catch(reportRouteError);
   }
 
   // Browser history can name the destination while its side membership is still being verified.
@@ -1445,6 +1439,14 @@ function openThread(id, push = true, side = null, turn = null, direct = false) {
       composerState();
     }
   });
+}
+
+function renderOpenedThread(id, visit) {
+  if (frame && visit === linkActivation && state.selectedId === id && state.thread?.id === id &&
+      !state.loadingThread && !draftScope.pending && !accountResetting && !document.hidden) {
+    cancelAnimationFrame(frame);
+    render();
+  }
 }
 
 function sessionUrl(thread, side, turn = null) {
@@ -2127,7 +2129,7 @@ function toggleSideChooser() {
   ).focus();
 }
 async function enterSide(mode, value = "", images = [], deliveryId) {
-  const parent = state.mainId;
+  const parent = state.mainId, visit = linkActivation;
   if (permissionView?.id === parent && permissionView.saving)
     throw new Error(
       "Wait for the permission change before opening a side conversation.",
@@ -2158,6 +2160,7 @@ async function enterSide(mode, value = "", images = [], deliveryId) {
         updateUrl(parent, false, state.selectedId);
       if (opened === state.selectedId) {
         closeSideChooser();
+        if (mode === "pick") renderOpenedThread(opened, visit);
         requestAnimationFrame(() => {
           if (state.selectedId === opened)
             messageBox.focus({ preventScroll: true });
