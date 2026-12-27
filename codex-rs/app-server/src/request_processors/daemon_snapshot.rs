@@ -295,7 +295,7 @@ impl ThreadRequestProcessor {
             let Ok(thread) = self.thread_manager.get_thread(thread_id).await else {
                 continue;
             };
-            let config = thread.config_snapshot().await;
+            let config = thread.configured_snapshot().await;
             if !config.ephemeral
                 && config.parent_thread_id.is_none()
                 && !config.session_source.is_non_root_agent()
