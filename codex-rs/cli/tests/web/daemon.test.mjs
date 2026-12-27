@@ -14537,6 +14537,47 @@ test("refreshing active side chats keeps previews and live edits without rescann
   assert.equal(before.at(-1).preview, chats.at(-1).preview);
 });
 
+test("renaming a recent side chat retains sibling index entries and removes displaced idle chats", async t => {
+  const calls = [], fallback = sideResponses();
+  const { client, peer } = await fixture(t, (p, q) => {
+    if (q.method !== "web/sideConversation/recent") return fallback(p, q);
+    calls.push(q);
+    return true;
+  });
+  await client.openThread(sideParent);
+  await until(() => calls.length === 1);
+  const now = Math.floor(Date.now() / 1000);
+  const chats = Array.from({ length: 6 }, (_, i) => ({
+    parentId: sideParent, id: projectRow(1000 + i).id, name: `Side ${i}`, preview: "",
+    storage: "attached", active: true, updatedAt: now - i,
+  }));
+  const recent = () => client.state.recentSideChats.get(sideParent);
+  peer.respond(calls[0], { chats });
+  await until(() => recent()?.length === chats.length);
+  const initial = recent(), target = chats[0].id;
+  const writes = [];
+  const set = Map.prototype.set;
+  const spy = t.mock.method(Map.prototype, "set", function (id, value) {
+    if (value?.parentId === sideParent && value.storage === "attached") writes.push(id);
+    return set.call(this, id, value);
+  });
+  peer.notify("thread/name/updated", { threadId: target, threadName: "Renamed" });
+  spy.mock.restore();
+  assert.deepEqual(writes, [target]);
+  assert.equal(recent()[0].name, "Renamed");
+  assert.equal(initial[0].name, "Side 0");
+  for (let i = 1; i < chats.length; i++) assert.equal(recent()[i], initial[i]);
+
+  // Five active siblings fill all three recent slots when this chat stops.
+  peer.notify("thread/status/changed", { threadId: target, status: { type: "idle" } });
+  const remaining = recent();
+  assert.deepEqual(remaining.map(chat => chat.id), chats.slice(1).map(chat => chat.id));
+  peer.notify("thread/name/updated", { threadId: target, threadName: "No longer listed" });
+  assert.equal(recent(), remaining);
+  peer.notify("thread/name/updated", { threadId: chats[1].id, threadName: "Still listed" });
+  assert.equal(recent()[0].name, "Still listed");
+});
+
 test("parent updates leave unrelated recent side links untouched", async t => {
   const owners = Array.from({ length: 25 }, (_, i) => projectRow(1000 + i));
   const children = new Map(owners.map((row, i) => [row.id, projectRow(2000 + i).id]));
