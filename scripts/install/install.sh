@@ -215,7 +215,7 @@ parse_release_metadata() {
   LC_ALL=C fold -b -w 4096 | LC_ALL=C awk '
     function finish_string(value) {
       if (object_depth == 1 &&
-          (key == "tag_name" || key == "version" || key == "target" || key == "entrypoint")) {
+          (key == "tag_name" || key == "version" || key == "target" || key == "entrypoint" || key == "ccxRevision")) {
         print key "\t" value
       } else if (object_depth == asset_object_depth) {
         if (key == "name") {
@@ -784,7 +784,7 @@ record_standalone_releases_in_use() {
         }
         # Linux truncates comm to 15 bytes, including the code-mode host.
         case "$process_name" in
-          codex* | rg | bwrap)
+          ccx | codex* | rg | bwrap)
             # A zombie has no files left open, even if its parent never reaps it.
             grep -Eq '^State:[[:space:]]*Z' "$process/status" 2>/dev/null && continue
             [ ! -d "$process" ] && continue
@@ -803,7 +803,7 @@ record_standalone_releases_in_use() {
     while read -r process_uid process_name; do
       [ "$process_uid" = "$current_uid" ] && continue
       case "${process_name##*/}" in
-        codex* | rg | bwrap) return 1 ;;
+        ccx | codex* | rg | bwrap) return 1 ;;
       esac
     done < "$tmp_dir/processes"
     if /usr/sbin/lsof -nP -F n +D "$releases" > "$tmp_dir/in-use" 2> "$tmp_dir/lsof-error"; then
@@ -884,6 +884,7 @@ prune_standalone_releases() (
   trap 'exit 1' HUP INT TERM
 
   for candidate in "$releases"/*; do
+    revision=""
     [ -d "$candidate" ] && [ ! -L "$candidate" ] &&
       [ "$candidate" != "$selected" ] && [ "${candidate##*/}" != "$previous" ] || continue
     release_is_unused "$candidate" || continue
@@ -892,17 +893,31 @@ prune_standalone_releases() (
     version="$(printf '%s\n' "$metadata" | awk -F '\t' '$1 == "version" {print $2}')"
     target="$(printf '%s\n' "$metadata" | awk -F '\t' '$1 == "target" {print $2}')"
     entrypoint="$(printf '%s\n' "$metadata" | awk -F '\t' '$1 == "entrypoint" {print $2}')"
-    [ "${candidate##*/}" = "$version-$target" ] && [ "$version" != "latest" ] &&
-      [ "$entrypoint" = "bin/codex" ] && [ -f "$candidate/bin/codex" ] || continue
+    [ "$version" != "latest" ] && [ "$entrypoint" = "bin/codex" ] &&
+      [ -f "$candidate/bin/codex" ] || continue
+    case "${candidate##*/}" in
+      ccx-*)
+        revision="$(printf '%s\n' "$metadata" | awk -F '\t' '$1 == "ccxRevision" {print $2}')"
+        printf '%s\n' "$revision" | LC_ALL=C grep -Eq '^[0-9a-f]{40}$' || continue
+        printf '%s\n' "${candidate##*/}" | LC_ALL=C grep -Eq "^ccx-$revision(-repair-[0-9]+)?$" || continue
+        ;;
+      *)
+        [ "${CCX_PRUNE_ONLY:-0}" != 1 ] && [ "${candidate##*/}" = "$version-$target" ] || continue
+        ;;
+    esac
     validate_version "$version" >/dev/null 2>&1 || continue
     case "$target" in
-      aarch64-apple-darwin | x86_64-apple-darwin | aarch64-unknown-linux-musl | x86_64-unknown-linux-musl) ;;
+      aarch64-apple-darwin | x86_64-apple-darwin | aarch64-unknown-linux-musl | x86_64-unknown-linux-musl | aarch64-unknown-linux-gnu | x86_64-unknown-linux-gnu) ;;
       *) continue ;;
     esac
 
     # Reject symlinks (except the installer's own alias), special files and
     # mounts before rm -r. find -xdev alone would not protect nested mounts.
-    [ "$(readlink "$candidate/codex" 2>/dev/null)" = "bin/codex" ] || continue
+    if [ -L "$candidate/codex" ]; then
+      [ "$(readlink "$candidate/codex")" = "bin/codex" ] || continue
+    elif [ -z "${revision:-}" ]; then
+      continue
+    fi
     if ! find "$candidate" -xdev ! -type f ! -type d ! -path "$candidate/codex" -print > "$tmp_dir/unowned"; then
       continue
     fi
@@ -1298,6 +1313,17 @@ verify_visible_command() {
   fi
 }
 
+if [ "${1:-}" = "--prune-ccx-releases" ]; then
+  CCX_PRUNE_ONLY=1
+  case "$(uname -s)" in Linux) os=linux;; Darwin) os=darwin;; *) exit 1;; esac
+  tmp_dir="$(mktemp -d)" || exit 1
+  trap 'rm -rf "$tmp_dir"' EXIT
+  acquire_install_lock
+  trap 'release_install_lock; rm -rf "$tmp_dir"' EXIT
+  prune_standalone_releases
+  exit
+fi
+CCX_PRUNE_ONLY=0
 parse_args "$@"
 
 require_command mktemp

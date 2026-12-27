@@ -1,6 +1,7 @@
 [CmdletBinding()]
 param(
-    [string]$Release = $env:CODEX_RELEASE
+    [string]$Release = $env:CODEX_RELEASE,
+    [switch]$PruneCcxReleases
 )
 
 Set-StrictMode -Version Latest
@@ -944,6 +945,55 @@ function Test-VisibleCodexCommand {
 if ($env:OS -ne "Windows_NT") {
     Write-Error "install.ps1 supports Windows only. Use install.sh on macOS or Linux."
     exit 1
+}
+
+if ($PruneCcxReleases) {
+    $root = Join-Path $env:CODEX_HOME "packages\standalone"
+    $releases = Join-Path $root "releases"
+    $current = Join-Path $root "current"
+    Add-JunctionSupportType
+    Invoke-WithInstallLock (Join-Path $root "install.lock") {
+        $history = [IO.File]::ReadAllLines((Join-Path $root "selection-history"))
+        if ($history.Length -ne 3 -or $history[0] -match '[/\\]' -or $history[0] -in @('.','..') -or $history[1] -match '[/\\]' -or
+            $history[2] -cne [CodexInstaller.JunctionV3]::SelectionIdentity($current) -or
+            [CodexInstaller.JunctionV3]::ResolveDirectory($current) -ne
+            [CodexInstaller.JunctionV3]::ResolveDirectory((Join-Path $releases $history[0]))) { return }
+        foreach ($dir in Get-ChildItem -LiteralPath $releases -Directory -Filter "ccx-*") {
+            if ($dir.Name -in $history[0..1] -or $dir.Attributes -band [IO.FileAttributes]::ReparsePoint -or
+                $dir.Name -cnotmatch '^ccx-([a-f0-9]{40})(?:-repair-[0-9]+)?$') { continue }
+            $revision = $Matches[1]
+            $manifest = Join-Path $dir.FullName "codex-package.json"
+            if (-not (Test-Path -LiteralPath $manifest -PathType Leaf)) { continue }
+            $metadata = Get-Content -Raw -LiteralPath $manifest | ConvertFrom-Json
+            if (-not $metadata.PSObject.Properties["ccxRevision"] -or $metadata.ccxRevision -cne $revision) { continue }
+            try {
+                $processes = @(Get-CimInstance Win32_Process)
+                if ($processes | Where-Object { $_.Name -match '^(ccx|codex.*|rg|bwrap)\.exe$' -and -not $_.ExecutablePath }) { return }
+                $prefix = $dir.FullName + "\"
+                if ($processes | Where-Object { $_.ExecutablePath -and $_.ExecutablePath.StartsWith($prefix, [StringComparison]::OrdinalIgnoreCase) }) { continue }
+                # A directory containing a reparse point is not an ordinary built package.
+                $pending = [Collections.Generic.Stack[string]]::new()
+                $pending.Push($dir.FullName)
+                while ($pending.Count) {
+                    foreach ($entry in Get-ChildItem -Force -LiteralPath ($pending.Pop())) {
+                        if ($entry.Attributes -band [IO.FileAttributes]::ReparsePoint) { throw [IO.IOException]::new("Linked package entry") }
+                        if ($entry.PSIsContainer) { $pending.Push($entry.FullName) }
+                    }
+                }
+                $retired = Join-Path $releases (".retired." + [guid]::NewGuid())
+                [IO.Directory]::Move($dir.FullName, $retired)
+                $processes = @(Get-CimInstance Win32_Process)
+                if ($processes | Where-Object { ($_.Name -match '^(ccx|codex.*|rg|bwrap)\.exe$' -and -not $_.ExecutablePath) -or
+                    ($_.ExecutablePath -and ($_.ExecutablePath.StartsWith($prefix, [StringComparison]::OrdinalIgnoreCase) -or
+                    $_.ExecutablePath.StartsWith($retired + "\", [StringComparison]::OrdinalIgnoreCase))) }) {
+                    [IO.Directory]::Move($retired, $dir.FullName)
+                    continue
+                }
+            } catch [IO.IOException] { continue }
+            Remove-Item -Recurse -Force -LiteralPath $retired
+        }
+    }
+    return
 }
 
 if (-not [Environment]::Is64BitOperatingSystem) {
