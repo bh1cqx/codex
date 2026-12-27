@@ -1,13 +1,15 @@
-#[cfg(any(not(debug_assertions), test))]
+#[cfg(test)]
 use codex_install_context::InstallContext;
-#[cfg(any(not(debug_assertions), test))]
+#[cfg(test)]
 use codex_install_context::InstallMethod;
-#[cfg(any(not(debug_assertions), test))]
+#[cfg(test)]
 use codex_install_context::StandalonePlatform;
 
 /// Update action the CLI should perform after the TUI exits.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum UpdateAction {
+    /// Update the fork using the installation that launched the terminal.
+    Ccx,
     /// Replace the local daemon after restoring the terminal.
     Daemon(DaemonUpdateSource),
     /// Update via `npm install -g @openai/codex@latest`.
@@ -27,7 +29,7 @@ pub enum UpdateAction {
 }
 
 impl UpdateAction {
-    #[cfg(any(not(debug_assertions), test))]
+    #[cfg(test)]
     pub(crate) fn from_install_context(context: &InstallContext) -> Option<Self> {
         match &context.method {
             InstallMethod::Npm => Some(UpdateAction::NpmGlobalLatest),
@@ -43,9 +45,18 @@ impl UpdateAction {
         }
     }
 
+    pub(crate) fn release_notes_url(self) -> &'static str {
+        if self == Self::Ccx {
+            "https://github.com/bh1cqx/codex/commits/dev/browser-command-center"
+        } else {
+            "https://github.com/openai/codex/releases/latest"
+        }
+    }
+
     /// Returns the list of command-line arguments for invoking the update.
     pub fn command_args(self) -> (&'static str, &'static [&'static str]) {
         match self {
+            UpdateAction::Ccx => ("ccx", &["update"]),
             UpdateAction::Daemon(source) => ("codex", source.command_args()),
             UpdateAction::NpmGlobalLatest => ("npm", &["install", "-g", "@openai/codex"]),
             UpdateAction::BunGlobalLatest => ("bun", &["install", "-g", "@openai/codex"]),
@@ -81,7 +92,7 @@ impl UpdateAction {
 
 #[cfg(not(debug_assertions))]
 pub fn get_update_action() -> Option<UpdateAction> {
-    UpdateAction::from_install_context(InstallContext::current())
+    Some(UpdateAction::Ccx)
 }
 
 #[cfg(test)]
@@ -89,6 +100,15 @@ mod tests {
     use super::*;
     use codex_utils_absolute_path::AbsolutePathBuf;
     use pretty_assertions::assert_eq;
+
+    #[test]
+    fn ccx_update_uses_the_fork_command_and_history() {
+        assert_eq!(UpdateAction::Ccx.command_str(), "ccx update");
+        assert_eq!(
+            UpdateAction::Ccx.release_notes_url(),
+            "https://github.com/bh1cqx/codex/commits/dev/browser-command-center"
+        );
+    }
 
     #[test]
     fn maps_install_context_to_update_action() {
