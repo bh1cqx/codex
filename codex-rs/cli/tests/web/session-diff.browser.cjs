@@ -469,6 +469,7 @@ async function verifyFileEnvironments(browser) {
     assert.deepEqual(await texts(page), [secondPatch]);
     assert.deepEqual(reads, ["/other/a#b.txt"]);
     await page.locator("#diff-close").click();
+    await page.waitForFunction(() => !new URL(location.href).searchParams.has("diff"));
     const file = localLinks("local-edit").first();
     await page.evaluate(() => {
       const url = new URL(location.href);
