@@ -638,6 +638,13 @@ async fn stale_status_line_git_summary_update_is_ignored() {
     chat.on_thread_settings_updated(settings.clone());
     insta::assert_snapshot!(status_line_text(&chat).unwrap(), @"PR #42");
 
+    chat.local_settings.tui.status_header = chat.local_settings.tui.status_line.take();
+    chat.local_settings.tui.status_line = Some(Vec::new());
+    chat.refresh_status_line();
+    let header = chat.status_header.as_ref().unwrap().as_native().unwrap();
+    assert_eq!(header.line.to_string(), "PR #42");
+    assert_eq!(status_line_text(&chat), None);
+
     // A reselected custom profile can change permissions without changing its name.
     chat.request_status_line_git_summary_refresh();
     let pending = chat
