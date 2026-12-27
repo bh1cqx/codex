@@ -12,6 +12,49 @@ use pretty_assertions::assert_eq;
 use std::path::Path;
 use std::path::PathBuf;
 
+#[tokio::test]
+async fn standalone_update_keeps_a_superseding_selection_and_recovers_a_published_build() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    let releases = root.join("releases");
+    let previous = releases.join("previous");
+    let other = releases.join("other");
+    std::fs::create_dir_all(&previous).unwrap();
+    std::fs::create_dir(&other).unwrap();
+    let stage = root.join("stage");
+    let populate = |path: &Path| {
+        let entry = package(path, "0.181.0");
+        std::fs::hard_link(&entry, path.join("bin/ccx")).unwrap();
+        std::fs::hard_link(&entry, path.join("bin/codex-exec-server")).unwrap();
+    };
+    populate(&stage);
+    let commit = "a".repeat(40);
+    let built = releases.join(format!("ccx-{commit}"));
+    let current = root.join("current");
+    std::os::unix::fs::symlink(&other, &current).unwrap();
+    let marker = root.join("auto-update-version");
+    std::fs::write(&marker, "other").unwrap();
+    assert!(
+        super::select_standalone_cli_release(root, &previous, Some(&stage), &commit)
+            .await
+            .is_err()
+    );
+    assert_eq!(current.canonicalize().unwrap(), other);
+    assert!(!built.exists());
+    assert!(marker.exists());
+    std::fs::remove_file(&current).unwrap();
+    std::os::unix::fs::symlink(&previous, &current).unwrap();
+    // A prior run finished staging but exited before it updated the current link.
+    populate(&built);
+    let selected = super::select_standalone_cli_release(root, &previous, Some(&stage), &commit)
+        .await
+        .unwrap();
+    assert_eq!(selected, built);
+    assert_eq!(current.canonicalize().unwrap(), built);
+    assert!(!marker.exists());
+    assert!(previous.exists());
+}
+
 fn daemon(home: &std::path::Path) -> crate::Daemon {
     let state = home.join("app-server-daemon");
     crate::Daemon {

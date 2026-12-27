@@ -19,6 +19,8 @@ mod managed_install;
 mod prepare_install;
 mod release_pruning;
 pub use prepare_install::InstallRequest;
+pub use prepare_install::select_standalone_cli_release;
+pub use prepare_install::standalone_cli_package_complete;
 pub use prepare_install::update_ccx_daemon;
 pub use prepare_install::update_ccx_daemon_for_standalone;
 pub use prepare_install::update_ccx_daemon_if_owned;
