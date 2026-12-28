@@ -393,7 +393,7 @@ pub(super) fn flatten_line(text: Cow<'_, str>) -> Cow<'_, str> {
 
 pub(super) fn utc_timestamp(seconds: i64) -> String {
     DateTime::from_timestamp(seconds, 0)
-        .map(|t| t.format("%Y-%m-%d %H:%M:%S").to_string())
+        .map(|t| t.naive_utc().to_string())
         .unwrap_or_else(|| seconds.to_string())
 }
 
@@ -526,6 +526,25 @@ mod tests {
     use super::*;
     use codex_app_server_protocol::SessionSource;
     use serde_json::json;
+
+    #[test]
+    fn table_timestamps_keep_extended_years_and_out_of_range_seconds() {
+        for seconds in [
+            DateTime::<Utc>::MIN_UTC.timestamp(),
+            -1,
+            0,
+            DateTime::<Utc>::MAX_UTC.timestamp(),
+        ] {
+            let time = DateTime::from_timestamp(seconds, 0).unwrap();
+            assert_eq!(
+                utc_timestamp(seconds),
+                time.format("%Y-%m-%d %H:%M:%S").to_string()
+            );
+        }
+        for seconds in [i64::MIN, i64::MAX] {
+            assert_eq!(utc_timestamp(seconds), seconds.to_string());
+        }
+    }
 
     #[test]
     fn replay_checks_visible_fields_and_ignores_an_unused_preview() -> anyhow::Result<()> {
