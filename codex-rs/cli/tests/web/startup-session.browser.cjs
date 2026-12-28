@@ -24,7 +24,10 @@ async function verify(browser, mode) {
       const frame = requestAnimationFrame;
       window.requestAnimationFrame = callback => frame.call(window, time => {
         if (callback.name === "render" && !window.renderingAllowed) {
-          window.resumeRendering = () => { window.renderingAllowed = true; frame.call(window, callback); };
+          window.resumeRendering = () => {
+            window.renderingAllowed = true;
+            frame.call(window, time => { callback(time); window.renderedAfterRelease = true; });
+          };
         } else callback(time);
       });
     });
@@ -179,6 +182,7 @@ async function verify(browser, mode) {
         await expect(excerpt).toHaveText("");
       }
       await page.evaluate(() => window.resumeRendering());
+      if (mode === "handoff hidden") await page.waitForFunction(() => window.renderedAfterRelease);
       if (mode === "handoff writer") {
         await expect(page.locator('#connection[data-state="connected"]')).toBeVisible();
         await expect(excerpt).toBeVisible();
