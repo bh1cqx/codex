@@ -11243,10 +11243,8 @@ function disclosure(kind, label, title, content, meta = "") {
   details.ensureBody = () => {
     const created = details.children.length === 1;
     if (created) details.append(content());
-    if (details.latestCommandText !== undefined) {
+    if (details.latestCommandText !== undefined)
       updateCommandOutput(details, details.latestCommandText);
-      delete details.latestCommandText;
-    }
     if (kind === "commandExecution") {
       const pre = details.querySelector(".command-output");
       if (pre) syncOutputWrap(pre);
@@ -13638,6 +13636,7 @@ function patchCommandOutput(node, old, item) {
 }
 
 function updateCommandOutput(node, text) {
+  delete node.latestCommandText;
   const pre = node.querySelector(".command-output");
   if (!pre) node.querySelector(".saved-output")?.remove();
   if (!text) {

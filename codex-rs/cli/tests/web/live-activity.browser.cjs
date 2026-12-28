@@ -281,8 +281,15 @@ async function run(browser, mobile) {
     outputDelta("b", "While group is closed.\n");
     await group.locator(".activity-latest").getByText(/While group is closed/).waitFor();
     assert.equal(await hiddenOutput.textContent(), beforeHidden + "Another line.\n");
-    await group.locator(":scope > summary").press("Enter");
-    await output.getByText(/While group is closed/).waitFor();
+    // A stream frame can render after opening but before the native toggle event.
+    await group.evaluate(box => {
+      box.addEventListener("toggle", event => event.stopImmediatePropagation(), { capture: true, once: true });
+      box.querySelector(":scope > summary").click();
+    });
+    outputDelta("b", "Just reopened.\n");
+    await output.getByText(/Just reopened/).waitFor();
+    await group.dispatchEvent("toggle");
+    assert.equal(await output.textContent(), beforeHidden + "Another line.\nWhile group is closed.\nJust reopened.\n");
     await row("b").locator("summary").press("Enter");
     await expectRow("b", false, true);
     const third = {
