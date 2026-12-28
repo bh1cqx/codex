@@ -126,7 +126,7 @@ async function terminalStyles(browser) {
       return true;
     })(page);
     await page.route(origin + "/style.css?panel=terminal", async route => {
-      if (++styles === 1) return route.abort("internetdisconnected");
+      if (++styles === 1) return route.fulfill({ contentType: "text/html", body: "<title>Sign in</title>" });
       await release.promise;
       await route.fallback();
     });

@@ -95,18 +95,18 @@ export function installWorkspaceTerminal(options) {
   if (!options.enabled) return initial;
 
   function loadStyles() {
-    return styles ??= new Promise((resolve, reject) => {
-      const link = document.createElement("link");
-      link.rel = "stylesheet";
-      link.href = "/style.css?panel=terminal";
-      link.onload = resolve;
-      link.onerror = () => {
-        link.remove();
+    return styles ??= fetch("/style.css?panel=terminal", { mode: "same-origin", redirect: "error" })
+      .then(async response => {
+        if (!response.ok || !/^text\/css(?:;|$)/i.test(response.headers.get("Content-Type") ?? ""))
+          throw new Error("Expected a terminal stylesheet.");
+        const sheet = new CSSStyleSheet();
+        sheet.replaceSync(await response.text());
+        document.adoptedStyleSheets.push(sheet);
+      })
+      .catch(cause => {
         styles = undefined;
-        reject(new Error("Could not load the terminal styles. Try again."));
-      };
-      document.head.append(link);
-    });
+        throw new Error("Could not load the terminal styles. Try again.", { cause });
+      });
   }
   function reset(settings) {
     visit++;
