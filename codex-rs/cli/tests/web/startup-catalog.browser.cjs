@@ -46,6 +46,10 @@ async function verify(browser, mode) {
         reply({ userAgent: "codex/0.181.0", webCatalogBoot: true, webSavedOpening: true, webBootResume: mode !== "legacy", webSavedOpeningResume: combined });
         return true;
       }
+      if (mode.startsWith("delayed selection") && method === "web/catalogViews/owner") {
+        reply({ owner: (generation ? "b" : "a").repeat(64), accountPrincipal: true });
+        return true;
+      }
       if (delayed && method === "web/session/opening") {
         assert.equal(params.threadId, ids[0]);
         checkedOpens++;
@@ -149,7 +153,44 @@ async function verify(browser, mode) {
       releaseApp();
       await expect.poll(() => Boolean(finishPage)).toBe(true);
       await expect(row).toBeFocused();
-      if (["delayed click", "delayed enter", "delayed unavailable"].includes(mode)) {
+      if (mode.startsWith("delayed selection")) {
+        const pin = early.first(), toggle = page.locator("#select-sessions");
+        await toggle.click();
+        await expect(toggle).toHaveAttribute("aria-pressed", "true");
+        await row.click();
+        await expect(row).toHaveAttribute("aria-pressed", "true");
+        await expect(page.locator("#session-selection-count")).toHaveText("1 selected");
+        if (mode === "delayed selection account") {
+          generation++;
+          peer.send(JSON.stringify({ method: "account/updated", params: { reason: "logout" } }));
+          await expect(early).toHaveCount(0);
+          finishPage();
+          const next = page.locator(`#session-entry-${ids[0]} .session-row`);
+          await expect(next).toContainText("New account");
+          await expect(next).toHaveAttribute("aria-pressed", "false");
+          await expect(toggle).toHaveAttribute("aria-pressed", "false");
+          assert.deepEqual(resumed, []);
+          return;
+        }
+        await pin.press("Space");
+        await expect(page.locator("#session-selection-count")).toHaveText("2 selected");
+        await toggle.click();
+        await row.click({ modifiers: ["Control"] });
+        await expect(row).toHaveAttribute("aria-pressed", "true");
+        await pin.click({ modifiers: ["Shift"] });
+        await expect(page.locator("#session-selection-count")).toHaveText("2 selected");
+        await row.click({ modifiers: ["Meta"] });
+        await expect(row).toHaveAttribute("aria-pressed", "false");
+        await row.click({ modifiers: ["Alt"] });
+        await expect(pin).toHaveAttribute("aria-pressed", "true");
+        finishPage();
+        await expect(page.locator("#session-list:not([data-boot-rows]) .session-row")).toHaveCount(3);
+        await page.evaluate(() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done))));
+        await expect(page.locator(`#session-entry-${ids[1]} .session-row`)).toHaveAttribute("aria-pressed", "true");
+        assert.deepEqual(resumed, []);
+        assert.equal(checkedOpens, 0);
+        assert(!new URL(page.url()).searchParams.has("thread"));
+      } else if (["delayed click", "delayed enter", "delayed unavailable"].includes(mode)) {
         if (mode === "delayed click") await row.click();
         else await row.press("Enter");
         if (mode === "delayed unavailable") {
@@ -649,7 +690,7 @@ async function verifyStreamedCatalog(browser) {
     await verifyStreamedCatalog(browser);
     for (const filtered of [false, true]) await verifyReload(browser, filtered);
     for (const move of [false, true]) await verifyReconnectFocus(browser, move);
-    for (const mode of ["delayed click", "delayed enter", "delayed unavailable", "delayed account", "delayed filter", "delayed navigation", "partial space", "partial press", "press handoff", "space handoff", "focus", "read receipts", "malformed receipt", "receipt request", "account", "activate", "combined", "slow module", "unavailable", "legacy", "back before opening", "logout before opening", "long", "fallback"]) await verify(browser, mode);
+    for (const mode of ["delayed selection", "delayed selection account", "delayed click", "delayed enter", "delayed unavailable", "delayed account", "delayed filter", "delayed navigation", "partial space", "partial press", "press handoff", "space handoff", "focus", "read receipts", "malformed receipt", "receipt request", "account", "activate", "combined", "slow module", "unavailable", "legacy", "back before opening", "logout before opening", "long", "fallback"]) await verify(browser, mode);
     if (browser.browserType().name() === "chromium") await verify(browser, "touch handoff");
     await verify(browser, "failed excerpt");
     for (const early of [true, false]) {

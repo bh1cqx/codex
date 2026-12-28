@@ -89,7 +89,10 @@ const ccxBoot = (() => {
     takeFrames(peer) {
       if (peer !== pending) return;
       const saved = frames && { frames, opening, catalog, resume, locating, sideLink };
-      if (catalog && openingCatalogRows?.size && sameVisit()) catalogPeer = peer;
+      if (catalog && openingCatalogRows?.size && sameVisit()) {
+        catalogPeer = peer;
+        syncOpeningSelection?.();
+      }
       // The application takes over the verified preview on its first render.
       stopBuffering(previewShown && sameVisit());
       return saved;
@@ -195,7 +198,7 @@ const ccxBoot = (() => {
       params: { threadId: direct, preview: wantsPreview, ...(resumeHere && { resumeId: handshake.resumeId }) } }));
   }
   let recentRows, pinnedRows, catalogFocus, titleGraphemes, catalogFrame;
-  let rowPress, openCatalogRow;
+  let rowPress, openCatalogRow, syncOpeningSelection;
   function clearRowPress() {
     rowPress?.abort();
     rowPress = null;
@@ -303,6 +306,7 @@ const ccxBoot = (() => {
     catalogFocus = restoreFocus && focused ? { id: document.activeElement.dataset.threadId } : null;
     list.replaceChildren();
     list.removeAttribute("data-boot-rows");
+    syncOpeningSelection?.();
     document.getElementById("list-empty").hidden = false;
     if (focused) document.getElementById("catalog-title").focus({ preventScroll: true });
   }
@@ -321,10 +325,10 @@ const ccxBoot = (() => {
     button.append(status);
     appendOpeningExcerpt(button.querySelector(".snippet"), "");
     button.onkeydown = button.onpointerdown = event => pressRow(event, button);
-    button.onclick = () => {
+    button.onclick = event => {
       if (!button.isConnected || button.closest("[data-boot-rows]") !== list) return;
       if (catalogPeer) {
-        if (catalogPeer.readyState === WebSocket.OPEN && sameVisit() && !document.hidden) openCatalogRow?.(id, true);
+        if (catalogPeer.readyState === WebSocket.OPEN && sameVisit() && !document.hidden) openCatalogRow?.(id, true, event);
         return;
       }
       if (!catalog || !sameVisit() || document.hidden || pending?.readyState !== WebSocket.OPEN) return discard();
@@ -606,7 +610,7 @@ const ccxBoot = (() => {
       if (!openingCatalogRows?.has(thread.id) || typeof thread.preview !== "string" || !thread.preview.trim()) return;
       appendOpeningExcerpt(snippet, catalogLabel(thread.preview.trim()));
     },
-    handleCatalogPress(open) { openCatalogRow = open; },
+    handleCatalogPress(open, sync) { openCatalogRow = open; syncOpeningSelection = sync; },
     handshake, catalogLabel,
     finishPreview() { if (!pending && previewShown) clearPreview(); },
     holdCatalogFocus(id, current) {

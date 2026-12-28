@@ -5240,7 +5240,7 @@ const sessionSelection = installSessionSelection($("session-list"), {
     reloadedSelection = null;
     const count = ids.length;
     if (count && (mode || count > 1)) checkFilterOwner(true);
-    if (count && (state.connection !== "connected" || state.catalogStatus !== "ready")) {
+    if (count && !ccxBoot.handshake?.showingCatalog && (state.connection !== "connected" || state.catalogStatus !== "ready")) {
       // Rows can still be checked while the catalog shows the old socket's data.
       reconnectSelectionOwner ??= { owner: selectionOwner, ids: new Set() };
       for (const id of ids) reconnectSelectionOwner.ids.add(id);
@@ -24203,14 +24203,19 @@ function render() {
     focusDraftEnd();
   }
 }
-ccxBoot.handleCatalogPress?.((id, opening) => {
+ccxBoot.handleCatalogPress?.((id, opening, event) => {
   if (!state || state.selectedId || draftScope.pending || accountResetting) return;
-  if (opening) return openThread(id, true, null, null, true);
-  if (state.connection !== "connected" || catalogOwner !== state.catalogAccount) return;
-  const row = $(`session-entry-${id}`)?.querySelector(".session-row");
+  if (!opening && (state.connection !== "connected" || catalogOwner !== state.catalogAccount)) return;
+  const entry = opening ? ccxBoot.openingCatalogRows?.get(id) : $(`session-entry-${id}`);
+  const row = entry?.querySelector(".session-row");
   if (!row?.getClientRects().length || row.disabled || row.closest("[inert]")) return;
-  if (client.catalogSessionById(id)) row.click();
-  else if (state.catalogStatus === "loading") openThread(id, true, null, null, true);
+  if (!opening && client.catalogSessionById(id)) row.click();
+  else if ((opening || state.catalogStatus === "loading") &&
+      sessionSelection.activate(event ?? new MouseEvent("click"), id, row))
+    openThread(id, true, null, null, true);
+}, () => {
+  if (ccxBoot.handshake.showingCatalog) catalogOwner = state.catalogAccount;
+  sessionSelection.sync();
 });
 if (sessionWindow && !fileWindow && !singleThreadId) {
   $("connection-label").textContent = "Disconnected";
