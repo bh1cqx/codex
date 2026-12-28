@@ -1888,7 +1888,7 @@ export function createAgentClient({
     sideCheckTimer,
     nextSideCheck = 0,
     sideList,
-    sideListRemovals,
+    sideListUpdates,
     sideOpen,
     activeSideStorage = null;
   const archivedSides = new Set();
@@ -8507,7 +8507,7 @@ export function createAgentClient({
     sideGeneration++;
     sideArchives.clear();
     archivedSides.clear();
-    sideListRemovals = null;
+    sideListUpdates = null;
     sideProbe = sideList = sideOpen = null;
     nextSideCheck = 0;
     state.availableSideId = state.sideStorage = state.sideError = null;
@@ -8600,8 +8600,7 @@ export function createAgentClient({
     scheduleSideAvailability();
     const current = () => peer === socket && generation === sideGeneration;
     // A notification can arrive before a first listing reveals that this ID is a side.
-    const removals = new Set();
-    sideListRemovals = removals;
+    const updates = sideListUpdates = { removed: new Set(), names: new Map() };
     state.sideLoading = true;
     state.sideError = null;
     const job = request("web/sideConversation/list", { threadId: parent })
@@ -8614,11 +8613,13 @@ export function createAgentClient({
           throw new Error(
             "The daemon returned an invalid side conversation list.",
           );
-        state.sideChats = chats.filter((chat) => {
-          if (!uuid.test(chat?.id) || chat.id === parent) return false;
-          if (removals.has(chat.id)) archivedSides.add(chat.id);
-          return !archivedSides.has(chat.id);
-        });
+        state.sideChats = [];
+        for (const chat of chats) {
+          if (!uuid.test(chat?.id) || chat.id === parent) continue;
+          if (updates.removed.has(chat.id)) archivedSides.add(chat.id);
+          if (!archivedSides.has(chat.id))
+            state.sideChats.push(updates.names.has(chat.id) ? { ...chat, name: updates.names.get(chat.id) } : chat);
+        }
         sideProbe = null;
         state.sideStorage = storage;
         state.availableSideId = state.sideChats[0]?.id ?? null;
@@ -8643,7 +8644,7 @@ export function createAgentClient({
       .finally(() => {
         if (sideList === job) {
           sideList = null;
-          sideListRemovals = null;
+          sideListUpdates = null;
           state.sideLoading = false;
           changed();
         }
@@ -8822,7 +8823,7 @@ export function createAgentClient({
       state.sideError = null;
       sideGeneration++;
       sideList = null;
-      sideListRemovals = null;
+      sideListUpdates = null;
       state.sideLoading = false;
       state.sideStorage = side.storage;
       sideProbe = null;
@@ -10201,7 +10202,7 @@ export function createAgentClient({
         selection++;
         sideGeneration++;
         sideProbe = sideOpen = sideList = null;
-        sideListRemovals = null;
+        sideListUpdates = null;
         state.creatingSide = state.sideLoading = false;
       }
       clearThread();
@@ -12069,7 +12070,7 @@ export function createAgentClient({
         state.sideChats = state.sideChats.filter((chat) => chat.id !== id);
         if (state.availableSideId === id) state.availableSideId = null;
         sideProbe?.removed.add(id);
-        sideListRemovals?.add(id);
+        sideListUpdates?.removed.add(id);
         nextSideCheck = 0;
         changed();
       }
@@ -12097,12 +12098,14 @@ export function createAgentClient({
         changed();
       }
       sideProbe?.removed.delete(id);
-      sideListRemovals?.delete(id);
+      sideListUpdates?.removed.delete(id);
     }
-    if (method === "thread/name/updated" && (viewingSide || state.sideChats.some(chat => chat.id === id)))
-      state.sideChats = state.sideChats.map((chat) =>
-        chat.id === id ? { ...chat, name: p.threadName ?? null } : chat,
-      );
+    if (method === "thread/name/updated") {
+      const name = p.threadName ?? null;
+      sideListUpdates?.names.set(id, name);
+      if (viewingSide || state.sideChats.some(chat => chat.id === id))
+        state.sideChats = state.sideChats.map(chat => chat.id === id ? { ...chat, name } : chat);
+    }
     if (method === "thread/archived" || method === "thread/deleted") {
       if (openingOrigin?.id === id) openingOrigin.removed = true;
       decisionRows.delete(id);
@@ -12113,7 +12116,7 @@ export function createAgentClient({
       decisionCheck?.checked.delete(id);
       removeCatalogSearchHit(id);
       sideProbe?.removed.add(id);
-      sideListRemovals?.add(id);
+      sideListUpdates?.removed.add(id);
       const archive = sideArchives.get(id);
       if (archive) archive.confirmed = true;
       if (

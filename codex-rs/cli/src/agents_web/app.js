@@ -2133,9 +2133,16 @@ function recentSideTitle(chat, siblings) {
   const { title, identity } = sideLabels(siblings).get(chat.id);
   return identity ? `${title || "Side chat"} · ${identity}` : title;
 }
+const selectedSideRows = new WeakMap();
 function selectedSideTitle() {
   if (state.thread?.name) return state.thread.name;
-  const chat = state.sideChats.find((c) => c.id === state.selectedId);
+  const { sideChats, selectedId } = state;
+  let selected = selectedSideRows.get(sideChats);
+  if (!selected || selected.id !== selectedId) {
+    selected = { id: selectedId, chat: sideChats.find(chat => chat.id === selectedId) };
+    selectedSideRows.set(sideChats, selected);
+  }
+  const chat = selected.chat;
   if (chat?.name || chat?.preview) return sideTitle(chat);
   const first = state.turns[0]?.items?.find(
     (item) => item.type === "userMessage" && !isStreamRetry(item),

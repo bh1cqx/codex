@@ -14809,6 +14809,35 @@ test("recent side chats stay scoped to the verified owner, connection and accoun
   assert(!peer.messages.some(q => q.method === "thread/resume" && q.params.threadId !== sideParent));
 });
 
+test("an in-flight side roster keeps later renames for rows the server confirms", async t => {
+  const lists = [], recent = [], fallback = sideResponses();
+  const { client, peer } = await fixture(t, (p, q) => {
+    if (q.method === "web/sideConversation/list") lists.push(q);
+    else if (q.method === "web/sideConversation/recent") recent.push(q);
+    else return fallback(p, q);
+    return true;
+  });
+  await client.openThread(sideParent);
+  await until(() => recent.length === 1);
+  const old = { id: sideChild, name: "Old name", preview: "" };
+  peer.respond(recent[0], { chats: [{ ...old, parentId: sideParent, storage: "attached",
+    active: true, updatedAt: Math.floor(Date.now() / 1000) }] });
+  await until(() => client.state.recentSideChats.has(sideParent));
+  const sibling = projectRow(320).id, foreign = projectRow(321).id;
+  const response = { chats: [old, { ...old, id: sibling }], storage: "attached" };
+  const listing = client.listSideChats();
+  const rename = (threadId, threadName) => peer.notify("thread/name/updated", { threadId, threadName });
+  rename(sideChild, "Live name");
+  rename(sibling, null);
+  rename(foreign, "Elsewhere");
+  peer.respond(lists[0], response);
+  assert.deepEqual((await listing).map(chat => [chat.id, chat.name]), [[sideChild, "Live name"], [sibling, null]]);
+  assert.equal(client.state.recentSideChats.get(sideParent)[0].name, "Live name");
+  const refresh = client.listSideChats();
+  peer.respond(lists[1], response);
+  assert.deepEqual((await refresh).map(chat => chat.name), ["Old name", "Old name"]);
+});
+
 test("a fresh recent side supplies availability until its verified lookup expires", async t => {
   const started = Date.now();
   let now = started;
