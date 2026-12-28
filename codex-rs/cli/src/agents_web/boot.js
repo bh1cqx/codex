@@ -221,7 +221,7 @@ const ccxBoot = (() => {
     document.addEventListener("pointerdown", cancel, options);
     document.addEventListener("pointercancel", cancel, options);
     document.addEventListener("visibilitychange", cancel, options);
-    document.addEventListener("scroll", cancel, options);
+    document.addEventListener(keyboard ? "wheel" : "scroll", cancel, options);
     document.addEventListener("input", cancel, options);
     window.navigation?.addEventListener("currententrychange", () => { if (!sameVisit()) cancel(); }, options);
     window.addEventListener("blur", cancel, { signal: press.signal });

@@ -222,7 +222,7 @@ async function verify(browser, mode) {
       }
       return;
     }
-    const space = mode === "space handoff" || mode === "partial space";
+    const space = mode.startsWith("space ") || mode === "partial space";
     if (mode === "press handoff" || mode === "partial press" || space || touch) {
       const bounds = await early.last().locator(".row-title > bdi").boundingBox();
       const x = bounds.x + bounds.width / 2, y = bounds.y + bounds.height / 2;
@@ -240,12 +240,32 @@ async function verify(browser, mode) {
         await page.mouse.down();
       }
       releaseApp();
-      await expect(page.locator(`#session-entry-${ids[0]} .session-row`)).toBeVisible();
+      const full = page.locator(`#session-entry-${ids[0]} .session-row`);
+      await expect(full).toBeVisible();
+      if (mode.startsWith("space ")) {
+        await page.locator("#session-list").evaluate(list => { list.style.minHeight = "200vh"; });
+        const catalog = page.locator("#catalog");
+        if (mode === "space wheel") {
+          const before = await catalog.evaluate(node => node.scrollTop);
+          await page.mouse.move(x, y);
+          await page.mouse.wheel(0, 48);
+          await expect.poll(() => catalog.evaluate(node => node.scrollTop)).toBeGreaterThan(before);
+        } else await catalog.evaluate(node => new Promise(resolve => {
+          node.addEventListener("scroll", resolve, { once: true });
+          node.scrollBy(0, 48);
+        }));
+        await expect(full).toBeFocused();
+      }
       if (touch) {
         await session.send("Input.dispatchTouchEvent", {type: "touchEnd", touchPoints: []});
         await expect.poll(() => page.evaluate(() => window.retargetedClick?.defaultPrevented)).toBe(true);
       } else if (space) await page.keyboard.up("Space");
       else await page.mouse.up();
+      if (mode === "space wheel") {
+        assert(!new URL(page.url()).searchParams.has("thread"));
+        assert.deepEqual(resumed, []);
+        return;
+      }
       await expect.poll(() => resumed).toEqual([ids[0]]);
       assert.equal(new URL(page.url()).searchParams.get("thread"), ids[0]);
       finishPage?.();
@@ -751,7 +771,7 @@ async function verifyStreamedCatalog(browser) {
       for (const principal of [true, false]) await verifyReorderedSelection(browser, principal, boot);
     for (const filtered of [false, true]) await verifyReload(browser, filtered);
     for (const move of [false, true]) await verifyReconnectFocus(browser, move);
-    for (const mode of ["delayed selection", "delayed selection account", "delayed click", "delayed enter", "delayed unavailable", "delayed account", "delayed filter", "delayed navigation", "partial space", "partial press", "press handoff", "space handoff", "focus", "read receipts", "malformed receipt", "receipt request", "account", "activate", "combined", "slow module", "unavailable", "legacy", "back before opening", "logout before opening", "long", "fallback"]) await verify(browser, mode);
+    for (const mode of ["delayed selection", "delayed selection account", "delayed click", "delayed enter", "delayed unavailable", "delayed account", "delayed filter", "delayed navigation", "partial space", "partial press", "press handoff", "space handoff", "space wheel", "focus", "read receipts", "malformed receipt", "receipt request", "account", "activate", "combined", "slow module", "unavailable", "legacy", "back before opening", "logout before opening", "long", "fallback"]) await verify(browser, mode);
     if (browser.browserType().name() === "chromium") await verify(browser, "touch handoff");
     await verify(browser, "failed excerpt");
     for (const early of [true, false]) {
