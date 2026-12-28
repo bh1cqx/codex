@@ -1,9 +1,14 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use codex_app_server_client::AppServerClient;
+use codex_app_server_client::CloudClient;
+use codex_app_server_client::CloudOperation;
 use codex_app_server_client::RemoteAppServerClient;
 use codex_app_server_client::RemoteAppServerConnectArgs;
 use codex_app_server_client::RemoteAppServerEndpoint;
+use codex_app_server_protocol::ClientRequest;
+use codex_app_server_protocol::JSONRPCErrorError;
 use codex_app_server_protocol::JSONRPCMessage;
 use codex_protocol::ThreadId;
 use codex_protocol::protocol::SessionMeta;
@@ -473,6 +478,63 @@ async fn skips_stale_listed_thread_before_valid_label() -> color_eyre::Result<()
     )
     .await?;
     assert_eq!(found.map(|thread| thread.id), Some(valid_id.to_string()));
+    Ok(())
+}
+
+#[tokio::test]
+async fn saved_label_retries_only_the_older_source_group() -> color_eyre::Result<()> {
+    for legacy in [false, true] {
+        let (client, mut requests, _events) = CloudClient::channel(1);
+        let mut server = AppServerSession::new(
+            crate::backend_id::BackendId::new(),
+            AppServerClient::Cloud(client),
+            ThreadParamsMode::Remote,
+        );
+        let replies = tokio::spawn(async move {
+            let mut scopes = Vec::new();
+            while let Some(command) = requests.recv().await {
+                let CloudOperation::Request(rpc) = command.operation else {
+                    panic!("expected a request")
+                };
+                let ClientRequest::ThreadList { params, .. } = *rpc else {
+                    panic!("expected a listing")
+                };
+                let kinds = params.source_kinds.unwrap();
+                let reply = if scopes.is_empty() && legacy {
+                    Err(JSONRPCErrorError {
+                        code: -32602,
+                        message: "unknown variant `interactive`, expected `cli`".into(),
+                        data: None,
+                    })
+                } else {
+                    Ok(json!({"data": [], "nextCursor": null}))
+                };
+                scopes.push((params.archived.unwrap(), kinds));
+                command.response.send(Ok(reply)).unwrap();
+            }
+            scopes
+        });
+        let home = TempDir::new()?;
+        let error = super::read_saved_session(&mut server, home.path(), "missing name")
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains("No active or archived session"));
+        drop(server);
+        let combined = crate::session_list_command::SAVED_SOURCE_KINDS.to_vec();
+        let mut expected = vec![(false, combined.clone())];
+        if legacy {
+            for archived in [false, true] {
+                expected.push((
+                    archived,
+                    resume_source_kinds(/*include_non_interactive*/ true),
+                ));
+                expected.push((archived, Vec::new()));
+            }
+        } else {
+            expected.push((true, combined));
+        }
+        assert_eq!(replies.await?, expected);
+    }
     Ok(())
 }
 
