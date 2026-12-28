@@ -242,7 +242,6 @@ fn relation(parents: &[ThreadId], batched: bool) -> Value {
 
 struct Saved {
     chat: Chat,
-    row: Value,
     boundary: String,
 }
 
@@ -288,7 +287,7 @@ async fn keep_rows(
         {
             continue;
         }
-        let chat = Chat {
+        let mut chat = Chat {
             parent_id: parent,
             id: child,
             name: None,
@@ -314,11 +313,8 @@ async fn keep_rows(
         if siblings.len() >= RECENT_SLOTS && siblings.last().is_some_and(|last| !last.chat.active) {
             siblings.pop();
         }
-        siblings.push(Saved {
-            chat,
-            row: row.clone(),
-            boundary,
-        });
+        chat.name = side::listed_name(row).map(str::to_owned);
+        siblings.push(Saved { chat, boundary });
         // Once the slots contain only active chats, every further active sibling belongs in the result.
         if siblings.len() <= RECENT_SLOTS {
             siblings.sort_unstable_by(|a, b| a.chat.rank(&b.chat));
@@ -547,19 +543,14 @@ pub(super) async fn list(
     }
     let named = kept
         .iter()
-        .filter(|s| s.row["name"].is_string())
+        .filter(|s| s.chat.name.is_some())
         .map(|s| s.chat.id)
         .collect();
     let names = codex_rollout::find_thread_name_entries_by_ids(home, &named).await?;
     let mut chats = Vec::new();
-    for Saved {
-        mut chat,
-        row,
-        boundary,
-    } in kept
-    {
+    for Saved { mut chat, boundary } in kept {
         chat.name = side::saved_name(
-            &row,
+            chat.name,
             &boundary,
             names
                 .get(&chat.id)

@@ -551,6 +551,7 @@ async fn side_reads_skip_mutation_locks_and_availability_stops_at_the_first_comm
         SideConversationPolicy::Attached.fork_items(),
     )?;
     write_side_rollout(&pending, incomplete, parent, true, vec![])?;
+    let index = root.path().join("session_index.jsonl");
     let socket = root.path().join("availability.sock");
     let listener = tokio::net::UnixListener::bind(&socket)?;
     let daemon = tokio::spawn(async move {
@@ -559,6 +560,7 @@ async fn side_reads_skip_mutation_locks_and_availability_stops_at_the_first_comm
             (true, false, false, false),
             (true, true, false, false),
             (false, false, true, false),
+            (true, false, true, false),
             (true, false, false, true),
         ] {
             let (stream, _) = listener.accept().await?;
@@ -598,7 +600,17 @@ async fn side_reads_skip_mutation_locks_and_availability_stops_at_the_first_comm
                         assert_eq!(params["sortDirection"], if reuse { "desc" } else { "asc" });
                         assert_eq!(params["limit"], if roster || pages > 0 { 100 } else { 1 });
                         pages += 1;
-                        if pages == 1 {
+                        if roster && has_saved {
+                            if pages == 1 {
+                                assert!(params["cursor"].is_null());
+                                json!({"data":[{"id":child,"attachedToThreadId":parent,"path":valid,"name":"Earlier title"}],"nextCursor":"next"})
+                            } else {
+                                assert_eq!(params["cursor"], "next");
+                                let inherited = json!({"id":child,"thread_name":"Earlier title","updated_at":"2025-12-31T00:00:00Z"});
+                                std::fs::write(&index, inherited.to_string())?;
+                                json!({"data":[],"nextCursor":null})
+                            }
+                        } else if pages == 1 {
                             assert!(params["cursor"].is_null());
                             json!({"data":[
                                 {"id":child,"attachedToThreadId":parent,"path":valid,"archived":true},
@@ -609,6 +621,10 @@ async fn side_reads_skip_mutation_locks_and_availability_stops_at_the_first_comm
                             assert_eq!(params["cursor"], "next");
                             json!({"data":[{"id":child,"attachedToThreadId":ThreadId::new(),"path":valid},{"id":child,"attachedToThreadId":parent,"path":valid}],"nextCursor":"past-first-match"})
                         }
+                    }
+                    Some("thread/items/list") if roster && has_saved => {
+                        assert_eq!(params["threadId"], child.to_string());
+                        json!({"data":[],"nextCursor":null})
                     }
                     method => anyhow::bail!("unexpected availability RPC {method:?}"),
                 };
@@ -678,6 +694,17 @@ async fn side_reads_skip_mutation_locks_and_availability_stops_at_the_first_comm
     .await??;
     assert!(
         matches!(roster, ResultView::Reply(data) if data == json!({"storage":"attached", "chats":[]}))
+    );
+    let roster = run(
+        Arc::clone(&state),
+        root.path().to_owned(),
+        Request::Read(Read::List, parent),
+        None,
+        None,
+    )
+    .await?;
+    assert!(
+        matches!(roster, ResultView::Reply(data) if data["chats"] == json!([{"id":child,"name":null,"preview":""}]))
     );
     drop(ongoing_mutation);
     let reopened = run(

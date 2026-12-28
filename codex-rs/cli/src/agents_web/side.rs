@@ -782,23 +782,14 @@ async fn saved_chats(
     };
     let mut cursor = Value::Null;
     let mut cursors = HashSet::new();
-    let mut chats = Vec::new();
+    let mut saved = Vec::new();
+    let mut named = HashSet::new();
     let mut ids = HashSet::new();
     loop {
         let page=peer.call("thread/list",json!({"attachedToThreadId":parent,"currentAccountOnly":true,"archived":false,"modelProviders":[],"useStateDbOnly":true,"sortDirection":direction,"cursor":cursor,"limit":limit})).await?;
         let rows = page["data"]
             .as_array()
             .context("Invalid attached session list")?;
-        let names = if !full_list {
-            Default::default()
-        } else {
-            let named = rows
-                .iter()
-                .filter(|row| row["name"].is_string())
-                .filter_map(|row| ThreadId::from_string(row["id"].as_str()?).ok())
-                .collect();
-            codex_rollout::find_thread_name_entries_by_ids(home, &named).await?
-        };
         for row in rows {
             // State-DB-only lists can omit threadSource. The child's own metadata identifies it.
             if row["attachedToThreadId"] != parent.to_string()
@@ -827,29 +818,14 @@ async fn saved_chats(
                     preview: String::new(),
                 }]);
             }
-            let name = saved_name(
-                row,
-                &saved_at,
-                names
-                    .get(&id)
-                    .map(|e| (e.thread_name.as_str(), e.updated_at.as_str())),
-            );
-            chats.push(Chat {
-                id,
-                name,
-                preview: String::new(),
-            });
+            let name = listed_name(row);
+            if name.is_some() {
+                named.insert(id);
+            }
+            saved.push((id, name.map(str::to_owned), saved_at));
         }
         let Some(next) = page["nextCursor"].as_str() else {
-            fill_prompt_previews(
-                peer,
-                chats
-                    .iter_mut()
-                    .filter(|chat| chat.name.is_none())
-                    .map(|chat| (chat.id, &mut chat.preview)),
-            )
-            .await;
-            return Ok(chats);
+            break;
         };
         ensure!(
             cursors.insert(next.to_owned()),
@@ -858,26 +834,50 @@ async fn saved_chats(
         cursor = json!(next);
         limit = 100;
     }
+    let names = codex_rollout::find_thread_name_entries_by_ids(home, &named).await?;
+    let mut chats: Vec<_> = saved
+        .into_iter()
+        .map(|(id, name, boundary)| Chat {
+            id,
+            name: saved_name(
+                name,
+                &boundary,
+                names
+                    .get(&id)
+                    .map(|e| (e.thread_name.as_str(), e.updated_at.as_str())),
+            ),
+            preview: String::new(),
+        })
+        .collect();
+    fill_prompt_previews(
+        peer,
+        chats
+            .iter_mut()
+            .filter(|chat| chat.name.is_none())
+            .map(|chat| (chat.id, &mut chat.preview)),
+    )
+    .await;
+    Ok(chats)
+}
+
+pub(super) fn listed_name(row: &Value) -> Option<&str> {
+    row["name"].as_str().filter(|name| !name.is_empty())
 }
 
 pub(super) fn saved_name(
-    row: &Value,
+    name: Option<String>,
     saved_at: &str,
     indexed: Option<(&str, &str)>,
 ) -> Option<String> {
-    row["name"]
-        .as_str()
-        .filter(|name| {
-            !name.is_empty()
-                && !indexed.is_some_and(|(indexed, updated)| {
-                    indexed == *name
-                        && chrono::DateTime::parse_from_rfc3339(updated)
-                            .ok()
-                            .zip(chrono::DateTime::parse_from_rfc3339(saved_at).ok())
-                            .is_some_and(|(named, saved)| named <= saved)
-                })
+    name.filter(|name| {
+        !indexed.is_some_and(|(indexed, updated)| {
+            indexed == name
+                && chrono::DateTime::parse_from_rfc3339(updated)
+                    .ok()
+                    .zip(chrono::DateTime::parse_from_rfc3339(saved_at).ok())
+                    .is_some_and(|(named, saved)| named <= saved)
         })
-        .map(str::to_owned)
+    })
 }
 
 #[derive(Clone, Copy)]
@@ -981,11 +981,11 @@ pub(super) async fn linked_side(
     else {
         return Ok(Value::Null);
     };
-    let name = if !for_open && row["name"].is_string() {
+    let name = if !for_open && let Some(name) = listed_name(&row) {
         let names =
             codex_rollout::find_thread_name_entries_by_ids(home, &HashSet::from([child])).await?;
         saved_name(
-            &row,
+            Some(name.to_owned()),
             &saved_at,
             names
                 .get(&child)
