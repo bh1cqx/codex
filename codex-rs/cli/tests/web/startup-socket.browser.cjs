@@ -87,29 +87,32 @@ async function check(browser, { route = "", fragment = "fixture", stored, replac
 async function checkFailedModule(browser, updated) {
   const page = await browser.newPage();
   const previous = "a".repeat(64), current = updated ? "b".repeat(64) : previous;
-  let loads = 0, probes = 0;
+  let documents = 0, probes = 0;
   try {
     await fixture([])(page);
+    await page.route(origin + "/**", route => {
+      if (route.request().isNavigationRequest()) documents++;
+      return route.fallback();
+    });
     await page.addInitScript(previous => {
       document.addEventListener("readystatechange", () => {
         document.querySelector('meta[name="codex-web-revision"]').content = previous;
       }, { once: true });
     }, previous);
-    await page.route("**/app.js", route => ++loads === 1
+    await page.route("**/app.js", route => documents === 1
       ? route.fulfill({ status: 410, body: "" }) : route.fallback());
     await page.route("**/style.css", route => {
-      if (route.request().method() !== "HEAD" || loads !== 1) return route.fallback();
+      if (route.request().method() !== "HEAD" || documents !== 1) return route.fallback();
       probes++;
       return route.fulfill(updated && probes === 1 ? { status: 503 } :
         { status: 200, headers: { "X-Codex-Web-Revision": current } });
     });
     await page.goto(origin + "/?view=session&thread=00000000-0000-4000-8000-000000000001#token=fixture", { waitUntil: "commit" });
-    await page.locator("#boot-error[open]").waitFor();
     if (!updated) {
       await page.locator("#boot-reload").click();
     }
     await page.waitForFunction(() => !location.hash);
-    assert.equal(loads, 2);
+    assert.equal(documents, 2);
     assert.equal(probes, updated ? 2 : 1);
     assert.match(page.url(), /\?view=session&thread=/);
   } finally {
