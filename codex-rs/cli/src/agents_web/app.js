@@ -2258,14 +2258,19 @@ function currentSideChoice(id) {
 function currentSavedSideChoice(id) {
   return state.sideStorage === "attached" && id !== state.temporarySideId && currentSideChoice(id);
 }
-function openRecentSideOnMiddleClick(button, parent, side, current) {
-  button.onauxclick = (event) => {
-    if (event.button !== 1 || event.defaultPrevented) return;
+function bindSideChat(button, parent, side, current, select, saved = () =>
+  state.recentSideChats.get(parent)?.some(chat => chat.id === side && chat.storage === "attached")) {
+  function openTab(event) {
+    if (event.defaultPrevented) return;
     event.preventDefault();
-    if (button.disabled || !current() ||
-        !state.recentSideChats.get(parent)?.some(chat => chat.id === side && chat.storage === "attached")) return;
-    openPrivateTab(linkedWindowUrl({ main: parent, side }));
-  };
+    if (!button.disabled && button.isConnected && current() && saved())
+      openPrivateTab(linkedWindowUrl({ main: parent, side }));
+  }
+  button.onauxclick = event => { if (event.button === 1) openTab(event); };
+  activateOnEnterRelease(button, (_, event) => {
+    if (event?.ctrlKey || event?.metaKey) openTab(event);
+    else select();
+  }, current);
 }
 const recentSideNav = $("recent-side-chats");
 let recentSideHeader, selectedSideObserver;
@@ -2297,12 +2302,11 @@ function renderRecentSideChats(parent) {
         !accountResetting && !draftScope.pending && !state.creatingSide &&
         client.historyAvailability(state.selectedId) === "online" &&
         state.recentSideChats.get(parent)?.some(item => item.id === chat.id) && state.selectedId;
-      activateOnEnterRelease(pick, () => {
+      bindSideChat(pick, parent, chat.id, current, () => {
         if (!current()) return;
         if (state.selectedId === chat.id) messageBox.focus({ preventScroll: true });
         else enterSide("pick", chat.id).catch(showError);
-      }, current);
-      openRecentSideOnMiddleClick(pick, parent, chat.id, current);
+      });
       const active = el("span", "pill", "Active");
       active.dataset.status = "working";
       pick.append(icon("side-chat-icon"), el("bdi"), active);
@@ -2431,11 +2435,13 @@ function renderSideNavigation(checkAvailability = true) {
       version: [state.sideStorage, chat.id === state.temporarySideId, hasDraft(chat.id)],
       build() {
         const li = el("li");
-        const pick = button("", "", () => {
+        const pick = el("button");
+        pick.type = "button";
+        bindSideChat(pick, state.mainId, chat.id, () => currentSideChoice(chat.id)?.id, () => {
           if (!currentSideChoice(chat.id)) return;
           if (state.selectedId === chat.id) closeSideChooser(true);
           else enterSide("pick", chat.id).catch(showError);
-        });
+        }, () => state.sideStorage === "attached" && chat.id !== state.temporarySideId);
         pick.dataset.sideId = chat.id;
         pick.dir = "auto";
         if (hasDraft(chat.id)) pick.append(draftMarker());
@@ -2443,12 +2449,6 @@ function renderSideNavigation(checkAvailability = true) {
         pick.append(el("small", "side-chat-active", " Active"));
         li.append(pick);
         if (state.sideStorage === "attached" && chat.id !== state.temporarySideId) {
-          pick.onauxclick = event => {
-            if (event.button !== 1 || event.defaultPrevented || pick.disabled || !pick.isConnected ||
-                !currentSavedSideChoice(chat.id)) return;
-            event.preventDefault();
-            openPrivateTab(linkedWindowUrl({ main: state.mainId, side: chat.id }));
-          };
           const more = el("button", "side-more");
           more.type = "button";
           more.append(icon("options"));
@@ -6879,7 +6879,7 @@ function updateCatalogSideChats(entry, parent, title, siblings, matchingChats, m
       const current = () => !accountResetting && !draftScope.pending && account === state.catalogAccount &&
         state.connection === "connected" && pick.isConnected && !pick.closest("[hidden], [inert], [data-swipe-stage]") &&
         state.recentSideChats.get(parent)?.some(side => side.id === chat.id) && chat.id;
-      activateOnEnterRelease(pick, () => {
+      bindSideChat(pick, parent, chat.id, current, () => {
         if (frame) renderCatalog();
         if (!current()) return;
         if (state.selectedId === chat.id && state.thread?.id === chat.id)
@@ -6888,8 +6888,7 @@ function updateCatalogSideChats(entry, parent, title, siblings, matchingChats, m
           catalogReturn = rememberCatalogRow(parent, chat.id);
           enterSide("pick", chat.id).catch(showError);
         } else openThread(parent, true, chat.id);
-      }, current);
-      openRecentSideOnMiddleClick(pick, parent, chat.id, current);
+      });
       item.append(pick);
       return item;
     },

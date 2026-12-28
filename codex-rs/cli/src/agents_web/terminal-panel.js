@@ -47,10 +47,7 @@ export function activateOnEnterRelease(button, activate, owner = () => button, c
     const context = event.detail > 0 ? pointerContext : undefined;
     pointerOwner = null;
     pointerContext = undefined;
-    if (!changed) {
-      if (capturePointer) activate(context);
-      else activate();
-    }
+    if (!changed) activate(context, event);
   };
   bindEnterRelease(button, owner, activate);
 }
