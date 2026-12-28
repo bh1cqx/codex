@@ -634,7 +634,7 @@ async function revealLinkedSide(browser, dir) {
     await page.close();
   }
 }
-async function openRecentSideInTab(browser) {
+async function openSavedSideInTab(browser) {
   const context = await browser.newContext({ viewport: { width: 1360, height: 800 } });
   try {
     const api = backend();
@@ -643,13 +643,21 @@ async function openRecentSideInTab(browser) {
     await page.goto(`${origin}/?thread=${main}#token=test`);
     await body(page, "Parent reference only");
     await input(page).fill("Keep my parent draft");
-    for (const control of [
-      page.locator("#recent-side-chats button").filter({ hasText: "Existing side" }),
-      page.locator(`.catalog-side-chat[data-side-id="${saved}"]`),
+    const openFromChooser = async () => {
+      await chooser(page).click();
+      const row = page.locator(`#side-chat-list button[data-side-id="${saved}"]`);
+      await row.focus();
+      await row.press("Shift+F10");
+      await page.locator("#side-row-menu").getByRole("menuitem", { name: "Open in new tab" }).press("Enter");
+    };
+    for (const open of [
+      () => page.locator("#recent-side-chats button").filter({ hasText: "Existing side" }).locator("bdi").click({ button: "middle" }),
+      () => page.locator(`.catalog-side-chat[data-side-id="${saved}"] bdi`).click({ button: "middle" }),
+      openFromChooser,
     ]) {
       const [tab] = await Promise.all([
         context.waitForEvent("page"),
-        control.locator("bdi").click({ button: "middle" }),
+        open(),
       ]);
       await side(tab, saved, "Saved side response");
       assert.equal(new URL(tab.url()).searchParams.get("view"), "session");
@@ -1144,7 +1152,17 @@ async function temporary(browser) {
   try {
     const p = await ctx.newPage(),
       api = backend();
-    await fixture([main, other], api.handle)(p);
+    let attachedAvailable = false;
+    await fixture([main, other], (request) => {
+      if (attachedAvailable && request.method === "web/sideConversation/list" && request.params.threadId === other) {
+        request.peer.send(JSON.stringify({ id: request.id, result: { storage: "attached", chats: [
+          { id: temp, name: "Temporary side", preview: "" },
+          { id: saved, name: "Also saved", preview: "" },
+        ] } }));
+        return true;
+      }
+      return api.handle(request);
+    })(p);
     await p.goto(`${origin}/?thread=${other}#token=test`);
     await body(p, "Other parent answer");
     await send(p, "/btw Temporary note");
@@ -1178,6 +1196,15 @@ async function temporary(browser) {
     assert(!(await p.locator("#rename-title").isVisible()));
     await goMain(p).click();
     await body(p, "Other parent answer");
+    attachedAvailable = true;
+    await chooser(p).click();
+    await p.getByRole("button", { name: "Actions for Also saved" }).waitFor();
+    const local = p.locator(`#side-chat-list button[data-side-id="${temp}"]`);
+    assert.equal(await local.locator("..").locator(".side-more").count(), 0);
+    await local.press("Shift+F10");
+    assert(!(await p.locator("#side-row-menu").isVisible()));
+    await p.keyboard.press("Escape");
+    attachedAvailable = false;
     await send(p, "/btw Temporary continuation");
     await route(p, other, temp);
     await body(p, "Reply to Temporary continuation");
@@ -1697,7 +1724,7 @@ if (require.main === module)
         await temporaryReadingPosition(b, mobile);
       }
       for (const dir of ["ltr", "rtl"]) await revealLinkedSide(b, dir);
-      await openRecentSideInTab(b);
+      await openSavedSideInTab(b);
       await sideOwnerBeforePaint(b);
       await sideChoiceBeforePaint(b);
       await externalSideAvailability(b);
