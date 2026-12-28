@@ -183,7 +183,7 @@ const picker = (page) =>
 const choice = (page, view) => button(picker(page), view.name);
 const closeButton = (page) => button(picker(page), "Close");
 const act = (locator, touch) =>
-  touch ? locator.tap() : locator.press("Enter");
+  touch ? locator.tap() : locator.and(locator.page().locator(":enabled")).press("Enter");
 const painted = (page) =>
   page.evaluate(
     () =>
@@ -772,8 +772,6 @@ async function keyboardNavigation(browser, width) {
     await service.setup(page);
     await page.goto(`${origin}/#token=test`);
     await visibleRows(page, [0, 1, 2, 3, 4, 5, 6, 7]);
-    if (!phone)
-      await page.waitForFunction(() => !document.getElementById("saved-views").disabled);
     await act(savedButton(page), phone);
     await choice(page, views[0]).waitFor();
     assert.equal(await picker(page).getByRole("button", { name: /^Rename / }).count(), 0);
