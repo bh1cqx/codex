@@ -22,6 +22,7 @@ const THREAD_ID: &str = "123e4567-e89b-12d3-a456-426614174000";
 
 enum QueueResponse {
     Success,
+    SameIdDifferentInput,
     ResumeRejected,
     MethodNotFound,
     #[cfg(unix)]
@@ -81,12 +82,18 @@ where
     assert_eq!(request["params"]["threadId"], THREAD_ID);
 
     let result = match response {
-        QueueResponse::Success | QueueResponse::ResumeRejected => json!({
+        QueueResponse::Success
+        | QueueResponse::ResumeRejected
+        | QueueResponse::SameIdDifferentInput => json!({
             "id": request["id"],
             "result": {
                 "queuedSubmission": {
                     "id": "queued-submission-id",
-                    "input": request["params"]["input"],
+                    "input": if matches!(response, QueueResponse::SameIdDifferentInput) {
+                        json!([{"type":"text","text":"previous input"}])
+                    } else {
+                        request["params"]["input"].clone()
+                    },
                     "clientUserMessageId": request["params"]["clientUserMessageId"],
                 },
             },
@@ -179,6 +186,17 @@ async fn queue_succeeds_when_another_server_owns_the_thread() -> Result<()> {
 }
 
 #[tokio::test]
+async fn queue_detects_a_client_id_already_used_for_different_input() -> Result<()> {
+    let (output, request) =
+        run_remote_queue_command(QueueResponse::SameIdDifferentInput, None).await?;
+    assert_eq!(request["params"]["clientUserMessageId"], "sample-retry");
+    assert!(!output.status.success());
+    assert!(output.stdout.is_empty());
+    assert!(String::from_utf8(output.stderr)?.contains("already associated with different input"));
+    Ok(())
+}
+
+#[tokio::test]
 async fn queue_does_not_fallback_from_unsupported_explicit_remote() -> Result<()> {
     let (output, _) = run_remote_queue_command(QueueResponse::MethodNotFound, None).await?;
 
@@ -249,6 +267,7 @@ async fn run_remote_queue_command(
     let endpoint = format!("ws://{}", listener.local_addr()?);
     let remote_first = matches!(response, QueueResponse::MethodNotFound);
     let resume = matches!(response, QueueResponse::ResumeRejected);
+    let explicit_id = matches!(response, QueueResponse::SameIdDifferentInput);
     let server_home = codex_home.path().to_path_buf();
     let server = tokio::spawn(async move {
         let (stream, _) = listener.accept().await?;
@@ -279,6 +298,9 @@ async fn run_remote_queue_command(
         .args(remote_args)
         .args(resume.then_some("--resume"))
         .args(["--thread", THREAD_ID]);
+    if explicit_id {
+        command.args(["--client-message-id", "sample-retry"]);
+    }
     if let Some(text) = stdin {
         let file = codex_home.path().join("message.txt");
         std::fs::write(&file, text)?;

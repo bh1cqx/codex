@@ -40,6 +40,11 @@ pub(crate) struct QueueCommand {
     #[arg(long)]
     message_stdin: bool,
 
+    /// Client ID to attach to the message. By default, each invocation generates a new ID.
+    /// Supporting CCX daemons reuse the existing submission while it remains queued in this thread.
+    #[arg(long, value_name = "ID", value_parser = NonEmptyStringValueParser::new())]
+    client_message_id: Option<String>,
+
     /// After queueing, try to resume the thread on the local daemon or selected --remote server.
     /// A failed resume produces a warning and the command still succeeds.
     #[arg(long)]
@@ -149,6 +154,7 @@ pub(crate) async fn run_queue_command(
         thread,
         message,
         message_stdin: _,
+        client_message_id,
         resume,
         remote,
         config_overrides,
@@ -172,9 +178,10 @@ pub(crate) async fn run_queue_command(
         Some(message) => message,
         None => read_queue_message(std::io::stdin().lock())?,
     };
-    codex_tui::run_session_queue_command(
+    codex_tui::run_session_queue_command_with_client_id(
         thread,
         message,
+        client_message_id,
         resume,
         codex_tui::SessionArchiveCommandOptions {
             cli,
