@@ -11,7 +11,8 @@ async function verify(browser, mode) {
   const accountChange = mode === "account";
   const touch = mode === "touch handoff";
   const page = await browser.newPage(touch ? { hasTouch: true, isMobile: true, viewport: { width: 415, height: 760 } } : {});
-  let releaseApp, gotReads, peer, generation = 0, initialized = 0, opening;
+  let releaseApp, gotReads, peer, generation = 0, initialized = 0, opening, finishSnippet;
+  const checkExcerpt = mode === "long" || mode === "failed excerpt";
   let initializationNotices = 0;
   const combined = ["combined", "unavailable", "slow module"].includes(mode);
   const activate = combined || ["activate", "legacy", "back before opening", "logout before opening"].includes(mode);
@@ -37,6 +38,12 @@ async function verify(browser, mode) {
       if (method === "initialize") {
         initialized++;
         reply({ userAgent: "codex/0.181.0", webCatalogBoot: true, webSavedOpening: true, webBootResume: mode !== "legacy", webSavedOpeningResume: combined });
+        return true;
+      }
+      if (checkExcerpt && method === "thread/turns/list" && params.threadId === ids[0]) {
+        finishSnippet = () => mode === "failed excerpt"
+          ? peer.send(JSON.stringify({ id, error: { code: -32000, message: "Preview unavailable" } }))
+          : reply(empty);
         return true;
       }
       if (method === "web/session/opening" && id === "web-boot-opening") {
@@ -71,7 +78,9 @@ async function verify(browser, mode) {
         key = params.sectionId ? "pins" : "recent";
         const row = (n, pinned) => ({ id: ids[n], name: generation ? "New account" : n ? "Pinned" : "Recent",
           updatedAt: 100 - n, cwd: "/work", source: "cli", status: { type: "idle" },
-          historyMode: "paginated", ...(mode === "long" && !n && { name: null, preview: longPrompt }),
+          historyMode: mode === "failed excerpt" ? "legacy" : "paginated",
+          ...(mode === "long" && !n && { name: null, preview: longPrompt }),
+          ...(mode === "failed excerpt" && !n && { preview: "Saved first message" }),
           ...(pinned && { section: { id: section } }) });
         const data = key === "pins" ? generation ? [] : [row(1, true)] : [row(0)];
         result = { ...empty, data, readStates: {} };
@@ -225,6 +234,14 @@ async function verify(browser, mode) {
       assert.equal(await rows.last().locator(".row-title > bdi").innerText(), "x".repeat(238) + "…");
       assert(await page.evaluate(() => window.reservedOpeningExcerpt));
     }
+    if (checkExcerpt) {
+      const placeholder = rows.last().locator(".opening-excerpt");
+      await expect(placeholder).toHaveCount(1);
+      await expect.poll(() => Boolean(finishSnippet)).toBe(true);
+      finishSnippet();
+      await expect(placeholder).toHaveCount(0);
+      await expect(rows.last().locator(".empty-snippet")).toHaveCount(1);
+    }
     if (titlePoints) {
       assert.equal(await rows.first().evaluate(n => n === document.activeElement), true);
       assert(await page.evaluate(points => points.every(({ x, y, id }) =>
@@ -269,7 +286,7 @@ async function verifyReconnectFocus(browser, moveFocus) {
   }
 }
 
-async function adoptPushedPages(browser, { early, click, press, losePins, changeAccount, regular, legacy, holdFrame } = {}) {
+async function adoptPushedPages(browser, { early, click, press, losePins, changeAccount, regular, legacy, holdFrame, unorderedPins } = {}) {
   const page = await browser.newPage();
   const listing = [];
   let initialize, peer, releaseApp, pinsRequested = 0, newAccount = false;
@@ -277,7 +294,7 @@ async function adoptPushedPages(browser, { early, click, press, losePins, change
   const receivedInit = new Promise(resolve => { initialize = resolve; });
   const row = (id, name, pinned) => ({ id, name, cwd: "/work", source: "cli", updatedAt: 99,
     historyMode: "paginated", status: { type: "idle" }, ...(pinned && { section: { id: section } }) });
-  const recent = row(ids[0], "Recent session"), pin = row(ids[1], "First pin", true);
+  const recent = row(ids[0], "Recent session", unorderedPins), pin = row(ids[1], "First pin", true);
   const pushed = (index, data) => peer.send(JSON.stringify({ id: "web-boot-catalog-" + index,
     result: { data, nextCursor: null, readStates: {} } }));
   try {
@@ -336,6 +353,20 @@ async function adoptPushedPages(browser, { early, click, press, losePins, change
     (await receivedInit)();
     const rows = page.locator("#session-list .session-row");
     const first = rows.filter({ hasText: recent.name });
+    if (unorderedPins) {
+      await page.evaluate(() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done))));
+      assert.equal(await rows.count(), 0);
+      if (unorderedPins === "failed") {
+        peer.send(JSON.stringify({ id: "web-boot-catalog-1", error: { code: -32000, message: "Pin order unavailable" } }));
+        await page.evaluate(() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done))));
+        assert.equal(await rows.count(), 0);
+        return;
+      }
+      pushed(1, [pin, recent]);
+      await expect(rows).toHaveCount(2);
+      assert.deepEqual(await rows.evaluateAll(nodes => nodes.map(n => n.dataset.threadId)), [ids[1], ids[0]]);
+      return;
+    }
     await first.waitFor();
     assert.equal(await rows.count(), 1);
     assert.equal(await page.locator("#session-list > .group-row").count(), 0);
@@ -483,7 +514,10 @@ async function verifyStreamedCatalog(browser) {
     for (const move of [false, true]) await verifyReconnectFocus(browser, move);
     for (const mode of ["press handoff", "space handoff", "focus", "account", "activate", "combined", "slow module", "unavailable", "legacy", "back before opening", "logout before opening", "long", "fallback"]) await verify(browser, mode);
     if (browser.browserType().name() === "chromium") await verify(browser, "touch handoff");
+    await verify(browser, "failed excerpt");
     for (const early of [true, false]) {
+      await adoptPushedPages(browser, { early, unorderedPins: true });
+      await adoptPushedPages(browser, { early, unorderedPins: "failed" });
       await adoptPushedPages(browser, { early });
       await adoptPushedPages(browser, { early, click: true });
       await adoptPushedPages(browser, { early, changeAccount: true });

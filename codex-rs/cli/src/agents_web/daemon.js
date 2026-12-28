@@ -4344,10 +4344,12 @@ export function createAgentClient({
             version: previewVersion,
             retryAfter: Date.now() + 60000,
           });
+          const previous = state.threads;
           updateRow(
             row.id,
             job.latestTurn ? { ...snippet, lastConfirmedFailure: null } : snippet,
           );
+          if (!saved && previous === state.threads) onCatalogSnippetChange?.(row.id, previous, state.threads);
           changed();
         }
       })
@@ -7386,7 +7388,10 @@ export function createAgentClient({
       }
       if (!page.size) return;
       if (pinned) firstPins = [...page.values()];
-      else firstRecent = [...page.values()].sort(byCatalogOrder).slice(0, visible);
+      else {
+        firstRecent = [...page.values()].sort(byCatalogOrder).slice(0, visible);
+        if (!firstPins.length && firstRecent.some(row => row.isPinned)) return;
+      }
       const pins = new Set(firstPins.map(row => row.id));
       batch.initialRows = [...firstPins, ...firstRecent.filter(row => !pins.has(row.id))];
       replaceCatalogRows(batch.initialRows);
@@ -13840,6 +13845,10 @@ export function createAgentClient({
       if (recentSideRequest && (recentSideRequest.ids.has(parent) ||
           (hasCatalogMembership(parent) && (recentSideChecks.get(parent) ?? 0) <= Date.now())))
         return recentSideRequest.done;
+    },
+    waitingForInitialPreview(id) {
+      return !details.has(id) && ((state.catalogStatus === "loading" && Boolean(listing?.initialRows)) ||
+        previewQueue.has(id) || previewJobs.has(id));
     },
     get catalogPreviewsPending() {
       return previewJobs.size > 0 || previewQueue.size > 0;
