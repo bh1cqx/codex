@@ -55,6 +55,21 @@ export function activateOnEnterRelease(button, activate, owner = () => button, c
   bindEnterRelease(button, owner, activate);
 }
 
+// A rollback can serve a controller that still expects its controls in the page.
+async function readTerminalMarkup() {
+  const response = await fetch("/", { mode: "same-origin", redirect: "error", cache: "no-store" });
+  if (!response.ok) throw new Error("Could not load the terminal controls. Try again.");
+  const page = new DOMParser().parseFromString(await response.text(), "text/html");
+  const controls = page.getElementById("workspace-terminal");
+  const dialogs = page.querySelectorAll('body > dialog[id^="terminal-"]');
+  if (!controls?.firstElementChild || !dialogs.length)
+    throw new Error("The terminal controls changed. Reload the page to open the terminal.");
+  return panel => {
+    panel.replaceChildren(...controls.children);
+    panel.parentElement.after(...dialogs);
+  };
+}
+
 export function installWorkspaceTerminal(options) {
   const launch = document.getElementById("toggle-workspace-terminal");
   const panel = document.getElementById("workspace-terminal");
@@ -97,8 +112,11 @@ export function installWorkspaceTerminal(options) {
         }
       }
       const module = await loading;
+      let installMarkup = module.installTerminalMarkup;
+      if (!installMarkup && !panel.firstElementChild) installMarkup = await readTerminalMarkup();
       if (visit !== request || (current && !current())) return false;
       if (!active) {
+        if (!panel.firstElementChild) installMarkup(panel);
         active = module.installWorkspaceTerminal(options);
         options.onReady(active);
       }

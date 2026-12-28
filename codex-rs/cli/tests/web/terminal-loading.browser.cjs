@@ -42,6 +42,8 @@ async function check(browser, mode) {
     await expect(draft).toBeEnabled();
     assert.equal(loads, 0);
     assert.deepEqual(assets, []);
+    const controls = page.locator("#workspace-terminal > *, #terminal-name-dialog");
+    await expect(controls).toHaveCount(0);
     if (mode === "account") {
       await page.locator("#thread-actions").click();
       await page.getByRole("menuitem", { name: "New terminal here", exact: true }).click();
@@ -85,6 +87,7 @@ async function check(browser, mode) {
     release.resolve();
     await page.waitForFunction(() => !!customElements.get("xterm-stylesheet"));
     await expect(page.locator("#workspace-terminal")).toBeHidden();
+    await expect(controls).toHaveCount(0);
     assert.deepEqual(shells, []);
     if (mode === "account") {
       await expect(launch).toHaveAttribute("aria-expanded", "false");
@@ -93,6 +96,7 @@ async function check(browser, mode) {
     await draft.fill("/terminal here");
     await draft.press("Control+Enter");
     await expect(page.locator(".xterm-helper-textarea")).toBeFocused();
+    await expect(page.locator("#terminal-name-dialog")).toHaveCount(1);
     await page.keyboard.type("pwd");
     await expect.poll(() => writes.join("")).toBe("pwd");
     assert.deepEqual(shells.map(open => open.threadId), [ids[1]]);
@@ -101,6 +105,7 @@ async function check(browser, mode) {
     await expect(draft).toBeFocused();
     await launch.click();
     await expect(page.locator(".xterm-helper-textarea")).toBeFocused();
+    await expect(page.locator("#terminal-name-dialog")).toHaveCount(1);
     assert.equal(shells.length, 1);
   } finally {
     release.resolve();
