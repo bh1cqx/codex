@@ -11,6 +11,7 @@ async function verify(browser, mode) {
   const accountChange = mode === "account";
   const touch = mode === "touch handoff";
   const receipts = mode === "read receipts";
+  const invalidReceipt = mode === "malformed receipt" || mode === "receipt request";
   const unread = { revision: "unread", firstUnread: { type: "threadStart" } };
   const read = { revision: "read", firstUnread: null };
   const page = await browser.newPage(touch ? { hasTouch: true, isMobile: true, viewport: { width: 415, height: 760 } } : {});
@@ -199,6 +200,13 @@ async function verify(browser, mode) {
         await expect(page.locator("#opening-message")).toBeHidden();
       }
     }
+    if (invalidReceipt) {
+      peer.send(JSON.stringify({ method: "thread/readState/changed",
+        ...(mode === "receipt request" && { id: "unexpected-receipt" }),
+        params: { threadId: ids[0], readState: mode === "receipt request" ? read : { revision: "new" } },
+      }));
+      await early.first().waitFor({ state: "detached" });
+    }
     if (accountChange) {
       const stale = await firstButton.elementHandle();
       generation++;
@@ -238,7 +246,7 @@ async function verify(browser, mode) {
     if (mode === "focus") assert.equal(await page.evaluate(() => window.recentPageParses), 1);
     assert.deepEqual(await rows.evaluateAll(nodes => nodes.map(n => n.dataset.threadId)),
       accountChange ? [ids[0]] : [ids[1], ids[0]]);
-    assert.equal(fresh.size, accountChange ? 4 : 0);
+    assert.equal(fresh.size, accountChange || invalidReceipt ? 4 : 0);
     if (receipts) {
       await expect(rows.first()).toBeFocused();
       await expect(rows.first().locator(".unread-dot")).toHaveCount(1);
@@ -529,7 +537,7 @@ async function verifyStreamedCatalog(browser) {
   try {
     await verifyStreamedCatalog(browser);
     for (const move of [false, true]) await verifyReconnectFocus(browser, move);
-    for (const mode of ["press handoff", "space handoff", "focus", "read receipts", "account", "activate", "combined", "slow module", "unavailable", "legacy", "back before opening", "logout before opening", "long", "fallback"]) await verify(browser, mode);
+    for (const mode of ["press handoff", "space handoff", "focus", "read receipts", "malformed receipt", "receipt request", "account", "activate", "combined", "slow module", "unavailable", "legacy", "back before opening", "logout before opening", "long", "fallback"]) await verify(browser, mode);
     if (browser.browserType().name() === "chromium") await verify(browser, "touch handoff");
     await verify(browser, "failed excerpt");
     for (const early of [true, false]) {
