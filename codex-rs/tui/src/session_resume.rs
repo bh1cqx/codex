@@ -13,6 +13,7 @@ use crate::cwd_prompt::CwdPromptAction;
 use crate::cwd_prompt::CwdPromptOutcome;
 use crate::local_settings::LocalSettings;
 use crate::tui::Tui;
+use codex_app_server_protocol::Thread;
 use codex_config::types::ResumeCwdMode;
 use codex_protocol::ThreadId;
 use codex_utils_path as path_utils;
@@ -52,23 +53,31 @@ pub(crate) fn effective_resume_cwd_mode(
 pub(crate) async fn validate_resume_target(
     app_server: &mut AppServerSession,
     thread_id: ThreadId,
-) -> color_eyre::Result<()> {
-    let Ok(thread) = app_server
+    require_metadata: bool,
+) -> color_eyre::Result<Option<Thread>> {
+    let thread = match app_server
         .thread_read(thread_id, /*include_turns*/ false)
         .await
-    else {
-        // Preserve existing resume behavior when this metadata check is unavailable.
-        return Ok(());
+    {
+        Ok(thread) => thread,
+        // Local daemon trust needs metadata even if the optional eligibility read failed.
+        Err(_) if require_metadata => {
+            app_server
+                .thread_read(thread_id, /*include_turns*/ false)
+                .await?
+        }
+        Err(_) => return Ok(None),
     };
-    if codex_state::is_guardian_review_source(&thread.source.into()) {
+    if codex_state::is_guardian_review_source(&thread.source.clone().into()) {
         let parent_hint = thread
             .parent_thread_id
+            .as_deref()
             .map_or_else(String::new, |parent_id| {
                 format!("\nResume its parent session instead: codex resume {parent_id}")
             });
         color_eyre::eyre::bail!("Cannot resume a Guardian review thread.{parent_hint}");
     }
-    Ok(())
+    Ok(require_metadata.then_some(thread))
 }
 
 pub(crate) async fn read_session_cwd(
