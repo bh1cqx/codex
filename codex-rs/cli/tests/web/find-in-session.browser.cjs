@@ -1254,7 +1254,25 @@ async function scopedTurnSearch(browser, phone) {
     const results = dialog.locator(".navigator-option");
     await activate(find("target"));
     await dialog.getByRole("heading", { name: "Search this turn" }).waitFor();
-    await input.fill("Amber");
+    // Enter requests the pending query immediately; a second press before its reply cannot start it again.
+    const submissions = await input.evaluate(field => {
+      const send = WebSocket.prototype.send, sent = [];
+      WebSocket.prototype.send = function(frame) {
+        const request = JSON.parse(frame);
+        if (request.method === "thread/searchOccurrences") sent.push(request.params.searchTerm);
+        return send.call(this, frame);
+      };
+      try {
+        field.value = "Amber";
+        field.dispatchEvent(new InputEvent("input", { bubbles: true, inputType: "insertText", data: "r" }));
+        for (const isComposing of [true, false, false]) {
+          field.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, isComposing }));
+          if (isComposing && sent.length) return ["IME submitted"];
+        }
+        return sent;
+      } finally { WebSocket.prototype.send = send; }
+    });
+    assert.deepEqual(submissions, ["Amber"]);
     await results.filter({ hasText: "target reply" }).waitFor();
     assert.equal(await results.count(), 1);
     assert.deepEqual(requests.map(p => [p.turnId, p.cursor]), [["target", null], ["target", "skip"]]);
