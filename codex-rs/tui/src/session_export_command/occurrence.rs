@@ -59,7 +59,7 @@ pub(crate) async fn export_occurrence(
             && history_boundary(server, id, thread.history_mode).await? == before,
         CHANGED
     );
-    let raw = show_raw_reasoning(server, thread).await?;
+    let raw = show_raw_reasoning(server, thread, std::slice::from_ref(selected)).await?;
     render_saved_transcript_range(id, thread.cwd.as_path(), turns, raw, index..index + 1)
         .map_err(|message| eyre!(message))
 }

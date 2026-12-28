@@ -91,7 +91,6 @@ async fn export_numbered(
     let mode = thread.history_mode;
     let legacy = mode == ThreadHistoryMode::Legacy;
     let active = matches!(thread.status, ThreadStatus::Active { .. });
-    let raw = show_raw_reasoning(server, thread).await?;
     // Old legacy cursors can resolve a duplicate ID to the wrong attempt.
     // A running revisionless legacy history can replace identical attempts between reads.
     let boundary = if legacy && (!same_build || active) {
@@ -156,6 +155,7 @@ async fn export_numbered(
             .ok_or_else(|| eyre!("No saved turn matches number {ordinal}."))?;
         (turns, index)
     };
+    let raw = show_raw_reasoning(server, thread, std::slice::from_ref(&turns[index])).await?;
     render_saved_transcript_range(id, thread.cwd.as_path(), turns, raw, index..index + 1)
         .map_err(|message| eyre!(message))
 }
