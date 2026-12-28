@@ -373,11 +373,15 @@ const ccxBoot = (() => {
               new Set(page.data.map(row => row.id)).size === page.data.length))) {
           if (pins) pinnedRows = page.data;
           else recentRows = page.data.slice(0, 25);
-          // Combine replies that arrive together and preserve focus if the order changes later.
-          if (!catalogFrame) catalogFrame = requestAnimationFrame(() => {
-            catalogFrame = 0;
-            if (catalog && !direct) (refreshCatalog ?? watchCatalog)();
-          });
+          // Show the first rows as soon as their markup exists. Batch later page updates.
+          if (!document.getElementById("session-list")?.hasAttribute("data-boot-rows")) {
+            (refreshCatalog ?? watchCatalog)();
+          } else if (!catalogFrame) {
+            catalogFrame = requestAnimationFrame(() => {
+              catalogFrame = 0;
+              if (catalog && !direct) refreshCatalog?.();
+            });
+          }
         }
       }
     }
