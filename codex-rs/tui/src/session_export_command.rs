@@ -275,7 +275,7 @@ async fn paged_turns(
             selected_header.matches(&turn) && header.items_revision == initial.items_revision,
             "Saved turns changed during export. Try again."
         );
-        if load_selected_items(app_server, id, &mut turn).await? {
+        if load_selected_items(app_server, id, &mut turn, &initial).await? {
             ensure!(
                 history_boundary(app_server, id, mode).await? == initial,
                 "Saved turns changed during export. Try again."
@@ -372,7 +372,7 @@ async fn turn_at_cursor(
     let independent = boundary.has_review_history == Some(false);
     if independent
         && mode == ThreadHistoryMode::Paginated
-        && load_selected_items(server, id, &mut anchor).await?
+        && load_selected_items(server, id, &mut anchor, boundary).await?
     {
         return Ok((vec![anchor], 0));
     }
@@ -520,9 +520,11 @@ async fn load_selected_items(
     server: &mut AppServerSession,
     id: ThreadId,
     turn: &mut Turn,
+    boundary: &ExportBoundary,
 ) -> Result<bool> {
-    // A remote response must fit a single frame even when two neighboring items cannot.
-    let limit = if server.uses_embedded_app_server() {
+    let mut limit = if server.uses_embedded_app_server()
+        || (server.can_reconnect_saved_turn_read() && boundary.items_revision.is_some())
+    {
         32
     } else {
         1
@@ -552,6 +554,13 @@ async fn load_selected_items(
             )
             .await;
         let page = match page {
+            Err(error) if limit > 1 && error.is_response_too_large() => {
+                server
+                    .resume_saved_turn_read(id, ThreadHistoryMode::Paginated)
+                    .await?;
+                limit = 1;
+                continue;
+            }
             Err(error)
                 if cursor.is_none() && crate::app_server_session::is_method_not_found(&error) =>
             {
@@ -778,6 +787,79 @@ mod tests {
     use codex_app_server_client::CloudClient;
     use codex_app_server_client::CloudOperation;
     use serde_json::json;
+
+    #[tokio::test]
+    async fn daemon_turn_export_batches_only_revisioned_history() -> Result<()> {
+        use futures::SinkExt;
+        use futures::StreamExt;
+        use tokio_tungstenite::tungstenite::Message;
+
+        let id = ThreadId::new();
+        for (revision, limit) in [(Some("current"), 32), (None, 1)] {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+            let endpoint = crate::resolve_remote_addr(&format!("ws://{}", listener.local_addr()?))?;
+            let peer = tokio::spawn(async move {
+                let mut socket =
+                    tokio_tungstenite::accept_async(listener.accept().await?.0).await?;
+                let mut offset = 0;
+                while let Some(Ok(Message::Text(text))) = socket.next().await {
+                    let call: Value = serde_json::from_str(&text)?;
+                    let result = match call["method"].as_str() {
+                        Some("initialize") => json!({"userAgent":"export/1","codexHome":"fixture"}),
+                        Some("initialized") => continue,
+                        Some("thread/items/list") => {
+                            let params = &call["params"];
+                            assert_eq!(params["threadId"], id.to_string());
+                            assert_eq!(params["turnId"], "selected");
+                            assert_eq!(params["sortDirection"], "asc");
+                            assert_eq!(params["limit"], limit);
+                            assert_eq!(
+                                params["cursor"],
+                                json!((offset > 0).then(|| offset.to_string()))
+                            );
+                            let end = (offset + limit).min(33);
+                            let entries: Vec<_> = (offset..end).map(|i| json!({
+                                "turnId":"selected", "item":{"id":i.to_string(), "type":"agentMessage", "text":"sample"}
+                            })).collect();
+                            offset = end;
+                            json!({"data":entries,"nextCursor":(offset < 33).then(|| offset.to_string())})
+                        }
+                        method => panic!("unexpected export request: {method:?}"),
+                    };
+                    socket
+                        .send(Message::text(
+                            json!({"id":call["id"],"result":result}).to_string(),
+                        ))
+                        .await?;
+                    if offset == 33 {
+                        break;
+                    }
+                }
+                Ok::<_, color_eyre::Report>(())
+            });
+            let mut server = AppServerSession::new(
+                crate::backend_id::BackendId::new(),
+                crate::connect_remote_app_server(endpoint.clone()).await?,
+                ThreadParamsMode::Remote,
+            )
+            .with_saved_turn_target(crate::AppServerTarget::Remote { endpoint });
+            let boundary = serde_json::from_value(json!({"data":[],"itemsRevision":revision}))?;
+            let mut turn = serde_json::from_value(
+                json!({"id":"selected","status":"completed","items":[],"itemsView":"notLoaded"}),
+            )?;
+            assert!(load_selected_items(&mut server, id, &mut turn, &boundary).await?);
+            assert_eq!(turn.items_view, TurnItemsView::Full);
+            assert_eq!(
+                turn.items
+                    .iter()
+                    .map(|item| item.id().to_owned())
+                    .collect::<Vec<_>>(),
+                (0..33).map(|i| i.to_string()).collect::<Vec<_>>()
+            );
+            peer.await??;
+        }
+        Ok(())
+    }
 
     #[tokio::test]
     async fn located_export_checks_the_turn_anchor_and_revision() -> Result<()> {

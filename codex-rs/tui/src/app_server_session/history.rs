@@ -727,6 +727,10 @@ impl AppServerSession {
         self
     }
 
+    pub(crate) fn can_reconnect_saved_turn_read(&self) -> bool {
+        self.saved_turn_paging.is_some()
+    }
+
     pub(crate) async fn read_saved_turn_page<Row: DeserializeOwned>(
         &mut self,
         id: ThreadId,
@@ -900,7 +904,7 @@ impl AppServerSession {
         Ok(())
     }
 
-    async fn resume_saved_turn_read(
+    pub(crate) async fn resume_saved_turn_read(
         &mut self,
         id: ThreadId,
         mode: ThreadHistoryMode,
