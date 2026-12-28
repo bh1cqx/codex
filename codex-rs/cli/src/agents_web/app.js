@@ -14495,8 +14495,8 @@ function captureReadingPosition(atTail = false) {
     turn = marker?.dataset.turnStart;
   }
   if (!turn) return;
-  const earlier = previousHistoryTurn;
-  const cursor = earlier && turn === turnViewId(earlier) && client.searchTurnCursor(earlier);
+  const detached = previousHistoryTurn && turn === turnViewId(previousHistoryTurn);
+  const cursor = detached && client.searchTurnCursor(previousHistoryTurn);
   const output = anchor.row.matches(openCommands) && anchor.row.querySelector(".command-output");
   return {
     turn,
@@ -14505,9 +14505,9 @@ function captureReadingPosition(atTail = false) {
       left: output.scrollLeft,
       wrapped: anchor.row.hasAttribute("data-output-wrap"),
     } : undefined,
-    ...(cursor && { nativeTurnId: earlier.id, turnCursor: cursor }),
-    beforeLatest: turn !== turnViewId(previousTurns?.at(-1)) && turn !== turnViewId(earlier),
-    pageCursors: client.readingPageCursors(previousTurns, turn),
+    ...(detached && { nativeTurnId: previousHistoryTurn.id, turnCursor: cursor }),
+    beforeLatest: !detached && turn !== turnViewId(previousTurns?.at(-1)),
+    pageCursors: detached ? undefined : client.readingPageCursors(previousTurns, turn),
     item: anchor.row.dataset.itemId,
     disclosure: anchor.row.dataset.disclosureKey,
     expanded: anchor.row.open,
@@ -14700,16 +14700,17 @@ async function restoreReadingPosition() {
   const current = () => pendingReading === pending && visit();
   try {
     const start = `[data-turn-start="${CSS.escape(saved.turn)}"]`;
-    if (!messages.querySelector(start)) await client.initialHistory;
+    const detached = saved.turnCursor || (saved.nativeTurnId && state.thread?.historyMode === "paginated");
+    if (!detached && !messages.querySelector(start)) await client.initialHistory;
     if (!current()) return;
-    if (saved.turnCursor) {
+    if (detached) {
       const view = await client.locateTurn(owner.id, saved.nativeTurnId, saved.turnCursor, current).catch(() => false);
-      if (typeof view !== "string" || !current()) return;
-      saved = { ...saved, turn: view };
+      if (!view || !current() || (saved.turnCursor && typeof view !== "string")) return;
+      if (typeof view === "string") saved = { ...saved, turn: view };
     }
-    // Read contiguous history when the bookmark has no exact saved attempt.
+    // A separately displayed turn does not need the intervening history.
     let pages = 0;
-    while (!saved.turnCursor && !state.turns.some((turn) => turnViewId(turn) === saved.turn)) {
+    while (!detached && !state.turns.some((turn) => turnViewId(turn) === saved.turn)) {
       if (
         !state.hasOlderTurns ||
         client.historyAvailability(owner.id) !== "online"

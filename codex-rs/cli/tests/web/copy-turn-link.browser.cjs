@@ -331,6 +331,42 @@ async function run(browser, { phone, sideId } = {}) {
   }
 }
 
+async function revisitDetachedTurn(browser) {
+  const page = await browser.newPage({ viewport: { width: 1080, height: 720 } });
+  try {
+    const api = backend({ locate: true, longReplies: true });
+    await api.setup(page);
+    await page.goto(makeUrl(older).href + "#token=fixture");
+    await focused(page, main, older);
+    const reply = page.locator(`[data-item-id="reply-${main}-${older}"]`);
+    await reply.evaluate(row => {
+      const history = document.getElementById("history");
+      history.dispatchEvent(new WheelEvent("wheel", { deltaY: -120, bubbles: true }));
+      history.scrollTop += row.getBoundingClientRect().top - history.getBoundingClientRect().top;
+    });
+    await page.locator("#jump").waitFor();
+    const inset = await reply.evaluate(row =>
+      row.getBoundingClientRect().top - document.getElementById("history").getBoundingClientRect().top);
+    const select = id => page.locator(`.session-row[data-thread-id="${id}"]`).click();
+    await select(other);
+    await page.locator(`[data-item-id="ask-${other}-turn-44"]`).waitFor();
+    const start = api.calls.length;
+    await select(main);
+    await reply.waitFor();
+    await page.waitForFunction(({id, top}) => {
+      const row = document.querySelector(`[data-item-id="${CSS.escape(id)}"]`);
+      return row && Math.abs(row.getBoundingClientRect().top -
+        document.getElementById("history").getBoundingClientRect().top - top) < 2;
+    }, {id: `reply-${main}-${older}`, top: inset});
+    assert.equal(await page.locator(".history-gap").count(), 1);
+    assert.equal(api.calls.slice(start).filter(q => q.method === "thread/turns/locate").length, 1);
+    const pages = api.calls.slice(start).filter(q => q.method === "thread/turns/list");
+    assert(!pages.some(q => q.params.limit === 8 && q.params.cursor));
+  } finally {
+    await page.close();
+  }
+}
+
 async function backToPlainSession(browser, kind) {
   const resized = Boolean(kind);
   const page = await browser.newPage({
@@ -530,6 +566,7 @@ if (require.main === module)
       for (const phone of [false, true]) await runningTurnActions(browser, phone);
       await copyIdWhileLinkIsPending(browser);
       await delayedTarget(browser);
+      await revisitDetachedTurn(browser);
       await backToPlainSession(browser);
       await backToPlainSession(browser, "reply");
       await backToPlainSession(browser, "reasoning");
