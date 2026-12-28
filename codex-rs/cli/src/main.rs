@@ -1,8 +1,8 @@
 use clap::Args;
 use clap::CommandFactory;
 use clap::Parser;
+use clap_complete::Generator;
 use clap_complete::Shell;
-use clap_complete::generate;
 use codex_app_server_daemon::BootstrapOptions as AppServerBootstrapOptions;
 use codex_app_server_daemon::LifecycleCommand as AppServerLifecycleCommand;
 use codex_app_server_daemon::RemoteControlMode as AppServerRemoteControlMode;
@@ -1970,7 +1970,7 @@ async fn dispatch_cli(
                 root_remote_auth_token_env.as_deref(),
                 "completion",
             )?;
-            print_completion(completion_cli);
+            print_completion(completion_cli)?;
         }
         Some(Subcommand::Update) => {
             reject_remote_mode_for_subcommand(
@@ -3013,10 +3013,15 @@ fn command_for_program(program: Option<&std::ffi::OsStr>) -> clap::Command {
         })
 }
 
-fn print_completion(cmd: CompletionCommand) {
+fn print_completion(cmd: CompletionCommand) -> std::io::Result<()> {
     let mut app = command_for_program(std::env::args_os().next().as_deref());
-    let name = app.get_bin_name().unwrap_or("codex").to_owned();
-    generate(cmd.shell, &mut app, name, &mut std::io::stdout());
+    app.build();
+    let mut out = std::io::BufWriter::new(std::io::stdout().lock());
+    history_output::finish_output(
+        cmd.shell
+            .try_generate(&app, &mut out)
+            .and_then(|()| out.flush()),
+    )
 }
 
 #[cfg(test)]

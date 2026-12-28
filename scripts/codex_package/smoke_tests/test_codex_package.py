@@ -68,6 +68,20 @@ def test_ccx_registers_its_own_shell_completions(package: SmokePackage) -> None:
     assert "compdef _ccx ccx" in script
 
 
+def test_completion_accepts_a_closed_pipe(package: SmokePackage) -> None:
+    read_fd, write_fd = os.pipe()
+    os.close(read_fd)
+    with os.fdopen(write_fd, "wb") as output:
+        subprocess.run(
+            [package.cli, "completion", "bash"],
+            cwd=package.directory,
+            env=package.environment,
+            stdout=output,
+            check=True,
+            timeout=30,
+        )
+
+
 def test_cli_version_matches_release_sources(package: SmokePackage) -> None:
     """Verify the compiled banner against the sources used to package the release."""
     root = next(
