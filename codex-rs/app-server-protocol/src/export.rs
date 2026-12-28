@@ -57,6 +57,7 @@ const EXPERIMENTAL_CLIENT_METHOD_DEPENDENCY_TYPES: &[&str] = &[
     "GuardianRootEvidence",
     "RemoteControlClient",
     "RemoteControlClientsListOrder",
+    "SavedReplyPreview",
     "ThreadBackgroundTerminal",
     "ThreadDirectoryAction",
     "ThreadDirectoryPermissions",
