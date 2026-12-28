@@ -2,7 +2,7 @@ const assert = require("node:assert/strict");
 const { chromium, webkit } = require("playwright");
 const { fixture, origin } = require("./row-actions.browser.cjs");
 
-async function verify(browser) {
+async function verify(browser, legacy = false) {
   const page = await browser.newPage({ viewport: { width: 1360, height: 850 } });
   try {
     const session = "00000000-0000-4000-8000-000000000052";
@@ -37,8 +37,23 @@ async function verify(browser) {
     let detailsReads = 0, resume;
     const release = new Promise(resolve => { resume = resolve; });
     await page.route("**/resource-details.js", async route => {
-      if (++detailsReads === 1) return route.abort();
+      if (++detailsReads === 1 && !legacy) return route.abort();
       await release;
+      if (legacy) return route.fulfill({ contentType: "text/javascript", body: `
+        export function installResourceMonitor(button, show) {
+          let visible;
+          button.onclick = () => {
+            if (visible && !document.querySelector("dialog[open]")) {
+              const overview = document.createElement("section");
+              overview.id = "resource-overview";
+              show(overview);
+            }
+          };
+          return {
+            update(data, enabled) { visible = Boolean(enabled && data?.samples?.length); button.hidden = !visible; },
+            updateTime() {}, processRequest() { return null; }, updateProcesses() {}
+          };
+        }` });
       return route.fallback();
     });
     await page.goto(origin + "/#token=test");
@@ -74,6 +89,18 @@ async function verify(browser) {
     assert.equal(await page.evaluate(() => window.resourceGridBuilds), 0);
     assert.equal(detailsReads, 0);
     await header.press("Enter");
+    if (legacy) {
+      await dialog.getByText("Loading host resources…", { exact: true }).waitFor();
+      await page.setViewportSize({ width: 1360, height: 850 });
+      await header.waitFor({ state: "hidden" });
+      resume();
+      await dialog.locator("#resource-overview").waitFor({ state: "attached" });
+      assert.equal(await dialog.isVisible(), true);
+      assert.equal(await header.isHidden(), true);
+      await dialog.getByRole("button", { name: "Close" }).click();
+      await expectPollingStopped();
+      return;
+    }
     await dialog.getByText("Could not load host resources.", { exact: false }).waitFor();
     await dialog.getByRole("button", { name: "Close" }).click();
     await header.click();
@@ -99,6 +126,6 @@ async function verify(browser) {
 
 (async () => {
   const browser = await (process.argv.includes("--webkit") ? webkit : chromium).launch();
-  try { await verify(browser); }
+  try { await verify(browser); await verify(browser, true); }
   finally { await browser.close(); }
 })().catch((error) => { console.error(error); process.exitCode = 1; });

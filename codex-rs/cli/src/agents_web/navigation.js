@@ -3909,6 +3909,7 @@ export function installResourceMonitor(button, showDetails, processDemandChanged
   button.onclick = async () => {
     if (!visible || document.querySelector("dialog[open]")) return;
     if (details) return details.open(showDetails);
+    const opening = last;
     const status = resourceElement("p", "resource-note", "Loading host resources…");
     status.setAttribute("role", "status");
     showDetails(status);
@@ -3920,8 +3921,10 @@ export function installResourceMonitor(button, showDetails, processDemandChanged
         // An older server returns its complete monitor at the panel URL.
         status.closest("dialog").close();
         legacy = module.installResourceMonitor(button, showDetails, processDemandChanged);
-        legacy.update(last, visible, mounts);
+        // The legacy click handler requires a visible badge with a sample.
+        legacy.update(opening, true, mounts);
         button.click();
+        legacy.update(last, visible, mounts);
         return;
       }
       details = module.installResourceDetails(processDemandChanged);
