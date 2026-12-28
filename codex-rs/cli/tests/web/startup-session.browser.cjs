@@ -182,7 +182,8 @@ async function verify(browser, mode) {
         await expect(excerpt).toHaveText("");
       }
       await page.evaluate(() => window.resumeRendering());
-      if (mode === "handoff hidden") await page.waitForFunction(() => window.renderedAfterRelease);
+      if (["handoff hidden", "handoff route", "handoff logout"].includes(mode))
+        await page.waitForFunction(() => window.renderedAfterRelease);
       if (mode === "handoff writer") {
         await expect(page.locator('#connection[data-state="connected"]')).toBeVisible();
         await expect(excerpt).toBeVisible();
