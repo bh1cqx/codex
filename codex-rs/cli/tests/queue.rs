@@ -334,6 +334,23 @@ fn queue_rejects_empty_message() -> Result<()> {
 }
 
 #[test]
+fn queue_json_rejects_message_submission() -> Result<()> {
+    let codex_home = TempDir::new()?;
+    for options in [&["--message", "hello"][..], &["--message-stdin"][..]] {
+        let output = std::process::Command::new(codex_utils_cargo_bin::cargo_bin("codex")?)
+            .env("CODEX_HOME", codex_home.path())
+            .args(["queue", "--thread", THREAD_ID, "--json"])
+            .args(options)
+            .stdin(Stdio::null())
+            .output()?;
+        assert_eq!(output.status.code(), Some(2));
+        assert!(output.stdout.is_empty());
+        assert!(String::from_utf8(output.stderr)?.contains("cannot be used with"));
+    }
+    Ok(())
+}
+
+#[test]
 fn queue_rejects_unsupported_options() -> Result<()> {
     let codex_home = TempDir::new()?;
     for (args, expected) in [
