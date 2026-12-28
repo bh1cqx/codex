@@ -5422,6 +5422,7 @@ fn browser_daemon_message<'a>(
         Some(
             "web/daemon/drainState"
                 | "web/sideConversation/attaching"
+                | "web/session/writerWatch"
                 | "web/session/writerReleased"
         )
     ) {
