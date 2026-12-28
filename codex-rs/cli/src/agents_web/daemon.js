@@ -8939,7 +8939,14 @@ export function createAgentClient({
 
   function waitForWriter(id) {
     stopWriterRetry();
-    const retry = (writerRetry = { delay: 4000, timer: null, attempt: null, poll });
+    const retry = (writerRetry = { delay: 4000, timer: null, attempt: null, poll, watching });
+    function watching() {
+      // A watched session still needs a fallback when a release goes unreported.
+      if (retry.delay === 30_000) return;
+      clearTimeout(retry.timer);
+      retry.delay = 30_000;
+      if (!retry.attempt) schedule();
+    }
     function schedule() {
       if (!globalThis.document?.hidden) retry.timer = setTimeout(poll, retry.delay);
     }
@@ -11718,6 +11725,10 @@ export function createAgentClient({
   }
 
   function notify(method, p, local = false) {
+    if (method === "web/session/writerWatch") {
+      if (p.threadId === state.selectedId) writerRetry?.watching();
+      return;
+    }
     if (method === "web/session/writerReleased") {
       if (p.threadId === state.selectedId) writerRetry?.poll();
       return;

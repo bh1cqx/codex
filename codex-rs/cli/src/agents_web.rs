@@ -1266,6 +1266,7 @@ async fn relay(
                         if writer_watch.is_none() {
                             writer_watch = Some(state.watch_writer(home, thread));
                             writer_scope = (tab.selection_generation, account_generation);
+                            browser.send(BrowserMessage::text(json!({"method":"web/session/writerWatch","params":{"threadId":thread}}).to_string())).await?;
                         }
                     }
                     Ok(Some(BrowserRequest::RestartVote(round, browser_vote))) => {
