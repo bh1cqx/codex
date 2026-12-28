@@ -7486,6 +7486,12 @@ function rememberCatalogView(bookmark = lastCatalogPosition) {
     sessionStorage.setItem(
       catalogViewKey,
       JSON.stringify({
+        openingEntry: state?.catalogStatus === "ready" && !state.selectedId &&
+          !bookmark && !selection && !sessionSelection.mode && !sessionSelection.count &&
+          !$("catalog").scrollTop && !catalogFoldScope(query) &&
+          catalogGrouping === "recent" && !collapsedCatalogGroups.size && !lastAppliedViewName &&
+          client.catalogPageLimit === THREAD_PAGE && !document.querySelector('#session-list [data-pin-scope="device"]')
+            ? window.navigation?.currentEntry?.id : undefined,
         position,
         selection,
         gatewayReload: gatewayCatalogReload,
