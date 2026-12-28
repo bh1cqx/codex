@@ -84,10 +84,13 @@ const ccxBoot = (() => {
       webModelLaunchDefaults: true,
       webIdleRestart: true,
     },
+    get showingCatalog() { return Boolean(catalogPeer); },
+    clearCatalog,
     takeFrames(peer) {
       if (peer !== pending) return;
       const saved = frames && { frames, opening, catalog, resume, locating, sideLink };
-      // The application takes over this verified excerpt on its first render.
+      if (catalog && openingCatalogRows?.size && sameVisit()) catalogPeer = peer;
+      // The application takes over the verified preview on its first render.
       stopBuffering(previewShown && sameVisit());
       return saved;
     },
@@ -144,9 +147,9 @@ const ccxBoot = (() => {
     previewEvents = new AbortController();
     const { signal } = previewEvents;
     function update() {
-      if (!sameVisit() || pending?.readyState !== WebSocket.OPEN) return discard();
+      if (!sameVisit() || (pending ?? catalogPeer)?.readyState !== WebSocket.OPEN) return discard();
       if (document.hidden) hide();
-      else show();
+      else if (pending) show();
     }
     if (document.readyState === "loading" && !document.getElementById(readyId)) {
       const observer = new MutationObserver(() => {
@@ -209,7 +212,7 @@ const ccxBoot = (() => {
         (!keyboard && (!event.isPrimary || event.button !== 0))) return;
     const press = rowPress = new AbortController();
     const options = { capture: true, signal: press.signal };
-    const rect = !keyboard && button.getBoundingClientRect(), pointer = event.pointerId, catalogSocket = pending;
+    const rect = !keyboard && button.getBoundingClientRect(), pointer = event.pointerId, catalogSocket = pending ?? catalogPeer;
     const id = button.dataset.threadId;
     const cancel = () => { if (rowPress === press) clearRowPress(); };
     document.addEventListener("pointerdown", cancel, options);
@@ -237,7 +240,7 @@ const ccxBoot = (() => {
           (button.closest("[data-boot-rows]") &&
            button.contains(up.pointerType === "touch" ? document.elementFromPoint(up.clientX, up.clientY) : up.target)))
         return;
-      const early = catalog && document.querySelector(`#session-list[data-boot-rows] [data-thread-id="${CSS.escape(id)}"]`);
+      const early = (catalog || catalogPeer) && document.querySelector(`#session-list[data-boot-rows] [data-thread-id="${CSS.escape(id)}"]`);
       if (!keyboard) {
         // A release across the handoff can also deliver a native click.
         const follow = new AbortController();
@@ -278,13 +281,21 @@ const ccxBoot = (() => {
     }
     return head.slice(0, end).trimEnd() + "…";
   }
-  let openingCatalogRows;
+  let openingCatalogRows, catalogPeer;
+  function clearCatalog() {
+    if (catalogPeer) hideCatalog();
+    else openingCatalogRows?.clear();
+  }
   function appendOpeningExcerpt(snippet, excerpt) {
     snippet.append(document.getElementById("opening-catalog-excerpt").content.cloneNode(true));
     snippet.querySelector(".user bdi").dataset.excerpt = excerpt;
     snippet.classList.add("opening-excerpt", "paired-preview");
   }
   function hideCatalog(restoreFocus = false) {
+    if (catalogPeer) {
+      catalogPeer = undefined;
+      clearPreview();
+    }
     if (!restoreFocus) openingCatalogRows = undefined;
     const list = document.getElementById("session-list");
     if (!list?.hasAttribute("data-boot-rows")) return;
@@ -312,6 +323,10 @@ const ccxBoot = (() => {
     button.onkeydown = button.onpointerdown = event => pressRow(event, button);
     button.onclick = () => {
       if (!button.isConnected || button.closest("[data-boot-rows]") !== list) return;
+      if (catalogPeer) {
+        if (catalogPeer.readyState === WebSocket.OPEN && sameVisit() && !document.hidden) openCatalogRow?.(id, true);
+        return;
+      }
       if (!catalog || !sameVisit() || document.hidden || pending?.readyState !== WebSocket.OPEN) return discard();
       hideCatalog();
       clearPreview();
@@ -529,14 +544,14 @@ const ccxBoot = (() => {
   let startupVisit;
   function stopBuffering(keepPreview = false) {
     startupVisit?.abort();
-    hideCatalog(true);
+    if (!catalogPeer) hideCatalog(true);
     recentRows = pinnedRows = undefined;
     if (keepPreview) {
       pending.addEventListener("message", ({ data }) => {
         try { if (invalidatesOpening(JSON.parse(data))) clearPreview(); }
         catch { clearPreview(); }
       }, { signal: previewEvents.signal });
-    } else clearPreview();
+    } else if (!catalogPeer) clearPreview();
     pending?.removeEventListener("open", initialize);
     pending?.removeEventListener("message", buffer);
     pending = undefined;
@@ -575,6 +590,18 @@ const ccxBoot = (() => {
   return {
     route: () => location.search === initialSearch ? initialRoute : route(), connect, canConnect, discard,
     get openingCatalogRows() { return openingCatalogRows; },
+    claimCatalog(list, entries) {
+      if (!catalogPeer) return;
+      catalogPeer = undefined;
+      clearPreview();
+      const keys = new Set(entries.map(entry => entry.key));
+      for (const node of Array.from(list.children)) {
+        if (keys.has(node.openingKey)) continue;
+        openingCatalogRows.delete(node.openingKey);
+        node.remove();
+      }
+      list.removeAttribute("data-boot-rows");
+    },
     appendOpeningExcerpt(snippet, thread) {
       if (!openingCatalogRows?.has(thread.id) || typeof thread.preview !== "string" || !thread.preview.trim()) return;
       appendOpeningExcerpt(snippet, catalogLabel(thread.preview.trim()));

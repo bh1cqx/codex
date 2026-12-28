@@ -12619,7 +12619,10 @@ export function createAgentClient({
   }
 
   function receive(message) {
-    if (bootCatalog && message.method && handshake.catalogNotice(message)) bootCatalog = null;
+    if (message.method && (bootCatalog || handshake.showingCatalog) && handshake.catalogNotice(message)) {
+      bootCatalog = null;
+      handshake.clearCatalog?.();
+    }
     if (linkedLocation && (message.method?.startsWith("account/") ||
         (message.params?.threadId === state.selectedId && [
           "turn/started", "turn/completed", "thread/reverted", "thread/archived", "thread/deleted", "thread/closed",

@@ -9,6 +9,8 @@ const empty = { data: [], nextCursor: null };
 const longPrompt = "x".repeat(238) + "e\u0301" + "🧶".repeat(200_000);
 async function verify(browser, mode) {
   const accountChange = mode === "account";
+  const delayed = mode.startsWith("delayed ");
+  let finishPage, checkedOpens = 0;
   const touch = mode === "touch handoff";
   const receipts = mode === "read receipts";
   const invalidReceipt = mode === "malformed receipt" || mode === "receipt request";
@@ -42,6 +44,14 @@ async function verify(browser, mode) {
       if (method === "initialize") {
         initialized++;
         reply({ userAgent: "codex/0.181.0", webCatalogBoot: true, webSavedOpening: true, webBootResume: mode !== "legacy", webSavedOpeningResume: combined });
+        return true;
+      }
+      if (delayed && method === "web/session/opening") {
+        assert.equal(params.threadId, ids[0]);
+        checkedOpens++;
+        if (mode === "delayed unavailable")
+          peer.send(JSON.stringify({ id, error: { code: -32000, message: "Saved session unavailable" } }));
+        else reply({ threadId: ids[0], message: null });
         return true;
       }
       if (checkExcerpt && method === "thread/turns/list" && params.threadId === ids[0]) {
@@ -79,6 +89,10 @@ async function verify(browser, mode) {
       if (method === "thread/list" && !params.includedThreadIds && !params.ancestorThreadId &&
           params.sourceKinds.includes("interactive")) {
         assert.equal(params.currentAccountOnly, true);
+        if (params.cursor === "next-recent") {
+          finishPage = () => reply(empty);
+          return true;
+        }
         key = params.sectionId ? "pins" : "recent";
         const row = (n, pinned) => ({ id: ids[n], name: generation ? "New account" : n ? "Pinned" : "Recent",
           updatedAt: 100 - n, cwd: "/work", source: "cli", status: { type: "idle" },
@@ -89,12 +103,13 @@ async function verify(browser, mode) {
         const data = key === "pins" ? generation ? [] : [row(1, true)] : [row(0)];
         if (receipts && id === "web-boot-catalog-0")
           peer.send(JSON.stringify({ method: "thread/readState/changed", params: { threadId: ids[1], readState: unread } }));
-        result = { ...empty, data, readStates: receipts ? { [ids[0]]: unread, [ids[1]]: read } : {} };
+        result = { ...empty, data, ...(delayed && id === "web-boot-catalog-0" && { nextCursor: "next-recent" }), readStates: receipts ? { [ids[0]]: unread, [ids[1]]: read } : {} };
       } else if (method === "thread/loaded/list") result = empty;
       else if (method === "web/scheduledWakes") result = { wakes: {} };
       else return false;
       (String(id).startsWith("web-boot-catalog-") ? first : fresh).add(key);
-      reply(result);
+      if (mode.startsWith("partial ") && id === "web-boot-catalog-2") finishPage = () => reply(result);
+      else reply(result);
       if (first.size === 4) gotReads();
       return true;
     }, origin, method => { if (method === "initialized") initializationNotices++; })(page);
@@ -122,8 +137,43 @@ async function verify(browser, mode) {
       assert.deepEqual(await page.locator("#session-list > .group-row .group-label").allTextContents(), ["Pinned", "Recent"]);
       assert(titlePoints.every(point => point.titleHit && !point.gutterHit));
     }
-    const space = mode === "space handoff";
-    if (mode === "press handoff" || space || touch) {
+    if (delayed) {
+      const row = early.last();
+      await row.focus();
+      releaseApp();
+      await expect.poll(() => Boolean(finishPage)).toBe(true);
+      await expect(row).toBeFocused();
+      if (["delayed click", "delayed enter", "delayed unavailable"].includes(mode)) {
+        if (mode === "delayed click") await row.click();
+        else await row.press("Enter");
+        if (mode === "delayed unavailable") {
+          await expect(page.getByText("Saved session unavailable", { exact: true }).first()).toBeVisible();
+          assert.deepEqual(resumed, []);
+        } else {
+          await expect.poll(() => resumed).toEqual([ids[0]]);
+          await expect(page.locator("#message")).toBeEditable();
+        }
+        assert.equal(checkedOpens, 1);
+        finishPage();
+      } else {
+        const stale = await row.elementHandle();
+        if (mode === "delayed account") {
+          generation++;
+          peer.send(JSON.stringify({ method: "account/updated", params: { reason: "logout" } }));
+        } else if (mode === "delayed filter") await page.locator("#query").fill("Pinned");
+        else await page.evaluate(() => history.pushState({}, "", "?open=another"));
+        await expect(early).toHaveCount(0);
+        await stale.evaluate(button => button.click());
+        finishPage();
+        await page.locator("#session-list:not([data-boot-rows]) .session-row").first().waitFor();
+        assert.deepEqual(resumed, []);
+        assert(!new URL(page.url()).searchParams.has("thread"));
+        await stale.dispose();
+      }
+      return;
+    }
+    const space = mode === "space handoff" || mode === "partial space";
+    if (mode === "press handoff" || mode === "partial press" || space || touch) {
       const bounds = await early.last().locator(".row-title > bdi").boundingBox();
       const x = bounds.x + bounds.width / 2, y = bounds.y + bounds.height / 2;
       const session = touch && await page.context().newCDPSession(page);
@@ -148,9 +198,16 @@ async function verify(browser, mode) {
       else await page.mouse.up();
       await expect.poll(() => resumed).toEqual([ids[0]]);
       assert.equal(new URL(page.url()).searchParams.get("thread"), ids[0]);
+      finishPage?.();
       return;
     }
-    if (mode === "focus") await firstButton.focus();
+    if (mode === "focus") {
+      await firstButton.focus();
+      await firstButton.evaluate(button => {
+        window.openingFocusLosses = 0;
+        button.addEventListener("blur", () => window.openingFocusLosses++);
+      });
+    }
     if (mode === "long") {
       assert.equal(await early.last().locator(".row-title").innerText(), "x".repeat(238) + "…");
       await page.evaluate(id => {
@@ -270,6 +327,7 @@ async function verify(browser, mode) {
     }
     if (titlePoints) {
       assert(await rows.first().evaluate((node, opening) => node === opening, openingButton));
+      assert.equal(await page.evaluate(() => window.openingFocusLosses), 0);
       assert.equal(await rows.first().evaluate(n => n === document.activeElement), true);
       assert(await page.evaluate(points => points.every(({ x, y, id }) =>
         document.elementFromPoint(x, y)?.closest(".session-row")?.dataset.threadId === id), titlePoints));
@@ -585,7 +643,7 @@ async function verifyStreamedCatalog(browser) {
     await verifyStreamedCatalog(browser);
     for (const filtered of [false, true]) await verifyReload(browser, filtered);
     for (const move of [false, true]) await verifyReconnectFocus(browser, move);
-    for (const mode of ["press handoff", "space handoff", "focus", "read receipts", "malformed receipt", "receipt request", "account", "activate", "combined", "slow module", "unavailable", "legacy", "back before opening", "logout before opening", "long", "fallback"]) await verify(browser, mode);
+    for (const mode of ["delayed click", "delayed enter", "delayed unavailable", "delayed account", "delayed filter", "delayed navigation", "partial space", "partial press", "press handoff", "space handoff", "focus", "read receipts", "malformed receipt", "receipt request", "account", "activate", "combined", "slow module", "unavailable", "legacy", "back before opening", "logout before opening", "long", "fallback"]) await verify(browser, mode);
     if (browser.browserType().name() === "chromium") await verify(browser, "touch handoff");
     await verify(browser, "failed excerpt");
     for (const early of [true, false]) {
