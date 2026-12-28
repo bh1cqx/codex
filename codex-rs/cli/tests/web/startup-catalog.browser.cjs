@@ -100,10 +100,16 @@ async function verify(browser, mode) {
           ...(mode === "long" && !n && { name: null, preview: longPrompt }),
           ...(mode === "failed excerpt" && !n && { preview: "Saved first message" }),
           ...(pinned && { section: { id: section } }) });
+        if (params.cursor === "next-pins") {
+          reply({ ...empty, readStates: {}, data: [{ ...row(1, true), id: "00000000-0000-4000-8000-000000000003" }] });
+          return true;
+        }
         const data = key === "pins" ? generation ? [] : [row(1, true)] : [row(0)];
         if (receipts && id === "web-boot-catalog-0")
           peer.send(JSON.stringify({ method: "thread/readState/changed", params: { threadId: ids[1], readState: unread } }));
-        result = { ...empty, data, ...(delayed && id === "web-boot-catalog-0" && { nextCursor: "next-recent" }), readStates: receipts ? { [ids[0]]: unread, [ids[1]]: read } : {} };
+        result = { ...empty, data, readStates: receipts ? { [ids[0]]: unread, [ids[1]]: read } : {} };
+        if (delayed && String(id).startsWith("web-boot-catalog-"))
+          result.nextCursor = key === "pins" ? "next-pins" : "next-recent";
       } else if (method === "thread/loaded/list") result = empty;
       else if (method === "web/scheduledWakes") result = { wakes: {} };
       else return false;
