@@ -816,6 +816,30 @@
 #session-list .session-entry .session-row {
   padding-inline-start: calc(var(--row-pin-size) + 8px);
 }
+#session-list[data-boot-rows] :is(.row-project, .snippet, .row-time, .pill) {
+  visibility: hidden;
+}
+#session-list[data-boot-rows] .snippet-line.user::before { content: "You " attr(data-excerpt); }
+#session-list[data-boot-rows] .snippet-line.agent::before { content: "Codex"; }
+#session-list[data-boot-rows] .no-preview .snippet {
+  display: none;
+}
+/* Reserve the pin, menu and terminal hit areas during startup. */
+#session-list[data-boot-rows] .session-face::before,
+#session-list[data-boot-rows] .session-face::after {
+  content: "";
+  position: absolute;
+  inset-block: 0;
+  z-index: 1;
+}
+#session-list[data-boot-rows] .session-face::before {
+  inset-inline-start: 0;
+  width: var(--row-pin-size);
+}
+#session-list[data-boot-rows] .session-face::after {
+  inset-inline-end: 0;
+  width: calc(var(--row-pin-size) + max(36px, var(--row-pin-size)));
+}
 .row-pin {
   position: absolute;
   inset-inline-start: 0;

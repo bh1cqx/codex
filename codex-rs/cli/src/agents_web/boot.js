@@ -265,15 +265,9 @@ const ccxBoot = (() => {
     if (focused) document.getElementById("catalog-title").focus({ preventScroll: true });
   }
   function catalogEntry(list, id) {
-    const entry = document.createElement("li");
-    entry.className = "session-entry";
-    const button = document.createElement("button");
-    button.type = "button";
-    button.className = "session-row";
+    const entry = document.getElementById("opening-catalog-row").content.firstElementChild.cloneNode(true);
+    const button = entry.querySelector(".session-row");
     button.dataset.threadId = id;
-    const title = document.createElement("bdi");
-    title.className = "row-title";
-    button.append(title);
     button.onkeydown = button.onpointerdown = event => pressRow(event, button);
     button.onclick = () => {
       if (!button.isConnected || button.closest("[data-boot-rows]") !== list) return;
@@ -291,7 +285,6 @@ const ccxBoot = (() => {
         openSavedSession(canOpenAndResume);
       } catch { discard(); }
     };
-    entry.append(button);
     return entry;
   }
   function watchCatalog() {
@@ -307,27 +300,49 @@ const ccxBoot = (() => {
       if (document.getElementById("query").value || document.getElementById("grouping").value !== "recent")
         return hideCatalog();
       const focused = list.contains(document.activeElement) ? document.activeElement : null;
-      const existing = new Map(Array.from(list.children, entry => [entry.firstElementChild.dataset.threadId, entry]));
-      const seen = new Set();
-      let next = list.firstElementChild;
-      const batch = !next && document.createDocumentFragment();
+      const existing = new Map(Array.from(list.children, entry => [entry.openingKey, entry]));
+      const seen = new Set(), pins = [], recent = [];
       for (const row of [...(pinnedRows ?? []), ...(recentRows ?? [])]) {
         if (!row || typeof row.id !== "string" || !sessionIdPattern.test(row.id) ||
             seen.has(row.id) || row.ephemeral || row.archived || row.attachedToThreadId ||
             row.threadSource === "tui_side_chat" || row.parentThreadId || row.source?.subAgent) continue;
         seen.add(row.id);
-        const entry = existing.get(row.id) ?? catalogEntry(list, row.id);
-        existing.delete(row.id);
-        const title = entry.firstElementChild.firstElementChild;
-        const label = catalogLabel(row.name || row.preview?.trim() || row.agentNickname || "Untitled session");
-        if (title.textContent !== label) title.textContent = label;
+        (row.section?.id === catalog[1].params.sectionId ? pins : recent).push(row);
+        if (seen.size === 25) break;
+      }
+      if (!seen.size) return hideCatalog();
+      let next = list.firstElementChild;
+      const batch = !next && document.createDocumentFragment();
+      function place(key, entry) {
+        existing.delete(key);
+        entry.openingKey = key;
         if (batch) batch.append(entry);
         else if (entry === next) next = next.nextElementSibling;
         else if (entry.isConnected && list.moveBefore) list.moveBefore(entry, next);
         else list.insertBefore(entry, next);
-        if (seen.size === 25) break;
       }
-      if (!seen.size) return hideCatalog();
+      for (const [name, rows] of [["Pinned", pins], ["Recent", recent]]) {
+        if (!rows.length) continue;
+        if (pins.length) {
+          const heading = existing.get(name) ?? document.getElementById("opening-catalog-group").content.firstElementChild.cloneNode(true);
+          heading.querySelector(".group-toggle").dataset.group = name.toLowerCase();
+          heading.querySelector(".group-label").textContent = name;
+          heading.querySelector(".group-count").textContent = rows.length;
+          place(name, heading);
+        }
+        for (const row of rows) {
+          const entry = existing.get(row.id) ?? catalogEntry(list, row.id);
+          const title = entry.querySelector(".row-title > bdi");
+          const preview = typeof row.preview === "string" ? row.preview.trim() : "";
+          const label = catalogLabel(row.name || preview || row.agentNickname || "Untitled session");
+          if (title.textContent !== label) title.textContent = label;
+          entry.classList.toggle("no-preview", !preview);
+          const snippet = entry.querySelector(".snippet-line.user");
+          const excerpt = preview ? catalogLabel(preview) : "";
+          if (snippet.dataset.excerpt !== excerpt) snippet.dataset.excerpt = excerpt;
+          place(row.id, entry);
+        }
+      }
       for (const entry of existing.values()) entry.remove();
       if (batch) {
         list.setAttribute("data-boot-rows", "");
