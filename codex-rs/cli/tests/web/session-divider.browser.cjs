@@ -316,8 +316,15 @@ async function verifyShared(
     await p.goto(launch);
     await p.locator(`.session-row[data-thread-id="${threadId}"]`).waitFor();
     assert(!(await splitter(p).isVisible()));
+    const conversation = p.locator("#conversation");
+    assert.equal(await conversation.evaluate(node => node.style.getPropertyValue("--history-gutter")), "");
     await p.locator(`.session-row[data-thread-id="${threadId}"]`).click();
     await splitter(p).waitFor();
+    await p.waitForFunction(() => {
+      const history = document.getElementById("history");
+      return document.getElementById("conversation").style.getPropertyValue("--history-gutter") ===
+        `${history.offsetWidth - history.clientWidth}px`;
+    });
     return p;
   }
   try {
