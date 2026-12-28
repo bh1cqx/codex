@@ -2830,7 +2830,7 @@ async fn thread_list_enforces_max_limit() -> Result<()> {
     let codex_home = TempDir::new()?;
     create_minimal_config(codex_home.path())?;
 
-    create_fake_rollouts(
+    let ids = create_fake_rollouts(
         codex_home.path(),
         /*count*/ 105,
         |_| "mock_provider",
@@ -2871,6 +2871,33 @@ async fn thread_list_enforces_max_limit() -> Result<()> {
         next_cursor.is_some(),
         "when more than the maximum exist, nextCursor should continue pagination"
     );
+
+    let request = mcp
+        .send_raw_request(
+            "thread/list/savedIds",
+            Some(json!({"limit": 103, "modelProviders": ["mock_provider"]})),
+        )
+        .await?;
+    let mut page: codex_app_server_protocol::ThreadSavedIdsResponse =
+        mcp.read_response(request).await?;
+    assert_eq!(
+        page.ids,
+        ids.iter().rev().take(103).cloned().collect::<Vec<_>>()
+    );
+    let cursor = page.next_cursor.take().context("next ID page")?;
+    let request = mcp
+        .send_raw_request(
+            "thread/list/savedIds",
+            Some(json!({"limit": 103, "cursor": cursor, "modelProviders": ["mock_provider"]})),
+        )
+        .await?;
+    let tail: codex_app_server_protocol::ThreadSavedIdsResponse =
+        mcp.read_response(request).await?;
+    assert_eq!(
+        tail.ids,
+        ids.iter().rev().skip(103).cloned().collect::<Vec<_>>()
+    );
+    assert_eq!(tail.next_cursor, None);
 
     Ok(())
 }

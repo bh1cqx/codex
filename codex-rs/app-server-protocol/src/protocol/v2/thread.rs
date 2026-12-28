@@ -1972,6 +1972,11 @@ pub struct ThreadSavedIdsResponse {
     pub next_cursor: Option<String>,
 }
 
+impl ThreadSavedIdsResponse {
+    /// Maximum underlying catalog page when listing IDs without full session records.
+    pub const MAX_LIST_LIMIT: u32 = 1024;
+}
+
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, JsonSchema, TS)]
 #[serde(rename_all = "camelCase")]
 #[ts(export_to = "v2/")]

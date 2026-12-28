@@ -13,6 +13,7 @@ use crate::app_server_session::rejects_field;
 use crate::session_archive_commands::SessionArchiveCommandOptions;
 use crate::session_archive_commands::SessionCommand;
 use crate::session_archive_commands::start_app_server_for_session_command;
+use crate::session_export_command::same_history_build;
 use codex_app_server_client::TypedRequestError;
 use codex_app_server_protocol::ClientRequest;
 use codex_app_server_protocol::SessionSource;
@@ -781,6 +782,12 @@ async fn visit_id_pages(
     let mut ids = HashSet::new();
     let mut cursors = HashSet::new();
     let mut cursor = None;
+    let max_page = if matches!(query, SavedSessionQuery::Titles(_)) && same_history_build(server) {
+        ThreadSavedIdsResponse::MAX_LIST_LIMIT
+    } else {
+        100
+    };
+    // Keep the first rows available promptly to streaming callers.
     let mut limit = maximum.min(100) as u32;
     while ids.len() < maximum {
         let request_id = server.next_request_id();
@@ -844,9 +851,9 @@ async fn visit_id_pages(
         }
         // Excluded child sessions can fill an entire catalog page.
         limit = if ids.len() == before {
-            (limit * 2).min(100)
+            (limit * 2).min(max_page)
         } else {
-            (maximum - ids.len()).min(100) as u32
+            (maximum - ids.len()).min(max_page as usize) as u32
         };
     }
     Ok(true)

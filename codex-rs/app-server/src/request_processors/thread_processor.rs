@@ -3698,10 +3698,6 @@ impl ThreadRequestProcessor {
             (None, None, None) => None,
         };
 
-        let requested_page_size = limit
-            .map(|value| value as usize)
-            .unwrap_or(THREAD_LIST_DEFAULT_LIMIT)
-            .clamp(1, THREAD_LIST_MAX_LIMIT);
         let store_sort_key = match sort_key.unwrap_or(ThreadSortKey::CreatedAt) {
             ThreadSortKey::CreatedAt => StoreThreadSortKey::CreatedAt,
             ThreadSortKey::UpdatedAt => StoreThreadSortKey::UpdatedAt,
@@ -3746,20 +3742,17 @@ impl ThreadRequestProcessor {
             let mut seen_cursors: HashSet<_> = cursor.iter().cloned().collect();
             while ids.len() < maximum {
                 let page_size = (maximum - ids.len()).min(THREAD_LIST_MAX_LIMIT);
-                let (rows, next) = self
+                let (page_ids, next) = self
                     .list_threads_common(
                         page_size,
                         cursor,
                         store_sort_key,
                         sort_direction,
                         &filters,
+                        saved_root_id,
                     )
                     .await?;
-                ids.extend(
-                    rows.into_iter()
-                        .filter(StoredThread::is_saved_root)
-                        .map(|row| row.thread_id),
-                );
+                ids.extend(page_ids);
                 let Some(next) = next else { break };
                 if next.is_empty() || !seen_cursors.insert(next.clone()) {
                     return Err(internal_error(
@@ -3775,25 +3768,32 @@ impl ThreadRequestProcessor {
                 },
             )));
         }
+        let page_size = limit.map_or(THREAD_LIST_DEFAULT_LIMIT, |n| n as usize);
+        if matches!(delivery, ThreadListDelivery::SavedIds) {
+            let (ids, next_cursor) = self
+                .list_threads_common(
+                    page_size.clamp(1, ThreadSavedIdsResponse::MAX_LIST_LIMIT as usize),
+                    cursor,
+                    store_sort_key,
+                    sort_direction,
+                    &filters,
+                    saved_root_id,
+                )
+                .await?;
+            return Ok(Some(ClientResponsePayload::ThreadListSavedIds(
+                saved_ids_page(ids, next_cursor, model_provider_filter_applied, false),
+            )));
+        }
         let (stored_threads, next_cursor) = self
             .list_threads_common(
-                requested_page_size,
+                page_size.clamp(1, THREAD_LIST_MAX_LIMIT),
                 cursor,
                 store_sort_key,
                 sort_direction,
                 &filters,
+                Some,
             )
             .await?;
-        if matches!(delivery, ThreadListDelivery::SavedIds) {
-            return Ok(Some(ClientResponsePayload::ThreadListSavedIds(
-                saved_ids_page(
-                    stored_threads.into_iter(),
-                    next_cursor,
-                    model_provider_filter_applied,
-                    /*role_filter_applied*/ false,
-                ),
-            )));
-        }
         let backwards_cursor = stored_threads.first().and_then(|thread| {
             thread_backwards_cursor_for_sort_key(thread, store_sort_key, sort_direction)
         });
@@ -4044,7 +4044,9 @@ impl ThreadRequestProcessor {
         let next_cursor = page.next_cursor;
         if matches!(delivery, ThreadSearchDelivery::SavedIds) {
             return Ok(ClientResponsePayload::ThreadSearchSavedIds(saved_ids_page(
-                search_results.into_iter().map(|result| result.thread),
+                search_results
+                    .into_iter()
+                    .filter_map(|result| saved_root_id(result.thread)),
                 next_cursor,
                 model_provider_filter_applied,
                 role.is_some(),
@@ -7459,14 +7461,15 @@ impl ThreadRequestProcessor {
         })
     }
 
-    async fn list_threads_common(
+    async fn list_threads_common<T>(
         &self,
         requested_page_size: usize,
         cursor: Option<String>,
         sort_key: StoreThreadSortKey,
         sort_direction: SortDirection,
         filters: &ThreadListFilters,
-    ) -> Result<(Vec<StoredThread>, Option<String>), JSONRPCErrorError> {
+        project: impl Fn(StoredThread) -> Option<T>,
+    ) -> Result<(Vec<T>, Option<String>), JSONRPCErrorError> {
         let ThreadListFilters {
             git_branch,
             update_window,
@@ -7574,8 +7577,10 @@ impl ThreadRequestProcessor {
                     .filter_threads(&self.config.codex_home, filtered)
                     .await;
             }
-            items.extend(filtered.into_iter().take(remaining));
-            remaining = requested_page_size.saturating_sub(items.len());
+            // The cursor advances by catalog rows, including children excluded from an ID page.
+            let consumed = remaining.min(filtered.len());
+            items.extend(filtered.into_iter().take(consumed).filter_map(&project));
+            remaining -= consumed;
 
             next_cursor = page.next_cursor;
             let Some(cursor_val) = next_cursor.clone() else {
@@ -7603,16 +7608,17 @@ fn provider_filter_with_legacy_rows(mut ids: Vec<String>, default_provider: &str
     ids
 }
 
+fn saved_root_id(thread: StoredThread) -> Option<ThreadId> {
+    thread.is_saved_root().then_some(thread.thread_id)
+}
+
 fn saved_ids_page(
-    threads: impl Iterator<Item = StoredThread>,
+    ids: impl IntoIterator<Item = ThreadId>,
     next_cursor: Option<String>,
     model_provider_filter_applied: bool,
     role_filter_applied: bool,
 ) -> ThreadSavedIdsResponse {
-    let ids = threads
-        .filter(StoredThread::is_saved_root)
-        .map(|thread| thread.thread_id.to_string())
-        .collect();
+    let ids = ids.into_iter().map(|id| id.to_string()).collect();
     ThreadSavedIdsResponse {
         role_filter_applied,
         ids,
