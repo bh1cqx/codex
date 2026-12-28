@@ -770,8 +770,13 @@ async fn compact_pages(
     let mut count = 0;
     let mut cursor = None;
     let mut seen = HashSet::new();
+    let page_limit = if crate::session_export_command::same_history_build(server) {
+        ThreadSearchOccurrencesParams::MAX_COUNT_LIMIT as usize
+    } else {
+        250
+    };
     while count < maximum {
-        let limit = (maximum - count).min(250) as u32;
+        let limit = (maximum - count).min(page_limit) as u32;
         let params = ThreadSearchOccurrencesParams {
             thread_id: thread_id.to_owned(),
             search_term: search_term.to_owned(),

@@ -2074,6 +2074,11 @@ pub struct ThreadSearchOccurrencesParams {
     pub limit: Option<u32>,
 }
 
+impl ThreadSearchOccurrencesParams {
+    /// A count page returns only its total and continuation cursor.
+    pub const MAX_COUNT_LIMIT: u32 = 4096;
+}
+
 /// UTF-16 code-unit range within `snippet`.
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, JsonSchema, TS)]
 #[serde(rename_all = "camelCase")]

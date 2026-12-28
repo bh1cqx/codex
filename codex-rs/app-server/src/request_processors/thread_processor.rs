@@ -4624,10 +4624,18 @@ impl ThreadRequestProcessor {
                 "thread/searchOccurrences requires a non-empty searchTerm",
             ));
         }
+        let max_page_size = match search_mode {
+            OccurrenceSearch::Count | OccurrenceSearch::ReverseCount => {
+                ThreadSearchOccurrencesParams::MAX_COUNT_LIMIT as usize
+            }
+            OccurrenceSearch::Forward | OccurrenceSearch::Reverse => {
+                THREAD_SEARCH_OCCURRENCES_MAX_LIMIT
+            }
+        };
         let page_size = limit
             .map(|value| value as usize)
             .unwrap_or(THREAD_SEARCH_OCCURRENCES_DEFAULT_LIMIT)
-            .clamp(1, THREAD_SEARCH_OCCURRENCES_MAX_LIMIT);
+            .clamp(1, max_page_size);
         let search = StoreSearchThreadOccurrencesParams {
             thread_id,
             case_sensitive: case_sensitive.unwrap_or(false),
