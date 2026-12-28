@@ -272,6 +272,8 @@ async function checkClockChanges(browser) {
     await page.goto(origin + "/#token=test");
     const label = page.locator(".session-row .row-time");
     await label.filter({ hasText: /^3h ago$/ }).waitFor();
+    const initialTitle = await label.getAttribute("title");
+    assert.equal(await label.getAttribute("aria-label"), initialTitle);
     for (const hours of [1, 5]) {
       await page.clock.setSystemTime(new Date(at + hours * hour + 120_000));
       await page.clock.runFor(4100);
@@ -281,6 +283,9 @@ async function checkClockChanges(browser) {
       await cdp.send("Emulation.setTimezoneOverride", { timezoneId: "America/New_York" });
       await page.clock.runFor(4100);
       await label.filter({ hasText: /^Dec 31, 2026$/ }).waitFor();
+      const changedTitle = await label.getAttribute("title");
+      assert.notEqual(changedTitle, initialTitle);
+      assert.equal(await label.getAttribute("aria-label"), changedTitle);
     }
   } finally {
     await page.close();

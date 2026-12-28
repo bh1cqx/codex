@@ -951,7 +951,8 @@ function refreshCatalogTimes(calendarChanged = false, tick = false) {
     return;
   }
   const today = new Date(now);
-  calendarChanged ||= catalogClockFormat !== calendarFormat ||
+  const formatChanged = catalogClockFormat !== undefined && catalogClockFormat !== calendarFormat;
+  calendarChanged ||= formatChanged ||
     (lastCatalogTick !== undefined && lastCatalogTick < calendarStart);
   catalogClockFormat = calendarFormat;
   const day = today.toDateString();
@@ -989,7 +990,7 @@ function refreshCatalogTimes(calendarChanged = false, tick = false) {
         time.nextLabelAt = Infinity;
       }
       if (time.textContent !== text) time.textContent = text;
-      if (calendarChanged) {
+      if (formatChanged) {
         time.title = `${time.closest(".session-entry").timeLabel} ${date.toLocaleString()}`;
         time.setAttribute("aria-label", time.title);
       }
