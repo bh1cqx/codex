@@ -23666,6 +23666,8 @@ function renderQueue() {
     list,
     queued.map((item, index) => {
       const input = item.input ?? item.content ?? [];
+      const current = () => account === state.catalogAccount && threadId === state.selectedId &&
+        !draftScope.pending && !accountResetting && state.queued.includes(item);
       return {
         key: `${owner}/${item.id}`,
         version: item,
@@ -23677,9 +23679,9 @@ function renderQueue() {
           const row = el("li");
           row.dataset.owner = owner;
           row.dataset.queueId = item.id;
-          const label = button(preview, "queue-preview", (event) =>
-            showQueuedMessage(event.currentTarget, account, threadId, item.id),
-          );
+          const label = button(preview, "queue-preview", (event) => {
+            if (current()) showQueuedMessage(event.currentTarget, account, threadId, item.id);
+          });
           label.title = preview;
           label.setAttribute("aria-haspopup", "dialog");
           label.setAttribute("aria-label", "Read queued message: " + preview);
@@ -23705,9 +23707,7 @@ function renderQueue() {
           row.append(edit);
           const remove = button("", "secondary queue-remove", (event) =>
             busy(event.currentTarget, () => {
-              if (account === state.catalogAccount && threadId === state.selectedId &&
-                  !draftScope.pending && !accountResetting)
-                return moveQueuedToDraft(threadId, item.id);
+              if (current()) return moveQueuedToDraft(threadId, item.id);
             }),
           );
           remove.append(icon("return-to-draft"), el("span", "", "Remove"));
@@ -23724,9 +23724,7 @@ function renderQueue() {
           edit.hidden = !editable || !input.some(editableQueueText);
           edit.disabled = state.queueStartingId === item.id;
           edit.onclick = () => {
-            if (account === state.catalogAccount && threadId === state.selectedId &&
-                !draftScope.pending && !accountResetting)
-              editQueuedMessage(threadId, item);
+            if (current()) editQueuedMessage(threadId, item);
           };
           for (const move of row.querySelectorAll(".queue-move")) {
             const step = move.dataset.direction === "earlier" ? -1 : 1;
@@ -23743,11 +23741,9 @@ function renderQueue() {
               if (
                 !available ||
                 !writable ||
-                draftScope.pending ||
-                accountResetting ||
                 state.movingQueue ||
-                account !== state.catalogAccount ||
-                threadId !== state.selectedId
+                !current() ||
+                !state.queued.includes(target)
               )
                 return;
               try {
