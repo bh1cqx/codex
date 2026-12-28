@@ -8088,7 +8088,7 @@ test("a queue edit compares attachment values across snapshots without serializi
   assert.equal(edits.length, 1);
 });
 
-test("a confirmed queue edit finishes before the queue reload and rechecks unchanged input", async t => {
+test("a confirmed queue edit finishes before reload and reuses only the matching input", async t => {
   const { client, peer } = await fixture(t, (p, q) => {
     if (q.method === "initialize") p.respond(q, { userAgent: "codex/0.181.0" });
     else if (q.method === "thread/resume")
@@ -8098,12 +8098,21 @@ test("a confirmed queue edit finishes before the queue reload and rechecks uncha
   });
   const list = () => peer.messages.filter(q => q.method === "thread/queue/list");
   const edits = () => peer.messages.filter(q => q.method === "web/queue/edit");
-  const entry = text => ({ id: "queued", input: [{ type: "text", text, text_elements: [] }] });
+  const image = { type: "image", url: "data:image/png;base64,sample" };
+  const other = { type: "image", url: "data:image/png;base64,other" };
+  const entry = (text, attachment = image) => ({
+    id: "queued", input: [{ type: "text", text, text_elements: [] }, attachment],
+  });
   await client.openThread("a");
   await until(() => list().length === 1);
   peer.respond(list()[0], page([entry("First")]));
   await until(() => client.state.queued.length === 1);
-  for (const [before, after, refreshed] of [["First", "Second", "Second"], ["Second", "Final", "Second"]]) {
+  for (const [before, after, refreshed, attachment] of [
+    ["First", "Second", "Second", image],
+    ["Second", "Third", "Second", image],
+    ["Third", "Fourth", "Concurrent edit", image],
+    ["Fourth", "Final", "Final", other],
+  ]) {
     const reads = list().length;
     const edit = client.editQueued("a", client.state.queued[0]);
     assert.deepEqual(edit.original, [before]);
@@ -8116,16 +8125,16 @@ test("a confirmed queue edit finishes before the queue reload and rechecks uncha
     await setImmediate();
     assert.equal(confirmed.mock.callCount(), 1);
     assert.equal(done, true);
-    peer.respond(list().at(-1), page([entry(refreshed)]));
+    peer.respond(list().at(-1), page([entry(refreshed, attachment)]));
     await setImmediate();
-    if (refreshed === before) {
+    if (refreshed !== after || attachment !== image) {
       assert.equal(list().length, reads + 2);
       peer.respond(list().at(-1), page([entry(after)]));
     } else {
       assert.equal(list().length, reads + 1);
     }
     await saving;
-    await until(() => client.state.queued[0].input[0].text === after);
+    await until(() => client.state.queued[0].input[0].text === after && client.state.queued[0].input[1].url === image.url);
   }
 });
 
