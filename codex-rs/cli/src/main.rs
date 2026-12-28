@@ -2981,7 +2981,20 @@ fn merge_interactive_cli_flags(interactive: &mut TuiCli, mut subcommand_cli: Tui
 
 fn print_completion(cmd: CompletionCommand) {
     let mut app = MultitoolCli::command();
-    let name = "codex";
+    let argv0 = PathBuf::from(std::env::args_os().next().unwrap_or_default());
+    let name = match argv0.file_name().and_then(|name| name.to_str()) {
+        Some(name) if name == "ccx" || name.eq_ignore_ascii_case("ccx.exe") => {
+            // Plugin commands set explicit codex paths for their standalone help.
+            fn inherit_bin_name(command: clap::Command) -> clap::Command {
+                command
+                    .bin_name(clap::builder::Resettable::Reset)
+                    .mut_subcommands(inherit_bin_name)
+            }
+            app = app.mut_subcommands(inherit_bin_name);
+            "ccx"
+        }
+        _ => "codex",
+    };
     generate(cmd.shell, &mut app, name, &mut std::io::stdout());
 }
 

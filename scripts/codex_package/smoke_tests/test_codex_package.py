@@ -26,6 +26,7 @@ import subprocess
 import sys
 import tomllib
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -57,6 +58,14 @@ def test_cli_public_commands(
     """Packaged CLI remains usable for discovery, features, and completions."""
     output = package.run(*arguments).stdout
     assert expected in output
+
+
+def test_ccx_registers_its_own_shell_completions(package: SmokePackage) -> None:
+    alias = package.cli.with_name(f"ccx{package.cli.suffix}")
+    script = replace(package, cli=alias).run("completion", "zsh").stdout
+    assert script.startswith("#compdef ccx\n")
+    assert "_ccx__plugin__marketplace_commands()" in script
+    assert "compdef _ccx ccx" in script
 
 
 def test_cli_version_matches_release_sources(package: SmokePackage) -> None:
