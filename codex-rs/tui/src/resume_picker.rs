@@ -2325,12 +2325,19 @@ impl PickerState {
         if self.selected < self.scroll_top {
             self.scroll_top = self.selected;
         }
-        while self.rendered_height_between(self.scroll_top, self.selected)
-            > self.available_content_rows(viewport_rows)
-            && self.scroll_top < self.selected
-        {
-            self.scroll_top += 1;
+        // Accumulate from the selection so large jumps only measure the rows that can fit.
+        let mut top = self.selected;
+        let mut height = self.rendered_height_between(top, top);
+        while top > self.scroll_top {
+            let previous = top - 1;
+            height +=
+                self.row_separator_height() + self.rendered_height_between(previous, previous);
+            if height > self.available_content_rows_at(viewport_rows, previous) {
+                break;
+            }
+            top = previous;
         }
+        self.scroll_top = top;
     }
 
     fn ensure_minimum_rows_for_view(&mut self, minimum_rows: usize) {
@@ -2530,32 +2537,37 @@ impl PickerState {
     }
 
     fn rendered_height_between(&self, start: usize, end_inclusive: usize) -> usize {
-        self.filtered_rows
-            .get(start..=end_inclusive)
-            .unwrap_or_default()
-            .iter()
+        let rows = &self.filtered_rows[start..=end_inclusive];
+        let width = self.view_width.unwrap_or(u16::MAX);
+        let row = &self.filtered_rows[self.selected];
+        let expanded = row.thread_id.is_some_and(|id| {
+            self.expanded_thread_id == Some((row.backend_id.unwrap_or(self.backend_id), id))
+        });
+        if self.density == SessionListDensity::Dense {
+            // Only the expanded transcript adds lines to the one-line Dense rows.
+            let extra = if expanded && (start..=end_inclusive).contains(&self.selected) {
+                render_transcript_preview_lines(row, self, width).len()
+            } else {
+                0
+            };
+            return rows.len() + extra;
+        }
+        rows.iter()
             .enumerate()
             .map(|(offset, row)| {
-                let row_idx = start + offset;
-                let is_selected = row_idx == self.selected;
-                let is_expanded = is_selected
-                    && row.thread_id.is_some()
-                    && self.expanded_thread_id
-                        == row
-                            .thread_id
-                            .map(|id| (row.backend_id.unwrap_or(self.backend_id), id));
+                let selected = start + offset == self.selected;
                 render_session_lines(
                     row,
                     self,
-                    is_selected,
-                    is_expanded,
+                    selected,
+                    selected && expanded,
                     /*is_zebra*/ false,
-                    self.view_width.unwrap_or(u16::MAX),
+                    width,
                 )
                 .len()
             })
             .sum::<usize>()
-            + self.row_separator_height() * end_inclusive.saturating_sub(start)
+            + self.row_separator_height() * (end_inclusive - start)
     }
 
     fn has_more_above(&self) -> bool {
@@ -2571,25 +2583,10 @@ impl PickerState {
         }
         let capacity = self.available_content_rows(viewport_height);
         let mut used = 0usize;
-        for (offset, row) in self.filtered_rows[self.scroll_top..].iter().enumerate() {
-            let row_idx = self.scroll_top + offset;
-            let is_selected = row_idx == self.selected;
-            let is_expanded = is_selected
-                && row.thread_id.is_some()
-                && self.expanded_thread_id
-                    == row
-                        .thread_id
-                        .map(|id| (row.backend_id.unwrap_or(self.backend_id), id));
-            let row_height = render_session_lines(
-                row,
-                self,
-                is_selected,
-                is_expanded,
-                /*is_zebra*/ false,
-                self.view_width.unwrap_or(u16::MAX),
-            )
-            .len();
-            let separator_height = usize::from(offset > 0) * self.row_separator_height();
+        for index in self.scroll_top..self.filtered_rows.len() {
+            let row_height = self.rendered_height_between(index, index);
+            let separator_height =
+                usize::from(index > self.scroll_top) * self.row_separator_height();
             if used + separator_height + row_height > capacity {
                 return true;
             }
@@ -2599,8 +2596,12 @@ impl PickerState {
     }
 
     fn available_content_rows(&self, viewport_height: usize) -> usize {
+        self.available_content_rows_at(viewport_height, self.scroll_top)
+    }
+
+    fn available_content_rows_at(&self, viewport_height: usize, scroll_top: usize) -> usize {
         viewport_height
-            .saturating_sub(usize::from(self.has_more_above()))
+            .saturating_sub(usize::from(scroll_top > 0))
             .saturating_sub(usize::from(
                 self.pagination.next_cursor.is_some()
                     || self.selected + 1 < self.filtered_rows.len(),
@@ -3017,17 +3018,14 @@ fn picker_footer_scroll_percent(state: &PickerState, list_height: u16) -> u8 {
     if max_scroll == 0 {
         return 100;
     }
-    let remaining_height =
-        state.rendered_height_between(state.scroll_top, state.filtered_rows.len() - 1);
+    if state.scroll_top == 0 {
+        return 0;
+    }
+    let skipped_height = state.rendered_height_between(0, state.scroll_top - 1);
+    let remaining_height = total_height - skipped_height - state.row_separator_height();
     if remaining_height <= content_rows {
         return 100;
     }
-
-    let skipped_height = if state.scroll_top == 0 {
-        0
-    } else {
-        state.rendered_height_between(/*start*/ 0, state.scroll_top - 1)
-    };
     (((skipped_height.min(max_scroll)) as f32 / max_scroll as f32) * 100.0).round() as u8
 }
 
@@ -5618,6 +5616,65 @@ mod tests {
 
         state.scroll_top = state.filtered_rows.len() - 1;
         assert_eq!(picker_footer_percent(&state, /*list_height*/ 6), 100);
+    }
+
+    #[test]
+    fn picker_scroll_heights_match_the_rendered_rows() {
+        let (mut state, _) = local_db_first_state();
+        let id = ThreadId::new();
+        let mut row = make_row("/tmp/picker", "2026-05-02T12:00:00Z", "example");
+        row.thread_id = Some(id);
+        row.cwd = Some(PathBuf::from("/a/long/working/directory"));
+        state.filtered_rows = vec![row; 8];
+        state.selected = 3;
+        state.expanded_thread_id = Some((state.backend_id, id));
+        state
+            .transcript_previews
+            .insert((state.backend_id, id), TranscriptPreviewState::Loading);
+        for density in [SessionListDensity::Dense, SessionListDensity::Comfortable] {
+            state.density = density;
+            for width in [20, 100] {
+                state.view_width = Some(width);
+                let height = |selected| {
+                    render_session_lines(
+                        &state.filtered_rows[0],
+                        &state,
+                        selected,
+                        selected,
+                        false,
+                        width,
+                    )
+                    .len()
+                };
+                let normal = height(false);
+                let expanded = height(true);
+                let separator = state.row_separator_height();
+                for start in 0..8 {
+                    for end in start..8 {
+                        let range = start..=end;
+                        let extra = if range.contains(&state.selected) {
+                            expanded - normal
+                        } else {
+                            0
+                        };
+                        let expected = range.count() * normal + extra + (end - start) * separator;
+                        assert_eq!(state.rendered_height_between(start, end), expected);
+                    }
+                }
+                for viewport in 1..=20 {
+                    let expected = (0..state.selected)
+                        .find(|&top| {
+                            let height = expanded + (state.selected - top) * (normal + separator);
+                            height <= state.available_content_rows_at(viewport, top)
+                        })
+                        .unwrap_or(state.selected);
+                    state.scroll_top = 0;
+                    state.view_rows = Some(viewport);
+                    state.ensure_selected_visible();
+                    assert_eq!(state.scroll_top, expected);
+                }
+            }
+        }
     }
 
     #[test]
