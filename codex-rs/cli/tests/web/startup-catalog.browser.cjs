@@ -129,6 +129,7 @@ async function verify(browser, mode) {
     const early = page.locator("#session-list[data-boot-rows] .session-row");
     await expect.poll(() => early.evaluateAll(nodes => nodes.map(n => n.dataset.threadId))).toEqual([ids[1], ids[0]]);
     const firstButton = early.first();
+    const openingLine = checkExcerpt && await early.last().locator(".opening-excerpt .user").elementHandle();
     assert.equal(await firstButton.locator(".row-title").innerText(), "Pinned");
     const openingButton = mode === "focus" && await firstButton.elementHandle();
     if (receipts) {
@@ -369,6 +370,7 @@ async function verify(browser, mode) {
     if (checkExcerpt) {
       const placeholder = rows.last().locator(".opening-excerpt");
       await expect(placeholder).toHaveCount(1);
+      assert(await placeholder.locator(".user").evaluate((line, opening) => line === opening, openingLine));
       await expect.poll(() => Boolean(finishSnippet)).toBe(true);
       finishSnippet();
       await expect(placeholder).toHaveCount(0);

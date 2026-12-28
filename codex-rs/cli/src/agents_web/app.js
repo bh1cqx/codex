@@ -7282,16 +7282,14 @@ function updateCatalogRowSearch(node, thread, search) {
     search.promptAttachment, draftPreview, search.question, attachmentName, attachmentCount, operation, search.pairedPreview, search.openingPreview];
   if (plainPreview && sameRowVersion(snippet.plainPreview, plainPreview)) return;
   snippet.plainPreview = plainPreview;
-  snippet.classList.remove("opening-excerpt");
-  snippet.classList.toggle("paired-preview", search.pairedPreview);
-  snippet.replaceChildren();
+  const lines = document.createDocumentFragment();
   if (pathExcerpt) {
     const line = el("span", "snippet-line directory-match");
     line.title = rawPath;
     const excerpt = el("bdi");
     excerpt.append(el("mark", "", pathMatch[0]));
     line.append(el("b", "", "Directory"), excerpt);
-    snippet.append(line);
+    lines.append(line);
   }
   if (search.question) {
     const line = el("span", "snippet-line row-question");
@@ -7299,7 +7297,7 @@ function updateCatalogRowSearch(node, thread, search) {
     markCatalogMatch(text, search.question, match, true);
     line.append(el("b", "", "Question"), " ", text);
     line.title = search.question;
-    snippet.append(line);
+    lines.append(line);
   }
   let contextMatch = Boolean(pathExcerpt);
   for (const [label, text] of fields) {
@@ -7314,7 +7312,7 @@ function updateCatalogRowSearch(node, thread, search) {
     else appendSearchMatch(preview, found.parts);
     line.append(el("b", "", label), preview);
     line.title = text;
-    snippet.append(line);
+    lines.append(line);
   }
   if (draftPreview) {
     const line = el("span", "snippet-line user");
@@ -7322,7 +7320,7 @@ function updateCatalogRowSearch(node, thread, search) {
     if (Array.isArray(draftPreview)) appendSearchMatch(preview, draftPreview);
     else preview.textContent = draftPreview;
     line.append(el("b", "", "Unsent"), preview);
-    snippet.append(line);
+    lines.append(line);
   }
   if (attachmentName) {
     const line = el("span", "snippet-line draft-attachment");
@@ -7334,13 +7332,13 @@ function updateCatalogRowSearch(node, thread, search) {
       count.title = `${attachmentCount} attachments`;
       line.append(count);
     }
-    snippet.append(line);
+    lines.append(line);
   }
   if (operation && (filter !== "drafts" || match?.test(operation))) {
     const progress = el("span", "snippet-line row-operation");
     markCatalogMatch(progress, operation, match, true);
     progress.title = operation;
-    snippet.append(progress);
+    lines.append(progress);
   }
   for (const [label, text] of [
     ["You", search.promptAttachment || thread.latestPrompt],
@@ -7369,7 +7367,7 @@ function updateCatalogRowSearch(node, thread, search) {
     }
     line.append(el("b", "", label), preview);
     line.title = text;
-    snippet.append(line);
+    lines.append(line);
   }
   if (
     savedMatch === "id" ||
@@ -7377,22 +7375,22 @@ function updateCatalogRowSearch(node, thread, search) {
       !pathMatch &&
       !failureMatches &&
       match?.test(thread.id) &&
-      !snippet.querySelector("mark"))
+      !lines.querySelector("mark"))
   ) {
     const id = el("span", "snippet-line");
     id.title = thread.id;
     const value = el("bdi");
     markCatalogMatch(value, thread.id, match, true);
     id.append(el("b", "", savedMatch === "id" ? "Exact ID" : "ID"), value);
-    if (filter === "drafts") snippet.append(id);
-    else snippet.replaceChildren(id);
+    if (filter === "drafts") lines.append(id);
+    else lines.replaceChildren(id);
   }
   if (
     savedMatch === "title" &&
     !titleMatches &&
     !pathMatch &&
     !failureMatches &&
-    !snippet.querySelector("mark")
+    !lines.querySelector("mark")
   ) {
     const parts = catalogMatchParts(search.preview, match, true);
     const line = el("span", "snippet-line");
@@ -7401,10 +7399,18 @@ function updateCatalogRowSearch(node, thread, search) {
       appendSearchMatch(preview, parts);
       line.append(el("b", "", "Preview"), preview);
     } else line.textContent = "Saved title matched";
-    snippet.prepend(line);
+    lines.prepend(line);
   }
-  if (search.openingPreview && !snippet.childNodes.length && !failure && !match)
-    ccxBoot.appendOpeningExcerpt?.(snippet, thread);
+  const opening = !lines.childNodes.length && !failure && !match &&
+    typeof search.openingPreview === "string" && search.openingPreview.trim();
+  const sameOpening = opening && snippet.classList.contains("opening-excerpt") &&
+    snippet.querySelector(".user bdi")?.dataset.excerpt === ccxBoot.catalogLabel(opening);
+  if (!sameOpening) {
+    snippet.classList.remove("opening-excerpt");
+    snippet.classList.toggle("paired-preview", search.pairedPreview);
+    snippet.replaceChildren(lines);
+    if (opening) ccxBoot.appendOpeningExcerpt?.(snippet, thread);
+  }
   const empty = !snippet.childNodes.length;
   node.classList.toggle("no-preview", empty && !failure);
   if (empty) snippet.append(el("span", "snippet-line empty-snippet", "—"));
