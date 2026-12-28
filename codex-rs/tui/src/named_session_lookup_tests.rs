@@ -483,7 +483,7 @@ async fn skips_stale_listed_thread_before_valid_label() -> color_eyre::Result<()
 
 #[tokio::test]
 async fn saved_label_retries_only_the_older_source_group() -> color_eyre::Result<()> {
-    for legacy in [false, true] {
+    for (legacy, queue) in [(false, false), (true, false), (false, true), (true, true)] {
         let (client, mut requests, _events) = CloudClient::channel(1);
         let mut server = AppServerSession::new(
             crate::backend_id::BackendId::new(),
@@ -499,6 +499,7 @@ async fn saved_label_retries_only_the_older_source_group() -> color_eyre::Result
                 let ClientRequest::ThreadList { params, .. } = *rpc else {
                     panic!("expected a listing")
                 };
+                assert_eq!(params.model_providers, (!queue).then(Vec::new));
                 let kinds = params.source_kinds.unwrap();
                 let reply = if scopes.is_empty() && legacy {
                     Err(JSONRPCErrorError {
@@ -515,22 +516,36 @@ async fn saved_label_retries_only_the_older_source_group() -> color_eyre::Result
             scopes
         });
         let home = TempDir::new()?;
-        let error = super::read_saved_session(&mut server, home.path(), "missing name")
+        if queue {
+            let error = crate::session_queue_commands::run_session_queue_action_with_app_server(
+                &mut server,
+                home.path(),
+                "missing name",
+                "message",
+                "stable-message-id",
+            )
             .await
             .unwrap_err();
-        assert!(error.to_string().contains("No active or archived session"));
+            assert!(error.to_string().contains("No active session"));
+        } else {
+            let error = super::read_saved_session(&mut server, home.path(), "missing name")
+                .await
+                .unwrap_err();
+            assert!(error.to_string().contains("No active or archived session"));
+        }
         drop(server);
         let combined = crate::session_list_command::SAVED_SOURCE_KINDS.to_vec();
         let mut expected = vec![(false, combined.clone())];
         if legacy {
-            for archived in [false, true] {
+            let collections = if queue { &[false][..] } else { &[false, true] };
+            for &archived in collections {
                 expected.push((
                     archived,
                     resume_source_kinds(/*include_non_interactive*/ true),
                 ));
                 expected.push((archived, Vec::new()));
             }
-        } else {
+        } else if !queue {
             expected.push((true, combined));
         }
         assert_eq!(replies.await?, expected);

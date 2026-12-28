@@ -67,28 +67,14 @@ pub(super) async fn read_saved_session(
             .await
             .map_err(|error| eyre!("Could not read saved session '{target}': {error:#}"))?
     } else {
-        let mut find = async |sources: &[Vec<ThreadSourceKind>]| {
-            lookup(
-                app_server,
-                codex_home,
-                target,
-                &[SessionCollection::Active, SessionCollection::Archived],
-                sources,
-                Some(Vec::new()),
-                LabelVerification::ReadThread,
-            )
-            .await
-        };
-        match find(&[SAVED_SOURCE_KINDS.to_vec()]).await {
-            Err(error) if rejects_interactive_source(&error) => {
-                find(&[
-                    crate::resume_source_kinds(/*include_non_interactive*/ true),
-                    Vec::new(),
-                ])
-                .await
-            }
-            result => result,
-        }?
+        lookup_saved_label(
+            app_server,
+            codex_home,
+            target,
+            &[SessionCollection::Active, SessionCollection::Archived],
+            Some(Vec::new()),
+        )
+        .await?
         .ok_or_else(|| eyre!("No active or archived session found matching '{target}'."))?
     };
     ensure!(
@@ -96,6 +82,38 @@ pub(super) async fn read_saved_session(
         "Session '{target}' is ephemeral and has no saved conversation."
     );
     Ok(metadata)
+}
+
+/// Search the interactive, exec and app-server sources, including on older daemons.
+pub(super) async fn lookup_saved_label(
+    app_server: &mut AppServerSession,
+    codex_home: &Path,
+    target: &str,
+    collections: &[SessionCollection],
+    model_providers: Option<Vec<String>>,
+) -> Result<Option<Thread>> {
+    let mut find = async |sources: &[Vec<ThreadSourceKind>]| {
+        lookup(
+            app_server,
+            codex_home,
+            target,
+            collections,
+            sources,
+            model_providers.clone(),
+            LabelVerification::ReadThread,
+        )
+        .await
+    };
+    match find(&[SAVED_SOURCE_KINDS.to_vec()]).await {
+        Err(error) if rejects_interactive_source(&error) => {
+            find(&[
+                crate::resume_source_kinds(/*include_non_interactive*/ true),
+                Vec::new(),
+            ])
+            .await
+        }
+        result => result,
+    }
 }
 
 /// Resolve server-listed labels and reject distinct matches before selecting an ID.
