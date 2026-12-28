@@ -12826,7 +12826,10 @@ export function createAgentClient({
         return { ...q, promise };
       }),
     });
-    bootCatalog = adoptCatalog(adopted?.catalog);
+    // A buffered membership change can follow the lookup reply before the application takes over.
+    const sideLink = adopted?.sideLink && !buffered.some(frame => frame.method && (handshake.catalogNotice(frame) ||
+      frame.method === "web/sideConversation/changed" || frame.method === "web/daemon/drainState")) && adopted.sideLink;
+    bootCatalog = adoptCatalog(sideLink ? [sideLink] : adopted?.catalog);
     bootOpening = null;
     const expectOpening = (threadId, promise) => {
       const checked = promise.then(result => checkedOpeningMessage(threadId, result));
@@ -12922,6 +12925,7 @@ export function createAgentClient({
           const side = state.selectedId !== main ? state.selectedId : null;
           opening = openThread(main, side, main === scopedDirect).catch(reportIfConnected);
         }
+        if (sideLink) bootCatalog = null;
         if (filePreviewOnly) return;
         syncHostResourcePolling();
         if (singleThreadId) return;

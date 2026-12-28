@@ -86,7 +86,7 @@ const ccxBoot = (() => {
     },
     takeFrames(peer) {
       if (peer !== pending) return;
-      const saved = frames && { frames, opening, catalog, resume, locating };
+      const saved = frames && { frames, opening, catalog, resume, locating, sideLink };
       // The application takes over this verified excerpt on its first render.
       stopBuffering(previewShown && sameVisit());
       return saved;
@@ -97,9 +97,14 @@ const ccxBoot = (() => {
   const initialToken = readToken(fragmentToken());
   let pending, frames, opening, catalog, resume, canResume = false, canOpenAndResume = false, frameSize = 0;
   const ordinaryCatalog = [...params.keys()].every(key => key === "open");
-  let direct = (view === null || view === "session") && !params.has("side") &&
+  const parentLink = (view === null || view === "session") &&
     !params.has("linked") && !params.has("diff") && !params.has("file") &&
     params.getAll("thread").length === 1 && sessionIdPattern.test(thread ?? "") && thread.toLowerCase();
+  let direct = !params.has("side") && parentLink;
+  const child = params.get("side");
+  const sideRoute = parentLink && params.getAll("side").length === 1 && params.getAll("view").length <= 1 &&
+    sessionIdPattern.test(child ?? "") && child.toLowerCase() !== parentLink;
+  let sideLink;
   const initialSearch = location.search;
   let openingSearch = initialSearch;
   const wantsPreview = !params.has("focusTurn");
@@ -425,6 +430,12 @@ const ccxBoot = (() => {
         }
       }
     }
+    if (sideRoute && !sideLink && msg.id === handshake.id && msg.result?.webSideLinkOpen === true && sameVisit()) {
+      sideLink = { id: "web-boot-side", method: "web/catalog/linkedSide",
+        params: { threadId: thread, sideThreadId: child, forOpen: true } };
+      try { pending.send(JSON.stringify(sideLink)); } catch { discard(); }
+      return;
+    }
     if (!direct && !ordinaryCatalog) return;
     if (opening === undefined && catalog === undefined && msg.id === handshake.id) {
       try {
@@ -509,7 +520,7 @@ const ccxBoot = (() => {
     pending = undefined;
     frames = undefined;
     frameSize = 0;
-    opening = catalog = resume = locating = undefined;
+    opening = catalog = resume = locating = sideLink = undefined;
     canResume = false;
   }
   function discard({ keepRetryFocus = false } = {}) {
@@ -527,7 +538,7 @@ const ccxBoot = (() => {
         `${wantsPreview ? "session" : "turn"}.${direct}`;
       pending = connect(initialToken, startupRoute);
       pending.addEventListener("open", initialize, { once: true });
-      if (startupRoute && window.navigation) {
+      if ((startupRoute || sideRoute) && window.navigation) {
         startupVisit = new AbortController();
         const verify = () => { if (!sameVisit()) discard(); };
         window.navigation.addEventListener("currententrychange", verify, { signal: startupVisit.signal });
