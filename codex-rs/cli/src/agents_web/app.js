@@ -6737,58 +6737,45 @@ customElements.define("session-face", class extends HTMLElement {
   }
 });
 function sessionRow(thread, branchName, displayStatus, lastTurnFailed) {
-  const li = el("li", "session-entry");
+  const li = $("catalog-session-row").content.firstElementChild.cloneNode(true);
   li.id = `session-entry-${thread.id}`;
   li.toggleAttribute("data-pinned", Boolean(thread.isPinned));
   if (thread.isPinned) li.dataset.pinScope = client.pinTarget(thread.id);
-  const face = el("session-face", "session-face");
-  const row = button("", "session-row", (event) => {
+  const row = li.querySelector(".session-row");
+  row.onclick = (event) => {
     const current = currentCatalogResult(row);
     if (!current || !sessionSelection.activate(event, thread.id, current))
       return;
     if (!event.detail && filter === "drafts" && canEditDraft(thread.id))
       editDraft(thread.id);
     else openThread(thread.id);
-  });
+  };
   row.dataset.threadId = thread.id;
   const [kind] = displayStatus;
   if (kind === "input" || kind === "approval") row.dataset.attention = kind;
-  row.setAttribute("aria-haspopup", "menu");
-  row.setAttribute("aria-controls", "row-menu");
-  row.setAttribute("aria-expanded", "false");
-  const identity = el("span", "identity");
-  const labels = el("span", "row-labels");
-  const title = el("span", "row-title");
-  title.append(el("bdi"));
+  const title = row.querySelector(".row-title");
   if (hasDraft(thread.id)) title.prepend(draftMarker());
   if (thread.isPinned)
     title.prepend(el("span", "sr-only", client.pinTarget(thread.id) === "device" ? "Pinned on this device. " : "Pinned. "));
-  const project = el("span", "row-project");
+  const project = row.querySelector(".row-project");
   project.title = thread.cwd || thread.id;
-  project.append(el("bdi"));
-  labels.append(title);
   if (branchName) {
     const checkout = el("span", "row-checkout");
+    project.replaceWith(checkout);
     checkout.append(project, recordedBranchBadge(branchName));
-    labels.append(checkout);
-  } else labels.append(project);
-  identity.append(labels);
-  const snippet = el("span", "snippet");
-  let interaction = snippet;
+  }
   if (lastTurnFailed) {
-    interaction = el("span", "row-failed-interaction");
+    const snippet = row.querySelector(".snippet");
+    const interaction = el("span", "row-failed-interaction");
+    snippet.replaceWith(interaction);
     interaction.append(
       el("span", "row-last-failure", failedTurnLabel),
       snippet,
     );
   }
-  row.append(
-    identity,
-    interaction,
-    el("time", "row-time"),
-    pill(thread, null, displayStatus),
-  );
-  const pin = button("", "row-pin", () => runRowAction(thread.id, "pin"));
+  row.append(pill(thread, null, displayStatus));
+  const pin = li.querySelector(".row-pin");
+  pin.onclick = () => runRowAction(thread.id, "pin");
   pin.setAttribute("aria-pressed", String(Boolean(thread.isPinned)));
   pin.disabled = client.pinTarget(thread.id) === "unavailable";
   pin.title = pin.disabled ? "Pinning is unavailable for this account."
@@ -6797,14 +6784,6 @@ function sessionRow(thread, branchName, displayStatus, lastTurnFailed) {
     pin.setAttribute("aria-describedby", "pin-order-help");
     pin.setAttribute("aria-keyshortcuts", "Alt+ArrowUp Alt+ArrowDown");
   }
-  const more = el("button", "row-more");
-  more.type = "button";
-  more.title = "Session actions";
-  more.setAttribute("aria-haspopup", "menu");
-  more.setAttribute("aria-controls", "row-menu");
-  more.setAttribute("aria-expanded", "false");
-  face.append(row, pin, more);
-  li.append(face);
   return li;
 }
 function catalogTerminalState(thread) {
