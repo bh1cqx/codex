@@ -117,6 +117,11 @@ async function verify(browser, phone) {
       window.composerHints.observe(document.getElementById("message"), {
         attributes: true, attributeFilter: ["placeholder", "aria-label"],
       });
+      for (const id of ["conversation-title", "conversation-color", "pop-out-session", "diff-popout"]) {
+        window.composerHints.observe(document.getElementById(id), {
+          attributes: true, attributeFilter: ["title", "hidden"],
+        });
+      }
     });
     append(" once");
     await page.locator(rich).getByText(/text here once/).waitFor();

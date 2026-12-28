@@ -1313,7 +1313,7 @@ export function installStatusFilters() {
 }
 
 export function showSessionColor(marker, color) {
-  marker.hidden = !color;
+  marker.toggleAttribute("hidden", !color);
   if (marker.dataset.color === color) return;
   if (color) {
     marker.dataset.color = color;
