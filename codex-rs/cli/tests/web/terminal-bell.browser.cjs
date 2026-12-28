@@ -8,6 +8,7 @@ async function verify(browser, touch) {
   page.setDefaultTimeout(8000);
   const hit = el => touch ? el.tap() : el.click();
   const shells = [], writes = [], turns = [], errors = [];
+  const readerDownload = Promise.withResolvers();
   const entry = i => page.locator("#session-entry-" + ids[i]);
   const shortcut = i => entry(i).locator(".row-terminal");
   const panel = page.locator("#workspace-terminal"), tabs = panel.locator("#terminal-tabs");
@@ -42,6 +43,10 @@ async function verify(browser, touch) {
       }
       return true;
     })(page);
+    await page.route("**/terminal-output.js", async route => {
+      await readerDownload.promise;
+      await route.fallback();
+    });
     await page.goto(origin + "/#token=test");
     await page.locator(".session-row").first().waitFor();
     await fresh(0, 1);
@@ -77,7 +82,7 @@ async function verify(browser, touch) {
     await expect.poll(() => writes.length).toBeGreaterThan(0);
     await hit(panel.locator("#terminal-hide"));
     const original = writes.slice(), line = "Scheduler finished " + "資料 ".repeat(15) + "at step 7";
-    print(1, "\x1b]2;Build logs\x07\r\n" + line + "\x07\r\n" + "later output\r\n".repeat(90) + "\x07");
+    print(1, "old line\r\n".repeat(4800) + "\x1b]2;Build logs\x07\r\n" + line + "\x07\r\n" + "later output\r\n".repeat(90) + "\x07");
     await expect(signal).toHaveText("1 terminal has an unread bell");
     await expect(launch).toHaveAttribute("data-bell", "");
     await expect(shortcut(0)).toHaveAccessibleName("Show ringing terminal for Fixture 0");
@@ -86,6 +91,9 @@ async function verify(browser, touch) {
     await expect(signal).toHaveText("2 terminals have unread bells");
     await hit(entry(0).locator(".row-more"));
     await hit(page.getByRole("menuitem", { name: "Read ringing terminal output" }));
+    print(1, "new line\r\n".repeat(1000) + "\x1b]2;Trimmed first page\x07");
+    await expect(tabs.locator('option[value="1"]')).toContainText("Trimmed first page");
+    readerDownload.resolve();
     const reader = page.getByRole("dialog", { name: "Terminal output", exact: true }), text = reader.getByRole("textbox");
     assert.equal(await text.evaluate(e => e.value.slice(e.selectionStart, e.selectionEnd)), line);
     await expect(signal).toHaveText("1 terminal has an unread bell");
@@ -141,7 +149,7 @@ async function verify(browser, touch) {
     assert.deepEqual(writes, original);
     assert.deepEqual(turns, []);
     assert.deepEqual(errors, []);
-  } finally { await page.close(); }
+  } finally { readerDownload.resolve(); await page.close(); }
 }
 (async () => {
   const browser = await (process.argv.includes("--webkit") ? webkit : chromium).launch();

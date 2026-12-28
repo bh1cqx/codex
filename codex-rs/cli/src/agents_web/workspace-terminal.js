@@ -321,8 +321,10 @@ function installTerminalSwitcher(sessions, tabs, currentSession, showTerminal, r
       const visit = view, text = query.value;
       const caret = [query.selectionStart, query.selectionEnd, query.selectionDirection];
       highlight(session, true);
+      const target = view.target;
       query.focus({ preventScroll: true });
       readTerminal(session, {
+        current: () => view?.target === target,
         parentDialog: dialog,
         returnFocus() {
           if (view !== visit || !dialog.open) return;
@@ -1080,23 +1082,29 @@ export function installWorkspaceTerminal({ connect, prepareSession, onError, bef
       throw error;
     });
   }
-  async function readOutput(session, options) {
-    if (!session?.term) return false;
-    if (outputReader) return outputReader.open(session, options);
-    const visit = ++readerVisit, focus = document.activeElement, url = location.href;
-    const current = () => visit === readerVisit && document.activeElement === focus &&
-      location.href === url && sessions.get(session.number) === session;
-    try {
-      const module = await loadOutputReader();
-      if (!current()) return false;
-      outputReader = module.installOutputReader({
-        currentDraft: () => draftTarget, copyText, addToDraft, files, terminalLineText, installFindOption,
-      });
-      return outputReader.open(session, options);
-    } catch (error) {
-      if (current()) onError?.(new Error("Could not load terminal output. Try again.", { cause: error }));
-      return false;
+  async function readOutput(session, options, bell) {
+    if (!session?.term) return;
+    if (!outputReader) {
+      const visit = ++readerVisit, focus = document.activeElement, url = location.href;
+      const current = () => visit === readerVisit && document.activeElement === focus &&
+        location.href === url && sessions.get(session.number) === session && (options?.current?.() ?? true);
+      try {
+        const module = await loadOutputReader();
+        if (!current()) return;
+        outputReader = module.installOutputReader({
+          currentDraft: () => draftTarget, copyText, addToDraft, files, terminalLineText, installFindOption,
+        });
+      } catch (error) {
+        if (current()) onError?.(new Error("Could not load terminal output. Try again.", { cause: error }));
+        return;
+      }
     }
+    if (bell) {
+      if (bells.get(session.number) !== bell) return;
+      options = { ...options, bellRow: bellRow(bell) };
+    }
+    if (outputReader.open(session, options) && bell && bells.get(session.number) === bell)
+      clearBell(session);
   }
   activateOnEnterRelease(readButton, () => readOutput(active), () => active);
   const switcher = installTerminalSwitcher(sessions, tabs, () => active,
@@ -2925,9 +2933,7 @@ export function installWorkspaceTerminal({ connect, prepareSession, onError, bef
       const bell = options.terminalMatch ? bells.get(options.terminalMatch.number) : nextBell(id);
       if (bell?.id !== options.bellId) return;
       const session = options.terminalMatch ? exactTerminal(id, options.terminalMatch) : sessions.get(bell.number);
-      void readOutput(session, { ...options, bellRow: bellRow(bell) }).then(opened => {
-        if (opened && bells.get(session.number)?.id === bell.id) clearBell(session);
-      });
+      void readOutput(session, options, bell);
     },
     sessionBell: id => nextBell(id)?.id,
     sessionFolderNumber: id => sessionTerminal(id, { withFolder: true })?.number,
