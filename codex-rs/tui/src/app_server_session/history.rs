@@ -76,14 +76,6 @@ pub(super) struct SavedTurnPaging {
     unsupported_fields: HashSet<&'static str>,
 }
 
-impl SavedTurnPaging {
-    async fn reconnect(&self) -> Result<AppServerClient> {
-        crate::app_server_connection::connect(&self.target)
-            .await
-            .wrap_err("Could not reconnect after a saved turn page exceeded the connection limit.")
-    }
-}
-
 #[derive(Debug, thiserror::Error)]
 #[error("some messages may be missing. Try /export again.")]
 pub(crate) struct IncompleteExport;
@@ -812,8 +804,7 @@ impl AppServerSession {
             } else {
                 paging.max_rows = limit;
             }
-            let client = paging.reconnect().await?;
-            self.resume_saved_turn_read(client, id, mode).await?;
+            self.resume_saved_turn_read(id, mode).await?;
         }
     }
 
@@ -830,15 +821,14 @@ impl AppServerSession {
         direction: SortDirection,
         mode: ThreadHistoryMode,
     ) -> Result<Option<ThreadTurnsListPage<Vec<Row>>>> {
-        let Some(paging) = self
+        if self
             .saved_turn_paging
             .as_ref()
-            .filter(|paging| !paging.unsupported_fields.contains("omitErrors"))
-        else {
+            .is_none_or(|paging| paging.unsupported_fields.contains("omitErrors"))
+        {
             return Ok(None);
-        };
-        let client = paging.reconnect().await?;
-        self.resume_saved_turn_read(client, id, mode).await?;
+        }
+        self.resume_saved_turn_read(id, mode).await?;
         let probe = self
             .read_turns_page_in_order(
                 id,
@@ -855,12 +845,13 @@ impl AppServerSession {
         }
     }
 
-    async fn resume_saved_turn_read(
-        &mut self,
-        client: AppServerClient,
-        id: ThreadId,
-        mode: ThreadHistoryMode,
-    ) -> Result<()> {
+    pub(crate) async fn reconnect_after_oversized_page(&mut self) -> Result<()> {
+        let Some(paging) = self.saved_turn_paging.as_ref() else {
+            color_eyre::eyre::bail!("Could not reconnect to the selected server.");
+        };
+        let client = crate::app_server_connection::connect(&paging.target)
+            .await
+            .wrap_err("Could not reconnect after a response exceeded the connection limit.")?;
         let AppServerClient::Remote(remote) = &client else {
             color_eyre::eyre::bail!("Could not reconnect to the selected server.");
         };
@@ -872,6 +863,15 @@ impl AppServerSession {
         );
         self.request_handle = client.request_handle();
         self.connection_owner = Some(client);
+        Ok(())
+    }
+
+    async fn resume_saved_turn_read(
+        &mut self,
+        id: ThreadId,
+        mode: ThreadHistoryMode,
+    ) -> Result<()> {
+        self.reconnect_after_oversized_page().await?;
         let thread = self.thread_read(id, /*include_turns*/ false).await?;
         ensure!(
             !thread.ephemeral

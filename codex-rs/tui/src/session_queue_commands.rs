@@ -140,30 +140,39 @@ async fn connect_queue_server(
     Ok((codex_home, app_server))
 }
 
-pub async fn list_session_queue(
+pub async fn list_session_queue<T>(
     target: &str,
     options: SessionArchiveCommandOptions,
-) -> Result<Vec<QueuedSubmission>> {
+    mut project: impl FnMut(QueuedSubmission) -> T,
+) -> Result<Vec<T>> {
     let (codex_home, mut app_server) = connect_queue_server(options).await?;
     let thread_id = resolve_queue_target(&mut app_server, codex_home.as_path(), target).await?;
     let mut rows = Vec::new();
     let mut cursor = None;
     let mut seen = HashSet::new();
+    let mut limit = 16;
     loop {
-        let response: ThreadQueueListResponse = app_server
+        let result = app_server
             .request_handle()
-            .request_typed(ClientRequest::ThreadQueueList {
+            .request_typed::<ThreadQueueListResponse>(ClientRequest::ThreadQueueList {
                 request_id: app_server.next_request_id(),
                 params: ThreadQueueListParams {
                     thread_id: thread_id.to_string(),
-                    limit: Some(codex_state::MAX_QUEUE_ITEMS as u32),
-                    cursor,
+                    limit: Some(limit),
+                    cursor: cursor.clone(),
                     watch_during_drain: false,
                 },
             })
-            .await
-            .wrap_err("failed to list queued messages")?;
-        rows.extend(response.data);
+            .await;
+        let response = match result {
+            Err(error) if limit > 1 && error.is_response_too_large() => {
+                app_server.reconnect_after_oversized_page().await?;
+                limit /= 2;
+                continue;
+            }
+            result => result.wrap_err("failed to list queued messages")?,
+        };
+        rows.extend(response.data.into_iter().map(&mut project));
         let Some(next) = response.next_cursor else {
             return Ok(rows);
         };
