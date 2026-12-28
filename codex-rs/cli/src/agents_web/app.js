@@ -651,7 +651,7 @@ const client = createAgentClient({
         $("dialog").close();
     }
     state = next;
-    if (next.openingMessage && next.selectedId === renderedThread && !draftScope.pending && !pendingTurnLink) {
+    if (next.openingMessage && next.selectedId === renderedThread && !draftScope.pending && !pendingTurnLink && !document.hidden) {
       const preview = $("opening-message");
       setText(preview, next.openingMessage);
       preview.hidden = false;
@@ -23861,7 +23861,7 @@ function render() {
   checkSearchOwner(calendarChanged);
   const id = state.selectedId;
   const preview = $("opening-message");
-  const openingMessage = state.openingMessage || (!pendingTurnLink && client.openingCatalogReply());
+  const openingMessage = !document.hidden && (state.openingMessage || (!pendingTurnLink && client.openingCatalogReply()));
   setText(preview, openingMessage || "");
   preview.hidden = !openingMessage;
   const changedThread = renderedThread !== id;
@@ -24211,9 +24211,13 @@ document.addEventListener("visibilitychange", () => {
     refreshCatalogTimes();
   }
   if (document.hidden) {
+    const preview = $("opening-message");
+    setText(preview, "");
+    preview.hidden = true;
     attemptedRead = null;
     if (!catalogViewHidden) rememberCatalogView();
   } else {
+    if (state?.loadingThread) schedule();
     retryVisibleConnection();
     checkViewedResult();
   }
