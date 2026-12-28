@@ -56,25 +56,31 @@ export function activateOnEnterRelease(button, activate, owner = () => button, c
 }
 
 // A rollback can serve a controller that still expects its controls in the page.
-async function readTerminalMarkup() {
+async function loadLegacyTerminal(controller, attempt) {
   const response = await fetch("/", { mode: "same-origin", redirect: "error", cache: "no-store" });
   if (!response.ok) throw new Error("Could not load the terminal controls. Try again.");
   const page = new DOMParser().parseFromString(await response.text(), "text/html");
   const controls = page.getElementById("workspace-terminal");
   const dialogs = page.querySelectorAll('body > dialog[id^="terminal-"]');
-  if (!controls?.firstElementChild || !dialogs.length)
-    throw new Error("The terminal controls changed. Reload the page to open the terminal.");
-  return panel => {
-    panel.replaceChildren(...controls.children);
-    panel.parentElement.after(...dialogs);
-  };
+  if (controls?.firstElementChild && dialogs.length) {
+    return { ...controller, installTerminalMarkup(panel) {
+      panel.replaceChildren(...controls.children);
+      panel.parentElement.after(...dialogs);
+    } };
+  }
+  if (controls && !controls.firstElementChild) {
+    // The server upgraded again between the controller and document requests.
+    const current = await import(`./workspace-terminal.js?retry=${attempt}`);
+    if (current.installTerminalMarkup) return current;
+  }
+  throw new Error("Could not load the terminal controls. Try again.");
 }
 
 export function installWorkspaceTerminal(options) {
   const launch = document.getElementById("toggle-workspace-terminal");
   const panel = document.getElementById("workspace-terminal");
   const ownerIds = [];
-  let active, loading, visit = 0;
+  let active, loading, visit = 0, retries = 0;
   const initial = {
     show, reset,
     restoreDock() {}, readSessionOutput() {}, showSessionFolders() {}, renameSessionTerminal() {}, chooseSessionPair() {},
@@ -102,7 +108,8 @@ export function installWorkspaceTerminal(options) {
     const current = args?.threadId || args?.terminalPair ? options.currentVisit() : null;
     try {
       if (!loading) {
-        loading = import("./workspace-terminal.js");
+        loading = import("./workspace-terminal.js").then(module =>
+          module.installTerminalMarkup || panel.firstElementChild ? module : loadLegacyTerminal(module, ++retries));
         for (const href of ["/xterm.js", "/xterm-fit.js"]) {
           if (document.head.querySelector(`link[rel="modulepreload"][href="${href}"]`)) continue;
           const link = document.createElement("link");
@@ -112,12 +119,11 @@ export function installWorkspaceTerminal(options) {
         }
       }
       const module = await loading;
-      let installMarkup = module.installTerminalMarkup;
-      if (!installMarkup && !panel.firstElementChild) installMarkup = await readTerminalMarkup();
       if (visit !== request || (current && !current())) return false;
       if (!active) {
-        if (!panel.firstElementChild) installMarkup(panel);
+        if (!panel.firstElementChild) module.installTerminalMarkup(panel);
         active = module.installWorkspaceTerminal(options);
+        loading = undefined;
         options.onReady(active);
       }
     } catch (error) {
