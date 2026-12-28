@@ -480,6 +480,7 @@ const client = createAgentClient({
     return "";
   },
   beforeDisconnect(current) {
+    ccxBoot.openingCatalogRows?.clear();
     filePreviewConnected = false;
     filePreview?.disconnect();
     decisionInbox.clearDrafts();
@@ -604,6 +605,7 @@ const client = createAgentClient({
     )
       $("dialog").close();
     if (catalogOwner !== undefined && catalogOwner !== next.catalogAccount) {
+      ccxBoot.openingCatalogRows?.clear();
       clearTimeout(firstSidebarTimer);
       firstSidebarTimer = undefined;
       closeCatalogPreview(false);
@@ -7078,6 +7080,8 @@ function catalogSnippet(thread, key, draft, lastTurnFailed, match) {
     latestPrompt: thread.latestPrompt,
     promptAttachment: thread.latestPromptAttachment,
     lastMessage: thread.lastMessage,
+    openingPreview: thread.latestPrompt === undefined && thread.lastMessage === undefined &&
+      ccxBoot.openingCatalogRows?.has(thread.id) && client.waitingForInitialPreview(thread.id) ? thread.preview : "",
     pairedPreview: Boolean(!match && !draft && !lastTurnFailed &&
       (key === "idle" || key === "saved") &&
       (thread.latestPrompt || thread.latestPromptAttachment) && thread.lastMessage),
@@ -7104,6 +7108,7 @@ function updateCatalogRowSearch(node, thread, search) {
     previous.latestPrompt === search.latestPrompt &&
     previous.promptAttachment === search.promptAttachment &&
     previous.lastMessage === search.lastMessage &&
+    previous.openingPreview === search.openingPreview &&
     previous.pairedPreview === search.pairedPreview &&
     previous.projectName === search.projectName &&
     previous.directoryLabel === search.directoryLabel &&
@@ -7238,9 +7243,8 @@ function updateCatalogRowSearch(node, thread, search) {
     [search.promptAttachment || thread.latestPrompt, thread.lastMessage, search.question,
       attachmentName, operation].some(text => text && match.test(text))
   ));
-  const openingPreview = thread.latestPrompt === undefined && thread.lastMessage === undefined && thread.preview;
   const plainPreview = !matchedPreview && [filter === "drafts", thread.latestPrompt, thread.lastMessage,
-    search.promptAttachment, draftPreview, search.question, attachmentName, attachmentCount, operation, search.pairedPreview, openingPreview];
+    search.promptAttachment, draftPreview, search.question, attachmentName, attachmentCount, operation, search.pairedPreview, search.openingPreview];
   if (plainPreview && sameRowVersion(snippet.plainPreview, plainPreview)) return;
   snippet.plainPreview = plainPreview;
   snippet.classList.remove("opening-excerpt");
@@ -7364,7 +7368,7 @@ function updateCatalogRowSearch(node, thread, search) {
     } else line.textContent = "Saved title matched";
     snippet.prepend(line);
   }
-  if (openingPreview && !snippet.childNodes.length && !failure && !match)
+  if (search.openingPreview && !snippet.childNodes.length && !failure && !match)
     ccxBoot.appendOpeningExcerpt?.(snippet, thread);
   const empty = !snippet.childNodes.length;
   node.classList.toggle("no-preview", empty && !failure);
@@ -9012,6 +9016,8 @@ function renderCatalog(calendarChanged = false) {
     catalogMatch = link ? null : sessionSearchPattern(query);
   }
   const grouping = catalogGrouping;
+  if (query || grouping !== "recent" || filter !== "all" || catalogColor || catalogDirectory || state.selectedId)
+    ccxBoot.openingCatalogRows?.clear();
   $("session-list").toggleAttribute("data-default-page", grouping === "recent" && filter === "all" &&
     !query && !catalogColor && !catalogDirectory && client.catalogPageLimit === THREAD_PAGE);
   const byCreation = creationOrder(grouping) !== null;
