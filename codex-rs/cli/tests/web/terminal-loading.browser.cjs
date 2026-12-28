@@ -112,9 +112,39 @@ async function check(browser, mode) {
     await page.close();
   }
 }
+async function rolledForward(browser) {
+  const page = await browser.newPage();
+  let shells = 0, documents = 0, reloads = 0;
+  try {
+    await fixture(ids, ({ id, method, peer }) => {
+      if (method !== "web/terminal/open") return false;
+      shells++;
+      peer.send(JSON.stringify({ id, result: { cwd: "/project", shell: "sh" } }));
+      return true;
+    })(page);
+    await page.route("**/workspace-terminal.js", route => route.fulfill({
+      contentType: "text/javascript",
+      body: 'export { installWorkspaceTerminal } from "./workspace-terminal.js?old";',
+    }));
+    page.on("request", request => {
+      if (request.isNavigationRequest()) documents++;
+      if (new URL(request.url()).pathname.endsWith("/workspace-terminal.js") &&
+          new URL(request.url()).searchParams.has("retry")) reloads++;
+    });
+    await page.goto(origin + "/?thread=" + ids[0] + "#token=test");
+    const draft = page.locator("#message");
+    await draft.fill("keep this draft");
+    await page.locator("#toggle-workspace-terminal").click();
+    await expect(page.locator(".xterm-helper-textarea")).toBeFocused();
+    await page.locator("#terminal-hide").click();
+    await expect(draft).toHaveValue("keep this draft");
+    assert.deepEqual({ shells, documents, reloads }, { shells: 1, documents: 1, reloads: 1 });
+  } finally { await page.close(); }
+}
 (async () => {
   const browser = await (process.argv.includes("--webkit") ? webkit : chromium).launch();
   try {
     for (const mode of ["session", "account", "draft"]) await check(browser, mode);
+    await rolledForward(browser);
   } finally { await browser.close(); }
 })().catch(error => { console.error(error); process.exitCode = 1; });

@@ -26,7 +26,7 @@ class TerminalStylesheet extends HTMLElement {
     );
   }
 }
-customElements.define("xterm-stylesheet", TerminalStylesheet);
+if (!customElements.get("xterm-stylesheet")) customElements.define("xterm-stylesheet", TerminalStylesheet);
 
 const encoder = new TextEncoder();
 const controlKeys = { escape: "\x1b", tab: "\t", interrupt: "\x03" };
