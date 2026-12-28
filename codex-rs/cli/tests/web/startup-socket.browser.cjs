@@ -84,6 +84,39 @@ async function check(browser, { route = "", fragment = "fixture", stored, replac
   }
 }
 
+async function checkFailedModule(browser, updated) {
+  const page = await browser.newPage();
+  const previous = "a".repeat(64), current = updated ? "b".repeat(64) : previous;
+  let loads = 0, probes = 0;
+  try {
+    await fixture([])(page);
+    await page.addInitScript(previous => {
+      document.addEventListener("readystatechange", () => {
+        document.querySelector('meta[name="codex-web-revision"]').content = previous;
+      }, { once: true });
+    }, previous);
+    await page.route("**/app.js", route => ++loads === 1
+      ? route.fulfill({ status: 410, body: "" }) : route.fallback());
+    await page.route("**/style.css", route => {
+      if (route.request().method() !== "HEAD" || loads !== 1) return route.fallback();
+      probes++;
+      return route.fulfill(updated && probes === 1 ? { status: 503 } :
+        { status: 200, headers: { "X-Codex-Web-Revision": current } });
+    });
+    await page.goto(origin + "/?view=session&thread=00000000-0000-4000-8000-000000000001#token=fixture", { waitUntil: "commit" });
+    await page.locator("#boot-error[open]").waitFor();
+    if (!updated) {
+      await page.locator("#boot-reload").click();
+    }
+    await page.waitForFunction(() => !location.hash);
+    assert.equal(loads, 2);
+    assert.equal(probes, updated ? 2 : 1);
+    assert.match(page.url(), /\?view=session&thread=/);
+  } finally {
+    await page.close();
+  }
+}
+
 (async () => {
   const browser = await (process.argv.includes("--webkit") ? webkit : chromium).launch();
   try {
@@ -92,6 +125,8 @@ async function check(browser, { route = "", fragment = "fixture", stored, replac
       { fragment: "", stored: "previous", valid: false }, { replace: true }, { close: true }, { fail: true },
       { delayed: true }, { overflow: "count" }, { overflow: "size" }, { initError: true },
     ]) await check(browser, options);
+    await checkFailedModule(browser, true);
+    await checkFailedModule(browser, false);
   } finally {
     await browser.close();
   }
