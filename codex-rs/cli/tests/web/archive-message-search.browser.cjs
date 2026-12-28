@@ -127,7 +127,9 @@ async function verify(browser, phone) {
     await use(page.locator("#switch-session"));
     const picker = page.locator("#navigator[open]"),
       field = picker.locator("#navigator-search");
-    await use(picker.locator("#navigator-archive"));
+    const archive = picker.locator("#navigator-archive");
+    await archive.waitFor({ state: "visible" });
+    await use(archive);
     await field.fill(query);
     await picker.getByText(/no archived sessions match/i).waitFor();
     const search = picker.getByRole("button", {
