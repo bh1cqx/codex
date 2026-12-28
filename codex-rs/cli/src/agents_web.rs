@@ -5562,6 +5562,7 @@ fn browser_daemon_message<'a>(
             "webServerVersion".to_owned(),
             env!("CARGO_PKG_VERSION").into(),
         );
+        result.insert("webUiRevision".to_owned(), UI_REVISION.into());
         if let Some(commit) = BuildInfo::get().git_commit() {
             result.insert("webServerBuildCommit".to_owned(), commit.into());
         } else {

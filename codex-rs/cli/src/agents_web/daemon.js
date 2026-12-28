@@ -12960,7 +12960,7 @@ export function createAgentClient({
         } else if (!resumeRegistered) peer.send(JSON.stringify({ method: "initialized" }));
         reconnectDelay = 250;
         state.connection = "connected";
-        onConnected?.();
+        onConnected?.(initialized?.webUiRevision);
         subscribeFilePreview();
         loadPreferences().catch(() => {});
         changed();

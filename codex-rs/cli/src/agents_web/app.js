@@ -313,7 +313,7 @@ const loadedWebRevision = document.querySelector(
 let webUpdateAvailable = false;
 let webUpdateCheck = 0;
 
-async function checkWebUpdate() {
+async function checkWebUpdate(latest) {
   const sessionPreferences = $("session-preferences");
   if (
     fileWindow ||
@@ -324,14 +324,16 @@ async function checkWebUpdate() {
     return;
   const check = ++webUpdateCheck;
   try {
-    const response = await fetch("/style.css", {
-      method: "HEAD",
-      cache: "no-store",
-      mode: "same-origin",
-      redirect: "error",
-    });
-    if (!response.ok) return;
-    const latest = response.headers.get("X-Codex-Web-Revision");
+    if (typeof latest !== "string" || !/^[a-f0-9]{64}$/.test(latest)) {
+      const response = await fetch("/style.css", {
+        method: "HEAD",
+        cache: "no-store",
+        mode: "same-origin",
+        redirect: "error",
+      });
+      if (!response.ok) return;
+      latest = response.headers.get("X-Codex-Web-Revision");
+    }
     if (check !== webUpdateCheck || state?.connection !== "connected") return;
     const available =
       /^[a-f0-9]{64}$/.test(latest) && latest !== loadedWebRevision;
@@ -527,13 +529,13 @@ const client = createAgentClient({
       reloadCatalogPosition = true;
     reconnectInputs.capture(current);
   },
-  onConnected() {
+  onConnected(revision) {
     filePreviewConnected = true;
     filePreview?.connect();
     draftScope.connected();
     reconnectInputs.connected(state);
     $("discard-pending-preferences")?.remove();
-    void checkWebUpdate();
+    void checkWebUpdate(revision);
     preferenceEditor?.reconnected();
     void restorePendingPreferences();
   },
