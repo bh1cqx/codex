@@ -79,7 +79,7 @@ async function verify(browser, mode) {
           reply(result(params.threadId));
           peer.send(JSON.stringify({method:"item/agentMessage/delta",params:{threadId:params.threadId,turnId:"t",itemId:"a",delta:" and more"}}));
         };
-        if (mode === "handoff writer") finishResume = finish;
+        if (mode.startsWith("handoff") && mode !== "handoff") finishResume = finish;
         else finish();
       } else return false;
       return true;
@@ -159,6 +159,12 @@ async function verify(browser, mode) {
     }
     release();
     if (mode.startsWith("handoff")) {
+      if (mode === "handoff") {
+        await expect(page.locator("#messages")).toContainText("First reply");
+        await expect(page.locator("#message")).toBeEditable();
+        await expect(excerpt).toBeHidden();
+        return;
+      }
       await page.waitForFunction(() => typeof window.resumeRendering === "function");
       await expect(excerpt).toBeVisible();
       await expect(excerpt).toHaveText(preview);
@@ -181,7 +187,7 @@ async function verify(browser, mode) {
         await expect(page.locator("#send")).toBeDisabled();
         finishResume();
       }
-      if (mode === "handoff" || mode === "handoff writer") {
+      if (mode === "handoff writer") {
         await expect(page.locator("#messages")).toContainText("First reply and more");
         await expect(page.locator("#message")).toBeEnabled();
       }

@@ -257,6 +257,7 @@ const fileWindow = view === "file";
 const launchThread = launchParams.get("thread");
 const launchSide = launchParams.get("side");
 let launchLink = !sessionWindow && linkedThreadParam(launchParams);
+let firstLinkedThread = !fileWindow && !diffWindow && !launchLink && (launchSide || launchThread)?.toLowerCase();
 let draftHandoffFocus =
   sessionWindow && !diffWindow && location.hash === "#message";
 document.documentElement.toggleAttribute("data-session-window", sessionWindow);
@@ -666,6 +667,13 @@ const client = createAgentClient({
       composerState();
     }
     schedule();
+    // A fresh tab can wait several frames after the linked history and writer are ready.
+    if (firstLinkedThread && next.selectedId === firstLinkedThread && next.thread?.id === firstLinkedThread && !next.loadingThread &&
+        !draftScope.pending && next.connection === "connected") {
+      const id = firstLinkedThread, visit = linkActivation;
+      firstLinkedThread = null;
+      queueMicrotask(() => renderOpenedThread(id, visit));
+    }
   },
 });
 let state = null;
