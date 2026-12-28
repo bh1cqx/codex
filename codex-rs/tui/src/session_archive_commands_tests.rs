@@ -453,7 +453,8 @@ async fn export_rejects_changed_history_and_uses_server_display_settings() -> co
     let replies = tokio::spawn(async move {
         for (show_raw, changed) in [(false, false), (true, false), (false, true)] {
             let mut boundaries = 0;
-            while boundaries < 2 {
+            let mut read_settings = false;
+            while boundaries < 2 || (!changed && !read_settings) {
                 let request = requests.recv().await.expect("request");
                 let CloudOperation::Request(rpc) = request.operation else {
                     panic!("expected a read request");
@@ -466,6 +467,8 @@ async fn export_rejects_changed_history_and_uses_server_display_settings() -> co
                             "cwd":cwd,"cliVersion":"test","source":"cli","historyMode":"paginated","turns":[]}})
                     }
                     ClientRequest::ConfigRead { params, .. } => {
+                        assert!(!changed && !read_settings);
+                        read_settings = true;
                         assert_eq!(params.cwd.as_deref(), Some(cwd));
                         assert!(!params.include_layers);
                         if show_raw {
@@ -578,7 +581,6 @@ async fn recent_export_limits_turn_reads_only_with_review_context_proof() -> col
                             "modelProvider":"fixture","createdAt":1,"updatedAt":2,"status":{"type":"idle"},
                             "cwd":cwd,"cliVersion":"test","source":"cli","historyMode":"paginated","turns":[]}})
                     }
-                    ClientRequest::ConfigRead { .. } => json!({"config":{}}),
                     ClientRequest::ThreadTurnsList { params, .. } => {
                         assert_eq!(params.sort_direction, Some(SortDirection::Desc));
                         assert_eq!(params.limit, Some(1));
@@ -609,6 +611,7 @@ async fn recent_export_limits_turn_reads_only_with_review_context_proof() -> col
                                     json!({"id":"older","status":"failed","error":{"message":"Earlier outcome"},"items":[]})
                                 } else {
                                     json!({"id":"older","status":"completed","items":[
+                                        {"type":"reasoning","id":"r","summary":[],"content":["Outside the selected turn"]},
                                         {"type":"enteredReviewMode","id":"review","review":"Earlier review"}]})
                                 };
                                 json!({"data":[turn],"nextCursor":newer.then_some("prior")})
