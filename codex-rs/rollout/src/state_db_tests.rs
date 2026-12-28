@@ -127,7 +127,13 @@ async fn refill_with_stale_paths_resumes_after_last_returned_row() -> anyhow::Re
         item.preview = Some(format!("session {i}"));
         runtime.upsert_thread(&item).await?;
         if !matches!(i, 2..=6) {
-            std::fs::write(path, "")?;
+            let compressed = compressed_rollout_path(&path);
+            if i == 8 || i == 9 {
+                std::fs::write(&compressed, "")?;
+            }
+            if i != 8 {
+                std::fs::write(&path, "")?;
+            }
             ids.push(id);
         }
     }
@@ -154,7 +160,16 @@ async fn refill_with_stale_paths_resumes_after_last_returned_row() -> anyhow::Re
             )
             .await
             .expect("state page");
-            listed.extend(page.items.iter().map(|item| item.id));
+            for item in page.items {
+                let plain = home.path().join(format!("{}.jsonl", item.id));
+                let expected = if plain.is_file() {
+                    plain
+                } else {
+                    compressed_rollout_path(&plain)
+                };
+                assert_eq!(item.rollout_path, expected);
+                listed.push(item.id);
+            }
             assert!(listed.len() <= ids.len());
             let Some(anchor) = page.next_anchor else {
                 break;
