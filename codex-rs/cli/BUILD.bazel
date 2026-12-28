@@ -8,7 +8,7 @@ load("//bazel/rules:runtime_package.bzl", "release_binary")
 
 codex_rust_crate(
     name = "cli",
-    binaries_with_build_commit = ["codex"],
+    binaries_with_build_commit = ["ccx", "codex"],
     binary_compile_data_extra = {
         binary: glob([
             "src/agents_web/*.css",
