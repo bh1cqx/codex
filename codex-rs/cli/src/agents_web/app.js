@@ -23666,13 +23666,9 @@ function renderQueue() {
     list,
     queued.map((item, index) => {
       const input = item.input ?? item.content ?? [];
-      const preview = input
-        .map((part) =>
-          part.type === "text"
-            ? part.text
-            : part.name || part.path || readableType(part.type),
-        )
-        .join(" ");
+      const preview = ccxBoot.catalogLabel(
+        input.map(part => part.type === "text" ? part.text : part.name || part.path || readableType(part.type)).join(" "),
+      );
       return {
         key: `${owner}/${item.id}`,
         version: preview,
