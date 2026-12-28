@@ -118,7 +118,7 @@ pub(crate) async fn load_transcript_preview(
                     page.data
                         .iter()
                         .take(remaining_items)
-                        .map(|entry| &entry.item.payload),
+                        .map(|item| &item.payload),
                     cwd,
                     inline_visualization_context.as_ref(),
                 );

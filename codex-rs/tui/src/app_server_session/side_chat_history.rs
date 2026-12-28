@@ -369,41 +369,38 @@ impl AppServerSession {
             let mut params = thread_items_page_params(id, /*turn_id*/ None, cursor, limit);
             params.sort_direction = Some(order);
             let page = self.preview_items_page(params).await?;
-            if let Some(prompt) = page
-                .data
-                .iter()
-                .find_map(|entry| match &entry.item.payload {
-                    ThreadItemPayload::UserMessage { content, .. } => match order {
-                        SortDirection::Asc => side_chat_prompt_preview(content).map(String::from),
-                        SortDirection::Desc => {
-                            if crate::chatwidget::realtime_delegation_input(content).is_some() {
-                                return None;
-                            }
-                            let mut prompt =
-                                ChatWidget::user_message_display_from_inputs(content).message;
-                            if prompt.trim().is_empty() {
-                                prompt =
-                                    content
-                                        .iter()
-                                        .find_map(|input| match input {
-                                            UserInput::Image { .. }
-                                            | UserInput::LocalImage { .. } => Some("[Image]"),
-                                            UserInput::Audio { .. }
-                                            | UserInput::LocalAudio { .. } => Some("[Audio]"),
-                                            _ => None,
-                                        })?
-                                        .to_owned();
-                            }
-                            Some(
-                                crate::history_cell::sanitize_user_text(prompt.into())
-                                    .split_whitespace()
-                                    .join(" "),
-                            )
+            if let Some(prompt) = page.data.iter().find_map(|item| match &item.payload {
+                ThreadItemPayload::UserMessage { content, .. } => match order {
+                    SortDirection::Asc => side_chat_prompt_preview(content).map(String::from),
+                    SortDirection::Desc => {
+                        if crate::chatwidget::realtime_delegation_input(content).is_some() {
+                            return None;
                         }
-                    },
-                    _ => None,
-                })
-            {
+                        let mut prompt =
+                            ChatWidget::user_message_display_from_inputs(content).message;
+                        if prompt.trim().is_empty() {
+                            prompt = content
+                                .iter()
+                                .find_map(|input| match input {
+                                    UserInput::Image { .. } | UserInput::LocalImage { .. } => {
+                                        Some("[Image]")
+                                    }
+                                    UserInput::Audio { .. } | UserInput::LocalAudio { .. } => {
+                                        Some("[Audio]")
+                                    }
+                                    _ => None,
+                                })?
+                                .to_owned();
+                        }
+                        Some(
+                            crate::history_cell::sanitize_user_text(prompt.into())
+                                .split_whitespace()
+                                .join(" "),
+                        )
+                    }
+                },
+                _ => None,
+            }) {
                 return Ok(prompt);
             }
             let Some(next) = page.next_cursor else {
