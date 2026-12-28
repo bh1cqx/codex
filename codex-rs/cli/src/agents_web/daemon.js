@@ -10970,7 +10970,7 @@ export function createAgentClient({
     if (cursor === false) return null;
     const full = await read("thread/turns/list", {
       threadId, cursor, limit: count, sortDirection: "desc",
-      ...conversationPage({ itemsView: "full" }, activeSideStorage, false),
+      ...conversationPage({ itemsView: "full" }, activeSideStorage),
     });
     if (!current() || full.data.length !== count ||
         full.data.some((turn, offset) => turn.id !== page.data[index + offset].id)) return null;
@@ -11402,7 +11402,7 @@ export function createAgentClient({
     const page = await request("thread/turns/list", {
       threadId,
       sortDirection: "asc",
-      ...conversationPage({ itemsView: "full" }, activeSideStorage, false),
+      ...conversationPage({ itemsView: "full" }, activeSideStorage),
       limit: 1,
     });
     current();
@@ -11509,7 +11509,7 @@ export function createAgentClient({
       cursor: turnCursor,
       limit: 1,
       ...(userItem && { webUserSearchItem: userItem }),
-      ...conversationPage({ itemsView: "full" }, activeSideStorage, false),
+      ...conversationPage({ itemsView: "full" }, activeSideStorage),
       sortDirection: "desc",
     });
     if (!current() || page.data[0]?.id !== turnId) return false;
