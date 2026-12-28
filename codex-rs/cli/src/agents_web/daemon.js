@@ -2597,6 +2597,16 @@ export function createAgentClient({
     return read.promise;
   }
 
+  function refreshQueueUnless(threadId, current, observed) {
+    if (observed(state.queued)) return;
+    // A change notification may already be reading the acknowledged write.
+    if (queueRead?.current()) {
+      void queueRead.promise.then(rows => {
+        if (current() && !observed(rows)) void refreshQueue(threadId);
+      });
+    } else void refreshQueue(threadId);
+  }
+
   function reportQueue(threadId, rows) {
     // A missing queue entry may already be in the history being restored.
     if (drainQueueVisit?.restoring) drainQueueVisit.restoring.snapshot = rows;
@@ -2731,7 +2741,9 @@ export function createAgentClient({
               "Codex could not confirm the edit. Check this session’s queue before trying again.",
             );
           onConfirmed();
-          await refreshQueue(threadId);
+          const replaced = rows => rows?.some(row => row.id === item.id && Array.isArray(row.input) &&
+            !sameCatalogData(row.input, input));
+          refreshQueueUnless(threadId, current, replaced);
         }
       },
     };
@@ -13491,13 +13503,7 @@ export function createAgentClient({
         const confirmed = result?.queuedSubmission;
         const present = rows => confirmed?.id && confirmed.clientUserMessageId === key &&
           rows?.some(row => row.id === confirmed.id && row.clientUserMessageId === key);
-        if (!present(state.queued)) {
-          const current = sessionVisit(threadId);
-          const reading = queueRead?.current() && queueRead.promise;
-          // A change notification can start reading the committed row before the add reply arrives.
-          if (reading) void reading.then(rows => { if (current() && !present(rows)) refreshQueue(threadId); });
-          else void refreshQueue(threadId);
-        }
+        refreshQueueUnless(threadId, sessionVisit(threadId), present);
       }
       return result;
     } catch (error) {
