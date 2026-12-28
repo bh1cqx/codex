@@ -8088,6 +8088,47 @@ test("a queue edit compares attachment values across snapshots without serializi
   assert.equal(edits.length, 1);
 });
 
+test("a confirmed queue edit finishes before the queue reload and rechecks unchanged input", async t => {
+  const { client, peer } = await fixture(t, (p, q) => {
+    if (q.method === "initialize") p.respond(q, { userAgent: "codex/0.181.0" });
+    else if (q.method === "thread/resume")
+      p.respond(q, { thread: row(q.params.threadId, 1, { canAcceptDirectInput: true }), initialTurnsPage: page() });
+    else if (q.method !== "thread/queue/list" && q.method !== "web/queue/edit") return;
+    return true;
+  });
+  const list = () => peer.messages.filter(q => q.method === "thread/queue/list");
+  const edits = () => peer.messages.filter(q => q.method === "web/queue/edit");
+  const entry = text => ({ id: "queued", input: [{ type: "text", text, text_elements: [] }] });
+  await client.openThread("a");
+  await until(() => list().length === 1);
+  peer.respond(list()[0], page([entry("First")]));
+  await until(() => client.state.queued.length === 1);
+  for (const [before, after, refreshed] of [["First", "Second", "Second"], ["Second", "Final", "Second"]]) {
+    const reads = list().length;
+    const edit = client.editQueued("a", client.state.queued[0]);
+    assert.deepEqual(edit.original, [before]);
+    const confirmed = t.mock.fn();
+    let done = false;
+    const saving = edit.save([after], confirmed).then(() => { done = true; });
+    peer.notify("thread/queue/changed", { threadId: "a" });
+    await until(() => list().length === reads + 1);
+    peer.respond(edits().at(-1), { updated: true });
+    await setImmediate();
+    assert.equal(confirmed.mock.callCount(), 1);
+    assert.equal(done, true);
+    peer.respond(list().at(-1), page([entry(refreshed)]));
+    await setImmediate();
+    if (refreshed === before) {
+      assert.equal(list().length, reads + 2);
+      peer.respond(list().at(-1), page([entry(after)]));
+    } else {
+      assert.equal(list().length, reads + 1);
+    }
+    await saving;
+    await until(() => client.state.queued[0].input[0].text === after);
+  }
+});
+
 test("an invalidated queue read recovers from a missing reply and ignores its late page", async t => {
   const reads = [];
   let hold = false;
