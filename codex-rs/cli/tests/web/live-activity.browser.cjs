@@ -266,10 +266,24 @@ async function run(browser, mobile) {
     await expectRow("a", false, false);
     await row("b").locator("summary").press("Enter");
     await expectRow("b", false, true);
+    const hiddenOutput = row("b").locator(".command-output");
+    const beforeHidden = await hiddenOutput.textContent();
     notify("item/commandExecution/outputDelta", {
       itemId: "b",
       delta: "Another line.\n",
     });
+    await group.locator(".activity-latest").getByText(/Another line/).waitFor();
+    assert.equal(await hiddenOutput.textContent(), beforeHidden);
+    await row("b").locator("summary").press("Enter");
+    await output.getByText(/Another line/).waitFor();
+    await group.locator(":scope > summary").press("Enter");
+    await expectGroup(false, true);
+    outputDelta("b", "While group is closed.\n");
+    await group.locator(".activity-latest").getByText(/While group is closed/).waitFor();
+    assert.equal(await hiddenOutput.textContent(), beforeHidden + "Another line.\n");
+    await group.locator(":scope > summary").press("Enter");
+    await output.getByText(/While group is closed/).waitFor();
+    await row("b").locator("summary").press("Enter");
     await expectRow("b", false, true);
     const third = {
       type: "dynamicToolCall",

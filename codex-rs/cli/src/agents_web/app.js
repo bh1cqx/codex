@@ -13632,7 +13632,7 @@ function patchCommandOutput(node, old, item) {
   )
     return false;
   const text = item.aggregatedOutput ?? "";
-  if (node.children.length > 1) updateCommandOutput(node, text);
+  if (node.children.length > 1 && !node.closest("details:not([open])")) updateCommandOutput(node, text);
   else node.latestCommandText = text;
   return true;
 }
@@ -13681,18 +13681,7 @@ $("messages").addEventListener("click", (event) => {
   const box = summary.parentElement,
     key = box.dataset.disclosureKey;
   if (box.matches(".activity-group")) {
-    const commands = box.querySelectorAll(openCommands);
-    if (box.open) commands.forEach(rememberCommandOutput);
-    else
-      requestAnimationFrame(() => {
-        if (!box.open) return;
-        for (const command of commands)
-          if (
-            command.open &&
-            (command.hasAttribute("data-live") || command.outputPosition !== undefined)
-          )
-            restoreCommandOutput(command);
-      });
+    if (box.open) box.querySelectorAll(openCommands).forEach(rememberCommandOutput);
   } else if (box.open && box.dataset.itemType === "commandExecution") {
     rememberCommandOutput(box);
   }
@@ -13713,6 +13702,14 @@ function newActivityGroup() {
     el("span", "activity-latest"),
   );
   box.append(summary, el("div", "activity-items"));
+  box.ontoggle = () => {
+    if (!box.open) return;
+    for (const command of box.querySelectorAll(openCommands)) {
+      if (command.latestCommandText !== undefined) command.ensureBody();
+      else if (command.hasAttribute("data-live") || command.outputPosition !== undefined)
+        restoreCommandOutput(command);
+    }
+  };
   return box;
 }
 
