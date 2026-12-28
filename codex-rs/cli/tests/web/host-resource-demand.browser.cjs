@@ -2,7 +2,7 @@ const assert = require("node:assert/strict");
 const { chromium, webkit } = require("playwright");
 const { fixture, origin } = require("./row-actions.browser.cjs");
 
-async function verify(browser, legacy = false) {
+async function verify(browser, legacy = false, warm = false) {
   const page = await browser.newPage({ viewport: { width: 1360, height: 850 } });
   try {
     const session = "00000000-0000-4000-8000-000000000052";
@@ -87,8 +87,29 @@ async function verify(browser, legacy = false) {
     await header.waitFor();
     await page.waitForFunction((count) => document.getElementById("host-resources").title.endsWith((count + 1) + "%"), before);
     assert.equal(await page.evaluate(() => window.resourceGridBuilds), 0);
+    await header.dispatchEvent("pointermove", { pointerType: "touch" });
+    assert.equal(await page.locator('link[rel="modulepreload"][href*="resource-details"]').count(), 0);
     assert.equal(detailsReads, 0);
-    await header.press("Enter");
+    if (warm) {
+      const failed = page.waitForEvent("requestfailed", {
+        predicate: req => new URL(req.url()).pathname.endsWith("/resource-details.js"),
+      });
+      await header.hover();
+      await failed;
+      assert(await dialog.isHidden());
+      assert.equal(await page.evaluate(() => window.resourceGridBuilds), 0);
+      await header.press("Enter");
+    } else if (legacy) {
+      const pending = page.waitForRequest(req => new URL(req.url()).pathname.endsWith("/resource-details.js"));
+      await page.keyboard.press("Tab");
+      await header.focus();
+      await pending;
+      assert(await dialog.isHidden());
+      assert.equal(await page.evaluate(() => window.resourceGridBuilds), 0);
+      await page.keyboard.press("Enter");
+    } else {
+      await header.evaluate(button => button.click());
+    }
     if (legacy) {
       await dialog.getByText("Loading host resources…", { exact: true }).waitFor();
       await page.setViewportSize({ width: 1360, height: 850 });
@@ -101,9 +122,11 @@ async function verify(browser, legacy = false) {
       await expectPollingStopped();
       return;
     }
-    await dialog.getByText("Could not load host resources.", { exact: false }).waitFor();
-    await dialog.getByRole("button", { name: "Close" }).click();
-    await header.click();
+    if (!warm) {
+      await dialog.getByText("Could not load host resources.", { exact: false }).waitFor();
+      await dialog.getByRole("button", { name: "Close" }).click();
+      await header.click();
+    }
     await dialog.getByText("Loading host resources…", { exact: true }).waitFor();
     await page.keyboard.press("Escape");
     await dialog.waitFor({ state: "hidden" });
@@ -126,6 +149,6 @@ async function verify(browser, legacy = false) {
 
 (async () => {
   const browser = await (process.argv.includes("--webkit") ? webkit : chromium).launch();
-  try { await verify(browser); await verify(browser, true); }
+  try { await verify(browser); await verify(browser, true); await verify(browser, false, true); }
   finally { await browser.close(); }
 })().catch((error) => { console.error(error); process.exitCode = 1; });

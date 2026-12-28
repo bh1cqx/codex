@@ -3906,6 +3906,21 @@ export function installResourceMonitor(button, showDetails, processDemandChanged
     }
     details?.update(samples, interval, mounts);
   }
+  function warmDetails(event) {
+    if (!visible || event.pointerType === "touch" ||
+        (event.type === "focus" && !button.matches(":focus-visible"))) return;
+    button.removeEventListener("pointermove", warmDetails);
+    button.removeEventListener("focus", warmDetails);
+    if (details || legacy || retries) return;
+    const link = document.createElement("link");
+    link.rel = "modulepreload";
+    link.href = import.meta.resolve("./resource-details.js");
+    // A failed preload can leave a rejected entry in the browser's module map.
+    link.onerror = () => { if (!retries) retries = 1; };
+    document.head.append(link);
+  }
+  button.addEventListener("pointermove", warmDetails);
+  button.addEventListener("focus", warmDetails);
   button.onclick = async () => {
     if (!visible || document.querySelector("dialog[open]")) return;
     if (details) return details.open(showDetails);
