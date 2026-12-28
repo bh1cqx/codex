@@ -229,6 +229,7 @@ $("notice").querySelector('[aria-label="Dismiss notice"]').onclick = () => {
 
 const { params: launchParams, view, sessionWindow, singleThreadId, sessionIdPattern } = ccxBoot.route();
 const token = ccxBoot.launchToken();
+const clearOpeningCatalog = ccxBoot.handshake?.clearCatalog ?? (() => ccxBoot.openingCatalogRows?.clear());
 let hostDirectoryPicker, directoryPickerLoading, directoryPickerRetries = 0;
 function loadDirectoryPicker() {
   if (!directoryPickerLoading) {
@@ -486,7 +487,7 @@ const client = createAgentClient({
     return "";
   },
   beforeDisconnect(current) {
-    ccxBoot.openingCatalogRows?.clear();
+    clearOpeningCatalog();
     filePreviewConnected = false;
     filePreview?.disconnect();
     decisionInbox?.clearDrafts();
@@ -611,7 +612,7 @@ const client = createAgentClient({
     )
       $("dialog").close();
     if (catalogOwner !== undefined && catalogOwner !== next.catalogAccount) {
-      ccxBoot.openingCatalogRows?.clear();
+      clearOpeningCatalog();
       clearTimeout(firstSidebarTimer);
       firstSidebarTimer = undefined;
       closeCatalogPreview(false);
@@ -9052,7 +9053,9 @@ function renderCatalog(calendarChanged = false) {
   }
   const grouping = catalogGrouping;
   if (query || grouping !== "recent" || filter !== "all" || catalogColor || catalogDirectory || state.selectedId)
-    ccxBoot.openingCatalogRows?.clear();
+    clearOpeningCatalog();
+  if (ccxBoot.handshake?.showingCatalog && state.catalogStatus === "loading" &&
+      threads.length < ccxBoot.openingCatalogRows.size) return;
   $("session-list").toggleAttribute("data-default-page", grouping === "recent" && filter === "all" &&
     !query && !catalogColor && !catalogDirectory && client.catalogPageLimit === THREAD_PAGE);
   const byCreation = creationOrder(grouping) !== null;
@@ -9623,7 +9626,9 @@ function renderCatalog(calendarChanged = false) {
     preferred, match, agentStates, ringingOwners, bellActions, waitingAgents,
     changed() { visibilityChanged = true; },
   });
-  const structureChanged = reconcile(list, catalogEntries(tree, grouping, folds, exactId, preferred));
+  const entries = catalogEntries(tree, grouping, folds, exactId, preferred);
+  ccxBoot.claimCatalog?.(list, entries);
+  const structureChanged = reconcile(list, entries);
   ccxBoot.restoreCatalogFocus(state.catalogStatus === "ready");
   if (bellActions?.length) catalogAgentTree.updateBellLabels(bellActions, compactSessionDirectory);
   const earliestTime = earliest === undefined ? null : list.querySelector(".decision-time[data-earliest]");
@@ -9675,7 +9680,7 @@ function renderCatalog(calendarChanged = false) {
   syncPinReorder();
   if (focusedId) {
     const getControl = () =>
-      catalogFocusTarget(list, previous.keys(), focusedId, control);
+      catalogFocusTarget(list, previous?.keys() ?? [], focusedId, control);
     const updated = $(`session-entry-${focusedId}`);
     const target = getControl();
     if (!updated && !threads.length && state.catalogStatus !== "ready" &&
@@ -24197,11 +24202,14 @@ function render() {
     focusDraftEnd();
   }
 }
-ccxBoot.handleCatalogPress?.(id => {
-  if (state?.connection !== "connected" || state.selectedId || !client.catalogSessionById(id) ||
-      catalogOwner !== state.catalogAccount || draftScope.pending || accountResetting) return;
+ccxBoot.handleCatalogPress?.((id, opening) => {
+  if (!state || state.selectedId || draftScope.pending || accountResetting) return;
+  if (opening) return openThread(id, true, null, null, true);
+  if (state.connection !== "connected" || catalogOwner !== state.catalogAccount) return;
   const row = $(`session-entry-${id}`)?.querySelector(".session-row");
-  if (row?.getClientRects().length && !row.disabled && !row.closest("[inert]")) row.click();
+  if (!row?.getClientRects().length || row.disabled || row.closest("[inert]")) return;
+  if (client.catalogSessionById(id)) row.click();
+  else if (state.catalogStatus === "loading") openThread(id, true, null, null, true);
 });
 if (sessionWindow && !fileWindow && !singleThreadId) {
   $("connection-label").textContent = "Disconnected";
