@@ -94,7 +94,8 @@ fn write_pages(out: &Path, assets: &Path, urls: &BTreeMap<String, String>) -> io
     for (path, url) in urls.iter().filter(|(path, _)| path.ends_with(".js")) {
         // An open tab can request a lazy module after a gateway restart.
         let target = match path.as_str() {
-            "/directory-picker.js"
+            "/decision-inbox.js"
+            | "/directory-picker.js"
             | "/file-preview.js"
             | "/patch-view.js"
             | "/session-finder.js"

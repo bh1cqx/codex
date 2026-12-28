@@ -90,7 +90,6 @@ import {
   elicitationForm,
   feedbackCard,
   isAsyncQuestionOnly,
-  installDecisionInbox,
   isQuestionOutput,
   parseQuestionReply,
   observedRows,
@@ -4819,15 +4818,14 @@ function canReviewDecision(thread) {
     catalogOwner === state.catalogAccount && thread.canAcceptDirectInput !== false &&
     client.hasCatalogMembership(thread.id) && ["input", "approval"].includes(catalogStatus(thread)[0]);
 }
+function pendingCatalogDecision(thread, question) {
+  return canReviewDecision(thread) && (!question || client.catalogPendingQuestionKeys(thread).some(
+    item => item.id === question.id && item.turn === question.turn && item.title === question.title
+  ));
+}
 function reviewCatalogDecision(id, question, trigger) {
   const thread = previewMember(id);
-  if (!canReviewDecision(thread) || (question && !client.catalogPendingQuestionKeys(thread).some(
-    item => item.id === question.id && item.turn === question.turn && item.title === question.title
-  ))) return;
-  client.stopDecisionCheck();
-  globalDecisionInbox = false;
-  getDecisionInbox().open(null, "", thread, question, trigger);
-  syncDecisionChecks();
+  if (pendingCatalogDecision(thread, question)) showDecisionInbox(false, "", thread, question, trigger);
 }
 function syncPreviewQuestions(thread) {
   const titles = thread ? [...pendingSessionQuestions(thread, state)] : [];
@@ -5625,7 +5623,7 @@ window.addEventListener("popstate", () => {
   reconnectFilter = null;
   if (catalogPreview && filter === "drafts") closeCatalogPreview(false);
   pendingLinkedTab?.finish();
-  decisionInbox?.close(false);
+  dismissDecisionInbox();
   $("dialog").close();
   rowMenu.dismissPending(false);
   const params = new URLSearchParams(location.search);
@@ -9047,7 +9045,7 @@ function renderCatalog(calendarChanged = false) {
     collapsedCatalogGroups.clear();
     collapsedFilteredGroups.clear();
     sessionSelection.clear();
-    decisionInbox?.close(false);
+    dismissDecisionInbox();
   }
   checkFilterOwner();
   if (filter !== "drafts") {
@@ -12125,9 +12123,28 @@ function requestCard(request, allowed, draft) {
     },
   );
 }
-let decisionInbox;
-function getDecisionInbox() {
-  return (decisionInbox ??= installDecisionInbox({
+let decisionInbox, inboxLoading, inboxVisit, inboxRetries = 0;
+function loadDecisionInbox() {
+  if (inboxLoading) return inboxLoading;
+  const module = inboxRetries
+    ? import(`/decision-inbox.js?retry=${inboxRetries}`)
+    : import("./decision-inbox.js");
+  inboxLoading = module.catch(error => {
+    // An older gateway still includes the inbox in its questions module.
+    return import("/questions.js?panel=decisions")
+      .then(exports => {
+        if (!exports.installDecisionInbox) throw error;
+        return exports;
+      });
+  }).catch(error => {
+    inboxLoading = null;
+    inboxRetries++;
+    throw error;
+  });
+  return inboxLoading;
+}
+function createDecisionInbox(installDecisionInbox) {
+  return installDecisionInbox({
     getState: () => state,
     isCompositionKey,
     catalogStatus,
@@ -12149,7 +12166,7 @@ function getDecisionInbox() {
       if (state?.mainId !== id || state?.selectedId !== (side || id))
         void client.openThread(id, side).catch(reportRouteError);
     },
-  }));
+  });
 }
 const catalogDecisionCheck = $("catalog-decision-check");
 const unreadSearch = $("catalog-unread-search");
@@ -12195,11 +12212,48 @@ let decisionCheckOrigin;
 let decisionQuery;
 let globalDecisionInbox = false;
 function openDecisionInbox(global, query) {
-  if (sessionWindow) return;
-  client.stopDecisionCheck();
-  globalDecisionInbox = global;
-  getDecisionInbox().open(global ? undefined : matchesCatalogScope, query);
-  syncDecisionChecks();
+  if (!sessionWindow) showDecisionInbox(global, query);
+}
+function dismissDecisionInbox() {
+  if (decisionInbox) decisionInbox.close(false);
+  else if (inboxVisit) $("decision-inbox").close();
+}
+function showDecisionInbox(global, query, thread, question, trigger = document.activeElement) {
+  const panel = $("decision-inbox"), close = $("inbox-close"), panels = panel.querySelector(".inbox-panels");
+  if (panel.open) return;
+  const open = () => {
+    client.stopDecisionCheck();
+    globalDecisionInbox = global;
+    decisionInbox.open(thread ? null : global ? undefined : matchesCatalogScope, query, thread, question, trigger);
+    syncDecisionChecks();
+  };
+  if (decisionInbox) return open();
+  const visit = inboxVisit = {}, account = state.catalogAccount, selected = state.selectedId, route = location.href;
+  const current = () => panel.open && account === state.catalogAccount && selected === state.selectedId &&
+    route === location.href && !accountResetting && !draftScope.pending;
+  panels.hidden = true;
+  $("inbox-count").textContent = "Loading…";
+  close.onclick = () => panel.close();
+  panel.showModal();
+  close.focus();
+  function finish() {
+    if (inboxVisit !== visit) return false;
+    inboxVisit = null;
+    const valid = current();
+    if (panel.open) panel.close();
+    panels.hidden = false;
+    $("inbox-count").textContent = "";
+    return valid;
+  }
+  loadDecisionInbox().then(({ installDecisionInbox }) => {
+    if (!finish()) return;
+    if (thread) {
+      thread = previewMember(thread.id);
+      if (!pendingCatalogDecision(thread, question)) return;
+    }
+    decisionInbox = createDecisionInbox(installDecisionInbox);
+    open();
+  }, error => { if (finish()) showError(error); });
 }
 function syncDecisionChecks() {
   const inbox = $("decision-inbox");

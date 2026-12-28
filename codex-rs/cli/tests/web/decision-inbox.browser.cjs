@@ -9,7 +9,7 @@ async function supersededQuestions(browser) {
     await fixture([])(page);
     await page.goto(origin + "/");
     const result = await page.evaluate(async () => {
-      const { installDecisionInbox } = await import("/questions.js");
+      const { installDecisionInbox } = await import("/decision-inbox.js");
       const user = { type: "userMessage", id: "prompt", content: [{ type: "text", text: "Continue" }] };
       const question = { type: "agentMessage", id: "ask", questions: [{ title: "Which report?" }] };
       let earlierReads = 0;
@@ -37,6 +37,41 @@ async function supersededQuestions(browser) {
     });
     assert.deepEqual(result, { skipped: true, canCheck: true, exhausted: true, text: "Which report?" });
   } finally {
+    await page.close();
+  }
+}
+
+async function lazyInbox(browser) {
+  const page = await browser.newPage();
+  const requests = [], first = Promise.withResolvers();
+  try {
+    const host = sample();
+    await host.setup(page);
+    await page.route("**/decision-inbox.js*", async route => {
+      requests.push(new URL(route.request().url()).search);
+      if (requests.length === 1) {
+        await first.promise;
+        return route.fulfill({ status: 503, body: "" });
+      }
+      return route.fallback();
+    });
+    await page.goto(origin + "/#token=sample");
+    await page.locator(".session-row").first().waitFor();
+    await page.locator("[data-filter=attention]").click();
+    assert.deepEqual(requests, []);
+    const trigger = page.getByRole("button", { name: "Decision inbox", exact: true });
+    await trigger.click();
+    await page.locator("#inbox-count").filter({ hasText: "Loading…" }).waitFor();
+    await require("playwright/test").expect.poll(() => requests.length).toBe(1);
+    await page.locator("#inbox-close").click();
+    first.resolve();
+    await page.waitForFunction(() => !document.querySelector(".inbox-panels").hidden);
+    assert.equal(await page.locator("#decision-inbox").isVisible(), false);
+    await trigger.click();
+    await page.locator("#inbox-query").waitFor();
+    assert.deepEqual(requests, ["", "?retry=1"]);
+  } finally {
+    first.resolve();
     await page.close();
   }
 }
@@ -817,6 +852,7 @@ async function check(browser, width) {
         executablePath: process.env.CHROMIUM_EXECUTABLE_PATH,
       });
   try {
+    await lazyInbox(b);
     await supersededQuestions(b);
     for (const w of [1280, 320]) {
       await check(b, w);
