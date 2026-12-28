@@ -37,7 +37,21 @@ const ccxBoot = (() => {
     ...(route ? [startupProtocol, `codex-route.${route}`] : []),
   ]);
 
+  function readReceipt(value) {
+    const position = value?.firstUnread;
+    if (
+      typeof value?.revision === "string" &&
+      value.revision &&
+      (position === null ||
+        position?.type === "threadStart" ||
+        (position?.type === "turn" &&
+          typeof position.turnId === "string" &&
+          position.turnId))
+    )
+      return value;
+  }
   const handshake = {
+    readReceipt,
     id: "web-boot-init",
     openingId: "web-boot-opening",
     resumeId: "web-boot-resume",
@@ -45,9 +59,12 @@ const ccxBoot = (() => {
     linkedTurn(threadId) {
       return threadId === direct && sameVisit() ? linkedTurn : null;
     },
-    catalogNotice(method) {
-      return method.startsWith("account/") ||
-        (method.startsWith("thread/") && method !== "thread/readState/changed") || method.startsWith("turn/");
+    catalogNotice({ method, id, params }) {
+      if (typeof method !== "string") return method != null;
+      if (method === "thread/readState/changed" && id === undefined &&
+          typeof params?.threadId === "string" && sessionIdPattern.test(params.threadId) && readReceipt(params.readState))
+        return false;
+      return method.startsWith("account/") || method.startsWith("thread/") || method.startsWith("turn/");
     },
     params: {
       clientInfo: { name: "codex_agents_web", version: "1" },
@@ -382,7 +399,7 @@ const ccxBoot = (() => {
     frames.push(msg);
     // Refresh account, membership and order from the live connection after an intervening change.
     if (catalog) {
-      if (handshake.catalogNotice(msg.method ?? "")) {
+      if (handshake.catalogNotice(msg)) {
         clearRowPress();
         hideCatalog();
         if (!direct) clearPreview();
