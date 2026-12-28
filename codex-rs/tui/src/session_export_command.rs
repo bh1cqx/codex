@@ -12,6 +12,7 @@ use crate::named_session_lookup::read_saved_session;
 use crate::session_archive_commands::SessionArchiveCommandOptions;
 use crate::session_archive_commands::SessionCommand;
 use crate::session_archive_commands::start_app_server_for_session_command;
+use crate::session_list_command::compact_method_unavailable;
 use crate::session_turn_command::TurnPagePrefix;
 use codex_app_server_client::TypedRequestError;
 use codex_app_server_protocol::ClientRequest;
@@ -25,6 +26,8 @@ use codex_app_server_protocol::ThreadItemsListPage;
 use codex_app_server_protocol::ThreadStatus;
 use codex_app_server_protocol::ThreadTurnsListPage;
 use codex_app_server_protocol::ThreadTurnsListParams;
+use codex_app_server_protocol::ThreadTurnsLocateParams;
+use codex_app_server_protocol::ThreadTurnsLocateResponse;
 use codex_app_server_protocol::Turn;
 use codex_app_server_protocol::TurnItemsView;
 use codex_app_server_protocol::TurnStatus;
@@ -197,6 +200,43 @@ async fn paged_turns(
         _ if target.is_some() => 1,
         _ => usize::MAX,
     };
+    // This build exposes one visible turn per ID across paginated fork segments.
+    if same_build
+        && !legacy
+        && let Some(target) = target.filter(|id| !id.trim().is_empty())
+    {
+        let request = ClientRequest::ThreadTurnsLocate {
+            request_id: app_server.next_request_id(),
+            params: ThreadTurnsLocateParams {
+                thread_id: id.to_string(),
+                turn_id: target.to_owned(),
+            },
+        };
+        match app_server
+            .request_handle()
+            .request_typed::<ThreadTurnsLocateResponse>(request)
+            .await
+        {
+            Ok(location) => {
+                let turns = if let Some(cursor) = location.turn_cursor {
+                    ensure!(!cursor.is_empty(), "Invalid saved history cursor.");
+                    turn_at_cursor(app_server, id, mode, &cursor, target, &initial)
+                        .await?
+                        .0
+                } else {
+                    Vec::new()
+                };
+                ensure!(
+                    history_boundary(app_server, id, mode).await? == initial,
+                    "Saved turns changed during export. Try again."
+                );
+                ensure!(!turns.is_empty(), "No saved turn matches that ID.");
+                return Ok(turns);
+            }
+            Err(error) if compact_method_unavailable(&error) => {}
+            Err(error) => return Err(error).wrap_err("Could not locate the saved turn."),
+        }
+    }
     let mut turns = Vec::new();
     let selected = if let Some(target) = target {
         Some(find_turn_cursor(app_server, id, mode, target, &initial).await?)
@@ -374,6 +414,9 @@ async fn turn_at_cursor(
             && selected.started_at == anchor.started_at
             && selected.status == anchor.status
             && selected.completed_at == anchor.completed_at
+            && anchor
+                .duration_ms
+                .is_none_or(|ms| selected.duration_ms == Some(ms))
             && selected.client_turn_id == anchor.client_turn_id
             && selected.root_turn_id == anchor.root_turn_id
             && (independent || turns.last().map(|t| &t.id) == boundary.data.first().map(|t| &t.id)),
@@ -706,4 +749,96 @@ async fn history_boundary(
             TurnErrorProjection::Omit,
         )
         .await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::app_server_session::ThreadParamsMode;
+    use codex_app_server_client::AppServerClient;
+    use codex_app_server_client::CloudClient;
+    use codex_app_server_client::CloudOperation;
+    use serde_json::json;
+
+    #[tokio::test]
+    async fn located_export_checks_the_turn_anchor_and_revision() -> Result<()> {
+        let id = ThreadId::new();
+        for (cursor, returned_id, backwards, revision, succeeds) in [
+            (Some("selected"), "chosen", "selected", "current", true),
+            (None, "", "", "", false),
+            (Some("old"), "other", "old", "current", false),
+            (Some("old"), "chosen", "different", "current", false),
+            (Some("old"), "chosen", "old", "changed", false),
+        ] {
+            let (client, mut requests, _events) = CloudClient::channel(1);
+            let mut server = AppServerSession::new(
+                crate::backend_id::BackendId::new(),
+                AppServerClient::Cloud(client),
+                ThreadParamsMode::Remote,
+            );
+            let worker = tokio::spawn(async move {
+                let mut locates = 0;
+                while let Some(request) = requests.recv().await {
+                    let CloudOperation::Request(rpc) = request.operation else {
+                        panic!("expected request")
+                    };
+                    let reply = match *rpc {
+                        ClientRequest::ThreadTurnsLocate { params, .. } => {
+                            assert_eq!(
+                                (params.thread_id, params.turn_id),
+                                (id.to_string(), "chosen".to_owned())
+                            );
+                            locates += 1;
+                            json!({"turnCursor":cursor})
+                        }
+                        ClientRequest::ThreadTurnsList { params, .. } => {
+                            assert_eq!(params.limit, Some(1));
+                            if params.cursor.is_none() {
+                                json!({"data":[{"id":"latest","status":"completed"}],"nextCursor":"untouched",
+                                    "itemsRevision":"current","hasReviewHistory":false})
+                            } else {
+                                assert_eq!(params.cursor.as_deref(), cursor);
+                                json!({"data":[{"id":returned_id,"status":"completed","items":[],"itemsView":"notLoaded"}],
+                                    "backwardsCursor":backwards,"itemsRevision":revision})
+                            }
+                        }
+                        ClientRequest::ThreadItemsList { params, .. } => {
+                            assert!(succeeds);
+                            assert_eq!(params.turn_id.as_deref(), Some("chosen"));
+                            json!({"data":[]})
+                        }
+                        _ => panic!("unexpected export request"),
+                    };
+                    request.response.send(Ok(Ok(reply))).unwrap();
+                }
+                assert_eq!(locates, 1);
+            });
+            let result = paged_turns(
+                &mut server,
+                id,
+                true,
+                ThreadHistoryMode::Paginated,
+                SavedTranscriptSelection::Turn("chosen"),
+            )
+            .await;
+            if succeeds {
+                let turns = result?;
+                assert_eq!(turns.len(), 1);
+                assert_eq!(turns[0].id, "chosen");
+            } else {
+                let error = result.unwrap_err().to_string();
+                assert!(
+                    error.contains(if cursor.is_none() {
+                        "No saved turn"
+                    } else {
+                        "changed during export"
+                    }),
+                    "{error}"
+                );
+            }
+            drop(server);
+            worker.await?;
+        }
+        Ok(())
+    }
 }
