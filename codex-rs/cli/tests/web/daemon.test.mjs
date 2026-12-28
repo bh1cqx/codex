@@ -18448,3 +18448,13 @@ test("explicit elements take priority over another equal label and ignore unrela
   const formatted = field("From @notes", [{ byteRange: { start: 4, end: 11 }, placeholder: "example" }]);
   assert.deepEqual(recalledPluginPrompt([formatted, plugin("notes", notePath)]).bindings, []);
 });
+
+test("recall maps shared and unsorted byte boundaries and ignores offsets inside a code point", () => {
+  const text = "🌲 @notes and @notes";
+  const first = span(text, "@notes"), second = span(text, "@notes", 1);
+  const inside = { byteRange: { start: 1, end: first.byteRange.end }, placeholder: "@notes" };
+  const literal = { ...first, placeholder: "literal" };
+  const saved = recalledPluginPrompt([field(text, [second, inside, literal, second]), plugin("notes", notePath)]);
+  const start = text.lastIndexOf("@notes");
+  assert.deepEqual(saved.bindings, [{ start, end: start + 6, name: "notes", path: notePath }]);
+});

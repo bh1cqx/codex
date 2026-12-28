@@ -314,6 +314,7 @@ export function installSessionFinder({
   let excerptSource;
   let messageReturn, messageHistory, messagePageError, messageTurn, ownerVisit;
   let recallSelection, openedFromSearchAction, searchDirectory, searchBranch;
+  const recalledPrompts = new WeakMap();
   let historyAvailability;
   let outlineRecent, outlineEarlier, outlineUnread, outlineReturn, outlineScan;
   let countingOutcomes;
@@ -2835,7 +2836,12 @@ export function installSessionFinder({
             parseQuestionReply(item)
           )
             continue;
-          const { text, bindings } = recalledPluginPrompt(item.content);
+          let prompt = recalledPrompts.get(item);
+          if (!prompt) {
+            prompt = recalledPluginPrompt(item.content);
+            recalledPrompts.set(item, prompt);
+          }
+          const { text, bindings } = prompt;
           if (!text.trim()) continue;
           const hit = loadedMessageMatch(text, filter);
           if (filter && !hit) continue;
