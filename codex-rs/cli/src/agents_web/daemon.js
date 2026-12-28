@@ -1884,6 +1884,7 @@ export function createAgentClient({
   const archivedSides = new Set();
   const sideArchives = new Map();
   const recentSideChecks = new Map();
+  const verifiedSideUntil = new WeakMap();
   const recentSideById = new Map();
   let recentSideRequest, recentSidesUnsupported = false;
   const recentActiveHints = new Set();
@@ -8401,6 +8402,8 @@ export function createAgentClient({
             ];
           }
           nextSides = updateRecentSides(nextSides, parent, chats);
+          const first = nextSides.get(parent)?.[0];
+          if (first && received.has(first.id)) verifiedSideUntil.set(first, next);
         }
         publishRecentSides(nextSides);
       })
@@ -8500,13 +8503,13 @@ export function createAgentClient({
     state.mainThread = null;
   }
 
-  function scheduleSideAvailability() {
+  function scheduleSideAvailability(until = Date.now() + SIDE_AVAILABILITY_REFRESH_MS) {
     clearTimeout(sideCheckTimer);
-    nextSideCheck = Date.now() + SIDE_AVAILABILITY_REFRESH_MS;
+    nextSideCheck = until;
     sideCheckTimer = setTimeout(() => {
       nextSideCheck = 0;
       if (!globalThis.document?.hidden) changed();
-    }, SIDE_AVAILABILITY_REFRESH_MS);
+    }, Math.max(0, until - Date.now()));
   }
 
   function checkSideAvailability({ roster = false, force = false } = {}) {
@@ -8527,6 +8530,16 @@ export function createAgentClient({
     refreshRecentSides(true);
     if (roster) {
       listSideChats().catch(() => {});
+      return;
+    }
+    const recent = state.recentSideChats.get(parent)?.[0];
+    const until = verifiedSideUntil.get(recent);
+    if (!force && until > Date.now() && !recentSideRequest?.ids.has(parent)) {
+      scheduleSideAvailability(until);
+      if (state.availableSideId !== recent.id) {
+        state.availableSideId = recent.id;
+        changed();
+      }
       return;
     }
     scheduleSideAvailability();
