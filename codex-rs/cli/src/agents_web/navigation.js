@@ -500,6 +500,7 @@ export function installSessionDivider({ getState, save, onError }) {
     const width = Math.round(catalog.getBoundingClientRect().width);
     drag = {
       ...bounds(),
+      containerWidth: workspace.clientWidth,
       pointerId: event.pointerId,
       startX: event.clientX,
       startWidth: width,
@@ -550,12 +551,9 @@ export function installSessionDivider({ getState, save, onError }) {
       if (clamped !== width) void commit(clamped);
     }
   });
-  let lastContainerWidth;
   const observer = new ResizeObserver(() => {
-    const width = workspace.clientWidth;
-    if (drag && width !== lastContainerWidth) finish(false);
-    lastContainerWidth = width;
-    sync();
+    if (drag && workspace.clientWidth !== drag.containerWidth) finish(false);
+    if (drag || workspace.classList.contains("reading")) sync();
   });
   observer.observe(workspace);
   observer.observe(catalog);
