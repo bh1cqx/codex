@@ -24,6 +24,7 @@ enum QueueResponse {
     Success,
     List {
         changed: bool,
+        json: bool,
     },
     SameIdDifferentInput,
     ResumeRejected,
@@ -92,7 +93,7 @@ where
     let result = match response {
         QueueResponse::List { .. } => json!({
             "id": request["id"], "result": {"nextCursor": "next", "data": [
-                {"id":"first", "clientUserMessageId":"one", "input":[
+                {"id":"first", "clientUserMessageId":"one", "responsesapiClientMetadata":{"key":"value"}, "input":[
                     {"type":"text","text":"Check\nnotes."},
                     {"type":"image","url":"data:image/png;base64,cGl4ZWw="}
                 ]}
@@ -130,7 +131,7 @@ where
     websocket
         .send(Message::Text(result.to_string().into()))
         .await?;
-    if let QueueResponse::List { changed } = response {
+    if let QueueResponse::List { changed, json } = response {
         let mut first_page = result["result"].clone();
         let second_page = json!({"nextCursor": null, "data": [
             {"id":"second", "clientUserMessageId":"two", "input":[
@@ -138,7 +139,8 @@ where
             ]}
         ]});
         if changed {
-            first_page["data"][0]["id"] = "replacement".into();
+            let field = if json { "clientUserMessageId" } else { "id" };
+            first_page["data"][0][field] = "replacement".into();
         }
         for (cursor, page) in [
             (json!("next"), &second_page),
@@ -201,8 +203,14 @@ async fn queue_submits_message_to_remote_app_server() -> Result<()> {
 
 #[tokio::test]
 async fn queue_lists_pending_inputs_in_order() -> Result<()> {
-    let (output, _) =
-        run_remote_queue_command(QueueResponse::List { changed: false }, None).await?;
+    let (output, _) = run_remote_queue_command(
+        QueueResponse::List {
+            changed: false,
+            json: false,
+        },
+        None,
+    )
+    .await?;
     assert!(
         output.status.success(),
         "{}",
@@ -216,11 +224,51 @@ async fn queue_lists_pending_inputs_in_order() -> Result<()> {
 }
 
 #[tokio::test]
+async fn queue_json_preserves_ids_and_typed_input_in_order() -> Result<()> {
+    let (output, _) = run_remote_queue_command(
+        QueueResponse::List {
+            changed: false,
+            json: true,
+        },
+        None,
+    )
+    .await?;
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let rows: Value = serde_json::from_slice(&output.stdout)?;
+    assert_eq!(
+        rows,
+        json!([
+            {"id":"first", "clientUserMessageId":"one", "input":[
+                {"type":"text","text":"Check\nnotes.","text_elements":[]},
+                {"type":"image","url":"data:image/png;base64,cGl4ZWw=","detail":null}
+            ]},
+            {"id":"second", "clientUserMessageId":"two", "input":[
+                {"type":"text","text":"\u{1b}[31mFollow up.\u{1b}[0m","text_elements":[]}
+            ]}
+        ])
+    );
+    Ok(())
+}
+
+#[tokio::test]
 async fn queue_rejects_a_changed_multipage_listing_before_writing() -> Result<()> {
-    let (output, _) = run_remote_queue_command(QueueResponse::List { changed: true }, None).await?;
-    assert!(!output.status.success());
-    assert!(output.stdout.is_empty());
-    assert!(String::from_utf8(output.stderr)?.contains("The queue changed while listing"));
+    for json in [false, true] {
+        let (output, _) = run_remote_queue_command(
+            QueueResponse::List {
+                changed: true,
+                json,
+            },
+            None,
+        )
+        .await?;
+        assert!(!output.status.success());
+        assert!(output.stdout.is_empty());
+        assert!(String::from_utf8(output.stderr)?.contains("The queue changed while listing"));
+    }
     Ok(())
 }
 
@@ -337,6 +385,7 @@ async fn run_remote_queue_command(
     let resume = matches!(response, QueueResponse::ResumeRejected);
     let explicit_id = matches!(response, QueueResponse::SameIdDifferentInput);
     let list = matches!(response, QueueResponse::List { .. });
+    let json = matches!(response, QueueResponse::List { json: true, .. });
     let server_home = codex_home.path().to_path_buf();
     let server = tokio::spawn(async move {
         let (stream, _) = listener.accept().await?;
@@ -371,7 +420,7 @@ async fn run_remote_queue_command(
         command.args(["--client-message-id", "sample-retry"]);
     }
     if list {
-        command.arg("--list");
+        command.arg("--list").args(json.then_some("--json"));
     } else if let Some(text) = stdin {
         let file = codex_home.path().join("message.txt");
         std::fs::write(&file, text)?;
