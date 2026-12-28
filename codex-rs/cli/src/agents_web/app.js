@@ -23666,13 +23666,14 @@ function renderQueue() {
     list,
     queued.map((item, index) => {
       const input = item.input ?? item.content ?? [];
-      const preview = ccxBoot.catalogLabel(
-        input.map(part => part.type === "text" ? part.text : part.name || part.path || readableType(part.type)).join(" "),
-      );
+      const message = input.map(part =>
+        part.type === "text" ? part.text : part.name || part.path || readableType(part.type),
+      ).join(" ");
       return {
         key: `${owner}/${item.id}`,
-        version: preview,
+        version: message,
         build() {
+          const preview = ccxBoot.catalogLabel(message);
           const row = el("li");
           row.dataset.owner = owner;
           row.dataset.queueId = item.id;
