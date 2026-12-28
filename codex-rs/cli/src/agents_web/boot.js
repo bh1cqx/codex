@@ -59,6 +59,13 @@ const ccxBoot = (() => {
     linkedTurn(threadId) {
       return threadId === direct && sameVisit() ? linkedTurn : null;
     },
+    catalogStatusNotice({ method, id, params }) {
+      if (method !== "thread/status/changed" || id !== undefined ||
+          typeof params?.threadId !== "string" || !sessionIdPattern.test(params.threadId)) return false;
+      const status = params.status;
+      return ["notLoaded", "idle", "systemError"].includes(status?.type) ||
+        (status?.type === "active" && Array.isArray(status.activeFlags));
+    },
     catalogNotice({ method, id, params }) {
       if (typeof method !== "string") return method != null;
       if (method === "thread/readState/changed" && id === undefined &&
@@ -88,7 +95,7 @@ const ccxBoot = (() => {
     clearCatalog,
     takeFrames(peer) {
       if (peer !== pending) return;
-      const saved = frames && { frames, opening, catalog, resume, locating, sideLink };
+      const saved = frames && { frames, opening, catalog: recheckCatalog ? null : catalog, resume, locating, sideLink };
       if (catalog && openingCatalogRows?.size && sameVisit()) {
         catalogPeer = peer;
         syncOpeningSelection?.();
@@ -284,7 +291,7 @@ const ccxBoot = (() => {
     }
     return head.slice(0, end).trimEnd() + "…";
   }
-  let openingCatalogRows, catalogPeer;
+  let openingCatalogRows, catalogPeer, recheckCatalog = false;
   function clearCatalog() {
     if (catalogPeer) hideCatalog();
     else openingCatalogRows?.clear();
@@ -455,7 +462,10 @@ const ccxBoot = (() => {
     frames.push(msg);
     // Refresh account, membership and order from the live connection after an intervening change.
     if (catalog) {
-      if (handshake.catalogNotice(msg)) {
+      if (handshake.catalogStatusNotice(msg)) {
+        // A status change can move a row. Keep the opening list usable until its replacement arrives.
+        recheckCatalog = true;
+      } else if (handshake.catalogNotice(msg)) {
         clearRowPress();
         hideCatalog();
         if (!direct) clearPreview();

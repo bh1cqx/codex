@@ -13,6 +13,8 @@ async function verify(browser, mode) {
   let finishPage, checkedOpens = 0;
   const touch = mode === "touch handoff";
   const receipts = mode === "read receipts";
+  const liveStatus = mode === "live status";
+  const newlyRecent = "00000000-0000-4000-8000-000000000004";
   const invalidReceipt = mode === "malformed receipt" || mode === "receipt request";
   const unread = { revision: "unread", firstUnread: { type: "threadStart" } };
   const read = { revision: "read", firstUnread: null };
@@ -112,7 +114,9 @@ async function verify(browser, mode) {
           reply({ ...empty, readStates: {}, data: [{ ...row(1, true), id: "00000000-0000-4000-8000-000000000003" }] });
           return true;
         }
-        const data = key === "pins" ? generation ? [] : [row(1, true)] : [row(0)];
+        const recent = row(0);
+        if (liveStatus && !String(id).startsWith("web-boot-catalog-")) recent.id = newlyRecent;
+        const data = key === "pins" ? generation ? [] : [row(1, true)] : [recent];
         if (receipts && id === "web-boot-catalog-0")
           peer.send(JSON.stringify({ method: "thread/readState/changed", params: { threadId: ids[1], readState: unread } }));
         result = { ...empty, data, readStates: receipts ? { [ids[0]]: unread, [ids[1]]: read } : {} };
@@ -148,6 +152,13 @@ async function verify(browser, mode) {
     const openingLine = checkExcerpt && await early.last().locator(".opening-excerpt .user").elementHandle();
     assert.equal(await firstButton.locator(".row-title").innerText(), "Pinned");
     const openingButton = mode === "focus" && await firstButton.elementHandle();
+    if (liveStatus) {
+      await firstButton.focus();
+      peer.send(JSON.stringify({ method: "thread/status/changed",
+        params: { threadId: newlyRecent, status: { type: "active", activeFlags: [] } } }));
+      peer.send(JSON.stringify({ method: "thread/status/changed",
+        params: { threadId: newlyRecent, status: { type: "idle" } } }));
+    }
     if (receipts) {
       await firstButton.focus();
       peer.send(JSON.stringify({ method: "thread/readState/changed", params: { threadId: ids[0], readState: read } }));
@@ -389,8 +400,9 @@ async function verify(browser, mode) {
     await rows.getByText(accountChange ? "New account" : "Pinned", { exact: true }).waitFor();
     if (mode === "focus") assert.equal(await page.evaluate(() => window.recentPageParses), 1);
     assert.deepEqual(await rows.evaluateAll(nodes => nodes.map(n => n.dataset.threadId)),
-      accountChange ? [ids[0]] : [ids[1], ids[0]]);
-    assert.equal(fresh.size, accountChange || invalidReceipt ? 4 : 0);
+      accountChange ? [ids[0]] : [ids[1], liveStatus ? newlyRecent : ids[0]]);
+    assert.equal(fresh.size, accountChange || invalidReceipt || liveStatus ? 4 : 0);
+    if (liveStatus) await expect(rows.first()).toBeFocused();
     if (receipts) {
       await expect(rows.first()).toBeFocused();
       await expect(rows.first().locator(".unread-dot")).toHaveCount(1);
@@ -811,7 +823,7 @@ async function verifyStreamedCatalog(browser) {
       for (const principal of [true, false]) await verifyReorderedSelection(browser, principal, boot);
     for (const filtered of [false, true]) await verifyReload(browser, filtered);
     for (const move of [false, true]) await verifyReconnectFocus(browser, move);
-    for (const mode of ["delayed selection", "delayed selection account", "delayed click", "delayed enter", "delayed unavailable", "delayed account", "delayed filter", "delayed navigation", "partial space", "partial press", "press handoff", "space handoff", "space wheel", "focus", "read receipts", "malformed receipt", "receipt request", "account", "activate", "combined", "slow module", "unavailable", "legacy", "back before opening", "logout before opening", "long", "fallback"]) await verify(browser, mode);
+    for (const mode of ["delayed selection", "delayed selection account", "delayed click", "delayed enter", "delayed unavailable", "delayed account", "delayed filter", "delayed navigation", "partial space", "partial press", "press handoff", "space handoff", "space wheel", "focus", "read receipts", "live status", "malformed receipt", "receipt request", "account", "activate", "combined", "slow module", "unavailable", "legacy", "back before opening", "logout before opening", "long", "fallback"]) await verify(browser, mode);
     await verify(browser, "middle click");
     if (browser.browserType().name() === "chromium") await verify(browser, "touch handoff");
     await verify(browser, "failed excerpt");
