@@ -214,7 +214,8 @@ pub(crate) async fn run(
             .collect(query, limit, options)
             .await
             .map_err(|err| anyhow::anyhow!("{err:#}"))?;
-        write_rows(std::io::stdout().lock(), &rows, list.output.json, list.sort)
+        let out = std::io::BufWriter::new(stdout.lock());
+        write_rows(out, &rows, list.output.json, list.sort)
     };
     match result {
         Err(error) if error.kind() == std::io::ErrorKind::BrokenPipe => Ok(()),
