@@ -585,6 +585,22 @@ pub(super) async fn checkpoint(
     }
 }
 
+fn matching_build(initialized: &Value) -> bool {
+    BuildInfo::get()
+        .git_commit()
+        .is_some_and(|commit| initialized["buildCommit"].as_str() == Some(commit.as_str()))
+}
+
+async fn saved_workspace(peer: &mut super::DaemonRpc, parent: ThreadId) -> anyhow::Result<bool> {
+    let saved = peer
+        .call(
+            "thread/savedMembership",
+            json!({"threadId":parent,"includeSideWorkspace":true}),
+        )
+        .await?;
+    Ok(saved["visible"] == true && saved["sideWorkspaceEnabled"] == true)
+}
+
 async fn supports_attached(
     peer: &mut super::DaemonRpc,
     parent: ThreadId,
@@ -610,15 +626,7 @@ async fn supports_attached(
                 }) =>
             {
                 // Another daemon can own this saved parent. Its workspace still needs a scoped feature check.
-                let saved = peer
-                    .call(
-                        "thread/savedMembership",
-                        json!({
-                            "threadId":parent,"includeSideWorkspace":true,
-                        }),
-                    )
-                    .await?;
-                break saved["visible"] == true && saved["sideWorkspaceEnabled"] == true;
+                break saved_workspace(peer, parent).await?;
             }
             Err(e)
                 if e.downcast_ref::<DaemonError>()
@@ -646,10 +654,7 @@ async fn supports_attached(
         return Ok(false);
     }
     // A matching daemon implements the attachment filter without a compatibility probe.
-    if BuildInfo::get()
-        .git_commit()
-        .is_some_and(|commit| initialized["buildCommit"].as_str() == Some(commit.as_str()))
-    {
+    if matching_build(initialized) {
         return Ok(true);
     }
     let result=peer.call("thread/list",json!({"attachedToThreadId":parent,"parentThreadId":parent,"limit":1,"currentAccountOnly":true})).await;
@@ -954,10 +959,20 @@ pub(super) async fn linked_side(
 ) -> anyhow::Result<Value> {
     let (mut peer, initialized) =
         DaemonRpc::initialized(socket, "codex_agents_web_catalog", true).await?;
-    if !catalog_membership::has_main(&mut peer, parent).await? {
+    let Some(listed) = catalog_membership::main_row(&mut peer, parent).await? else {
         return Ok(Value::Null);
-    }
-    let parent_thread = if for_open {
+    };
+    let parent_thread = if !for_open {
+        None
+    } else if listed["status"]["type"] == "notLoaded" && matching_build(&initialized) {
+        if listed["historyMode"] != "paginated"
+            || listed["threadSource"] == SOURCE
+            || !saved_workspace(&mut peer, parent).await?
+        {
+            return Ok(Value::Null);
+        }
+        Some(listed)
+    } else {
         let mut read = peer
             .call(
                 "thread/read",
@@ -973,8 +988,6 @@ pub(super) async fn linked_side(
             return Ok(Value::Null);
         }
         Some(read["thread"].take())
-    } else {
-        None
     };
     let Some((row, saved_at)) =
         saved_side(&mut peer, home, parent, child, SavedSideQuery::Link).await?

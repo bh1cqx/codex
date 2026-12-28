@@ -276,15 +276,19 @@ async fn linked_side_reads_a_saved_boundary_only_after_confirming_the_parent() -
     let socket = root.path().join("lookup.sock");
     let listener = tokio::net::UnixListener::bind(&socket)?;
     let daemon = tokio::spawn(async move {
-        for (visible, for_open, enabled, loaded) in [
-            (false, false, true, true),
-            (true, false, true, true),
-            (true, true, true, true),
-            (true, true, false, true),
-            (true, true, true, false),
-            (true, true, false, false),
-            (false, true, true, false),
+        let ours = BuildInfo::get().git_commit();
+        for (visible, for_open, enabled, loaded, stamp) in [
+            (false, false, true, true, None),
+            (true, false, true, true, None),
+            (true, true, true, true, None),
+            (true, true, false, true, None),
+            (true, true, true, false, None),
+            (true, true, false, false, None),
+            (false, true, true, false, None),
+            (true, true, true, false, ours.as_deref()),
+            (true, true, false, false, ours.as_deref()),
         ] {
+            let saved_parent = stamp.is_some() && !loaded;
             let (stream, _) = listener.accept().await?;
             let mut peer = tokio_tungstenite::accept_async(stream).await?;
             let mut child_reads = 0;
@@ -296,13 +300,13 @@ async fn linked_side_reads_a_saved_boundary_only_after_confirming_the_parent() -
                 let q: Value = serde_json::from_str(&frame.into_text()?)?;
                 let params = &q["params"];
                 let response = match q["method"].as_str() {
-                    Some("initialize") => json!({"userAgent":"codex/0.174.0"}),
+                    Some("initialize") => json!({"userAgent":"codex/0.174.0","buildCommit":stamp}),
                     Some("initialized") => continue,
-                    Some("thread/read") if for_open => {
+                    Some("thread/read") if for_open && !saved_parent => {
                         assert_eq!(params, &json!({"threadId":parent,"includeTurns":false}));
                         json!({"thread":{"id":parent,"ephemeral":false,"historyMode":"paginated"}})
                     }
-                    Some("experimentalFeature/list") if for_open && !loaded => {
+                    Some("experimentalFeature/list") if for_open && !loaded && !saved_parent => {
                         peer.send(DaemonMessage::text(
                             json!({"id":q["id"],"error":{
                                 "code":-32600,"message":format!("thread not found: {parent}")
@@ -312,7 +316,7 @@ async fn linked_side_reads_a_saved_boundary_only_after_confirming_the_parent() -
                         .await?;
                         continue;
                     }
-                    Some("experimentalFeature/list") if for_open => {
+                    Some("experimentalFeature/list") if for_open && loaded => {
                         json!({"data":[{"name":"tui_workspace","enabled":enabled}]})
                     }
                     Some("thread/savedMembership") if for_open && !loaded => {
@@ -323,7 +327,7 @@ async fn linked_side_reads_a_saved_boundary_only_after_confirming_the_parent() -
                         json!({"visible":visible,"sideWorkspaceEnabled":enabled})
                     }
                     Some("thread/list") if params.get("parentThreadId").is_some() => {
-                        assert!(enabled && for_open);
+                        assert!(enabled && for_open && !saved_parent);
                         peer.send(DaemonMessage::text(json!({"id":q["id"],"error":{"code":-32600,"message":INVALID_RELATION}}).to_string())).await?;
                         continue;
                     }
@@ -335,7 +339,7 @@ async fn linked_side_reads_a_saved_boundary_only_after_confirming_the_parent() -
                         let rows = if params["attachedToThreadId"].is_null() {
                             assert_eq!(params["includedThreadIds"], json!([parent]));
                             if visible {
-                                json!([{ "id":parent,"ephemeral":false,"attachedToThreadId":null }])
+                                json!([{ "id":parent,"ephemeral":false,"attachedToThreadId":null,"status":{"type":if loaded {"idle"} else {"notLoaded"}},"historyMode":"paginated" }])
                             } else {
                                 json!([])
                             }
@@ -375,7 +379,7 @@ async fn linked_side_reads_a_saved_boundary_only_after_confirming_the_parent() -
         linked_side(&socket, root.path(), parent, child, true).await?,
         Value::Null
     );
-    for allowed in [true, false, false] {
+    for allowed in [true, false, false, true, false] {
         let result = linked_side(&socket, root.path(), parent, child, true).await?;
         assert_eq!(result["id"] == child.to_string(), allowed);
     }

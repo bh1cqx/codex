@@ -534,17 +534,21 @@ fn is_main(row: &Value) -> bool {
 }
 
 pub(super) async fn has_main(peer: &mut DaemonRpc, id: ThreadId) -> anyhow::Result<bool> {
+    Ok(main_row(peer, id).await?.is_some())
+}
+
+pub(super) async fn main_row(peer: &mut DaemonRpc, id: ThreadId) -> anyhow::Result<Option<Value>> {
     anyhow::ensure!(
         peer.account_lookup == AccountLookup::Indexed,
         "Indexed lookup is unavailable"
     );
     for sources in [NAMED_SOURCES, &[]] {
-        let page = indexed_page(peer, &[id], sources, true).await?;
+        let mut page = indexed_page(peer, &[id], sources, true).await?;
         if let Some(row) = indexed_row(&page, id)? {
-            return Ok(is_main(row));
+            return Ok(is_main(row).then(|| page["data"][0].take()));
         }
     }
-    Ok(false)
+    Ok(None)
 }
 
 pub(super) fn indexed_row(page: &Value, id: ThreadId) -> anyhow::Result<Option<&Value>> {
