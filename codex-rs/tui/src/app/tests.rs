@@ -3902,7 +3902,11 @@ async fn reopen_saved_side_chat(during: DuringOpen) -> Result<()> {
         "{frame}"
     );
     let saved = server
-        .list_saved_side_chats(parent, app.config.codex_home.as_path())
+        .list_saved_side_chats(
+            parent,
+            app.config.codex_home.as_path(),
+            /*include_labels*/ true,
+        )
         .await?;
     assert_eq!(
         saved
@@ -3985,7 +3989,11 @@ async fn reopen_saved_side_chat(during: DuringOpen) -> Result<()> {
     }
     let saved = server
         .request_view()
-        .list_saved_side_chats(parent, app.config.codex_home.as_path())
+        .list_saved_side_chats(
+            parent,
+            app.config.codex_home.as_path(),
+            /*include_labels*/ true,
+        )
         .await?;
     for chats in [app.sidebar().unwrap().chat_tabs().choices, saved.as_slice()] {
         assert_eq!(
