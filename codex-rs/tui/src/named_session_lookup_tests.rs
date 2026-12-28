@@ -554,6 +554,38 @@ async fn saved_label_retries_only_the_older_source_group() -> color_eyre::Result
 }
 
 #[tokio::test]
+async fn named_session_rejects_nonadvancing_catalog_pages() -> color_eyre::Result<()> {
+    let home = TempDir::new()?;
+    for cursors in [vec![""], vec!["first", "next", "first"]] {
+        let (client, mut requests, _events) = CloudClient::channel(1);
+        let mut server = AppServerSession::new(
+            crate::backend_id::BackendId::new(),
+            AppServerClient::Cloud(client),
+            ThreadParamsMode::Remote,
+        );
+        let replies = tokio::spawn(async move {
+            for cursor in cursors {
+                let command = requests.recv().await.expect("catalog request");
+                let CloudOperation::Request(rpc) = command.operation else {
+                    panic!("expected thread/list")
+                };
+                assert!(matches!(*rpc, ClientRequest::ThreadList { .. }));
+                command
+                    .response
+                    .send(Ok(Ok(json!({"data": [], "nextCursor": cursor}))))
+                    .unwrap();
+            }
+        });
+        let err = super::read_saved_session(&mut server, home.path(), "missing name")
+            .await
+            .expect_err("invalid cursor must stop lookup");
+        assert!(err.to_string().contains("repeated or empty session cursor"));
+        replies.await?;
+    }
+    Ok(())
+}
+
+#[tokio::test]
 async fn verifies_name_uniqueness_across_server_pages() -> color_eyre::Result<()> {
     let temp_dir = TempDir::new()?;
     let config = build_config(&temp_dir).await?;
