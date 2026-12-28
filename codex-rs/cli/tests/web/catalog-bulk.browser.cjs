@@ -91,6 +91,7 @@ function host(catalogIds = ids, loaded = []) {
       notify("thread/archived", { threadId: id });
     },
     reconnect(nextOwner = owner, accountPrincipal = true) {
+      offline = false;
       owner = nextOwner;
       principal = accountPrincipal;
       for (const peer of peers) peer.close();
@@ -520,11 +521,12 @@ async function reconnectSelection(browser, mobile) {
     await expectSelection(page, [b, d]);
     await page.locator("#clear-session-selection").click();
     const offline = api.holdOwnerCheck();
-    api.reconnect("b".repeat(64));
+    api.disconnect();
     await page.locator('#connection[data-state="disconnected"]').waitFor();
     await page.locator("#select-sessions").click();
     await row(page, a).click();
     await row(page, c).click();
+    api.reconnect("b".repeat(64));
     await offline.started;
     assert.equal(await actions.getAttribute("aria-disabled"), "true");
     await actions.press("Enter");
