@@ -43,14 +43,19 @@ impl Renderable for StatusHeader<'_> {
         };
         self.content.render(content_area, buf, focus);
         let surface = crate::style::status_header_style();
+        let mut previous_fg = None;
+        let mut style = surface;
         for position in header_area.positions() {
             let cell = &mut buf[position];
-            let preferred = match cell.fg {
-                Color::Reset => surface.fg.unwrap_or(Color::Reset),
-                foreground => foreground,
-            };
-            let foreground = crate::style::readable_color_on(preferred, surface.bg);
-            cell.set_style(surface.fg(foreground));
+            if previous_fg != Some(cell.fg) {
+                previous_fg = Some(cell.fg);
+                let preferred = match cell.fg {
+                    Color::Reset => surface.fg.unwrap_or(Color::Reset),
+                    foreground => foreground,
+                };
+                style = surface.fg(crate::style::readable_color_on(preferred, surface.bg));
+            }
+            cell.set_style(style);
         }
     }
 
