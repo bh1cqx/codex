@@ -532,7 +532,26 @@ async fn startup_resume_rejects_guardian_thread() -> color_eyre::Result<()> {
         Arc::new(EnvironmentManager::default_for_tests()),
     )
     .await?;
-    let error = session_resume::validate_resume_target(&mut app_server, thread_id)
+    let missing = ThreadId::new();
+    assert!(
+        session_resume::validate_resume_target(
+            &mut app_server,
+            missing,
+            /*require_metadata*/ false
+        )
+        .await?
+        .is_none()
+    );
+    assert!(
+        session_resume::validate_resume_target(
+            &mut app_server,
+            missing,
+            /*require_metadata*/ true
+        )
+        .await
+        .is_err()
+    );
+    let error = session_resume::validate_resume_target(&mut app_server, thread_id, false)
         .await
         .expect_err("Guardian resume should be rejected");
     insta::assert_snapshot!(error.to_string(), @"
