@@ -276,20 +276,21 @@ fn legacy_transcript_preview_falls_back_when_scan_budget_is_exhausted() {
 
 #[test]
 fn projected_preview_keeps_text_and_checks_attachment_identity() -> std::io::Result<()> {
-    let entry = |turn: &str| {
-        serde_json::from_value(serde_json::json!({
-            "turnId": turn,
-            "item": {
-                "type": "userMessage", "id": "prompt",
-                "content": [
-                    {"type":"text","text":"Describe this image"},
-                    {"type":"image","imageRef":{"turnId":"turn","itemId":"prompt","index":1}},
-                    {"type":"audio"}
-                ]
-            }
-        }))
+    let projected = |turn: &str| -> std::io::Result<_> {
+        let mut item = serde_json::json!({
+            "type": "userMessage", "id": "prompt",
+            "content": [
+                {"type":"text","text":"Describe this image"},
+                {"type":"image","imageRef":{"turnId":"turn","itemId":"prompt","index":1}},
+                {"type":"audio"}
+            ]
+        });
+        crate::project_saved_export_media(turn, &mut item).map_err(std::io::Error::other)?;
+        Ok(serde_json::from_value::<
+            codex_app_server_protocol::ThreadItem,
+        >(item)?)
     };
-    let item = preview_item(entry("turn")?, true)?;
+    let item = projected("turn")?;
     let mut lines = Vec::new();
     append_transcript_preview_lines(
         &mut lines,
@@ -304,7 +305,7 @@ fn projected_preview_keeps_text_and_checks_attachment_identity() -> std::io::Res
             "Describe this image"
         )]
     );
-    assert!(preview_item(entry("other")?, true).is_err());
+    assert!(projected("other").is_err());
     Ok(())
 }
 
