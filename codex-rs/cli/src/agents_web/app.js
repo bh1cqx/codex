@@ -18276,6 +18276,7 @@ function renderAttachments(images) {
             images.filter((entry) => entry !== image),
           );
           undoAttachment.focus({ preventScroll: true });
+          reconnectInputs.removed(["attachment", selected, image.id]);
         });
         remove.setAttribute("aria-label", `Remove ${image.name}`);
         row.append(remove);
@@ -18551,7 +18552,7 @@ function composerState() {
   const statusHint = $("composer-status");
   if (statusHint.textContent !== hint) statusHint.textContent = hint;
 }
-$("message").oninput = () => {
+$("message").oninput = (event) => {
   if (!sessionWindow && launchThread && launchThread === state.mainId && !catalogThreads?.length) {
     clearTimeout(firstSidebarTimer);
     firstSidebarTimer = setTimeout(() => {
@@ -18565,6 +18566,8 @@ $("message").oninput = () => {
   const sel = pluginEditSelection;
   pluginEditSelection = null;
   writeDraft(selected, messageBox.value, undefined, sel && sel.id === selected && sel.text === readDraft(selected) ? sel : undefined);
+  if (event.isTrusted && !event.isComposing && !messageBox.value)
+    reconnectInputs.removed(["draft", selected]);
   if (state) renderDraftActions();
 };
 $("message").onkeydown = (event) => {
@@ -19462,7 +19465,7 @@ function installReconnectInputs() {
     rows = $("reconnect-items"),
     status = $("reconnect-status");
   if (!dialog || !review)
-    return { connected() {}, restore() {}, visit() {}, capture() {} };
+    return { connected() {}, restore() {}, visit() {}, capture() {}, removed() {} };
   const home = review.parentNode;
   function setReviewVisible(visible) {
     review.hidden = !visible;
@@ -19746,6 +19749,12 @@ function installReconnectInputs() {
     window.dispatchEvent(new Event("codex:retry-reconnect"));
   };
   return {
+    removed(key) {
+      if (!scope || scope !== owner(state) || state.connection === "connected") return;
+      saved.delete(JSON.stringify(key));
+      if (held && !remaining().size)
+        window.dispatchEvent(new Event("codex:retry-reconnect"));
+    },
     connected(current) {
       if (scope && scope === owner(current) && !discarded && capturedOwner) {
         const answers = [...(saved?.values() ?? [])].filter(
