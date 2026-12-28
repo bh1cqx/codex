@@ -16623,6 +16623,33 @@ test("paginated turn links locate an older ID, validate hydration and remember u
   assert.equal(located, last);
 });
 
+test("a detached saved turn keeps large tool output available on demand", async (t) => {
+  const deferred = { type: "commandExecution", id: "cmd", completedAtMs: 12,
+    aggregatedOutput: null, webOutputDeferred: true };
+  const reads = [];
+  const { client } = await fixture(t, (peer, req) => {
+    if (req.method === "initialize") peer.respond(req, { userAgent: "test/0.178.0" });
+    else if (req.method === "thread/resume") peer.respond(req, {
+      thread: row("one"), initialTurnsPage: page([turn("latest")], "older"),
+    });
+    else if (req.method === "thread/turns/list") {
+      assert.equal(req.params.webToolOutput, true);
+      peer.respond(req, page([turn("old", [deferred])]));
+    } else if (req.method === "thread/items/read") {
+      reads.push(req.params);
+      peer.respond(req, { data: [{ turnId: "old", item: { ...deferred, aggregatedOutput: "Saved result" } }] });
+    } else return false;
+    return true;
+  }, { scheduleHistory() {} });
+  await client.openThread("one");
+  assert(await client.locateTurn("one", "old", "at-old"));
+  assert.equal(client.state.historyTurn.items[0].webOutputDeferred, true);
+  assert.deepEqual(reads, []);
+  await client.loadSavedToolOutputs("one", "old", client.state.historyTurn.items);
+  assert.equal(client.state.historyTurn.items[0].aggregatedOutput, "Saved result");
+  assert.deepEqual(reads, [{ threadId: "one", turnId: "old", itemIds: ["cmd"] }]);
+});
+
 test("historical search jumps validate the inclusive cursor, preserve the live suffix, and discard stale owners", async (t) => {
   const old = turn("old", [assistant("match", "old match")]),
     latest = turn("latest", [user("latest-u", "Latest")]);
