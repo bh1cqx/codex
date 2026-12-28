@@ -211,45 +211,72 @@ impl ThreadItemOutputDeferral {
     pub const MESSAGE_PREFIX_CHARS: usize = 256;
 
     pub fn defer_message_text(&self, item: &mut ThreadItemPayload) -> bool {
-        if !self.message_text {
-            return false;
+        if self.message_text
+            && let Some((text, end)) = Self::message_prefix(item)
+        {
+            text.truncate(end);
+            return true;
         }
-        let (text, prompt) = match item {
-            ThreadItemPayload::AgentMessage { text, .. } => (text, false),
-            ThreadItemPayload::UserMessage { content, .. } => {
-                let [
+        false
+    }
+
+    /// Stores a bounded preview only when it saves at least one SQLite page of message text.
+    pub fn message_preview_json(
+        item: &mut ThreadItemPayload,
+        original_len: usize,
+    ) -> serde_json::Result<Option<String>> {
+        const PAGE_BYTES: usize = 4096;
+        if original_len <= PAGE_BYTES {
+            return Ok(None);
+        }
+        let Some((text, end)) = Self::message_prefix(item) else {
+            return Ok(None);
+        };
+        if text.len() - end < PAGE_BYTES {
+            return Ok(None);
+        }
+        let prefix = text[..end].to_owned();
+        let original = std::mem::replace(text, prefix);
+        let preview = serde_json::to_string(&item);
+        *Self::plain_message_text(item)
+            .expect("same message shape")
+            .0 = original;
+        // Let long citations and structured questions use the full-item path.
+        preview.map(|json| (json.len() <= PAGE_BYTES).then_some(json))
+    }
+
+    fn plain_message_text(item: &mut ThreadItemPayload) -> Option<(&mut String, bool)> {
+        match item {
+            ThreadItemPayload::AgentMessage { text, .. } => Some((text, false)),
+            ThreadItemPayload::UserMessage { content, .. } => match content.as_mut_slice() {
+                [
                     UserInput::Text {
                         text,
                         text_elements,
                     },
-                ] = content.as_mut_slice()
-                else {
-                    return false;
-                };
-                if !text_elements.is_empty() {
-                    return false;
-                }
-                (text, true)
-            }
-            _ => return false,
-        };
+                ] if text_elements.is_empty() => Some((text, true)),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
+    fn message_prefix(item: &mut ThreadItemPayload) -> Option<(&mut String, usize)> {
+        let (text, prompt) = Self::plain_message_text(item)?;
         // The web projection needs one more character to distinguish a prefix from a complete message.
-        let Some((end, _)) = text.char_indices().nth(Self::MESSAGE_PREFIX_CHARS + 1) else {
-            return false;
-        };
+        let (end, _) = text.char_indices().nth(Self::MESSAGE_PREFIX_CHARS + 1)?;
         let prefix = &text[..end];
         if prompt {
             if Self::ends_question_reply(text)
                 || Self::ends_question_reply(prefix)
                 || !prefix.chars().any(Self::has_catalog_text)
             {
-                return false;
+                return None;
             }
         } else if prefix.contains(":codex-followup[") {
-            return false;
+            return None;
         }
-        text.truncate(end);
-        true
+        Some((text, end))
     }
 
     pub fn has_catalog_text(c: char) -> bool {

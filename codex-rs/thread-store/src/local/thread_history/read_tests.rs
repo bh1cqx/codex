@@ -3289,6 +3289,7 @@ fn item_lookup_params(thread_id: ThreadId, turn_id: &str, item_ids: &[&str]) -> 
 
 fn expected_item(turn_id: &str, item_id: &str, rollout_ordinal: u64) -> StoredThreadItem {
     StoredThreadItem {
+        message_text_deferred: false,
         turn_id: turn_id.to_string(),
         item_id: item_id.to_string(),
         updated_at_ordinal: rollout_ordinal,

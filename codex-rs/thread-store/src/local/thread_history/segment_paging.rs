@@ -523,6 +523,7 @@ pub(super) async fn page_item_rows(
     pool: &sqlx::SqlitePool,
     lineage: &mut LineageWalk<'_>,
     params: &ListItemsParams,
+    message_previews: bool,
 ) -> ThreadStoreResult<SegmentPage<StoredThreadItemRow>> {
     let (cursor, anchor_item_id) = match params.position.as_ref() {
         Some(ListItemsPosition::Cursor(cursor)) => (Some(cursor.as_str()), None),
@@ -616,16 +617,23 @@ pub(super) async fn page_item_rows(
         let segment = range.segment;
         let remaining = remaining_limit(params.page_size, rows.len())?;
         let mut query = QueryBuilder::<Sqlite>::new(
-            r#"
-SELECT turn_id, item_id, rollout_ordinal, updated_at_ordinal, created_at_ms, started_at_ms, completed_at_ms, item_json
-FROM thread_items"#,
+            "SELECT thread_items.turn_id, thread_items.item_id, rollout_ordinal, updated_at_ordinal, created_at_ms, started_at_ms, completed_at_ms, ",
         );
+        if message_previews {
+            query.push("preview_json IS NOT NULL AS message_text_deferred, COALESCE(preview_json, item_json) AS item_json");
+        } else {
+            query.push("item_json");
+        }
+        query.push(" FROM thread_items");
         if params.item_ids.is_some() {
             // Seek each requested ID instead of scanning the turn in rollout order.
             query.push(" INDEXED BY sqlite_autoindex_thread_items_1");
         } else if params.turn_id.is_some() && update_boundary.is_none() {
             // A thread-wide index can scan earlier turns when a turn's final page is underfilled.
             query.push(" INDEXED BY idx_thread_items_by_turn_page");
+        }
+        if message_previews {
+            query.push(" LEFT JOIN thread_message_previews USING (thread_id, turn_id, item_id)");
         }
         query
             .push(" WHERE thread_id = ")
@@ -666,7 +674,12 @@ FROM thread_items"#,
         CursorScope::ItemsByCreatedAtOrdinal,
         rows,
         params.page_size,
-        stored_thread_item_row,
+        |row| {
+            let deferred = message_previews && row.try_get::<bool, _>("message_text_deferred")?;
+            let mut item = stored_thread_item_row(row)?;
+            item.item.message_text_deferred = deferred;
+            Ok(item)
+        },
     )
 }
 

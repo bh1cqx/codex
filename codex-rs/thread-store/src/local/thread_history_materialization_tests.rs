@@ -938,6 +938,127 @@ WHERE thread_id = ?
 }
 
 #[tokio::test]
+async fn stored_message_previews_follow_writes_and_preserve_full_reads()
+-> Result<(), Box<dyn std::error::Error>> {
+    let home = TempDir::new()?;
+    let (store, thread_id) = readable_projection_store(home.path()).await;
+    let text = format!("a\0{}", "🧵".repeat(2200));
+    let mut item = agent_message("answer", MessagePhase::FinalAnswer);
+    let TurnItem::AgentMessage(message) = &mut item else {
+        unreachable!()
+    };
+    message.content = vec![AgentMessageContent::Text { text: text.clone() }];
+    store
+        .append_items(AppendThreadItemsParams {
+            thread_id,
+            items: vec![
+                turn_started("turn"),
+                completed_item(thread_id, "turn", item),
+                turn_completed("turn"),
+            ],
+        })
+        .await?;
+    let params = crate::ListItemsParams {
+        item_ids: None,
+        thread_id,
+        turn_id: Some("turn".into()),
+        include_archived: true,
+        position: None,
+        page_size: 16,
+        sort_direction: SortDirection::Desc,
+        sort_key: crate::ItemSortKey::CreatedAtOrdinal,
+        after_updated_at_ordinal: None,
+        before_updated_at_ordinal: None,
+    };
+    let read = async |source: &LocalThreadStore, id, previews: bool| {
+        let mut params = params.clone();
+        params.thread_id = id;
+        let page = source
+            .list_display_items(params, crate::ImageHydration::DeferDisplay, previews)
+            .await
+            .unwrap();
+        let [item]: [_; 1] = page.items.try_into().unwrap();
+        let ThreadItemPayload::AgentMessage { text, phase, .. } = item.payload else {
+            panic!("expected answer")
+        };
+        assert_eq!(phase, Some(MessagePhase::FinalAnswer));
+        (text, item.message_text_deferred)
+    };
+    assert_eq!(
+        read(&store, thread_id, true).await,
+        (text.chars().take(257).collect(), true)
+    );
+    assert_eq!(read(&store, thread_id, false).await, (text.clone(), false));
+    let child = ThreadId::default();
+    let history = prepare_paginated_fork(&store, thread_id, ForkBoundary::Latest)
+        .await
+        .history_base;
+    create_paginated_subagent_thread(&store, child, history, None, RolloutImageMode::Inline).await;
+    store
+        .persist_thread(child, PersistContext::Standard)
+        .await?;
+    assert_eq!(
+        read(&store, child, true).await,
+        (text.chars().take(257).collect(), true)
+    );
+    let pool = store.thread_history_db().await?;
+    let exists = "SELECT COUNT(*) FROM thread_message_previews WHERE thread_id=?";
+    let mut copied = pool.begin().await?;
+    sqlx::query("INSERT OR REPLACE INTO thread_items SELECT * FROM thread_items WHERE thread_id=?")
+        .bind(thread_id.to_string())
+        .execute(&mut *copied)
+        .await?;
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>(exists)
+            .bind(thread_id.to_string())
+            .fetch_one(&mut *copied)
+            .await?,
+        0
+    );
+    copied.rollback().await?;
+    let update = "UPDATE thread_items SET item_json = json_set(item_json, '$.text', ?) WHERE thread_id=? AND item_id='answer'";
+    let mut rollback = pool.begin().await?;
+    sqlx::query(update)
+        .bind("rolled back")
+        .bind(thread_id.to_string())
+        .execute(&mut *rollback)
+        .await?;
+    rollback.rollback().await?;
+    assert!(read(&store, thread_id, true).await.1);
+    sqlx::query(update)
+        .bind("older writer")
+        .bind(thread_id.to_string())
+        .execute(pool)
+        .await?;
+    assert_eq!(
+        read(&store, thread_id, true).await,
+        ("older writer".into(), false)
+    );
+    store.shutdown_thread(thread_id).await?;
+    damage_history_index(&store, "thread_message_previews").await;
+    let rebuilt = LocalThreadStore::new(store.config.clone(), store.state_db().await);
+    assert_eq!(
+        read(&rebuilt, thread_id, true).await,
+        (text.chars().take(257).collect(), true)
+    );
+    assert_eq!(read(&rebuilt, thread_id, false).await, (text, false));
+    let mut deleted = rebuilt.thread_history_db().await?.begin().await?;
+    sqlx::query("DELETE FROM thread_items WHERE thread_id=?")
+        .bind(thread_id.to_string())
+        .execute(&mut *deleted)
+        .await?;
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>(exists)
+            .bind(thread_id.to_string())
+            .fetch_one(&mut *deleted)
+            .await?,
+        0
+    );
+    deleted.rollback().await?;
+    Ok(())
+}
+
+#[tokio::test]
 async fn paginated_command_history_caps_aggregated_output() {
     let home = TempDir::new().expect("temp dir");
     let store = projection_store(home.path()).await;

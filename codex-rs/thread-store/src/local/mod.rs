@@ -754,8 +754,20 @@ impl LocalThreadStore {
         params: ListItemsParams,
         images: ImageHydration,
     ) -> ThreadStoreResult<ItemPage> {
-        self.with_history_recovery(|| thread_history::list_items(self, params.clone(), images))
-            .await
+        self.list_display_items(params, images, false).await
+    }
+
+    /// Optionally returns stored prefixes for paginated display reads.
+    pub async fn list_display_items(
+        &self,
+        params: ListItemsParams,
+        images: ImageHydration,
+        message_previews: bool,
+    ) -> ThreadStoreResult<ItemPage> {
+        self.with_history_recovery(|| {
+            thread_history::list_items(self, params.clone(), images, message_previews)
+        })
+        .await
     }
 
     /// Reads the independent realtime projection without starting a runtime.

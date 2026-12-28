@@ -4944,6 +4944,7 @@ impl ThreadRequestProcessor {
                     before_updated_at_ordinal: None,
                 },
                 images,
+                false,
             )
             .await
             .map_err(paginated_history_list_error)?;
@@ -5080,6 +5081,9 @@ impl ThreadRequestProcessor {
             self.thread_store.as_ref(),
             params,
             ImageHydration::for_display(defer_images),
+            defer_output
+                .as_ref()
+                .is_some_and(|options| options.message_text),
         )
         .await?;
         Ok(ThreadItemsListResponse {
@@ -5131,16 +5135,21 @@ impl ThreadRequestProcessor {
             after_updated_at_ordinal: None,
             before_updated_at_ordinal: None,
         };
-        Ok(Self::query_thread_items(store, params, images).await?.items)
+        Ok(Self::query_thread_items(store, params, images, false)
+            .await?
+            .items)
     }
 
     async fn list_items_with_images(
         store: &dyn ThreadStore,
         params: StoreListItemsParams,
         images: ImageHydration,
+        message_previews: bool,
     ) -> Result<codex_thread_store::ItemPage, ThreadStoreError> {
         if let Some(local) = store.as_any().downcast_ref::<LocalThreadStore>() {
-            local.list_items_with_images(params, images).await
+            local
+                .list_display_items(params, images, message_previews)
+                .await
         } else {
             store.list_items(params).await
         }
@@ -5150,6 +5159,7 @@ impl ThreadRequestProcessor {
         store: &dyn ThreadStore,
         params: StoreListItemsParams,
         images: ImageHydration,
+        message_previews: bool,
     ) -> Result<codex_thread_store::ItemPage, JSONRPCErrorError> {
         let operation = if params.item_ids.is_some() {
             "read"
@@ -5160,7 +5170,7 @@ impl ThreadRequestProcessor {
             params.position,
             Some(StoreListItemsPosition::ItemAnchor { .. })
         );
-        Self::list_items_with_images(store, params, images)
+        Self::list_items_with_images(store, params, images, message_previews)
             .await
             .map_err(|err| match err {
                 ThreadStoreError::InvalidRequest { message } if anchor => invalid_params(message),
@@ -8057,11 +8067,13 @@ fn stored_thread_items_to_entries(
     let mut entries = Vec::with_capacity(items.len());
     for mut stored_item in items {
         let turn_id = std::mem::take(&mut stored_item.turn_id);
+        let message_text_deferred = stored_item.message_text_deferred;
         let mut item = stored_thread_item_to_api_item(stored_item);
-        let output_deferred = defer_output.is_some_and(|options| {
-            options.defer_message_text(&mut item.payload)
-                || item.completed_at_ms.is_some() && options.defer_output(&mut item.payload)
-        });
+        let output_deferred = message_text_deferred
+            || defer_output.is_some_and(|options| {
+                options.defer_message_text(&mut item.payload)
+                    || item.completed_at_ms.is_some() && options.defer_output(&mut item.payload)
+            });
         entries.push(ThreadItemEntry {
             turn_id,
             output_deferred,

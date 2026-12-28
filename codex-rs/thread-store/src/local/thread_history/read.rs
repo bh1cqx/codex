@@ -426,6 +426,7 @@ pub(in crate::local) async fn list_items(
     store: &LocalThreadStore,
     mut params: ListItemsParams,
     images: ImageHydration,
+    message_previews: bool,
 ) -> ThreadStoreResult<ItemPage> {
     prepare_paginated_read(
         store,
@@ -455,7 +456,7 @@ pub(in crate::local) async fn list_items(
     let pool = store.thread_history_db().await?;
     let mut lineage =
         LineageWalk::for_history_page(store, params.thread_id).with_missing_history_replay();
-    let mut page = page_item_rows(pool, &mut lineage, &params).await?;
+    let mut page = page_item_rows(pool, &mut lineage, &params, message_previews).await?;
     hydrate_projected_payloads(
         store,
         &lineage.into_resolved_lineage(),
@@ -739,6 +740,7 @@ impl StoredSummaryItemColumns {
         Ok(Some((
             rollout_ordinal,
             StoredThreadItem {
+                message_text_deferred: false,
                 turn_id,
                 item_id,
                 updated_at_ordinal: stored_updated_at_ordinal(updated_at_ordinal)?,
@@ -769,6 +771,7 @@ pub(super) fn stored_thread_item_row(
 fn stored_thread_item(row: sqlx::sqlite::SqliteRow) -> ThreadStoreResult<StoredThreadItem> {
     let updated_at_ordinal = stored_updated_at_ordinal(row.try_get("updated_at_ordinal")?)?;
     Ok(StoredThreadItem {
+        message_text_deferred: false,
         turn_id: row.try_get("turn_id")?,
         item_id: row.try_get("item_id")?,
         updated_at_ordinal,

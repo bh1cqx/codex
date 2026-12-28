@@ -739,6 +739,9 @@ pub struct StoredThreadItem {
     pub started_at_ms: Option<i64>,
     /// Exact lifecycle completion time in Unix milliseconds, when recorded by the producer.
     pub completed_at_ms: Option<i64>,
+    /// The local read returned a stored message prefix.
+    #[serde(skip)]
+    pub message_text_deferred: bool,
     /// Parsed once at the SQLite boundary so hydrated images stay shared until the API writes JSON.
     #[serde(rename = "item_json", with = "item_payload_bytes")]
     pub payload: ThreadItemPayload,

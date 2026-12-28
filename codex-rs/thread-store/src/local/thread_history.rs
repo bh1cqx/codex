@@ -2,6 +2,7 @@ use std::path::Path;
 use std::sync::atomic::Ordering;
 
 use codex_app_server_protocol::ThreadHistoryChangeSet;
+use codex_app_server_protocol::ThreadItemOutputDeferral;
 use codex_app_server_protocol::ThreadItemPayload;
 use codex_app_server_protocol::TurnItemsView;
 use codex_app_server_protocol::TurnStatus;
@@ -223,7 +224,7 @@ WHERE thread_id = ?
     let mut next_ordinal = committed_ordinal;
     for projection in projections {
         match projection {
-            RolloutProjectionStep::Line(projection) => {
+            RolloutProjectionStep::Line(mut projection) => {
                 let line_end = sqlite_integer(projection.end_byte_offset, "rollout byte offset")?;
                 if replaying && line_end <= expected_offset {
                     continue;
@@ -248,7 +249,7 @@ WHERE thread_id = ?
                     line_start,
                     line_end,
                     projection.fallback_created_at_ms,
-                    &projection.changes,
+                    &mut projection.changes,
                 )
                 .await?;
                 if verified && !projection.changes.is_empty() {
@@ -433,7 +434,7 @@ async fn apply_change_set(
     rollout_byte_offset: i64,
     rollout_end_byte_offset: i64,
     fallback_created_at_ms: Option<i64>,
-    changes: &ThreadHistoryChangeSet,
+    changes: &mut ThreadHistoryChangeSet,
 ) -> ThreadStoreResult<()> {
     for turn in &changes.changed_turns {
         let turn_id = &turn.turn_id;
@@ -573,8 +574,8 @@ WHERE thread_id = ?
         .map_err(thread_history_error)?;
     }
 
-    for change in &changes.changed_items {
-        let item = &change.item;
+    for change in &mut changes.changed_items {
+        let item = &mut change.item;
         let created_at_ms =
             item.started_at_ms
                 .or(fallback_created_at_ms)
@@ -585,6 +586,9 @@ WHERE thread_id = ?
                 })?;
         let item_id = item.id().to_string();
         let item_json = serde_json::to_string(&item.payload).map_err(thread_history_error)?;
+        let preview =
+            ThreadItemOutputDeferral::message_preview_json(&mut item.payload, item_json.len())
+                .map_err(thread_history_error)?;
         // Completed items are immutable: local producers emit ItemCompleted exactly once per
         // item. Tolerate an unexpected duplicate defensively so it cannot poison materialization,
         // preserving the original creation ordinal and timestamp while updating its snapshot.
@@ -623,6 +627,19 @@ ON CONFLICT(thread_id, turn_id, item_id) DO UPDATE SET
         .execute(&mut **transaction)
         .await
         .map_err(thread_history_error)?;
+
+        if let Some(preview) = preview {
+            sqlx::query(
+                "INSERT INTO thread_message_previews (thread_id, turn_id, item_id, preview_json) VALUES (?, ?, ?, ?)",
+            )
+            .bind(thread_id)
+            .bind(&change.turn_id)
+            .bind(&item_id)
+            .bind(preview)
+            .execute(&mut **transaction)
+            .await
+            .map_err(thread_history_error)?;
+        }
 
         // The historical first_user_item_id column points at the opening prompt.
         // Only pre-turn compaction can precede a delivered prompt.
