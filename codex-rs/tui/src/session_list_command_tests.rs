@@ -1449,9 +1449,15 @@ async fn compact_ids_validate_each_page_and_replay_only_an_identical_prefix()
             End::OtherMethod => Err("unknown method `other`"),
         };
         let job = tokio::spawn(async move {
-            for (cursor, next, ids) in [
-                (None, "empty", vec![]),
-                (Some("empty"), "more", vec![thread_id(1), thread_id(1)]),
+            for (cursor, next, ids, limit) in [
+                (None, "empty", vec![], 2),
+                (
+                    Some("empty"),
+                    "duplicates",
+                    vec![thread_id(1), thread_id(1)],
+                    4,
+                ),
+                (Some("duplicates"), "more", vec![thread_id(1)], 1),
             ] {
                 let command = requests.recv().await.unwrap();
                 let CloudOperation::Request(rpc) = command.operation else {
@@ -1461,7 +1467,7 @@ async fn compact_ids_validate_each_page_and_replay_only_an_identical_prefix()
                     panic!("expected compact search")
                 };
                 assert_eq!(params.cursor.as_deref(), cursor);
-                assert_eq!(params.limit, Some(2));
+                assert_eq!(params.limit, Some(limit));
                 assert_eq!(params.search_term, "needle");
                 assert_eq!(params.git_branch.as_deref(), Some("field"));
                 assert_eq!(params.created_before, Some(10));
@@ -1478,14 +1484,16 @@ async fn compact_ids_validate_each_page_and_replay_only_an_identical_prefix()
                 panic!("expected compact search")
             };
             assert_eq!(params.cursor.as_deref(), Some("more"));
-            assert_eq!(params.limit, Some(1));
+            assert_eq!(params.limit, Some(2));
             let reply = match end {
                 End::OtherMethod => Err(JSONRPCErrorError {
                     code: -32600,
                     message: "unknown method `other`, expected `thread/search/savedIds`".into(),
                     data: None,
                 }),
-                End::Compact => Ok(json!({"ids":[thread_id(2)],"nextCursor":"unused"})),
+                End::Compact => {
+                    Ok(json!({"ids":[thread_id(2),thread_id(3)],"nextCursor":"unused"}))
+                }
                 End::RepeatedCursor => Ok(json!({"ids":[thread_id(2)],"nextCursor":"empty"})),
                 End::InvalidId => Ok(json!({"ids":["broken\nframe"],"nextCursor":null})),
                 _ => Err(JSONRPCErrorError {
