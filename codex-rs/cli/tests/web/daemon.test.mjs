@@ -7867,6 +7867,39 @@ test("a visible saved session retries its writer without rereading history or st
   assert.ok(!peer.messages.some(({ method }) => method.startsWith("turn/")));
 });
 
+test("a confirmed writer watch backs off only the selected session's periodic resume", async t => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  let resumes = 0, available = false;
+  const { client, peer } = await fixture(t, (p, q) => {
+    if (q.method !== "thread/resume") return;
+    resumes++;
+    if (available) p.respond(q, { thread: row("a", 1, { canAcceptDirectInput: true }), initialTurnsPage: page([turn("fresh")]) });
+    else p.receive({ id: q.id, error: { message: "thread a already has an active writer" } });
+    return true;
+  });
+  await client.openThread("a");
+  peer.notify("web/session/writerWatch", { threadId: "other" });
+  t.mock.timers.tick(4_000);
+  await until(() => resumes === 2);
+  await setImmediate();
+  peer.notify("web/session/writerWatch", { threadId: "a" });
+  t.mock.timers.tick(29_999);
+  await setImmediate();
+  assert.equal(resumes, 2);
+  peer.notify("web/session/writerWatch", { threadId: "a" });
+  t.mock.timers.tick(1);
+  await until(() => resumes === 3);
+  await setImmediate();
+  assert.equal(client.state.thread.canAcceptDirectInput, false);
+  available = true;
+  peer.notify("web/session/writerReleased", { threadId: "a" });
+  await until(() => !client.waitingForWriter);
+  assert.equal(resumes, 4);
+  assert.equal(client.state.thread.canAcceptDirectInput, true);
+  assert.equal(client.state.turns[0].id, "fresh");
+  assert(!peer.messages.some(q => q.method.startsWith("turn/")));
+});
+
 test("a contended spawned thread waits for its live input capability", async (t) => {
   t.mock.timers.enable({ apis: ["setTimeout"] });
   const source = { subAgent: { thread_spawn: { parent_thread_id: "parent", depth: 1 } } };
