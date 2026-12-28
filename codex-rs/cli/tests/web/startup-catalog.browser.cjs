@@ -464,6 +464,52 @@ async function adoptPushedPages(browser, { early, click, press, losePins, change
   }
 }
 
+async function verifyReload(browser, filtered) {
+  const page = await browser.newPage();
+  let release;
+  const held = new Promise(resolve => { release = resolve; });
+  try {
+    await page.addInitScript(() => {
+      const Socket = WebSocket;
+      window.WebSocket = class extends Socket {
+        constructor(...args) {
+          super(...args);
+          this.addEventListener("message", ({data}) => {
+            if (JSON.parse(data).id === "web-boot-catalog-0") window.receivedCatalog = true;
+          });
+        }
+      };
+    });
+    await fixture(ids, ({ id, method, params, peer }) => {
+      if (method === "initialize")
+        peer.send(JSON.stringify({ id, result: { userAgent: "codex/0.181.0", webCatalogBoot: true } }));
+      else if (method === "thread/list")
+        peer.send(JSON.stringify({ id, result: { ...empty, data: params.sectionId ? [] :
+          ids.map((id, n) => ({ id, name: "Fixture " + n, cwd: "/project", source: "cli", status: { type: "idle" } })) } }));
+      else return false;
+      return true;
+    })(page);
+    await page.goto(origin + "/#token=fixture");
+    const full = page.locator("#session-list:not([data-boot-rows]) .session-row:visible");
+    await expect(full).toHaveCount(2);
+    if (filtered) {
+      await page.locator("#query").fill("Fixture 1");
+      await expect(full).toHaveCount(1);
+    }
+    await page.route("**/app.js", async route => { await held; await route.fallback(); });
+    await page.reload({ waitUntil: "commit" });
+    await page.waitForFunction(() => window.receivedCatalog && document.getElementById("session-list"));
+    const early = page.locator("#session-list[data-boot-rows] .session-row");
+    await expect(early).toHaveCount(filtered ? 0 : 2);
+    release();
+    await expect(full).toHaveCount(filtered ? 1 : 2);
+    await expect(page.locator("#query")).toHaveValue(filtered ? "Fixture 1" : "");
+  } finally {
+    release();
+    await page.close();
+  }
+}
+
 async function verifyStreamedCatalog(browser) {
   const html = await require("node:fs/promises").readFile(
     require("node:path").join(__dirname, "../../src/agents_web/index.html"), "utf8",
@@ -536,6 +582,7 @@ async function verifyStreamedCatalog(browser) {
   const browser = await (process.argv.includes("--webkit") ? webkit : chromium).launch();
   try {
     await verifyStreamedCatalog(browser);
+    for (const filtered of [false, true]) await verifyReload(browser, filtered);
     for (const move of [false, true]) await verifyReconnectFocus(browser, move);
     for (const mode of ["press handoff", "space handoff", "focus", "read receipts", "malformed receipt", "receipt request", "account", "activate", "combined", "slow module", "unavailable", "legacy", "back before opening", "logout before opening", "long", "fallback"]) await verify(browser, mode);
     if (browser.browserType().name() === "chromium") await verify(browser, "touch handoff");

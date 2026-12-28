@@ -313,12 +313,17 @@ const ccxBoot = (() => {
     return entry;
   }
   function watchCatalog() {
-    // A reload or history traversal can restore filters, ordering, selection and scroll.
-    if (!window.navigation || performance.getEntriesByType("navigation")[0]?.type !== "navigate") return;
+    if (!window.navigation) return;
+    const type = performance.getEntriesByType("navigation")[0]?.type;
+    const activation = window.navigation.activation;
     try {
-      if (window.navigation.activation?.navigationType === "replace" &&
-          sessionStorage.getItem("codex-web-catalog-view")) return;
-    } catch {}
+      if (type === "reload") {
+        // The previous document recorded an ordinary first page at the top of this entry.
+        if (activation?.navigationType !== "reload" || !activation.from?.id ||
+            JSON.parse(sessionStorage.getItem("codex-web-catalog-view"))?.openingEntry !== activation.from.id) return;
+      } else if (type !== "navigate" || (activation?.navigationType === "replace" &&
+                 sessionStorage.getItem("codex-web-catalog-view"))) return;
+    } catch { if (type === "reload") return; }
     const refresh = watchOpening("session-list", () => {
       const list = document.getElementById("session-list");
       if (!list || (list.childElementCount && !list.hasAttribute("data-boot-rows"))) return;
