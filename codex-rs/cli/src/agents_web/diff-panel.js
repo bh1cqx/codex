@@ -950,6 +950,9 @@ export function installDiffPanel({
   };
   $("diff-git-refresh").onclick = refreshGit;
   const blocks = new WeakMap();
+  function displayedRows(block) {
+    return (blocks.get(block).rows ??= [...block.querySelectorAll(".diff-code")]);
+  }
   const cardNodes = new WeakMap();
   let windowed = false;
   const observer =
@@ -1125,12 +1128,10 @@ export function installDiffPanel({
       if (request === pendingPick && snapshot === diff) clearPick(missingPick);
       return;
     }
-    const rows = [...card.block.querySelectorAll("[data-patch-line]")].filter(
-      (row) => {
-        const index = Number(row.dataset.patchLine);
-        return target.bits.charCodeAt(index >> 3) & (1 << (index & 7));
-      },
-    );
+    const rows = displayedRows(card.block).filter((row) => {
+      const index = Number(row.dataset.patchLine);
+      return target.bits.charCodeAt(index >> 3) & (1 << (index & 7));
+    });
     if (!rows.length || patchRowMask(rows) !== target.mask)
       return clearPick(missingPick);
     pick(card.block, rows, rows[0], rows.at(-1));
@@ -1227,7 +1228,7 @@ export function installDiffPanel({
     const block = row.closest("pre.diff-patch");
     const anchor = range && picked?.block === block ? picked.anchor : row;
     if (!anchor || anchor === row) return pick(block, [row], row, row);
-    const lines = Array.from(block.querySelectorAll(".diff-code"));
+    const lines = displayedRows(block);
     const from = lines.indexOf(anchor),
       to = lines.indexOf(row);
     pick(
@@ -1257,8 +1258,12 @@ export function installDiffPanel({
       return clearPick("Select lines within one patch.");
     if (block.dataset.layout === "raw")
       return pick(block, [], null, null, range.toString());
+    const lines = displayedRows(block);
+    const first = lines.indexOf(start.closest(".diff-code"));
+    const last = lines.indexOf(end.closest(".diff-code"));
+    const candidates = lines.slice(Math.max(0, first), last < 0 ? undefined : last + 1);
     const line = document.createRange();
-    const rows = [...block.querySelectorAll(".diff-code")].filter((row) => {
+    const rows = candidates.filter((row) => {
       if (!range.intersectsNode(row)) return false;
       line.selectNodeContents(row.firstElementChild);
       return (
@@ -1298,7 +1303,6 @@ export function installDiffPanel({
     )
       return;
     if (block.dataset.layout === "raw") return;
-    const rows = [...block.querySelectorAll(".diff-code")];
     const here =
       (picked?.block === block && picked.last) ||
       event.target.closest(".diff-code");
@@ -1307,6 +1311,7 @@ export function installDiffPanel({
       if (canAskPick()) ask.click();
       return;
     }
+    const rows = displayedRows(block);
     const index = here
       ? rows.indexOf(here) + (event.key === "ArrowUp" ? -1 : 1)
       : 0;
