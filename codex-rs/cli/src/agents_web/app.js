@@ -2384,7 +2384,7 @@ function renderSideNavigation(checkAvailability = true) {
     list,
     matches.map((chat) => ({
       key: chat.id,
-      version: [state.sideStorage, hasDraft(chat.id)],
+      version: [state.sideStorage, chat.id === state.temporarySideId, hasDraft(chat.id)],
       build() {
         const li = el("li");
         const pick = button("", "", () => {
@@ -2398,7 +2398,7 @@ function renderSideNavigation(checkAvailability = true) {
         pick.append(el("span", "side-chat-title", labels.get(chat.id).title));
         pick.append(el("small", "side-chat-active", " Active"));
         li.append(pick);
-        if (state.sideStorage === "attached") {
+        if (state.sideStorage === "attached" && chat.id !== state.temporarySideId) {
           const more = el("button", "side-more");
           more.type = "button";
           more.append(icon("options"));
@@ -3934,6 +3934,7 @@ function choosePinDestination(id) {
   sync();
 }
 
+const openTabAction = { key: "open-tab", label: "Open in new tab", icon: "pop-out" };
 const copyLinkAction = {
   key: "copy-link",
   label: "Copy session link",
@@ -4036,12 +4037,7 @@ function actionsFor(id) {
     links.unshift({ key: "preview", label: "Preview session", icon: "thought" });
   if (canReviewDecision(thread))
     links.unshift({ key: "review-decision", label: "Review decision", icon: "thought" });
-  if (listed && sessionIdPattern.test(id))
-    links.unshift({
-      key: "open-tab",
-      label: "Open in new tab",
-      icon: "pop-out",
-    });
+  if (listed && sessionIdPattern.test(id)) links.unshift(openTabAction);
   if (listed && thread.cwd)
     links.push({
       key: "copy-directory",
@@ -5451,18 +5447,20 @@ const sideRowMenu = installRowMenu($("side-chat-list"), {
   fallbackFocus: $("side-conversations"),
   icon,
   actionsFor(id) {
-    if (state.sideStorage !== "attached" || !currentSideChoice(id)) return [];
+    if (state.sideStorage !== "attached" || id === state.temporarySideId || !currentSideChoice(id)) return [];
     return canArchiveSide()
       ? [
           copyLinkAction,
+          openTabAction,
           { key: "archive", label: "Archive", icon: "archive-box" },
         ]
-      : [copyLinkAction];
+      : [copyLinkAction, openTabAction];
   },
   run(id, key) {
     const chat = currentSideChoice(id);
-    if (!chat || state.sideStorage !== "attached") return;
+    if (!chat || state.sideStorage !== "attached" || id === state.temporarySideId) return;
     if (key === "copy-link") void copySessionLink(state.mainId, id);
+    else if (key === "open-tab") openPrivateTab(linkedWindowUrl({ main: state.mainId, side: id }));
     else if (key === "archive" && canArchiveSide())
       editDialog("archive-side", chat);
   },
