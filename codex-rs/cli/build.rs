@@ -4,6 +4,7 @@ use std::fs;
 use std::io;
 use std::io::Write as _;
 use std::path::Path;
+use std::sync::LazyLock;
 
 use flate2::Compression;
 use flate2::write::GzEncoder;
@@ -17,11 +18,40 @@ const STYLESHEETS: &[&str] = &[
     "statusline.css",
 ];
 
+fn encoding_stamp(out: &Path, name: &str, digest: &str) -> Option<[u8; 32]> {
+    // Bind reusable encodings to the build script and its compression settings.
+    static GENERATOR: LazyLock<Option<[u8; 32]>> = LazyLock::new(|| {
+        let mut hash = Sha256::new();
+        io::copy(
+            &mut fs::File::open(env::current_exe().ok()?).ok()?,
+            &mut hash,
+        )
+        .ok()?;
+        Some(hash.finalize().into())
+    });
+    let mut hash = Sha256::new();
+    hash.update(GENERATOR.as_ref()?);
+    hash.update(zstd::zstd_safe::version_number().to_le_bytes());
+    hash.update(digest);
+    for suffix in ["gz", "br", "zst"] {
+        let data = fs::read(out.join(format!("{name}.{suffix}"))).ok()?;
+        hash.update((data.len() as u64).to_le_bytes());
+        hash.update(data);
+    }
+    Some(hash.finalize().into())
+}
+
 fn encode(out: &Path, name: &str, body: &[u8]) -> io::Result<()> {
-    fs::write(
-        out.join(format!("{name}.sha256")),
-        format!("{:x}", Sha256::digest(body)),
-    )?;
+    let digest = format!("{:x}", Sha256::digest(body));
+    let digest_path = out.join(format!("{name}.sha256"));
+    let stamp_path = out.join(format!("{name}.encodings"));
+    if let Ok(saved) = fs::read(&stamp_path)
+        && fs::read_to_string(&digest_path).ok().as_ref() == Some(&digest)
+        && encoding_stamp(out, name, &digest).is_some_and(|stamp| stamp[..] == saved)
+    {
+        return Ok(());
+    }
+    fs::write(digest_path, &digest)?;
     let mut gzip = GzEncoder::new(
         fs::File::create(out.join(format!("{name}.gz")))?,
         Compression::best(),
@@ -44,6 +74,9 @@ fn encode(out: &Path, name: &str, body: &[u8]) -> io::Result<()> {
     zstd.set_pledged_src_size(Some(body.len() as u64))?;
     zstd.write_all(body)?;
     zstd.finish()?;
+    if let Some(stamp) = encoding_stamp(out, name, &digest) {
+        fs::write(stamp_path, stamp)?;
+    }
     Ok(())
 }
 
