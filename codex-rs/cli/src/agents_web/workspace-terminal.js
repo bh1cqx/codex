@@ -1389,6 +1389,312 @@ function installOutputReader(readButton, { currentSession, currentDraft, copyTex
   };
 }
 
+export function installTerminalMarkup(panel) {
+  panel.insertAdjacentHTML("beforeend", `
+    <div id="terminal-divider" role="separator" tabindex="0" aria-orientation="horizontal"
+      aria-label="Terminal panel height" aria-controls="workspace-terminal"
+      aria-keyshortcuts="Enter" title="Drag or use the arrow keys to resize. Press Enter to maximize. Double-click to reset."></div>
+    <div class="terminal-toolbar">
+      <div id="terminal-controls-slot">
+        <div class="terminal-shell-controls">
+          <h2 id="workspace-terminal-title">Terminal</h2>
+          <select id="terminal-tabs" aria-label="Active terminal" aria-keyshortcuts="F2"></select>
+          <button id="terminal-switch" type="button" aria-label="Search terminals" title="Search terminals"
+            aria-haspopup="dialog" aria-controls="terminal-switch-dialog" hidden>
+            <svg class="icon" aria-hidden="true"><use href="#search"/></svg><span>Search</span>
+          </button>
+          <button id="terminal-open-session" type="button" aria-label="Open session for this terminal"
+            title="Open this terminal’s saved conversation" aria-controls="conversation" hidden>
+            <svg class="icon" aria-hidden="true"><use href="#side-chat-icon"/></svg><span>Open session</span>
+          </button>
+          <button id="terminal-rename" type="button" aria-label="Rename terminal" title="Rename terminal (F2 in the switcher)"
+            aria-haspopup="dialog" aria-controls="terminal-name-dialog">
+            <svg class="icon" aria-hidden="true"><use href="#edit-name"/></svg>
+          </button>
+          <button id="terminal-folders" type="button" aria-label="Show terminal folders" aria-haspopup="dialog"
+            aria-controls="terminal-folders-dialog" aria-describedby="terminal-folder-source terminal-directory" hidden>
+            <svg class="icon" aria-hidden="true"><use href="#folder"/></svg>
+            <span id="terminal-folder-source">Starting folder</span>
+            <span class="terminal-folder-path" dir="rtl"><bdi id="terminal-directory" dir="auto"></bdi></span>
+          </button>
+          <button id="terminal-copy" type="button" aria-label="Copy terminal selection"
+            title="Copy terminal selection (Ctrl+Shift+C)" aria-keyshortcuts="Control+Shift+C" hidden>
+            <svg class="icon" aria-hidden="true"><use href="#copy-id"/></svg>
+          </button>
+          <button id="terminal-paste" type="button" aria-label="Paste into terminal"
+            title="Paste clipboard text into this terminal" disabled>Paste</button>
+          <button id="terminal-find-toggle" type="button" aria-label="Find in terminal"
+            title="Find in terminal (Ctrl+Shift+F or ⌘F)" aria-keyshortcuts="Control+Shift+F Meta+F"
+            aria-expanded="false" aria-controls="terminal-find" disabled>
+            <svg class="icon" aria-hidden="true"><use href="#search"/></svg>
+          </button>
+          <button id="terminal-read-output" type="button" aria-label="Read terminal output"
+            aria-haspopup="dialog" aria-controls="terminal-output-dialog" title="Read and copy terminal output" disabled>Read output</button>
+          <button id="terminal-open-file" type="button" aria-label="Open selected terminal file"
+            aria-haspopup="dialog" title="Open the selected file location" hidden>Open file</button>
+          <button id="terminal-next-bell" type="button" aria-label="Show next terminal bell"
+            aria-controls="terminal-screens" aria-describedby="terminal-bell-status" hidden>Next bell</button>
+          <button id="terminal-new" type="button" aria-label="New terminal" title="New terminal (Ctrl+Shift+&#96;)"
+            aria-keyshortcuts="Control+Shift+&#96;">+</button>
+          <button id="terminal-split" type="button" aria-label="Split terminal view" title="Show two terminals"
+            aria-pressed="false" aria-controls="terminal-screens">Split</button>
+          <button id="terminal-split-new" type="button" aria-label="New split terminal" aria-controls="terminal-screens"
+            aria-keyshortcuts="Control+Shift+5" title="Start a fresh shell beside this terminal (Ctrl+Shift+5)">New split</button>
+          <button id="terminal-swap" type="button" aria-label="Swap terminal panes" aria-controls="terminal-screens"
+            title="Swap terminal panes" hidden>Swap panes</button>
+          <button id="terminal-kill" type="button" aria-label="Close terminal" title="Close terminal">
+            <svg class="icon" aria-hidden="true"><use href="#remove-view"/></svg>
+          </button>
+        </div>
+      </div>
+      <button id="terminal-actions" type="button" aria-label="Terminal actions" title="Terminal actions"
+        aria-haspopup="dialog" aria-controls="terminal-actions-popover" aria-expanded="false" hidden>
+        <svg class="icon" aria-hidden="true"><use href="#options"/></svg>
+      </button>
+      <button id="terminal-add-draft" type="button" aria-label="Add terminal selection to draft"
+        title="Add terminal selection to draft" hidden>
+        <svg class="icon" aria-hidden="true"><use href="#return-to-draft"/></svg><span>Add to draft</span>
+      </button>
+      <button id="terminal-maximize" type="button" aria-label="Maximize terminal panel" title="Maximize terminal panel" aria-controls="workspace-terminal">
+        <svg class="icon" aria-hidden="true"><use href="#maximize-panel"/></svg>
+      </button>
+      <button id="terminal-hide" type="button" aria-label="Hide terminal panel" title="Hide terminal panel (Ctrl+&#96;)">
+        <svg class="icon" aria-hidden="true"><use href="#chevron"/></svg>
+      </button>
+    </div>
+    <div id="terminal-actions-popover" popover="manual" role="dialog" aria-labelledby="terminal-actions-title">
+      <div class="terminal-actions-heading">
+        <h2 id="terminal-actions-title">Terminal actions</h2>
+        <button type="button" id="terminal-actions-close" aria-label="Close terminal actions" title="Close">×</button>
+      </div>
+    </div>
+    <form id="terminal-find" role="search" aria-label="Find in terminal" hidden>
+      <input id="terminal-find-query" type="search" aria-label="Find terminal output"
+        placeholder="Find in terminal" autocomplete="off" spellcheck="false"/>
+      <output id="terminal-find-count" aria-live="polite"></output>
+      <div id="terminal-find-actions" role="group" aria-label="Terminal search actions">
+        <button id="terminal-find-prev" type="button" aria-label="Previous match" title="Previous match (Shift+Enter)">
+          <svg class="icon" aria-hidden="true"><use href="#arrow-up"/></svg>
+        </button>
+        <button id="terminal-find-next" type="submit" aria-label="Next match" title="Next match (Enter)">
+          <svg class="icon" aria-hidden="true"><use href="#arrow-down"/></svg>
+        </button>
+        <button id="terminal-find-case" type="button" aria-label="Match case" aria-pressed="false"
+          title="Match case" disabled>Aa</button>
+      </div>
+      <button id="terminal-find-close" type="button" aria-label="Close terminal search" title="Close terminal search (Esc)">
+        ×
+      </button>
+    </form>
+    <div id="terminal-result">
+      <p id="terminal-status" role="status" aria-live="polite" tabindex="-1"></p>
+      <button id="terminal-relaunch" type="button" class="secondary" aria-label="Relaunch terminal"
+        title="Start a fresh shell and keep the closed terminal’s output" hidden>
+        <svg class="icon" aria-hidden="true"><use href="#sync"/></svg><span>Relaunch</span>
+      </button>
+    </div>
+    <template id="terminal-latest-control">
+      <button type="button" class="terminal-latest" title="Jump to latest output" hidden>
+        <svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M12 3v12m-5-5 5 5 5-5M5 20h14"/></svg><span>Latest</span>
+      </button>
+    </template>
+    <div id="terminal-screens">
+      <div id="terminal-pane-divider" role="separator" tabindex="0" aria-label="Terminal pane size"
+        aria-orientation="vertical" aria-keyshortcuts="Enter"
+        title="Drag or use the arrow keys to resize. Press Enter to swap panes. Double-click for equal panes." hidden></div>
+    </div>
+    <div id="terminal-touch-keys" role="group" aria-label="Terminal keys">
+      <button type="button" data-key="escape">Esc</button>
+      <button type="button" data-key="tab">Tab</button>
+      <button type="button" id="terminal-control-key" data-key="control" aria-label="Control modifier" aria-pressed="false">Ctrl</button>
+      <button type="button" data-key="interrupt" aria-label="Interrupt command">Ctrl+C</button>
+      <button type="button" data-key="up" aria-label="Up arrow">↑</button>
+      <button type="button" data-key="down" aria-label="Down arrow">↓</button>
+      <button type="button" data-key="left" aria-label="Left arrow">←</button>
+      <button type="button" data-key="right" aria-label="Right arrow">→</button>
+    </div>
+  `);
+  panel.parentElement.insertAdjacentHTML("afterend", `
+    <dialog id="terminal-paste-dialog" aria-labelledby="terminal-paste-title">
+      <form>
+        <h2 id="terminal-paste-title">Paste into terminal</h2>
+        <label for="terminal-paste-text">Text for <bdi id="terminal-paste-target"></bdi></label>
+        <textarea id="terminal-paste-text" class="answer-field" rows="4" placeholder="Paste text here"
+          autocapitalize="off" spellcheck="false"></textarea>
+        <div class="actions">
+          <button id="terminal-paste-cancel" type="button" class="secondary">Cancel</button>
+          <button id="terminal-paste-submit" type="submit" class="primary" disabled>Paste</button>
+        </div>
+      </form>
+    </dialog>
+    <dialog id="terminal-output-dialog" aria-labelledby="terminal-output-title">
+      <div class="terminal-output-heading">
+        <h2 id="terminal-output-title">Terminal output</h2>
+        <button id="terminal-output-file" type="button" class="secondary" aria-haspopup="dialog"
+          aria-controls="file-preview terminal-file-dialog" hidden>Open file</button>
+        <button id="terminal-output-find-toggle" type="button" class="secondary" aria-label="Find in terminal output"
+          aria-expanded="false" aria-controls="terminal-output-find" aria-keyshortcuts="Control+f Meta+f"
+          title="Find in terminal output (Ctrl+F or ⌘F)">Find</button>
+        <div class="terminal-output-download">
+          <button id="terminal-output-download" type="button" class="secondary" aria-label="Download terminal output"
+            aria-haspopup="menu" aria-expanded="false" aria-controls="terminal-output-download-menu" title="Download terminal output">
+            <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12m-5-5 5 5 5-5M4 16v4h16v-4"/></svg>
+            <span>Download</span>
+          </button>
+          <div id="terminal-output-download-menu" class="context-menu" popover="manual" role="menu" aria-label="Download terminal output" hidden>
+            <button type="button" role="menuitem" tabindex="-1" id="terminal-download-all">All output</button>
+            <button type="button" role="menuitem" tabindex="-1" id="terminal-download-selection" disabled>Selection</button>
+            <button type="button" role="menuitem" tabindex="-1" id="terminal-download-matches" hidden>Matching lines</button>
+          </div>
+        </div>
+      </div>
+      <form id="terminal-output-find" role="search" aria-label="Search terminal output" hidden>
+        <div class="terminal-output-search-controls">
+          <input id="terminal-output-query" class="answer-field" type="search" aria-label="Find text in terminal output"
+            aria-describedby="terminal-output-find-count" placeholder="Find in output" autocomplete="off" spellcheck="false"/>
+          <button id="terminal-output-find-case" class="secondary" type="button" aria-label="Match case"
+            aria-pressed="false" title="Match case">Aa</button>
+          <button id="terminal-output-find-words" class="secondary" type="button" aria-pressed="false">Whole words</button>
+          <button id="terminal-output-find-per-line" class="secondary" type="button" aria-pressed="false"
+            aria-label="One match per line" title="One match per line">Per line</button>
+          <button id="terminal-output-prev" class="secondary" type="button" aria-label="Previous output match"
+            title="Previous match (Shift+Enter)" disabled><svg class="icon" aria-hidden="true"><use href="#arrow-up"/></svg></button>
+          <button id="terminal-output-next" class="secondary" type="button" aria-label="Next output match"
+            title="Next match (Enter)" disabled><svg class="icon" aria-hidden="true"><use href="#arrow-down"/></svg></button>
+        </div>
+        <div id="terminal-output-result" hidden>
+          <output id="terminal-output-find-count" for="terminal-output-query" aria-live="polite" aria-atomic="true"></output>
+          <span class="terminal-output-excerpt">
+            <span class="terminal-output-prefix" dir="rtl"><bdi id="terminal-output-before"></bdi></span><mark id="terminal-output-word" dir="auto"></mark><bdi id="terminal-output-after"></bdi>
+          </span>
+        </div>
+      </form>
+      <label for="terminal-output-text">Output from <bdi id="terminal-output-name"></bdi></label>
+      <select id="terminal-output-command" aria-label="Select command and output" hidden></select>
+      <textarea id="terminal-output-text" class="answer-field" aria-describedby="terminal-output-hint"
+        readonly autofocus spellcheck="false"></textarea>
+      <p id="terminal-output-hint" role="status" hidden></p>
+      <form id="terminal-output-numbers" aria-label="Select numbered output lines" hidden>
+        <label>From<input id="terminal-output-from" class="answer-field" type="number" inputmode="numeric"
+          min="1" step="1" aria-label="From line number" aria-describedby="terminal-output-bounds" required/></label>
+        <label>Through<input id="terminal-output-through" class="answer-field" type="number" inputmode="numeric"
+          min="1" step="1" aria-label="Through line number (optional)" aria-describedby="terminal-output-bounds" placeholder="Optional"/></label>
+        <button id="terminal-output-go" class="secondary" type="submit" disabled>Go</button>
+        <span id="terminal-output-bounds"></span>
+      </form>
+      <p id="terminal-output-draft-error" class="dialog-error" role="alert" hidden></p>
+      <div class="actions">
+        <button id="terminal-output-range" type="button" class="secondary" aria-pressed="false" aria-label="Select lines"
+          aria-keyshortcuts="Control+g Meta+g" aria-controls="terminal-output-numbers"
+          title="Select lines by position or number (Ctrl+G or ⌘G)"><span class="terminal-output-wide-label">Select </span>lines</button>
+        <button id="terminal-output-copy" type="button" class="primary"><span>Copy all</span><span>Copy<span class="terminal-output-wide-label"> selection</span></span></button>
+        <button id="terminal-output-add-draft" type="button" class="secondary" aria-controls="message" hidden disabled>
+          <span>Add to draft</span><span><bdi></bdi><small hidden></small></span>
+        </button>
+        <button id="terminal-output-close" type="button" class="secondary">Close</button>
+      </div>
+    </dialog>
+    <dialog id="terminal-file-dialog" aria-labelledby="terminal-file-title">
+      <form>
+        <h2 id="terminal-file-title">Open relative file</h2>
+        <p><bdi id="terminal-file-location"></bdi></p>
+        <label id="terminal-file-folder-label" for="terminal-file-folder">Folder</label>
+        <input id="terminal-file-folder" class="answer-field" type="text" autocomplete="off" autocapitalize="off"
+          spellcheck="false" dir="auto" autofocus>
+        <div class="actions">
+          <button id="terminal-file-cancel" type="button" class="secondary">Cancel</button>
+          <button id="terminal-file-open" type="button" class="primary">Open file</button>
+        </div>
+      </form>
+    </dialog>
+    <dialog id="terminal-folders-dialog" aria-labelledby="terminal-folders-title">
+      <h2 id="terminal-folders-title">Terminal folders</h2>
+      <p class="terminal-folder-heading"><bdi id="terminal-folder-name"></bdi><span hidden> · <bdi id="terminal-folder-owner"></bdi></span></p>
+      <dl>
+        <div data-folder-kind="reported" hidden>
+          <dt>Last reported folder</dt>
+          <dd><bdi dir="auto"></bdi>
+            <span class="terminal-folder-actions">
+              <button type="button" class="secondary" data-copy-folder aria-label="Copy reported folder">Copy</button>
+              <button type="button" class="secondary" data-new-session-folder aria-label="New session in reported folder" aria-haspopup="dialog" aria-controls="dialog" hidden>New session…</button>
+            </span>
+          </dd>
+        </div>
+        <div data-folder-kind="starting" hidden>
+          <dt>Starting folder</dt>
+          <dd><bdi dir="auto"></bdi>
+            <span class="terminal-folder-actions">
+              <button type="button" class="secondary" data-copy-folder aria-label="Copy starting folder">Copy</button>
+              <button type="button" class="secondary" data-new-session-folder aria-label="New session in starting folder" aria-haspopup="dialog" aria-controls="dialog" hidden>New session…</button>
+            </span>
+          </dd>
+        </div>
+      </dl>
+      <p id="terminal-folder-unavailable" hidden>Folder unavailable</p>
+      <div class="actions"><button type="button" class="secondary" id="terminal-folders-close">Close</button></div>
+    </dialog>
+    <dialog id="terminal-switch-dialog" aria-labelledby="terminal-switch-title">
+      <div class="terminal-switch-heading">
+        <h2 id="terminal-switch-title">Switch terminal</h2>
+        <button type="button" id="terminal-switch-close" aria-label="Close terminal switcher" title="Close">×</button>
+      </div>
+      <div class="terminal-switch-controls">
+        <div class="terminal-switch-modes" role="group" aria-label="Result action">
+          <button type="button" id="terminal-switch-show-mode" aria-pressed="true" title="Choose a terminal to focus">Switch</button>
+          <button type="button" id="terminal-switch-read-mode" aria-pressed="false"
+            title="Choose a terminal to read. Shift+Enter reads the highlighted result.">Read output</button>
+        </div>
+        <div class="terminal-switch-state">
+          <button id="terminal-switch-state" type="button" class="secondary" aria-haspopup="menu"
+            aria-expanded="false" aria-controls="terminal-switch-states">
+            <span class="sr-only">Terminal state, </span><bdi>All states</bdi><svg class="icon" aria-hidden="true"><use href="#chevron"/></svg>
+          </button>
+          <div id="terminal-switch-states" class="context-menu" popover="manual" role="menu" aria-label="Terminal state" hidden>
+            <button type="button" role="menuitemradio" tabindex="-1" data-state="all" aria-checked="true">All states</button>
+            <button type="button" role="menuitemradio" tabindex="-1" data-state="running" aria-checked="false">Running</button>
+            <button type="button" role="menuitemradio" tabindex="-1" data-state="closed" aria-checked="false">Closed</button>
+          </div>
+        </div>
+      </div>
+      <input id="terminal-switch-query" type="search" role="combobox" class="answer-field" autocomplete="off"
+        spellcheck="false" aria-label="Search terminals" aria-autocomplete="list" aria-expanded="true" aria-keyshortcuts="Shift+Enter"
+        aria-controls="terminal-switch-results" placeholder="Name, program, or #number" />
+      <div id="terminal-switch-results" role="listbox" aria-label="Matching terminals"></div>
+      <p id="terminal-switch-empty" role="status" hidden>No matching terminals</p>
+    </dialog>
+    <dialog id="terminal-pair-dialog" aria-labelledby="terminal-pair-title" aria-describedby="terminal-pair-owner">
+      <h2 id="terminal-pair-title">Choose terminals for a split</h2>
+      <p><bdi id="terminal-pair-owner"></bdi></p>
+      <label>First pane<select id="terminal-pair-first" class="answer-field"></select></label>
+      <label>Second pane<select id="terminal-pair-second" class="answer-field"></select></label>
+      <p id="terminal-pair-status" role="status" hidden></p>
+      <div class="actions">
+        <button type="button" class="secondary" id="terminal-pair-swap" disabled>Swap choices</button>
+        <button type="button" class="secondary" id="terminal-pair-cancel">Cancel</button>
+        <button type="button" class="primary" id="terminal-pair-apply" aria-controls="terminal-screens" disabled>Show split</button>
+      </div>
+    </dialog>
+    <dialog id="terminal-name-dialog" aria-labelledby="terminal-name-title">
+      <form>
+        <h2 id="terminal-name-title">Rename terminal</h2>
+        <div id="terminal-name-context">
+          <span id="terminal-name-number"></span>
+          <bdi id="terminal-name-target"></bdi>
+          <bdi id="terminal-name-owner" hidden></bdi>
+        </div>
+        <label for="terminal-name">Name</label>
+        <input id="terminal-name" class="answer-field" type="text" dir="auto" maxlength="80" autocomplete="off"
+          aria-describedby="terminal-name-context terminal-name-hint" autofocus />
+        <p id="terminal-name-hint">Leave empty to use the program title or the terminal’s default name.</p>
+        <div class="actions">
+          <button id="terminal-name-cancel" type="button" class="secondary">Cancel</button>
+          <button type="submit" class="primary">Save</button>
+        </div>
+      </form>
+    </dialog>
+  `);
+}
+
 export function installWorkspaceTerminal({ connect, prepareSession, beforeOpen, captureReturnFocus, copyText, addToDraft, openFile, openSession, newSessionInFolder, onSessionStateChange }) {
   const byId = (id) => document.getElementById(id);
   const panel = byId("workspace-terminal"),
