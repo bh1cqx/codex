@@ -23362,10 +23362,22 @@ function showQueuedMessage(opener, account, threadId, queueId) {
   if (modal.open || !opener.isConnected || !sameSession()) return;
   const body = el("div", "rich user-content queue-detail");
   body.tabIndex = 0;
+  const currentInput = () => {
+    if (!sameSession()) return;
+    const item = state.queued.find(entry => entry.id === queueId);
+    return item?.input ?? item?.content;
+  };
   let lastInput, rendered;
+  let reading = true;
+  const queuedText = () => currentInput()?.filter(part => part.type === "text" && part.text)
+    .map(part => part.text).join("\n\n");
+  const copy = button("Copy text", "secondary", () => {
+    const text = queuedText();
+    if (text) void copyText(text, "Queued text copied", "Copy this queued text", true,
+      () => reading && modal.open && queuedText() === text);
+  });
   const refresh = () => {
-    const item = sameSession() && state.queued.find((entry) => entry.id === queueId);
-    const input = item && (item.input ?? item.content);
+    const input = currentInput();
     if (!Array.isArray(input)) return false;
     if (lastInput === input) return true;
     lastInput = input;
@@ -23374,6 +23386,7 @@ function showQueuedMessage(opener, account, threadId, queueId) {
     );
     if (sameRowVersion(version, rendered)) return true;
     rendered = version;
+    copy.hidden = !input.some(part => part.type === "text" && part.text);
     let recording = 0;
     body.replaceChildren(...input.map((part) => {
       if (part.type === "text") {
@@ -23399,10 +23412,11 @@ function showQueuedMessage(opener, account, threadId, queueId) {
   if (!refresh()) return;
   opener.focus({ preventScroll: true });
   $("dialog-form").onsubmit = (event) => event.preventDefault();
-  dialog("Queued message", body, [button("Close", "secondary", () => modal.close())], account);
+  dialog("Queued message", body, [copy, button("Close", "secondary", () => modal.close())], account);
   refreshDialog = () => { if (!refresh()) modal.close(); };
   body.focus({ preventScroll: true });
   modal.addEventListener("close", () => {
+    reading = false;
     if (!sameSession() || body.parentElement !== $("dialog-body") ||
         $("workspace").inert || document.querySelector("dialog[open]")) return;
     const focus = document.activeElement;
