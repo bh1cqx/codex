@@ -234,11 +234,12 @@ const ccxBoot = (() => {
         up.preventDefault();
       } else if (up.button !== 0 || !document.getElementById("session-list").contains(up.target) ||
           up.clientX < rect.left || up.clientX >= rect.right || up.clientY < rect.top || up.clientY >= rect.bottom ||
-          button.contains(up.pointerType === "touch" ? document.elementFromPoint(up.clientX, up.clientY) : up.target))
+          (button.closest("[data-boot-rows]") &&
+           button.contains(up.pointerType === "touch" ? document.elementFromPoint(up.clientX, up.clientY) : up.target)))
         return;
       const early = catalog && document.querySelector(`#session-list[data-boot-rows] [data-thread-id="${CSS.escape(id)}"]`);
-      if (up.pointerType === "touch") {
-        // A touch can generate a second click on the control now under the finger.
+      if (!keyboard) {
+        // A release across the handoff can also deliver a native click.
         const follow = new AbortController();
         const options = { capture: true, signal: follow.signal };
         window.addEventListener("pointerdown", () => follow.abort(), options);
