@@ -4902,6 +4902,17 @@ impl BrowserTab {
             && let Some(params) = req.params.as_mut()
         {
             params["omitAudioData"] = true.into();
+            if req.method == "thread/items/list"
+                && self
+                    .catalog_message_excerpts
+                    .get(&req.id)
+                    .is_some_and(Vec::is_empty)
+                && let Some(deferral) = params
+                    .get_mut("deferOutput")
+                    .and_then(serde_json::Value::as_object_mut)
+            {
+                deferral.insert("messageText".into(), true.into());
+            }
         }
         let params = req.params.as_ref();
         let thread_id = params.and_then(|p| p["threadId"].as_str());

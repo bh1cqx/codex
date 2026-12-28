@@ -232,6 +232,7 @@ impl Receipts {
                 params.defer_output = Some(ThreadItemOutputDeferral {
                     command_execution: true,
                     mcp_tool_call: true,
+                    message_text: false,
                 });
                 let request = ClientRequest::ThreadItemsList {
                     request_id: server.next_request_id(),

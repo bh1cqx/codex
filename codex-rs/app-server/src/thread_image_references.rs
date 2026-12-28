@@ -241,6 +241,7 @@ fn project_list_item(
         let deferral = ThreadItemOutputDeferral {
             command_execution: true,
             mcp_tool_call: true,
+            message_text: false,
         };
         if let Some(output_tail) = deferral.defer_large_output(&mut item.payload) {
             return ThreadListItem::DeferredOutput {

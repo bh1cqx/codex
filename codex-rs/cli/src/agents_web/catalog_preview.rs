@@ -5,6 +5,7 @@ use super::RequestId;
 use super::ThreadId;
 use super::prefixed_browser_id;
 use super::rpc_error;
+use codex_app_server_protocol::ThreadItemOutputDeferral;
 use serde::Deserialize;
 use serde_json::Value;
 use serde_json::json;
@@ -103,7 +104,7 @@ impl FirstItemPages {
         &mut self,
         text: &str,
         defer_images: bool,
-        omit_audio: bool,
+        matching_daemon: bool,
     ) -> Option<FirstItemReply> {
         if self.0.is_empty() {
             return None;
@@ -160,8 +161,11 @@ impl FirstItemPages {
         if defer_images {
             params["deferImages"] = true.into();
         }
-        if omit_audio {
+        if matching_daemon {
             params["omitAudioData"] = true.into();
+            if page.full.is_empty() {
+                params["deferOutput"]["messageText"] = true.into();
+            }
         }
         page.turns = Some(turns);
         self.0.insert(id, page);
@@ -282,6 +286,14 @@ fn project(
     }
     for row in rows {
         if projection == Projection::ItemPage {
+            if row["outputDeferred"] == true
+                && matches!(
+                    row["item"]["type"].as_str(),
+                    Some("userMessage" | "agentMessage")
+                )
+            {
+                row.as_object_mut()?.remove("outputDeferred");
+            }
             project_item(row.get_mut("item")?, projection, full)?;
         } else {
             let turn = row.as_object_mut()?;
@@ -340,7 +352,7 @@ fn project_item(item: &mut Value, projection: Projection, full: Option<&[String]
 }
 
 // The client caches 240 UTF-16 units and checks the following grapheme and word boundary.
-const MESSAGE_PREFIX_CHARS: usize = 256;
+const MESSAGE_PREFIX_CHARS: usize = ThreadItemOutputDeferral::MESSAGE_PREFIX_CHARS;
 
 fn excerpt_message(item: &mut Value) {
     match item["type"].as_str() {
@@ -365,10 +377,7 @@ fn excerpt_message(item: &mut Value) {
             if content
                 .iter()
                 .filter_map(|part| part["text"].as_str())
-                .any(|text| {
-                    text.trim_end_matches(|c: char| c.is_whitespace() || c == '\u{feff}')
-                        .ends_with("</send_user_message_question_reply>")
-                })
+                .any(ThreadItemOutputDeferral::ends_question_reply)
             {
                 return;
             }
@@ -384,9 +393,7 @@ fn excerpt_message(item: &mut Value) {
                     continue;
                 };
                 // Match the browser’s String.trim when classifying whitespace beside an image.
-                has_text |= text
-                    .chars()
-                    .any(|c| c == '\u{0085}' || (!c.is_whitespace() && c != '\u{feff}'));
+                has_text |= text.chars().any(ThreadItemOutputDeferral::has_catalog_text);
                 if !first {
                     remaining = remaining.saturating_sub(1);
                 }
@@ -574,6 +581,121 @@ mod tests {
             } else {
                 assert_eq!(reply["error"], error);
             }
+        }
+    }
+
+    #[test]
+    fn native_message_deferral_matches_web_projection() {
+        let options: ThreadItemOutputDeferral = serde_json::from_value(json!({
+            "commandExecution":true,"mcpToolCall":true,"messageText":true
+        }))
+        .unwrap();
+        let long = "🧵".repeat(258);
+        let closing = "</send_user_message_question_reply>";
+        let question = format!("<send_user_message_question_reply>{long}{closing}\u{feff}");
+        let boundary = format!("{}{closing}{long}", "x".repeat(257 - closing.len()));
+        let prompt = |text: String| json!({"type":"userMessage","id":"u","content":[{"type":"text","text":text}]});
+        let reply = |text: String| json!({"type":"agentMessage","id":"a","text":text});
+        for (message, expected) in [
+            (reply("🧵".repeat(255)), false),
+            (reply("🧵".repeat(256)), false),
+            (reply("🧵".repeat(257)), false),
+            (
+                json!({"type":"agentMessage","id":"a","text":long,"questions":[{"title":"Continue?"}]}),
+                true,
+            ),
+            (
+                reply(format!(":codex-followup[Read]{{prompt=\"{long}\"}}")),
+                false,
+            ),
+            (prompt(long.clone()), true),
+            (prompt(question), false),
+            (prompt(boundary), false),
+            (prompt(format!("{}{long}", " ".repeat(256))), false),
+            (
+                json!({"type":"userMessage","id":"u","content":[{"type":"text","text":long},{"type":"mention","name":"file","path":"p"}]}),
+                false,
+            ),
+        ] {
+            let mut payload: codex_app_server_protocol::ThreadItemPayload =
+                serde_json::from_value(message).unwrap();
+            let original = serde_json::to_value(&payload).unwrap();
+            let deferred = options.defer_message_text(&mut payload);
+            assert_eq!(deferred, expected);
+            if deferred {
+                let value = serde_json::to_value(&payload).unwrap();
+                assert_eq!(
+                    value["text"]
+                        .as_str()
+                        .or(value["content"][0]["text"].as_str())
+                        .unwrap()
+                        .chars()
+                        .count(),
+                    257
+                );
+            } else {
+                assert_eq!(original, serde_json::to_value(&payload).unwrap());
+            }
+            let page = |item: Value, deferred| {
+                let mut row = json!({"turnId":"turn", "item":item,"completedAtMs":null});
+                if deferred {
+                    row["outputDeferred"] = true.into();
+                }
+                let reply = json!({"id":4,"result":{"data":[row],"nextCursor":"next"}});
+                project(
+                    &RequestId::Integer(4),
+                    &reply.to_string(),
+                    Projection::ItemPage,
+                    Some(&[]),
+                )
+                .unwrap()
+            };
+            assert_eq!(
+                page(serde_json::to_value(payload).unwrap(), deferred),
+                page(original, false)
+            );
+        }
+    }
+
+    #[test]
+    fn only_unexpanded_item_pages_on_matching_peers_defer_native_text() {
+        let thread = ThreadId::new();
+        for matching in [false, true] {
+            for full in [
+                json!(true),
+                json!({"fullMessageIds":[]}),
+                json!({"fullMessageIds":["expanded"]}),
+            ] {
+                let mut tab = BrowserTab {
+                    matching_daemon_build: matching,
+                    ..Default::default()
+                };
+                let params = json!({"threadId":thread, "turnId":"turn", "deferOutput":{"commandExecution":true}, "webCatalogPreview":full});
+                let mut req = serde_json::from_value(
+                    json!({"id":7, "method":"thread/items/list", "params":params}),
+                )
+                .unwrap();
+                tab.prepare_request(&mut req).unwrap();
+                let expected = matching && full["fullMessageIds"] == json!([]);
+                assert_eq!(
+                    req.params.unwrap()["deferOutput"]["messageText"].as_bool(),
+                    expected.then_some(true)
+                );
+            }
+            let mut pages = FirstItemPages::default();
+            let mut req = serde_json::from_value(json!({"id":7,"method":"thread/turns/list", "params":{
+                "threadId":thread, "sortDirection":"desc", "limit":1, "itemsView":"notLoaded", "webCatalogItemPage":[]}})).unwrap();
+            pages.prepare(&mut req, None).unwrap();
+            let header = json!({"id":req.id,"result":{"data":[{"id":"turn"}]}});
+            let Some(FirstItemReply::Request(items)) =
+                pages.advance(&header.to_string(), false, matching)
+            else {
+                panic!("expected item read");
+            };
+            assert_eq!(
+                items["params"]["deferOutput"]["messageText"].as_bool(),
+                matching.then_some(true)
+            );
         }
     }
 

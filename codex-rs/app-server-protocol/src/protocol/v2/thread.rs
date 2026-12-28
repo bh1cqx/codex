@@ -2679,6 +2679,11 @@ pub struct ThreadItemOutputDeferral {
     #[experimental("thread/items/list.deferOutput.mcpToolCall")]
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub mcp_tool_call: bool,
+    /// Return a prefix of eligible plain-text messages, up to 257 Unicode scalar values.
+    /// Read the full item without this option when `outputDeferred` is true.
+    #[experimental("thread/items/list.deferOutput.messageText")]
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub message_text: bool,
 }
 
 impl ThreadItemOutputDeferral {

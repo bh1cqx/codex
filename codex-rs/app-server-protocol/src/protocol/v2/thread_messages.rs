@@ -1,5 +1,6 @@
 use super::SortDirection;
 use super::TextElement;
+use super::ThreadItemOutputDeferral;
 use super::ThreadItemPayload;
 use super::Turn;
 use super::TurnStatus;
@@ -203,6 +204,61 @@ impl From<UserInput> for ThreadMessageInput {
             UserInput::Skill { name, .. } => Self::Skill { name },
             UserInput::Mention { name, .. } => Self::Mention { name },
         }
+    }
+}
+
+impl ThreadItemOutputDeferral {
+    pub const MESSAGE_PREFIX_CHARS: usize = 256;
+
+    pub fn defer_message_text(&self, item: &mut ThreadItemPayload) -> bool {
+        if !self.message_text {
+            return false;
+        }
+        let (text, prompt) = match item {
+            ThreadItemPayload::AgentMessage { text, .. } => (text, false),
+            ThreadItemPayload::UserMessage { content, .. } => {
+                let [
+                    UserInput::Text {
+                        text,
+                        text_elements,
+                    },
+                ] = content.as_mut_slice()
+                else {
+                    return false;
+                };
+                if !text_elements.is_empty() {
+                    return false;
+                }
+                (text, true)
+            }
+            _ => return false,
+        };
+        // The web projection needs one more character to distinguish a prefix from a complete message.
+        let Some((end, _)) = text.char_indices().nth(Self::MESSAGE_PREFIX_CHARS + 1) else {
+            return false;
+        };
+        let prefix = &text[..end];
+        if prompt {
+            if Self::ends_question_reply(text)
+                || Self::ends_question_reply(prefix)
+                || !prefix.chars().any(Self::has_catalog_text)
+            {
+                return false;
+            }
+        } else if prefix.contains(":codex-followup[") {
+            return false;
+        }
+        text.truncate(end);
+        true
+    }
+
+    pub fn has_catalog_text(c: char) -> bool {
+        c == '\u{0085}' || (!c.is_whitespace() && c != '\u{feff}')
+    }
+
+    pub fn ends_question_reply(text: &str) -> bool {
+        text.trim_end_matches(|c: char| c.is_whitespace() || c == '\u{feff}')
+            .ends_with("</send_user_message_question_reply>")
     }
 }
 

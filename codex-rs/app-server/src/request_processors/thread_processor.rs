@@ -8058,8 +8058,10 @@ fn stored_thread_items_to_entries(
     for mut stored_item in items {
         let turn_id = std::mem::take(&mut stored_item.turn_id);
         let mut item = stored_thread_item_to_api_item(stored_item);
-        let output_deferred = item.completed_at_ms.is_some()
-            && defer_output.is_some_and(|options| options.defer_output(&mut item.payload));
+        let output_deferred = defer_output.is_some_and(|options| {
+            options.defer_message_text(&mut item.payload)
+                || item.completed_at_ms.is_some() && options.defer_output(&mut item.payload)
+        });
         entries.push(ThreadItemEntry {
             turn_id,
             output_deferred,

@@ -484,6 +484,7 @@ fn defer_output(value: &mut Value) -> bool {
     let options = ThreadItemOutputDeferral {
         command_execution: true,
         mcp_tool_call: true,
+        message_text: false,
     };
     let Some(command_tail) = options.defer_large_output(&mut item) else {
         return false;
