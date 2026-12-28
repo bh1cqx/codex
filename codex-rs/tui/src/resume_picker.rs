@@ -2322,8 +2322,9 @@ impl PickerState {
             return;
         }
         let viewport_rows = self.view_rows.unwrap_or(usize::MAX).max(1);
-        if self.selected < self.scroll_top {
+        if self.selected <= self.scroll_top {
             self.scroll_top = self.selected;
+            return;
         }
         // Accumulate from the selection so large jumps only measure the rows that can fit.
         let mut top = self.selected;
@@ -3012,20 +3013,18 @@ fn picker_footer_scroll_percent(state: &PickerState, list_height: u16) -> u8 {
     }
 
     let content_rows = state.available_content_rows(list_height as usize);
-    let total_height =
-        state.rendered_height_between(/*start*/ 0, state.filtered_rows.len() - 1);
-    let max_scroll = total_height.saturating_sub(content_rows);
-    if max_scroll == 0 {
+    let remaining_height =
+        state.rendered_height_between(state.scroll_top, state.filtered_rows.len() - 1);
+    if remaining_height <= content_rows {
         return 100;
     }
     if state.scroll_top == 0 {
         return 0;
     }
+
     let skipped_height = state.rendered_height_between(0, state.scroll_top - 1);
-    let remaining_height = total_height - skipped_height - state.row_separator_height();
-    if remaining_height <= content_rows {
-        return 100;
-    }
+    let max_scroll =
+        skipped_height + state.row_separator_height() + remaining_height - content_rows;
     (((skipped_height.min(max_scroll)) as f32 / max_scroll as f32) * 100.0).round() as u8
 }
 
