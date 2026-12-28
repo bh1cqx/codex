@@ -651,7 +651,7 @@ const client = createAgentClient({
         $("dialog").close();
     }
     state = next;
-    if (next.openingMessage && next.selectedId === renderedThread && !draftScope.pending && !pendingTurnLink && !document.hidden) {
+    if (next.openingMessage && next.selectedId === renderedThread && !draftScope.pending && !pendingTurnLink && canShowOpeningReply()) {
       const preview = $("opening-message");
       setText(preview, next.openingMessage);
       preview.hidden = false;
@@ -1461,6 +1461,18 @@ function openThread(id, push = true, side = null, turn = null, direct = false) {
   });
 }
 
+function canShowOpeningReply() {
+  if (document.hidden) return false;
+  const params = ccxBoot.route().params;
+  return params.get("thread")?.toLowerCase() === state?.selectedId && !params.has("side") &&
+    !params.has("linked") && !params.has("file") && !params.has("diff") && !params.has("focusTurn") &&
+    (!params.has("view") || params.get("view") === "session");
+}
+function hideOpeningReply() {
+  const preview = $("opening-message");
+  setText(preview, "");
+  preview.hidden = true;
+}
 function renderOpenedThread(id, visit) {
   if (frame && visit === linkActivation && state.selectedId === id && state.thread?.id === id &&
       !state.loadingThread && !draftScope.pending && !accountResetting && !document.hidden) {
@@ -5554,6 +5566,9 @@ const {
   loadedMessageText,
   readComposerSelection,
   restorePrompt,
+});
+window.navigation?.addEventListener("currententrychange", () => {
+  if (!$("opening-message").hidden && !canShowOpeningReply()) hideOpeningReply();
 });
 window.addEventListener("popstate", () => {
   // A keyboard-stepped cell may not have reached the address bar yet.
@@ -23861,7 +23876,8 @@ function render() {
   checkSearchOwner(calendarChanged);
   const id = state.selectedId;
   const preview = $("opening-message");
-  const openingMessage = !document.hidden && (state.openingMessage || (!pendingTurnLink && client.openingCatalogReply()));
+  const reply = state.openingMessage || (!pendingTurnLink && client.openingCatalogReply());
+  const openingMessage = reply && canShowOpeningReply() ? reply : null;
   setText(preview, openingMessage || "");
   preview.hidden = !openingMessage;
   const changedThread = renderedThread !== id;
@@ -24211,9 +24227,7 @@ document.addEventListener("visibilitychange", () => {
     refreshCatalogTimes();
   }
   if (document.hidden) {
-    const preview = $("opening-message");
-    setText(preview, "");
-    preview.hidden = true;
+    hideOpeningReply();
     attemptedRead = null;
     if (!catalogViewHidden) rememberCatalogView();
   } else {
