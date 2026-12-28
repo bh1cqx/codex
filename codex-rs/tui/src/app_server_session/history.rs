@@ -600,7 +600,7 @@ impl AppServerSession {
     pub(crate) async fn preview_items_page(
         &mut self,
         mut params: ThreadItemsListParams,
-    ) -> std::io::Result<ThreadItemsListResponse> {
+    ) -> std::io::Result<ThreadItemsListPage<Vec<ThreadItem>>> {
         let compact_media = crate::session_export_command::same_history_build(self);
         params.defer_images = compact_media;
         params.omit_audio_data = compact_media;
@@ -618,13 +618,14 @@ impl AppServerSession {
                     crate::project_saved_export_media(&entry.turn_id, &mut entry.item)
                         .map_err(std::io::Error::other)?;
                 }
-                Ok(ThreadItemEntry {
-                    item: serde_json::from_value(entry.item)?,
-                    ..entry
-                })
+                Ok(serde_json::from_value(entry.item)?)
             })
             .collect::<std::io::Result<_>>()?;
-        Ok(ThreadItemsListPage { data, ..page })
+        Ok(ThreadItemsListPage {
+            data,
+            next_cursor: page.next_cursor,
+            backwards_cursor: page.backwards_cursor,
+        })
     }
 
     pub(crate) async fn thread_items_page(
