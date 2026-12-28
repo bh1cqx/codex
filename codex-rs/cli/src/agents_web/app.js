@@ -23575,6 +23575,7 @@ function editQueuedMessage(threadId, item) {
   if (!edit?.present()) return;
   const body = el("div", "queue-editor");
   const fields = [];
+  const initialValues = [];
   let retainedContent = false;
   for (const part of edit.input) {
     if (editableQueueText(part)) {
@@ -23589,6 +23590,7 @@ function editQueuedMessage(threadId, item) {
       field.value = part.text;
       field.rows = 3;
       fields.push(field);
+      initialValues.push(field.value);
       label.append(field);
       body.append(label);
     } else {
@@ -23638,7 +23640,7 @@ function editQueuedMessage(threadId, item) {
       rejected ||
       !present ||
       (!retainedContent && !fields.some((f) => f.value.trim())) ||
-      fields.every((f, i) => f.value === edit.original[i]);
+      fields.every((f, i) => f.value === initialValues[i]);
   };
   for (const field of fields) field.oninput = () => sync(true);
   $("dialog-form").onsubmit = async (event) => {
@@ -23649,7 +23651,8 @@ function editQueuedMessage(threadId, item) {
     sync(true);
     try {
       await edit.save(
-        fields.map((field) => field.value),
+        // A textarea normalizes line endings even when its field was never changed.
+        fields.map((field, i) => field.value === initialValues[i] ? edit.original[i] : field.value),
         () => {
           confirmed = true;
         },

@@ -203,7 +203,8 @@ async function longQueuePreview(browser) {
   const p = await browser.newPage();
   try {
     const host = queueHost(), prefix = "x".repeat(238), firstPart = prefix + "e\u0301" + " more".repeat(2048);
-    const message = item("long", [text(firstPart), text("Original ending")]);
+    const original = firstPart + "\r\nOriginal line\rTrailing line\r\n";
+    const message = item("long", [text(original), text("Original ending")]);
     host.rows.get(first).push(message);
     await fixture([first, second], host.handle)(p);
     await p.goto(`${origin}/?thread=${first}#token=test`);
@@ -215,13 +216,26 @@ async function longQueuePreview(browser) {
     assert.equal(await preview.getAttribute("aria-label"), "Read queued message: " + expected);
     await preview.click();
     const reader = p.getByRole("dialog", {name: "Queued message", exact: true});
-    assert.equal(await reader.locator(".plain").first().textContent(), firstPart);
+    assert.equal(await reader.locator(".plain").first().textContent(), original);
     message.input[1].text = "Revised ending"; host.changed(first);
     await reader.getByText("Revised ending", {exact: true}).waitFor();
     await reader.getByRole("button", {name: "Close", exact: true}).click();
     await p.locator("#queued-list .queue-edit").click();
-    const fields = p.getByRole("dialog", {name: "Edit queued message"}).locator("textarea");
+    const editor = p.getByRole("dialog", {name: "Edit queued message"});
+    const fields = editor.locator("textarea");
     assert.equal(await fields.last().inputValue(), "Revised ending");
+    const save = editor.getByRole("button", {name: "Save changes"});
+    assert(await save.isDisabled());
+    const displayed = await fields.first().inputValue();
+    await fields.first().fill("Temporary correction");
+    await fields.first().fill(displayed);
+    assert(await save.isDisabled());
+    await fields.last().fill("New ending");
+    await save.click();
+    assert.equal(host.edits.length, 1);
+    host.edits[0]();
+    await editor.waitFor({state: "hidden"});
+    assert.deepEqual(message.input, [text(original), text("New ending")]);
   } finally { await p.close(); }
 }
 async function run(browser, mobile) {
