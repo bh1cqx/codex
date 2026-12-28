@@ -2125,19 +2125,27 @@ async fn run_ratatui_app(
         target.ensure_backend(app_server.backend_id())?;
     }
 
+    let mut resumed_thread = None;
     if let resume_picker::SessionSelection::Resume(target) = &session_selection {
         let validation = startup_draft
             .run_until(
                 &mut tui,
-                session_resume::validate_resume_target(&mut app_server, target.thread_id),
+                session_resume::validate_resume_target(
+                    &mut app_server,
+                    target.thread_id,
+                    matches!(app_server_target, AppServerTarget::LocalDaemon { .. }),
+                ),
             )
             .await;
-        if let Err(err) = validation
+        match validation
             .map_err(color_eyre::Report::from)
             .and_then(|result| result)
         {
-            shutdown_startup_session(Some(app_server), &mut terminal_restore_guard).await;
-            return Err(err);
+            Ok(thread) => resumed_thread = thread,
+            Err(err) => {
+                shutdown_startup_session(Some(app_server), &mut terminal_restore_guard).await;
+                return Err(err);
+            }
         }
     }
 
@@ -2147,20 +2155,6 @@ async fn run_ratatui_app(
         resume_picker::SessionSelection::AgentsOverview
     ) && (!uses_remote_workspace || remote_cwd_override.is_some())
     {
-        let resumed_thread = if matches!(app_server_target, AppServerTarget::LocalDaemon { .. })
-            && let resume_picker::SessionSelection::Resume(target) = &session_selection
-        {
-            Some(
-                startup_draft
-                    .run_until(
-                        &mut tui,
-                        app_server.thread_read(target.thread_id, /*include_turns*/ false),
-                    )
-                    .await??,
-            )
-        } else {
-            None
-        };
         let trust_cwd = remote_cwd_override
             .as_deref()
             .unwrap_or(config.cwd.as_path());
@@ -2178,6 +2172,7 @@ async fn run_ratatui_app(
             Some(&mut startup_draft),
         )
         .await;
+        drop(resumed_thread);
         let consent = match consent {
             Ok(consent) => consent,
             Err(err) => {
