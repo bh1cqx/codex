@@ -1,4 +1,5 @@
 //! Select one saved turn by its position among the requested outcomes.
+use super::ExportBoundary;
 use super::cursor_after_headers;
 use super::full_legacy_turns;
 use super::history_boundary;
@@ -109,9 +110,17 @@ async fn export_numbered(
     };
     let (turns, index) = if let Some(boundary) = boundary {
         let revision = boundary.items_revision.as_deref();
-        let Some((row, anchor)) =
+        let selected = if same_build
+            && !legacy
+            && direction == SortDirection::Desc
+            && ordinal.get() == 1
+            && let Some(first) = first_matching_header(&boundary, filter)
+        {
+            Some(first)
+        } else {
             numbered_header(server, id, direction, filter, ordinal, mode, revision).await?
-        else {
+        };
+        let Some((row, anchor)) = selected else {
             ensure!(
                 history_boundary(server, id, mode).await? == boundary,
                 CHANGED
@@ -158,6 +167,33 @@ async fn export_numbered(
     let raw = show_raw_reasoning(server, thread, std::slice::from_ref(&turns[index])).await?;
     render_saved_transcript_range(id, thread.cwd.as_path(), turns, raw, index..index + 1)
         .map_err(|message| eyre!(message))
+}
+
+fn first_matching_header(
+    boundary: &ExportBoundary,
+    filter: SavedTurnFilter<'_>,
+) -> Option<(SavedTurnRow, String)> {
+    let [latest] = boundary.data.as_slice() else {
+        return None;
+    };
+    let status = latest.status.as_ref()?;
+    let cursor = boundary.backwards_cursor.as_ref()?;
+    if latest.id.is_empty()
+        || cursor.is_empty()
+        || !filter.matches(status, latest.started_at, latest.duration_ms)
+    {
+        return None;
+    }
+    Some((
+        SavedTurnRow {
+            id: latest.id.clone(),
+            status: status.clone(),
+            started_at: latest.started_at,
+            completed_at: latest.completed_at,
+            duration_ms: latest.duration_ms,
+        },
+        cursor.clone(),
+    ))
 }
 
 async fn numbered_header(
@@ -287,6 +323,35 @@ mod tests {
     use codex_app_server_protocol::ClientRequest;
     use serde_json::Value;
     use serde_json::json;
+
+    #[test]
+    fn newest_header_can_select_the_first_matching_number() -> Result<()> {
+        let mut boundary: ExportBoundary = serde_json::from_value(json!({
+            "data":[{"id":"newest","status":"failed","startedAt":4,"durationMs":20}],
+            "backwardsCursor":"at-newest"
+        }))?;
+        let filter = SavedTurnFilter {
+            statuses: &[TurnStatus::Failed],
+            ..Default::default()
+        };
+        let (row, anchor) = first_matching_header(&boundary, filter).unwrap();
+        assert_eq!((row.id.as_str(), anchor.as_str()), ("newest", "at-newest"));
+        assert_eq!(row.started_at, Some(4));
+        assert_eq!(row.duration_ms, Some(20));
+        assert!(
+            first_matching_header(
+                &boundary,
+                SavedTurnFilter {
+                    min_duration_ms: Some(21),
+                    ..filter
+                }
+            )
+            .is_none()
+        );
+        boundary.data[0].status = None;
+        assert!(first_matching_header(&boundary, filter).is_none());
+        Ok(())
+    }
 
     #[derive(Clone, Copy, PartialEq)]
     enum Change {
