@@ -1265,7 +1265,7 @@ let pendingCatalogReturn;
 let reloadCatalogPosition = false;
 let lastCatalogPosition;
 let catalogDeparture;
-let departingCatalogPosition;
+let departingCatalogView;
 let catalogViewHidden = false;
 let catalogReturnInteraction;
 let previousTurns,
@@ -4462,6 +4462,7 @@ function catalogSelectionRoute() {
   return side ? `${thread}/${side}` : (thread ?? "catalog");
 }
 function bookmarkSelection() {
+  if (!reloadedSelection && !sessionSelection.count) return;
   const entry = window.navigation?.currentEntry?.id;
   if (!entry || !$("catalog").clientHeight) return;
   const route = catalogSelectionRoute(),
@@ -7480,7 +7481,7 @@ window.addEventListener("codex:before-reconnect-reload", (event) => {
       : window.navigation?.currentEntry?.id;
   });
 });
-function rememberCatalogView(bookmark = lastCatalogPosition) {
+function rememberCatalogView(bookmark = lastCatalogPosition, atTop) {
   if (sessionWindow || accountResetting) return;
   try {
     const query = catalogQueryText();
@@ -7497,9 +7498,10 @@ function rememberCatalogView(bookmark = lastCatalogPosition) {
       JSON.stringify({
         openingEntry: state?.catalogStatus === "ready" && !state.selectedId &&
           !bookmark && !selection && !sessionSelection.mode && !sessionSelection.count &&
-          !$("catalog").scrollTop && !catalogFoldScope(query) &&
+          !catalogFoldScope(query) &&
           catalogGrouping === "recent" && !collapsedCatalogGroups.size && !lastAppliedViewName &&
-          client.catalogPageLimit === THREAD_PAGE && !document.querySelector('#session-list [data-pin-scope="device"]')
+          client.catalogPageLimit === THREAD_PAGE && !document.querySelector('#session-list [data-pin-scope="device"]') &&
+          (atTop ?? !$("catalog").scrollTop)
             ? window.navigation?.currentEntry?.id : undefined,
         position,
         selection,
@@ -7685,13 +7687,17 @@ if (!sessionWindow) {
     "beforeunload",
     () => {
       captureCatalogPosition();
-      departingCatalogPosition = lastCatalogPosition ?? null;
+      departingCatalogView = {
+        position: lastCatalogPosition ?? null,
+        atTop: state?.catalogStatus === "ready" && !state.selectedId &&
+          !lastCatalogPosition && !$("catalog").scrollTop,
+      };
     },
     { passive: true },
   );
   window.addEventListener("pageshow", () => {
     catalogViewHidden = false;
-    departingCatalogPosition = undefined;
+    departingCatalogView = undefined;
     catalogDeparture = undefined;
   });
 }
@@ -8116,6 +8122,7 @@ function validCatalogLookup(lookup, term) {
 function captureCatalogPosition() {
   // Teardown can scroll a still-connected list after the navigation starts.
   if (
+    catalogViewHidden ||
     (catalogDeparture &&
       !catalogDeparture.defaultPrevented &&
       !catalogDeparture.signal.aborted) ||
@@ -24279,7 +24286,7 @@ window.addEventListener("pagehide", (event) => {
   pendingLinkedTab?.finish();
   // Some browsers dispatch visibilitychange after the final pagehide save.
   catalogViewHidden = true;
-  rememberCatalogView(departingCatalogPosition);
+  rememberCatalogView(departingCatalogView?.position, departingCatalogView?.atTop);
   attachmentDrafts.flushEvicted();
   stopCalendarTimer();
   clearTimeout(catalogClock);

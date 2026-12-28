@@ -487,6 +487,12 @@ async function verifyReload(browser, filtered) {
     if (filtered) {
       await page.locator("#query").fill("Fixture 1");
       await expect(full).toHaveCount(1);
+    } else {
+      await page.evaluate(() => window.addEventListener("beforeunload", () => {
+        const catalog = document.getElementById("catalog");
+        document.getElementById("session-list").style.minHeight = "200vh";
+        catalog.scrollTop = 80;
+      }, { once: true }));
     }
     await page.route("**/app.js", async route => { await held; await route.fallback(); });
     const received = new Promise(resolve => { listed = resolve; });
