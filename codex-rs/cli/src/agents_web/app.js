@@ -410,7 +410,7 @@ const client = createAgentClient({
   initialSideId: launchSide,
   visiblePreviewIds,
   onSideDraft: recordDraftDelivery,
-  onRequestResolved: (owner, requestId) => decisionInbox.forgetRequest(owner, requestId),
+  onRequestResolved: (owner, requestId) => decisionInbox?.forgetRequest(owner, requestId),
   onCommandCompleted: (id, item) => backgroundCommandView?.complete(id, item),
   onAgentMessage(id, turn, item) {
     if (id === state?.selectedId && id === renderedThread && !followingLatest &&
@@ -483,7 +483,7 @@ const client = createAgentClient({
     ccxBoot.openingCatalogRows?.clear();
     filePreviewConnected = false;
     filePreview?.disconnect();
-    decisionInbox.clearDrafts();
+    decisionInbox?.clearDrafts();
     clearedCatalogFilters = null;
     if (!pendingReading && !pendingTurnLink && !openingUnread &&
         readingOwner?.saved && !readingOwner.temporary && readingOwner.id === current.selectedId) {
@@ -4770,7 +4770,7 @@ function reviewCatalogDecision(id, question, trigger) {
   ))) return;
   client.stopDecisionCheck();
   globalDecisionInbox = false;
-  decisionInbox.open(null, "", thread, question, trigger);
+  getDecisionInbox().open(null, "", thread, question, trigger);
   syncDecisionChecks();
 }
 function syncPreviewQuestions(thread) {
@@ -5561,7 +5561,7 @@ window.addEventListener("popstate", () => {
   reconnectFilter = null;
   if (catalogPreview && filter === "drafts") closeCatalogPreview(false);
   pendingLinkedTab?.finish();
-  decisionInbox.close(false);
+  decisionInbox?.close(false);
   $("dialog").close();
   rowMenu.dismissPending(false);
   const params = new URLSearchParams(location.search);
@@ -8960,7 +8960,7 @@ function renderCatalog(calendarChanged = false) {
     collapsedCatalogGroups.clear();
     collapsedFilteredGroups.clear();
     sessionSelection.clear();
-    decisionInbox.close(false);
+    decisionInbox?.close(false);
   }
   checkFilterOwner();
   if (filter !== "drafts") {
@@ -12033,29 +12033,32 @@ function requestCard(request, allowed, draft) {
     },
   );
 }
-const decisionInbox = installDecisionInbox({
-  getState: () => state,
-  isCompositionKey,
-  catalogStatus,
-  threadTitle,
-  directoryLabel: compactSessionDirectory,
-  sessionQuestion,
-  sessionSearchPattern,
-  renderQuestionMatch: (node, text, match) =>
-    appendSavedExcerpt(node, text, catalogTextMatch(text, match, "words")),
-  decisionTimeLabel,
-  approvalTitle,
-  renderRequest,
-  renderAsyncQuestions,
-  openOwner: (id) => client.openThread(id),
-  loadEarlier: () => client.loadOlderTurns(),
-  onClose: () => client.stopDecisionCheck(),
-  onPaneChange: syncDecisionChecks,
-  restoreOwner: (id, side) => {
-    if (state?.mainId !== id || state?.selectedId !== (side || id))
-      void client.openThread(id, side).catch(reportRouteError);
-  },
-});
+let decisionInbox;
+function getDecisionInbox() {
+  return (decisionInbox ??= installDecisionInbox({
+    getState: () => state,
+    isCompositionKey,
+    catalogStatus,
+    threadTitle,
+    directoryLabel: compactSessionDirectory,
+    sessionQuestion,
+    sessionSearchPattern,
+    renderQuestionMatch: (node, text, match) =>
+      appendSavedExcerpt(node, text, catalogTextMatch(text, match, "words")),
+    decisionTimeLabel,
+    approvalTitle,
+    renderRequest,
+    renderAsyncQuestions,
+    openOwner: (id) => client.openThread(id),
+    loadEarlier: () => client.loadOlderTurns(),
+    onClose: () => client.stopDecisionCheck(),
+    onPaneChange: syncDecisionChecks,
+    restoreOwner: (id, side) => {
+      if (state?.mainId !== id || state?.selectedId !== (side || id))
+        void client.openThread(id, side).catch(reportRouteError);
+    },
+  }));
+}
 const catalogDecisionCheck = $("catalog-decision-check");
 const unreadSearch = $("catalog-unread-search");
 function syncUnreadSearch() {
@@ -12103,7 +12106,7 @@ function openDecisionInbox(global, query) {
   if (sessionWindow) return;
   client.stopDecisionCheck();
   globalDecisionInbox = global;
-  decisionInbox.open(global ? undefined : matchesCatalogScope, query);
+  getDecisionInbox().open(global ? undefined : matchesCatalogScope, query);
   syncDecisionChecks();
 }
 function syncDecisionChecks() {
@@ -23875,7 +23878,7 @@ function render() {
   $("messages").inert =
     state.loadingThread && client.historyAvailability(id) !== "offline";
   syncWorktreeOwner();
-  decisionInbox.sync();
+  decisionInbox?.sync();
   const priorMain = previousMain;
   if (previousMain !== state.mainId) {
     previousMain = state.mainId;
