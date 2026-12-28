@@ -588,6 +588,51 @@ async function recentSideHeader(browser, mobile) {
     await page.close();
   }
 }
+async function revealLinkedSide(browser, dir) {
+  const page = await browser.newPage({ viewport: { width: 320, height: 800 }, isMobile: true, hasTouch: true });
+  try {
+    const now = Math.floor(Date.now() / 1000);
+    const chats = Array.from({ length: 8 }, (_, i) => ({
+      id: `10000000-0000-4000-8000-00000000000${i}`, name: "Review notes for worktree " + i,
+      status: { type: "active" }, updatedAt: now - i,
+    }));
+    const api = backend(true, chats), target = chats.at(-1);
+    const next = chats.at(-2);
+    await fixture([main], request => {
+      if (request.method === "thread/resume" && request.params.threadId === next.id) {
+        setTimeout(() => api.handle(request), 200);
+        return true;
+      }
+      return api.handle(request);
+    })(page);
+    await page.addInitScript(direction => {
+      document.addEventListener("DOMContentLoaded", () => { document.documentElement.dir = direction; }, { once: true });
+    }, dir);
+    await page.goto(`${origin}/?thread=${main}&side=${target.id}#token=test`);
+    await side(page, target.id);
+    const nav = page.locator("#recent-side-chats");
+    const visible = chat => page.waitForFunction(name => {
+      const strip = document.getElementById("recent-side-chats"), selected = strip.querySelector('[aria-current="page"]');
+      if (selected?.querySelector("bdi").textContent !== name || strip.scrollWidth <= strip.clientWidth) return false;
+      const chip = selected.getBoundingClientRect(), box = strip.getBoundingClientRect();
+      return chip.width > 0 && chip.left >= box.left - 1 && chip.right <= box.right + 1;
+    }, chat.name);
+    await visible(target);
+    await input(page).fill("Side draft");
+    await nav.evaluate(strip => { strip.scrollLeft = 0; });
+    api.status(chats[0].id, { type: "idle" });
+    await page.waitForFunction(count => document.querySelectorAll("#recent-side-chats button").length === count, chats.length - 1);
+    assert.equal(await nav.evaluate(strip => strip.scrollLeft), 0);
+    assert.equal(await input(page).inputValue(), "Side draft");
+    assert(await input(page).evaluate(box => box === document.activeElement));
+    await chooser(page).click();
+    await page.locator(`#side-chat-list button[data-side-id="${next.id}"]`).click();
+    await side(page, next.id);
+    await visible(next);
+  } finally {
+    await page.close();
+  }
+}
 async function openRecentSideInTab(browser) {
   const context = await browser.newContext({ viewport: { width: 1360, height: 800 } });
   try {
@@ -1586,6 +1631,7 @@ if (require.main === module)
         await filterSideChats(b, mobile);
         await temporaryReadingPosition(b, mobile);
       }
+      for (const dir of ["ltr", "rtl"]) await revealLinkedSide(b, dir);
       await openRecentSideInTab(b);
       await sideOwnerBeforePaint(b);
       await sideChoiceBeforePaint(b);
