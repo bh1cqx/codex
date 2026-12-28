@@ -602,6 +602,30 @@ async function recentSideHeader(browser, mobile) {
     await page.close();
   }
 }
+async function heldRecentSide(browser, key, fallback) {
+  const page = await browser.newPage();
+  const chat = { id: foreign, name: "Running analysis", status: { type: "active" },
+    updatedAt: Math.floor(Date.now() / 1000) - 60 };
+  const api = backend(true, [chat]);
+  try {
+    if (fallback) await page.addInitScript(() => Object.defineProperty(Element.prototype, "moveBefore", { value: undefined }));
+    await fixture([main, other], api.handle)(page);
+    await page.goto(`${origin}/?thread=${main}#token=test`);
+    await input(page).fill("Parent draft");
+    const nav = page.getByRole("navigation", { name: "Recent side chats" });
+    const labels = nav.locator("button bdi");
+    await expect(labels).toHaveText(["Running analysis", "Existing side"]);
+    await nav.getByRole("button", { name: "Existing side", exact: true }).focus();
+    await page.keyboard.down(key);
+    api.status(saved, { type: "active", activeFlags: [] });
+    await expect(labels).toHaveText(["Existing side", "Running analysis"]);
+    await page.keyboard.up(key);
+    await side(page, saved, "Saved side response");
+    assert.deepEqual(api.opened.map(request => request.sideThreadId), [saved]);
+    await goMain(page).click();
+    await expect(input(page)).toHaveValue("Parent draft");
+  } finally { await page.close(); }
+}
 async function revealLinkedSide(browser, dir) {
   const page = await browser.newPage({ viewport: { width: 320, height: 800 }, isMobile: true, hasTouch: true });
   try {
@@ -1740,6 +1764,9 @@ if (require.main === module)
         await checkArchive(b, mobile);
         await filterSideChats(b, mobile);
         await temporaryReadingPosition(b, mobile);
+      }
+      for (const key of ["Enter", "Space"]) {
+        for (const fallback of [false, true]) await heldRecentSide(b, key, fallback);
       }
       for (const dir of ["ltr", "rtl"]) await revealLinkedSide(b, dir);
       await openSavedSideInTab(b);

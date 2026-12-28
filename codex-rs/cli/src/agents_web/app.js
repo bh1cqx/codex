@@ -6492,13 +6492,13 @@ function reconcile(container, entries) {
     }
     if (record.node !== next) {
       structureChanged = true;
-      const catalogMove = catalog && record.node.parentNode === container;
+      const moveInList = (catalog || container === recentSideNav) && record.node.parentNode === container;
       if (!record.node.parentNode && (next ? next === prefixEnd : batchAppend)) {
         fragment ??= document.createDocumentFragment();
         fragment.append(record.node);
-      } else if (catalogMove && container.moveBefore) {
+      } else if (moveInList && container.moveBefore) {
         container.moveBefore(record.node, next);
-      } else if (catalogMove && record.node.contains(document.activeElement)) {
+      } else if (moveInList && record.node.contains(document.activeElement)) {
         // Keep the focused row connected and place later siblings after it in order.
         batchAppend = false;
       } else {
