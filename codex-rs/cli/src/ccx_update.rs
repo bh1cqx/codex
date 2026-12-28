@@ -15,7 +15,7 @@ pub(super) fn owns_install(exe: &Path) -> Result<bool> {
     {
         return Ok(true);
     }
-    Ok(crate::cargo_update::install_root(exe)?.is_some()
+    Ok(crate::cargo_update::installation(exe)?.is_some()
         || crate::standalone_update::selected_package(exe)?.is_some())
 }
 
@@ -44,13 +44,13 @@ pub(super) async fn run() -> Result<()> {
     if crate::standalone_update::update(&exe).await? {
         return Ok(());
     }
-    let Some(root) = crate::cargo_update::install_root(&exe)? else {
+    let Some((root, package)) = crate::cargo_update::installation(&exe)? else {
         anyhow::bail!(
             "Could not identify the CCX installation that owns {}. To install both commands from the fork, run:\n{INSTALL}",
             exe.display()
         );
     };
-    let updated = crate::cargo_update::update(&root)?;
+    let updated = crate::cargo_update::update(&root, &package)?;
     println!("CCX CLI is up to date at {}.", updated.display());
 
     if let Some(output) = codex_app_server_daemon::update_ccx_daemon(&updated)

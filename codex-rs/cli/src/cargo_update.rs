@@ -39,7 +39,7 @@ fn is_ccx_install(package: &str) -> bool {
 }
 
 /// Identify Cargo's installation by the executable and its owning receipt.
-pub(super) fn install_root(executable: &Path) -> Result<Option<PathBuf>> {
+pub(super) fn installation(executable: &Path) -> Result<Option<(PathBuf, String)>> {
     let Some(bin) = executable.parent().filter(|dir| dir.ends_with("bin")) else {
         return Ok(None);
     };
@@ -69,9 +69,9 @@ pub(super) fn install_root(executable: &Path) -> Result<Option<PathBuf>> {
             .find(|(_, bins)| bins.iter().any(|bin| bin == bin_name))
             .map(|(package, _)| package.as_str())
     };
-    if !owner(name).is_some_and(is_ccx_install) {
+    let Some(package) = owner(name).filter(|package| is_ccx_install(package)) else {
         return Ok(None);
-    }
+    };
     for alias in &names {
         let path = bin.join(alias);
         match owner(alias) {
@@ -81,11 +81,58 @@ pub(super) fn install_root(executable: &Path) -> Result<Option<PathBuf>> {
             None => bail!("{} is not owned by this Cargo installation", path.display()),
         }
     }
-    Ok(Some(root.to_path_buf()))
+    Ok(Some((root.to_path_buf(), package.to_owned())))
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct BuildOptions {
+    features: Vec<String>,
+    all_features: bool,
+    no_default_features: bool,
+    profile: Option<String>,
+    target: Option<String>,
+}
+
+fn restore_build_options(command: &mut Command, root: &Path, package: &str) -> Result<()> {
+    #[derive(Deserialize)]
+    struct Receipt {
+        installs: BTreeMap<String, serde_json::Value>,
+    }
+    let path = root.join(".crates2.json");
+    let bytes = match fs::read(&path) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(error).with_context(|| format!("read {}", path.display())),
+    };
+    let mut receipt: Receipt =
+        serde_json::from_slice(&bytes).with_context(|| format!("read {}", path.display()))?;
+    // Imported v1 installations can lack a v2 record.
+    let Some(entry) = receipt.installs.remove(package) else {
+        return Ok(());
+    };
+    let options: BuildOptions = serde_json::from_value(entry)
+        .with_context(|| format!("read build options for {package}"))?;
+    if options.all_features {
+        command.arg("--all-features");
+    }
+    if options.no_default_features {
+        command.arg("--no-default-features");
+    }
+    if !options.features.is_empty() {
+        command.arg("--features").arg(options.features.join(","));
+    }
+    if let Some(profile) = options.profile {
+        command.arg("--profile").arg(profile);
+    }
+    if let Some(target) = options.target {
+        command.arg("--target").arg(target);
+    }
+    Ok(())
 }
 
 /// Cargo serializes installation, fetches the branch and updates its receipts for both names.
-pub(super) fn update(root: &Path) -> Result<PathBuf> {
+pub(super) fn update(root: &Path, package: &str) -> Result<PathBuf> {
     let search = env::var_os("PATH").context("PATH is missing")?;
     let search = env::join_paths(env::split_paths(&search).filter(|path| path.is_absolute()))?;
     let cargo = which::which_in_global("cargo", Some(&search))?
@@ -99,11 +146,14 @@ pub(super) fn update(root: &Path) -> Result<PathBuf> {
         output_dir.is_absolute(),
         "Cargo installation path must be absolute"
     );
-    let status = Command::new(cargo)
+    let mut command = Command::new(cargo);
+    command
         .args([
             "install", "--locked", "--git", FORK, "--branch", BRANCH, "--root",
         ])
-        .arg(root)
+        .arg(root);
+    restore_build_options(&mut command, root, package)?;
+    let status = command
         .args(["--bin", "codex", "--bin", "ccx", "codex-cli"])
         // Cargo reads configuration from the current directory and its ancestors.
         .current_dir(output_dir)
@@ -121,6 +171,37 @@ mod tests {
     use pretty_assertions::assert_eq;
 
     #[test]
+    fn cargo_update_reuses_the_owning_receipts_build_options() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let owner = "codex-cli 1.0 (git+https://github.com/bh1cqx/codex#aaaa)";
+        let mut cargo = Command::new("cargo");
+        restore_build_options(&mut cargo, root.path(), owner)?;
+        assert_eq!(cargo.get_args().count(), 0);
+        let path = root.path().join(".crates2.json");
+        let records = serde_json::json!({"installs": {
+            "other": {"profile": "unrelated"},
+            owner: {"profile": "small", "target": "test-target", "all_features": true,
+                "no_default_features": true, "features": ["a", "b"]},
+        }});
+        fs::write(path, serde_json::to_vec(&records)?)?;
+        restore_build_options(&mut cargo, root.path(), owner)?;
+        assert_eq!(
+            cargo.get_args().collect::<Vec<_>>(),
+            [
+                "--all-features",
+                "--no-default-features",
+                "--features",
+                "a,b",
+                "--profile",
+                "small",
+                "--target",
+                "test-target"
+            ]
+        );
+        Ok(())
+    }
+
+    #[test]
     fn cargo_receipt_identifies_the_owner_of_each_command() -> Result<()> {
         let install = tempfile::tempdir()?;
         let bin = install.path().join("bin");
@@ -132,22 +213,25 @@ mod tests {
         let official = "codex-cli 1.0.0 (git+https://github.com/openai/codex#aaaa)";
         let fork = "codex-cli 1.0.0 (git+https://github.com/bh1cqx/codex.git?rev=aaaa#aaaa)";
         fs::write(&exe, "")?;
-        assert_eq!(install_root(&exe)?, None);
+        assert_eq!(installation(&exe)?, None);
         fs::write(&records, format!("[v1]\n{official:?} = [{codex:?}]\n"))?;
-        assert_eq!(install_root(&exe)?, None);
+        assert_eq!(installation(&exe)?, None);
         fs::write(&records, format!("[v1]\n{fork:?} = [{codex:?}]\n"))?;
-        assert_eq!(install_root(&exe)?, Some(install.path().to_owned()));
+        assert_eq!(
+            installation(&exe)?,
+            Some((install.path().to_owned(), fork.to_string()))
+        );
         fs::write(bin.join(&ccx), "")?;
-        assert!(install_root(&exe).is_err());
+        assert!(installation(&exe).is_err());
         fs::write(
             &records,
             format!("[v1]\n{fork:?} = [{ccx:?}]\n{official:?} = [{codex:?}]\n"),
         )?;
-        assert!(install_root(&bin.join(&ccx)).is_err());
+        assert!(installation(&bin.join(&ccx)).is_err());
         fs::write(&records, format!("[v1]\n{fork:?} = [{ccx:?}, {codex:?}]\n"))?;
         assert_eq!(
-            install_root(&bin.join(ccx))?,
-            Some(install.path().to_owned())
+            installation(&bin.join(ccx))?,
+            Some((install.path().to_owned(), fork.to_string()))
         );
         Ok(())
     }
