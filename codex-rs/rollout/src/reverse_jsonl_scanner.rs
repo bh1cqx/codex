@@ -2,7 +2,9 @@ use std::io;
 use std::io::Read;
 use std::io::Seek;
 use std::io::SeekFrom;
+use std::path::PathBuf;
 
+use serde::Deserialize;
 use serde::de::DeserializeOwned;
 
 use crate::RolloutItem;
@@ -82,6 +84,32 @@ where
     /// Scans the next rollout record through the canonical persisted JSON decoder.
     pub fn scan_next_rollout_line(&mut self) -> io::Result<Option<ScanOutcome<RolloutLine>>> {
         self.scan_next_with(crate::parse_rollout_line_bytes)
+    }
+
+    /// Finds the newest valid turn context without materializing unrelated tool outputs.
+    pub fn latest_turn_context_cwd(&mut self) -> io::Result<Option<PathBuf>> {
+        #[derive(Deserialize)]
+        struct RecordType<'a> {
+            #[serde(rename = "type")]
+            kind: &'a str,
+        }
+        while let Some(record) = self.scan_next_with(|bytes| {
+            if serde_json::from_slice::<RecordType<'_>>(bytes)
+                .is_ok_and(|record| record.kind != "turn_context")
+            {
+                return Ok(None);
+            }
+            // The canonical decoder also handles escaped or repeated type keys.
+            Ok(match crate::parse_rollout_line_bytes(bytes)?.item {
+                RolloutItem::TurnContext(context) => Some(context.cwd.into_path_buf()),
+                _ => None,
+            })
+        })? {
+            if let ScanOutcome::Parsed(Some(cwd)) = record {
+                return Ok(Some(cwd));
+            }
+        }
+        Ok(None)
     }
 
     /// Reads an item for model reconstruction, omitting display-only tool data.

@@ -100,8 +100,6 @@ use codex_core::read_session_meta_line;
 use codex_features::Feature;
 use codex_feedback::CodexFeedback;
 use codex_git_utils::get_git_repo_root;
-use codex_history::RolloutItem;
-use codex_history::RolloutLine;
 use codex_login::default_client::set_default_client_residency_requirement;
 use codex_login::default_client::set_default_originator;
 use codex_login::enforce_login_restrictions;
@@ -2471,17 +2469,10 @@ async fn parse_latest_turn_context_cwd(path: &Path) -> Option<PathBuf> {
     let result = tokio::task::spawn_blocking(move || {
         let reader =
             codex_rollout::open_rollout_seekable_reader(&path, || stop.is_closed()).ok()?;
-        let mut scanner = codex_rollout::ReverseJsonlScanner::new(reader).ok()?;
-        while let Some(outcome) = scanner.scan_next_rollout_line().ok()? {
-            if let codex_rollout::ScanOutcome::Parsed(RolloutLine {
-                item: RolloutItem::TurnContext(item),
-                ..
-            }) = outcome
-            {
-                return Some(item.cwd.into_path_buf());
-            }
-        }
-        None
+        codex_rollout::ReverseJsonlScanner::new(reader)
+            .ok()?
+            .latest_turn_context_cwd()
+            .ok()?
     })
     .await
     .ok()

@@ -27,6 +27,34 @@ fn parsed<T>(outcome: Option<ScanOutcome<T>>) -> T {
     record
 }
 
+#[test]
+fn latest_cwd_skips_unrelated_payloads_and_invalid_contexts() -> std::io::Result<()> {
+    let home = tempfile::tempdir()?;
+    let cwd = home.path().join("newest");
+    let context = serde_json::json!({
+        "timestamp": "2026-01-08T00:00:00Z", "type": "turn_context",
+        "payload": { "cwd": cwd, "model": "test-model", "approval_policy": "never",
+            "sandbox_policy": {"type": "read-only"} }
+    })
+    .to_string();
+    let other = serde_json::json!({
+        "type": "response_item", "payload": {"type":"turn_context","text":"x".repeat(100_000)}
+    });
+    let invalid = r#"{"type":"turn_context","payload":{"cwd":"/invalid"}}"#;
+    for tag in [
+        r#""type":"turn_context""#,
+        r#""type":"turn\u005fcontext""#,
+        r#""type":"event_msg","type":"turn_context""#,
+    ] {
+        let valid = context.replace(r#""type":"turn_context""#, tag);
+        let log = format!("{valid}\n{other}\n{invalid}\n");
+        let mut scanner = ReverseJsonlScanner::new(Cursor::new(log))?;
+        assert_eq!(scanner.latest_turn_context_cwd()?, Some(cwd.clone()));
+        assert_eq!(scanner.latest_turn_context_cwd()?, None);
+    }
+    Ok(())
+}
+
 fn assert_records<R>(scanner: &mut ReverseJsonlScanner<R>, expected: &[&str]) -> std::io::Result<()>
 where
     R: Read + Seek,
