@@ -697,9 +697,10 @@ async fn export_one_turn_scans_headers_and_reads_only_the_selected_body() -> col
                 ClientRequest::ConfigRead { .. } => json!({"config":{}}),
                 ClientRequest::ThreadTurnsList { params, .. } => {
                     assert_eq!(params.sort_direction, Some(SortDirection::Desc));
-                    let names = [
-                        "newest", "second", "third", "chosen", "oldest", "repeated", "repeated",
-                    ];
+                    let mut names =
+                        vec!["newest", "second", "third", "chosen", "oldest", "repeated"];
+                    names.extend(std::iter::repeat_n("padding", 80));
+                    names.push("repeated");
                     let start = params
                         .cursor
                         .as_deref()
