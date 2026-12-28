@@ -2656,6 +2656,12 @@ export function createAgentClient({
           cursors.add(cursor);
         } while (cursor);
         if (read.invalidated) continue;
+        // Keep unchanged submissions attached to their controls across native queue snapshots.
+        const previous = new Map(state.queued.map(item => [item.id, item]));
+        for (const [i, item] of rows.entries()) {
+          const old = previous.get(item.id);
+          if (old && sameCatalogData(old, item)) rows[i] = old;
+        }
         state.queued = rows;
         state.queueStartingId = startingId;
         reportQueue(threadId, rows);

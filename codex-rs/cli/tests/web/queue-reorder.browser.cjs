@@ -175,6 +175,17 @@ async function verify(browser, touch) {
     await p.keyboard.up("Space");
     await order(p, ["First", excerpt, "Third"]);
     assert.deepEqual(writes, []);
+
+    const priorImage = await remove.elementHandle();
+    await remove.focus();
+    await p.keyboard.down("Space");
+    rows[2].input[1] = { type: "image", url: "data:image/png;base64,AQ==" };
+    notify();
+    await p.waitForFunction(node => !node.isConnected, priorImage);
+    await priorImage.dispose();
+    await p.keyboard.up("Space");
+    await order(p, ["First", excerpt, "Third"]);
+    assert.deepEqual(writes, []);
     rows[2].input[0].text = "Second";
     notify();
     await order(p, ["First", "Second image", "Third"]);
