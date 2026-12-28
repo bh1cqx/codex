@@ -442,7 +442,7 @@ async function verifyReconnectFocus(browser, moveFocus) {
   }
 }
 
-async function adoptPushedPages(browser, { early, click, press, losePins, changeAccount, regular, legacy, holdFrame, unorderedPins } = {}) {
+async function adoptPushedPages(browser, { early, click, press, losePins, changeAccount, regular, legacy, holdFrame, unorderedPins, emptyPins } = {}) {
   const page = await browser.newPage();
   const listing = [];
   let initialize, peer, releaseApp, pinsRequested = 0, newAccount = false;
@@ -528,6 +528,30 @@ async function adoptPushedPages(browser, { early, click, press, losePins, change
     assert.equal(await page.locator("#session-list > .group-row").count(), 0);
     if (holdFrame) {
       assert.equal(await first.evaluate(button => Boolean(button.closest("[data-boot-rows]"))), Boolean(early));
+      return;
+    }
+    if (emptyPins) {
+      await first.focus();
+      const frames = await page.evaluateHandle(() => {
+        const raf = window.requestAnimationFrame.bind(window);
+        let scheduled = 0;
+        window.requestAnimationFrame = callback => { scheduled++; return raf(callback); };
+        return () => scheduled;
+      });
+      pushed(1, []);
+      // A later message on the same socket confirms delivery of the pin page.
+      await page.evaluate(() => new Promise(done => {
+        const socket = ccxBoot.takeSocket("fixture");
+        const received = event => {
+          if (JSON.parse(event.data).id !== "after-pins") return;
+          socket.removeEventListener("message", received);
+          done();
+        };
+        socket.addEventListener("message", received);
+        socket.send(JSON.stringify({ id: "after-pins", method: "thread/loaded/list", params: {} }));
+      }));
+      assert.equal(await frames.evaluate(count => count()), 0);
+      await expect(first).toBeFocused();
       return;
     }
     if (changeAccount) {
@@ -782,6 +806,7 @@ async function verifyStreamedCatalog(browser) {
       await adoptPushedPages(browser, { early, changeAccount: true });
     }
     for (const press of ["space", "mouse"]) await adoptPushedPages(browser, { early: true, press });
+    await adoptPushedPages(browser, { early: true, emptyPins: true });
     await adoptPushedPages(browser, { losePins: true });
     await adoptPushedPages(browser, { losePins: true, regular: true });
     await adoptPushedPages(browser, { losePins: true, regular: true, legacy: true });
