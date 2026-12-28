@@ -1,5 +1,6 @@
 const assert = require("node:assert/strict");
 const { chromium, webkit } = require("playwright");
+const { expect } = require("playwright/test");
 const { fixture, origin } = require("./row-actions.browser.cjs");
 
 const [main, other, saved, created, temp, foreign] = [1, 2, 3, 4, 5, 6].map(
@@ -1059,6 +1060,70 @@ async function sideChoiceBeforePaint(browser) {
   }
 }
 
+async function openingSideLink(browser) {
+  for (const mode of ["ready", "in flight", "read only", "wrong child", "legacy", "account", "archived", "route", "disconnect"]) {
+    const ctx = await browser.newContext();
+    let release, peer, answer;
+    const gate = new Promise(ok => { release = ok; });
+    const lookups = [];
+    try {
+      const page = await ctx.newPage(), api = backend(mode !== "read only");
+      await fixture([main, other], request => {
+        const { id, method, params } = request;
+        const send = result => request.peer.send(JSON.stringify({ id, result }));
+        if (method === "initialize") {
+          peer = request.peer;
+          send({ webSideLinkOpen: mode !== "legacy" });
+          return true;
+        }
+        if (method === "web/catalog/linkedSide") {
+          lookups.push(params);
+          assert.deepEqual(params, { threadId: main, sideThreadId: saved, forOpen: true });
+          answer = () => send({ side: { id: mode === "wrong child" ? other : saved, attachedToThreadId: main,
+            parentThread: { id: main, status: { type: "idle" }, canAcceptDirectInput: true } } });
+          if (!(mode === "in flight" && lookups.length === 1)) answer();
+          return true;
+        }
+        return api.handle(request);
+      })(page);
+      await page.route("**/app.js", async route => { await gate; await route.fallback(); });
+      await page.goto(origin + "/?thread=" + main + "&side=" + saved + "#token=test", { waitUntil: "commit" });
+      await expect.poll(() => Boolean(peer)).toBe(true);
+      if (mode !== "legacy") await expect.poll(() => lookups.length).toBe(1);
+      assert(!api.rpc.some(q => q.method === "thread/resume" || q.method === "web/sideConversation/open"));
+      if (mode === "disconnect") peer.close({ code: 1001 });
+      if (mode === "route") await page.evaluate(id => history.replaceState(null, "", "?thread=" + id + location.hash), other);
+      if (mode === "account") peer.send(JSON.stringify({ method: "account/updated", params: { reason: "login" } }));
+      if (mode === "archived") peer.send(JSON.stringify({ method: "thread/archived", params: { threadId: saved } }));
+      release();
+      if (mode === "in flight") {
+        await page.locator("#connection-label").getByText("Connected", { exact: true }).waitFor();
+        answer();
+      }
+      if (mode === "route") {
+        await page.waitForFunction(id => new URL(location.href).searchParams.get("thread") === id &&
+          !document.getElementById("message").disabled, other);
+        assert(!api.rpc.some(q => q.method === "thread/resume" && q.params.threadId === saved));
+      } else if (mode === "account" || mode === "archived") {
+        await page.locator('#connection[data-state="connected"]').waitFor({ state: "attached" });
+        await expect.poll(() => lookups.length).toBe(2);
+        assert(!api.rpc.some(q => q.method === "thread/resume" && q.params.threadId === saved));
+      } else {
+        await side(page, saved, "Saved side response");
+        assert.equal(await input(page).isDisabled(), mode === "read only");
+        if (mode === "wrong child" || mode === "legacy") {
+          assert(api.rpc.some(q => q.method === "web/sideConversation/open"));
+          assert(api.rpc.some(q => q.method === "thread/resume" && q.params.threadId === main));
+        }
+        assert.equal(lookups.length, mode === "legacy" ? 0 : mode === "disconnect" ? 2 : 1);
+      }
+    } finally {
+      release();
+      await ctx.close();
+    }
+  }
+}
+
 async function readOnlySideTitle(browser) {
   const ctx = await browser.newContext();
   try {
@@ -1637,6 +1702,7 @@ if (require.main === module)
       await sideChoiceBeforePaint(b);
       await externalSideAvailability(b);
       await newFromChooser(b);
+      await openingSideLink(b);
       await readOnlySideTitle(b);
       await temporary(b);
       await recoverQueued(b);
