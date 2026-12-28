@@ -89,11 +89,23 @@ async function verify(browser, mode) {
     const early = page.locator("#session-list[data-boot-rows] .session-row");
     await expect.poll(() => early.evaluateAll(nodes => nodes.map(n => n.dataset.threadId))).toEqual([ids[1], ids[0]]);
     const firstButton = early.first();
-    assert.equal(await firstButton.innerText(), "Pinned");
+    assert.equal(await firstButton.locator(".row-title").innerText(), "Pinned");
+    const titlePoints = mode === "focus" && await early.evaluateAll(nodes => nodes.map(node => {
+      const rect = node.querySelector(".row-title > bdi").getBoundingClientRect();
+      const x = rect.left + rect.width / 2, y = rect.top + rect.height / 2;
+      const edge = node.getBoundingClientRect();
+      return { id: node.dataset.threadId, x, y,
+        titleHit: node.contains(document.elementFromPoint(x, y)),
+        gutterHit: node.contains(document.elementFromPoint(edge.left + 12, edge.top + edge.height / 2)) };
+    }));
+    if (titlePoints) {
+      assert.deepEqual(await page.locator("#session-list > .group-row .group-label").allTextContents(), ["Pinned", "Recent"]);
+      assert(titlePoints.every(point => point.titleHit && !point.gutterHit));
+    }
     const space = mode === "space handoff";
     if (mode === "press handoff" || space || touch) {
-      const bounds = await early.last().boundingBox();
-      const x = bounds.x + 8, y = bounds.y + 8;
+      const bounds = await early.last().locator(".row-title > bdi").boundingBox();
+      const x = bounds.x + bounds.width / 2, y = bounds.y + bounds.height / 2;
       const session = touch && await page.context().newCDPSession(page);
       if (touch) {
         await page.evaluate(() => window.addEventListener("click", event => {
@@ -119,7 +131,7 @@ async function verify(browser, mode) {
       return;
     }
     if (mode === "focus") await firstButton.focus();
-    if (mode === "long") assert.equal(await early.last().innerText(), "x".repeat(238) + "…");
+    if (mode === "long") assert.equal(await early.last().locator(".row-title").innerText(), "x".repeat(238) + "…");
     if (mode === "fallback") {
       const texts = ["Ж", "م", "กิ", "🙂", "👩‍🔧", "🇹🇭", "e\u0301"];
       const prefixes = await page.evaluate(units => units.map(unit =>
@@ -199,7 +211,11 @@ async function verify(browser, mode) {
       accountChange ? [ids[0]] : [ids[1], ids[0]]);
     assert.equal(fresh.size, accountChange ? 4 : 0);
     if (mode === "long") assert.equal(await rows.last().locator(".row-title > bdi").innerText(), "x".repeat(238) + "…");
-    if (mode === "focus") assert.equal(await rows.first().evaluate(n => n === document.activeElement), true);
+    if (titlePoints) {
+      assert.equal(await rows.first().evaluate(n => n === document.activeElement), true);
+      assert(await page.evaluate(points => points.every(({ x, y, id }) =>
+        document.elementFromPoint(x, y)?.closest(".session-row")?.dataset.threadId === id), titlePoints));
+    }
   } finally {
     releaseApp();
     await page.close();
@@ -308,6 +324,7 @@ async function adoptPushedPages(browser, { early, click, press, losePins, change
     const first = rows.filter({ hasText: recent.name });
     await first.waitFor();
     assert.equal(await rows.count(), 1);
+    assert.equal(await page.locator("#session-list > .group-row").count(), 0);
     if (holdFrame) {
       assert.equal(await first.evaluate(button => Boolean(button.closest("[data-boot-rows]"))), Boolean(early));
       return;
