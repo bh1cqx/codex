@@ -1,5 +1,6 @@
 //! Search one saved conversation without opening it.
 
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::collections::HashSet;
 use std::collections::VecDeque;
@@ -13,6 +14,7 @@ use crate::named_session_lookup::read_saved_session;
 use crate::session_archive_commands::SessionArchiveCommandOptions;
 use crate::session_archive_commands::SessionCommand;
 use crate::session_archive_commands::start_app_server_for_session_command;
+use crate::session_list_command::compact_method_unavailable;
 use codex_app_server_client::TypedRequestError;
 use codex_app_server_protocol::ClientRequest;
 use codex_app_server_protocol::SortDirection;
@@ -28,6 +30,7 @@ use codex_app_server_protocol::ThreadSearchOccurrencesParams;
 use codex_app_server_protocol::ThreadSearchOccurrencesResponse;
 use codex_app_server_protocol::ThreadSearchRole;
 use codex_app_server_protocol::ThreadSearchTextRange;
+use codex_app_server_protocol::Turn;
 use codex_protocol::ThreadId;
 use codex_thread_store::LiteralMatcher;
 use codex_utils_home_dir::find_codex_home;
@@ -487,6 +490,7 @@ async fn stream_pages(
             filter_locally = true;
             let local = rematch.get_or_insert_with(|| MessageRematch::new(search_term, filter));
             let mut matches = Vec::new();
+            let mut page_turn = None;
             for hit in page.data {
                 local
                     .append(
@@ -496,6 +500,7 @@ async fn stream_pages(
                         &hit,
                         filter,
                         direction,
+                        &mut page_turn,
                         remaining - matches.len(),
                         &mut matches,
                     )
@@ -542,6 +547,7 @@ async fn stream_pages(
 struct MessageRematch {
     matcher: LiteralMatcher,
     last_message: Option<(String, String, String)>,
+    item_reads: bool,
     defer_images: bool,
 }
 
@@ -550,6 +556,7 @@ impl MessageRematch {
         Self {
             matcher: LiteralMatcher::with_options(term, filter.case_sensitive, filter.whole_word),
             last_message: None,
+            item_reads: true,
             defer_images: true,
         }
     }
@@ -562,6 +569,7 @@ impl MessageRematch {
         hit: &ThreadSearchOccurrence,
         filter: SavedOccurrenceFilter<'_>,
         direction: SortDirection,
+        page_turn: &mut Option<(String, Turn)>,
         remaining: usize,
         output: &mut Vec<ThreadSearchOccurrence>,
     ) -> Result<()> {
@@ -579,7 +587,9 @@ impl MessageRematch {
             hit.turn_cursor.clone(),
             hit.item_id.clone(),
         ));
-        let item = self.read_message(server, thread_id, mode, hit).await?;
+        let item = self
+            .read_message(server, thread_id, mode, hit, page_turn)
+            .await?;
         let (role, text) =
             codex_thread_store::message_search_text(&item.payload).ok_or_else(|| {
                 color_eyre::eyre::eyre!("The saved search message changed. Search again.")
@@ -629,14 +639,15 @@ impl MessageRematch {
         Ok(())
     }
 
-    async fn read_message(
+    async fn read_message<'page>(
         &mut self,
         server: &mut AppServerSession,
         thread_id: &str,
         mode: ThreadHistoryMode,
         hit: &ThreadSearchOccurrence,
-    ) -> Result<ThreadItem> {
-        if mode == ThreadHistoryMode::Paginated {
+        page_turn: &'page mut Option<(String, Turn)>,
+    ) -> Result<Cow<'page, ThreadItem>> {
+        if self.item_reads && mode == ThreadHistoryMode::Paginated {
             loop {
                 let result = server.request_handle().request_typed::<ThreadItemsReadResponse<Vec<ThreadItemEntry<serde_json::Value>>>>(
                     ClientRequest::ThreadItemsRead {
@@ -663,38 +674,47 @@ impl MessageRematch {
                             item.id() == hit.item_id,
                             "The server returned another saved message."
                         );
-                        return Ok(item);
+                        return Ok(Cow::Owned(item));
                     }
                     Err(error) if self.defer_images && rejects_field(&error, "deferImages") => {
                         self.defer_images = false
                     }
-                    Err(error) if is_method_not_found(&error) => break,
+                    Err(error) if compact_method_unavailable(&error) => {
+                        self.item_reads = false;
+                        break;
+                    }
                     Err(error) => return Err(error).wrap_err("Could not read the saved message."),
                 }
             }
         }
-        // A legacy turn ID can name several physical attempts. Use the exact inclusive cursor.
-        let id = ThreadId::from_string(thread_id).wrap_err("Invalid saved session ID.")?;
-        let page = crate::session_export_command::full_turn_page(
-            server,
-            id,
-            Some(&hit.turn_cursor),
-            SortDirection::Asc,
-            1,
-            false,
-            &mut self.defer_images,
-        )
-        .await?;
-        let [turn] = <[_; 1]>::try_from(page.data)
-            .map_err(|_| color_eyre::eyre::eyre!("The saved search turn changed. Search again."))?;
-        ensure!(
-            turn.id == hit.turn_id && page.backwards_cursor.as_deref() == Some(&hit.turn_cursor),
-            "The saved search turn changed. Search again."
-        );
-        let mut items = turn
-            .items
-            .into_iter()
-            .filter(|item| item.id() == hit.item_id);
+        // The inclusive cursor distinguishes legacy attempts with the same turn ID.
+        if page_turn
+            .as_ref()
+            .is_none_or(|(cursor, turn)| *cursor != hit.turn_cursor || turn.id != hit.turn_id)
+        {
+            let id = ThreadId::from_string(thread_id).wrap_err("Invalid saved session ID.")?;
+            let page = crate::session_export_command::full_turn_page(
+                server,
+                id,
+                Some(&hit.turn_cursor),
+                SortDirection::Asc,
+                1,
+                false,
+                &mut self.defer_images,
+            )
+            .await?;
+            let [turn] = <[_; 1]>::try_from(page.data).map_err(|_| {
+                color_eyre::eyre::eyre!("The saved search turn changed. Search again.")
+            })?;
+            ensure!(
+                turn.id == hit.turn_id
+                    && page.backwards_cursor.as_deref() == Some(&hit.turn_cursor),
+                "The saved search turn changed. Search again."
+            );
+            *page_turn = Some((hit.turn_cursor.clone(), turn));
+        }
+        let (_, turn) = page_turn.as_ref().expect("loaded the matching turn");
+        let mut items = turn.items.iter().filter(|item| item.id() == hit.item_id);
         let item = items.next().ok_or_else(|| {
             color_eyre::eyre::eyre!("The saved search message changed. Search again.")
         })?;
@@ -702,7 +722,7 @@ impl MessageRematch {
             items.next().is_none(),
             "The server repeated a saved message ID."
         );
-        Ok(item)
+        Ok(Cow::Borrowed(item))
     }
 }
 
