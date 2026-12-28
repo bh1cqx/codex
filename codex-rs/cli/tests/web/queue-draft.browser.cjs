@@ -262,10 +262,9 @@ async function run(browser, mobile) {
     h.changed(first);
     const activate = (loc) => (mobile ? loc.tap() : loc.press("Enter"));
     const labels = p.locator("#queued-list .queue-preview");
-    await labels.filter({ hasText: "formatted reference" }).waitFor();
     const reader = p.getByRole("dialog", { name: "Queued message", exact: true });
     await activate(labels.first());
-    await reader.waitFor();
+    await reader.getByText("formatted reference", { exact: true }).waitFor();
     assert.equal(await reader.locator(".plain").first().textContent(), firstPart);
     assert.equal(await reader.locator(".plain").nth(2).textContent(), lastPart);
     assert.equal(await reader.getByRole("img", { name: "Attached image" }).count(), 1);
