@@ -5649,7 +5649,7 @@ function footerTitleSearch() {
     return null;
   return search;
 }
-function catalogPageAction(link = pastedSessionLink(catalogQueryText().trim())) {
+function catalogPageAction(link = catalogQueryLink()) {
   if (state.connection !== "connected") return null;
   const title = footerTitleSearch();
   if (title) {
@@ -5815,6 +5815,13 @@ let catalogCompositionStart;
 function catalogQueryText() {
   return catalogCompositionStart ?? $("query").value;
 }
+let parsedCatalogQuery;
+function catalogQueryLink(value = catalogQueryText()) {
+  const text = value.trim();
+  if (parsedCatalogQuery?.text !== text || parsedCatalogQuery.pathname !== location.pathname)
+    parsedCatalogQuery = { text, pathname: location.pathname, link: pastedSessionLink(text) };
+  return parsedCatalogQuery.link;
+}
 function setCatalogQuery(value) {
   catalogCompositionStart = undefined;
   $("query").value = value;
@@ -5921,7 +5928,7 @@ catalogLookup.onclick = async () => {
   )
     return;
   const query = catalogQueryText().trim();
-  const link = pastedSessionLink(query);
+  const link = catalogQueryLink(query);
   if (link?.error) return;
   if (link?.links)
     return showLinkedSessions(query, (thread) => {
@@ -7483,7 +7490,7 @@ function rememberCatalogView(bookmark = lastCatalogPosition) {
   if (sessionWindow || accountResetting) return;
   try {
     const query = catalogQueryText();
-    const validQuery = !pastedSessionLink(query.trim())?.error;
+    const validQuery = !catalogQueryLink(query)?.error;
     const selection = bookmarkSelection();
     const position =
       !state?.selectedId &&
@@ -7621,7 +7628,7 @@ function restoreCatalogView() {
     if (view.color === "any" || view.color === "none" || SESSION_COLORS.includes(view.color))
       catalogColor = view.color;
     if (typeof view.query === "string") {
-      if (pastedSessionLink(view.query.trim())?.error) {
+      if (catalogQueryLink(view.query)?.error) {
         view.query = "";
         sessionStorage.setItem(catalogViewKey, JSON.stringify(view));
       }
@@ -8066,7 +8073,7 @@ function captureTerminalCatalogFocus(opener) {
 
 function catalogReturnScope() {
   const query = catalogQueryText();
-  if (pastedSessionLink(query.trim())?.error) return null;
+  if (catalogQueryLink(query)?.error) return null;
   return JSON.stringify([
     filter,
     catalogGrouping,
@@ -8092,7 +8099,7 @@ function catalogLookupBookmark() {
 function validCatalogLookup(lookup, term) {
   if (!lookup || typeof term !== "string" || !term.trim()) return null;
   const query = term.trim();
-  const link = pastedSessionLink(query);
+  const link = catalogQueryLink(query);
   const kind = link ? "link" : exactSessionId(query) ? "id" : "title";
   return !link?.error &&
     !link?.links &&
@@ -8270,7 +8277,7 @@ async function restoreCatalogLookup(saved) {
       return;
     }
     const query = catalogQueryText().trim();
-    const link = pastedSessionLink(query);
+    const link = catalogQueryLink(query);
     while (
       pendingCatalogReturn === saved &&
       !state.selectedId &&
@@ -8522,7 +8529,7 @@ function focusCatalogRow(id, saved) {
   if (
     !target &&
     !catalogLookup.hidden &&
-    pastedSessionLink(catalogQueryText())?.links
+    catalogQueryLink()?.links
   )
     target = catalogLookup;
   if (!target)
@@ -9019,7 +9026,7 @@ function renderCatalog(calendarChanged = false) {
   syncUnreadSearch();
   const filterStatus = client.catalogFilterStatus;
   const savedSearch = client.catalogSearch;
-  const link = pastedSessionLink(query);
+  const link = catalogQueryLink(query);
   const exactId = link?.main ?? exactSessionId(query);
   const known = exactId && client.catalogSessionById(exactId);
   const found = Boolean(
