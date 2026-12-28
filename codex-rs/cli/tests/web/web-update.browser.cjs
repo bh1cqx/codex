@@ -356,15 +356,20 @@ async function verifyDetachedSession(browser, olderPage = false) {
   });
   let revision = updated;
   let peer;
+  let heads = 0;
   await fixture([id], (request) => {
     peer = request.peer;
+    if (request.method === "initialize") {
+      peer.send(JSON.stringify({ id: request.id, result: { userAgent: "fixture/0.181.0", webUiRevision: revision } }));
+      return true;
+    }
     return false;
   })(page);
-  await page.route(`${origin}/style.css`, (route) =>
-    route.request().method() === "HEAD"
-      ? route.fulfill({ headers: { "X-Codex-Web-Revision": revision } })
-      : route.fallback(),
-  );
+  await page.route(`${origin}/style.css`, (route) => {
+    if (route.request().method() !== "HEAD") return route.fallback();
+    heads++;
+    return route.fulfill({ headers: { "X-Codex-Web-Revision": old } });
+  });
   await page.addInitScript(({ loaded, olderPage }) => {
     document.addEventListener("readystatechange", () => {
       document.querySelector('meta[name="codex-web-revision"]').content =
@@ -406,6 +411,7 @@ async function verifyDetachedSession(browser, olderPage = false) {
     await page
       .getByRole("menuitem", { name: "Preferences…", exact: true })
       .waitFor();
+    assert.equal(heads, 0);
   } finally {
     await page.close();
   }
