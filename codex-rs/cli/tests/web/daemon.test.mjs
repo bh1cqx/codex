@@ -14706,6 +14706,38 @@ test("recent side chats stay scoped to the verified owner, connection and accoun
   assert(!peer.messages.some(q => q.method === "thread/resume" && q.params.threadId !== sideParent));
 });
 
+test("a fresh recent side supplies availability until its verified lookup expires", async t => {
+  const started = Date.now();
+  let now = started;
+  t.mock.method(Date, "now", () => now);
+  const calls = [], probes = [], fallback = sideResponses();
+  const {client, peer} = await fixture(t, (p, q) => {
+    if (q.method === "web/sideConversation/recent") calls.push(q);
+    else if (q.method === "web/sideConversation/availability") probes.push(q);
+    else return fallback(p, q);
+    return true;
+  });
+  await client.openThread(sideParent);
+  await until(() => calls.length === 1);
+  peer.respond(calls[0], {chats:[{id:sideChild, parentId:sideParent, name:"Investigation", preview:"",
+    active:true, updatedAt:Math.floor(now / 1000), storage:"attached"}]});
+  await until(() => client.state.recentSideChats.has(sideParent));
+  await setImmediate();
+  now += 30_000;
+  client.checkSideAvailability();
+  assert.equal(client.state.availableSideId, sideChild);
+  assert.equal(probes.length, 0);
+  now = started + 60_001;
+  client.checkSideAvailability();
+  assert.equal(probes.length, 1);
+  assert.deepEqual(probes[0].params, {threadId:sideParent});
+  assert.equal(calls.length, 2);
+  peer.respond(probes[0], {sideThreadId:otherMain});
+  peer.respond(calls[1], {chats:[]});
+  await until(() => client.state.availableSideId === otherMain);
+  assert.equal(client.state.recentSideChats.has(sideParent), false);
+});
+
 test("reconnect checks recent side chats while the saved parent resumes", async t => {
   let hold, resume;
   const calls = [], fallback = sideResponses();
