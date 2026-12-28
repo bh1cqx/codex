@@ -391,6 +391,21 @@ async function check(browser, phone) {
     assert.equal(await query.inputValue(), review.href);
     const bundle = [review, otherReview, review].join(" ");
     await query.fill(bundle);
+    await btn("Find linked sessions").waitFor();
+    await page.evaluate(urls => {
+      window.parsedCatalogUrls = 0;
+      const NativeURL = window.URL;
+      window.URL = class extends NativeURL {
+        constructor(value, ...base) {
+          super(value, ...base);
+          if (urls.includes(value)) window.parsedCatalogUrls++;
+        }
+      };
+    }, [review.href, otherReview.href]);
+    const refresh = btn("Refresh sessions");
+    await click(refresh);
+    await page.waitForFunction(() => !document.getElementById("refresh").disabled);
+    assert.equal(await page.evaluate(() => window.parsedCatalogUrls), 0);
     await click(btn("Find linked sessions"));
     const reviews = picker.getByRole("option");
     await picker.getByText("2 of 2 linked destinations found.").waitFor();
