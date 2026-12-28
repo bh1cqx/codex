@@ -2222,7 +2222,17 @@ function openRecentSideOnMiddleClick(button, parent, side, current) {
   };
 }
 const recentSideNav = $("recent-side-chats");
-let recentSideHeader;
+let recentSideHeader, selectedSideObserver;
+function revealSelectedSide([entry], observer) {
+  // The chooser hides this strip while switching chats.
+  if (!entry.contentRect.width) return;
+  observer.disconnect();
+  const pick = recentSideNav.querySelector('[aria-current="page"]');
+  if (!pick) return;
+  const strip = recentSideNav.getBoundingClientRect(), chip = pick.getBoundingClientRect();
+  if (chip.right > strip.right) recentSideNav.scrollLeft += chip.right - strip.right;
+  else if (chip.left < strip.left) recentSideNav.scrollLeft += chip.left - strip.left;
+}
 function renderRecentSideChats(parent) {
   const chats = state.recentSideChats.get(parent), account = state.catalogAccount;
   const busy = state.creatingSide || client.historyAvailability(state.selectedId) !== "online";
@@ -2259,7 +2269,12 @@ function renderRecentSideChats(parent) {
         pick.querySelector("bdi").textContent = label;
       }
       pick.lastElementChild.hidden = !chat.active;
-      pick.ariaCurrent = chat.id === state.selectedId ? "page" : null;
+      const selected = chat.id === state.selectedId;
+      if (selected && pick.ariaCurrent !== "page") {
+        selectedSideObserver ??= new ResizeObserver(revealSelectedSide);
+        selectedSideObserver.observe(recentSideNav);
+      }
+      pick.ariaCurrent = selected ? "page" : null;
       pick.disabled = busy;
     },
   })));
