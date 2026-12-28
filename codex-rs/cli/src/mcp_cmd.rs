@@ -98,8 +98,10 @@ pub struct GetArgs {
     pub json: bool,
 }
 
+pub(super) const ADD_USAGE: &str = "codex mcp add [OPTIONS] <NAME> (--url <URL> | -- <COMMAND>...)";
+
 #[derive(Debug, clap::Parser)]
-#[command(override_usage = "codex mcp add [OPTIONS] <NAME> (--url <URL> | -- <COMMAND>...)")]
+#[command(override_usage = ADD_USAGE)]
 pub struct AddArgs {
     /// Name for the MCP server configuration.
     pub name: String,
