@@ -607,6 +607,12 @@ async fn read_saved_sessions(
     read_session_pages(&mut server, &scope, &query, limit, output).await
 }
 
+pub(super) const SAVED_SOURCE_KINDS: [ThreadSourceKind; 3] = [
+    ThreadSourceKind::Interactive,
+    ThreadSourceKind::Exec,
+    ThreadSourceKind::AppServer,
+];
+
 async fn read_session_pages(
     server: &mut AppServerSession,
     scope: &SavedSessionScope<'_>,
@@ -617,11 +623,7 @@ async fn read_session_pages(
     let maximum = limit.unwrap_or(usize::MAX);
     let mut seen = HashSet::new();
     let kinds = if scope.sources.is_empty() {
-        vec![
-            ThreadSourceKind::Interactive,
-            ThreadSourceKind::Exec,
-            ThreadSourceKind::AppServer,
-        ]
+        SAVED_SOURCE_KINDS.to_vec()
     } else {
         scope.sources.iter().map(|source| source.kind()).collect()
     };
@@ -843,7 +845,7 @@ async fn visit_id_pages(
     Ok(true)
 }
 
-fn rejects_interactive_source(error: &color_eyre::Report) -> bool {
+pub(super) fn rejects_interactive_source(error: &color_eyre::Report) -> bool {
     let Some(TypedRequestError::Server { source, .. }) = error.downcast_ref() else {
         return false;
     };

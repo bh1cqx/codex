@@ -3,6 +3,8 @@
 use std::path::Path;
 
 use crate::app_server_session::AppServerSession;
+use crate::session_list_command::SAVED_SOURCE_KINDS;
+use crate::session_list_command::rejects_interactive_source;
 use codex_app_server_client::TypedRequestError;
 use codex_app_server_protocol::SessionSource;
 use codex_app_server_protocol::Thread;
@@ -65,19 +67,28 @@ pub(super) async fn read_saved_session(
             .await
             .map_err(|error| eyre!("Could not read saved session '{target}': {error:#}"))?
     } else {
-        lookup(
-            app_server,
-            codex_home,
-            target,
-            &[SessionCollection::Active, SessionCollection::Archived],
-            &[
-                crate::resume_source_kinds(/*include_non_interactive*/ true),
-                Vec::new(),
-            ],
-            Some(Vec::new()),
-            LabelVerification::ReadThread,
-        )
-        .await?
+        let mut find = async |sources: &[Vec<ThreadSourceKind>]| {
+            lookup(
+                app_server,
+                codex_home,
+                target,
+                &[SessionCollection::Active, SessionCollection::Archived],
+                sources,
+                Some(Vec::new()),
+                LabelVerification::ReadThread,
+            )
+            .await
+        };
+        match find(&[SAVED_SOURCE_KINDS.to_vec()]).await {
+            Err(error) if rejects_interactive_source(&error) => {
+                find(&[
+                    crate::resume_source_kinds(/*include_non_interactive*/ true),
+                    Vec::new(),
+                ])
+                .await
+            }
+            result => result,
+        }?
         .ok_or_else(|| eyre!("No active or archived session found matching '{target}'."))?
     };
     ensure!(
