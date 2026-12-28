@@ -2264,8 +2264,11 @@ bdi.inbox-cwd {
 }
 #draft-edit-actions:not(:has(> button:not([hidden]))) { display: none; }
 @media (pointer: coarse) {
-  #draft-edit-actions .composer-undo,
-  #draft-edit-actions #terminal-add-draft { min-height: 44px; }
+  #toggle-workspace-terminal {
+    min-width: 44px;
+    min-height: 44px;
+  }
+  #draft-edit-actions .composer-undo { min-height: 44px; }
 }
 
 .row-terminal-matches {

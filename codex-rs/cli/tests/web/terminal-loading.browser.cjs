@@ -113,7 +113,7 @@ async function check(browser, mode) {
   }
 }
 async function terminalStyles(browser) {
-  const page = await browser.newPage({ viewport: { width: 1400, height: 800 } });
+  const page = await browser.newPage({ viewport: { width: 1400, height: 800 }, hasTouch: true });
   const launch = page.locator("#toggle-workspace-terminal");
   const draft = page.locator("#message"), panel = page.locator("#workspace-terminal");
   const release = Promise.withResolvers();
@@ -134,6 +134,8 @@ async function terminalStyles(browser) {
     await draft.fill("Keep my draft");
     await expect(page.locator("#terminal-dock")).toBeHidden();
     assert.equal(styles, 0);
+    await expect(launch).toHaveCSS("min-width", "44px");
+    await expect(launch).toHaveCSS("min-height", "44px");
     await launch.click();
     await expect(page.locator("#notice")).toContainText("Could not load the terminal styles");
     await launch.click();

@@ -693,10 +693,7 @@ xterm-stylesheet,
     /* Allow extra terminal rows when the session pane has room. */
     --terminal-height: max(32dvh, min(14rem, calc(100dvh - 15rem)));
   }
-  #toggle-workspace-terminal {
-    min-width: 44px;
-    min-height: 44px;
-  }
+  #draft-edit-actions #terminal-add-draft { min-height: 44px; }
   #terminal-divider {
     height: 14px;
   }
