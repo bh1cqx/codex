@@ -5241,7 +5241,7 @@ const sessionSelection = installSessionSelection($("session-list"), {
     reloadedSelection = null;
     const count = ids.length;
     if (count && (mode || count > 1)) checkFilterOwner(true);
-    if (count && !ccxBoot.handshake?.showingCatalog && (state.connection !== "connected" || state.catalogStatus !== "ready")) {
+    if (count && !ccxBoot.openingCatalogRows?.size && (state.connection !== "connected" || state.catalogStatus !== "ready")) {
       // Rows can still be checked while the catalog shows the old socket's data.
       reconnectSelectionOwner ??= { owner: selectionOwner, ids: new Set() };
       for (const id of ids) reconnectSelectionOwner.ids.add(id);

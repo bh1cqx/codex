@@ -575,6 +575,60 @@ async function adoptPushedPages(browser, { early, click, press, losePins, change
   }
 }
 
+async function verifyReorderedSelection(browser, principal) {
+  const page = await browser.newPage();
+  const rows = ids.map(id => ({ id, name: id, cwd: "/work", source: "cli", updatedAt: 100,
+    recencyAt: 100, historyMode: "paginated", status: { type: "idle" } }));
+  const later = { ...rows[0], id: "00000000-0000-4000-8000-000000000003", name: "Later page" };
+  const pendingLoaded = [];
+  let releaseApp, finishPage, finishOwner;
+  const held = new Promise(resolve => { releaseApp = resolve; });
+  try {
+    await fixture(ids, ({ method, id, params, peer }) => {
+      const reply = result => peer.send(JSON.stringify({ id, result }));
+      if (method === "initialize") reply({ userAgent: "codex/0.181.0", webCatalogBoot: true });
+      else if (method === "thread/list" && params.currentAccountOnly && params.sourceKinds?.includes("interactive")) {
+        if (params.cursor) finishPage = () => reply({ ...empty, data: [later] });
+        else reply(params.sectionId ? empty : { data: rows, nextCursor: "next", readStates: {} });
+      } else if (method === "thread/loaded/list") pendingLoaded.push(() => reply(empty));
+      else if (method === "web/scheduledWakes") reply({ wakes: {} });
+      else if (method === "web/catalogViews/owner")
+        finishOwner = () => reply({ owner: "a".repeat(64), accountPrincipal: principal });
+      else return false;
+      return true;
+    })(page);
+    await page.route("**/app.js", async route => { await held; await route.fallback(); });
+    await page.goto(origin + "/#token=fixture", { waitUntil: "commit" });
+    const early = page.locator("#session-list[data-boot-rows] .session-row");
+    await expect.poll(() => early.evaluateAll(nodes => nodes.map(node => node.dataset.threadId))).toEqual(ids);
+    releaseApp();
+    await expect.poll(() => Boolean(finishPage)).toBe(true);
+    for (let i = 0; i < ids.length; i++) await early.nth(i).click({ modifiers: ["Control"] });
+    const actions = page.locator("#selection-actions");
+    await expect(actions).toHaveAttribute("aria-disabled", "true");
+    finishPage();
+    const checked = page.locator('#session-list:not([data-boot-rows]) .session-row[aria-pressed="true"]');
+    const checkedIds = () => checked.evaluateAll(nodes => nodes.map(node => node.dataset.threadId));
+    const reordered = [...ids].reverse();
+    await expect.poll(checkedIds).toEqual(reordered);
+    if (!principal) {
+      await page.locator(`#session-entry-${later.id} .session-row`).click({ modifiers: ["Control"] });
+      reordered.unshift(later.id);
+    }
+    for (const finish of pendingLoaded) finish();
+    await expect.poll(async () => Boolean(finishOwner) || await actions.isEnabled()).toBe(true);
+    await page.locator("#select-sessions").click();
+    await expect.poll(() => Boolean(finishOwner)).toBe(true);
+    finishOwner();
+    await page.evaluate(() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done))));
+    await expect(actions).toBeEnabled();
+    await expect.poll(checkedIds).toEqual(reordered);
+  } finally {
+    releaseApp();
+    await page.close();
+  }
+}
+
 async function verifyReload(browser, filtered) {
   const page = await browser.newPage();
   let release, listed;
@@ -692,6 +746,7 @@ async function verifyStreamedCatalog(browser) {
   const browser = await (process.argv.includes("--webkit") ? webkit : chromium).launch();
   try {
     await verifyStreamedCatalog(browser);
+    for (const principal of [true, false]) await verifyReorderedSelection(browser, principal);
     for (const filtered of [false, true]) await verifyReload(browser, filtered);
     for (const move of [false, true]) await verifyReconnectFocus(browser, move);
     for (const mode of ["delayed selection", "delayed selection account", "delayed click", "delayed enter", "delayed unavailable", "delayed account", "delayed filter", "delayed navigation", "partial space", "partial press", "press handoff", "space handoff", "focus", "read receipts", "malformed receipt", "receipt request", "account", "activate", "combined", "slow module", "unavailable", "legacy", "back before opening", "logout before opening", "long", "fallback"]) await verify(browser, mode);
