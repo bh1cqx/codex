@@ -304,13 +304,17 @@ const ccxBoot = (() => {
       const focused = list.contains(document.activeElement) ? document.activeElement : null;
       const existing = new Map(Array.from(list.children, entry => [entry.openingKey, entry]));
       const seen = new Set(), pins = [], recent = [];
-      for (const row of [...(pinnedRows ?? []), ...(recentRows ?? [])]) {
-        if (!row || typeof row.id !== "string" || !sessionIdPattern.test(row.id) ||
-            seen.has(row.id) || row.ephemeral || row.archived || row.attachedToThreadId ||
-            row.threadSource === "tui_side_chat" || row.parentThreadId || row.source?.subAgent) continue;
-        seen.add(row.id);
-        (row.section?.id === catalog[1].params.sectionId ? pins : recent).push(row);
-        if (seen.size === 25) break;
+      for (const [page, group] of [[pinnedRows, pins], [recentRows, recent]]) {
+        for (const row of page ?? []) {
+          if (seen.size === 25) break;
+          if (!row || typeof row.id !== "string" || !sessionIdPattern.test(row.id) ||
+              seen.has(row.id) || row.ephemeral || row.archived || row.attachedToThreadId ||
+              row.threadSource === "tui_side_chat" || row.parentThreadId || row.source?.subAgent) continue;
+          // A recent row identifies a pin but does not give its section position.
+          if (!pinnedRows && row.section?.id === catalog[1].params.sectionId) return hideCatalog();
+          seen.add(row.id);
+          group.push(row);
+        }
       }
       if (!seen.size) return hideCatalog();
       openingCatalogRows = seen;
@@ -519,6 +523,7 @@ const ccxBoot = (() => {
 
   return {
     route: () => location.search === initialSearch ? initialRoute : route(), connect, canConnect, discard,
+    get openingCatalogRows() { return openingCatalogRows; },
     appendOpeningExcerpt(snippet, thread) {
       if (!openingCatalogRows?.has(thread.id) || typeof thread.preview !== "string" || !thread.preview.trim()) return;
       const sample = document.getElementById("opening-catalog-row").content.querySelector(".snippet");
