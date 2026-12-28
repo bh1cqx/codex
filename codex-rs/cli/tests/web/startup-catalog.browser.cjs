@@ -87,8 +87,7 @@ async function verify(browser, mode) {
     await page.goto(origin + "/#token=fixture", { waitUntil: "commit" });
     await Promise.race([reads, page.waitForTimeout(5000).then(() => { throw Error("Expected startup catalog reads"); })]);
     const early = page.locator("#session-list[data-boot-rows] .session-row");
-    await early.first().waitFor();
-    assert.deepEqual(await early.evaluateAll(nodes => nodes.map(n => n.dataset.threadId)), [ids[1], ids[0]]);
+    await expect.poll(() => early.evaluateAll(nodes => nodes.map(n => n.dataset.threadId))).toEqual([ids[1], ids[0]]);
     const firstButton = early.first();
     assert.equal(await firstButton.innerText(), "Pinned");
     const space = mode === "space handoff";
@@ -271,6 +270,7 @@ async function adoptPushedPages(browser, { early, click, press, losePins, change
         initialize(() => {
           peer.send(JSON.stringify({ id, result: { userAgent: legacy ? "codex/0.179.0" : "codex/0.181.0", webCatalogBoot: !regular,
             webCatalogPages: !regular, webSavedOpening: true, webBootResume: true, webSavedOpeningResume: true } }));
+          if (early && holdFrame) pushed(1, []);
           if (!regular) pushed(0, [recent]);
         });
         return true;
@@ -309,7 +309,7 @@ async function adoptPushedPages(browser, { early, click, press, losePins, change
     await first.waitFor();
     assert.equal(await rows.count(), 1);
     if (holdFrame) {
-      assert(await first.evaluate(button => !button.closest("[data-boot-rows]")));
+      assert.equal(await first.evaluate(button => Boolean(button.closest("[data-boot-rows]"))), Boolean(early));
       return;
     }
     if (changeAccount) {
@@ -399,6 +399,14 @@ async function verifyStreamedCatalog(browser) {
   const errors = [];
   page.on("pageerror", error => errors.push(error.message));
   try {
+    await page.addInitScript(() => {
+      const request = window.requestAnimationFrame.bind(window), pending = [];
+      window.requestAnimationFrame = callback => pending.push(callback);
+      window.releaseFrames = () => {
+        window.requestAnimationFrame = request;
+        pending.forEach(request);
+      };
+    });
     let catalogReply;
     const sent = new Promise(resolve => { catalogReply = resolve; });
     await fixture(ids, ({ peer, id, method, params }) => {
@@ -416,7 +424,6 @@ async function verifyStreamedCatalog(browser) {
     await page.route(base + "/", route => route.continue());
     await page.goto(base + "/#token=fixture", { waitUntil: "commit" });
     await sent;
-    await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
     listChunk();
     const early = page.locator("#session-list[data-boot-rows] .session-row");
     await expect(early).toHaveText("Streaming notes");
@@ -424,6 +431,7 @@ async function verifyStreamedCatalog(browser) {
     await expect(page.locator("#list-empty")).toBeAttached();
     await expect(page.locator("#list-empty")).toBeHidden();
     await early.focus();
+    await page.evaluate(() => window.releaseFrames());
     documentResponse.end(html.slice(split));
     const full = page.locator("#session-list:not([data-boot-rows]) .session-row");
     await expect(full).toBeFocused();
@@ -453,7 +461,7 @@ async function verifyStreamedCatalog(browser) {
     await adoptPushedPages(browser, { losePins: true });
     await adoptPushedPages(browser, { losePins: true, regular: true });
     await adoptPushedPages(browser, { losePins: true, regular: true, legacy: true });
-    await adoptPushedPages(browser, { holdFrame: true });
+    for (const early of [true, false]) await adoptPushedPages(browser, { early, holdFrame: true });
   } finally {
     await browser.close();
   }
