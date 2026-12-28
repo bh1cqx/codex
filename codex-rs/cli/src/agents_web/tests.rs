@@ -623,10 +623,12 @@ fn writer_watches_require_the_current_native_conflict() -> anyhow::Result<()> {
         .expect("valid notification")
     };
     assert!(watch(&mut tab, thread).is_none());
-    assert!(!forward_daemon(
-        &json!({"method":"web/session/writerReleased","params":{"threadId":thread}}).to_string(),
-        &mut tab
-    ));
+    for method in ["web/session/writerReleased", "web/session/writerWatch"] {
+        assert!(!forward_daemon(
+            &json!({"method":method,"params":{"threadId":thread}}).to_string(),
+            &mut tab
+        ));
+    }
     for (n, message) in [
         "Other error".to_string(),
         format!("thread {thread} already has an active writer"),
