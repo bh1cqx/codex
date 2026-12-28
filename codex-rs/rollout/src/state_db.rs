@@ -450,32 +450,44 @@ pub async fn list_threads_db_with_window(
             return Some(page);
         }
         num_scanned_rows = num_scanned_rows.saturating_add(page.num_scanned_rows);
-        next_anchor = page.next_anchor;
-
-        let mut rows = page.items.into_iter();
-        while let Some(mut item) = rows.next() {
-            if let Some(existing_path) =
-                crate::compression::existing_rollout_path(item.rollout_path.as_path()).await
-            {
-                item.rollout_path = existing_path;
-                items.push(item);
-                if items.len() == page_size {
-                    if !rows.as_slice().is_empty() {
-                        // A refill can satisfy the request before the end of the database page.
-                        next_anchor = items
-                            .last()
-                            .and_then(|row| row.list_anchor(sort_key.into()));
+        if page.items.is_empty() {
+            next_anchor = page.next_anchor;
+        } else {
+            // Resolve a page on one blocking worker, including refills that stop mid-page.
+            (items, next_anchor) = tokio::task::spawn_blocking(move || {
+                let mut next_anchor = page.next_anchor;
+                let mut rows = page.items.into_iter();
+                while let Some(mut item) = rows.next() {
+                    if let Some((existing_path, _)) =
+                        crate::compression::existing_rollout_with_metadata_sync(&item.rollout_path)
+                    {
+                        item.rollout_path = existing_path;
+                        items.push(item);
+                        if items.len() == page_size {
+                            if !rows.as_slice().is_empty() {
+                                // A refill can satisfy the request before the end of the database page.
+                                next_anchor = items
+                                    .last()
+                                    .and_then(|row| row.list_anchor(sort_key.into()));
+                            }
+                            break;
+                        }
+                    } else {
+                        warn!(
+                            "state db list_threads returned stale rollout path for thread {}: {}",
+                            item.id,
+                            item.rollout_path.display()
+                        );
+                        warn!(
+                            "state db discrepancy during list_threads_db: stale_db_path_retained"
+                        );
                     }
-                    break;
                 }
-            } else {
-                warn!(
-                    "state db list_threads returned stale rollout path for thread {}: {}",
-                    item.id,
-                    item.rollout_path.display()
-                );
-                warn!("state db discrepancy during list_threads_db: stale_db_path_retained");
-            }
+                (items, next_anchor)
+            })
+            .await
+            .inspect_err(|err| warn!("rollout path resolution failed: {err}"))
+            .ok()?;
         }
 
         if items.len() == page_size || next_anchor.is_none() {
