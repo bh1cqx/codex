@@ -1,5 +1,6 @@
 //! Resolve a displayed session label through the app server before acting on its thread ID.
 
+use std::collections::HashSet;
 use std::path::Path;
 
 use crate::app_server_session::AppServerSession;
@@ -144,6 +145,7 @@ pub(super) async fn lookup(
     for collection in collections {
         for source_kinds in source_kind_filters {
             let mut cursor = None;
+            let mut seen_cursors = HashSet::new();
             loop {
                 let response = app_server
                     .thread_list(ThreadListParams {
@@ -176,6 +178,12 @@ pub(super) async fn lookup(
                     })
                     .await
                     .wrap_err("failed to list sessions while resolving session label")?;
+                if let Some(next) = &response.next_cursor {
+                    ensure!(
+                        !next.is_empty() && seen_cursors.insert(next.clone()),
+                        "The server returned a repeated or empty session cursor."
+                    );
+                }
                 unverified_pagination |= response.next_cursor.as_deref().is_some_and(|cursor| {
                     !cursor.contains('|') || codex_rollout::parse_cursor(cursor).is_none()
                 });
