@@ -487,6 +487,7 @@ const client = createAgentClient({
     return "";
   },
   beforeDisconnect(current) {
+    disconnectedCatalogRows = current.threads;
     clearOpeningCatalog();
     filePreviewConnected = false;
     filePreview?.disconnect();
@@ -549,6 +550,7 @@ const client = createAgentClient({
     changedSnippets.add(id);
   },
   onInitialCatalogPages(rows) {
+    disconnectedCatalogRows = undefined;
     // Paint each verified startup page before the next full application frame.
     if (catalogThreads === rows) return;
     queueMicrotask(() => {
@@ -570,6 +572,8 @@ const client = createAgentClient({
     else requestAnimationFrame(() => setTimeout(read, 0));
   },
   onChange(next) {
+    if (next.connection === "connected" && next.catalogStatus === "ready")
+      disconnectedCatalogRows = undefined;
     if (activeSearchSources && !activeSearchSources.current(next)) activeSearchSources.dismiss();
     if (activeRecordedImage && !activeRecordedImage.current(next, activeRecordedImage.opener)) closeRecordedImage(false);
     if (accountResetting) return;
@@ -612,6 +616,7 @@ const client = createAgentClient({
     )
       $("dialog").close();
     if (catalogOwner !== undefined && catalogOwner !== next.catalogAccount) {
+      disconnectedCatalogRows = undefined;
       clearOpeningCatalog();
       clearTimeout(firstSidebarTimer);
       firstSidebarTimer = undefined;
@@ -4443,6 +4448,7 @@ function archiveSelection(ids) {
 let batchPending = false;
 let batchConnection = 0;
 let selectionOwner, reconnectSelectionOwner, reloadedSelection;
+let disconnectedCatalogRows;
 const eligibleReloadSelection = (ids, mode) =>
   ids.length > 1 || (mode && ids.length === 1);
 function catalogSelectionRoute() {
@@ -4510,8 +4516,8 @@ function restoreCheckedSessions() {
     sessionSelection.restore(saved.ids, saved.mode);
 }
 function waitingForSelectionOwner() {
-  return state?.connection === "connected" && (reconnectSelectionOwner !== undefined ||
-    (state.catalogStatus !== "ready" && ccxBoot.openingCatalogRows?.size > 0));
+  return state?.connection === "connected" &&
+    (reconnectSelectionOwner !== undefined || state.catalogStatus !== "ready");
 }
 function pendingMenuOwner(id) {
   const check = reconnectSelectionOwner;
@@ -5241,11 +5247,14 @@ const sessionSelection = installSessionSelection($("session-list"), {
     reloadedSelection = null;
     const count = ids.length;
     if (count && (mode || count > 1)) checkFilterOwner(true);
-    if (count && !ccxBoot.openingCatalogRows?.size && (state.connection !== "connected" || state.catalogStatus !== "ready")) {
-      // Rows can still be checked while the catalog shows the old socket's data.
-      reconnectSelectionOwner ??= { owner: selectionOwner, ids: new Set() };
-      for (const id of ids) reconnectSelectionOwner.ids.add(id);
-    } else if (reconnectSelectionOwner) {
+    if (disconnectedCatalogRows) {
+      for (const id of ids) {
+        if (!client.catalogRow(id, disconnectedCatalogRows)) continue;
+        reconnectSelectionOwner ??= { owner: selectionOwner, ids: new Set() };
+        reconnectSelectionOwner.ids.add(id);
+      }
+    }
+    if (reconnectSelectionOwner) {
       const current = new Set(ids);
       for (const id of reconnectSelectionOwner.ids)
         if (!current.has(id)) reconnectSelectionOwner.ids.delete(id);
