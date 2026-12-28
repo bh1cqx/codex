@@ -3107,7 +3107,7 @@ async function readLocalPreview(target, options) {
     throw error;
   }
 }
-let filePreview, filePreviewLoading, filePreviewConnected;
+let filePreview, filePreviewLoading, filePreviewConnected, filePreviewRetries = 0;
 const filePreviewOptions = {
   getPreferences: () => state?.preferences,
   read: readLocalPreview,
@@ -3131,7 +3131,11 @@ const filePreviewOptions = {
 };
 
 function loadFilePreview() {
-  return filePreviewLoading ??= import("./file-preview.js")
+  if (filePreviewLoading) return filePreviewLoading;
+  const module = filePreviewRetries
+    ? import(`/file-preview.js?retry=${filePreviewRetries}`)
+    : import("./file-preview.js");
+  filePreviewLoading = module
     .then(({ installFilePreview }) => {
       filePreview = installFilePreview(filePreviewOptions);
       if (filePreviewConnected) filePreview.connect();
@@ -3139,9 +3143,11 @@ function loadFilePreview() {
       return filePreview;
     })
     .catch(error => {
+      filePreviewRetries++;
       filePreviewLoading = undefined;
       throw error;
     });
+  return filePreviewLoading;
 }
 
 function showFilePreview(target) {

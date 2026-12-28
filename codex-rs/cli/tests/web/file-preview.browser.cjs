@@ -339,6 +339,30 @@ async function verify(browser, width, capture = async () => {}) {
     assert.equal(await menu.isVisible(), false);
     assert.equal(await dialog.isVisible(), false);
 
+    if (!mobile) {
+      const retryPage = await ctx.newPage();
+      try {
+        let requests = 0, documents = 0;
+        retryPage.on("domcontentloaded", () => documents++);
+        await retryPage.route("**/file-preview.js*", route => {
+          if (++requests === 1)
+            return route.fulfill({ contentType: "text/javascript", body: "export {" });
+          return route.fallback();
+        });
+        await retryPage.goto(`${origin}/?thread=${id}#token=test`);
+        const link = retryPage.getByRole("link", { name: "report guide", exact: true });
+        await link.press("Enter");
+        await retryPage.locator("#notice:not([hidden])").waitFor();
+        await link.press("Enter");
+        await retryPage.getByRole("heading", { name: "Report guide", exact: true })
+          .waitFor({ timeout: 8000 });
+        assert.equal(requests, 2);
+        assert.equal(documents, 1);
+      } finally {
+        await retryPage.close();
+      }
+    }
+
     const budgets = [];
     const recordBudget = (request) => {
       if (request.url().endsWith("/local-file/preview") && budgetedFiles.has(request.postDataJSON()?.path))
