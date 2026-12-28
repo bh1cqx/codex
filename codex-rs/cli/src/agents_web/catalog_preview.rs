@@ -611,7 +611,7 @@ mod tests {
             (prompt(long.clone()), true),
             (prompt(question), false),
             (prompt(boundary), false),
-            (prompt(format!("{}{long}", " ".repeat(256))), false),
+            (prompt(format!("{}{long}", " ".repeat(257))), false),
             (
                 json!({"type":"userMessage","id":"u","content":[{"type":"text","text":long},{"type":"mention","name":"file","path":"p"}]}),
                 false,
@@ -621,7 +621,7 @@ mod tests {
                 serde_json::from_value(message).unwrap();
             let original = serde_json::to_value(&payload).unwrap();
             let deferred = options.defer_message_text(&mut payload);
-            assert_eq!(deferred, expected);
+            assert_eq!(deferred, expected, "{original}");
             if deferred {
                 let value = serde_json::to_value(&payload).unwrap();
                 assert_eq!(
