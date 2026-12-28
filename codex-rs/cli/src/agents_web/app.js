@@ -6380,8 +6380,8 @@ function sameRowVersion(a, b) {
       a.every((item, i) => item === b[i]))
   );
 }
-function sameListOrder(records, entries) {
-  if (entries.length !== records.size) return false;
+function startsWithRenderedKeys(entries, records) {
+  if (entries.length < records.size) return false;
   let i = 0;
   for (const key of records.keys())
     if (key !== entries[i++].key) return false;
@@ -6391,7 +6391,7 @@ function reconcile(container, entries) {
   let structureChanged = false;
   const existing = renderedLists.get(container) || new Map();
   let remaining = existing;
-  if (!sameListOrder(existing, entries)) {
+  if (!startsWithRenderedKeys(entries, existing)) {
     remaining = new Map();
     for (const { key } of entries) remaining.set(key, existing.get(key));
     for (const [key, record] of existing)
