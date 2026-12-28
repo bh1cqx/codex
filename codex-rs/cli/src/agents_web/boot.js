@@ -457,12 +457,13 @@ const ccxBoot = (() => {
             page.data.length <= (pins ? 100 : 26) &&
             (!pins || (page.data.every(row => row?.section?.id === catalog[1].params.sectionId) &&
               new Set(page.data.map(row => row.id)).size === page.data.length))) {
+          const firstPins = pins && !pinnedRows;
           if (pins) pinnedRows = page.data;
           else recentRows = page.data.slice(0, 25);
           // Show the first rows as soon as their markup exists. Batch later page updates.
           if (!document.getElementById("session-list")?.hasAttribute("data-boot-rows")) {
             (refreshCatalog ?? watchCatalog)();
-          } else if (!catalogFrame) {
+          } else if (!catalogFrame && (!firstPins || page.data.length)) {
             catalogFrame = requestAnimationFrame(() => {
               catalogFrame = 0;
               if (catalog && !direct) refreshCatalog?.();
