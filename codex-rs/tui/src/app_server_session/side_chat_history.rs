@@ -4,7 +4,6 @@ use super::*;
 use crate::chatwidget::ChatWidget;
 use codex_app_server_protocol::SortDirection;
 use codex_app_server_protocol::ThreadItemPayload;
-use codex_app_server_protocol::ThreadItemsListResponse;
 use codex_app_server_protocol::ThreadListAttachedParentFilter;
 use codex_context_fragments::ContextualUserFragment;
 use codex_context_fragments::SIDE_BOUNDARY_TITLE;
@@ -369,11 +368,7 @@ impl AppServerSession {
             };
             let mut params = thread_items_page_params(id, /*turn_id*/ None, cursor, limit);
             params.sort_direction = Some(order);
-            let request_id = self.next_request_id();
-            let page: ThreadItemsListResponse = self
-                .request_handle
-                .request_typed(ClientRequest::ThreadItemsList { request_id, params })
-                .await?;
+            let page = self.preview_items_page(params).await?;
             if let Some(prompt) = page
                 .data
                 .iter()
@@ -457,6 +452,7 @@ mod tests {
                         16
                     };
                     assert_eq!(params.limit, Some(limit));
+                    assert!(!params.defer_images && !params.omit_audio_data);
                     assert_eq!(params.sort_direction, Some(order));
                     assert_eq!(
                         params.cursor,

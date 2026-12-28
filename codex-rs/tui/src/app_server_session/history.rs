@@ -1,7 +1,10 @@
 //! Bounded app-server transcript loading for resume, fork, and transcript views.
 
 use codex_app_server_protocol::ThreadItem;
+use codex_app_server_protocol::ThreadItemEntry;
+use codex_app_server_protocol::ThreadItemsListPage;
 use serde::de::DeserializeOwned;
+use serde_json::Value;
 use std::collections::HashMap;
 use std::collections::HashSet;
 use std::path::Path;
@@ -592,6 +595,36 @@ impl AppServerSession {
         state.loading_older = false;
         self.history_pagination.insert(thread_id, state);
         Ok(items)
+    }
+
+    pub(crate) async fn preview_items_page(
+        &mut self,
+        mut params: ThreadItemsListParams,
+    ) -> std::io::Result<ThreadItemsListResponse> {
+        let compact_media = crate::session_export_command::same_history_build(self);
+        params.defer_images = compact_media;
+        params.omit_audio_data = compact_media;
+        let request_id = self.next_request_id();
+        let page: ThreadItemsListPage<Vec<ThreadItemEntry<Value>>> = self
+            .request_handle
+            .request_typed(ClientRequest::ThreadItemsList { request_id, params })
+            .await
+            .map_err(std::io::Error::other)?;
+        let data = page
+            .data
+            .into_iter()
+            .map(|mut entry| {
+                if compact_media {
+                    crate::project_saved_export_media(&entry.turn_id, &mut entry.item)
+                        .map_err(std::io::Error::other)?;
+                }
+                Ok(ThreadItemEntry {
+                    item: serde_json::from_value(entry.item)?,
+                    ..entry
+                })
+            })
+            .collect::<std::io::Result<_>>()?;
+        Ok(ThreadItemsListPage { data, ..page })
     }
 
     pub(crate) async fn thread_items_page(
