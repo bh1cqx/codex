@@ -860,11 +860,10 @@ async fn document_pins_its_stylesheet_and_module_graph() -> anyhow::Result<()> {
             "{path}"
         );
     }
-    for (path, body) in JS_MODULES
-        .iter()
-        .copied()
-        .chain([("/style.css", STYLESHEET)])
-    {
+    for (path, body) in JS_MODULES.iter().copied().chain([
+        ("/style.css", STYLESHEET),
+        ("/terminal.css", TERMINAL_STYLESHEET),
+    ]) {
         let digest = format!("{:x}", Sha256::digest(body.as_bytes()));
         let name = path.trim_start_matches('/');
         let url = format!("/assets/{digest}-{name}");
@@ -882,7 +881,10 @@ async fn document_pins_its_stylesheet_and_module_graph() -> anyhow::Result<()> {
             assert_eq!(imports[&format!("/assets{path}")], expected);
             assert_eq!(imports[path], expected);
         } else {
-            assert!(html.contains(&format!(r#"href="{url}""#)));
+            assert_eq!(
+                html.contains(&format!(r#"href="{url}""#)),
+                path == "/style.css"
+            );
         }
         if path == "/app.js" {
             assert!(entry.contains(&format!(r#"src="{url}""#)));
@@ -895,6 +897,10 @@ async fn document_pins_its_stylesheet_and_module_graph() -> anyhow::Result<()> {
         );
         assert_eq!(response.bytes().await?.as_ref(), body.as_bytes());
     }
+    assert!(!STYLESHEET.contains(".xterm .xterm-helpers"));
+    let terminal = get("/style.css?panel=terminal").send().await?;
+    assert_eq!(terminal.text().await?, TERMINAL_STYLESHEET);
+    assert!(TERMINAL_STYLESHEET.contains(".xterm .xterm-helpers"));
     let app = &ASSET_MANIFEST.urls["/app.js"];
     let query = get(&format!("{app}?thread=example"))
         .header(header::IF_NONE_MATCH, "*")
@@ -1091,6 +1097,7 @@ async fn gzip_decodes_to_each_original_asset_and_window() -> anyhow::Result<()> 
         "/?view=unrecognized",
         "/?another=tab&view=session",
         "/style.css",
+        "/style.css?panel=terminal",
     ];
     locations.extend(JS_MODULES.iter().map(|&(path, _)| path));
     for location in locations {
@@ -1122,7 +1129,10 @@ async fn bundled_encodings_use_the_original_asset_and_distinct_validators() -> a
     let mut assets = JS_MODULES
         .iter()
         .copied()
-        .chain([("/style.css", STYLESHEET)])
+        .chain([
+            ("/style.css", STYLESHEET),
+            ("/terminal.css", TERMINAL_STYLESHEET),
+        ])
         .map(|(path, plain)| (ASSET_MANIFEST.urls[path].as_str(), plain.as_bytes()))
         .collect::<Vec<_>>();
     assets.extend(
@@ -1217,6 +1227,7 @@ async fn revalidates_documents_and_query_free_bundled_assets() -> anyhow::Result
         "/?view=file&file=notes.txt",
         "/app.js",
         "/style.css",
+        "/style.css?panel=terminal",
         ASSET_MANIFEST.urls["/app.js"].as_str(),
         ASSET_MANIFEST.urls["/style.css"].as_str(),
     ] {

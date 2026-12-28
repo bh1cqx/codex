@@ -14,8 +14,6 @@ const STYLESHEETS: &[&str] = &[
     "style.css",
     "navigation.css",
     "file-preview.css",
-    "xterm.css",
-    "terminal-panel.css",
     "statusline.css",
 ];
 
@@ -139,13 +137,18 @@ fn main() -> io::Result<()> {
     let out = Path::new(&out);
     let assets = Path::new("src/agents_web");
     println!("cargo:rerun-if-changed={}", assets.display());
-    let stylesheet = STYLESHEETS
-        .iter()
-        .map(|name| fs::read_to_string(assets.join(name)))
-        .collect::<io::Result<Vec<_>>>()?
-        .join("\n");
-    fs::write(out.join("agents_web_style.css"), &stylesheet)?;
-    encode(out, "style.css", stylesheet.as_bytes())?;
+    for (name, files) in [
+        ("style.css", STYLESHEETS),
+        ("terminal.css", &["xterm.css", "terminal-panel.css"][..]),
+    ] {
+        let stylesheet = files
+            .iter()
+            .map(|file| fs::read_to_string(assets.join(file)))
+            .collect::<io::Result<Vec<_>>>()?
+            .join("\n");
+        fs::write(out.join(name), &stylesheet)?;
+        encode(out, name, stylesheet.as_bytes())?;
+    }
     let mut modules = BTreeMap::new();
     for entry in fs::read_dir(assets)? {
         let file = entry?.path();
@@ -171,7 +174,9 @@ fn main() -> io::Result<()> {
     }
     declaration.push_str("}\n");
     fs::write(out.join("web-modules.rs"), declaration)?;
-    modules.insert("style.css".into(), "style.css".into());
+    for name in ["style.css", "terminal.css"] {
+        modules.insert(name.into(), name.into());
+    }
     let mut urls = BTreeMap::new();
     for (path, file) in modules {
         let digest = fs::read_to_string(out.join(format!("{file}.sha256")))?;

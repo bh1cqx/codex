@@ -80,7 +80,7 @@ export function installWorkspaceTerminal(options) {
   const launch = document.getElementById("toggle-workspace-terminal");
   const panel = document.getElementById("workspace-terminal");
   const ownerIds = [];
-  let active, loading, visit = 0, retries = 0;
+  let active, loading, styles, visit = 0, retries = 0;
   const initial = {
     show, reset,
     restoreDock() {}, readSessionOutput() {}, showSessionFolders() {}, renameSessionTerminal() {}, chooseSessionPair() {},
@@ -94,6 +94,20 @@ export function installWorkspaceTerminal(options) {
   launch.disabled = !options.enabled;
   if (!options.enabled) return initial;
 
+  function loadStyles() {
+    return styles ??= new Promise((resolve, reject) => {
+      const link = document.createElement("link");
+      link.rel = "stylesheet";
+      link.href = "/style.css?panel=terminal";
+      link.onload = resolve;
+      link.onerror = () => {
+        link.remove();
+        styles = undefined;
+        reject(new Error("Could not load the terminal styles. Try again."));
+      };
+      document.head.append(link);
+    });
+  }
   function reset(settings) {
     visit++;
     active?.reset(settings);
@@ -118,7 +132,7 @@ export function installWorkspaceTerminal(options) {
           document.head.append(link);
         }
       }
-      const module = await loading;
+      const [module] = await Promise.all([loading, loadStyles()]);
       if (visit !== request || (current && !current())) return false;
       if (!active) {
         if (!panel.firstElementChild) module.installTerminalMarkup(panel);

@@ -20,23 +20,20 @@ function fixture(ids, onRequest, baseUrl = origin, onNotification) {
   const pinned = new Set();
   return async (page) => {
     await page.route(`${baseUrl}/**`, async (route) => {
-      const file =
-        new URL(route.request().url()).pathname.slice(1) || "index.html";
+      const url = new URL(route.request().url());
+      const file = url.pathname.slice(1) || "index.html";
       const type = {
         ".html": "text/html",
         ".js": "text/javascript",
         ".css": "text/css",
       }[path.extname(file)];
       if (!type || path.basename(file) !== file) return route.abort();
-      const files =
-        file === "style.css"
-          ? [
-              file,
-              ...(await fs.readdir(assets)).filter(
-                (name) => name !== file && name.endsWith(".css"),
-              ),
-            ]
-          : [file];
+      let files = [file];
+      if (file === "style.css") {
+        files = url.search === "?panel=terminal"
+          ? ["xterm.css", "terminal-panel.css"]
+          : ["style.css", "navigation.css", "file-preview.css", "statusline.css"];
+      }
       await route.fulfill({
         contentType: type,
         body: (
