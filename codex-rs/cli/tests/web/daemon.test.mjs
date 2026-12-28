@@ -10233,7 +10233,7 @@ test("legacy agent children keep read-only parent navigation and scope newly ava
       if (cold && q.method === "thread/resume" && id !== originRoot)
         p.receive({
           id: q.id,
-          error: { code: -32600, message: unloadedAgent },
+          error: { code: -32600, message: cold === true ? unloadedAgent : `thread ${id} already has an active writer` },
         });
       else p.respond(q, originSnapshot(thread));
     } else return;
@@ -10279,6 +10279,12 @@ test("legacy agent children keep read-only parent navigation and scope newly ava
           q.method === "web/agentParent/available",
       ),
   );
+  cold = "busy";
+  await client.openThread(originChild);
+  mark = peer.messages.length;
+  await assert.rejects(client.openSessionOrigin("parent", originParent), /active writer/);
+  assert(!peer.messages.slice(mark).some(q => q.method === "thread/read" && q.params.threadId === originParent));
+  assert.equal(client.state.selectedId, originChild);
 });
 
 test("an origin action from a direct session URL waits for the initial catalog while its visit remains current", async (t) => {
@@ -10473,6 +10479,9 @@ test("cold managed parents require a scoped hit before reading history and again
     [[true], "This session is archived.", 1, false],
     [[true, false], "unloaded", 2, false],
     [[true, true, false], "unloaded", 3, true],
+    [[true], `thread ${originChild} already has an active writer`, 1, false],
+    [[true, false], `thread ${originParent} already has an active writer`, 2, false],
+    [[true, true, false], `thread ${originParent} already has an active writer`, 3, true],
   ]) {
     replies = [...allow];
     replyMode = message;
@@ -10500,9 +10509,39 @@ test("cold managed parents require a scoped hit before reading history and again
   assert.match(client.state.error, /Opened read-only/);
 });
 
+test("a spawned child can open its busy parent and claim it after release", async (t) => {
+  const parent = originThread(originParent), child = originThread(originChild, parent.id);
+  let available = false, checks = 0;
+  const { client, peer } = await fixture(t, (p, q) => {
+    if (q.method === "initialize") p.respond(q, { userAgent: "codex/0.174.0" });
+    else if (q.method === "thread/list" && q.params.includedThreadIds) {
+      assert.equal(q.params.currentAccountOnly, true);
+      checks++;
+      p.respond(q, page([parent]));
+    } else if (q.method === "thread/resume" && q.params.threadId === parent.id && !available)
+      p.receive({ id: q.id, error: { code: -32600, message: `thread ${parent.id} already has an active writer` } });
+    else if (q.method === "thread/resume" || q.method === "thread/read")
+      p.respond(q, originSnapshot(q.params.threadId === parent.id ? parent : child));
+    else return;
+    return true;
+  });
+  await client.openThread(child.id);
+  await until(() => client.state.catalogStatus === "ready");
+  assert(await client.openSessionOrigin("parent", parent.id));
+  assert.equal(checks, 3);
+  assert.equal(client.state.selectedId, parent.id);
+  assert.equal(client.waitingForWriter, true);
+  assert.equal(client.state.thread.canAcceptDirectInput, false);
+  available = true;
+  peer.notify("web/session/writerReleased", {threadId: parent.id});
+  await until(() => !client.waitingForWriter);
+  assert.equal(client.state.thread.canAcceptDirectInput, true);
+  assert(!peer.messages.some(q => q.method.startsWith("turn/")));
+});
+
 test("a read-only child restores its native selection after cancelling a verified parent resume", async (t) => {
   let held,
-    reads = 0;
+    reads = 0, conflict = unloadedAgent;
   const child = originThread(originChild, originParent, {
       sessionId: originChild,
     }),
@@ -10511,9 +10550,10 @@ test("a read-only child restores its native selection after cancelling a verifie
     });
   const { client, peer } = await fixture(t, (p, q) => {
     if (q.method === "initialize") p.respond(q, { userAgent: "codex/0.174.0" });
-    else if (q.method === "thread/resume" && q.params.threadId === originChild)
-      p.receive({ id: q.id, error: { code: -32600, message: unloadedAgent } });
-    else if (q.method === "thread/read" && q.params.threadId === originChild) {
+    else if (q.method === "thread/resume" && q.params.threadId === originChild) {
+      if (conflict) p.receive({ id: q.id, error: { code: -32600, message: conflict } });
+      else p.respond(q, originSnapshot(child));
+    } else if (q.method === "thread/read" && q.params.threadId === originChild) {
       reads++;
       p.respond(q, originSnapshot(child));
     } else if (q.method === "thread/list" && q.params.includedThreadIds)
@@ -10544,6 +10584,32 @@ test("a read-only child restores its native selection after cancelling a verifie
     ["thread/resume", originChild],
     ["thread/read", originChild],
   ]);
+  conflict = `thread ${originChild} already has an active writer`;
+  await client.openThread(originChild);
+  assert(client.waitingForWriter);
+  held = null;
+  current = true;
+  const cancelled = client.openSessionOrigin("parent", originParent, () => current);
+  await until(() => held);
+  current = false;
+  held();
+  assert.equal(await cancelled, false);
+  assert(client.showingSavedHistory);
+  assert(client.waitingForWriter);
+  assert.equal(peer.messages.filter(q => q.method === "web/session/watchWriter").length, 2);
+
+  current = true;
+  held = null;
+  const released = client.openSessionOrigin("parent", originParent, () => current);
+  await until(() => held);
+  current = false;
+  conflict = null;
+  held();
+  assert.equal(await released, false);
+  assert.equal(client.state.selectedId, originChild);
+  assert.equal(client.state.thread.canAcceptDirectInput, true);
+  assert.equal(client.waitingForWriter, false);
+
   held = null;
   const retry = client.openSessionOrigin("parent", originParent);
   await until(() => held);
