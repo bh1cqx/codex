@@ -217,20 +217,27 @@ async fn paged_turns(
         && !legacy
         && let Some(target) = target.filter(|id| !id.trim().is_empty())
     {
-        let request = ClientRequest::ThreadTurnsLocate {
-            request_id: app_server.next_request_id(),
-            params: ThreadTurnsLocateParams {
-                thread_id: id.to_string(),
-                turn_id: target.to_owned(),
-            },
-        };
-        match app_server
-            .request_handle()
-            .request_typed::<ThreadTurnsLocateResponse>(request)
-            .await
+        let location = if initial.data.first().is_some_and(|turn| turn.id == target)
+            && let Some(cursor) = initial.backwards_cursor.as_ref().filter(|s| !s.is_empty())
         {
-            Ok(location) => {
-                let turns = if let Some(cursor) = location.turn_cursor {
+            Ok(Some(cursor.clone()))
+        } else {
+            let request = ClientRequest::ThreadTurnsLocate {
+                request_id: app_server.next_request_id(),
+                params: ThreadTurnsLocateParams {
+                    thread_id: id.to_string(),
+                    turn_id: target.to_owned(),
+                },
+            };
+            app_server
+                .request_handle()
+                .request_typed::<ThreadTurnsLocateResponse>(request)
+                .await
+                .map(|location| location.turn_cursor)
+        };
+        match location {
+            Ok(cursor) => {
+                let turns = if let Some(cursor) = cursor {
                     ensure!(!cursor.is_empty(), "Invalid saved history cursor.");
                     turn_at_cursor(app_server, id, mode, &cursor, target, &initial)
                         .await?
@@ -775,12 +782,42 @@ mod tests {
     #[tokio::test]
     async fn located_export_checks_the_turn_anchor_and_revision() -> Result<()> {
         let id = ThreadId::new();
-        for (cursor, returned_id, backwards, revision, succeeds) in [
-            (Some("selected"), "chosen", "selected", "current", true),
-            (None, "", "", "", false),
-            (Some("old"), "other", "old", "current", false),
-            (Some("old"), "chosen", "different", "current", false),
-            (Some("old"), "chosen", "old", "changed", false),
+        for (latest, cursor, returned_id, backwards, revision, succeeds) in [
+            (
+                "chosen",
+                Some("newest"),
+                "chosen",
+                "newest",
+                "current",
+                true,
+            ),
+            (
+                "chosen",
+                Some("newest"),
+                "other",
+                "newest",
+                "current",
+                false,
+            ),
+            (
+                "latest",
+                Some("selected"),
+                "chosen",
+                "selected",
+                "current",
+                true,
+            ),
+            ("latest", None, "", "", "", false),
+            ("latest", Some("old"), "other", "old", "current", false),
+            (
+                "latest",
+                Some("old"),
+                "chosen",
+                "different",
+                "current",
+                false,
+            ),
+            ("latest", Some("old"), "chosen", "old", "changed", false),
         ] {
             let (client, mut requests, _events) = CloudClient::channel(1);
             let mut server = AppServerSession::new(
@@ -806,7 +843,7 @@ mod tests {
                         ClientRequest::ThreadTurnsList { params, .. } => {
                             assert_eq!(params.limit, Some(1));
                             if params.cursor.is_none() {
-                                json!({"data":[{"id":"latest","status":"completed"}],"nextCursor":"untouched",
+                                json!({"data":[{"id":latest,"status":"completed"}],"nextCursor":"untouched","backwardsCursor":"newest",
                                     "itemsRevision":"current","hasReviewHistory":false})
                             } else {
                                 assert_eq!(params.cursor.as_deref(), cursor);
@@ -823,7 +860,7 @@ mod tests {
                     };
                     request.response.send(Ok(Ok(reply))).unwrap();
                 }
-                assert_eq!(locates, 1);
+                assert_eq!(locates, usize::from(latest != "chosen"));
             });
             let result = paged_turns(
                 &mut server,
