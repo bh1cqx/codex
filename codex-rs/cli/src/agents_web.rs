@@ -702,8 +702,12 @@ impl StaticAsset {
 static HTML_PRELOADS: LazyLock<HeaderValue> = LazyLock::new(|| {
     let urls = &ASSET_MANIFEST.urls;
     HeaderValue::from_str(&format!(
-        "<{}>; rel=preload; as=style, <{}>; rel=preload; as=script; crossorigin=anonymous",
-        urls["/style.css"], urls["/app.js"]
+        concat!(
+            "<{}>; rel=preload; as=style, ",
+            "<{}>; rel=preload; as=script; crossorigin=anonymous, ",
+            "<{}>; rel=preload; as=script; crossorigin=anonymous; fetchpriority=low"
+        ),
+        urls["/style.css"], urls["/app.js"], urls["/daemon.js"]
     ))
     .expect("bundled asset URLs are valid header values")
 });
