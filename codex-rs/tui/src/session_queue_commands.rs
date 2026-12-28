@@ -8,14 +8,18 @@ use crate::session_archive_commands::SessionCommand;
 use crate::session_archive_commands::start_app_server_for_session_command;
 use codex_app_server_client::TypedRequestError;
 use codex_app_server_protocol::ClientRequest;
+use codex_app_server_protocol::QueuedSubmission;
 use codex_app_server_protocol::ThreadQueueAddParams;
 use codex_app_server_protocol::ThreadQueueAddResponse;
+use codex_app_server_protocol::ThreadQueueListParams;
+use codex_app_server_protocol::ThreadQueueListResponse;
 use codex_app_server_protocol::ThreadReadParams;
 use codex_app_server_protocol::ThreadResumeParams;
 use codex_app_server_protocol::ThreadStatus;
 use codex_app_server_protocol::UserInput;
 use codex_app_server_protocol::experimental_required_message;
 use codex_protocol::ThreadId;
+use codex_utils_absolute_path::AbsolutePathBuf;
 use codex_utils_home_dir::find_codex_home;
 use color_eyre::Report;
 use color_eyre::eyre::Result;
@@ -24,6 +28,7 @@ use color_eyre::eyre::ensure;
 use color_eyre::eyre::eyre;
 use serde::Deserialize;
 use serde::de::IgnoredAny;
+use std::collections::HashSet;
 use std::io::Write;
 use std::path::Path;
 use uuid::Uuid;
@@ -60,23 +65,8 @@ pub async fn run_session_queue_command_with_client_id(
     resume: bool,
     options: SessionArchiveCommandOptions,
 ) -> Result<String> {
-    if options.cli.no_daemon && options.explicit_remote_endpoint.is_none() {
-        return Err(eyre!(
-            "--no-daemon cannot be used with codex queue. Queuing must discover the shared server to avoid writing through a separate server."
-        ));
-    }
-    let codex_home = find_codex_home().wrap_err("failed to find Codex home")?;
     let explicit_remote = options.explicit_remote_endpoint.is_some();
-    let mut app_server = start_app_server_for_session_command(
-        options,
-        codex_home.to_path_buf(),
-        SessionCommand::Queue,
-    )
-    .await?;
-    // A daemon may have started during embedded initialization.
-    if !explicit_remote && app_server.uses_embedded_app_server() {
-        ensure_no_local_daemon(codex_home.as_path()).await?;
-    }
+    let (codex_home, mut app_server) = connect_queue_server(options).await?;
     let implicit_local_daemon = !explicit_remote && !app_server.uses_embedded_app_server();
     let supplied_id = client_message_id.is_some();
     let client_message_id = client_message_id.unwrap_or_else(|| Uuid::now_v7().to_string());
@@ -128,6 +118,84 @@ pub async fn run_session_queue_command_with_client_id(
     ))
 }
 
+async fn connect_queue_server(
+    options: SessionArchiveCommandOptions,
+) -> Result<(AbsolutePathBuf, AppServerSession)> {
+    if options.cli.no_daemon && options.explicit_remote_endpoint.is_none() {
+        return Err(eyre!(
+            "--no-daemon cannot be used with codex queue. Queuing must discover the shared server to avoid writing through a separate server."
+        ));
+    }
+    let codex_home = find_codex_home().wrap_err("failed to find Codex home")?;
+    let app_server = start_app_server_for_session_command(
+        options,
+        codex_home.to_path_buf(),
+        SessionCommand::Queue,
+    )
+    .await?;
+    // A daemon may have started during embedded initialization.
+    if app_server.uses_embedded_app_server() {
+        ensure_no_local_daemon(codex_home.as_path()).await?;
+    }
+    Ok((codex_home, app_server))
+}
+
+pub async fn list_session_queue(
+    target: &str,
+    options: SessionArchiveCommandOptions,
+) -> Result<Vec<QueuedSubmission>> {
+    let (codex_home, mut app_server) = connect_queue_server(options).await?;
+    let thread_id = resolve_queue_target(&mut app_server, codex_home.as_path(), target).await?;
+    let mut rows = Vec::new();
+    let mut cursor = None;
+    let mut seen = HashSet::new();
+    loop {
+        let response: ThreadQueueListResponse = app_server
+            .request_handle()
+            .request_typed(ClientRequest::ThreadQueueList {
+                request_id: app_server.next_request_id(),
+                params: ThreadQueueListParams {
+                    thread_id: thread_id.to_string(),
+                    limit: Some(codex_state::MAX_QUEUE_ITEMS as u32),
+                    cursor,
+                    watch_during_drain: false,
+                },
+            })
+            .await
+            .wrap_err("failed to list queued messages")?;
+        rows.extend(response.data);
+        let Some(next) = response.next_cursor else {
+            return Ok(rows);
+        };
+        ensure!(
+            !next.is_empty() && seen.insert(next.clone()),
+            "The server returned a repeated or empty queue cursor."
+        );
+        cursor = Some(next);
+    }
+}
+
+async fn resolve_queue_target(
+    app_server: &mut AppServerSession,
+    codex_home: &Path,
+    target: &str,
+) -> Result<ThreadId> {
+    if let Ok(thread_id) = ThreadId::from_string(target) {
+        return Ok(thread_id);
+    }
+    let thread = lookup_saved_label(
+        app_server,
+        codex_home,
+        target,
+        &[SessionCollection::Active],
+        /*model_providers*/ None,
+    )
+    .await?
+    .ok_or_else(|| eyre!("No active session found matching '{target}'."))?;
+    ThreadId::from_string(&thread.id)
+        .wrap_err_with(|| format!("app server returned invalid session id `{}`", thread.id))
+}
+
 pub(super) async fn run_session_queue_action_with_app_server(
     app_server: &mut AppServerSession,
     codex_home: &Path,
@@ -135,21 +203,7 @@ pub(super) async fn run_session_queue_action_with_app_server(
     message: &str,
     client_message_id: &str,
 ) -> Result<(ThreadId, ThreadQueueAddResponse)> {
-    let thread_id = if let Ok(thread_id) = ThreadId::from_string(target) {
-        thread_id
-    } else {
-        let thread = lookup_saved_label(
-            app_server,
-            codex_home,
-            target,
-            &[SessionCollection::Active],
-            /*model_providers*/ None,
-        )
-        .await?
-        .ok_or_else(|| eyre!("No active session found matching '{target}'."))?;
-        ThreadId::from_string(&thread.id)
-            .wrap_err_with(|| format!("app server returned invalid session id `{}`", thread.id))?
-    };
+    let thread_id = resolve_queue_target(app_server, codex_home, target).await?;
     let request_id = app_server.next_request_id();
     let response = app_server
         .request_handle()

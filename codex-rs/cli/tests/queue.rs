@@ -22,6 +22,7 @@ const THREAD_ID: &str = "123e4567-e89b-12d3-a456-426614174000";
 
 enum QueueResponse {
     Success,
+    List,
     SameIdDifferentInput,
     ResumeRejected,
     MethodNotFound,
@@ -78,10 +79,23 @@ where
 
     let request = websocket.next().await.context("missing queue request")??;
     let request: Value = serde_json::from_str(request.to_text()?)?;
-    assert_eq!(request["method"], "thread/queue/add");
+    let method = if matches!(response, QueueResponse::List) {
+        "thread/queue/list"
+    } else {
+        "thread/queue/add"
+    };
+    assert_eq!(request["method"], method);
     assert_eq!(request["params"]["threadId"], THREAD_ID);
 
     let result = match response {
+        QueueResponse::List => json!({
+            "id": request["id"], "result": {"nextCursor": "next", "data": [
+                {"id":"first", "clientUserMessageId":"one", "input":[
+                    {"type":"text","text":"Check\nnotes."},
+                    {"type":"localImage","path":"private.png"}
+                ]}
+            ]}
+        }),
         QueueResponse::Success
         | QueueResponse::ResumeRejected
         | QueueResponse::SameIdDifferentInput => json!({
@@ -114,6 +128,24 @@ where
     websocket
         .send(Message::Text(result.to_string().into()))
         .await?;
+    if matches!(response, QueueResponse::List) {
+        let next = websocket
+            .next()
+            .await
+            .context("missing queue continuation")??;
+        let next: Value = serde_json::from_str(next.to_text()?)?;
+        assert_eq!(next["method"], "thread/queue/list");
+        assert_eq!(next["params"]["threadId"], THREAD_ID);
+        assert_eq!(next["params"]["cursor"], "next");
+        let result = json!({"id": next["id"], "result": {"nextCursor": null, "data": [
+            {"id":"second", "clientUserMessageId":"two", "input":[
+                {"type":"text","text":"\u{1b}[31mFollow up.\u{1b}[0m"}
+            ]}
+        ]}});
+        websocket
+            .send(Message::Text(result.to_string().into()))
+            .await?;
+    }
     if matches!(response, QueueResponse::ResumeRejected) {
         for (method, mut reply) in [
             (
@@ -152,6 +184,21 @@ async fn queue_submits_message_to_remote_app_server() -> Result<()> {
     assert_eq!(
         String::from_utf8(output.stdout)?,
         format!("Queued message queued-submission-id for thread {THREAD_ID}.\n")
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn queue_lists_pending_inputs_in_order() -> Result<()> {
+    let (output, _) = run_remote_queue_command(QueueResponse::List, None).await?;
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(
+        String::from_utf8(output.stdout)?,
+        "first\tCheck notes. [Image]\nsecond\tFollow up.\n"
     );
     Ok(())
 }
@@ -268,6 +315,7 @@ async fn run_remote_queue_command(
     let remote_first = matches!(response, QueueResponse::MethodNotFound);
     let resume = matches!(response, QueueResponse::ResumeRejected);
     let explicit_id = matches!(response, QueueResponse::SameIdDifferentInput);
+    let list = matches!(response, QueueResponse::List);
     let server_home = codex_home.path().to_path_buf();
     let server = tokio::spawn(async move {
         let (stream, _) = listener.accept().await?;
@@ -301,7 +349,9 @@ async fn run_remote_queue_command(
     if explicit_id {
         command.args(["--client-message-id", "sample-retry"]);
     }
-    if let Some(text) = stdin {
+    if list {
+        command.arg("--list");
+    } else if let Some(text) = stdin {
         let file = codex_home.path().join("message.txt");
         std::fs::write(&file, text)?;
         command
