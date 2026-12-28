@@ -3498,7 +3498,7 @@ export function installSessionFinder({
     update("", undefined, 0, undefined, { typing });
   };
   dialog.addEventListener("keydown", (event) => {
-    if (isCompositionKey(event) || event.target !== keyboardTarget) return;
+    if (compositionStartValue !== undefined || isCompositionKey(event) || event.target !== keyboardTarget) return;
     if (
       mode === "groups" &&
       groupChoiceRemoved &&

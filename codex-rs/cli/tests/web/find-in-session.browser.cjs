@@ -1265,10 +1265,14 @@ async function scopedTurnSearch(browser, phone) {
       try {
         field.value = "Amber";
         field.dispatchEvent(new InputEvent("input", { bubbles: true, inputType: "insertText", data: "r" }));
-        for (const isComposing of [true, false, false]) {
-          field.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, isComposing }));
-          if (isComposing && sent.length) return ["IME submitted"];
-        }
+        const enter = (isComposing = false) => field.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, isComposing }));
+        field.dispatchEvent(new CompositionEvent("compositionstart", { bubbles: true }));
+        enter();
+        enter(true);
+        if (sent.length) return ["IME submitted"];
+        field.dispatchEvent(new CompositionEvent("compositionend", { bubbles: true }));
+        enter();
+        enter();
         return sent;
       } finally { WebSocket.prototype.send = send; }
     });
