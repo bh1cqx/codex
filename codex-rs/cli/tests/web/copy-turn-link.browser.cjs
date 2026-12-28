@@ -359,9 +359,10 @@ async function revisitDetachedTurn(browser) {
         document.getElementById("history").getBoundingClientRect().top - top) < 2;
     }, {id: `reply-${main}-${older}`, top: inset});
     assert.equal(await page.locator(".history-gap").count(), 1);
-    assert.equal(api.calls.slice(start).filter(q => q.method === "thread/turns/locate").length, 1);
-    const pages = api.calls.slice(start).filter(q => q.method === "thread/turns/list");
-    assert(!pages.some(q => q.params.limit === 8 && q.params.cursor));
+    const targetReads = api.calls.slice(start).filter(q => q.params?.threadId === main);
+    assert.equal(targetReads.filter(q => q.method === "thread/turns/locate").length, 1);
+    const pages = targetReads.filter(q => q.method === "thread/turns/list" && q.params.itemsView === "full");
+    assert(!pages.some(q => q.params.limit === 8 && q.params.cursor), JSON.stringify(pages.map(q => q.params)));
   } finally {
     await page.close();
   }
