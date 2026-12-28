@@ -361,8 +361,13 @@ impl AppServerSession {
         let mut cursor = None;
         let mut cursors = HashSet::new();
         loop {
-            let mut params =
-                thread_items_page_params(id, /*turn_id*/ None, cursor, /*limit*/ 16);
+            // An unnamed chat usually gets its label from its first item.
+            let limit = if order == SortDirection::Asc && cursor.is_none() {
+                1
+            } else {
+                16
+            };
+            let mut params = thread_items_page_params(id, /*turn_id*/ None, cursor, limit);
             params.sort_direction = Some(order);
             let request_id = self.next_request_id();
             let page: ThreadItemsListResponse = self
@@ -415,5 +420,68 @@ impl AppServerSession {
             );
             cursor = Some(next);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use codex_app_server_client::CloudClient;
+    use codex_app_server_client::CloudOperation;
+    use codex_app_server_protocol::ThreadItemsListCursor;
+    use pretty_assertions::assert_eq;
+    use serde_json::json;
+
+    #[tokio::test]
+    async fn side_chat_prompt_continues_past_non_user_items_in_both_directions() -> Result<()> {
+        for order in [SortDirection::Asc, SortDirection::Desc] {
+            let (client, mut requests, _events) = CloudClient::channel(1);
+            let mut session = AppServerSession::new(
+                crate::backend_id::BackendId::new(),
+                AppServerClient::Cloud(client),
+                ThreadParamsMode::Remote,
+            );
+            let peer = tokio::spawn(async move {
+                for cursor in [None, Some("more")] {
+                    let request = requests.recv().await.expect("item page");
+                    let CloudOperation::Request(call) = request.operation else {
+                        panic!("expected a request")
+                    };
+                    let ClientRequest::ThreadItemsList { params, .. } = *call else {
+                        panic!("expected an item page")
+                    };
+                    let first = cursor.is_none();
+                    let limit = if first && order == SortDirection::Asc {
+                        1
+                    } else {
+                        16
+                    };
+                    assert_eq!(params.limit, Some(limit));
+                    assert_eq!(params.sort_direction, Some(order));
+                    assert_eq!(
+                        params.cursor,
+                        cursor.map(|c: &str| ThreadItemsListCursor::Opaque(c.into()))
+                    );
+                    let item = if first {
+                        json!({"type":"agentMessage","id":"reply","text":"Earlier output"})
+                    } else {
+                        json!({"type":"userMessage","id":"prompt","content":[{"type":"text","text":"Child question","text_elements":[]}]})
+                    };
+                    request
+                        .response
+                        .send(Ok(Ok(json!({
+                            "data":[{"turnId":"turn","item":item}],
+                            "nextCursor":first.then_some("more"),"backwardsCursor":null
+                        }))))
+                        .unwrap();
+                }
+            });
+            assert_eq!(
+                session.side_chat_prompt(ThreadId::new(), order).await?,
+                "Child question"
+            );
+            peer.await?;
+        }
+        Ok(())
     }
 }
