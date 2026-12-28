@@ -95,6 +95,7 @@ fn write_pages(out: &Path, assets: &Path, urls: &BTreeMap<String, String>) -> io
             | "/xterm.js"
             | "/xterm-fit.js"
             | "/xterm-search.js" => path,
+            "/resource-details.js" => "/navigation.js?panel=resources",
             "/workspace-terminal.js" => "/assets/workspace-terminal.js",
             _ => url,
         };

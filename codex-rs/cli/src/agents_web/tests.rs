@@ -860,6 +860,10 @@ async fn document_pins_its_stylesheet_and_module_graph() -> anyhow::Result<()> {
             "{path}"
         );
     }
+    let panel = get("/navigation.js?panel=resources").send().await?;
+    assert_eq!(panel.status(), StatusCode::OK);
+    assert_eq!(panel.headers()[header::CACHE_CONTROL], "private, no-cache");
+    assert_eq!(panel.text().await?, include_str!("resource-details.js"));
     for (path, body) in JS_MODULES.iter().copied().chain([
         ("/style.css", STYLESHEET),
         ("/terminal.css", TERMINAL_STYLESHEET),
@@ -875,6 +879,7 @@ async fn document_pins_its_stylesheet_and_module_graph() -> anyhow::Result<()> {
                 | "/session-finder.js"
                 | "/statusline.js"
                 | "/terminal-output.js" => path,
+                "/resource-details.js" => "/navigation.js?panel=resources",
                 "/workspace-terminal.js" => "/assets/workspace-terminal.js",
                 "/xterm.js" | "/xterm-fit.js" | "/xterm-search.js" => path,
                 _ => &url,

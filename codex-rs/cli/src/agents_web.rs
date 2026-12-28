@@ -841,8 +841,14 @@ fn matches_etag(headers: &HeaderMap, name: header::HeaderName, etag: &str) -> bo
 async fn static_asset(uri: http::Uri, headers: HeaderMap) -> Response {
     let path = uri.path();
     let bundled = ASSET_MANIFEST.paths.get(path).copied();
-    // Keep the lazy controller in /assets so its imports use the open tab's module map.
-    let module = (path == "/assets/workspace-terminal.js").then_some("/workspace-terminal.js");
+    // Older servers serve their full resource monitor at this URL.
+    let resource_details = path == "/navigation.js" && uri.query() == Some("panel=resources");
+    let module = match path {
+        // Its imports use the open tab's /assets module map.
+        "/assets/workspace-terminal.js" => Some("/workspace-terminal.js"),
+        _ if resource_details => Some("/resource-details.js"),
+        _ => None,
+    };
     // Older servers return their complete stylesheet for this query.
     let terminal_style = path == "/style.css" && uri.query() == Some("panel=terminal");
     let (asset, content_type) = match bundled.or(module).unwrap_or(path) {
@@ -877,7 +883,7 @@ async fn static_asset(uri: http::Uri, headers: HeaderMap) -> Response {
         AssetEncoding::Identity => (&asset.body, &asset.identity_etag),
     };
     let mut response = body.clone().into_response();
-    if path == "/" || terminal_style || uri.query().is_none() {
+    if path == "/" || terminal_style || resource_details || uri.query().is_none() {
         let etag = etag.get_or_init(|| format!(r#""{:x}""#, Sha256::digest(body)));
         if headers.contains_key(header::IF_MATCH) && !matches_etag(&headers, header::IF_MATCH, etag)
         {

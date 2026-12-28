@@ -34,6 +34,13 @@ async function verify(browser) {
       peer.send(JSON.stringify({ id, result }));
       return true;
     })(page);
+    let detailsReads = 0, resume;
+    const release = new Promise(resolve => { resume = resolve; });
+    await page.route("**/resource-details.js", async route => {
+      if (++detailsReads === 1) return route.abort();
+      await release;
+      return route.fallback();
+    });
     await page.goto(origin + "/#token=test");
     await page.locator(".session-row").first().waitFor();
     const header = page.locator("#host-resources");
@@ -65,9 +72,18 @@ async function verify(browser) {
     await header.waitFor();
     await page.waitForFunction((count) => document.getElementById("host-resources").title.endsWith((count + 1) + "%"), before);
     assert.equal(await page.evaluate(() => window.resourceGridBuilds), 0);
+    assert.equal(detailsReads, 0);
+    await header.press("Enter");
+    await dialog.getByText("Could not load host resources.", { exact: false }).waitFor();
+    await dialog.getByRole("button", { name: "Close" }).click();
     await header.click();
-    await dialog.getByRole("heading", { name: "Host resources" }).waitFor();
-    assert(await dialog.getByRole("slider").count() > 0);
+    await dialog.getByText("Loading host resources…", { exact: true }).waitFor();
+    await page.keyboard.press("Escape");
+    await dialog.waitFor({ state: "hidden" });
+    resume();
+    await header.click();
+    await dialog.getByRole("slider").first().waitFor();
+    assert.equal(detailsReads, 2);
     assert.equal(await page.evaluate(() => window.resourceGridBuilds), 1);
     await page.setViewportSize({ width: 1360, height: 850 });
     await header.waitFor({ state: "hidden" });
