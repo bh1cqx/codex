@@ -164,6 +164,9 @@ function el(tag, cls, text) {
 function setText(node, text) {
   if (node.textContent !== text) node.textContent = text;
 }
+function setTitle(node, title) {
+  if (node.title !== title) node.title = title;
+}
 function icon(name) {
   const ns = "http://www.w3.org/2000/svg";
   const svg = document.createElementNS(ns, "svg");
@@ -24109,15 +24112,14 @@ function render() {
       ? threadTitle(thread)
       : "Opening session…";
   setTabTitle(title);
-  if ($("conversation-title").textContent !== title)
-    $("conversation-title").textContent = title;
+  const heading = $("conversation-title");
+  setText(heading, title);
+  setTitle(heading, title);
   showSessionColor(
     $("conversation-color"),
     state.preferences?.sessionColors?.[id],
   );
-  $("conversation-title").title = title;
-  if ($("session-full-title").textContent !== title)
-    $("session-full-title").textContent = title;
+  setText($("session-full-title"), title);
   $("rename-title").disabled = !canRenameTitle();
   $("rename-title").hidden = sideSelected() && state.sideStorage !== "attached";
   const directory = $("thread-location");
@@ -24134,12 +24136,12 @@ function render() {
   if (badge !== previous) statusSlot.replaceChildren(...(badge ? [badge] : []));
   const temporarySide = sideSelected() && state.sideStorage === "temporary";
   $("pop-out-session").disabled = !state.thread || temporarySide;
-  $("pop-out-session").title = temporarySide
+  setTitle($("pop-out-session"), temporarySide
     ? "Temporary side chats stay in this tab"
-    : "Pop out session";
-  $("diff-popout").title = temporarySide
+    : "Pop out session");
+  setTitle($("diff-popout"), temporarySide
     ? "Temporary side chats stay in this tab"
-    : "Open this diff in a separate window";
+    : "Open this diff in a separate window");
   const empty = $("conversation-empty");
   empty.toggleAttribute(
     "hidden",
