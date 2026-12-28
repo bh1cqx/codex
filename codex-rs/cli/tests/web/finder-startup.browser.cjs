@@ -40,9 +40,21 @@ async function verify(browser, mode) {
     await row(ids[0]).click();
     await expect(page.getByText("Quartz sample collected", {exact:true})).toBeVisible();
     assert.equal(requests.length, 0);
-    const switcher = mode === "shortcut";
+    const switcher = mode === "shortcut" || mode === "switch hover";
     const outline = mode === "outline";
-    if (switcher) await page.keyboard.press("Control+k");
+    if (mode === "switch hover" || mode === "find focus") {
+      const trigger = page.locator(switcher ? "#switch-session" : "#find-prompt");
+      await trigger.dispatchEvent("pointermove", { pointerType: "touch" });
+      assert.equal(requests.length, 0);
+      if (switcher) await trigger.hover();
+      else {
+        await page.keyboard.press("Tab");
+        await trigger.focus();
+      }
+      await expect.poll(() => requests.length).toBe(1);
+      await expect(dialog).toBeHidden();
+      await trigger.press("Enter");
+    } else if (switcher) await page.keyboard.press("Control+k");
     else if (outline) {
       await page.locator("#thread-actions").click();
       await page.getByRole("menuitem", {name:"Turn outline", exact:true}).click();
@@ -101,6 +113,6 @@ async function verify(browser, mode) {
   const engine = process.argv.includes("--webkit") ? webkit : chromium;
   const browser = await engine.launch();
   try {
-    for (const mode of ["cancel", "switch", "focus", "retry", "shortcut", "outline", "composition", "account"]) await verify(browser, mode);
+    for (const mode of ["cancel", "switch", "focus", "retry", "shortcut", "outline", "composition", "account", "switch hover", "find focus"]) await verify(browser, mode);
   } finally { await browser.close(); }
 })().catch(error => { console.error(error); process.exitCode = 1; });

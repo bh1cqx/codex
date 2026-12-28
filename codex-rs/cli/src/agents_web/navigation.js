@@ -3318,10 +3318,27 @@ export function installNavigator(options) {
   for (const trigger of byId("session-activity").querySelectorAll("button")) {
     trigger.onclick = () => show("sessions", trigger.dataset.scope);
   }
-  byId("switch-session").onclick = () => show("sessions");
+  const switchSession = byId("switch-session");
+  switchSession.onclick = () => show("sessions");
   byId("search-all-sessions").onclick = () =>
     show("sessions", "", catalogQueryText().trim(), { directory: selectedDirectory() });
   const findPrompt = byId("find-prompt");
+  const warmFinder = new AbortController();
+  function preloadFinder(event) {
+    if (event.pointerType === "touch" ||
+        (event.type === "focus" && !event.currentTarget.matches(":focus-visible"))) return;
+    warmFinder.abort();
+    if (loading || retries) return;
+    const link = document.createElement("link");
+    link.rel = "modulepreload";
+    link.href = import.meta.resolve("./session-finder.js");
+    link.onerror = () => { if (!retries) retries = 1; };
+    document.head.append(link);
+  }
+  for (const trigger of [switchSession, findPrompt]) {
+    trigger.addEventListener("pointermove", preloadFinder, { signal: warmFinder.signal });
+    trigger.addEventListener("focus", preloadFinder, { signal: warmFinder.signal });
+  }
   const readMessageSelection = installFindSelection(byId("messages"), findPrompt);
   byId("history").addEventListener("keydown", event => {
     if (event.defaultPrevented || isCompositionKey(event) || event.altKey || event.shiftKey ||
