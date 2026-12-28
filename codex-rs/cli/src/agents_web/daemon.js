@@ -2741,9 +2741,12 @@ export function createAgentClient({
               "Codex could not confirm the edit. Check this session’s queue before trying again.",
             );
           onConfirmed();
-          const replaced = rows => rows?.some(row => row.id === item.id && Array.isArray(row.input) &&
-            !sameCatalogData(row.input, input));
-          refreshQueueUnless(threadId, current, replaced);
+          let index = 0;
+          const expected = input.map(part =>
+            editableQueueText(part) ? { ...part, text: texts[index++] } : part,
+          );
+          const matchesEdit = rows => rows?.some(row => row.id === item.id && sameCatalogData(row.input, expected));
+          refreshQueueUnless(threadId, current, matchesEdit);
         }
       },
     };
