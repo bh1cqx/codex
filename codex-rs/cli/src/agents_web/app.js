@@ -23679,9 +23679,9 @@ function renderQueue() {
           const row = el("li");
           row.dataset.owner = owner;
           row.dataset.queueId = item.id;
-          const label = button(preview, "queue-preview", (event) => {
-            if (current()) showQueuedMessage(event.currentTarget, account, threadId, item.id);
-          });
+          const label = button(preview, "queue-preview", (event) =>
+            showQueuedMessage(event.currentTarget, account, threadId, item.id),
+          );
           label.title = preview;
           label.setAttribute("aria-haspopup", "dialog");
           label.setAttribute("aria-label", "Read queued message: " + preview);
