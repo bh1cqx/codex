@@ -10,11 +10,15 @@ codex_rust_crate(
     name = "cli",
     binaries_with_build_commit = ["codex"],
     binary_compile_data_extra = {
-        "codex": glob([
+        binary: glob([
             "src/agents_web/*.css",
             "src/agents_web/*.html",
             "src/agents_web/*.js",
-        ]),
+        ]) + [
+            "//:scripts/install/install.ps1",
+            "//:scripts/install/install.sh",
+        ]
+        for binary in ["ccx", "codex"]
     },
     build_script_data = glob([
         "src/agents_web/*.css",

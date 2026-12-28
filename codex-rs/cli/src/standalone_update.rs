@@ -60,44 +60,20 @@ pub(super) async fn update(exe: &Path) -> Result<bool> {
         .prefix(".ccx-update-")
         .tempdir_in(&root)?;
     let source = stage.path().join("source");
-    let mut clone = Command::new(&git);
-    clone
-        .args([
-            "clone",
-            "--quiet",
-            "--depth=1",
-            "--single-branch",
-            "--branch",
-            BRANCH,
-            "--",
-            FORK,
-        ])
-        .arg(&source)
-        .current_dir(stage.path());
-    ensure!(
-        clone.status().context("fetch CCX source")?.success(),
-        "fetching the CCX development branch failed"
-    );
-    let output = Command::new(git)
-        .args(["rev-parse", "--verify", "HEAD^{commit}"])
-        .current_dir(&source)
-        .output()?;
-    ensure!(
-        output.status.success(),
-        "could not identify the fetched CCX commit"
-    );
-    let commit = std::str::from_utf8(&output.stdout)?.trim();
-    ensure!(
-        commit.len() == 40 && commit.bytes().all(|b| b.is_ascii_hexdigit()),
-        "invalid CCX source commit"
-    );
-    let complete = codex_app_server_daemon::standalone_cli_package_complete(release);
-    if codex_build_info::BuildInfo::get().build_commit() == commit && complete {
+    let installed = codex_build_info::BuildInfo::get()
+        .git_commit()
+        .filter(|_| codex_app_server_daemon::standalone_cli_package_complete(release));
+    let commit = match &installed {
+        Some(commit) if branch_matches(&git, stage.path(), commit)? => commit.clone(),
+        _ => fetch(&git, stage.path(), &source)?,
+    };
+    let commit = commit.as_str();
+    if installed.as_deref() == Some(commit) {
         let selected =
             codex_app_server_daemon::select_standalone_cli_release(&root, release, None, commit)
                 .await?;
         finish(&root, &selected, &entry).await?;
-        prune(&source, &root);
+        prune(stage.path(), &source, &root);
         return Ok(true);
     }
     let python = program(&path, "python3").or_else(|_| program(&path, "python"))?;
@@ -156,19 +132,103 @@ pub(super) async fn update(exe: &Path) -> Result<bool> {
     )
     .await?;
     finish(&root, &selected, &entry).await?;
-    prune(&source, &root);
+    prune(stage.path(), &source, &root);
     Ok(true)
 }
 
-fn prune(source: &Path, root: &Path) {
+fn branch_matches(git: &Path, stage: &Path, installed: &str) -> Result<bool> {
+    let reference = format!("refs/heads/{BRANCH}");
+    let output = Command::new(git)
+        .args(["ls-remote", "--exit-code", "--refs", "--", FORK, &reference])
+        .current_dir(stage)
+        .stderr(std::process::Stdio::inherit())
+        .output()
+        .context("check the CCX development branch")?;
+    ensure!(
+        output.status.success(),
+        "checking the CCX development branch {BRANCH} failed ({})",
+        output.status
+    );
+    Ok(has_revision(
+        std::str::from_utf8(&output.stdout)?,
+        installed,
+        &reference,
+    ))
+}
+
+fn has_revision(advertisement: &str, installed: &str, reference: &str) -> bool {
+    let expected = format!("{installed}\t{reference}");
+    advertisement.lines().any(|line| line == expected)
+}
+
+fn fetch(git: &Path, stage: &Path, source: &Path) -> Result<String> {
+    let mut clone = Command::new(git);
+    clone
+        .args([
+            "clone",
+            "--quiet",
+            "--depth=1",
+            "--single-branch",
+            "--branch",
+            BRANCH,
+            "--",
+            FORK,
+        ])
+        .arg(source)
+        .current_dir(stage);
+    ensure!(
+        clone.status().context("fetch CCX source")?.success(),
+        "fetching the CCX development branch failed"
+    );
+    let output = Command::new(git)
+        .args([
+            "rev-parse",
+            "--verify",
+            &format!("refs/heads/{BRANCH}^{{commit}}"),
+        ])
+        .current_dir(source)
+        .output()?;
+    ensure!(
+        output.status.success(),
+        "could not identify the fetched CCX commit"
+    );
+    let commit = std::str::from_utf8(&output.stdout)?.trim();
+    ensure!(
+        commit.len() == 40 && commit.bytes().all(|b| b.is_ascii_hexdigit()),
+        "invalid CCX source commit"
+    );
+    Ok(commit.to_owned())
+}
+
+fn prune(stage: &Path, source: &Path, root: &Path) {
     let Some(home) = root.parent().and_then(Path::parent) else {
         return;
     };
     #[cfg(unix)]
+    let (name, script) = (
+        "install.sh",
+        include_bytes!("../../../scripts/install/install.sh"),
+    );
+    #[cfg(windows)]
+    let (name, script) = (
+        "install.ps1",
+        include_bytes!("../../../scripts/install/install.ps1"),
+    );
+    let installer = if source.is_dir() {
+        source.join("scripts/install").join(name)
+    } else {
+        let installer = stage.join(name);
+        if let Err(error) = fs::write(&installer, script) {
+            eprintln!("Skipped pruning older CCX standalone packages: {error}");
+            return;
+        }
+        installer
+    };
+    #[cfg(unix)]
     let result = Command::new("/bin/sh")
-        .arg(source.join("scripts/install/install.sh"))
+        .arg(installer)
         .arg("--prune-ccx-releases")
-        .current_dir(source)
+        .current_dir(stage)
         .env("CODEX_HOME", home)
         .env_remove("CODEX_INSTALL_DAEMON_ONLY")
         .env_remove("CODEX_INSTALL_DEFER_SELECTION")
@@ -185,9 +245,9 @@ fn prune(source: &Path, root: &Path) {
         "Bypass",
         "-File",
     ])
-    .arg(source.join("scripts/install/install.ps1"))
+    .arg(installer)
     .arg("-PruneCcxReleases")
-    .current_dir(source)
+    .current_dir(stage)
     .env("CODEX_HOME", home)
     .status();
     if !result.is_ok_and(|status| status.success()) {
@@ -216,4 +276,22 @@ fn program(path: &OsStr, name: &str) -> Result<PathBuf> {
     which::which_in_global(name, Some(path))?
         .next()
         .with_context(|| format!("standalone CCX updates require {name} on PATH"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::has_revision;
+
+    #[test]
+    fn only_the_exact_branch_and_installed_revision_match() {
+        let reference = "refs/heads/dev/browser-command-center";
+        let current = "a".repeat(40);
+        let changed = "b".repeat(40);
+        let other = format!("{current}\trefs/heads/nested/{reference}\n");
+        let found = |advertisement: &str| has_revision(advertisement, &current, reference);
+        assert!(found(&format!("{current}\t{reference}\n")));
+        assert!(found(&format!("{other}{current}\t{reference}\r\n")));
+        assert!(!found(&format!("{changed}\t{reference}\n{other}")));
+        assert!(!found(""));
+    }
 }
