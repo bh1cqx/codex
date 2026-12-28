@@ -147,7 +147,7 @@ async function verify(browser, mode) {
         if (mode === "delayed click") await row.click();
         else await row.press("Enter");
         if (mode === "delayed unavailable") {
-          await expect(page.getByText("Saved session unavailable", { exact: true }).first()).toBeVisible();
+          await expect(page.locator("#notice")).toContainText("Saved session unavailable");
           assert.deepEqual(resumed, []);
         } else {
           await expect.poll(() => resumed).toEqual([ids[0]]);
