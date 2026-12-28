@@ -608,7 +608,7 @@ async fn verifies_name_uniqueness_across_server_pages() -> color_eyre::Result<()
                         .is_some_and(|params| params["cursor"].is_string());
                 let response = match request.method.as_str() {
                     "initialize" => {
-                        json!({"id": request.id, "result": {"userAgent": "lookup-test"}})
+                        json!({"id": request.id, "result": {"userAgent": "lookup-test", "buildCommit": "1111111111111111111111111111111111111111"}})
                     }
                     "thread/list" => {
                         assert_eq!(
@@ -676,6 +676,10 @@ async fn verifies_name_uniqueness_across_server_pages() -> color_eyre::Result<()
             crate::backend_id::BackendId::new(),
             codex_app_server_client::AppServerClient::Remote(client),
             mode,
+        );
+        assert_eq!(
+            remote.request_view().server_build_commit(),
+            Some("1111111111111111111111111111111111111111")
         );
         if mode == ThreadParamsMode::Cloud {
             let target = crate::lookup_startup_session_target(
