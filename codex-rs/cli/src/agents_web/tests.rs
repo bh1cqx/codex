@@ -500,13 +500,26 @@ async fn initializing_tab_rechecks_once_and_catalog_refresh_keeps_its_vote() -> 
         .ok()
         .context("connected tab")?;
     assert_eq!(next(&mut client).await?["method"], "web/restart/check");
-    for (id, method) in [(2, "thread/list"), (3, "thread/loaded/list")] {
+    let refreshes = [
+        (2, "thread/list"),
+        (3, "thread/list"),
+        (4, "thread/loaded/list"),
+    ];
+    for (id, method) in refreshes {
         client
             .send(DaemonMessage::text(
                 json!({"id":id,"method":method,"params":{}}).to_string(),
             ))
             .await?;
         assert_eq!(next(&mut peer).await?["method"], method);
+    }
+    client
+        .send(DaemonMessage::text(
+            json!({"id":2,"method":"thread/list","params":{}}).to_string(),
+        ))
+        .await?;
+    assert_eq!(next(&mut client).await?["error"]["code"], -32600);
+    for (id, _) in refreshes {
         peer.send(DaemonMessage::text(
             json!({"id":id,"result":{"data":[],"nextCursor":null}}).to_string(),
         ))
@@ -522,6 +535,17 @@ async fn initializing_tab_rechecks_once_and_catalog_refresh_keeps_its_vote() -> 
         tokio::time::timeout(Duration::from_secs(2), votes.recv()).await?,
         Some(Ok(()))
     );
+    client
+        .send(DaemonMessage::text(
+            json!({"id":2,"method":"thread/list","params":{}}).to_string(),
+        ))
+        .await?;
+    assert_eq!(next(&mut peer).await?["id"], 2);
+    peer.send(DaemonMessage::text(
+        json!({"id":2,"error":{"code":-32603,"message":"Fixture unavailable"}}).to_string(),
+    ))
+    .await?;
+    assert_eq!(next(&mut client).await?["error"]["code"], -32603);
     state
         .restarts
         .send(Restart::Close(round))

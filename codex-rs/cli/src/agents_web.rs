@@ -2270,7 +2270,7 @@ async fn relay(
                         let harmless = serde_json::from_str::<DaemonEnvelope<'_>>(&text).is_ok_and(|envelope| {
                             if envelope.method.is_none() && envelope.id.is_some() {
                                 return reconnect_request.take_if(|id| Some(&*id) == envelope.id.as_ref()).is_some()
-                                    || envelope.id == tab.catalog_refresh || envelope.id == tab.loaded_refresh;
+                                    || envelope.id.as_ref().is_some_and(|id| tab.catalog_refreshes.contains(id));
                             }
                             envelope.id.is_none() && matches!(envelope.method, Some("item/agentMessage/delta" | "item/reasoning/textDelta" | "item/reasoning/summaryTextDelta" | "item/plan/delta" | "item/commandExecution/outputDelta"))
                         });
@@ -3168,6 +3168,7 @@ fn client_message(
         }
         JSONRPCMessage::Request(req)
             if tab.saved_searches.contains(&req.id)
+                || tab.catalog_refreshes.contains(&req.id)
                 || tab.catalog_item_pages.contains(&req.id)
                 || tab.terminal_reads.contains_key(&req.id)
                 || tab.mcp_inventory_reads.contains_key(&req.id)
@@ -4431,8 +4432,7 @@ struct BrowserTab {
     initial_opening: Option<InitialOpening>,
     requested_catalog_pages: bool,
     requested_idle_restart: bool,
-    catalog_refresh: Option<RequestId>,
-    loaded_refresh: Option<RequestId>,
+    catalog_refreshes: HashSet<RequestId>,
     requested_drain: bool,
     supports_drain: bool,
     requested_catalog_excerpts: bool,
@@ -4931,11 +4931,11 @@ impl BrowserTab {
                 self.saved_searches.insert(req.id.clone());
             }
             "thread/list" if self.requested_idle_restart => {
-                self.catalog_refresh = Some(req.id.clone())
+                self.catalog_refreshes.insert(req.id.clone());
             }
             "thread/loaded/list" => {
                 if self.requested_idle_restart {
-                    self.loaded_refresh = Some(req.id.clone());
+                    self.catalog_refreshes.insert(req.id.clone());
                 }
                 self.catalog_membership.listing(req);
             }
@@ -5097,10 +5097,6 @@ impl BrowserTab {
     }
 
     fn observe_directory(&mut self, envelope: &DaemonEnvelope<'_>, text: &str) {
-        if let Some(id) = envelope.id.as_ref().filter(|_| envelope.method.is_none()) {
-            self.catalog_refresh.take_if(|request| request == id);
-            self.loaded_refresh.take_if(|request| request == id);
-        }
         if envelope.method == Some("turn/completed")
             && !self.restartable_root
             && self.interactive_attachment
@@ -5477,6 +5473,7 @@ fn browser_daemon_message<'a>(
     }
     if main_connection && let (None, Some(id)) = (envelope.method, &envelope.id) {
         tab.saved_searches.remove(id);
+        tab.catalog_refreshes.remove(id);
     }
     tab.catalog_membership.observe(&envelope, text);
     let initialized = main_connection
