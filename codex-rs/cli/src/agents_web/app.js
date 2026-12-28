@@ -546,8 +546,10 @@ const client = createAgentClient({
     queueMicrotask(() => {
       if (state.threads === rows && catalogThreads !== rows &&
           (catalogOwner === undefined || catalogOwner === state.catalogAccount) &&
-          !state.selectedId && !sessionWindow && !accountResetting && !draftScope.pending && !document.hidden)
+          !state.selectedId && !sessionWindow && !accountResetting && !draftScope.pending && !document.hidden) {
+        if (!appearanceDraft) applyTheme(state.preferences);
         renderCatalog();
+      }
     });
   },
   connect: (route) => ccxBoot.takeSocket(token, route),

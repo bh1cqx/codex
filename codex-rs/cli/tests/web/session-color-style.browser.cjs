@@ -20,12 +20,25 @@ async function verify(browser, phone) {
       sessionColors: { [ids[0]]: "rose", [ids[1]]: "blue" },
     });
     const page = await context.newPage();
+    await page.addInitScript(() => {
+      const observer = new MutationObserver(() => {
+        if (!document.querySelector("#session-list .session-color-swatch")) return;
+        const { palette, colorScheme } = document.documentElement.dataset;
+        window.firstCatalogAppearance = [palette, colorScheme];
+        observer.disconnect();
+      });
+      observer.observe(document, { childList: true, subtree: true });
+    });
     await fixture(ids, (req) => host.handle(req))(page);
     await page.goto(`${origin}/#token=test`);
     const face = (i) => page.locator(`#session-entry-${ids[i]} .session-face`);
     const paint = (i) =>
       face(i).evaluate((el) => getComputedStyle(el).backgroundColor);
     await face(0).getByRole("img", { name: "Session color: rose" }).waitFor();
+    assert.deepEqual(await page.evaluate(() => window.firstCatalogAppearance), [
+      host.current.palette,
+      host.current.colorScheme,
+    ]);
     const normal = await paint(2);
     assert.equal(await paint(0), normal);
     const dialog = page.getByRole("dialog", { name: "Preferences" });
