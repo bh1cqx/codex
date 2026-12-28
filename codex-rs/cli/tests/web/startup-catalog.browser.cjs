@@ -466,27 +466,17 @@ async function adoptPushedPages(browser, { early, click, press, losePins, change
 
 async function verifyReload(browser, filtered) {
   const page = await browser.newPage();
-  let release;
+  let release, listed;
   const held = new Promise(resolve => { release = resolve; });
   try {
-    await page.addInitScript(() => {
-      const Socket = WebSocket;
-      window.WebSocket = class extends Socket {
-        constructor(...args) {
-          super(...args);
-          this.addEventListener("message", ({data}) => {
-            if (JSON.parse(data).id === "web-boot-catalog-0") window.receivedCatalog = true;
-          });
-        }
-      };
-    });
     await fixture(ids, ({ id, method, params, peer }) => {
       if (method === "initialize")
         peer.send(JSON.stringify({ id, result: { userAgent: "codex/0.181.0", webCatalogBoot: true } }));
-      else if (method === "thread/list")
+      else if (method === "thread/list") {
         peer.send(JSON.stringify({ id, result: { ...empty, data: params.sectionId ? [] :
           ids.map((id, n) => ({ id, name: "Fixture " + n, cwd: "/project", source: "cli", status: { type: "idle" } })) } }));
-      else return false;
+        if (id === "web-boot-catalog-0") listed?.();
+      } else return false;
       return true;
     })(page);
     await page.goto(origin + "/#token=fixture");
@@ -497,8 +487,11 @@ async function verifyReload(browser, filtered) {
       await expect(full).toHaveCount(1);
     }
     await page.route("**/app.js", async route => { await held; await route.fallback(); });
+    const received = new Promise(resolve => { listed = resolve; });
     await page.reload({ waitUntil: "commit" });
-    await page.waitForFunction(() => window.receivedCatalog && document.getElementById("session-list"));
+    await received;
+    await page.locator("#session-list").waitFor({ state: "attached" });
+    await page.evaluate(() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done))));
     const early = page.locator("#session-list[data-boot-rows] .session-row");
     await expect(early).toHaveCount(filtered ? 0 : 2);
     release();
