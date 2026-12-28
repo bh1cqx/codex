@@ -2325,8 +2325,10 @@ function renderSideNavigation(checkAvailability = true) {
   const trigger = $("side-conversations");
   const open = Boolean(sideChooserFor && sideChooserFor === state.mainId);
   const online = state.connection === "connected";
-  trigger.disabled =
-    !online || !parent || parent.id !== state.mainId || Boolean(state.sessionUnavailable);
+  trigger.toggleAttribute(
+    "disabled",
+    !online || !parent || parent.id !== state.mainId || Boolean(state.sessionUnavailable),
+  );
   renderRecentSideChats(trigger.disabled || accountResetting || draftScope.pending ? null : state.mainId);
   const available = !trigger.disabled && Boolean(state.availableSideId);
   if (trigger.hasAttribute("data-has-chats") !== available) {
@@ -2341,24 +2343,24 @@ function renderSideNavigation(checkAvailability = true) {
     return;
   }
   if (checkAvailability && !trigger.disabled) client.checkSideAvailability({ roster: open });
-  trigger.setAttribute("aria-expanded", String(open));
-  $("side-context").hidden = !side;
+  if (trigger.ariaExpanded !== String(open)) trigger.ariaExpanded = String(open);
+  $("side-context").toggleAttribute("hidden", !side);
   if (side) {
     const name = parent ? threadTitle(parent) : "Main session";
-    $("side-main-name").textContent = name;
-    $("side-main-name").title = name;
+    const parentName = $("side-main-name");
+    setText(parentName, name);
+    setTitle(parentName, name);
     const [kind, label] = status(parent);
     const marker = $("side-main-status");
-    marker.textContent = ["working", "approval", "input", "error"].includes(
-      kind,
-    )
-      ? label
-      : "";
-    marker.dataset.status = kind;
-    marker.hidden = !marker.textContent;
+    const text = ["working", "approval", "input", "error"].includes(kind) ? label : "";
+    setText(marker, text);
+    if (marker.dataset.status !== kind) marker.dataset.status = kind;
+    marker.toggleAttribute("hidden", !text);
   }
-  $("thread-actions").parentElement.hidden = side && state.sideStorage !== "attached";
-  $("side-chooser").hidden = !open;
+  $("thread-actions").parentElement.toggleAttribute(
+    "hidden", side && state.sideStorage !== "attached",
+  );
+  $("side-chooser").toggleAttribute("hidden", !open);
   if (!open) {
     sideRowMenu.dismiss();
     return;
