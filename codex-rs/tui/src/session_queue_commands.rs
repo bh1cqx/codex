@@ -1,9 +1,8 @@
 //! Queue user messages through a local or remote app server.
 
 use crate::app_server_session::AppServerSession;
-use crate::named_session_lookup::LabelVerification;
 use crate::named_session_lookup::SessionCollection;
-use crate::named_session_lookup::lookup;
+use crate::named_session_lookup::lookup_saved_label;
 use crate::session_archive_commands::SessionArchiveCommandOptions;
 use crate::session_archive_commands::SessionCommand;
 use crate::session_archive_commands::start_app_server_for_session_command;
@@ -116,18 +115,12 @@ pub(super) async fn run_session_queue_action_with_app_server(
     let thread_id = if let Ok(thread_id) = ThreadId::from_string(target) {
         thread_id
     } else {
-        let thread = lookup(
+        let thread = lookup_saved_label(
             app_server,
             codex_home,
             target,
             &[SessionCollection::Active],
-            &[
-                super::resume_source_kinds(/*include_non_interactive*/ true),
-                // An empty filter includes Atlas/ChatGPT sessions.
-                Vec::new(),
-            ],
             /*model_providers*/ None,
-            LabelVerification::ReadThread,
         )
         .await?
         .ok_or_else(|| eyre!("No active session found matching '{target}'."))?;
