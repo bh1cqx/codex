@@ -1076,6 +1076,11 @@ async function openingSideLink(browser) {
     const lookups = [];
     try {
       const page = await ctx.newPage(), api = backend(mode !== "read only");
+      if (mode === "ready") await page.addInitScript(() => {
+        const frame = requestAnimationFrame;
+        window.requestAnimationFrame = callback =>
+          frame.call(window, callback.name === "render" ? () => {} : callback);
+      });
       await fixture([main, other], request => {
         const { id, method, params } = request;
         const send = result => request.peer.send(JSON.stringify({ id, result }));
