@@ -2683,6 +2683,7 @@ export function installSessionFinder({
     if (archivePreview) closeArchivePreview(false);
     const current = ++generation;
     clearTimeout(timer);
+    timer = undefined;
     resetOutlineScan();
     client.cancelSavedSearches();
     excerptSource = null;
@@ -2758,8 +2759,12 @@ export function installSessionFinder({
       more.hidden = true;
       draw([], messageTurn ? "Searching turn…" : "Searching conversation…");
       if (firstMessagePage) return void findMessages(current, term, null, firstMessagePage);
-      if (typing) timer = setTimeout(() => findMessages(current, term, null), 160);
-      else void findMessages(current, term, null);
+      if (typing) {
+        timer = setTimeout(() => {
+          timer = undefined;
+          void findMessages(current, term, null);
+        }, 160);
+      } else void findMessages(current, term, null);
       return;
     }
     if (mode === "archived") {
@@ -3551,6 +3556,12 @@ export function installSessionFinder({
         !sessionSearch.userSelected
       )
         return;
+      if (mode === "messages" && timer !== undefined && current(generation)) {
+        clearTimeout(timer);
+        timer = undefined;
+        void findMessages(generation, input.value.trim(), null);
+        return;
+      }
       if (event.key === "Enter" && (event.ctrlKey || event.metaKey) && !event.altKey &&
           !event.shiftKey && (mode === "sessions" || mode === "project")) {
         void openResultTab(selected);
@@ -3675,6 +3686,7 @@ export function installSessionFinder({
     dialog.removeAttribute("aria-busy");
     generation++;
     clearTimeout(timer);
+    timer = undefined;
     if (mode === "messages") {
       localSearch = null;
       projectedItems = new Map();
