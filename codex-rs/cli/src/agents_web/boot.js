@@ -325,6 +325,16 @@ const ccxBoot = (() => {
     button.append(status);
     appendOpeningExcerpt(button.querySelector(".snippet"), "");
     button.onkeydown = button.onpointerdown = event => pressRow(event, button);
+    button.onauxclick = event => {
+      if (event.button !== 1 || event.defaultPrevented || !button.isConnected ||
+          button.closest("[data-boot-rows]") !== list) return;
+      event.preventDefault();
+      if (document.hidden || !sameVisit() || (catalogPeer ?? pending)?.readyState !== WebSocket.OPEN) return;
+      const url = new URL(location.href);
+      url.search = new URLSearchParams({ thread: id, view: "session" });
+      url.hash = url.protocol === "http:" && initialToken ? new URLSearchParams({ token: initialToken }) : "";
+      window.open(url.href, "_blank", "noopener,noreferrer");
+    };
     button.onclick = event => {
       if (!button.isConnected || button.closest("[data-boot-rows]") !== list) return;
       if (catalogPeer) {

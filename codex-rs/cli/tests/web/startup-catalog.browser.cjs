@@ -26,6 +26,10 @@ async function verify(browser, mode) {
   const reads = new Promise(resolve => { gotReads = resolve; });
   const first = new Set(), fresh = new Set(), resumed = [];
   try {
+    if (mode === "middle click") await page.addInitScript(() => {
+      window.openedSessionTabs = [];
+      window.open = (...args) => { window.openedSessionTabs.push(args); return null; };
+    });
     if (mode === "focus") await page.addInitScript(() => {
       const parse = JSON.parse;
       window.recentPageParses = 0;
@@ -129,6 +133,18 @@ async function verify(browser, mode) {
     const early = page.locator("#session-list[data-boot-rows] .session-row");
     await expect.poll(() => early.evaluateAll(nodes => nodes.map(n => n.dataset.threadId))).toEqual([ids[1], ids[0]]);
     const firstButton = early.first();
+    if (mode === "middle click") {
+      const expected = [[origin + "/?thread=" + ids[1] + "&view=session#token=fixture", "_blank", "noopener,noreferrer"]];
+      await firstButton.click({ button: "middle" });
+      assert.deepEqual(await page.evaluate(() => window.openedSessionTabs), expected);
+      assert.equal(new URL(page.url()).search, "");
+      assert.deepEqual(resumed, []);
+      releaseApp();
+      const claimed = page.locator(`#session-entry-${ids[1]} .session-row`);
+      await claimed.click({ button: "middle" });
+      assert.deepEqual(await page.evaluate(() => window.openedSessionTabs), [...expected, ...expected]);
+      return;
+    }
     const openingLine = checkExcerpt && await early.last().locator(".opening-excerpt .user").elementHandle();
     assert.equal(await firstButton.locator(".row-title").innerText(), "Pinned");
     const openingButton = mode === "focus" && await firstButton.elementHandle();
@@ -796,6 +812,7 @@ async function verifyStreamedCatalog(browser) {
     for (const filtered of [false, true]) await verifyReload(browser, filtered);
     for (const move of [false, true]) await verifyReconnectFocus(browser, move);
     for (const mode of ["delayed selection", "delayed selection account", "delayed click", "delayed enter", "delayed unavailable", "delayed account", "delayed filter", "delayed navigation", "partial space", "partial press", "press handoff", "space handoff", "space wheel", "focus", "read receipts", "malformed receipt", "receipt request", "account", "activate", "combined", "slow module", "unavailable", "legacy", "back before opening", "logout before opening", "long", "fallback"]) await verify(browser, mode);
+    await verify(browser, "middle click");
     if (browser.browserType().name() === "chromium") await verify(browser, "touch handoff");
     await verify(browser, "failed excerpt");
     for (const early of [true, false]) {

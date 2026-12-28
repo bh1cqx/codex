@@ -6786,7 +6786,7 @@ function sessionRow(thread, branchName, displayStatus, lastTurnFailed) {
   const row = li.querySelector(".session-row");
   if (opening) {
     ccxBoot.openingCatalogRows.set(thread.id, null);
-    row.onkeydown = row.onpointerdown = null;
+    row.onkeydown = row.onpointerdown = row.onauxclick = null;
     row.setAttribute("aria-haspopup", "menu");
     row.setAttribute("aria-controls", "row-menu");
     row.setAttribute("aria-expanded", "false");
