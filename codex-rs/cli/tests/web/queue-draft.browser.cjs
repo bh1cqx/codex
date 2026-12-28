@@ -246,13 +246,44 @@ async function run(browser, mobile) {
     assert.equal(await reader.getByRole("img", { name: "Attached image" }).count(), 1);
     assert((await reader.innerText()).includes(mention.path));
     assert(!(await reader.innerText()).includes("base64"));
+    await p.evaluate(() => {
+      window.queuedCopies = [];
+      Object.defineProperty(navigator, "clipboard", {
+        configurable: true, value: { writeText: async value => window.queuedCopies.push(value) },
+      });
+    });
+    const copy = reader.getByRole("button", { name: "Copy text", exact: true });
+    await activate(copy);
+    assert.deepEqual(await p.evaluate(() => window.queuedCopies), [sourceText + "\n\n" + locked.text]);
     const originalPreview = locked.text;
     source.input.at(-1).text = "Updated formatted reference";
     h.changed(first);
     await reader.getByText("Updated formatted reference", { exact: true }).waitFor();
+    await activate(copy);
+    assert.deepEqual(await p.evaluate(() => window.queuedCopies), [
+      sourceText + "\n\n" + originalPreview, sourceText + "\n\nUpdated formatted reference",
+    ]);
+    assert.deepEqual([h.edits, h.deletions, h.turns], [[], [], []]);
+    await value(p, "An existing first draft");
+    await p.evaluate(() => {
+      navigator.clipboard.writeText = () => new Promise((_, reject) => {
+        window.denyQueuedCopy = () => reject(new Error("Clipboard unavailable"));
+      });
+    });
+    await activate(copy);
     await activate(reader.getByRole("button", { name: "Close" }));
     await reader.waitFor({ state: "hidden" });
     await p.waitForFunction(() => document.activeElement.matches(".queue-preview"));
+    await activate(labels.first());
+    await p.evaluate(() => window.denyQueuedCopy());
+    assert(await reader.isVisible());
+    await p.evaluate(() => { navigator.clipboard.writeText = async () => { throw new Error("Clipboard unavailable"); }; });
+    await activate(copy);
+    const fallback = p.getByRole("dialog", { name: "Clipboard unavailable", exact: true });
+    const manual = fallback.getByRole("textbox");
+    assert.equal(await manual.inputValue(), sourceText + "\n\nUpdated formatted reference");
+    await activate(fallback.getByRole("button", { name: "Close" }));
+    await fallback.waitFor({ state: "hidden" });
     source.input.at(-1).text = originalPreview;
     h.changed(first);
     const readOnly = item("read-only", [
