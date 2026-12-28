@@ -190,10 +190,16 @@ pub(crate) async fn run_queue_command(
         explicit_remote_endpoint,
     };
     if list {
-        let rows = codex_tui::list_session_queue(&thread, options)
+        let rows = codex_tui::list_session_queue(&thread, options, queue_line)
             .await
             .map_err(|error| anyhow::anyhow!("{error:#}"))?;
-        return Ok(finish_output(write_queue(std::io::stdout().lock(), &rows))?);
+        let mut out = std::io::BufWriter::new(std::io::stdout().lock());
+        let result = if rows.is_empty() {
+            writeln!(out, "No queued messages.")
+        } else {
+            rows.iter().try_for_each(|row| writeln!(out, "{row}"))
+        };
+        return Ok(finish_output(result.and_then(|()| out.flush()))?);
     }
     let message = match message {
         Some(message) => message,
@@ -214,26 +220,19 @@ pub(crate) async fn run_queue_command(
     ))?)
 }
 
-fn write_queue(out: impl Write, rows: &[QueuedSubmission]) -> std::io::Result<()> {
-    let mut out = std::io::BufWriter::new(out);
-    if rows.is_empty() {
-        writeln!(out, "No queued messages.")?;
-    }
-    for row in rows {
-        write!(out, "{}\t", single_line(&row.id))?;
-        for (i, part) in row.input.iter().enumerate() {
-            if i > 0 {
-                write!(out, " ")?;
-            }
-            let text = match part {
-                UserInput::Text { text, .. } => text.as_str(),
-                UserInput::Image { .. } | UserInput::LocalImage { .. } => "[Image]",
-                UserInput::Audio { .. } | UserInput::LocalAudio { .. } => "[Audio]",
-                UserInput::Skill { name, .. } | UserInput::Mention { name, .. } => name,
-            };
-            write!(out, "{}", single_line(text))?;
+fn queue_line(row: QueuedSubmission) -> String {
+    let mut line = format!("{}\t", single_line(&row.id));
+    for (i, part) in row.input.iter().enumerate() {
+        if i > 0 {
+            line.push(' ');
         }
-        writeln!(out)?;
+        let text = match part {
+            UserInput::Text { text, .. } => text.as_str(),
+            UserInput::Image { .. } | UserInput::LocalImage { .. } => "[Image]",
+            UserInput::Audio { .. } | UserInput::LocalAudio { .. } => "[Audio]",
+            UserInput::Skill { name, .. } | UserInput::Mention { name, .. } => name,
+        };
+        line.push_str(&single_line(text));
     }
-    out.flush()
+    line
 }

@@ -92,7 +92,7 @@ where
             "id": request["id"], "result": {"nextCursor": "next", "data": [
                 {"id":"first", "clientUserMessageId":"one", "input":[
                     {"type":"text","text":"Check\nnotes."},
-                    {"type":"localImage","path":"private.png"}
+                    {"type":"image","url":"data:image/png;base64,cGl4ZWw="}
                 ]}
             ]}
         }),
@@ -137,6 +137,8 @@ where
         assert_eq!(next["method"], "thread/queue/list");
         assert_eq!(next["params"]["threadId"], THREAD_ID);
         assert_eq!(next["params"]["cursor"], "next");
+        assert_eq!(request["params"]["limit"], 16);
+        assert_eq!(next["params"]["limit"], 16);
         let result = json!({"id": next["id"], "result": {"nextCursor": null, "data": [
             {"id":"second", "clientUserMessageId":"two", "input":[
                 {"type":"text","text":"\u{1b}[31mFollow up.\u{1b}[0m"}
