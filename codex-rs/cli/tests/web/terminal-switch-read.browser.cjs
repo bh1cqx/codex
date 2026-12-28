@@ -19,6 +19,7 @@ async function check(browser, touch) {
   }
   function send(n, method, params) { sockets[n - 1].send(JSON.stringify({ method, params })); }
   function output(n, string) { send(n, "web/terminal/output", { data: Buffer.from(string).toString("base64") }); }
+  const releaseReader = Promise.withResolvers();
   try {
     page.on("pageerror", e => errors.push(e.message));
     await fixture([id], ({peer, id, method, params}) => {
@@ -35,6 +36,7 @@ async function check(browser, touch) {
       }
       return true;
     })(page);
+    await page.route("**/terminal-output.js", async route => { await releaseReader.promise; await route.fallback(); });
     await page.goto(origin + "/#token=test");
     await hit(page.locator(".session-row").first());
     await expect(page.locator("#attach-image")).toBeEnabled();
@@ -79,6 +81,15 @@ async function check(browser, touch) {
       await page.keyboard.up("Enter");
       await page.keyboard.up("Shift");
     }
+    await search.fill("2");
+    await expect(search).toHaveAttribute("aria-activedescendant", "terminal-switch-option-2");
+    releaseReader.resolve();
+    await page.evaluate(async () => { await import("/terminal-output.js"); });
+    await expect(reader).toBeHidden();
+    await expect(search).toBeFocused();
+    await search.fill("report");
+    await search.evaluate(el => el.setSelectionRange(1, 5, "backward"));
+    await search.press("Shift+Enter");
     await expect(text).toBeFocused();
     await expect(text).toHaveValue(/retained report line/);
     await expect(tabs).toHaveValue("2");
@@ -130,7 +141,7 @@ async function check(browser, touch) {
     await expect(page.locator("#terminal-switch-query")).toHaveValue("");
     await expect(page.locator("#terminal-switch-results")).toBeEmpty();
     assert.deepEqual(writes,["x"]); assert.deepEqual(turns,[]); assert.deepEqual(errors,[]);
-  } finally { await page.close(); }
+  } finally { releaseReader.resolve(); await page.close(); }
 }
 (async()=>{
   const browser=await (process.argv.includes("--webkit")?webkit:chromium).launch();
