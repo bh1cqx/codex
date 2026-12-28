@@ -204,8 +204,59 @@ async function check(browser, touch) {
   } finally { await page.close(); }
 }
 
+async function delayedReader(browser) {
+  const page = await browser.newPage();
+  const ready = Promise.withResolvers(), first = Promise.withResolvers(), retry = Promise.withResolvers();
+  let attempts = 0, shells = 0;
+  try {
+    await fixture([], ({ id, method, peer }) => {
+      if (method !== "web/terminal/open") return false;
+      shells++;
+      ready.resolve(() => {
+        peer.send(JSON.stringify({ id, result: { shell: "sh", cwd: "/project" } }));
+        peer.send(JSON.stringify({ method: "web/terminal/output", params: { data: btoa("Retained shell") } }));
+      });
+      return true;
+    })(page);
+    await page.route(/\/terminal-output\.js(?:\?|$)/, async route => {
+      if (++attempts === 1) {
+        await first.promise;
+        return route.abort("internetdisconnected");
+      }
+      await retry.promise;
+      return route.fallback();
+    });
+    await page.goto(origin + "/#token=test");
+    await page.locator("#toggle-workspace-terminal").click();
+    const opened = await ready.promise;
+    assert.equal(attempts, 0);
+    opened();
+    await expect.poll(() => attempts).toBe(1);
+    const read = page.locator("#terminal-read-output");
+    await read.click();
+    first.resolve();
+    await expect(page.locator("#notice")).toContainText("Could not load terminal output");
+    await read.click();
+    await expect.poll(() => attempts).toBe(2);
+    await page.locator("#terminal-hide").click();
+    retry.resolve();
+    const dialog = page.locator("#terminal-output-dialog");
+    await expect(dialog).toHaveCount(0);
+    await page.locator("#toggle-workspace-terminal").click();
+    await read.click();
+    await expect(dialog.getByRole("textbox")).toHaveValue(/Retained shell/);
+    assert.deepEqual({ attempts, shells }, { attempts: 2, shells: 1 });
+  } finally {
+    first.resolve();
+    retry.resolve();
+    await page.close();
+  }
+}
 (async () => {
   const browser = await (process.argv.includes("--webkit") ? webkit : chromium).launch();
-  try { for (const touch of [false, true]) await check(browser, touch); }
+  try {
+    await delayedReader(browser);
+    for (const touch of [false, true]) await check(browser, touch);
+  }
   finally { await browser.close(); }
 })().catch(error => { console.error(error); process.exitCode = 1; });

@@ -58,6 +58,7 @@ fn write_pages(out: &Path, assets: &Path, urls: &BTreeMap<String, String>) -> io
             | "/patch-view.js"
             | "/session-finder.js"
             | "/statusline.js"
+            | "/terminal-output.js"
             | "/xterm.js"
             | "/xterm-fit.js"
             | "/xterm-search.js" => path,
