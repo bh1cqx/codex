@@ -1,4 +1,5 @@
 use std::io::Read;
+use std::io::Write;
 
 use anyhow::Context;
 use clap::Arg;
@@ -9,6 +10,8 @@ use clap::Parser;
 use clap::builder::NonEmptyStringValueParser;
 use clap::error::ErrorKind;
 use clap::parser::ValueSource;
+use codex_app_server_protocol::QueuedSubmission;
+use codex_app_server_protocol::UserInput;
 use codex_arg0::Arg0DispatchPaths;
 use codex_protocol::user_input::MAX_USER_INPUT_TEXT_CHARS;
 use codex_tui::Cli as TuiCli;
@@ -17,7 +20,9 @@ use codex_utils_cli::CliConfigOverrides;
 use crate::InteractiveRemoteOptions;
 use crate::SessionArchiveConfigOverrides;
 use crate::finalize_session_archive_interactive;
+use crate::history_output::finish_output;
 use crate::resolve_remote_endpoint;
+use crate::sessions_cmd::single_line;
 
 #[derive(Debug, Parser)]
 #[command(defer(configure_help))]
@@ -31,7 +36,7 @@ pub(crate) struct QueueCommand {
         long,
         value_name = "TEXT",
         value_parser = NonEmptyStringValueParser::new(),
-        required_unless_present = "message_stdin",
+        required_unless_present_any = ["message_stdin", "list"],
         conflicts_with = "message_stdin"
     )]
     message: Option<String>,
@@ -39,6 +44,10 @@ pub(crate) struct QueueCommand {
     /// Read the message as UTF-8 from standard input, preserving whitespace and line breaks.
     #[arg(long)]
     message_stdin: bool,
+
+    /// List pending messages in queue order without starting or resuming the session.
+    #[arg(long, conflicts_with_all = ["message", "message_stdin", "client_message_id", "resume"])]
+    list: bool,
 
     /// Client ID to attach to the message. By default, each invocation generates a new ID.
     /// Supporting CCX daemons reuse the existing submission while it remains queued in this thread.
@@ -149,11 +158,12 @@ pub(crate) async fn run_queue_command(
     root_remote: Option<String>,
     root_remote_auth_token_env: Option<String>,
     arg0_paths: Arg0DispatchPaths,
-) -> anyhow::Result<String> {
+) -> anyhow::Result<()> {
     let QueueCommand {
         thread,
         message,
         message_stdin: _,
+        list,
         client_message_id,
         resume,
         remote,
@@ -174,21 +184,56 @@ pub(crate) async fn run_queue_command(
         remote.remote.or(root_remote),
         remote.remote_auth_token_env.or(root_remote_auth_token_env),
     )?;
+    let options = codex_tui::SessionArchiveCommandOptions {
+        cli,
+        arg0_paths,
+        explicit_remote_endpoint,
+    };
+    if list {
+        let rows = codex_tui::list_session_queue(&thread, options)
+            .await
+            .map_err(|error| anyhow::anyhow!("{error:#}"))?;
+        return Ok(finish_output(write_queue(std::io::stdout().lock(), &rows))?);
+    }
     let message = match message {
         Some(message) => message,
         None => read_queue_message(std::io::stdin().lock())?,
     };
-    codex_tui::run_session_queue_command_with_client_id(
+    let receipt = codex_tui::run_session_queue_command_with_client_id(
         thread,
         message,
         client_message_id,
         resume,
-        codex_tui::SessionArchiveCommandOptions {
-            cli,
-            arg0_paths,
-            explicit_remote_endpoint,
-        },
+        options,
     )
     .await
-    .map_err(|error| anyhow::anyhow!("{error:#}"))
+    .map_err(|error| anyhow::anyhow!("{error:#}"))?;
+    Ok(finish_output(writeln!(
+        std::io::stdout().lock(),
+        "{receipt}"
+    ))?)
+}
+
+fn write_queue(out: impl Write, rows: &[QueuedSubmission]) -> std::io::Result<()> {
+    let mut out = std::io::BufWriter::new(out);
+    if rows.is_empty() {
+        writeln!(out, "No queued messages.")?;
+    }
+    for row in rows {
+        write!(out, "{}\t", single_line(&row.id))?;
+        for (i, part) in row.input.iter().enumerate() {
+            if i > 0 {
+                write!(out, " ")?;
+            }
+            let text = match part {
+                UserInput::Text { text, .. } => text.as_str(),
+                UserInput::Image { .. } | UserInput::LocalImage { .. } => "[Image]",
+                UserInput::Audio { .. } | UserInput::LocalAudio { .. } => "[Audio]",
+                UserInput::Skill { name, .. } | UserInput::Mention { name, .. } => name,
+            };
+            write!(out, "{}", single_line(text))?;
+        }
+        writeln!(out)?;
+    }
+    out.flush()
 }

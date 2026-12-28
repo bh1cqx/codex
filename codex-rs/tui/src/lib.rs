@@ -116,6 +116,7 @@ pub use session_list_command::run_session_list_command;
 pub use session_list_command::run_session_list_command_in_directory;
 pub use session_list_command::run_session_list_command_with_range;
 pub use session_list_command::visit_saved_sessions;
+pub use session_queue_commands::list_session_queue;
 pub use session_queue_commands::run_session_queue_command;
 pub use session_queue_commands::run_session_queue_command_with_client_id;
 pub use session_turn_command::SavedTurnFilter;

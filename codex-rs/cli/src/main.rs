@@ -213,7 +213,7 @@ enum Subcommand {
     /// Resume a previous interactive session (picker by default; use --last to continue the most recent).
     Resume(ResumeCommand),
 
-    /// Queue a message for an existing session.
+    /// Queue a message or list pending messages for an existing session.
     Queue(QueueCommand),
 
     /// List saved sessions, most recently updated first by default.
@@ -1820,7 +1820,7 @@ async fn dispatch_cli(
             println!("{output}");
         }
         Some(Subcommand::Queue(cmd)) => {
-            let output = queue_cmd::run_queue_command(
+            queue_cmd::run_queue_command(
                 cmd,
                 interactive,
                 root_config_overrides.clone(),
@@ -1829,7 +1829,6 @@ async fn dispatch_cli(
                 arg0_paths.clone(),
             )
             .await?;
-            println!("{output}");
         }
         Some(Subcommand::Delete(DeleteCommand { session, force })) => {
             let action = delete_action(&session.target, force)?;
