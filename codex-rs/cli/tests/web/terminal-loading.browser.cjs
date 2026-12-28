@@ -112,6 +112,48 @@ async function check(browser, mode) {
     await page.close();
   }
 }
+async function terminalStyles(browser) {
+  const page = await browser.newPage({ viewport: { width: 1400, height: 800 } });
+  const launch = page.locator("#toggle-workspace-terminal");
+  const draft = page.locator("#message"), panel = page.locator("#workspace-terminal");
+  const release = Promise.withResolvers();
+  let styles = 0, shells = 0;
+  try {
+    await fixture(ids, ({ id, method, peer }) => {
+      if (method !== "web/terminal/open") return false;
+      shells++;
+      peer.send(JSON.stringify({ id, result: { cwd: "/project", shell: "sh" } }));
+      return true;
+    })(page);
+    await page.route(origin + "/style.css?panel=terminal", async route => {
+      if (++styles === 1) return route.abort("internetdisconnected");
+      await release.promise;
+      await route.fallback();
+    });
+    await page.goto(origin + "/?thread=" + ids[0] + "#token=test");
+    await draft.fill("Keep my draft");
+    await expect(page.locator("#terminal-dock")).toBeHidden();
+    assert.equal(styles, 0);
+    await launch.click();
+    await expect(page.locator("#notice")).toContainText("Could not load the terminal styles");
+    await launch.click();
+    await expect.poll(() => styles).toBe(2);
+    await expect(panel).toBeHidden();
+    assert.equal(shells, 0);
+    release.resolve();
+    await expect(page.locator(".xterm-helper-textarea")).toBeFocused();
+    await expect(page.locator(".terminal-toolbar")).toHaveCSS("display", "flex");
+    await expect(page.locator(".xterm-helper-textarea")).toHaveCSS("position", "absolute");
+    await page.locator("#terminal-hide").click();
+    await expect(draft).toHaveValue("Keep my draft");
+    await launch.click();
+    await expect(panel).toBeVisible();
+    assert.deepEqual({ styles, shells }, { styles: 2, shells: 1 });
+  } finally {
+    release.resolve();
+    await page.close();
+  }
+}
 async function rolledForward(browser) {
   const page = await browser.newPage();
   let shells = 0, documents = 0, reloads = 0;
@@ -146,5 +188,6 @@ async function rolledForward(browser) {
   try {
     for (const mode of ["session", "account", "draft"]) await check(browser, mode);
     await rolledForward(browser);
+    await terminalStyles(browser);
   } finally { await browser.close(); }
 })().catch(error => { console.error(error); process.exitCode = 1; });

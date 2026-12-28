@@ -600,7 +600,8 @@ const WEB_IMPORT_MAP: &str = include_str!(concat!(env!("OUT_DIR"), "/web-import-
 const UI_REVISION: &str = include_str!(concat!(env!("OUT_DIR"), "/web-revision"));
 const BOOT_SCRIPT: &str = include_str!("agents_web/boot.js");
 const UI_REVISION_HEADER: &str = "x-codex-web-revision";
-const STYLESHEET: &str = include_str!(concat!(env!("OUT_DIR"), "/agents_web_style.css"));
+const STYLESHEET: &str = include_str!(concat!(env!("OUT_DIR"), "/style.css"));
+const TERMINAL_STYLESHEET: &str = include_str!(concat!(env!("OUT_DIR"), "/terminal.css"));
 
 macro_rules! bundled_asset {
     ($body:expr, $file:literal) => {
@@ -627,6 +628,8 @@ macro_rules! web_modules {
 include!(concat!(env!("OUT_DIR"), "/web-modules.rs"));
 
 static CSS_ASSET: LazyLock<StaticAsset> = LazyLock::new(|| bundled_asset!(STYLESHEET, "style.css"));
+static TERMINAL_CSS_ASSET: LazyLock<StaticAsset> =
+    LazyLock::new(|| bundled_asset!(TERMINAL_STYLESHEET, "terminal.css"));
 
 struct AssetManifest {
     paths: HashMap<String, &'static str>,
@@ -636,12 +639,17 @@ struct AssetManifest {
 static ASSET_MANIFEST: LazyLock<AssetManifest> = LazyLock::new(|| {
     let mut paths = HashMap::new();
     let mut urls = HashMap::new();
-    let stylesheet = include_str!(concat!(env!("OUT_DIR"), "/style.css.sha256"));
-    for (path, digest) in JS_DIGESTS
-        .iter()
-        .copied()
-        .chain([("/style.css", stylesheet)])
-    {
+    let styles = [
+        (
+            "/style.css",
+            include_str!(concat!(env!("OUT_DIR"), "/style.css.sha256")),
+        ),
+        (
+            "/terminal.css",
+            include_str!(concat!(env!("OUT_DIR"), "/terminal.css.sha256")),
+        ),
+    ];
+    for (path, digest) in JS_DIGESTS.iter().copied().chain(styles) {
         let name = path.trim_start_matches('/');
         let url = format!("/assets/{digest}-{name}");
         paths.insert(url.clone(), path);
@@ -835,6 +843,8 @@ async fn static_asset(uri: http::Uri, headers: HeaderMap) -> Response {
     let bundled = ASSET_MANIFEST.paths.get(path).copied();
     // Keep the lazy controller in /assets so its imports use the open tab's module map.
     let module = (path == "/assets/workspace-terminal.js").then_some("/workspace-terminal.js");
+    // Older servers return their complete stylesheet for this query.
+    let terminal_style = path == "/style.css" && uri.query() == Some("panel=terminal");
     let (asset, content_type) = match bundled.or(module).unwrap_or(path) {
         "/" => {
             let view = url::form_urlencoded::parse(uri.query().unwrap_or_default().as_bytes())
@@ -847,7 +857,9 @@ async fn static_asset(uri: http::Uri, headers: HeaderMap) -> Response {
             };
             (&HTML_ASSETS[index], "text/html; charset=utf-8")
         }
+        "/style.css" if terminal_style => (&*TERMINAL_CSS_ASSET, "text/css; charset=utf-8"),
         "/style.css" => (&*CSS_ASSET, "text/css; charset=utf-8"),
+        "/terminal.css" => (&*TERMINAL_CSS_ASSET, "text/css; charset=utf-8"),
         path => match JS_ASSETS.get(path) {
             Some(asset) => (asset, "text/javascript; charset=utf-8"),
             None if historical_asset(path) => return StatusCode::GONE.into_response(),
@@ -865,7 +877,7 @@ async fn static_asset(uri: http::Uri, headers: HeaderMap) -> Response {
         AssetEncoding::Identity => (&asset.body, &asset.identity_etag),
     };
     let mut response = body.clone().into_response();
-    if path == "/" || uri.query().is_none() {
+    if path == "/" || terminal_style || uri.query().is_none() {
         let etag = etag.get_or_init(|| format!(r#""{:x}""#, Sha256::digest(body)));
         if headers.contains_key(header::IF_MATCH) && !matches_etag(&headers, header::IF_MATCH, etag)
         {
