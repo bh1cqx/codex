@@ -1,3 +1,6 @@
+use std::io::Read;
+
+use anyhow::Context;
 use clap::Arg;
 use clap::ArgMatches;
 use clap::Command;
@@ -7,6 +10,7 @@ use clap::builder::NonEmptyStringValueParser;
 use clap::error::ErrorKind;
 use clap::parser::ValueSource;
 use codex_arg0::Arg0DispatchPaths;
+use codex_protocol::user_input::MAX_USER_INPUT_TEXT_CHARS;
 use codex_tui::Cli as TuiCli;
 use codex_utils_cli::CliConfigOverrides;
 
@@ -23,8 +27,18 @@ pub(crate) struct QueueCommand {
     thread: String,
 
     /// Message text to queue.
-    #[arg(long, value_name = "TEXT", value_parser = NonEmptyStringValueParser::new())]
-    message: String,
+    #[arg(
+        long,
+        value_name = "TEXT",
+        value_parser = NonEmptyStringValueParser::new(),
+        required_unless_present = "message_stdin",
+        conflicts_with = "message_stdin"
+    )]
+    message: Option<String>,
+
+    /// Read the message as UTF-8 from standard input, preserving whitespace and line breaks.
+    #[arg(long)]
+    message_stdin: bool,
 
     /// After queueing, try to resume the thread on the local daemon or selected --remote server.
     /// A failed resume produces a warning and the command still succeeds.
@@ -36,6 +50,21 @@ pub(crate) struct QueueCommand {
 
     #[clap(flatten)]
     pub(crate) config_overrides: SessionArchiveConfigOverrides,
+}
+
+fn read_queue_message(stdin: impl Read) -> anyhow::Result<String> {
+    let mut text = String::new();
+    stdin
+        .take((4 * MAX_USER_INPUT_TEXT_CHARS + 1) as u64)
+        .read_to_string(&mut text)
+        .context("Could not read the queued message from standard input as UTF-8")?;
+    anyhow::ensure!(!text.is_empty(), "Standard input contained no message.");
+    anyhow::ensure!(
+        text.len() <= MAX_USER_INPUT_TEXT_CHARS
+            || text.chars().count() <= MAX_USER_INPUT_TEXT_CHARS,
+        "Queued messages cannot exceed {MAX_USER_INPUT_TEXT_CHARS} characters."
+    );
+    Ok(text)
 }
 
 /// Only inherited options need restrictions; queue owns its other arguments.
@@ -119,6 +148,7 @@ pub(crate) async fn run_queue_command(
     let QueueCommand {
         thread,
         message,
+        message_stdin: _,
         resume,
         remote,
         config_overrides,
@@ -138,6 +168,10 @@ pub(crate) async fn run_queue_command(
         remote.remote.or(root_remote),
         remote.remote_auth_token_env.or(root_remote_auth_token_env),
     )?;
+    let message = match message {
+        Some(message) => message,
+        None => read_queue_message(std::io::stdin().lock())?,
+    };
     codex_tui::run_session_queue_command(
         thread,
         message,

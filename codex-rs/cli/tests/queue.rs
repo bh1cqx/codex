@@ -4,6 +4,7 @@ mod remote_exec_support;
 
 use std::path::Path;
 use std::process::Output;
+use std::process::Stdio;
 
 use anyhow::Context;
 use anyhow::Result;
@@ -132,7 +133,7 @@ where
 
 #[tokio::test]
 async fn queue_submits_message_to_remote_app_server() -> Result<()> {
-    let (output, request) = run_remote_queue_command(QueueResponse::Success).await?;
+    let (output, request) = run_remote_queue_command(QueueResponse::Success, None).await?;
 
     assert!(
         output.status.success(),
@@ -149,8 +150,21 @@ async fn queue_submits_message_to_remote_app_server() -> Result<()> {
 }
 
 #[tokio::test]
+async fn queue_preserves_utf8_and_trailing_line_breaks_from_stdin() -> Result<()> {
+    let message = "  Inspect λ and 日本語.\r\n\nKeep this line.\n";
+    let (output, request) = run_remote_queue_command(QueueResponse::Success, Some(message)).await?;
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(request["params"]["input"][0]["text"], message);
+    Ok(())
+}
+
+#[tokio::test]
 async fn queue_succeeds_when_another_server_owns_the_thread() -> Result<()> {
-    let (output, _) = run_remote_queue_command(QueueResponse::ResumeRejected).await?;
+    let (output, _) = run_remote_queue_command(QueueResponse::ResumeRejected, None).await?;
     assert!(
         output.status.success(),
         "{}",
@@ -166,7 +180,7 @@ async fn queue_succeeds_when_another_server_owns_the_thread() -> Result<()> {
 
 #[tokio::test]
 async fn queue_does_not_fallback_from_unsupported_explicit_remote() -> Result<()> {
-    let (output, _) = run_remote_queue_command(QueueResponse::MethodNotFound).await?;
+    let (output, _) = run_remote_queue_command(QueueResponse::MethodNotFound, None).await?;
 
     assert!(!output.status.success());
     assert!(
@@ -222,7 +236,10 @@ fn queue_rejects_unsupported_options() -> Result<()> {
     Ok(())
 }
 
-async fn run_remote_queue_command(response: QueueResponse) -> Result<(Output, Value)> {
+async fn run_remote_queue_command(
+    response: QueueResponse,
+    stdin: Option<&str>,
+) -> Result<(Output, Value)> {
     let codex_home = TempDir::new()?;
     std::fs::write(
         codex_home.path().join("config.toml"),
@@ -255,14 +272,23 @@ async fn run_remote_queue_command(response: QueueResponse) -> Result<(Output, Va
             "CODEX_REMOTE_TOKEN",
         ]
     };
-    let output = tokio::process::Command::new(codex_utils_cargo_bin::cargo_bin("codex")?)
+    let mut command = tokio::process::Command::new(codex_utils_cargo_bin::cargo_bin("codex")?);
+    command
         .env("CODEX_HOME", codex_home.path())
         .env("CODEX_REMOTE_TOKEN", "test-token")
         .args(remote_args)
         .args(resume.then_some("--resume"))
-        .args(["--thread", THREAD_ID, "--message", "do the thing"])
-        .output()
-        .await?;
+        .args(["--thread", THREAD_ID]);
+    if let Some(text) = stdin {
+        let file = codex_home.path().join("message.txt");
+        std::fs::write(&file, text)?;
+        command
+            .arg("--message-stdin")
+            .stdin(Stdio::from(std::fs::File::open(file)?));
+    } else {
+        command.args(["--message", "do the thing"]);
+    }
+    let output = command.output().await?;
     let request = tokio::time::timeout(std::time::Duration::from_secs(5), server)
         .await
         .with_context(|| String::from_utf8_lossy(&output.stderr).into_owned())???;
