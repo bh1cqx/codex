@@ -19632,7 +19632,7 @@ function installReconnectInputs() {
     if (restoreAnswers) {
       restoreAnswers.answers = restoreAnswers.answers.filter(
         ({ response }) =>
-          response.key !== form.dataset.responseKey ||
+          !response || response.key !== form.dataset.responseKey ||
           response.owner !== form.dataset.responseOwner,
       );
       if (!restoreAnswers.answers.length) restoreAnswers = null;

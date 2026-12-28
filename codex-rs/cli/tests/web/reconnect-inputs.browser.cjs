@@ -234,6 +234,8 @@ async function clearHeldInputs(browser) {
 async function reattach(browser, variant) {
   const page = await browser.newPage();
   page.setDefaultTimeout(6000);
+  const errors = [];
+  page.on("pageerror", error => errors.push(error.message));
   let peer,
     attachment = 0,
     who = "a",
@@ -246,6 +248,10 @@ async function reattach(browser, variant) {
     if (peer !== req.peer) {
       peer = req.peer;
       attachment++;
+    }
+    if (variant === "mixed" && req.method === "initialize") {
+      peer.send(JSON.stringify({ id:req.id, result:{ userAgent:"codex/0.181.0", webSavedOpening:true } }));
+      return true;
     }
     if (req.method === "web/catalogViews/owner") {
       ownerChecks++;
@@ -282,7 +288,13 @@ async function reattach(browser, variant) {
       );
       return true;
     }
-    if (["turn/start", "turn/steer"].includes(req.method)) answers++;
+    if (variant === "mixed" && req.method === "thread/queue/list") {
+      peer.send(JSON.stringify({ id:req.id, result:{ data:[{
+        id:"queued", input:[{type:"text",text:"Original queue value",text_elements:[]}],
+      }], nextCursor:null } }));
+      return true;
+    }
+    if (["turn/start", "turn/steer", "web/queue/edit"].includes(req.method)) answers++;
     return false;
   })(page);
   function requestQuantity(message) {
@@ -317,6 +329,11 @@ async function reattach(browser, variant) {
       box = page.locator("#requests .mcp-form").getByLabel("Quantity");
     }
     await box.fill("Saved before reconnect");
+    if (variant === "mixed") {
+      await page.locator("#queued summary").click();
+      await page.locator("#queued-list .queue-edit").click();
+      await page.getByRole("dialog", {name:"Edit queued message"}).getByRole("textbox").fill("Keep my queue edit");
+    }
     await page.waitForTimeout(100);
     assert(ownerChecks >= 1);
     if (variant === "owner") who = "b";
@@ -324,7 +341,7 @@ async function reattach(browser, variant) {
       question = structuredClone(turn);
       question.items[0].questions[0].options = ["North", "East"];
     }
-    if (variant === "late") hold = true;
+    if (variant === "late" || variant === "mixed") hold = true;
     const wait = page.waitForFunction(
       () => document.querySelector("#connection").dataset.state !== "connected",
     );
@@ -348,7 +365,7 @@ async function reattach(browser, variant) {
       await box.inputValue(),
       variant === "same"
         ? "Saved before reconnect"
-        : variant === "late"
+        : hold
           ? "Latest local edit"
           : "",
     );
@@ -364,6 +381,11 @@ async function reattach(browser, variant) {
     }
     if (variant === "owner" || variant === "options")
       assert(await page.locator("#reconnect-review").isHidden());
+    if (variant === "mixed") {
+      await page.getByRole("button", {name:"Review saved edits"}).click();
+      assert.equal(await page.locator("#reconnect-items textarea").inputValue(), "Keep my queue edit");
+    }
+    assert.deepEqual(errors, []);
     assert.equal(answers, 0);
     assert(attachment >= 2);
   } finally {
@@ -458,6 +480,7 @@ if (require.main === module)
         "owner",
         "options",
         "late",
+        "mixed",
         "weak",
         "mcp-prompt",
       ])
