@@ -51,7 +51,7 @@ pub(crate) struct QueueCommand {
     list: bool,
 
     /// Print the queue as a JSON array with each submission ID, client message ID, and input.
-    #[arg(long, requires = "list")]
+    #[arg(long, requires = "list", conflicts_with_all = ["message", "message_stdin", "client_message_id", "resume"])]
     json: bool,
 
     /// Client ID to attach to the message. By default, each invocation generates a new ID.
