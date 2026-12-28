@@ -781,8 +781,8 @@ async fn visit_id_pages(
     let mut ids = HashSet::new();
     let mut cursors = HashSet::new();
     let mut cursor = None;
+    let mut limit = maximum.min(100) as u32;
     while ids.len() < maximum {
-        let limit = (maximum - ids.len()).min(100) as u32;
         let request_id = server.next_request_id();
         let request = match query {
             SavedSessionQuery::Titles(title) => ClientRequest::ThreadListSavedIds {
@@ -832,8 +832,9 @@ async fn visit_id_pages(
             .map(|id| Uuid::parse_str(id))
             .collect::<Result<Vec<_>, _>>()
             .wrap_err("The server returned an invalid saved session ID.")?;
+        let before = ids.len();
         for id in page_ids {
-            if ids.insert(id) && output.write_id(id)?.is_break() {
+            if ids.insert(id) && (output.write_id(id)?.is_break() || ids.len() == maximum) {
                 return Ok(true);
             }
         }
@@ -841,6 +842,12 @@ async fn visit_id_pages(
         if cursor.is_none() {
             break;
         }
+        // Excluded child sessions can fill an entire catalog page.
+        limit = if ids.len() == before {
+            (limit * 2).min(100)
+        } else {
+            (maximum - ids.len()).min(100) as u32
+        };
     }
     Ok(true)
 }
