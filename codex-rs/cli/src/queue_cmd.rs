@@ -23,6 +23,7 @@ use crate::finalize_session_archive_interactive;
 use crate::history_output::finish_output;
 use crate::resolve_remote_endpoint;
 use crate::sessions_cmd::single_line;
+use crate::sessions_cmd::write_json_line;
 
 #[derive(Debug, Parser)]
 #[command(defer(configure_help))]
@@ -48,6 +49,10 @@ pub(crate) struct QueueCommand {
     /// List pending messages in queue order without starting or resuming the session.
     #[arg(long, conflicts_with_all = ["message", "message_stdin", "client_message_id", "resume"])]
     list: bool,
+
+    /// Print the queue as a JSON array with each submission ID, client message ID, and input.
+    #[arg(long, requires = "list")]
+    json: bool,
 
     /// Client ID to attach to the message. By default, each invocation generates a new ID.
     /// Supporting CCX daemons reuse the existing submission while it remains queued in this thread.
@@ -164,6 +169,7 @@ pub(crate) async fn run_queue_command(
         message,
         message_stdin: _,
         list,
+        json,
         client_message_id,
         resume,
         remote,
@@ -190,6 +196,17 @@ pub(crate) async fn run_queue_command(
         explicit_remote_endpoint,
     };
     if list {
+        if json {
+            let rows = codex_tui::list_session_queue(&thread, options, |row| QueueEntry {
+                id: row.id,
+                client_user_message_id: row.client_user_message_id,
+                input: row.input,
+            })
+            .await
+            .map_err(|error| anyhow::anyhow!("{error:#}"))?;
+            let out = std::io::BufWriter::new(std::io::stdout().lock());
+            return Ok(finish_output(write_json_line(out, &rows))?);
+        }
         let rows = codex_tui::list_session_queue(&thread, options, queue_line)
             .await
             .map_err(|error| anyhow::anyhow!("{error:#}"))?;
@@ -218,6 +235,14 @@ pub(crate) async fn run_queue_command(
         std::io::stdout().lock(),
         "{receipt}"
     ))?)
+}
+
+#[derive(PartialEq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct QueueEntry {
+    id: String,
+    client_user_message_id: String,
+    input: Vec<UserInput>,
 }
 
 fn queue_line(row: QueuedSubmission) -> String {
