@@ -140,7 +140,7 @@ async function verify(browser, mobile) {
       const right = n.querySelector(
         '[data-new-line="8"] .diff-line-text',
       ).firstChild;
-      getSelection().setBaseAndExtent(left, 1, right, 1);
+      getSelection().setBaseAndExtent(right, 1, left, 1);
     });
     await ask.waitFor();
     await p.waitForFunction(
@@ -159,7 +159,11 @@ async function verify(browser, mobile) {
     await p.keyboard.press("ArrowDown");
     await p.keyboard.press("Shift+ArrowDown");
     await p.keyboard.press("Enter");
-    assert(await p.evaluate(() => picks.length > 3));
+    const keyboard = await read();
+    assert.deepEqual(
+      [keyboard.oldLines, keyboard.newLines, keyboard.excerpt],
+      ["7", "9", "-two\n+second edit"],
+    );
     const spaced = p.locator(
       '.diff-edit[data-turn-id="new"] pre[data-layout="raw"]',
     );
