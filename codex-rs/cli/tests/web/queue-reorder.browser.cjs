@@ -26,7 +26,7 @@ async function verify(browser, touch) {
     ];
     rows[2].input.push({ type: "image", url: "data:image/png;base64,AA==" });
     const peers = new Set(),
-      writes = [];
+      writes = [], deletes = [];
     const notify = () => {
       for (const peer of peers)
         peer.send(
@@ -74,10 +74,12 @@ async function verify(browser, touch) {
           rows.find((x) => x.id === key),
         );
         result = {};
+      } else if (method === "thread/queue/delete") {
+        deletes.push(params.queuedSubmissionId);
+        result = { deleted: true };
       } else if (
         [
           "thread/queue/add",
-          "thread/queue/delete",
           "turn/start",
           "turn/steer",
         ].includes(method)
@@ -180,11 +182,29 @@ async function verify(browser, touch) {
     const priorImage = await remove.elementHandle();
     await remove.focus();
     await p.keyboard.down("Space");
-    rows[2].input[1] = { type: "image", url: "data:image/png;base64,AQ==" };
+    // Deliver the replacement on the socket before the next painted frame.
+    await p.evaluate(() => {
+      const raf = window.requestAnimationFrame.bind(window), frames = [];
+      window.requestAnimationFrame = callback => {
+        frames.push(callback);
+        if (callback.name === "render") window.queueRenderPending = true;
+        return 1;
+      };
+      window.releaseQueueRender = () => {
+        window.requestAnimationFrame = raf;
+        for (const callback of frames) raf(callback);
+      };
+    });
+    const changedImage = "data:image/png;base64,AQ==";
+    rows[2].input[1] = { type: "image", url: changedImage };
     notify();
+    await p.waitForFunction(() => window.queueRenderPending, null, {polling: 10});
+    assert(await priorImage.evaluate(node => node.isConnected));
+    await p.keyboard.up("Space");
+    await p.evaluate(() => window.releaseQueueRender());
     await p.waitForFunction(node => !node.isConnected, priorImage);
     await priorImage.dispose();
-    await p.keyboard.up("Space");
+    assert.deepEqual(deletes, []);
     await order(p, ["First", excerpt, "Third"]);
     assert.deepEqual(writes, []);
     rows[2].input[1] = savedImage;
