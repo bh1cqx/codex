@@ -6473,6 +6473,9 @@ export function createAgentClient({
       changed();
     }
     try {
+      // The parent attempt replaced the saved child's native selection and writer watch.
+      if (!wasAttached && writerRetry)
+        return await attach(child, selection, peer, null, HISTORY, null, { refresh: true });
       try {
         await request(
           "thread/resume",
@@ -9294,16 +9297,17 @@ export function createAgentClient({
             }
             throw error;
           }
+          const busyWriter = error.message === `thread ${id} already has an active writer`;
           if (sideStorage && /\bis archived\b/i.test(error.message))
             throw error;
-          if (
-            sideStorage === "temporary" ||
-            (fromOrigin && !(fromOrigin.kind === "side" && fromOrigin.checked) &&
-              (fromOrigin.kind !== "parent" || !unloadedManagedAgent(error)))
-          )
-            throw error;
-          if (fromOrigin && !fromOrigin.current()) return;
-          if (fromOrigin?.verifyRead && !(await fromOrigin.verifyRead())) return;
+          if (sideStorage === "temporary") throw error;
+          if (fromOrigin) {
+            const savedSide = fromOrigin.kind === "side" && fromOrigin.checked;
+            const savedParent = fromOrigin.kind === "parent" &&
+              (unloadedManagedAgent(error) || (busyWriter && daemonVersionAtLeast(daemonVersion, 168)));
+            if (!savedSide && !savedParent) throw error;
+            if (!fromOrigin.current() || (fromOrigin.verifyRead && !(await fromOrigin.verifyRead()))) return;
+          }
           if (
             singleThreadId &&
             !sideStorage &&
@@ -9312,7 +9316,6 @@ export function createAgentClient({
             unavailable("This session was archived.", "archived");
             return;
           }
-          const busyWriter = error.message === `thread ${id} already has an active writer`;
           if (writerProbe && !writerProbe.refresh) {
             if (busyWriter) {
               watchWriter(id);
