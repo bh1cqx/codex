@@ -20,6 +20,7 @@ use codex_utils_home_dir::find_codex_home;
 use color_eyre::Report;
 use color_eyre::eyre::Result;
 use color_eyre::eyre::WrapErr;
+use color_eyre::eyre::ensure;
 use color_eyre::eyre::eyre;
 use serde::Deserialize;
 use serde::de::IgnoredAny;
@@ -49,6 +50,16 @@ pub async fn run_session_queue_command(
     resume: bool,
     options: SessionArchiveCommandOptions,
 ) -> Result<String> {
+    run_session_queue_command_with_client_id(target, message, None, resume, options).await
+}
+
+pub async fn run_session_queue_command_with_client_id(
+    target: String,
+    message: String,
+    client_message_id: Option<String>,
+    resume: bool,
+    options: SessionArchiveCommandOptions,
+) -> Result<String> {
     if options.cli.no_daemon && options.explicit_remote_endpoint.is_none() {
         return Err(eyre!(
             "--no-daemon cannot be used with codex queue. Queuing must discover the shared server to avoid writing through a separate server."
@@ -67,7 +78,8 @@ pub async fn run_session_queue_command(
         ensure_no_local_daemon(codex_home.as_path()).await?;
     }
     let implicit_local_daemon = !explicit_remote && !app_server.uses_embedded_app_server();
-    let client_message_id = Uuid::now_v7().to_string();
+    let supplied_id = client_message_id.is_some();
+    let client_message_id = client_message_id.unwrap_or_else(|| Uuid::now_v7().to_string());
 
     let (thread_id, response) = match run_session_queue_action_with_app_server(
         &mut app_server,
@@ -92,6 +104,17 @@ pub async fn run_session_queue_command(
         }
         result => result?,
     };
+    if supplied_id {
+        let receipt = &response.queued_submission;
+        ensure!(
+            receipt.client_user_message_id == client_message_id,
+            "The queue receipt for thread {thread_id} has a different client message ID."
+        );
+        ensure!(
+            matches!(receipt.input.as_slice(), [UserInput::Text { text, text_elements }] if text == &message && text_elements.is_empty()),
+            "Client message ID '{client_message_id}' is already associated with different input in thread {thread_id}."
+        );
+    }
     if resume && let Err(err) = resume_if_unloaded(&mut app_server, thread_id).await {
         let _ = writeln!(
             std::io::stderr().lock(),
