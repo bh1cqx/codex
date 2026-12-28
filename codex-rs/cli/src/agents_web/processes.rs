@@ -293,9 +293,14 @@ mod linux {
                     }
                 }
             }
-            ranked.sort_unstable_by(|(a, left), (b, right)| {
+            let by_rank = |(a, left): &(f64, &Row), (b, right): &(f64, &Row)| {
                 b.total_cmp(a).then_with(|| left.pid.cmp(&right.pid))
-            });
+            };
+            if ranked.len() > ROW_LIMIT {
+                ranked.select_nth_unstable_by(ROW_LIMIT, by_rank);
+                ranked.truncate(ROW_LIMIT);
+            }
+            ranked.sort_unstable_by(by_rank);
             Snapshot {
                 supported: true,
                 sampled_at_ms: self.sampled_at_ms,
@@ -303,11 +308,7 @@ mod linux {
                 process_count: self.rows.len(),
                 matched_count,
                 network_scope: self.tcp.then_some("tcp"),
-                rows: ranked
-                    .into_iter()
-                    .take(ROW_LIMIT)
-                    .map(|(_, row)| row.clone())
-                    .collect(),
+                rows: ranked.into_iter().map(|(_, row)| row.clone()).collect(),
             }
         }
     }
@@ -508,8 +509,8 @@ mod linux {
             let result = rank(Sort::Memory, "  éQUIPE ");
             assert_eq!(result.process_count, 25);
             assert_eq!(result.matched_count, 24);
-            assert_eq!(result.rows.len(), 20);
-            assert_eq!(result.rows[0].pid, 25);
+            let expected: Vec<_> = (1..=25).rev().filter(|pid| *pid != 10).take(20).collect();
+            assert_eq!(pids(result), expected);
             assert_eq!(pids(rank(Sort::Memory, "10")), vec![10]);
             assert_eq!(pids(rank(Sort::Cpu, "")), (1..=20).collect::<Vec<_>>());
             assert_eq!(pids(rank(Sort::Network, "")), vec![2, 1]);
