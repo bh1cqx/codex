@@ -176,6 +176,7 @@ async function verify(browser, touch) {
     await order(p, ["First", excerpt, "Third"]);
     assert.deepEqual(writes, []);
 
+    const savedImage = rows[2].input[1];
     const priorImage = await remove.elementHandle();
     await remove.focus();
     await p.keyboard.down("Space");
@@ -186,6 +187,7 @@ async function verify(browser, touch) {
     await p.keyboard.up("Space");
     await order(p, ["First", excerpt, "Third"]);
     assert.deepEqual(writes, []);
+    rows[2].input[1] = savedImage;
     rows[2].input[0].text = "Second";
     notify();
     await order(p, ["First", "Second image", "Third"]);
