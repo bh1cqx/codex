@@ -1,5 +1,6 @@
 import {
   THREAD_LIST_ID_LIMIT,
+  continuedItemOutput,
   exactSessionId,
   isStreamRetry,
   itemLifecycle,
@@ -3764,7 +3765,7 @@ export function installSessionFinder({
           historyAvailability === "offline") &&
         !more.disabled &&
         (calendarChanged ||
-          outlineRecent !== client.state.turns ||
+          (outlineRecent !== client.state.turns && !continuedItemOutput(outlineRecent, client.state.turns)) ||
           outlineEarlier !== client.state.historyTurn ||
           outlineUnread !== firstUnreadOutlineTurn())
       )

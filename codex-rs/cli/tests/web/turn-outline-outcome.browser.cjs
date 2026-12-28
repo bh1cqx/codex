@@ -183,6 +183,31 @@ async function check(browser, touch) {
     await outcome.selectOption("");
     await expect(outline.getByRole("button", {name:"Load earlier turns"})).toBeVisible();
     await expect(results.filter({hasText:"Working"})).toHaveCount(0);
+    await query.fill("Sample");
+    await query.press("ArrowDown");
+    const latest = results.filter({hasText: "Sample 76"});
+    const notify = (method, params) => socket.send(JSON.stringify({method, params: {
+      threadId: id, turnId: "survey-76", ...params,
+    }}));
+    notify("turn/started", {turn: turns[76]});
+    await expect(latest).toContainText("Working");
+    const currentOption = await query.getAttribute("aria-activedescendant");
+    await page.evaluate(() => {
+      const draw = Array.prototype.flatMap;
+      window.outlinedTurns = 0;
+      Array.prototype.flatMap = function(callback, ...rest) {
+        if (this[0]?.id?.startsWith?.("survey-")) window.outlinedTurns += this.length;
+        return draw.call(this, callback, ...rest);
+      };
+    });
+    notify("item/agentMessage/delta", {itemId:"reply-76", delta:" · new observation"});
+    await expect(page.locator("#messages")).toContainText("new observation");
+    assert.equal(await page.evaluate(() => window.outlinedTurns), 0);
+    notify("turn/completed", {turn:{id:"survey-76",status:"completed"}});
+    await expect(latest).not.toContainText("Working");
+    await expect(query).toBeFocused();
+    await expect(query).toHaveValue("Sample");
+    await expect(query).toHaveAttribute("aria-activedescendant", currentOption);
   } finally { await page.close(); }
 }
 
