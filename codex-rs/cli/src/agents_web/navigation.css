@@ -816,11 +816,13 @@
 #session-list .session-entry .session-row {
   padding-inline-start: calc(var(--row-pin-size) + 8px);
 }
-#session-list[data-boot-rows] :is(.row-project, .snippet, .row-time, .pill) {
+#session-list[data-boot-rows] :is(.row-project, .row-time, .pill),
+#session-list .opening-excerpt {
   visibility: hidden;
 }
-#session-list[data-boot-rows] .snippet-line.user::before { content: "You " attr(data-excerpt); }
-#session-list[data-boot-rows] .snippet-line.agent::before { content: "Codex"; }
+.opening-excerpt .user b::before { content: "You"; }
+.opening-excerpt .agent b::before { content: "Codex"; }
+.opening-excerpt .user bdi::before { content: attr(data-excerpt); }
 #session-list[data-boot-rows] .no-preview .snippet {
   display: none;
 }
@@ -834,7 +836,7 @@
 }
 #session-list[data-boot-rows] .session-face::before {
   inset-inline-start: 0;
-  width: var(--row-pin-size);
+  width: calc(var(--row-pin-size) + 8px);
 }
 #session-list[data-boot-rows] .session-face::after {
   inset-inline-end: 0;

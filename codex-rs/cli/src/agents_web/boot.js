@@ -254,7 +254,9 @@ const ccxBoot = (() => {
     }
     return head.slice(0, end).trimEnd() + "…";
   }
+  let openingCatalogRows;
   function hideCatalog(restoreFocus = false) {
+    if (!restoreFocus) openingCatalogRows = undefined;
     const list = document.getElementById("session-list");
     if (!list?.hasAttribute("data-boot-rows")) return;
     const focused = list.contains(document.activeElement);
@@ -311,6 +313,7 @@ const ccxBoot = (() => {
         if (seen.size === 25) break;
       }
       if (!seen.size) return hideCatalog();
+      openingCatalogRows = seen;
       let next = list.firstElementChild;
       const batch = !next && document.createDocumentFragment();
       function place(key, entry) {
@@ -337,7 +340,7 @@ const ccxBoot = (() => {
           const label = catalogLabel(row.name || preview || row.agentNickname || "Untitled session");
           if (title.textContent !== label) title.textContent = label;
           entry.classList.toggle("no-preview", !preview);
-          const snippet = entry.querySelector(".snippet-line.user");
+          const snippet = entry.querySelector(".snippet-line.user bdi");
           const excerpt = preview ? catalogLabel(preview) : "";
           if (snippet.dataset.excerpt !== excerpt) snippet.dataset.excerpt = excerpt;
           place(row.id, entry);
@@ -516,6 +519,13 @@ const ccxBoot = (() => {
 
   return {
     route: () => location.search === initialSearch ? initialRoute : route(), connect, canConnect, discard,
+    appendOpeningExcerpt(snippet, thread) {
+      if (!openingCatalogRows?.has(thread.id) || typeof thread.preview !== "string" || !thread.preview.trim()) return;
+      const sample = document.getElementById("opening-catalog-row").content.querySelector(".snippet");
+      snippet.append(...Array.from(sample.children, line => line.cloneNode(true)));
+      snippet.querySelector(".user bdi").dataset.excerpt = catalogLabel(thread.preview.trim());
+      snippet.classList.add("opening-excerpt", "paired-preview");
+    },
     handleCatalogPress(open) { openCatalogRow = open; },
     handshake, catalogLabel,
     finishPreview() { if (!pending && previewShown) clearPreview(); },
