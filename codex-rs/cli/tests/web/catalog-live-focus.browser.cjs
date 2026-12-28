@@ -87,6 +87,10 @@ async function verifyActivityTime(browser, phone) {
     if (phone) await row(2).tap();
     else await row(2).click();
     await row(2).focus();
+    await row(2).evaluate(button => {
+      window.rowMoveBlurs = 0;
+      button.addEventListener("blur", () => window.rowMoveBlurs++, { once: true });
+    });
     for (const seconds of [now - 75, now - 70]) {
       threads[2].recencyAt = seconds;
       await page.locator("#refresh").evaluate((button) => button.click());
@@ -100,6 +104,7 @@ async function verifyActivityTime(browser, phone) {
       assert.equal(await time.innerText(), "1m ago");
       assert.equal(await row(2).getAttribute("aria-pressed"), "true");
       assert(await row(2).evaluate((el) => document.activeElement === el));
+      assert.equal(await page.evaluate(() => window.rowMoveBlurs), 0);
       assert.equal(
         await page
           .locator(".session-entry:not([data-pinned]) .session-row")

@@ -6403,7 +6403,8 @@ function reconcile(container, entries) {
         structureChanged = true;
       }
   }
-  const batchAppend = container.id === "session-list" || container.id === "queued-list" ||
+  const catalog = container.id === "session-list";
+  let batchAppend = catalog || container.id === "queued-list" ||
     (container.id === "messages" && !container.firstElementChild);
   let next = container.firstElementChild;
   const prefixEnd = container.id === "messages" ? next : null;
@@ -6479,17 +6480,25 @@ function reconcile(container, entries) {
     }
     if (record.node !== next) {
       structureChanged = true;
-      const focused = record.node.isConnected ? document.activeElement : null;
-      const keepFocus =
-        focused?.matches(
-          ".row-pin, .row-more, .row-terminal, .session-row, .catalog-side-chat, .agent-branch-toggle, .agent-bell-open, .group-row button, .group-select input",
-        ) && record.node.contains(focused);
+      const catalogMove = catalog && record.node.parentNode === container;
       if (!record.node.parentNode && (next ? next === prefixEnd : batchAppend)) {
         fragment ??= document.createDocumentFragment();
         fragment.append(record.node);
-      } else container.insertBefore(record.node, next);
-      if (keepFocus && document.activeElement !== focused)
-        focused.focus({ preventScroll: true });
+      } else if (catalogMove && container.moveBefore) {
+        container.moveBefore(record.node, next);
+      } else if (catalogMove && record.node.contains(document.activeElement)) {
+        // Keep the focused row connected and place later siblings after it in order.
+        batchAppend = false;
+      } else {
+        const focused = record.node.isConnected ? document.activeElement : null;
+        const keepFocus =
+          focused?.matches(
+            ".row-pin, .row-more, .row-terminal, .session-row, .catalog-side-chat, .agent-branch-toggle, .agent-bell-open, .group-row button, .group-select input",
+          ) && record.node.contains(focused);
+        container.insertBefore(record.node, next);
+        if (keepFocus && document.activeElement !== focused)
+          focused.focus({ preventScroll: true });
+      }
       if (record.node.open && record.node.outputPosition !== undefined)
         restoreCommandOutput(record.node);
     }
@@ -6737,6 +6746,7 @@ const previewViewport = new IntersectionObserver((entries) => {
 }, { root: $("catalog") });
 customElements.define("session-face", class extends HTMLElement {
   connectedCallback() { previewViewport.observe(this); }
+  connectedMoveCallback() {} // The existing viewport observation follows this row.
   disconnectedCallback() {
     previewViewport.unobserve(this);
     visiblePreviewIds.delete(this.firstElementChild.dataset.threadId);
