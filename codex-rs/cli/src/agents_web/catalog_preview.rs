@@ -204,6 +204,7 @@ struct MessageExcerpts {
 pub(super) fn prepare(
     request: &mut JSONRPCRequest,
     excerpts: &mut HashMap<RequestId, Vec<String>>,
+    matching_daemon: bool,
 ) -> Result<bool, &'static str> {
     if request.method != METHOD {
         let prefix = match request.method.as_str() {
@@ -211,12 +212,10 @@ pub(super) fn prepare(
             "thread/items/list" => ITEM_PAGE_PREFIX,
             _ => return Ok(false),
         };
-        let mode = request
-            .params
-            .as_mut()
-            .and_then(Value::as_object_mut)
-            .and_then(|params| params.remove("webCatalogPreview"));
-        let full = match mode {
+        let Some(params) = request.params.as_mut().and_then(Value::as_object_mut) else {
+            return Ok(false);
+        };
+        let full = match params.remove("webCatalogPreview") {
             Some(Value::Bool(true)) => None,
             Some(value @ Value::Object(_)) => Some(
                 MessageExcerpts::deserialize(value)
@@ -225,6 +224,16 @@ pub(super) fn prepare(
             ),
             _ => return Ok(false),
         };
+        if request.method == "thread/items/list"
+            && let Some(output) = params.get_mut("deferOutput").and_then(Value::as_object_mut)
+        {
+            // Expanded messages and legacy previews need the complete native text.
+            if matching_daemon && full.as_ref().is_some_and(Vec::is_empty) {
+                output.insert("messageText".into(), true.into());
+            } else {
+                output.remove("messageText");
+            }
+        }
         request.id = RequestId::String(format!("{prefix}{}", json!(request.id)));
         if let Some(full) = full {
             excerpts.insert(request.id.clone(), full);
@@ -286,7 +295,9 @@ fn project(
     }
     for row in rows {
         if projection == Projection::ItemPage {
+            project_item(row.get_mut("item")?, projection, full)?;
             if row["outputDeferred"] == true
+                && row["item"]["webCatalogTextDeferred"] == true
                 && matches!(
                     row["item"]["type"].as_str(),
                     Some("userMessage" | "agentMessage")
@@ -294,7 +305,6 @@ fn project(
             {
                 row.as_object_mut()?.remove("outputDeferred");
             }
-            project_item(row.get_mut("item")?, projection, full)?;
         } else {
             let turn = row.as_object_mut()?;
             turn.remove("itemsView");
@@ -658,6 +668,35 @@ mod tests {
     }
 
     #[test]
+    fn only_a_web_excerpt_replaces_a_native_message_deferral() {
+        let native = json!({"id":1, "result":{"data":[{"outputDeferred":true,
+            "item":{"type":"agentMessage","id":"msg","text":"x".repeat(MESSAGE_PREFIX_CHARS + 1)}}]}});
+        let expanded = [String::from("msg")];
+        for (full, shortened) in [
+            (None, false),
+            (Some(expanded.as_slice()), false),
+            (Some([].as_slice()), true),
+        ] {
+            let reply = project(
+                &RequestId::Integer(1),
+                &native.to_string(),
+                Projection::ItemPage,
+                full,
+            )
+            .unwrap();
+            let row = &reply["result"]["data"][0];
+            assert_eq!(
+                row["outputDeferred"].as_bool(),
+                (!shortened).then_some(true)
+            );
+            assert_eq!(
+                row["item"]["webCatalogTextDeferred"].as_bool(),
+                shortened.then_some(true)
+            );
+        }
+    }
+
+    #[test]
     fn only_unexpanded_item_pages_on_matching_peers_defer_native_text() {
         let thread = ThreadId::new();
         for matching in [false, true] {
@@ -670,7 +709,7 @@ mod tests {
                     matching_daemon_build: matching,
                     ..Default::default()
                 };
-                let params = json!({"threadId":thread, "turnId":"turn", "deferOutput":{"commandExecution":true}, "webCatalogPreview":full});
+                let params = json!({"threadId":thread, "turnId":"turn", "deferOutput":{"commandExecution":true,"messageText":true}, "webCatalogPreview":full});
                 let mut req = serde_json::from_value(
                     json!({"id":7, "method":"thread/items/list", "params":params}),
                 )
