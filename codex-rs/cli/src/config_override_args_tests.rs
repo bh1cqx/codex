@@ -9,6 +9,35 @@ use codex_protocol::config_types::ForcedLoginMethod;
 use pretty_assertions::assert_eq;
 
 #[test]
+fn usage_uses_the_invoked_ccx_name() {
+    for (program, name) in [
+        ("/tools/ccx", "ccx"),
+        ("CCX.EXE", "ccx"),
+        ("codex", "codex"),
+        ("codex-x86_64-unknown-linux-musl", "codex"),
+    ] {
+        for (args, command) in [
+            (&["--help"][..], ""),
+            (&["update", "--help"], "update "),
+            (&["exec", "--help"], "exec "),
+            (&["mcp", "add", "--help"], "mcp add "),
+            (
+                &["plugin", "marketplace", "add", "--help"],
+                "plugin marketplace add ",
+            ),
+        ] {
+            let help =
+                try_parse_from([program].into_iter().chain(args.iter().copied())).unwrap_err();
+            assert_eq!(help.kind(), clap::error::ErrorKind::DisplayHelp);
+            assert!(
+                help.to_string()
+                    .contains(&format!("Usage: {name} {command}["))
+            );
+        }
+    }
+}
+
+#[test]
 fn retired_command_names_require_an_explicit_root_prompt() {
     for name in ["cloud", "cloud-tasks", "apply", "a"] {
         for args in [

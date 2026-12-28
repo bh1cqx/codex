@@ -10,12 +10,17 @@ use codex_utils_cli::CloudOptions;
 use codex_utils_cli::SharedCliOptions;
 use std::path::PathBuf;
 
+impl Cli {
+    pub const USAGE: &'static str =
+        "codex exec [OPTIONS] [PROMPT]\n       codex exec [OPTIONS] <COMMAND> [ARGS]";
+}
+
 #[derive(Parser, Debug)]
 #[command(
     version,
     mut_arg("cloud", |arg| arg.global(true)),
     mut_arg("cloud_env", |arg| arg.global(true)),
-    override_usage = "codex exec [OPTIONS] [PROMPT]\n       codex exec [OPTIONS] <COMMAND> [ARGS]"
+    override_usage = Cli::USAGE
 )]
 pub struct Cli {
     #[command(flatten)]

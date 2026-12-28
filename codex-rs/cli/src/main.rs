@@ -115,6 +115,8 @@ use codex_protocol::auth::AuthMode;
 use codex_protocol::protocol::AskForApproval;
 use codex_protocol::user_input::UserInput;
 
+const ROOT_USAGE: &str = "codex [OPTIONS] [PROMPT]\n       codex [OPTIONS] <COMMAND> [ARGS]";
+
 /// Codex CLI
 ///
 /// If no subcommand is specified, options will be forwarded to the interactive CLI.
@@ -126,9 +128,9 @@ use codex_protocol::user_input::UserInput;
     subcommand_negates_reqs = true,
     // The executable is sometimes invoked via a platform‑specific name like
     // `codex-x86_64-unknown-linux-musl`, but the help output should always use
-    // the generic `codex` command name that users run.
+    // the generic `codex` command name unless invoked as `ccx`.
     bin_name = "codex",
-    override_usage = "codex [OPTIONS] [PROMPT]\n       codex [OPTIONS] <COMMAND> [ARGS]"
+    override_usage = ROOT_USAGE
 )]
 struct MultitoolCli {
     #[clap(flatten)]
@@ -2978,22 +2980,42 @@ fn merge_interactive_cli_flags(interactive: &mut TuiCli, mut subcommand_cli: Tui
         .extend(config_overrides.raw_overrides);
 }
 
-fn print_completion(cmd: CompletionCommand) {
-    let mut app = MultitoolCli::command();
-    let argv0 = PathBuf::from(std::env::args_os().next().unwrap_or_default());
-    let name = match argv0.file_name().and_then(|name| name.to_str()) {
-        Some(name) if name == "ccx" || name.eq_ignore_ascii_case("ccx.exe") => {
-            // Plugin commands set explicit codex paths for their standalone help.
-            fn inherit_bin_name(command: clap::Command) -> clap::Command {
-                command
-                    .bin_name(clap::builder::Resettable::Reset)
-                    .mut_subcommands(inherit_bin_name)
-            }
-            app = app.mut_subcommands(inherit_bin_name);
-            "ccx"
+fn command_for_program(program: Option<&std::ffi::OsStr>) -> clap::Command {
+    let app = MultitoolCli::command();
+    let name = program.and_then(|path| std::path::Path::new(path).file_name()?.to_str());
+    if !name.is_some_and(|name| name == "ccx" || name.eq_ignore_ascii_case("ccx.exe")) {
+        return app;
+    }
+
+    fn use_ccx_name(mut command: clap::Command) -> clap::Command {
+        if let Some(examples) = command.get_after_help() {
+            let examples = examples
+                .ansi()
+                .to_string()
+                .replace("\n  codex ", "\n  ccx ");
+            command = command.after_help(examples);
         }
-        _ => "codex",
-    };
+        // Nested plugin parsers also set a standalone binary name.
+        command
+            .bin_name(clap::builder::Resettable::Reset)
+            .mut_subcommands(use_ccx_name)
+    }
+
+    let ccx_usage = |usage: &str| usage.replace("codex ", "ccx ");
+    use_ccx_name(app)
+        .bin_name("ccx")
+        .override_usage(ccx_usage(ROOT_USAGE))
+        .mut_subcommand("exec", |cmd| cmd.override_usage(ccx_usage(ExecCli::USAGE)))
+        .mut_subcommand("mcp", |cmd| {
+            cmd.mut_subcommand("add", |cmd| {
+                cmd.override_usage(ccx_usage(mcp_cmd::ADD_USAGE))
+            })
+        })
+}
+
+fn print_completion(cmd: CompletionCommand) {
+    let mut app = command_for_program(std::env::args_os().next().as_deref());
+    let name = app.get_bin_name().unwrap_or("codex").to_owned();
     generate(cmd.shell, &mut app, name, &mut std::io::stdout());
 }
 
