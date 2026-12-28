@@ -19438,7 +19438,7 @@ function applyInstallationName(value) {
 function reconnectInventory(current) {
   const items = new Map();
   const add = (key, name, value, options = {}) => {
-    if (value) items.set(JSON.stringify(key), { name, value, ...options });
+    if (value || options.queueEdit) items.set(JSON.stringify(key), { name, value, ...options });
   };
   const addFile = (key, file) => {
     const local = pendingImageFiles.get(file) ?? file.url ?? file.part?.url;
@@ -19450,6 +19450,10 @@ function reconnectInventory(current) {
   };
   const thread = current.selectedId;
   const owns = (id) => id === thread || reconnectOwners.has(id);
+  for (const field of document.querySelectorAll("#dialog[open] .queue-editor textarea[data-queue-id]")) {
+    if (field.dataset.threadId === thread && field.value !== field.defaultValue)
+      add(["queueEdit", thread, field.dataset.queueId, field.name], field.name, field.value, { queueEdit: true });
+  }
   for (const form of document.querySelectorAll("form[data-unsent-response]")) {
     const owner = form.dataset.responseOwner;
     if (!owner || owner !== thread) continue;
@@ -19591,6 +19595,7 @@ function installReconnectInputs() {
           }
           const local = restoreAnswers.answers.filter(
             (item) =>
+              item.queueEdit ||
               item.secret ||
               accountPrincipal !== true ||
               !restoreAnswers.verified,
@@ -19599,15 +19604,10 @@ function installReconnectInputs() {
             (item) => !local.includes(item),
           );
           if (local.length) {
-            manualAnswers = new Map(
-              local.map((item) => [
-                item.response.key + ":" + item.response.index,
-                item,
-              ]),
-            );
+            manualAnswers = new Map(local.map(item => [item.key, item]));
             manualScope = owner(current);
             setReviewVisible(true);
-            review.textContent = "Review saved answers";
+            review.textContent = local.some(item => item.queueEdit) ? "Review saved edits" : "Review saved answers";
           }
         }
         knownPrincipal = accountPrincipal === true;
@@ -19621,6 +19621,10 @@ function installReconnectInputs() {
       });
   }
   const observeAnswer = (event) => {
+    if (event.isTrusted && event.target.matches?.(".queue-editor textarea")) {
+      prepareOwner(state);
+      return;
+    }
     const form =
       event.target instanceof Element &&
       event.target.closest("form[data-response-key]");
@@ -19665,11 +19669,13 @@ function installReconnectInputs() {
       home.insertBefore(review, $("workspace"));
   }
   function manualMode(active) {
+    const queueEdits = active && [...manualAnswers.values()].some(item => item.queueEdit);
     $("reconnect-title").textContent = active
-      ? "Previous answers kept in this tab"
+      ? queueEdits ? "Previous edits kept in this tab" : "Previous answers kept in this tab"
       : "Save your work before reconnecting";
     $("reconnect-description").textContent = active
-      ? "The connection is back. These earlier answers are local copies. Review the current question before reusing one."
+      ? queueEdits ? "The connection is back. Copy any edits you want to reuse after checking the current queue."
+        : "The connection is back. These earlier answers are local copies. Review the current question before reusing one."
       : "The connection needs a fresh page. Keep a copy of anything you need from this tab.";
     $("reconnect-proceed").hidden = active;
     $("reconnect-later").textContent = active ? "Close" : "Keep this tab open";
@@ -19831,9 +19837,8 @@ function installReconnectInputs() {
     },
     connected(current) {
       if (scope && scope === owner(current) && !discarded && capturedOwner) {
-        const answers = [...(saved?.values() ?? [])].filter(
-          (item) => item.response,
-        );
+        const answers = [...(saved ?? [])].filter(([, item]) => item.response || item.queueEdit)
+          .map(([key, item]) => ({ ...item, key }));
         if (answers.length)
           restoreAnswers = {
             owner: scope,
@@ -23571,7 +23576,6 @@ function editQueuedMessage(threadId, item) {
   if (!edit?.present()) return;
   const body = el("div", "queue-editor");
   const fields = [];
-  const initialValues = [];
   let retainedContent = false;
   for (const part of edit.input) {
     if (editableQueueText(part)) {
@@ -23584,9 +23588,12 @@ function editQueuedMessage(threadId, item) {
       );
       const field = el("textarea", "answer-field");
       field.value = part.text;
+      field.defaultValue = field.value;
+      field.name = edit.original.length === 1 ? "Unsubmitted queue edit" : `Unsubmitted queue edit ${fields.length + 1}`;
+      field.dataset.threadId = threadId;
+      field.dataset.queueId = item.id;
       field.rows = 3;
       fields.push(field);
-      initialValues.push(field.value);
       label.append(field);
       body.append(label);
     } else {
@@ -23636,7 +23643,7 @@ function editQueuedMessage(threadId, item) {
       rejected ||
       !present ||
       (!retainedContent && !fields.some((f) => f.value.trim())) ||
-      fields.every((f, i) => f.value === initialValues[i]);
+      fields.every(field => field.value === field.defaultValue);
   };
   for (const field of fields) field.oninput = () => sync(true);
   $("dialog-form").onsubmit = async (event) => {
@@ -23648,7 +23655,7 @@ function editQueuedMessage(threadId, item) {
     try {
       await edit.save(
         // A textarea normalizes line endings even when its field was never changed.
-        fields.map((field, i) => field.value === initialValues[i] ? edit.original[i] : field.value),
+        fields.map((field, i) => field.value === field.defaultValue ? edit.original[i] : field.value),
         () => {
           confirmed = true;
         },

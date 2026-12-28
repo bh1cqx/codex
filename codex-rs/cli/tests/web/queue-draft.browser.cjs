@@ -238,6 +238,58 @@ async function longQueuePreview(browser) {
     assert.deepEqual(message.input, [text(original), text("New ending")]);
   } finally { await p.close(); }
 }
+async function disconnectedQueueEdit(browser, nextOwner) {
+  const page = await browser.newPage();
+  try {
+    const queue = queueHost(), queued = item("retained", [text("Original queued text"), text("Removed paragraph")]);
+    queue.rows.get(first).push(queued);
+    let peer, owner = "a", connections = 0;
+    const ownerReads = [];
+    await fixture([first, second], request => {
+      peer = request.peer;
+      if (request.method === "initialize") connections++;
+      if (request.method === "web/catalogViews/owner") {
+        ownerReads.push(owner);
+        peer.send(JSON.stringify({ id: request.id, result: { owner: owner.repeat(64), accountPrincipal: true } }));
+        return true;
+      }
+      return queue.handle(request);
+    })(page);
+    await page.goto(`${origin}/?thread=${first}#token=test`);
+    await showQueue(page);
+    const edit = page.locator("#queued-list .queue-edit");
+    const editor = page.getByRole("dialog", {name:"Edit queued message"});
+    await edit.click();
+    const fields = editor.getByRole("textbox"), correction = "Keep this local correction";
+    await fields.first().fill(correction);
+    await fields.last().fill("");
+    await page.waitForFunction(() => !document.querySelector('#dialog button[type="submit"]').disabled);
+    queued.input[0].text = "Another client changed this message";
+    owner = nextOwner;
+    peer.close({code:1001});
+    await editor.waitFor({state:"hidden"});
+    await page.waitForFunction(() => document.getElementById("connection").dataset.state === "connected");
+    await edit.waitFor();
+    const review = page.locator("#reconnect-review");
+    if (nextOwner === "a") {
+      await review.getByText("Review saved edits", {exact:true}).click({timeout:4000});
+      const copy = page.locator("#reconnect-inputs").getByRole("textbox", {name:"Unsubmitted queue edit 1"});
+      assert.equal(await copy.inputValue(), correction);
+      assert(await copy.evaluate(node => node.readOnly));
+      assert.equal(await page.locator("#reconnect-inputs").getByRole("textbox", {name:"Unsubmitted queue edit 2"}).inputValue(), "");
+      await page.locator("#reconnect-later").click();
+    } else {
+      await page.locator(".queue-preview").filter({hasText:"Another client changed this message"}).waitFor();
+      assert(await review.isHidden());
+    }
+    assert.equal(connections, 2);
+    assert(ownerReads.includes("a"));
+    await edit.click();
+    assert.equal(await fields.first().inputValue(), "Another client changed this message");
+    assert.equal(await fields.last().inputValue(), "Removed paragraph");
+    assert.deepEqual([queue.edits,queue.added,queue.turns], [[],[],[]]);
+  } finally { await page.close(); }
+}
 async function run(browser, mobile) {
   const ctx = await browser.newContext({
     viewport: { width: mobile ? 320 : 1280, height: 760 },
@@ -741,6 +793,7 @@ async function queueDuringRestart(browser) {
       });
   try {
     await longQueuePreview(browser);
+    for (const owner of ["a", "b"]) await disconnectedQueueEdit(browser, owner);
     await queueDuringRestart(browser);
     for (const mobile of [false, true]) await run(browser, mobile);
   } finally {
