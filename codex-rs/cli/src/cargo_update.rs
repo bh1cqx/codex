@@ -105,6 +105,10 @@ fn restore_build_options(command: &mut Command, root: &Path, package: &str) -> R
         Err(error) if error.kind() == ErrorKind::NotFound => return Ok(()),
         Err(error) => return Err(error).with_context(|| format!("read {}", path.display())),
     };
+    // Cargo can leave an empty receipt when its first v2 install fails.
+    if bytes.is_empty() {
+        return Ok(());
+    }
     let mut receipt: Receipt =
         serde_json::from_slice(&bytes).with_context(|| format!("read {}", path.display()))?;
     // Imported v1 installations can lack a v2 record.
@@ -178,6 +182,11 @@ mod tests {
         restore_build_options(&mut cargo, root.path(), owner)?;
         assert_eq!(cargo.get_args().count(), 0);
         let path = root.path().join(".crates2.json");
+        fs::write(&path, "")?;
+        restore_build_options(&mut cargo, root.path(), owner)?;
+        assert_eq!(cargo.get_args().count(), 0);
+        fs::write(&path, "{")?;
+        assert!(restore_build_options(&mut cargo, root.path(), owner).is_err());
         let records = serde_json::json!({"installs": {
             "other": {"profile": "unrelated"},
             owner: {"profile": "small", "target": "test-target", "all_features": true,
