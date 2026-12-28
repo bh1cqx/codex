@@ -157,6 +157,9 @@ where
             websocket
                 .send(Message::Text(reply.to_string().into()))
                 .await?;
+            if changed && cursor.is_null() {
+                break;
+            }
         }
     }
     if matches!(response, QueueResponse::ResumeRejected) {

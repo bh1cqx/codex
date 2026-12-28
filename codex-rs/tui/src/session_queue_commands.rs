@@ -145,12 +145,14 @@ pub async fn list_session_queue<T: PartialEq>(
     options: SessionArchiveCommandOptions,
     mut project: impl FnMut(QueuedSubmission) -> T,
 ) -> Result<Vec<T>> {
+    const QUEUE_CHANGED: &str = "The queue changed while listing it. Try again.";
+
     let (codex_home, mut app_server) = connect_queue_server(options).await?;
     let thread_id = resolve_queue_target(&mut app_server, codex_home.as_path(), target).await?;
     let mut rows = Vec::new();
     let mut cursor = None;
     let mut seen = HashSet::new();
-    let mut previous = None;
+    let mut verified = None;
     let mut limit = codex_state::MAX_QUEUE_ITEMS as u32;
     loop {
         let result = app_server
@@ -173,24 +175,29 @@ pub async fn list_session_queue<T: PartialEq>(
             }
             result => result.wrap_err("failed to list queued messages")?,
         };
-        rows.extend(response.data.into_iter().map(&mut project));
+        let page = response.data.into_iter().map(&mut project);
+        if let Some(offset) = verified.as_mut() {
+            for row in page {
+                ensure!(rows.get(*offset) == Some(&row), QUEUE_CHANGED);
+                *offset += 1;
+            }
+        } else {
+            rows.extend(page);
+        }
         if let Some(next) = response.next_cursor {
             ensure!(
                 !next.is_empty() && seen.insert(next.clone()),
                 "The server returned a repeated or empty queue cursor."
             );
             cursor = Some(next);
-        } else if let Some(first) = previous {
-            ensure!(
-                rows == first,
-                "The queue changed while listing it. Try again."
-            );
+        } else if let Some(verified) = verified {
+            ensure!(verified == rows.len(), QUEUE_CHANGED);
             return Ok(rows);
         } else if cursor.is_none() {
             return Ok(rows);
         } else {
             // Queue cursors are offsets. Verify a multi-page listing before printing it.
-            previous = Some(std::mem::take(&mut rows));
+            verified = Some(0);
             cursor = None;
             seen.clear();
         }
