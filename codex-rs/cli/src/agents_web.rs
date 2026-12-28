@@ -598,7 +598,7 @@ fn routes(state: Arc<WebState>) -> Router {
 
 const WEB_IMPORT_MAP: &str = include_str!(concat!(env!("OUT_DIR"), "/web-import-map.json"));
 const UI_REVISION: &str = include_str!(concat!(env!("OUT_DIR"), "/web-revision"));
-const BOOT_SCRIPT: &str = include_str!("agents_web/boot.js");
+const BOOT_SCRIPT: &str = include_str!(concat!(env!("OUT_DIR"), "/boot.js"));
 const UI_REVISION_HEADER: &str = "x-codex-web-revision";
 const STYLESHEET: &str = include_str!(concat!(env!("OUT_DIR"), "/style.css"));
 const TERMINAL_STYLESHEET: &str = include_str!(concat!(env!("OUT_DIR"), "/terminal.css"));
@@ -617,10 +617,10 @@ macro_rules! bundled_asset {
 macro_rules! web_modules {
     ($($path:literal => $file:literal),+ $(,)?) => {
         #[cfg(test)]
-        const JS_MODULES: &[(&str, &str)] = &[$(($path, include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/agents_web/", $file)))),+];
+        const JS_MODULES: &[(&str, &str)] = &[$(($path, include_str!(concat!(env!("OUT_DIR"), "/", $file)))),+];
         const JS_DIGESTS: &[(&str, &str)] = &[$(($path, include_str!(concat!(env!("OUT_DIR"), "/", $file, ".sha256")))),+];
         static JS_ASSETS: LazyLock<HashMap<&str, StaticAsset>> = LazyLock::new(|| HashMap::from([
-            $(($path, bundled_asset!(include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/agents_web/", $file)), $file))),+
+            $(($path, bundled_asset!(include_str!(concat!(env!("OUT_DIR"), "/", $file)), $file))),+
         ]));
     };
 }

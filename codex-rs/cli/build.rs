@@ -41,7 +41,15 @@ fn encoding_stamp(out: &Path, name: &str, digest: &str) -> Option<[u8; 32]> {
     Some(hash.finalize().into())
 }
 
+fn write_if_changed(path: &Path, body: &[u8]) -> io::Result<()> {
+    if fs::read(path).is_ok_and(|previous| previous == body) {
+        return Ok(());
+    }
+    fs::write(path, body)
+}
+
 fn encode(out: &Path, name: &str, body: &[u8]) -> io::Result<()> {
+    write_if_changed(&out.join(name), body)?;
     let digest = format!("{:x}", Sha256::digest(body));
     let digest_path = out.join(format!("{name}.sha256"));
     let stamp_path = out.join(format!("{name}.encodings"));
@@ -113,9 +121,10 @@ fn write_pages(out: &Path, assets: &Path, urls: &BTreeMap<String, String>) -> io
         }
     }
     let import_map = serde_json::json!({"imports": imports}).to_string();
-    fs::write(out.join("web-import-map.json"), &import_map)?;
+    write_if_changed(&out.join("web-import-map.json"), import_map.as_bytes())?;
     let index = fs::read_to_string(assets.join("index.html"))?;
     let boot = fs::read_to_string(assets.join("boot.js"))?;
+    write_if_changed(&out.join("boot.js"), boot.as_bytes())?;
 
     let html = index.replace(r#"<script src="/boot.js"></script>"#, &format!("<script>{boot}</script>"))
         .replace(r#"href="/style.css""#, &format!(r#"href="{}""#, urls["/style.css"]))
@@ -154,10 +163,9 @@ fn write_pages(out: &Path, assets: &Path, urls: &BTreeMap<String, String>) -> io
         }
     }
     let revision = format!("{:x}", hash.finalize());
-    fs::write(out.join("web-revision"), &revision)?;
+    write_if_changed(&out.join("web-revision"), revision.as_bytes())?;
     for (name, page) in pages {
         let page = page.replace("__CODEX_WEB_REVISION__", &revision);
-        fs::write(out.join(&name), &page)?;
         encode(out, &name, page.as_bytes())?;
     }
     Ok(())
@@ -181,7 +189,6 @@ fn main() -> io::Result<()> {
             .map(|file| fs::read_to_string(assets.join(file)))
             .collect::<io::Result<Vec<_>>>()?
             .join("\n");
-        fs::write(out.join(name), &stylesheet)?;
         encode(out, name, stylesheet.as_bytes())?;
     }
     let mut modules = BTreeMap::new();
@@ -208,7 +215,7 @@ fn main() -> io::Result<()> {
         ));
     }
     declaration.push_str("}\n");
-    fs::write(out.join("web-modules.rs"), declaration)?;
+    write_if_changed(&out.join("web-modules.rs"), declaration.as_bytes())?;
     for name in ["style.css", "terminal.css"] {
         modules.insert(name.into(), name.into());
     }
