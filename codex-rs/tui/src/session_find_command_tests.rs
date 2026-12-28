@@ -112,6 +112,88 @@ async fn ignored_case_options_research_the_full_message_instead_of_filtering_sni
 }
 
 #[tokio::test]
+async fn rematching_reads_one_full_turn_per_search_page_when_item_reads_are_unavailable()
+-> Result<()> {
+    for mode in [ThreadHistoryMode::Legacy, ThreadHistoryMode::Paginated] {
+        let (mut server, mut requests) = server();
+        let id = codex_protocol::ThreadId::new();
+        let worker = tokio::spawn(async move {
+            let mut from_first_page = true;
+            let mut reads = Vec::new();
+            let mut probes = 0;
+            while let Some(request) = requests.recv().await {
+                let CloudOperation::Request(call) = request.operation else {
+                    panic!("expected request")
+                };
+                let response = match *call {
+                    ClientRequest::ThreadSearchOccurrences { params, .. } => {
+                        from_first_page = params.cursor.is_none();
+                        let mut data = Vec::new();
+                        for (item, cursor) in if from_first_page {
+                            [("one", "at-a"), ("two", "at-a")]
+                        } else {
+                            [("three", "at-a"), ("one", "at-b")]
+                        } {
+                            let mut hit = occurrence(item, Some(ThreadSearchRole::Assistant));
+                            hit["turnCursor"] = json!(cursor);
+                            data.push(hit);
+                        }
+                        Ok(json!({"data": data, "nextCursor": from_first_page.then_some("next")}))
+                    }
+                    ClientRequest::ThreadItemsRead { .. } => {
+                        probes += 1;
+                        Err(error(-32601, "Method not found"))
+                    }
+                    ClientRequest::ThreadTurnsList { params, .. } => {
+                        let cursor = params.cursor.unwrap();
+                        reads.push(cursor.clone());
+                        let ids = if from_first_page {
+                            vec!["one", "two"]
+                        } else if cursor == "at-a" {
+                            vec!["three"]
+                        } else {
+                            vec!["one"]
+                        };
+                        let items: Vec<_> = ids
+                            .into_iter()
+                            .map(|id| json!({"id": id, "type": "agentMessage", "text":"🌊tide"}))
+                            .collect();
+                        Ok(json!({"backwardsCursor":cursor,"data":[{"id":"opaque turn",
+                            "status":"completed","itemsView":"full","items":items}]}))
+                    }
+                    _ => panic!("unexpected request"),
+                };
+                request.response.send(Ok(response)).unwrap();
+            }
+            assert_eq!(probes, usize::from(mode == ThreadHistoryMode::Paginated));
+            assert_eq!(reads, ["at-a", "at-a", "at-b"]);
+        });
+        let mut items = Vec::new();
+        stream_pages(
+            &mut server,
+            &id.to_string(),
+            "tide",
+            SavedOccurrenceFilter {
+                case_sensitive: true,
+                ..Default::default()
+            },
+            SortDirection::Asc,
+            4,
+            mode,
+            |hit| {
+                items.push(hit.item_id);
+                Ok(ControlFlow::Continue(()))
+            },
+        )
+        .await?;
+        drop(server);
+        worker.await?;
+        assert_eq!(items, ["one", "two", "three", "one"]);
+    }
+    Ok(())
+}
+
+#[tokio::test]
 async fn confirmed_match_options_are_required_for_every_count_page() -> Result<()> {
     let (mut server, mut requests) = server();
     let worker = tokio::spawn(async move {
