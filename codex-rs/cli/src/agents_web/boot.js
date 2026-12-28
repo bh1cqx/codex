@@ -599,17 +599,27 @@ window.addEventListener("error", (event) => {
   const dialog = document.getElementById("boot-error");
   const status = document.getElementById("boot-error-message");
   dialog.oncancel = (event) => event.preventDefault();
-  document.getElementById("boot-reload").onclick = async () => {
+  dialog.showModal();
+  const loaded = document.querySelector('meta[name="codex-web-revision"]')?.content;
+  let retryDelay = 2000;
+  async function check(manual) {
     try {
-      const response = await fetch(location.href, {
+      const response = await fetch(manual ? location.href : "/style.css", {
         method: "HEAD", cache: "no-store", mode: "same-origin", redirect: "error",
       });
       if (response.ok) {
-        location.reload();
+        const current = response.headers.get("X-Codex-Web-Revision");
+        if (manual || (/^[a-f0-9]{64}$/.test(current) && current !== loaded)) location.reload();
         return;
       }
+      if (!manual && response.status < 500) return;
     } catch {}
     status.textContent = "The web server is unavailable. Reconnect and try again.";
-  };
-  dialog.showModal();
+    if (!manual) {
+      setTimeout(() => check(false), retryDelay);
+      retryDelay = Math.min(retryDelay * 2, 30_000);
+    }
+  }
+  document.getElementById("boot-reload").onclick = () => check(true);
+  if (/^[a-f0-9]{64}$/.test(loaded)) void check(false);
 }, true);
