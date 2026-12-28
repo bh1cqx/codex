@@ -409,6 +409,7 @@ async fn exec_resume_last_skips_mismatched_state_db_candidate() -> anyhow::Resul
         .arg("--skip-git-repo-check")
         .arg("resume")
         .arg("--last")
+        .arg("--all")
         .arg(format!("echo {resumed_marker}"))
         .assert()
         .success();

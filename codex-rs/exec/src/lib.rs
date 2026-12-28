@@ -2506,6 +2506,8 @@ async fn resolve_resume_thread_id(
         let mut use_state_db_only = state_db.is_some();
         let mut cursor = None;
         loop {
+            // Without a directory filter the first usable row is enough.
+            let limit = if args.all && cursor.is_none() { 1 } else { 100 };
             let response: ThreadListResponse = send_request_with_response(
                 client,
                 ClientRequest::ThreadList {
@@ -2523,7 +2525,7 @@ async fn resolve_resume_thread_id(
                         attached_to_thread_id: None,
                         originators: None,
                         cursor,
-                        limit: Some(100),
+                        limit: Some(limit),
                         sort_key: Some(ThreadSortKey::UpdatedAt),
                         sort_direction: None,
                         model_providers: model_providers.clone(),
@@ -2551,8 +2553,7 @@ async fn resolve_resume_thread_id(
                         continue;
                     }
                 }
-                let latest_cwd = latest_thread_cwd(&thread).await;
-                if args.all || cwds_match(config.cwd.as_path(), latest_cwd.as_path()) {
+                if args.all || cwds_match(config.cwd.as_path(), &latest_thread_cwd(&thread).await) {
                     // A usable SQLite candidate is authoritative. Scanning is reserved for a
                     // complete miss so successful `--last` lookups avoid auditing every rollout.
                     return Ok(Some(thread.id));
@@ -2642,8 +2643,7 @@ async fn resolve_resume_thread_id(
             if thread.name.as_deref() != Some(session_id) {
                 continue;
             }
-            let latest_cwd = latest_thread_cwd(&thread).await;
-            if args.all || cwds_match(config.cwd.as_path(), latest_cwd.as_path()) {
+            if args.all || cwds_match(config.cwd.as_path(), &latest_thread_cwd(&thread).await) {
                 return Ok(Some(thread.id));
             }
         }
