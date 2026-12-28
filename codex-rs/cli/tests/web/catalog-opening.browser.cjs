@@ -22,7 +22,7 @@ async function verify(browser, mode) {
       else if (method === "thread/turns/list") send(turnPage(valid ? [last(saved)] : []));
       else if (method === "thread/resume") {
         resumes++;
-        resume = () => send({ thread: row, initialTurnsPage: turnPage([last(other)]) });
+        resume = () => send({ thread: row, initialTurnsPage: turnPage([last("Earlier line.\n\n".repeat(32) + other)]) });
       }
       else return false;
       return true;
@@ -64,6 +64,9 @@ async function verify(browser, mode) {
     await expect(preview).toHaveText("");
     await expect(input).toHaveValue("A draft while opening");
     await expect(page.locator("#send")).toBeEnabled();
+    const history = page.locator("#history");
+    await expect.poll(() => history.evaluate(el => el.scrollTop > 0 &&
+      Math.abs(el.scrollHeight - el.clientHeight - el.scrollTop) <= 1)).toBe(true);
     await page.evaluate(() => window.releaseOpeningFrames());
     await expect(item).toContainText("Draft");
     const draftRow = await item.elementHandle();
