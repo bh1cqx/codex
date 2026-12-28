@@ -84,24 +84,11 @@ fn write_pages(out: &Path, assets: &Path, urls: &BTreeMap<String, String>) -> io
     let index = fs::read_to_string(assets.join("index.html"))?;
     let boot = fs::read_to_string(assets.join("boot.js"))?;
 
-    let mut hash = Sha256::new();
-    for part in [index.as_str(), &boot, &import_map] {
-        hash.update((part.len() as u64).to_le_bytes());
-        hash.update(part.as_bytes());
-    }
-    let mut ordered: Vec<_> = urls.values().collect();
-    ordered.sort_unstable();
-    for url in ordered {
-        hash.update((url.len() as u64).to_le_bytes());
-        hash.update(url.as_bytes());
-    }
-    let revision = format!("{:x}", hash.finalize());
-    fs::write(out.join("web-revision"), &revision)?;
     let html = index.replace(r#"<script src="/boot.js"></script>"#, &format!("<script>{boot}</script>"))
-        .replace("__CODEX_WEB_REVISION__", &revision)
         .replace(r#"href="/style.css""#, &format!(r#"href="{}""#, urls["/style.css"]))
         .replace(r#"<script id="browser-app" type="module" src="/app.js"></script>"#, &format!(
             r#"<script type="importmap">{import_map}</script><script id="browser-app" type="module" src="{}"></script>{preloads}"#, urls["/app.js"]));
+    let mut pages = BTreeMap::new();
     for (file, attributes, panels) in [
         ("catalog.html", "", &[][..]),
         ("session.html", "data-session-window ", &[][..]),
@@ -123,8 +110,22 @@ fn write_pages(out: &Path, assets: &Path, urls: &BTreeMap<String, String>) -> io
                 &format!(r#"<link rel="modulepreload" href="{panel}"></head>"#),
             );
         }
-        fs::write(out.join(file), &page)?;
-        encode(out, file, page.as_bytes())?;
+        pages.insert(file.to_owned(), page);
+    }
+
+    let mut hash = Sha256::new();
+    for (name, body) in urls.iter().chain(&pages) {
+        for part in [name, body] {
+            hash.update((part.len() as u64).to_le_bytes());
+            hash.update(part.as_bytes());
+        }
+    }
+    let revision = format!("{:x}", hash.finalize());
+    fs::write(out.join("web-revision"), &revision)?;
+    for (name, page) in pages {
+        let page = page.replace("__CODEX_WEB_REVISION__", &revision);
+        fs::write(out.join(&name), &page)?;
+        encode(out, &name, page.as_bytes())?;
     }
     Ok(())
 }
