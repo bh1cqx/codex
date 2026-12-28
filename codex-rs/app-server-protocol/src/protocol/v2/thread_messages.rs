@@ -237,12 +237,22 @@ impl ThreadItemOutputDeferral {
         }
         let prefix = text[..end].to_owned();
         let original = std::mem::replace(text, prefix);
-        let preview = serde_json::to_string(&item);
+        let mut bytes = [0; PAGE_BYTES];
+        let mut rest = &mut bytes[..];
+        let written = serde_json::to_writer(&mut rest, &item);
         *Self::plain_message_text(item)
             .expect("same message shape")
             .0 = original;
-        // Let long citations and structured questions use the full-item path.
-        preview.map(|json| (json.len() <= PAGE_BYTES).then_some(json))
+        match written {
+            Ok(()) => {
+                let len = PAGE_BYTES - rest.len();
+                Ok(Some(
+                    String::from_utf8(bytes[..len].to_vec()).expect("JSON is UTF-8"),
+                ))
+            }
+            Err(err) if err.io_error_kind() == Some(std::io::ErrorKind::WriteZero) => Ok(None),
+            Err(err) => Err(err),
+        }
     }
 
     fn plain_message_text(item: &mut ThreadItemPayload) -> Option<(&mut String, bool)> {
@@ -292,6 +302,38 @@ impl ThreadItemOutputDeferral {
 #[cfg(test)]
 mod tests {
     use super::ThreadLatestReplyResponse;
+
+    #[test]
+    fn preview_json_bounds_metadata_and_preserves_escaped_messages() {
+        for note in [
+            "quoted \" and \u{0000}".to_owned(),
+            "\u{0001}".repeat(60_000),
+        ] {
+            let mut item: super::ThreadItemPayload = serde_json::from_value(serde_json::json!({
+                "type": "agentMessage", "id": "answer",
+                "text": "🧵\0\n\"".repeat(2_000),
+                "questions": [{"title": note}],
+            }))
+            .unwrap();
+            let original = item.clone();
+            let size = serde_json::to_vec(&item).unwrap().len();
+            let saved =
+                super::ThreadItemOutputDeferral::message_preview_json(&mut item, size).unwrap();
+            assert_eq!(item, original);
+            if note.len() > 4096 {
+                assert!(saved.is_none());
+            } else {
+                let mut expected = original;
+                let opts = super::ThreadItemOutputDeferral {
+                    command_execution: false,
+                    mcp_tool_call: false,
+                    message_text: true,
+                };
+                assert!(opts.defer_message_text(&mut expected));
+                assert_eq!(saved.unwrap(), serde_json::to_string(&expected).unwrap());
+            }
+        }
+    }
 
     #[test]
     fn latest_reply_excerpt_ends_at_a_unicode_scalar_boundary() {
