@@ -140,7 +140,7 @@ async fn connect_queue_server(
     Ok((codex_home, app_server))
 }
 
-pub async fn list_session_queue<T>(
+pub async fn list_session_queue<T: PartialEq>(
     target: &str,
     options: SessionArchiveCommandOptions,
     mut project: impl FnMut(QueuedSubmission) -> T,
@@ -150,7 +150,8 @@ pub async fn list_session_queue<T>(
     let mut rows = Vec::new();
     let mut cursor = None;
     let mut seen = HashSet::new();
-    let mut limit = 16;
+    let mut previous = None;
+    let mut limit = codex_state::MAX_QUEUE_ITEMS as u32;
     loop {
         let result = app_server
             .request_handle()
@@ -173,14 +174,26 @@ pub async fn list_session_queue<T>(
             result => result.wrap_err("failed to list queued messages")?,
         };
         rows.extend(response.data.into_iter().map(&mut project));
-        let Some(next) = response.next_cursor else {
+        if let Some(next) = response.next_cursor {
+            ensure!(
+                !next.is_empty() && seen.insert(next.clone()),
+                "The server returned a repeated or empty queue cursor."
+            );
+            cursor = Some(next);
+        } else if let Some(first) = previous {
+            ensure!(
+                rows == first,
+                "The queue changed while listing it. Try again."
+            );
             return Ok(rows);
-        };
-        ensure!(
-            !next.is_empty() && seen.insert(next.clone()),
-            "The server returned a repeated or empty queue cursor."
-        );
-        cursor = Some(next);
+        } else if cursor.is_none() {
+            return Ok(rows);
+        } else {
+            // Queue cursors are offsets. Verify a multi-page listing before printing it.
+            previous = Some(std::mem::take(&mut rows));
+            cursor = None;
+            seen.clear();
+        }
     }
 }
 

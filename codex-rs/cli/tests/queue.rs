@@ -22,7 +22,9 @@ const THREAD_ID: &str = "123e4567-e89b-12d3-a456-426614174000";
 
 enum QueueResponse {
     Success,
-    List,
+    List {
+        changed: bool,
+    },
     SameIdDifferentInput,
     ResumeRejected,
     MethodNotFound,
@@ -79,7 +81,7 @@ where
 
     let request = websocket.next().await.context("missing queue request")??;
     let request: Value = serde_json::from_str(request.to_text()?)?;
-    let method = if matches!(response, QueueResponse::List) {
+    let method = if matches!(response, QueueResponse::List { .. }) {
         "thread/queue/list"
     } else {
         "thread/queue/add"
@@ -88,7 +90,7 @@ where
     assert_eq!(request["params"]["threadId"], THREAD_ID);
 
     let result = match response {
-        QueueResponse::List => json!({
+        QueueResponse::List { .. } => json!({
             "id": request["id"], "result": {"nextCursor": "next", "data": [
                 {"id":"first", "clientUserMessageId":"one", "input":[
                     {"type":"text","text":"Check\nnotes."},
@@ -128,25 +130,32 @@ where
     websocket
         .send(Message::Text(result.to_string().into()))
         .await?;
-    if matches!(response, QueueResponse::List) {
-        let next = websocket
-            .next()
-            .await
-            .context("missing queue continuation")??;
-        let next: Value = serde_json::from_str(next.to_text()?)?;
-        assert_eq!(next["method"], "thread/queue/list");
-        assert_eq!(next["params"]["threadId"], THREAD_ID);
-        assert_eq!(next["params"]["cursor"], "next");
-        assert_eq!(request["params"]["limit"], 16);
-        assert_eq!(next["params"]["limit"], 16);
-        let result = json!({"id": next["id"], "result": {"nextCursor": null, "data": [
+    if let QueueResponse::List { changed } = response {
+        let mut first_page = result["result"].clone();
+        let second_page = json!({"nextCursor": null, "data": [
             {"id":"second", "clientUserMessageId":"two", "input":[
                 {"type":"text","text":"\u{1b}[31mFollow up.\u{1b}[0m"}
             ]}
-        ]}});
-        websocket
-            .send(Message::Text(result.to_string().into()))
-            .await?;
+        ]});
+        if changed {
+            first_page["data"][0]["id"] = "replacement".into();
+        }
+        for (cursor, page) in [
+            (json!("next"), &second_page),
+            (Value::Null, &first_page),
+            (json!("next"), &second_page),
+        ] {
+            let next = websocket.next().await.context("missing queue page")??;
+            let next: Value = serde_json::from_str(next.to_text()?)?;
+            assert_eq!(next["method"], "thread/queue/list");
+            assert_eq!(next["params"]["threadId"], THREAD_ID);
+            assert_eq!(next["params"]["limit"], codex_state::MAX_QUEUE_ITEMS);
+            assert_eq!(next["params"]["cursor"], cursor);
+            let reply = json!({"id": next["id"], "result": page});
+            websocket
+                .send(Message::Text(reply.to_string().into()))
+                .await?;
+        }
     }
     if matches!(response, QueueResponse::ResumeRejected) {
         for (method, mut reply) in [
@@ -192,7 +201,8 @@ async fn queue_submits_message_to_remote_app_server() -> Result<()> {
 
 #[tokio::test]
 async fn queue_lists_pending_inputs_in_order() -> Result<()> {
-    let (output, _) = run_remote_queue_command(QueueResponse::List, None).await?;
+    let (output, _) =
+        run_remote_queue_command(QueueResponse::List { changed: false }, None).await?;
     assert!(
         output.status.success(),
         "{}",
@@ -202,6 +212,15 @@ async fn queue_lists_pending_inputs_in_order() -> Result<()> {
         String::from_utf8(output.stdout)?,
         "first\tCheck notes. [Image]\nsecond\tFollow up.\n"
     );
+    Ok(())
+}
+
+#[tokio::test]
+async fn queue_rejects_a_changed_multipage_listing_before_writing() -> Result<()> {
+    let (output, _) = run_remote_queue_command(QueueResponse::List { changed: true }, None).await?;
+    assert!(!output.status.success());
+    assert!(output.stdout.is_empty());
+    assert!(String::from_utf8(output.stderr)?.contains("The queue changed while listing"));
     Ok(())
 }
 
@@ -317,7 +336,7 @@ async fn run_remote_queue_command(
     let remote_first = matches!(response, QueueResponse::MethodNotFound);
     let resume = matches!(response, QueueResponse::ResumeRejected);
     let explicit_id = matches!(response, QueueResponse::SameIdDifferentInput);
-    let list = matches!(response, QueueResponse::List);
+    let list = matches!(response, QueueResponse::List { .. });
     let server_home = codex_home.path().to_path_buf();
     let server = tokio::spawn(async move {
         let (stream, _) = listener.accept().await?;
