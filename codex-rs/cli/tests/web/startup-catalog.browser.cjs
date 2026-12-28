@@ -575,7 +575,7 @@ async function adoptPushedPages(browser, { early, click, press, losePins, change
   }
 }
 
-async function verifyReorderedSelection(browser, principal) {
+async function verifyReorderedSelection(browser, principal, boot) {
   const page = await browser.newPage();
   const rows = ids.map(id => ({ id, name: id, cwd: "/work", source: "cli", updatedAt: 100,
     recencyAt: 100, historyMode: "paginated", status: { type: "idle" } }));
@@ -586,7 +586,7 @@ async function verifyReorderedSelection(browser, principal) {
   try {
     await fixture(ids, ({ method, id, params, peer }) => {
       const reply = result => peer.send(JSON.stringify({ id, result }));
-      if (method === "initialize") reply({ userAgent: "codex/0.181.0", webCatalogBoot: true });
+      if (method === "initialize") reply({ userAgent: "codex/0.181.0", webCatalogBoot: boot });
       else if (method === "thread/list" && params.currentAccountOnly && params.sourceKinds?.includes("interactive")) {
         if (params.cursor) finishPage = () => reply({ ...empty, data: [later] });
         else reply(params.sectionId ? empty : { data: rows, nextCursor: "next", readStates: {} });
@@ -600,13 +600,14 @@ async function verifyReorderedSelection(browser, principal) {
     await page.route("**/app.js", async route => { await held; await route.fallback(); });
     await page.goto(origin + "/#token=fixture", { waitUntil: "commit" });
     const early = page.locator("#session-list[data-boot-rows] .session-row");
-    await expect.poll(() => early.evaluateAll(nodes => nodes.map(node => node.dataset.threadId))).toEqual(ids);
+    if (boot) await expect.poll(() => early.evaluateAll(nodes => nodes.map(node => node.dataset.threadId))).toEqual(ids);
     releaseApp();
     await expect.poll(() => Boolean(finishPage)).toBe(true);
-    for (let i = 0; i < ids.length; i++) await early.nth(i).click({ modifiers: ["Control"] });
+    if (!boot) finishPage();
+    for (const id of ids) await page.locator(`.session-row[data-thread-id="${id}"]`).click({ modifiers: ["Control"] });
     const actions = page.locator("#selection-actions");
     await expect(actions).toHaveAttribute("aria-disabled", "true");
-    finishPage();
+    if (boot) finishPage();
     const checked = page.locator('#session-list:not([data-boot-rows]) .session-row[aria-pressed="true"]');
     const checkedIds = () => checked.evaluateAll(nodes => nodes.map(node => node.dataset.threadId));
     const reordered = [...ids].reverse();
@@ -746,7 +747,8 @@ async function verifyStreamedCatalog(browser) {
   const browser = await (process.argv.includes("--webkit") ? webkit : chromium).launch();
   try {
     await verifyStreamedCatalog(browser);
-    for (const principal of [true, false]) await verifyReorderedSelection(browser, principal);
+    for (const boot of [true, false])
+      for (const principal of [true, false]) await verifyReorderedSelection(browser, principal, boot);
     for (const filtered of [false, true]) await verifyReload(browser, filtered);
     for (const move of [false, true]) await verifyReconnectFocus(browser, move);
     for (const mode of ["delayed selection", "delayed selection account", "delayed click", "delayed enter", "delayed unavailable", "delayed account", "delayed filter", "delayed navigation", "partial space", "partial press", "press handoff", "space handoff", "focus", "read receipts", "malformed receipt", "receipt request", "account", "activate", "combined", "slow module", "unavailable", "legacy", "back before opening", "logout before opening", "long", "fallback"]) await verify(browser, mode);
