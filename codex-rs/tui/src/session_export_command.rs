@@ -5,6 +5,7 @@ use std::num::NonZeroUsize;
 use std::path::Path;
 
 use crate::SavedTranscriptSelection;
+use crate::app::transcript_export::render_saved_transcript_range;
 use crate::app_server_session::AppServerSession;
 use crate::app_server_session::TurnPageQuery;
 use crate::app_server_session::is_history_pagination_unsupported;
@@ -22,6 +23,7 @@ use codex_app_server_protocol::Thread;
 use codex_app_server_protocol::ThreadHistoryMode;
 use codex_app_server_protocol::ThreadItem;
 use codex_app_server_protocol::ThreadItemEntry;
+use codex_app_server_protocol::ThreadItemPayload;
 use codex_app_server_protocol::ThreadItemsListPage;
 use codex_app_server_protocol::ThreadStatus;
 use codex_app_server_protocol::ThreadTurnsListPage;
@@ -94,7 +96,6 @@ pub(super) async fn export_session(
 ) -> Result<String> {
     let metadata = read_saved_session(app_server, codex_home, target).await?;
     let id = ThreadId::from_string(&metadata.id).wrap_err("invalid saved session ID")?;
-    let show_raw = show_raw_reasoning(app_server, &metadata).await?;
     let turns = saved_turns(app_server, id, &metadata, selection).await?;
     ensure!(
         turns
@@ -102,11 +103,22 @@ pub(super) async fn export_session(
             .all(|turn| turn.items_view == TurnItemsView::Full),
         "The server returned incomplete saved turn contents."
     );
-    crate::render_saved_transcript_selection(id, metadata.cwd.as_path(), turns, show_raw, selection)
+    let range = selection.range(&turns).map_err(|message| eyre!(message))?;
+    let show_raw = show_raw_reasoning(app_server, &metadata, &turns[range.clone()]).await?;
+    render_saved_transcript_range(id, metadata.cwd.as_path(), turns, show_raw, range)
         .map_err(|message| eyre!(message))
 }
 
-async fn show_raw_reasoning(app_server: &mut AppServerSession, metadata: &Thread) -> Result<bool> {
+async fn show_raw_reasoning(
+    app_server: &mut AppServerSession,
+    metadata: &Thread,
+    turns: &[Turn],
+) -> Result<bool> {
+    if !turns.iter().flat_map(|turn| &turn.items).any(|item| {
+        matches!(&item.payload, ThreadItemPayload::Reasoning { content, .. } if !content.is_empty())
+    }) {
+        return Ok(false);
+    }
     let config: DisplayConfig = app_server
         .request_handle()
         .request_typed(ClientRequest::ConfigRead {
