@@ -691,9 +691,13 @@ async function openSavedSideInTab(browser) {
       () => page.locator("#recent-side-chats button").filter({ hasText: "Existing side" }).locator("bdi").click({ button: "middle" }),
       () => page.locator(`.catalog-side-chat[data-side-id="${saved}"] bdi`).click({ button: "middle" }),
       openFromChooser,
+      async () => {
+        if (await page.locator("#side-chooser").isHidden()) await chooser(page).click();
+        await page.locator(`#side-chat-list button[data-side-id="${saved}"] .side-chat-title`).click({ button: "middle" });
+      },
     ]) {
       const [tab] = await Promise.all([
-        context.waitForEvent("page"),
+        context.waitForEvent("page", { timeout: 8000 }),
         open(),
       ]);
       await side(tab, saved, "Saved side response");
@@ -1214,7 +1218,10 @@ async function temporary(browser) {
     await temporaryLink.waitFor();
     await p.evaluate(() => { window.open = () => { window.openedTemporaryTab = true; }; });
     await temporaryLink.click({ button: "middle" });
+    await chooser(p).click();
+    await p.locator(`#side-chat-list button[data-side-id="${temp}"]`).click({ button: "middle" });
     assert.equal(await p.evaluate(() => window.openedTemporaryTab), undefined);
+    await p.locator("#close-side-chooser").click();
     assert.equal(await p.getByRole("button", { name: "Copy turn ID" }).count(), 0);
     await p.locator("#find-prompt").click();
     await p.locator("#navigator-search").fill("Temporary note");

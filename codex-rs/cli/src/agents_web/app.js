@@ -2250,11 +2250,14 @@ function sideMatches(chat, term) {
     chat.id.toLowerCase().includes(term);
 }
 function currentSideChoice(id) {
-  if (sideChooserFor !== state.mainId || sideFilterOwner !== state.catalogAccount ||
+  if (!sideChooserFor || sideChooserFor !== state.mainId || sideFilterOwner !== state.catalogAccount ||
       state.connection !== "connected") return;
   const chat = state.sideChats.find((item) => item.id === id);
   const term = sideFilter.hidden ? "" : sideFilterText().trim().toLocaleLowerCase();
   if (chat && sideMatches(chat, term)) return chat;
+}
+function currentSavedSideChoice(id) {
+  return state.sideStorage === "attached" && id !== state.temporarySideId && currentSideChoice(id);
 }
 function openRecentSideOnMiddleClick(button, parent, side, current) {
   button.onauxclick = (event) => {
@@ -2441,6 +2444,12 @@ function renderSideNavigation(checkAvailability = true) {
         pick.append(el("small", "side-chat-active", " Active"));
         li.append(pick);
         if (state.sideStorage === "attached" && chat.id !== state.temporarySideId) {
+          pick.onauxclick = event => {
+            if (event.button !== 1 || event.defaultPrevented || pick.disabled || !pick.isConnected ||
+                !currentSavedSideChoice(chat.id)) return;
+            event.preventDefault();
+            openPrivateTab(linkedWindowUrl({ main: state.mainId, side: chat.id }));
+          };
           const more = el("button", "side-more");
           more.type = "button";
           more.append(icon("options"));
@@ -5501,7 +5510,7 @@ const sideRowMenu = installRowMenu($("side-chat-list"), {
   fallbackFocus: $("side-conversations"),
   icon,
   actionsFor(id) {
-    if (state.sideStorage !== "attached" || id === state.temporarySideId || !currentSideChoice(id)) return [];
+    if (!currentSavedSideChoice(id)) return [];
     return canArchiveSide()
       ? [
           copyLinkAction,
@@ -5511,8 +5520,8 @@ const sideRowMenu = installRowMenu($("side-chat-list"), {
       : [copyLinkAction, openTabAction];
   },
   run(id, key) {
-    const chat = currentSideChoice(id);
-    if (!chat || state.sideStorage !== "attached" || id === state.temporarySideId) return;
+    const chat = currentSavedSideChoice(id);
+    if (!chat) return;
     if (key === "copy-link") void copySessionLink(state.mainId, id);
     else if (key === "open-tab") openPrivateTab(linkedWindowUrl({ main: state.mainId, side: id }));
     else if (key === "archive" && canArchiveSide())
