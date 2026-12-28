@@ -541,8 +541,11 @@ const client = createAgentClient({
     preferenceEditor?.reconnected();
     void restorePendingPreferences();
   },
-  // Recheck the time zone on a poll even when the tab never loses focus.
-  onCatalogRefresh: stopCalendarTimer,
+  onCatalogRefresh() {
+    disconnectedCatalogRows = undefined;
+    // Recheck the time zone on a poll even when the tab never loses focus.
+    stopCalendarTimer();
+  },
   onCatalogSnippetChange(id, before, after) {
     if (before !== catalogThreads && before !== snippetRows) return;
     if (before === catalogThreads) changedSnippets.clear();
@@ -572,8 +575,6 @@ const client = createAgentClient({
     else requestAnimationFrame(() => setTimeout(read, 0));
   },
   onChange(next) {
-    if (next.connection === "connected" && next.catalogStatus === "ready")
-      disconnectedCatalogRows = undefined;
     if (activeSearchSources && !activeSearchSources.current(next)) activeSearchSources.dismiss();
     if (activeRecordedImage && !activeRecordedImage.current(next, activeRecordedImage.opener)) closeRecordedImage(false);
     if (accountResetting) return;
