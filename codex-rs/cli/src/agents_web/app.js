@@ -6767,7 +6767,7 @@ const previewViewport = new IntersectionObserver((entries) => {
     if (isIntersecting) visiblePreviewIds.add(id);
     else visiblePreviewIds.delete(id);
   }
-  client.loadVisiblePreviews($("catalog").scrollTop > 0);
+  client.loadVisiblePreviews();
 }, { root: $("catalog") });
 customElements.define("session-face", class extends HTMLElement {
   connectedCallback() { previewViewport.observe(this); }

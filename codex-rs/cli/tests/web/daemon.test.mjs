@@ -6364,9 +6364,9 @@ test("open child previews share workers with visible rows and revalidate after a
   assert(!reads.some(id => children.some(row => id === row.id)));
 });
 
-test("scrolling admits extra preview reads only for the newly visible catalog rows", async (t) => {
+test("extra preview reads serve the initial and scrolled viewport only", async (t) => {
   const rows = Array.from({ length: 18 }, (_, i) => projectRow(i + 1, 100 - i));
-  const visible = new Set(rows.slice(0, 6).map(r => r.id)), held = [];
+  const visible = new Set(rows.slice(0, 8).map(r => r.id)), held = [];
   const { client } = await fixture(t, (peer, q) => {
     if (q.method === "initialize") peer.respond(q, { webCatalogItemPage: true });
     else if (q.method === "thread/list") peer.respond(q, page(q.params.sourceKinds.length || q.params.sectionId ? [] : rows));
@@ -6376,15 +6376,15 @@ test("scrolling admits extra preview reads only for the newly visible catalog ro
     } else return;
     return true;
   }, { visiblePreviewIds: visible });
-  await until(() => held.length === 3);
-  assert.deepEqual(held.map(q => q.id), rows.slice(0, 3).map(row => row.id));
+  await until(() => held.length === 6);
+  assert.deepEqual(held.map(q => q.id), rows.slice(0, 6).map(row => row.id));
   visible.clear();
   for (const row of rows.slice(8, 14)) visible.add(row.id);
-  client.loadVisiblePreviews(true);
-  assert.deepEqual(held.map(q => q.id), [...rows.slice(0, 3), ...rows.slice(8, 11)].map(row => row.id));
+  client.loadVisiblePreviews();
+  assert.equal(held.length, 6);
   for (const q of held.splice(0)) q.finish();
-  await until(() => held.length === 3);
-  assert.deepEqual(held.map(q => q.id), rows.slice(11, 14).map(row => row.id));
+  await until(() => held.length === 6);
+  assert.deepEqual(held.map(q => q.id), rows.slice(8, 14).map(row => row.id));
   for (const q of held.splice(0)) q.finish();
   await setImmediate();
   assert.deepEqual(held, []);

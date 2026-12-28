@@ -2886,7 +2886,6 @@ export function createAgentClient({
   const previewChildren = new Map();
   const pendingChildPreviews = new Set();
   let visiblePreviewFamily, childPreviewParent, preferChildPreview = true;
-  let scrolledPreviews = false;
   let scanAllPreviews = false, backgroundPreviews = false;
   let preferredPreviewIds,
     focusedPreviewId,
@@ -3950,7 +3949,7 @@ export function createAgentClient({
     previewChildren.clear();
     visiblePreviewFamily = undefined;
     pendingChildPreviews.clear();
-    scanAllPreviews = backgroundPreviews = scrolledPreviews = false;
+    scanAllPreviews = backgroundPreviews = false;
     preferredPreviewIds = focusedPreviewId = null;
     preferFilteredPreview = true;
     for (const job of previewJobs.values()) job.stale = true;
@@ -4211,7 +4210,7 @@ export function createAgentClient({
 
   function loadPreviews() {
     // A scan waiting on its next page keeps its cursor without occupying a worker.
-    const visibleBurst = catalogItemPageSupported && scrolledPreviews && visiblePreviewIds?.size;
+    const visibleBurst = catalogItemPageSupported && visiblePreviewIds?.size;
     while (previewJobs.size - previewContinuations.length < (visibleBurst ? MAX_PREVIEW_SCANS : PREVIEW_WORKERS)) {
       const visibleOnly = previewJobs.size - previewContinuations.length >= PREVIEW_WORKERS;
       let row, first, child;
@@ -13875,8 +13874,7 @@ export function createAgentClient({
     get catalogPageLimit() {
       return usesFilterPage() ? filterPage.limit : visible;
     },
-    loadVisiblePreviews(scrolled = false) {
-      scrolledPreviews = scrolled;
+    loadVisiblePreviews() {
       visiblePreviewFamily = undefined;
       loadPreviews();
     },
