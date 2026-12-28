@@ -393,14 +393,24 @@ export function recalledPluginPrompt(content, separator = "") {
       offset += part.text.length + separator.length;
       continue;
     }
+    const needed = new Set();
+    for (const el of part.text_elements) {
+      const range = el?.byteRange || el?.byte_range;
+      needed.add(range?.start);
+      needed.add(range?.end);
+    }
     const points = new Map([[0, 0]]);
     let index = 0,
       byte = 0;
+    needed.delete(0);
     for (const ch of part.text) {
       const cp = ch.codePointAt(0);
       byte += cp <= 0x7f ? 1 : cp <= 0x7ff ? 2 : cp <= 0xffff ? 3 : 4;
       index += ch.length;
-      points.set(byte, index);
+      if (needed.delete(byte)) {
+        points.set(byte, index);
+        if (!needed.size) break;
+      }
     }
     for (const el of part.text_elements || []) {
       const range = el?.byteRange || el?.byte_range;
