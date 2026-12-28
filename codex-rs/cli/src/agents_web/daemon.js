@@ -1923,8 +1923,11 @@ export function createAgentClient({
     if (!readState?.firstUnread) unreadRows.delete(id);
     else if (unreadRows.has(id))
       unreadRows.set(id, { ...unreadRows.get(id), readState });
-    if (listing)
-      listing.patches.set(id, { ...listing.patches.get(id), readState });
+    if (bootCatalog || listing) {
+      // A startup page can predate a receipt even before the first refresh starts.
+      const patches = (listing ?? bootCatalog).patches;
+      patches.set(id, { ...patches.get(id), readState });
+    }
     updateRow(id, { readState });
     if (state.selectedId === id) {
       receiptVersion++;
@@ -3015,8 +3018,8 @@ export function createAgentClient({
   let bootCatalog;
   function request(method, params, applyResult, signal, adoptId) {
     if (bootCatalog && !applyResult && !signal && adoptId === undefined) {
-      const match = bootCatalog.findIndex(q => q.method === method && sameCatalogData(q.params, params));
-      if (match !== -1) return bootCatalog.splice(match, 1)[0].promise;
+      const match = bootCatalog.pages.findIndex(q => q.method === method && sameCatalogData(q.params, params));
+      if (match !== -1) return bootCatalog.pages.splice(match, 1)[0].promise;
     }
     if (!signal && method === "thread/list" && params?.sectionId)
       signal = AbortSignal.timeout(READ_TIMEOUT_MS);
@@ -7365,7 +7368,7 @@ export function createAgentClient({
     const batch = {
       filterPage,
       recentOnly,
-      patches: new Map(),
+      patches: bootCatalog?.patches ?? new Map(),
       created: new Map(),
       archived: new Set(),
       previous: state.threads,
@@ -12828,10 +12831,13 @@ export function createAgentClient({
         bootResume.location = { turnId: adopted.locating, promise };
       }
     }
-    const adoptCatalog = pages => pages?.map(q => {
-      const promise = request(q.method, null, undefined, AbortSignal.timeout(READ_TIMEOUT_MS), q.id);
-      promise.catch(() => {});
-      return { ...q, promise };
+    const adoptCatalog = pages => pages && ({
+      patches: new Map(),
+      pages: pages.map(q => {
+        const promise = request(q.method, null, undefined, AbortSignal.timeout(READ_TIMEOUT_MS), q.id);
+        promise.catch(() => {});
+        return { ...q, promise };
+      }),
     });
     bootCatalog = adoptCatalog(adopted?.catalog);
     bootOpening = null;

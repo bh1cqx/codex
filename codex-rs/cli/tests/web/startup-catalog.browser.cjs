@@ -10,6 +10,9 @@ const longPrompt = "x".repeat(238) + "e\u0301" + "🧶".repeat(200_000);
 async function verify(browser, mode) {
   const accountChange = mode === "account";
   const touch = mode === "touch handoff";
+  const receipts = mode === "read receipts";
+  const unread = { revision: "unread", firstUnread: { type: "threadStart" } };
+  const read = { revision: "read", firstUnread: null };
   const page = await browser.newPage(touch ? { hasTouch: true, isMobile: true, viewport: { width: 415, height: 760 } } : {});
   let releaseApp, gotReads, peer, generation = 0, initialized = 0, opening, finishSnippet;
   const checkExcerpt = mode === "long" || mode === "failed excerpt";
@@ -83,7 +86,9 @@ async function verify(browser, mode) {
           ...(mode === "failed excerpt" && !n && { preview: "Saved first message" }),
           ...(pinned && { section: { id: section } }) });
         const data = key === "pins" ? generation ? [] : [row(1, true)] : [row(0)];
-        result = { ...empty, data, readStates: {} };
+        if (receipts && id === "web-boot-catalog-0")
+          peer.send(JSON.stringify({ method: "thread/readState/changed", params: { threadId: ids[1], readState: unread } }));
+        result = { ...empty, data, readStates: receipts ? { [ids[0]]: unread, [ids[1]]: read } : {} };
       } else if (method === "thread/loaded/list") result = empty;
       else if (method === "web/scheduledWakes") result = { wakes: {} };
       else return false;
@@ -99,6 +104,10 @@ async function verify(browser, mode) {
     await expect.poll(() => early.evaluateAll(nodes => nodes.map(n => n.dataset.threadId))).toEqual([ids[1], ids[0]]);
     const firstButton = early.first();
     assert.equal(await firstButton.locator(".row-title").innerText(), "Pinned");
+    if (receipts) {
+      await firstButton.focus();
+      peer.send(JSON.stringify({ method: "thread/readState/changed", params: { threadId: ids[0], readState: read } }));
+    }
     const titlePoints = mode === "focus" && await early.evaluateAll(nodes => nodes.map(node => {
       const rect = node.querySelector(".row-title > bdi").getBoundingClientRect();
       const x = rect.left + rect.width / 2, y = rect.top + rect.height / 2;
@@ -230,6 +239,14 @@ async function verify(browser, mode) {
     assert.deepEqual(await rows.evaluateAll(nodes => nodes.map(n => n.dataset.threadId)),
       accountChange ? [ids[0]] : [ids[1], ids[0]]);
     assert.equal(fresh.size, accountChange ? 4 : 0);
+    if (receipts) {
+      await expect(rows.first()).toBeFocused();
+      await expect(rows.first().locator(".unread-dot")).toHaveCount(1);
+      await expect(rows.last().locator(".unread-dot")).toHaveCount(0);
+      await page.locator('[data-filter="unread"]').click();
+      await expect(rows).toHaveCount(1);
+      await expect(rows.first()).toHaveAttribute("data-thread-id", ids[1]);
+    }
     if (mode === "long") {
       assert.equal(await rows.last().locator(".row-title > bdi").innerText(), "x".repeat(238) + "…");
       assert(await page.evaluate(() => window.reservedOpeningExcerpt));
@@ -512,7 +529,7 @@ async function verifyStreamedCatalog(browser) {
   try {
     await verifyStreamedCatalog(browser);
     for (const move of [false, true]) await verifyReconnectFocus(browser, move);
-    for (const mode of ["press handoff", "space handoff", "focus", "account", "activate", "combined", "slow module", "unavailable", "legacy", "back before opening", "logout before opening", "long", "fallback"]) await verify(browser, mode);
+    for (const mode of ["press handoff", "space handoff", "focus", "read receipts", "account", "activate", "combined", "slow module", "unavailable", "legacy", "back before opening", "logout before opening", "long", "fallback"]) await verify(browser, mode);
     if (browser.browserType().name() === "chromium") await verify(browser, "touch handoff");
     await verify(browser, "failed excerpt");
     for (const early of [true, false]) {

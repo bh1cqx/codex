@@ -46,7 +46,8 @@ const ccxBoot = (() => {
       return threadId === direct && sameVisit() ? linkedTurn : null;
     },
     catalogNotice(method) {
-      return method.startsWith("account/") || method.startsWith("thread/") || method.startsWith("turn/");
+      return method.startsWith("account/") ||
+        (method.startsWith("thread/") && method !== "thread/readState/changed") || method.startsWith("turn/");
     },
     params: {
       clientInfo: { name: "codex_agents_web", version: "1" },
