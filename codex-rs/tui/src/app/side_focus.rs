@@ -108,11 +108,13 @@ impl App {
             retry: matches!(pane.discovery, Discovery::Failed(_)),
         });
         let codex_home = self.config.codex_home.clone();
+        // Native scrollback identifies each side chat by its position in the cycle.
+        let include_labels = !self.scrollback_side_chats_enabled();
         let mut view = server.request_view();
         let tx = self.app_event_tx.clone();
         tokio::spawn(async move {
             let result = view
-                .list_saved_side_chats(parent, codex_home.as_path())
+                .list_saved_side_chats(parent, codex_home.as_path(), include_labels)
                 .await
                 .map(crate::app_event::SavedSideChatData::Choices)
                 .map_err(|err| err.to_string());

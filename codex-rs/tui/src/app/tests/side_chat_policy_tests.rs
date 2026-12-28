@@ -337,13 +337,27 @@ async fn saved_side_chat_title_uses_only_its_first_direct_input() -> Result<()> 
         })
         .await??;
         let saved = server
-            .list_saved_side_chats(parent, app.config.codex_home.as_path())
+            .list_saved_side_chats(
+                parent,
+                app.config.codex_home.as_path(),
+                /*include_labels*/ true,
+            )
             .await?;
         let [child] = saved.as_slice() else {
             panic!("expected one saved side chat")
         };
         assert!(!server.side_chat_fork_names.contains_key(&child.id));
         labels.push(side_chat_label(child).unwrap().to_owned());
+        let scrollback = server
+            .list_saved_side_chats(
+                parent,
+                app.config.codex_home.as_path(),
+                /*include_labels*/ false,
+            )
+            .await?;
+        assert_eq!(scrollback.len(), 1);
+        assert_eq!(scrollback[0].id, child.id);
+        assert!(side_chat_label(&scrollback[0]).is_none());
         let parent = server.thread_read(parent, /*include_turns*/ false).await?;
         assert_eq!(parent.name.as_deref(), Some("Release plan"));
         server.shutdown().await?;

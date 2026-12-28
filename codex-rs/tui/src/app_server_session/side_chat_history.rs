@@ -234,6 +234,7 @@ impl AppServerSession {
         &mut self,
         parent: ThreadId,
         codex_home: &Path,
+        include_labels: bool,
     ) -> Result<Vec<SideChat>> {
         let Some(query) = self.attached_side_chat_query(parent).await? else {
             return Ok(Vec::new());
@@ -242,7 +243,7 @@ impl AppServerSession {
         let threads = self.list_attached_threads(query).await?;
         let named_ids = threads
             .iter()
-            .filter(|thread| thread.name.is_some())
+            .filter(|thread| include_labels && thread.name.is_some())
             .filter_map(|thread| ThreadId::from_string(&thread.id).ok())
             .collect();
         let indexed_names = codex_rollout::find_thread_name_entries_by_ids(codex_home, &named_ids)
@@ -263,6 +264,10 @@ impl AppServerSession {
                     continue;
                 }
             };
+            if !include_labels {
+                chats.push(id.into());
+                continue;
+            }
             // Older servers write the inherited name during fork, before the TUI installs the
             // side-chat boundary. A later name write is an explicit rename, even to the same text.
             let name = thread.name.filter(|name| {
