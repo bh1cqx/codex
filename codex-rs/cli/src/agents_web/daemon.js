@@ -9317,6 +9317,8 @@ export function createAgentClient({
             return;
           }
           if (writerProbe && !writerProbe.refresh) {
+            // The daemon can reject a resume before checking the writer lease.
+            if (error.code === -32001) return;
             if (busyWriter) {
               watchWriter(id);
               return;
