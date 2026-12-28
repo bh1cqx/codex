@@ -874,7 +874,6 @@ prune_standalone_releases() (
   [ "$selected" = "$releases/${selected##*/}" ] &&
     [ "$history" = "$(printf '%s\n%s\n%s' "${selected##*/}" "$previous" "$identity")" ] ||
     return 1
-  record_standalone_releases_in_use || return 1
   restore_candidate=""
   # A stopped install must not strand a late-starting release in retirement.
   trap 'if [ -n "$restore_candidate" ] && [ -d "$retired/release" ] &&
@@ -887,7 +886,6 @@ prune_standalone_releases() (
     revision=""
     [ -d "$candidate" ] && [ ! -L "$candidate" ] &&
       [ "$candidate" != "$selected" ] && [ "${candidate##*/}" != "$previous" ] || continue
-    release_is_unused "$candidate" || continue
     [ -f "$candidate/codex-package.json" ] && [ ! -L "$candidate/codex-package.json" ] || continue
     metadata="$(parse_release_metadata < "$candidate/codex-package.json")" || continue
     version="$(printf '%s\n' "$metadata" | awk -F '\t' '$1 == "version" {print $2}')"
@@ -910,6 +908,9 @@ prune_standalone_releases() (
       aarch64-apple-darwin | x86_64-apple-darwin | aarch64-unknown-linux-musl | x86_64-unknown-linux-musl | aarch64-unknown-linux-gnu | x86_64-unknown-linux-gnu) ;;
       *) continue ;;
     esac
+
+    [ -f "$tmp_dir/in-use" ] || record_standalone_releases_in_use || return 1
+    release_is_unused "$candidate" || continue
 
     # Reject symlinks (except the installer's own alias), special files and
     # mounts before rm -r. find -xdev alone would not protect nested mounts.

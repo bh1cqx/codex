@@ -424,6 +424,28 @@ class InstallShTest(unittest.TestCase):
             self.assertEqual(guarded.returncode, 0, guarded.stderr)
             self.assertTrue(managed.exists())
 
+    def test_single_release_does_not_inspect_running_processes(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            archive, checksum, metadata = create_package_release(root)
+            script = INSTALL_SCRIPT.read_text().replace(
+                "record_standalone_releases_in_use() {",
+                'record_standalone_releases_in_use() {\n  : > "$HOME/inspected"',
+            )
+            installer = root / "install.sh"
+            write_executable(installer, script)
+            result, _ = run_installer_in(
+                root,
+                VERSION,
+                installer_path=installer,
+                metadata_json=metadata,
+                archive_path=archive,
+                checksum_path=checksum,
+                force_macos=True,
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertFalse((root / "home/inspected").exists())
+
     def test_macos_release_inspection_preserves_lsof_matches(self) -> None:
         # Exercise the macOS branch on every platform, including lsof's absolute path.
         function = (
