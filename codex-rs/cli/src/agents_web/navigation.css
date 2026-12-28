@@ -820,6 +820,9 @@
 #session-list .opening-excerpt {
   visibility: hidden;
 }
+#session-list[data-boot-rows] :is(.row-pin, .row-more) {
+  display: none;
+}
 .opening-excerpt .user b::before { content: "You"; }
 .opening-excerpt .agent b::before { content: "Codex"; }
 .opening-excerpt .user bdi::before { content: attr(data-excerpt); }

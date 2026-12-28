@@ -6740,11 +6740,20 @@ customElements.define("session-face", class extends HTMLElement {
   }
 });
 function sessionRow(thread, branchName, displayStatus, lastTurnFailed) {
-  const li = $("catalog-session-row").content.firstElementChild.cloneNode(true);
+  const opening = ccxBoot.openingCatalogRows?.get(thread.id);
+  const li = opening ?? $("catalog-session-row").content.firstElementChild.cloneNode(true);
   li.id = `session-entry-${thread.id}`;
   li.toggleAttribute("data-pinned", Boolean(thread.isPinned));
   if (thread.isPinned) li.dataset.pinScope = client.pinTarget(thread.id);
   const row = li.querySelector(".session-row");
+  if (opening) {
+    ccxBoot.openingCatalogRows.set(thread.id, null);
+    row.onkeydown = row.onpointerdown = null;
+    row.setAttribute("aria-haspopup", "menu");
+    row.setAttribute("aria-controls", "row-menu");
+    row.setAttribute("aria-expanded", "false");
+    row.querySelector(".pill").remove();
+  }
   row.onclick = (event) => {
     const current = currentCatalogResult(row);
     if (!current || !sessionSelection.activate(event, thread.id, current))

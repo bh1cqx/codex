@@ -105,6 +105,7 @@ async function verify(browser, mode) {
     await expect.poll(() => early.evaluateAll(nodes => nodes.map(n => n.dataset.threadId))).toEqual([ids[1], ids[0]]);
     const firstButton = early.first();
     assert.equal(await firstButton.locator(".row-title").innerText(), "Pinned");
+    const openingButton = mode === "focus" && await firstButton.elementHandle();
     if (receipts) {
       await firstButton.focus();
       peer.send(JSON.stringify({ method: "thread/readState/changed", params: { threadId: ids[0], readState: read } }));
@@ -268,6 +269,7 @@ async function verify(browser, mode) {
       await expect(rows.last().locator(".empty-snippet")).toHaveCount(1);
     }
     if (titlePoints) {
+      assert(await rows.first().evaluate((node, opening) => node === opening, openingButton));
       assert.equal(await rows.first().evaluate(n => n === document.activeElement), true);
       assert(await page.evaluate(points => points.every(({ x, y, id }) =>
         document.elementFromPoint(x, y)?.closest(".session-row")?.dataset.threadId === id), titlePoints));

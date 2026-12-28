@@ -278,6 +278,11 @@ const ccxBoot = (() => {
     return head.slice(0, end).trimEnd() + "…";
   }
   let openingCatalogRows;
+  function appendOpeningExcerpt(snippet, excerpt) {
+    snippet.append(document.getElementById("opening-catalog-excerpt").content.cloneNode(true));
+    snippet.querySelector(".user bdi").dataset.excerpt = excerpt;
+    snippet.classList.add("opening-excerpt", "paired-preview");
+  }
   function hideCatalog(restoreFocus = false) {
     if (!restoreFocus) openingCatalogRows = undefined;
     const list = document.getElementById("session-list");
@@ -290,9 +295,19 @@ const ccxBoot = (() => {
     if (focused) document.getElementById("catalog-title").focus({ preventScroll: true });
   }
   function catalogEntry(list, id) {
-    const entry = document.getElementById("opening-catalog-row").content.firstElementChild.cloneNode(true);
+    const entry = document.getElementById("catalog-session-row").content.firstElementChild.cloneNode(true);
     const button = entry.querySelector(".session-row");
+    button.removeAttribute("aria-haspopup");
+    button.removeAttribute("aria-controls");
+    button.removeAttribute("aria-expanded");
     button.dataset.threadId = id;
+    button.querySelector(".row-project bdi").textContent = "\u00a0";
+    button.querySelector(".row-time").textContent = "\u00a0";
+    const status = document.createElement("span");
+    status.className = "pill";
+    status.textContent = "\u00a0";
+    button.append(status);
+    appendOpeningExcerpt(button.querySelector(".snippet"), "");
     button.onkeydown = button.onpointerdown = event => pressRow(event, button);
     button.onclick = () => {
       if (!button.isConnected || button.closest("[data-boot-rows]") !== list) return;
@@ -345,7 +360,7 @@ const ccxBoot = (() => {
         }
       }
       if (!seen.size) return hideCatalog();
-      openingCatalogRows = seen;
+      openingCatalogRows = new Map();
       let next = list.firstElementChild;
       const batch = !next && document.createDocumentFragment();
       function place(key, entry) {
@@ -367,6 +382,7 @@ const ccxBoot = (() => {
         }
         for (const row of rows) {
           const entry = existing.get(row.id) ?? catalogEntry(list, row.id);
+          openingCatalogRows.set(row.id, entry);
           const title = entry.querySelector(".row-title > bdi");
           const preview = typeof row.preview === "string" ? row.preview.trim() : "";
           const label = catalogLabel(row.name || preview || row.agentNickname || "Untitled session");
@@ -560,10 +576,7 @@ const ccxBoot = (() => {
     get openingCatalogRows() { return openingCatalogRows; },
     appendOpeningExcerpt(snippet, thread) {
       if (!openingCatalogRows?.has(thread.id) || typeof thread.preview !== "string" || !thread.preview.trim()) return;
-      const sample = document.getElementById("opening-catalog-row").content.querySelector(".snippet");
-      snippet.append(...Array.from(sample.children, line => line.cloneNode(true)));
-      snippet.querySelector(".user bdi").dataset.excerpt = catalogLabel(thread.preview.trim());
-      snippet.classList.add("opening-excerpt", "paired-preview");
+      appendOpeningExcerpt(snippet, catalogLabel(thread.preview.trim()));
     },
     handleCatalogPress(open) { openCatalogRow = open; },
     handshake, catalogLabel,
