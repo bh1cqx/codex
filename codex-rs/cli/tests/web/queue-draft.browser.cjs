@@ -199,6 +199,31 @@ async function selectThread(p, tid, mobile) {
     .getByText(tid === first ? "Parser" : "Other session", { exact: true })
     .waitFor();
 }
+async function longQueuePreview(browser) {
+  const p = await browser.newPage();
+  try {
+    const host = queueHost(), prefix = "x".repeat(238), firstPart = prefix + "e\u0301" + " more".repeat(2048);
+    const message = item("long", [text(firstPart), text("Original ending")]);
+    host.rows.get(first).push(message);
+    await fixture([first, second], host.handle)(p);
+    await p.goto(`${origin}/?thread=${first}#token=test`);
+    await showQueue(p);
+    const preview = p.locator("#queued-list .queue-preview");
+    const expected = prefix + "…";
+    await p.waitForFunction(value => document.querySelector(".queue-preview")?.textContent === value, expected);
+    assert.equal(await preview.getAttribute("title"), expected);
+    assert.equal(await preview.getAttribute("aria-label"), "Read queued message: " + expected);
+    await preview.click();
+    const reader = p.getByRole("dialog", {name: "Queued message", exact: true});
+    assert.equal(await reader.locator(".plain").first().textContent(), firstPart);
+    message.input[1].text = "Revised ending"; host.changed(first);
+    await reader.getByText("Revised ending", {exact: true}).waitFor();
+    await reader.getByRole("button", {name: "Close", exact: true}).click();
+    await p.locator("#queued-list .queue-edit").click();
+    const fields = p.getByRole("dialog", {name: "Edit queued message"}).locator("textarea");
+    assert.equal(await fields.last().inputValue(), "Revised ending");
+  } finally { await p.close(); }
+}
 async function run(browser, mobile) {
   const ctx = await browser.newContext({
     viewport: { width: mobile ? 320 : 1280, height: 760 },
@@ -702,6 +727,7 @@ async function queueDuringRestart(browser) {
         executablePath: process.env.CHROMIUM_EXECUTABLE_PATH,
       });
   try {
+    await longQueuePreview(browser);
     await queueDuringRestart(browser);
     for (const mobile of [false, true]) await run(browser, mobile);
   } finally {
