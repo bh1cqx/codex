@@ -13,16 +13,22 @@ use crate::app_server_session::HISTORY_ITEM_PAGE_LIMIT;
 use crate::app_server_session::HISTORY_ITEM_SCAN_LIMIT;
 use crate::app_server_session::HistoryHydrationScope;
 use crate::app_server_session::ThreadParamsMode;
+use crate::app_server_session::thread_items_page_params;
 use crate::git_action_directives::parse_assistant_markdown;
 use crate::inline_visualization::InlineVisualizationContext;
 use crate::legacy_core::config::Config;
+use codex_app_server_protocol::ClientRequest;
 use codex_app_server_protocol::ThreadHistoryMode;
+use codex_app_server_protocol::ThreadItem;
+use codex_app_server_protocol::ThreadItemEntry;
 use codex_app_server_protocol::ThreadItemPayload;
+use codex_app_server_protocol::ThreadItemsListPage;
 use codex_protocol::ThreadId;
 use codex_protocol::protocol::EventMsg;
 use codex_rollout::ReverseJsonlScanner;
 use codex_rollout::RolloutItem;
 use codex_rollout::ScanOutcome;
+use serde_json::Value;
 
 const MAX_TRANSCRIPT_PREVIEW_LINES: usize = 6;
 const TRANSCRIPT_PREVIEW_ITEMS_PAGE_SIZE: u32 = 6;
@@ -94,6 +100,7 @@ pub(crate) async fn load_transcript_preview(
         }
         ThreadHistoryMode::Paginated => {
             let cwd = thread.cwd.as_path();
+            let compact_media = crate::session_export_command::same_history_build(app_server);
             let mut cursor = None;
             let mut seen_cursors = HashSet::new();
             let mut scanned_items = 0_usize;
@@ -108,17 +115,29 @@ pub(crate) async fn load_transcript_preview(
                 if page_size == 0 {
                     break;
                 }
+                let mut params =
+                    thread_items_page_params(thread_id, /*turn_id*/ None, cursor, page_size);
+                params.defer_images = compact_media;
+                params.omit_audio_data = compact_media;
                 let page = app_server
-                    .thread_items_page(thread_id, /*turn_id*/ None, cursor.clone(), page_size)
+                    .request_handle()
+                    .request_typed::<ThreadItemsListPage<Vec<ThreadItemEntry<Value>>>>(
+                        ClientRequest::ThreadItemsList {
+                            request_id: app_server.next_request_id(),
+                            params,
+                        },
+                    )
                     .await
                     .map_err(std::io::Error::other)?;
                 scanned_items = scanned_items.saturating_add(page.data.len());
+                let items = page
+                    .data
+                    .into_iter()
+                    .map(|entry| preview_item(entry, compact_media))
+                    .collect::<std::io::Result<Vec<_>>>()?;
                 append_transcript_preview_lines(
                     &mut lines,
-                    page.data
-                        .iter()
-                        .take(remaining_items)
-                        .map(|entry| &entry.item.payload),
+                    items.iter().take(remaining_items).map(|item| &item.payload),
                     cwd,
                     inline_visualization_context.as_ref(),
                 );
@@ -140,6 +159,15 @@ pub(crate) async fn load_transcript_preview(
 
     lines.reverse();
     Ok(lines)
+}
+
+fn preview_item(entry: ThreadItemEntry<Value>, compact_media: bool) -> std::io::Result<ThreadItem> {
+    let mut item = entry.item;
+    if compact_media {
+        crate::project_saved_export_media(&entry.turn_id, &mut item)
+            .map_err(std::io::Error::other)?;
+    }
+    Ok(serde_json::from_value(item)?)
 }
 
 /// Scans a bounded legacy rollout tail, falling back when its history cannot be proven complete.
