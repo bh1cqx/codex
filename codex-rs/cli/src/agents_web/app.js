@@ -19729,10 +19729,12 @@ function installReconnectInputs() {
   };
   $("reconnect-later").onclick = () => dialog.close();
   dialog.addEventListener("close", () => {
-    if (held) {
+    if (held && !dialog.open) {
       discarded = null;
       placeReview();
-      review.focus({ preventScroll: true });
+      // A queued close can arrive after the user has focused another input.
+      if (document.activeElement === document.body || dialog.contains(document.activeElement))
+        review.focus({ preventScroll: true });
     }
   });
   document.addEventListener(

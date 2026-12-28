@@ -204,8 +204,21 @@ async function clearHeldInputs(browser) {
     socket.close({ code: 1001, reason: "Updating" });
     await page.locator("#connection[data-state=disconnected]").waitFor({ state: "attached" });
     assert.equal(await mayReload(), false);
+    await page.locator("#reconnect-later").evaluate(button => {
+      const dialog = button.closest("dialog");
+      window.focusAfterClose = new Promise(resolve => {
+        dialog.addEventListener("close", () => resolve(document.activeElement?.id), { once: true });
+      });
+      button.addEventListener("click", () => {
+        const input = document.getElementById("message");
+        input.focus();
+        input.select();
+      }, { once: true });
+    });
     await page.locator("#reconnect-later").click();
-    await message.fill("");
+    assert.equal(await page.evaluate(() => window.focusAfterClose), "message");
+    await page.keyboard.press("Backspace");
+    assert.equal(await message.inputValue(), "");
     assert.equal(await page.evaluate(() => window.retries), 0);
     await page.locator("#reconnect-review").click();
     assert.deepEqual(await page.locator("#reconnect-items strong").allTextContents(), ["cart.png"]);
