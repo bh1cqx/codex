@@ -4,6 +4,7 @@ use std::sync::atomic::Ordering;
 use codex_app_server_protocol::ThreadHistoryChangeSet;
 use codex_app_server_protocol::ThreadItemOutputDeferral;
 use codex_app_server_protocol::ThreadItemPayload;
+use codex_app_server_protocol::ThreadLatestReplyResponse;
 use codex_app_server_protocol::TurnItemsView;
 use codex_app_server_protocol::TurnStatus;
 use codex_protocol::ThreadId;
@@ -629,13 +630,20 @@ ON CONFLICT(thread_id, turn_id, item_id) DO UPDATE SET
         .map_err(thread_history_error)?;
 
         if let Some(preview) = preview {
+            let opening_reply = match &item.payload {
+                ThreadItemPayload::AgentMessage { text, .. } => {
+                    ThreadLatestReplyResponse::truncated_excerpt(text)
+                }
+                _ => None,
+            };
             sqlx::query(
-                "INSERT INTO thread_message_previews (thread_id, turn_id, item_id, preview_json) VALUES (?, ?, ?, ?)",
+                "INSERT INTO thread_message_previews (thread_id, turn_id, item_id, preview_json, opening_reply) VALUES (?, ?, ?, ?, ?)",
             )
             .bind(thread_id)
             .bind(&change.turn_id)
             .bind(&item_id)
             .bind(preview)
+            .bind(opening_reply)
             .execute(&mut **transaction)
             .await
             .map_err(thread_history_error)?;

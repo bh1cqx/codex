@@ -76,12 +76,16 @@ pub struct ThreadLatestReplyResponse {
 }
 
 impl ThreadLatestReplyResponse {
-    pub fn excerpt(mut text: String) -> String {
-        if let Some((end, _)) = text.char_indices().nth(4096) {
-            text.truncate(end);
-            text.push('…');
+    pub fn excerpt(text: String) -> String {
+        Self::truncated_excerpt(&text).unwrap_or(text)
+    }
+
+    pub fn truncated_excerpt(text: &str) -> Option<String> {
+        if text.len() <= 4096 {
+            return None;
         }
-        text
+        let (end, _) = text.char_indices().nth(4096)?;
+        Some(format!("{}…", &text[..end]))
     }
 }
 

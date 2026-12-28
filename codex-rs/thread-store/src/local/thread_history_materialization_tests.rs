@@ -942,7 +942,8 @@ async fn stored_message_previews_follow_writes_and_preserve_full_reads()
 -> Result<(), Box<dyn std::error::Error>> {
     let home = TempDir::new()?;
     let (store, thread_id) = readable_projection_store(home.path()).await;
-    let text = format!("a\0{}", "🧵".repeat(2200));
+    let text = format!("a\0{}", "🧵".repeat(4600));
+    let excerpt = codex_app_server_protocol::ThreadLatestReplyResponse::excerpt(text.clone());
     let mut item = agent_message("answer", MessagePhase::FinalAnswer);
     let TurnItem::AgentMessage(message) = &mut item else {
         unreachable!()
@@ -989,6 +990,10 @@ async fn stored_message_previews_follow_writes_and_preserve_full_reads()
         (text.chars().take(257).collect(), true)
     );
     assert_eq!(read(&store, thread_id, false).await, (text.clone(), false));
+    assert_eq!(
+        store.latest_reply_excerpt(thread_id).await?,
+        Some(excerpt.clone())
+    );
     let child = ThreadId::default();
     let history = prepare_paginated_fork(&store, thread_id, ForkBoundary::Latest)
         .await
@@ -1001,9 +1006,19 @@ async fn stored_message_previews_follow_writes_and_preserve_full_reads()
         read(&store, child, true).await,
         (text.chars().take(257).collect(), true)
     );
+    assert_eq!(
+        store.latest_reply_excerpt(child).await?,
+        Some(excerpt.clone())
+    );
     let pool = store.thread_history_db().await?;
     let exists = "SELECT COUNT(*) FROM thread_message_previews WHERE thread_id=?";
     let mut copied = pool.begin().await?;
+    let cached: String =
+        sqlx::query_scalar("SELECT opening_reply FROM thread_message_previews WHERE thread_id=?")
+            .bind(thread_id.to_string())
+            .fetch_one(&mut *copied)
+            .await?;
+    assert_eq!(cached, excerpt);
     sqlx::query("INSERT OR REPLACE INTO thread_items SELECT * FROM thread_items WHERE thread_id=?")
         .bind(thread_id.to_string())
         .execute(&mut *copied)
@@ -1025,6 +1040,10 @@ async fn stored_message_previews_follow_writes_and_preserve_full_reads()
         .await?;
     rollback.rollback().await?;
     assert!(read(&store, thread_id, true).await.1);
+    assert_eq!(
+        store.latest_reply_excerpt(thread_id).await?,
+        Some(excerpt.clone())
+    );
     sqlx::query(update)
         .bind("older writer")
         .bind(thread_id.to_string())
@@ -1034,6 +1053,10 @@ async fn stored_message_previews_follow_writes_and_preserve_full_reads()
         read(&store, thread_id, true).await,
         ("older writer".into(), false)
     );
+    assert_eq!(
+        store.latest_reply_excerpt(thread_id).await?.as_deref(),
+        Some("older writer")
+    );
     store.shutdown_thread(thread_id).await?;
     damage_history_index(&store, "thread_message_previews").await;
     let rebuilt = LocalThreadStore::new(store.config.clone(), store.state_db().await);
@@ -1042,6 +1065,10 @@ async fn stored_message_previews_follow_writes_and_preserve_full_reads()
         (text.chars().take(257).collect(), true)
     );
     assert_eq!(read(&rebuilt, thread_id, false).await, (text, false));
+    assert_eq!(
+        rebuilt.latest_reply_excerpt(thread_id).await?,
+        Some(excerpt)
+    );
     let mut deleted = rebuilt.thread_history_db().await?.begin().await?;
     sqlx::query("DELETE FROM thread_items WHERE thread_id=?")
         .bind(thread_id.to_string())

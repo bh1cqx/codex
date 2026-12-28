@@ -1521,27 +1521,25 @@ impl ThreadRequestProcessor {
     }
 
     async fn latest_saved_reply(&self, id: ThreadId) -> Result<Option<String>, JSONRPCErrorError> {
-        let message = if self.stored_turns_history_mode(id).await?
-            == Some(ThreadHistoryMode::Paginated)
-        {
+        if self.stored_turns_history_mode(id).await? == Some(ThreadHistoryMode::Paginated) {
             let store = self
                 .local_store()
                 .ok_or_else(|| unsupported_thread_store_operation("thread/latestReply"))?;
-            store
-                .latest_reply(id)
+            return store
+                .latest_reply_excerpt(id)
                 .await
-                .map_err(paginated_history_list_error)?
-        } else {
-            self.legacy_turns_for_page(id)
-                .await?
-                .into_iter()
-                .rev()
-                .flat_map(|turn| turn.items.into_iter().rev())
-                .find_map(|item| match item.payload {
-                    ThreadItemPayload::AgentMessage { text, .. } if !text.is_empty() => Some(text),
-                    _ => None,
-                })
-        };
+                .map_err(paginated_history_list_error);
+        }
+        let message = self
+            .legacy_turns_for_page(id)
+            .await?
+            .into_iter()
+            .rev()
+            .flat_map(|turn| turn.items.into_iter().rev())
+            .find_map(|item| match item.payload {
+                ThreadItemPayload::AgentMessage { text, .. } if !text.is_empty() => Some(text),
+                _ => None,
+            });
         Ok(message.map(ThreadLatestReplyResponse::excerpt))
     }
 

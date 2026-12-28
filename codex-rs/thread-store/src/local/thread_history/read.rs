@@ -1,3 +1,4 @@
+use codex_app_server_protocol::ThreadLatestReplyResponse;
 use codex_app_server_protocol::ThreadMessageItem;
 use codex_app_server_protocol::ThreadMessageTurn;
 use codex_protocol::ThreadId;
@@ -241,8 +242,11 @@ pub(in crate::local) async fn list_turns(
 }
 
 impl LocalThreadStore {
-    /// Find the latest saved assistant text within the visible rollout ranges.
-    pub async fn latest_reply(&self, thread_id: ThreadId) -> ThreadStoreResult<Option<String>> {
+    /// Find the latest saved assistant excerpt within the visible rollout ranges.
+    pub async fn latest_reply_excerpt(
+        &self,
+        thread_id: ThreadId,
+    ) -> ThreadStoreResult<Option<String>> {
         self.with_history_recovery(|| self.load_latest_reply(thread_id))
             .await
     }
@@ -260,26 +264,31 @@ impl LocalThreadStore {
                 .map(|ord| sqlite_integer(ord, "rollout ordinal"))
                 .transpose()?
                 .unwrap_or(i64::MAX);
-            // Keep JSON string encoding through SQLite so embedded NULs survive.
-            let latest = sqlx::query_scalar::<_, String>(
-                r#"SELECT i.item_json -> '$.text'
+            // Keep the uncached text JSON-encoded so embedded NULs survive.
+            let latest = sqlx::query_as::<_, (bool, String)>(
+                r#"SELECT p.opening_reply IS NOT NULL, COALESCE(p.opening_reply, i.item_json -> '$.text')
                    FROM thread_items i INDEXED BY idx_thread_items_message_page
                    JOIN thread_turns t ON t.thread_id = i.thread_id AND t.turn_id = i.turn_id
+                   LEFT JOIN thread_message_previews p
+                       ON p.thread_id = i.thread_id AND p.turn_id = i.turn_id AND p.item_id = i.item_id
                    WHERE i.thread_id = ?1 AND i.rollout_ordinal >= ?2 AND i.rollout_ordinal < ?3
                      AND t.rollout_ordinal >= ?2 AND t.rollout_ordinal < ?3
                      AND i.item_type IN ('userMessage', 'agentMessage', '')
                      AND (i.item_type = 'agentMessage' OR
                           (i.item_type = '' AND json_extract(i.item_json, '$.type') = 'agentMessage'))
-                     AND (i.item_json -> '$.text') <> '""'
+                     AND (p.opening_reply IS NOT NULL OR (i.item_json -> '$.text') <> '""')
                    ORDER BY i.rollout_ordinal DESC LIMIT 1"#,
             )
             .bind(segment.rollout_id().to_string())
             .bind(start)
             .bind(end)
             .fetch_optional(pool).await?;
-            if let Some(json) = latest {
-                return serde_json::from_str(&json)
-                    .map(Some)
+            if let Some((cached, value)) = latest {
+                if cached {
+                    return Ok(Some(value));
+                }
+                return serde_json::from_str(&value)
+                    .map(|text| Some(ThreadLatestReplyResponse::excerpt(text)))
                     .map_err(super::thread_history_error);
             }
             depth += 1;

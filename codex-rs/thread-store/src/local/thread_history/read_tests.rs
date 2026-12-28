@@ -124,7 +124,7 @@ async fn message_turns_keep_visible_fork_items_and_skip_tool_bodies() {
     }
 
     assert_eq!(
-        store.latest_reply(child).await.unwrap().as_deref(),
+        store.latest_reply_excerpt(child).await.unwrap().as_deref(),
         Some("newest reply")
     );
     let headers = store
@@ -218,7 +218,10 @@ async fn message_turns_keep_visible_fork_items_and_skip_tool_bodies() {
     ] {
         sqlx::query("UPDATE thread_items SET item_json = json_set(item_json, '$.text', '') WHERE thread_id = ? AND item_id = ?")
             .bind(owner.to_string()).bind(id).execute(db).await.unwrap();
-        assert_eq!(store.latest_reply(child).await.unwrap().as_deref(), next);
+        assert_eq!(
+            store.latest_reply_excerpt(child).await.unwrap().as_deref(),
+            next
+        );
     }
 }
 
