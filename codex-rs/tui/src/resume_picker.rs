@@ -2353,12 +2353,12 @@ impl PickerState {
         if self.pagination.is_loading() || self.pagination.next_cursor.is_none() {
             return;
         }
-        let rendered_rows = if self.filtered_rows.is_empty() {
-            0
-        } else {
-            self.rendered_height_between(/*start*/ 0, self.filtered_rows.len() - 1)
-        };
-        if rendered_rows >= self.available_content_rows(minimum_rows) {
+        let capacity = self.available_content_rows(minimum_rows);
+        let count = self.filtered_rows.len();
+        // Each session occupies at least one line, even before its details are measured.
+        if count >= capacity
+            || (count > 0 && self.rendered_height_between(0, count - 1) >= capacity)
+        {
             return;
         }
         if let Some(token) = self.search_state.active_token() {
@@ -3018,6 +3018,9 @@ fn picker_footer_scroll_percent(state: &PickerState, list_height: u16) -> u8 {
     }
 
     let content_rows = state.available_content_rows(list_height as usize);
+    if state.scroll_top == 0 && state.filtered_rows.len() > content_rows {
+        return 0;
+    }
     let remaining_height =
         state.rendered_height_between(state.scroll_top, state.filtered_rows.len() - 1);
     if remaining_height <= content_rows {
@@ -5666,6 +5669,14 @@ mod tests {
                     }
                 }
                 for viewport in 1..=20 {
+                    state.scroll_top = 0;
+                    let content_rows = state.available_content_rows(viewport);
+                    let total = state.rendered_height_between(0, state.filtered_rows.len() - 1);
+                    let percent = if total <= content_rows { 100 } else { 0 };
+                    assert_eq!(
+                        picker_footer_scroll_percent(&state, viewport as u16),
+                        percent
+                    );
                     let expected = (0..state.selected)
                         .find(|&top| {
                             let height = expanded + (state.selected - top) * (normal + separator);
