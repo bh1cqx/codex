@@ -161,6 +161,63 @@ async function verify(browser, mode) {
     await p.close();
   }
 }
+async function clearHeldInputs(browser) {
+  const page = await browser.newPage();
+  page.setDefaultTimeout(6000);
+  let socket, offline = false;
+  await fixture([id], (request) => {
+    socket = request.peer;
+    if (offline && request.method === "initialize") {
+      socket.close({ code: 1001, reason: "Updating" });
+      return true;
+    }
+    return false;
+  })(page);
+  await page.addInitScript(id => {
+    const save = Storage.prototype.setItem;
+    Storage.prototype.setItem = function (key, value) {
+      if (key.endsWith("codex-draft:" + id) || key.includes("codex-attachment-body:"))
+        throw new DOMException("Full", "QuotaExceededError");
+      save.call(this, key, value);
+    };
+    window.retries = 0;
+    window.addEventListener("codex:retry-reconnect", () => window.retries++);
+  }, id);
+  const mayReload = () => page.evaluate(() => window.dispatchEvent(
+    new Event("codex:before-reconnect-reload", { cancelable: true }),
+  ));
+  try {
+    await page.goto(`${origin}/?thread=${id}#token=test`);
+    const message = page.locator("#message:enabled");
+    await message.fill("Unsaved description");
+    await page.locator("#send:enabled").waitFor();
+    await page.locator("#image-files").setInputFiles({
+      name: "cart.png",
+      mimeType: "image/png",
+      buffer: Buffer.from(
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGM4MzMNAAQAAcw+Mn8tAAAAAElFTkSuQmCC",
+        "base64",
+      ),
+    });
+    await page.getByText("Reattach after reload", { exact: true }).waitFor();
+    offline = true;
+    socket.close({ code: 1001, reason: "Updating" });
+    await page.locator("#connection[data-state=disconnected]").waitFor({ state: "attached" });
+    assert.equal(await mayReload(), false);
+    await page.locator("#reconnect-later").click();
+    await message.fill("");
+    assert.equal(await page.evaluate(() => window.retries), 0);
+    await page.locator("#reconnect-review").click();
+    assert.deepEqual(await page.locator("#reconnect-items strong").allTextContents(), ["cart.png"]);
+    await page.locator("#reconnect-later").click();
+    await page.getByRole("button", { name: "Remove cart.png", exact: true }).click();
+    assert.equal(await page.evaluate(() => window.retries), 1);
+    assert.equal(await mayReload(), true);
+  } finally {
+    await page.close();
+  }
+}
+
 async function reattach(browser, variant) {
   const page = await browser.newPage();
   page.setDefaultTimeout(6000);
@@ -381,6 +438,7 @@ if (require.main === module)
       b = await engine.launch();
     try {
       await recoverOnSignal(b);
+      await clearHeldInputs(b);
       for (const mode of ["main", "fixed"]) await verify(b, mode);
       for (const variant of [
         "same",
