@@ -670,8 +670,12 @@ async fn browser_assets_report_the_same_revision_in_each_window() -> anyhow::Res
     let meta = format!(r#"name="codex-web-revision" content="{revision}""#);
     let urls = &ASSET_MANIFEST.urls;
     let hints = format!(
-        "<{}>; rel=preload; as=style, <{}>; rel=preload; as=script; crossorigin=anonymous",
-        urls["/style.css"], urls["/app.js"]
+        concat!(
+            "<{}>; rel=preload; as=style, ",
+            "<{}>; rel=preload; as=script; crossorigin=anonymous, ",
+            "<{}>; rel=preload; as=script; crossorigin=anonymous; fetchpriority=low"
+        ),
+        urls["/style.css"], urls["/app.js"], urls["/daemon.js"]
     );
     assert!(!css.headers().contains_key(header::LINK));
     for location in ["/", "/?view=session", "/?view=diff", "/?view=file"] {
