@@ -10970,7 +10970,8 @@ export function createAgentClient({
     if (cursor === false) return null;
     const full = await read("thread/turns/list", {
       threadId, cursor, limit: count, sortDirection: "desc",
-      ...conversationPage({ itemsView: "full" }, activeSideStorage),
+      // Scans can inspect tool output before the turn is installed in the transcript.
+      ...conversationPage({ itemsView: "full" }, activeSideStorage, read === request),
     });
     if (!current() || full.data.length !== count ||
         full.data.some((turn, offset) => turn.id !== page.data[index + offset].id)) return null;
