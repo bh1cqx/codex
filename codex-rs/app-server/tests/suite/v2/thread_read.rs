@@ -750,7 +750,7 @@ async fn thread_search_occurrences_reads_paginated_projection() -> Result<()> {
                         id: "steer-1".to_string(),
                         client_id: None,
                         content: vec![codex_protocol::user_input::UserInput::Text {
-                            text: "steer [label](https://example.com/needle)".to_string(),
+                            text: format!("steer [label](https://example.com/needle) {}", "reed ".repeat(300)),
                             text_elements: vec![TextElement::new(ByteRange { start: 0, end: 5 }, /*placeholder*/ None)],
                         }],
                     }),
@@ -873,6 +873,28 @@ async fn thread_search_occurrences_reads_paginated_projection() -> Result<()> {
         cursor: None,
         limit: Some(3),
     };
+    let dense = ThreadSearchOccurrencesParams {
+        search_term: "reed".to_string(),
+        limit: Some(300),
+        ..count_params.clone()
+    };
+    let counted: ThreadSearchOccurrencesCountResponse = mcp
+        .request(|request_id| ClientRequest::ThreadSearchOccurrencesCount {
+            request_id,
+            params: dense.clone(),
+        })
+        .await?;
+    assert_eq!(counted.count, 300);
+    assert_eq!(counted.next_cursor, None);
+    let excerpts: ThreadSearchOccurrencesResponse = mcp
+        .request(|request_id| ClientRequest::ThreadSearchOccurrences {
+            request_id,
+            params: dense,
+        })
+        .await?;
+    assert_eq!(excerpts.data.len(), 250);
+    assert!(excerpts.next_cursor.is_some());
+
     let first_hits = data.clone();
     let reverse_params = count_params.clone();
     let counted: ThreadSearchOccurrencesCountResponse = mcp
