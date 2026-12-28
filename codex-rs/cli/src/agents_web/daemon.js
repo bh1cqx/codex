@@ -12902,8 +12902,9 @@ export function createAgentClient({
     });
     const initialize = async () => {
       try {
+        // The gateway's combined resume returns one turn. An earlier reading position needs the wider window.
         const openingThread = !removed && !filePreviewOnly && scopedDirect && state.mainId === scopedDirect &&
-          state.selectedId === scopedDirect && !hasLoadedHistory(scopedDirect) ? scopedDirect : null;
+          state.selectedId === scopedDirect && !restoringEarlierTurn?.(scopedDirect) ? scopedDirect : null;
         const started = buffered || (handshake.startupProtocol && peer.protocol === handshake.startupProtocol);
         const requestPages = !started && startupCatalog;
         let initParams = handshake.params;

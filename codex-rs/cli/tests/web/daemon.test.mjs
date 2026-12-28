@@ -255,6 +255,43 @@ test("a warm direct link adopts a verified opening requested at initialization",
   assert(!peer.messages.some(q => ["web/session/opening","thread/resume","initialized"].includes(q.method)));
 });
 
+test("a direct reconnect adopts the verified live turn unless restoring earlier history", async t => {
+  const id = "00000000-0000-4000-8000-000000000001";
+  for (const earlier of [false, true]) {
+    let bookmark = false;
+    const { client, peer, peers } = await fixture(t, (p, q) => {
+      if (q.method === "initialize") {
+        p.respond(q, { webSavedOpening: true, webSavedOpeningResume: true,
+          ...(q.params.webInitialOpening && { webInitialOpening: id }) });
+      } else if (q.method === "web/session/opening") p.respond(q, { threadId: id });
+      else if (q.method === "thread/resume") {
+        assert.equal(q.params.initialTurnsPage.limit, 8);
+        p.respond(q, { thread: row(id), initialTurnsPage: page([turn("current")]) });
+      } else return false;
+      return true;
+    }, { singleThreadId: id, directThreadId: id, restoringEarlierTurn: () => bookmark });
+    peer.receive({ id: handshake.openingId, result: { threadId: id } });
+    await setImmediate();
+    peer.receive({ id: handshake.resumeId, result: { thread: row(id), initialTurnsPage: page([turn("old")]) } });
+    await until(() => client.state.turns[0]?.id === "old");
+    bookmark = earlier;
+    peer.close();
+    client.retryConnection();
+    await until(() => peers.length === 2 && client.state.connection === "connected");
+    const next = peers[1];
+    assert.deepEqual(next.messages[0].params.webInitialOpening, earlier ? undefined : { threadId: id, preview: false });
+    if (!earlier) {
+      next.receive({ id: handshake.openingId, result: { threadId: id } });
+      await setImmediate();
+      next.receive({ id: handshake.resumeId, result: { thread: row(id), initialTurnsPage: page([turn("current")]) } });
+    }
+    await until(() => client.state.turns[0]?.id === "current");
+    assert.deepEqual(next.messages.filter(q => ["web/session/opening", "thread/resume"].includes(q.method))
+      .map(q => q.method), earlier ? ["web/session/opening", "thread/resume"] : []);
+    client.close();
+  }
+});
+
 test("a warm direct link adopts the writer that follows its verified opening", async t => {
   const id = "00000000-0000-4000-8000-000000000001";
   const { client, peer } = await fixture(t, (p, q) => {
