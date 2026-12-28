@@ -776,20 +776,6 @@ function listedSource(row, kinds) {
         typeof source?.custom === "string";
 }
 
-function readReceipt(value) {
-  const position = value?.firstUnread;
-  if (
-    typeof value?.revision === "string" &&
-    value.revision &&
-    (position === null ||
-      position?.type === "threadStart" ||
-      (position?.type === "turn" &&
-        typeof position.turnId === "string" &&
-        position.turnId))
-  )
-    return value;
-}
-
 export function recordedAgentParent(thread) {
   const spawn = thread.source?.subAgent?.thread_spawn;
   if (thread.threadSource != null && thread.threadSource !== "subagent")
@@ -1659,6 +1645,7 @@ export function createAgentClient({
     (typeof singleThreadId !== "string" || !singleThreadId.trim())
   )
     throw new Error("Invalid session ID.");
+  const { readReceipt } = handshake;
   const fixedWindow = "This window is limited to its selected session.";
   const state = {
     connection: "disconnected",
@@ -12582,7 +12569,7 @@ export function createAgentClient({
   }
 
   function receive(message) {
-    if (bootCatalog && message.method && handshake.catalogNotice(message.method)) bootCatalog = null;
+    if (bootCatalog && message.method && handshake.catalogNotice(message)) bootCatalog = null;
     if (linkedLocation && (message.method?.startsWith("account/") ||
         (message.params?.threadId === state.selectedId && [
           "turn/started", "turn/completed", "thread/reverted", "thread/archived", "thread/deleted", "thread/closed",
