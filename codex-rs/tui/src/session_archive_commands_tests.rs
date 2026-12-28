@@ -1102,11 +1102,14 @@ async fn queues_non_interactive_and_custom_sessions_by_server_label() -> color_e
     .await
     .expect_err("different sources with the same label need a thread ID");
     app_server.shutdown().await?;
-    assert_eq!(
-        duplicate_error.to_string(),
-        format!(
-            "Multiple sessions match 'saved-session' (including {thread_id} and {custom_thread_id}); use a session UUID to disambiguate."
-        )
+    let message = duplicate_error.to_string();
+    assert!(
+        [(thread_id, custom_thread_id), (custom_thread_id, thread_id)]
+            .iter()
+            .any(|(first, second)| message == format!(
+                "Multiple sessions match 'saved-session' (including {first} and {second}); use a session UUID to disambiguate."
+            )),
+        "{message}"
     );
     Ok(())
 }
