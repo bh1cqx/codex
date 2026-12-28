@@ -492,6 +492,7 @@ pub(crate) struct AppServerSession {
     /// Owns events and the connection lifetime for live sessions. Request-only views share the
     /// request handle below and have no connection owner.
     connection_owner: Option<AppServerClient>,
+    view_build_commit: Option<String>,
     pub(crate) network_policy: Option<NetworkPolicy>,
     request_handle: AppServerRequestHandle,
     #[cfg(all(test, windows))]
@@ -814,6 +815,7 @@ impl AppServerSession {
         Self {
             backend_id,
             connection_owner,
+            view_build_commit: None,
             network_policy: None,
             request_handle,
             #[cfg(all(test, windows))]
@@ -931,6 +933,7 @@ impl AppServerSession {
         {
             view.disable_local_desktop = self.disable_local_desktop;
         }
+        view.view_build_commit = self.server_build_commit().map(str::to_owned);
         view.request_id_namespace = Some(Uuid::new_v4());
         view.cloud_layout_slots = Arc::clone(&self.cloud_layout_slots);
         view.resume_locks = Arc::clone(&self.resume_locks);
@@ -1137,10 +1140,10 @@ impl AppServerSession {
     }
 
     pub(crate) fn server_build_commit(&self) -> Option<&str> {
-        let Some(AppServerClient::Remote(client)) = &self.connection_owner else {
-            return None;
-        };
-        client.build_commit()
+        match &self.connection_owner {
+            Some(AppServerClient::Remote(client)) => client.build_commit(),
+            _ => self.view_build_commit.as_deref(),
+        }
     }
 
     pub(crate) fn server_codex_home(&self) -> Option<&str> {
