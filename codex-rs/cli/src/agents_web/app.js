@@ -9054,8 +9054,9 @@ function renderCatalog(calendarChanged = false) {
   const grouping = catalogGrouping;
   if (query || grouping !== "recent" || filter !== "all" || catalogColor || catalogDirectory || state.selectedId)
     clearOpeningCatalog();
-  if (ccxBoot.handshake?.showingCatalog && state.catalogStatus === "loading" &&
-      threads.length < ccxBoot.openingCatalogRows.size) return;
+  if (ccxBoot.handshake?.showingCatalog && state.catalogStatus === "loading") {
+    for (const id of ccxBoot.openingCatalogRows.keys()) if (!client.catalogRow(id)) return;
+  }
   $("session-list").toggleAttribute("data-default-page", grouping === "recent" && filter === "all" &&
     !query && !catalogColor && !catalogDirectory && client.catalogPageLimit === THREAD_PAGE);
   const byCreation = creationOrder(grouping) !== null;
