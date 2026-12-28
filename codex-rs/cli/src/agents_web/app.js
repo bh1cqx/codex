@@ -7238,11 +7238,13 @@ function updateCatalogRowSearch(node, thread, search) {
     [search.promptAttachment || thread.latestPrompt, thread.lastMessage, search.question,
       attachmentName, operation].some(text => text && match.test(text))
   ));
+  const openingPreview = thread.latestPrompt === undefined && thread.lastMessage === undefined && thread.preview;
   const plainPreview = !matchedPreview && [filter === "drafts", thread.latestPrompt, thread.lastMessage,
-    search.promptAttachment, draftPreview, search.question, attachmentName, attachmentCount, operation];
-  snippet.classList.toggle("paired-preview", search.pairedPreview);
+    search.promptAttachment, draftPreview, search.question, attachmentName, attachmentCount, operation, search.pairedPreview, openingPreview];
   if (plainPreview && sameRowVersion(snippet.plainPreview, plainPreview)) return;
   snippet.plainPreview = plainPreview;
+  snippet.classList.remove("opening-excerpt");
+  snippet.classList.toggle("paired-preview", search.pairedPreview);
   snippet.replaceChildren();
   if (pathExcerpt) {
     const line = el("span", "snippet-line directory-match");
@@ -7362,6 +7364,8 @@ function updateCatalogRowSearch(node, thread, search) {
     } else line.textContent = "Saved title matched";
     snippet.prepend(line);
   }
+  if (openingPreview && !snippet.childNodes.length && !failure && !match)
+    ccxBoot.appendOpeningExcerpt?.(snippet, thread);
   const empty = !snippet.childNodes.length;
   node.classList.toggle("no-preview", empty && !failure);
   if (empty) snippet.append(el("span", "snippet-line empty-snippet", "—"));

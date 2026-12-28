@@ -131,7 +131,18 @@ async function verify(browser, mode) {
       return;
     }
     if (mode === "focus") await firstButton.focus();
-    if (mode === "long") assert.equal(await early.last().locator(".row-title").innerText(), "x".repeat(238) + "…");
+    if (mode === "long") {
+      assert.equal(await early.last().locator(".row-title").innerText(), "x".repeat(238) + "…");
+      await page.evaluate(id => {
+        const watch = new MutationObserver(() => {
+          const row = document.getElementById(`session-entry-${id}`);
+          if (!row) return;
+          window.reservedOpeningExcerpt = !!row.querySelector(".snippet.opening-excerpt");
+          watch.disconnect();
+        });
+        watch.observe(document.getElementById("session-list"), {childList: true, subtree: true});
+      }, ids[0]);
+    }
     if (mode === "fallback") {
       const texts = ["Ж", "م", "กิ", "🙂", "👩‍🔧", "🇹🇭", "e\u0301"];
       const prefixes = await page.evaluate(units => units.map(unit =>
@@ -210,7 +221,10 @@ async function verify(browser, mode) {
     assert.deepEqual(await rows.evaluateAll(nodes => nodes.map(n => n.dataset.threadId)),
       accountChange ? [ids[0]] : [ids[1], ids[0]]);
     assert.equal(fresh.size, accountChange ? 4 : 0);
-    if (mode === "long") assert.equal(await rows.last().locator(".row-title > bdi").innerText(), "x".repeat(238) + "…");
+    if (mode === "long") {
+      assert.equal(await rows.last().locator(".row-title > bdi").innerText(), "x".repeat(238) + "…");
+      assert(await page.evaluate(() => window.reservedOpeningExcerpt));
+    }
     if (titlePoints) {
       assert.equal(await rows.first().evaluate(n => n === document.activeElement), true);
       assert(await page.evaluate(points => points.every(({ x, y, id }) =>
