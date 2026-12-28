@@ -15096,6 +15096,7 @@ function renderHistory(changedThread) {
     state.turns.some((turn) => turnViewId(turn) === previousFirst);
   const oldHeight = prepended ? scroller.scrollHeight : undefined;
   $("older").hidden = !canLoadEarlier;
+  const firstPage = changedThread || (!previousTurns?.length && state.turns.length > 0);
   previousTurns = state.turns;
   previousHooks = state.hookRuns;
   previousCheckpointAccess = checkpoints;
@@ -15453,7 +15454,12 @@ function renderHistory(changedThread) {
         build: () => renderRequest(r),
       })),
   );
-  finishHistoryScroll(anchor, oldHeight);
+  if (firstPage && followingLatest) {
+    // Align the first page after the composer has its final size, before paint.
+    historyResize.unobserve(scroller);
+    historyResize.observe(scroller);
+    updateNewMessageNotice();
+  } else finishHistoryScroll(anchor, oldHeight);
 }
 function finishHistoryScroll(anchor, oldHeight) {
   if (followingLatest) alignHistoryBottom();
