@@ -174,6 +174,7 @@ async function verify(browser, mode) {
         }
         await pin.press("Space");
         await expect(page.locator("#session-selection-count")).toHaveText("2 selected");
+        await expect(page.locator("#selection-actions")).toHaveAttribute("aria-disabled", "true");
         await toggle.click();
         await row.click({ modifiers: ["Control"] });
         await expect(row).toHaveAttribute("aria-pressed", "true");
@@ -187,6 +188,7 @@ async function verify(browser, mode) {
         await expect(page.locator("#session-list:not([data-boot-rows]) .session-row")).toHaveCount(3);
         await page.evaluate(() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done))));
         await expect(page.locator(`#session-entry-${ids[1]} .session-row`)).toHaveAttribute("aria-pressed", "true");
+        await expect(page.locator("#selection-actions")).not.toHaveAttribute("aria-disabled", "true");
         assert.deepEqual(resumed, []);
         assert.equal(checkedOpens, 0);
         assert(!new URL(page.url()).searchParams.has("thread"));

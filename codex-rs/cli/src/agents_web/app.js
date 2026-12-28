@@ -4510,7 +4510,8 @@ function restoreCheckedSessions() {
     sessionSelection.restore(saved.ids, saved.mode);
 }
 function waitingForSelectionOwner() {
-  return reconnectSelectionOwner !== undefined && state?.connection === "connected";
+  return state?.connection === "connected" && (reconnectSelectionOwner !== undefined ||
+    (state.catalogStatus !== "ready" && ccxBoot.openingCatalogRows?.size > 0));
 }
 function pendingMenuOwner(id) {
   const check = reconnectSelectionOwner;
