@@ -56,6 +56,7 @@ const ccxBoot = (() => {
     openingId: "web-boot-opening",
     resumeId: "web-boot-resume",
     locateId: "web-boot-locate",
+    turnPageId: "web-boot-turn",
     linkedTurn(threadId) {
       return threadId === direct && sameVisit() ? linkedTurn : null;
     },
@@ -95,7 +96,7 @@ const ccxBoot = (() => {
     clearCatalog,
     takeFrames(peer) {
       if (peer !== pending) return;
-      const saved = frames && { frames, opening, catalog: recheckCatalog ? null : catalog, resume, locating, sideLink };
+      const saved = frames && { frames, opening, catalog: recheckCatalog ? null : catalog, resume, locating, turnCursor, sideLink };
       if (catalog && openingCatalogRows?.size && sameVisit()) {
         catalogPeer = peer;
         syncOpeningSelection?.();
@@ -124,7 +125,7 @@ const ccxBoot = (() => {
   const turn = params.get("focusTurn");
   const linkedTurn = direct && params.getAll("view").length <= 1 && params.getAll("focusTurn").length === 1 &&
     turn?.trim() && /^[^\u0000-\u001f\u007f-\u009f\uD800-\uDFFF]{1,512}$/u.test(turn) ? turn : null;
-  let canLocate = false, confirmed = false, locating;
+  let canLocate = false, confirmed = false, locating, canReadTurn = false, turnCursor;
   let previewEvents, refreshCatalog, previewShown = false;
   function catalogPages() {
     const sectionId = document.querySelector('meta[name="codex-pinned-section"]').content;
@@ -452,12 +453,18 @@ const ccxBoot = (() => {
   }
   function buffer({ data }) {
     // A stalled module download must not accumulate an open-ended broadcast stream.
-    if (typeof data !== "string" || frames.length >= 64 || (frameSize += data.length) > 1024 * 1024) {
-      discard();
-      return;
-    }
+    if (typeof data !== "string" || frames.length >= 64) return discard();
+    const overflow = data.length > 1024 * 1024 - frameSize;
+    // Large speculative pages can be read again after handoff without losing the attached socket.
+    if (overflow && (!turnCursor || !/^\{"id":"web-boot-turn","result":/.test(data))) return discard();
     let msg;
     try { msg = JSON.parse(data); } catch { return discard(); }
+    if (overflow) {
+      if (msg.id !== handshake.turnPageId || msg.method !== undefined) return discard();
+      turnCursor = undefined;
+      return;
+    }
+    frameSize += data.length;
     if (!msg || typeof msg !== "object" || Array.isArray(msg)) return discard();
     frames.push(msg);
     // Refresh account, membership and order from the live connection after an intervening change.
@@ -528,10 +535,19 @@ const ccxBoot = (() => {
           if (thread?.id === direct && !thread.ephemeral && !thread.archived && !thread.attachedToThreadId &&
               Array.isArray(page?.data) && (thread.historyMode === "legacy" ||
                 (page.nextCursor && !page.data.some(row => row.id === linkedTurn)))) {
+            canReadTurn = thread.historyMode === "paginated";
             locating = linkedTurn;
             pending.send(JSON.stringify({ id: handshake.locateId, method: "thread/turns/locate",
               params: { threadId: direct, turnId: linkedTurn } }));
           }
+        } else if (msg.id === handshake.locateId && canReadTurn && typeof msg.result?.turnCursor === "string" &&
+            msg.result.turnCursor && sameVisit()) {
+          canReadTurn = false;
+          turnCursor = msg.result.turnCursor;
+          pending.send(JSON.stringify({ id: handshake.turnPageId, method: "thread/turns/list", params: {
+            threadId: direct, cursor: turnCursor, limit: 1, itemsView: "full", sortDirection: "desc",
+            webToolOutput: true, webSavedImages: true,
+          } }));
         } else if (msg.id === handshake.openingId && !msg.error && msg.result?.threadId === direct) {
           if (!sameVisit()) return discard();
           confirmed = true;
@@ -582,7 +598,7 @@ const ccxBoot = (() => {
     pending = undefined;
     frames = undefined;
     frameSize = 0;
-    opening = catalog = resume = locating = sideLink = undefined;
+    opening = catalog = resume = locating = turnCursor = sideLink = undefined;
     canResume = false;
   }
   function discard({ keepRetryFocus = false } = {}) {

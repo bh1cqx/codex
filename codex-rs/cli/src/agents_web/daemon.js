@@ -9299,7 +9299,7 @@ export function createAgentClient({
                   const promise = earlyResume.location?.turnId === turnId ? earlyResume.location.promise :
                     request("thread/turns/locate", { threadId: id, turnId }, undefined, AbortSignal.timeout(READ_TIMEOUT_MS));
                   promise.catch(() => {});
-                  linkedLocation = { turnId, promise, current: sessionVisit(id) };
+                  linkedLocation = { ...earlyResume.location, turnId, promise, current: sessionVisit(id) };
                 }
               }
               if (!filePreviewOnly && current()) {
@@ -11473,6 +11473,7 @@ export function createAgentClient({
     itemId,
     role,
   ) {
+    const prepared = linkedLocation;
     const savedLegacy = turnCursor && state.thread?.historyMode === "legacy";
     if (savedLegacy && state.connection !== "connected") {
       const turn = loadedSearchTurn({turnId, turnCursor});
@@ -11506,6 +11507,7 @@ export function createAgentClient({
           !await loadIndexedUserEdits(threadId, turn, userItem, current) || !current()) return false;
     }
     if (recentTurn) {
+      if (prepared?.turnId === turnId && linkedLocation === prepared) linkedLocation = null;
       clearHistoryTurn();
       return true;
     }
@@ -11553,7 +11555,16 @@ export function createAgentClient({
       }
       return false;
     }
-    const page = await request("thread/turns/list", {
+    let page;
+    if (!itemId && prepared?.page && prepared.turnId === turnId && prepared.turnCursor === turnCursor &&
+        prepared.current() && handshake.linkedTurn?.(threadId) === turnId) {
+      page = await prepared.page.catch(() => null);
+      if (!current()) return false;
+      if (linkedLocation !== prepared || page?.data?.length !== 1 || page.data[0]?.id !== turnId)
+        page = null;
+      if (linkedLocation === prepared) linkedLocation = null;
+    }
+    page ??= await request("thread/turns/list", {
       threadId,
       cursor: turnCursor,
       limit: 1,
@@ -12683,9 +12694,9 @@ export function createAgentClient({
       if (!handshake.catalogStatusNotice(message)) handshake.clearCatalog?.();
     }
     if (linkedLocation && (message.method?.startsWith("account/") ||
-        (message.params?.threadId === state.selectedId && [
-          "turn/started", "turn/completed", "thread/reverted", "thread/archived", "thread/deleted", "thread/closed",
-        ].includes(message.method)))) linkedLocation = null;
+        (message.params?.threadId === state.selectedId && (
+          ["turn/started", "turn/completed", "thread/reverted", "thread/archived", "thread/deleted", "thread/closed"].includes(message.method) ||
+          (message.params.turnId === linkedLocation.turnId && message.method?.startsWith("item/")))))) linkedLocation = null;
     if (message.method === "web/sideConversation/attaching" && message.id === undefined) {
       const { requestId, threadId, sideThreadId } = message.params ?? {};
       if (sideOpen?.kind === "side" && sideOpen.requestId === requestId &&
@@ -12928,6 +12939,11 @@ export function createAgentClient({
         const promise = request("thread/turns/locate", null, undefined, AbortSignal.timeout(READ_TIMEOUT_MS), handshake.locateId);
         promise.catch(() => {});
         bootResume.location = { turnId: adopted.locating, promise };
+        if (adopted.turnCursor) {
+          const page = request("thread/turns/list", null, undefined, AbortSignal.timeout(READ_TIMEOUT_MS), handshake.turnPageId);
+          page.catch(() => {});
+          Object.assign(bootResume.location, { turnCursor: adopted.turnCursor, page });
+        }
       }
     }
     const adoptCatalog = pages => pages && ({
@@ -13158,9 +13174,9 @@ export function createAgentClient({
 
   async function requireUniqueTurn(threadId, turnId, linked = false) {
     const prepared = linked && linkedLocation;
-    if (linked) linkedLocation = null;
     const location = prepared?.turnId === turnId && prepared.current() &&
       handshake.linkedTurn?.(threadId) === turnId ? prepared.promise : null;
+    if (linked && (!prepared?.page || !location)) linkedLocation = null;
     if (isRepeatedTurn(turnId)) throw new Error(repeatedTurnNotice + " Choose another turn.");
     if (state.thread?.historyMode !== "legacy" && !location) return;
     if (state.connection !== "connected") throw new Error("Reconnect to check whether this turn ID is unique.");

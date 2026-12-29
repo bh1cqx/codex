@@ -222,11 +222,12 @@ async function verify(browser, mode) {
   } finally { release(); await page.close(); }
 }
 
-async function linkedOpening(browser, mixed) {
+async function linkedOpening(browser, mode) {
+  const mixed = mode === "mixed";
   const page = await browser.newPage();
   const target = "turn 04/notes?tag=one&next#read+λ";
   const build = "a".repeat(40);
-  let releaseModule, ready, locates = 0;
+  let releaseModule, ready, locates = 0, targetReads = 0;
   const module = new Promise(resolve => { releaseModule = resolve; });
   try {
     await fixture([id], ({id:requestId, method, params, peer}) => {
@@ -243,30 +244,47 @@ async function linkedOpening(browser, mixed) {
       } else if (method === "thread/turns/locate") {
         assert.deepEqual(params,{threadId:id,turnId:target});locates++;send({turnCursor:"target"});
       } else if (method === "thread/turns/list") {
+        const first = params.cursor === "target" && ++targetReads === 1;
+        if (mode === "failed page" && first) {
+          peer.send(JSON.stringify({id:requestId,error:{code:-32000,message:"Try again"}}));
+          return true;
+        }
+        const stale = first && mode === "updated";
         const data = params.cursor === "target" ? [{id:target,status:"completed",items:[
-          {id:"message",type:"agentMessage",text:"Earlier linked answer"},
+          {id:"message",type:"agentMessage",text:stale ? "Obsolete answer" : "Earlier linked answer"},
         ]}] : [];
-        send({data,nextCursor:null,backwardsCursor:params.cursor});
+        send({data,nextCursor:null,backwardsCursor:params.cursor,
+          ...(mode === "oversized" && first ? {metadata:"x".repeat(1024*1024)} : {})});
+        if (stale) peer.send(JSON.stringify({method:"item/completed",params:{threadId:id,turnId:target,
+          item:{id:"message",type:"agentMessage",text:"Earlier linked answer"}}}));
       } else return false;
       return true;
     })(page);
     await page.route("**/app.js", async route => { await module; await route.fallback(); });
     await page.goto(origin + "/?thread=" + id + "&focusTurn=" + encodeURIComponent(target) + "#token=fixture", {waitUntil:"commit"});
     await expect.poll(()=>ready).toBe(true);
-    if (!mixed) await expect.poll(()=>locates).toBe(1);
-    else assert.equal(locates,0);
+    if (!mixed) {
+      await expect.poll(()=>locates).toBe(1);
+      await expect.poll(()=>targetReads).toBe(1);
+    } else {
+      assert.equal(locates,0);
+      assert.equal(targetReads,0);
+    }
+    await expect(page.getByText("Earlier linked answer",{exact:true})).toHaveCount(0);
     releaseModule();
     await expect(page.locator('[data-turn-start="'+target+'"]')).toBeFocused();
     await expect(page.getByText("Earlier linked answer",{exact:true}).first()).toBeVisible();
     await expect(page.locator("#message")).toBeEditable();
     assert.equal(locates,1);
+    assert.equal(targetReads, ["failed page", "oversized", "updated"].includes(mode) ? 2 : 1);
   } finally { releaseModule(); await page.close(); }
 }
 
 (async () => {
   const browser = await (process.argv.includes("--webkit") ? webkit : chromium).launch();
   try {
-    for (const mixed of [false, true]) await linkedOpening(browser, mixed);
+    for (const mode of ["early", "mixed", "failed page", "oversized", "updated"])
+      await linkedOpening(browser, mode);
     for (const mode of ["valid", "session window", "combined", "pushed", "combined turn", "combined session window", "combined denied", "legacy", "old gateway", "wrong member", "empty", "turn", "hidden", "handoff", "handoff logout", "handoff hidden", "handoff route", "handoff writer",
       "no navigation", "logout", "archive", "new token", "route", "back", "pagehide", "disconnect", "overflow", "module failure"]) {
       try { await verify(browser, mode); } catch (error) { throw new Error(mode, {cause:error}); }
