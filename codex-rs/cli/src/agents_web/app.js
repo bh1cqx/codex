@@ -2109,7 +2109,7 @@ let diffRouteWaiting = false;
 function sideTitle(chat, fallback = "Side conversation") {
   return (
     chat?.name?.trim() ||
-    chat?.preview?.trim().split("\n")[0] ||
+    chat?.preview?.trim().split("\n", 1)[0] ||
     fallback
   );
 }
