@@ -1960,8 +1960,8 @@ kbd {
 }
 .row-title {
   text-align: start;
-  font-size: var(--other-font-size, 15px);
-  font-weight: 600;
+  font-size: calc(var(--other-font-size, 14px) + 2px);
+  font-weight: 700;
   letter-spacing: -0.02em;
 }
 .decision-time {
