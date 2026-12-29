@@ -1206,6 +1206,13 @@ pub struct ThreadQueueReadResponse {
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, JsonSchema, TS)]
 #[serde(rename_all = "camelCase")]
 #[ts(export_to = "v2/")]
+pub struct ThreadQueueReadTextResponse {
+    pub queued_submission: QueuedSubmissionText,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, JsonSchema, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export_to = "v2/")]
 pub struct QueuedSubmissionText {
     pub id: String,
     /// One display string per input part, without attachment contents or paths.

@@ -20,6 +20,7 @@ use codex_app_server_protocol::ThreadQueueListResponse;
 use codex_app_server_protocol::ThreadQueueListTextResponse;
 use codex_app_server_protocol::ThreadQueueReadParams;
 use codex_app_server_protocol::ThreadQueueReadResponse;
+use codex_app_server_protocol::ThreadQueueReadTextResponse;
 use codex_app_server_protocol::ThreadQueueReorderParams;
 use codex_app_server_protocol::ThreadQueueReorderResponse;
 use codex_app_server_protocol::ThreadQueueStartParams;
@@ -160,10 +161,31 @@ impl ThreadQueueRequestProcessor {
         &self,
         params: ThreadQueueReadParams,
     ) -> Result<ThreadQueueReadResponse, JSONRPCErrorError> {
+        Ok(ThreadQueueReadResponse {
+            queued_submission: api_queued_submission(self.read_item(params).await?)?,
+        })
+    }
+
+    pub(crate) async fn read_text(
+        &self,
+        params: ThreadQueueReadParams,
+    ) -> Result<ThreadQueueReadTextResponse, JSONRPCErrorError> {
+        let row: QueuedItemText = self.read_item(params).await?;
+        Ok(ThreadQueueReadTextResponse {
+            queued_submission: QueuedSubmissionText {
+                id: row.id,
+                parts: row.parts,
+            },
+        })
+    }
+
+    async fn read_item<T: TryFrom<QueuedUserSubmissionRecord, Error = QueueServiceError>>(
+        &self,
+        params: ThreadQueueReadParams,
+    ) -> Result<T, JSONRPCErrorError> {
         let (thread_id, ..) = self.require_thread(&params.thread_id).await?;
-        let item = self
-            .service()?
-            .get(thread_id, &params.queued_submission_id)
+        self.service()?
+            .get_as(thread_id, &params.queued_submission_id)
             .await
             .map_err(queue_error)?
             .ok_or_else(|| {
@@ -171,10 +193,7 @@ impl ThreadQueueRequestProcessor {
                     "queued submission not found: {}",
                     params.queued_submission_id
                 ))
-            })?;
-        Ok(ThreadQueueReadResponse {
-            queued_submission: api_queued_submission(item)?,
-        })
+            })
     }
 
     pub(crate) async fn list(

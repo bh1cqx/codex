@@ -479,6 +479,16 @@ async fn queue_list_returns_ordered_pages_and_lightweight_notifications() -> Res
         assert_eq!(page.data.len(), 1);
         assert_eq!(page.data[0].id, expected.id);
         assert_eq!(page.data[0].parts, parts);
+        let selected: codex_app_server_protocol::ThreadQueueReadTextResponse = app
+            .request(|request_id| ClientRequest::ThreadQueueReadText {
+                request_id,
+                params: ThreadQueueReadParams {
+                    thread_id: thread_id.clone(),
+                    queued_submission_id: expected.id.clone(),
+                },
+            })
+            .await?;
+        assert_eq!(selected.queued_submission, page.data[0]);
     }
     assert_eq!(
         list_queue(&mut app, &thread_id).await?.data,

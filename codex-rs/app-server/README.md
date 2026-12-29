@@ -255,6 +255,8 @@ ID and one display string per input part. Images and audio appear as `[Image]`
 and `[Audio]`. To read the full typed input for one queued submission, use
 `thread/queue/read` with `threadId` and `queuedSubmissionId`. Its
 `queuedSubmission` result has the same fields as a row from `thread/queue/list`.
+`thread/queue/readText` accepts the same IDs. Its `queuedSubmission` contains
+the selected row's `id` and display `parts` as in `thread/queue/listText`.
 
 # Thread read state (experimental)
 

@@ -420,10 +420,21 @@ impl QueuedItemService {
         thread_id: ThreadId,
         queued_item_id: &str,
     ) -> Result<Option<QueuedItem>, QueueServiceError> {
+        self.get_as(thread_id, queued_item_id).await
+    }
+
+    pub async fn get_as<T>(
+        &self,
+        thread_id: ThreadId,
+        queued_item_id: &str,
+    ) -> Result<Option<T>, QueueServiceError>
+    where
+        T: TryFrom<QueuedUserSubmissionRecord, Error = QueueServiceError>,
+    {
         self.queue
             .get(thread_id, queued_item_id)
             .await?
-            .map(QueuedItem::try_from)
+            .map(T::try_from)
             .transpose()
     }
 

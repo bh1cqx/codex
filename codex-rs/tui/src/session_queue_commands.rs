@@ -19,6 +19,7 @@ use codex_app_server_protocol::ThreadQueueListResponse;
 use codex_app_server_protocol::ThreadQueueListTextResponse;
 use codex_app_server_protocol::ThreadQueueReadParams;
 use codex_app_server_protocol::ThreadQueueReadResponse;
+use codex_app_server_protocol::ThreadQueueReadTextResponse;
 use codex_app_server_protocol::ThreadReadParams;
 use codex_app_server_protocol::ThreadResumeParams;
 use codex_app_server_protocol::ThreadStatus;
@@ -242,14 +243,35 @@ pub async fn read_session_queue_item(
     full: bool,
 ) -> Result<SessionQueueItem> {
     let (mut server, thread_id) = connect_queue_target(target, options).await?;
-    let read = server
-        .request_handle()
+    let handle = server.request_handle();
+    let params = ThreadQueueReadParams {
+        thread_id: thread_id.to_string(),
+        queued_submission_id: id.to_owned(),
+    };
+    if !full && same_history_build(&server) {
+        match handle
+            .request_typed::<ThreadQueueReadTextResponse>(ClientRequest::ThreadQueueReadText {
+                request_id: server.next_request_id(),
+                params: params.clone(),
+            })
+            .await
+        {
+            Ok(response) => {
+                let row = response.queued_submission;
+                ensure!(
+                    row.id == id,
+                    "The server returned a different queued submission."
+                );
+                return Ok(SessionQueueItem::Text(row));
+            }
+            Err(err) if is_method_not_found(&err) => {}
+            Err(err) => return Err(err).wrap_err("failed to read queued submission"),
+        }
+    }
+    let read = handle
         .request_typed::<ThreadQueueReadResponse>(ClientRequest::ThreadQueueRead {
             request_id: server.next_request_id(),
-            params: ThreadQueueReadParams {
-                thread_id: thread_id.to_string(),
-                queued_submission_id: id.to_owned(),
-            },
+            params,
         })
         .await;
     match read {

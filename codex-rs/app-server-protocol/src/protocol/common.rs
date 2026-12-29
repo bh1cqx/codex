@@ -714,6 +714,12 @@ client_request_definitions! {
         serialization: thread_id(params.thread_id),
         response: v2::ThreadQueueReadResponse,
     },
+    #[experimental("thread/queue/readText")]
+    ThreadQueueReadText => "thread/queue/readText" {
+        params: v2::ThreadQueueReadParams,
+        serialization: thread_id(params.thread_id),
+        response: v2::ThreadQueueReadTextResponse,
+    },
     #[experimental("thread/queue/listText")]
     ThreadQueueListText => "thread/queue/listText" {
         params: v2::ThreadQueueListParams,
