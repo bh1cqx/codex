@@ -1939,7 +1939,7 @@ kbd {
 }
 .row-labels {
   display: grid;
-  gap: 1px;
+  gap: 3px;
   min-width: 0;
 }
 .row-title,
@@ -1961,10 +1961,22 @@ kbd {
 }
 .row-title {
   text-align: start;
+  color: color-mix(in srgb, var(--accent) 40%, var(--ink));
+  font-family: "Spectral", Charter, Georgia, serif;
+  font-size: calc(var(--other-font-size, 14px) + 2px);
+  font-weight: 600;
+  line-height: 1.25;
+}
+.session-row[aria-current="true"] .row-title {
+  color: color-mix(in srgb, var(--accent) 55%, var(--ink));
+}
+.session-row[aria-current="true"] {
+  --row-status-text: var(--catalog-selected-muted, var(--muted));
+}
+:root[data-palette="github-contrast"] .row-title,
+.session-entry[data-selected] > .session-face .row-title,
+:root[data-session-color-style="background"] .session-face[data-color] .row-title {
   color: var(--ink);
-  font-size: min(calc(var(--other-font-size, 14px) + 4px), 26px);
-  font-weight: 800;
-  letter-spacing: -0.02em;
 }
 .decision-time {
   font: var(--other-font-size, 11px) / 1.4 var(--mono);
@@ -2343,6 +2355,27 @@ kbd {
 .pill[data-status="idle"] {
   color: var(--success);
   background: var(--success-bg);
+}
+.session-row > .pill:is([data-status="idle"], [data-status="working"], [data-status="saved"]) {
+  color: var(--row-status-text, var(--row-detail));
+  background: transparent;
+  padding-inline: 0;
+  font-weight: 500;
+}
+.session-row > .pill[data-status="working"]::before {
+  background: var(--working);
+}
+.session-row > .pill[data-status="idle"]::before {
+  background: var(--success);
+}
+@media (forced-colors: active) {
+  .session-row > .pill[data-status="working"] {
+    forced-color-adjust: auto;
+  }
+  .session-row > .pill[data-status="working"]::before {
+    forced-color-adjust: none;
+    background: Highlight;
+  }
 }
 .pill[data-status="input"] {
   color: var(--input);

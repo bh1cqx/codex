@@ -206,6 +206,9 @@ async function renderedContrast(
             l2 = lum(bg);
           scores.push({
             surface: `${stage} ${el.dataset.status ?? el.dataset.filter ?? el.closest("[data-filter]")?.dataset.filter ?? sel}`,
+            ...(stage === "catalog" && el.matches(".pill") && {
+              dot: composite([...ancestors, getComputedStyle(el, "::before").backgroundColor]).slice(0, 3),
+            }),
             fg: fg.slice(0, 3),
             bg: bg.slice(0, 3),
             ratio: (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05),
@@ -631,11 +634,11 @@ async function runVisual(browser, { capture = async () => {} } = {}) {
             all.find((measurement) => measurement.surface === name);
           const primary = (rgb) => rgb.indexOf(Math.max(...rgb));
           assert.equal(
-            primary(sample("catalog working").bg),
+            primary(sample("catalog working").dot),
             2,
-            "The Working badge has a blue or violet fill",
+            "The Working indicator is blue or violet",
           );
-          assert.equal(primary(sample("catalog idle").fg), 1, "Idle is green");
+          assert.equal(primary(sample("catalog idle").dot), 1, "The Idle indicator is green");
           assert.equal(
             primary(sample("diff #diff-changes .diff-stats .diff-plus").fg),
             1,
@@ -646,9 +649,10 @@ async function runVisual(browser, { capture = async () => {} } = {}) {
             0,
             "Deletions are red",
           );
-          assert.deepEqual(
+          assert.notDeepEqual(
             sample("diff #diff-changes .added").bg,
-            sample("catalog idle").bg,
+            sample("diff #diff-changes .removed").bg,
+            "Added and removed lines use distinct fills",
           );
           assert.deepEqual(
             sample("diff #diff-changes .removed").bg,

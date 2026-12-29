@@ -213,8 +213,8 @@ async function verify(browser, capture = async () => {}) {
       await font(p.locator("#message"), 16);
       if (p === m) await p.locator("#back").tap();
       const first = p.locator(".session-row").first();
-      await font(first.locator(".row-title"), 18);
-      await expect(first.locator(".row-title")).toHaveCSS("font-weight", "800");
+      await font(first.locator(".row-title"), 16);
+      await expect(first.locator(".row-title")).toHaveCSS("font-weight", "600");
       if (p === m) {
         await first.tap();
         await rendered(p, defaults);
@@ -332,7 +332,7 @@ async function verify(browser, capture = async () => {}) {
       await font(p.locator("#message"), sizes.prompt);
       await p.locator("#back").click();
       const row = p.locator(".session-row").first();
-      await font(row.locator(".row-title"), Math.min(sizes.other + 4, 26));
+      await font(row.locator(".row-title"), sizes.other + 2);
       await row.click();
       await rendered(p, sizes);
     }
