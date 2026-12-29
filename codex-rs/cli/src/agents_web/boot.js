@@ -454,17 +454,15 @@ const ccxBoot = (() => {
   function buffer({ data }) {
     // A stalled module download must not accumulate an open-ended broadcast stream.
     if (typeof data !== "string" || frames.length >= 64) return discard();
-    const overflow = data.length > 1024 * 1024 - frameSize;
-    // Large speculative pages can be read again after handoff without losing the attached socket.
-    if (overflow && (!turnCursor || !/^\{"id":"web-boot-turn","result":/.test(data))) return discard();
-    let msg;
-    try { msg = JSON.parse(data); } catch { return discard(); }
-    if (overflow) {
-      if (msg.id !== handshake.turnPageId || msg.method !== undefined) return discard();
+    if (data.length > 1024 * 1024 - frameSize) {
+      // A matching gateway starts this response with its ID. Leave large turns for the normal read.
+      if (!turnCursor || !data.startsWith('{"id":"web-boot-turn","result":')) return discard();
       turnCursor = undefined;
       return;
     }
     frameSize += data.length;
+    let msg;
+    try { msg = JSON.parse(data); } catch { return discard(); }
     if (!msg || typeof msg !== "object" || Array.isArray(msg)) return discard();
     frames.push(msg);
     // Refresh account, membership and order from the live connection after an intervening change.

@@ -230,6 +230,14 @@ async function linkedOpening(browser, mode) {
   let releaseModule, ready, locates = 0, targetReads = 0;
   const module = new Promise(resolve => { releaseModule = resolve; });
   try {
+    await page.addInitScript(() => {
+      const parse = JSON.parse;
+      window.oversizedParses = 0;
+      JSON.parse = function(data, ...args) {
+        if (typeof data === "string" && data.length > 1024 * 1024) window.oversizedParses++;
+        return parse.call(this, data, ...args);
+      };
+    });
     await fixture([id], ({id:requestId, method, params, peer}) => {
       const send = result => peer.send(JSON.stringify({id:requestId, result}));
       if (method === "initialize") {
@@ -277,6 +285,7 @@ async function linkedOpening(browser, mode) {
     await expect(page.locator("#message")).toBeEditable();
     assert.equal(locates,1);
     assert.equal(targetReads, ["failed page", "oversized", "updated"].includes(mode) ? 2 : 1);
+    if (mode === "oversized") assert.equal(await page.evaluate(() => window.oversizedParses), 0);
   } finally { releaseModule(); await page.close(); }
 }
 
