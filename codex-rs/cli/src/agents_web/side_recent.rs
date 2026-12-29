@@ -513,7 +513,7 @@ pub(super) async fn list(
     temporary: Option<Chat>,
 ) -> anyhow::Result<Page> {
     let (mut peer, info) =
-        DaemonRpc::initialized(socket, "codex_agents_web_side_recent", false).await?;
+        DaemonRpc::initialized(socket, "codex_agents_web_side", false).await?;
     ensure!(
         peer.account_lookup == catalog_membership::AccountLookup::Indexed
             && info["codexHome"]
