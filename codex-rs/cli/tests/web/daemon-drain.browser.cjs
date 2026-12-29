@@ -75,7 +75,7 @@ async function check(browser, popout) {
     const progress = banner.locator("#daemon-drain-progress");
     const decisions = banner.getByRole("button", { name: "Review pending decisions" });
     const hit = target => popout ? target.tap() : target.click();
-    async function openFromDrain(control, panel, activate) {
+    async function openFromDrain(control, panel, activate, check) {
       const selectedUrl = page.url();
       await expect(control).toBeVisible();
       await expect(control).toHaveAccessibleDescription("Opens in a new Command Center tab.");
@@ -84,6 +84,7 @@ async function check(browser, popout) {
       const [target] = await Promise.all([page.context().waitForEvent("page"), activate()]);
       try {
         await expect(target.locator(panel)).toBeVisible();
+        if (check) await check(target);
         assert.equal(await target.evaluate(() => window.opener), null);
         assert.equal(new URL(target.url()).searchParams.has("thread"), false);
         await expect(page).toHaveURL(selectedUrl);
@@ -194,7 +195,17 @@ async function check(browser, popout) {
     publish();
     await expect(progress).toHaveText("2 active turns (1 child agent) · 1 awaiting approval or input · 4 min elapsed");
     if (popout) {
-      await openFromDrain(decisions, "#decision-inbox", () => decisions.press("Enter"));
+      await openFromDrain(decisions, "#decision-inbox", () => decisions.press("Enter"), async tab => {
+        await expect(tab.locator("#inbox-owner")).toHaveText(approval.name);
+        await expect(tab.locator("#decision-inbox")).toHaveAttribute("data-pane", "detail");
+      });
+      current = {...current, waitingForUser:2};
+      publish();
+      await expect(progress).toContainText("2 awaiting approval or input");
+      await openFromDrain(decisions, "#decision-inbox", () => decisions.press("Enter"), async tab => {
+        await expect(tab.locator(`[data-inbox-thread="${approval.id}"]`)).toBeVisible();
+        await expect(tab.locator("#decision-inbox")).toHaveAttribute("data-pane", "list");
+      });
     } else {
       await decisions.press("Enter");
       const inbox = page.locator("#decision-inbox");

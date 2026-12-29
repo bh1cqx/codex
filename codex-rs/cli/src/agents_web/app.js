@@ -12313,13 +12313,13 @@ function dismissDecisionInbox() {
   if (decisionInbox) decisionInbox.close(false);
   else if (inboxVisit) $("decision-inbox").close();
 }
-function showDecisionInbox(global, query, thread, question, trigger = document.activeElement) {
+function showDecisionInbox(global, query, thread, question, trigger = document.activeElement, pendingDrain) {
   const panel = $("decision-inbox"), close = $("inbox-close"), panels = panel.querySelector(".inbox-panels");
   if (panel.open) return;
   const open = () => {
     client.stopDecisionCheck();
     globalDecisionInbox = global;
-    decisionInbox.open(thread ? null : global ? undefined : matchesCatalogScope, query, thread, question, trigger);
+    decisionInbox.open(thread ? null : global ? undefined : matchesCatalogScope, query, thread, question, trigger, pendingDrain);
     syncDecisionChecks();
   };
   if (decisionInbox) return open();
@@ -24023,7 +24023,7 @@ if (sessionWindow) {
 let requestedDrainView = !sessionWindow && !launchThread && launchParams.get("drainView");
 if (requestedDrainView !== "sessions" && requestedDrainView !== "decisions") requestedDrainView = null;
 
-function openDrainView(view) {
+function openDrainView(view, followSingle = false) {
   const drain = state.daemonDrain;
   const count = view === "sessions" ? drain?.runningTurns : drain?.waitingForUser;
   if (!(count > 0) || !client.serverDraining ||
@@ -24034,7 +24034,7 @@ function openDrainView(view) {
     url.searchParams.set("drainId", drain.id);
     openPrivateTab(url);
   } else if (view === "sessions") showActiveSessions();
-  else openDecisionInbox(true);
+  else showDecisionInbox(true, "", undefined, undefined, drainDecisions, followSingle ? drain : undefined);
 }
 
 function resumeDrainView() {
@@ -24052,7 +24052,7 @@ function resumeDrainView() {
   url.searchParams.delete("drainView");
   url.searchParams.delete("drainId");
   history.replaceState(history.state, "", url);
-  if (sameDrain && !state.selectedId && !document.querySelector("dialog[open]")) openDrainView(view);
+  if (sameDrain && !state.selectedId && !document.querySelector("dialog[open]")) openDrainView(view, true);
 }
 
 activateOnEnterRelease(drainDecisions, () => {

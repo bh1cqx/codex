@@ -53,7 +53,7 @@ export function installDecisionInbox({
   let projectionInputs, projected, fetchCheckpoint, cardEvidence;
   const edits = new Map();
   const formKey = (threadId, requestId) => JSON.stringify(["form", threadId, requestId]);
-  let inScope, direct;
+  let inScope, direct, initialDrain;
   let draftOwner, pickerItems, pressed, releaseTimer;
   const titleFor = (row) => threadTitle(row);
   const isDecision = (kind) => kind === "input" || kind === "approval";
@@ -92,6 +92,7 @@ export function installDecisionInbox({
   }
   function selectRow(row, question) {
     if (!row || !panel.open) return;
+    initialDrain = null;
     const s = getState();
     if (
       selected?.id === row.id &&
@@ -456,6 +457,13 @@ export function installDecisionInbox({
     draftOwner = s.catalogAccount;
     if (direct && (direct.account !== s.catalogAccount || s.connection !== "connected")) return close(false);
     if (!direct) updateList(s);
+    if (initialDrain && (!s.daemonDrain || initialDrain !== s.daemonDrain ||
+        s.connection !== "connected" || s.daemonDrain.waitingForUser !== 1)) initialDrain = null;
+    if (initialDrain && s.catalogStatus === "ready") {
+      initialDrain = null;
+      const waiting = rows.filter(({ kind }) => isDecision(kind));
+      if (waiting.length === 1 && !filter.value) return selectRow(waiting[0].row);
+    }
     $("back").hidden = Boolean(direct) || !selected || panel.dataset.pane !== "detail";
     $("earlier").hidden = true;
     $("next").hidden = true;
@@ -616,12 +624,13 @@ export function installDecisionInbox({
     )
       checkEarlier();
   }
-  function open(matchesSession, query = "", target, question, trigger) {
+  function open(matchesSession, query = "", target, question, trigger, pendingDrain) {
     if (panel.open) return;
     const s = getState();
     if (!s) return;
     direct = target && { account: s.catalogAccount };
     inScope = matchesSession;
+    initialDrain = pendingDrain;
     filter.value = query;
     original = {
       id: s.mainId,
@@ -641,14 +650,14 @@ export function installDecisionInbox({
       selectRow(target, question);
     } else {
       sync();
-      (list.querySelector("button") ?? $("close")).focus({ preventScroll: true });
+      if (!selected) (list.querySelector("button") ?? $("close")).focus({ preventScroll: true });
     }
   }
   function close(restore = true) {
     if (!panel.open) return;
     onClose?.();
     const from = original;
-    direct = null;
+    direct = initialDrain = null;
     panel.removeAttribute("data-direct");
     const current = getState();
     const wasSelected = selected?.id;
