@@ -31,7 +31,7 @@ const ccxBoot = (() => {
   }
   const url = new URL("/rpc", location.href);
   url.protocol = location.protocol === "https:" ? "wss:" : "ws:";
-  const catalogGzip = typeof DecompressionStream === "function";
+  const catalogGzip = url.protocol === "wss:" && typeof DecompressionStream === "function";
   const startupProtocol = "codex-web-startup-v1";
   const connect = (token, route) => new WebSocket(url, [
     "codex-web", `codex-token.${token}`,

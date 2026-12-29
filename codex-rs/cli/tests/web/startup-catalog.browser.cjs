@@ -446,8 +446,13 @@ async function compressedCatalogOrder(browser) {
     return JSON.stringify({ id, result: { decodedBytes: Buffer.byteLength(result), webCatalogGzip: gzipSync(result).toString("base64") } });
   };
   try {
-    await fixture(ids, request => { peer = request.peer; return false; })(page);
+    const secureOrigin = origin.replace("http:", "https:");
+    await fixture(ids, () => false)(page);
     await page.goto(origin);
+    assert.equal(await page.evaluate(() => ccxBoot.handshake.params.webCatalogGzip), undefined);
+    await fixture(ids, request => { peer = request.peer; return false; }, secureOrigin)(page);
+    await page.goto(secureOrigin);
+    assert.equal(await page.evaluate(() => ccxBoot.handshake.params.webCatalogGzip), true);
     await page.evaluate(() => {
       window.catalogFixture = ccxBoot.takeSocket("fixture");
       const peer = window.catalogFixture;
