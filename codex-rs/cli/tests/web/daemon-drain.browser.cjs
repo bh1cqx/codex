@@ -107,15 +107,35 @@ async function check(browser, popout) {
     await expect(button).toBeEnabled();
     await expect(status).toContainText("interrupts active work and can lose unsaved progress");
     await expect(progress).toBeHidden();
+    current = {...current, runningTurns:2, pendingRequests:1, waitingForUser:1,
+      startedAt:Math.floor(Date.now()/1000) - 180};
+    publish();
+    await expect(progress).toHaveText("2 active turns · 1 awaiting approval or input · 1 pending request · 3 min elapsed");
     const resumed = connections + 1;
     holdReconnect = true;
     socket.close();
     await expect(status).toHaveText("Connection lost during the daemon restart. Reconnecting…");
+    const lastKnown = "Last known · 2 active turns · 1 awaiting approval or input · 1 pending request · 3 min elapsed";
+    await expect(progress).toHaveText(lastKnown);
     await expect(button).toBeHidden();
     await expect.poll(() => connections).toBe(resumed);
+    await page.evaluate(() => {
+      const now = Date.now;
+      try {
+        Date.now = () => now() + 120_000;
+        document.dispatchEvent(new Event("visibilitychange"));
+      } finally {
+        Date.now = now;
+      }
+    });
+    await expect(progress).toHaveText(lastKnown);
+    await expect(active).toBeHidden();
+    await expect(decisions).toBeHidden();
     holdReconnect = false;
+    current = {draining:true, drainId:"first", canForce:true};
     publish();
     await expect(button).toBeEnabled();
+    await expect(progress).toBeHidden();
     await expect(status).toContainText("interrupts active work");
     const start = new Date("2027-01-31T12:00:00Z");
     await page.clock.install({time:start});

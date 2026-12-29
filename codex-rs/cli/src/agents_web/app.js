@@ -24160,11 +24160,12 @@ activateOnEnterRelease(drainDecisions, () => {
 drainSessions.onclick = () => openDrainView("sessions");
 let drainTick, drainMinute;
 function showDrainProgress() {
-  const { runningTurns, startedAt, pendingRequests, waitingForUser, childAgentTurns, countsChangedAt } = state?.daemonDrain ?? {};
-  const now = Date.now();
+  const { runningTurns, startedAt, pendingRequests, waitingForUser, childAgentTurns, countsChangedAt, disconnectedAt } = state?.daemonDrain ?? {};
+  const now = disconnectedAt ?? Date.now();
   const minutes = startedAt == null ? null : Math.floor((now - startedAt * 1000) / 60_000);
-  drainSessions.toggleAttribute("hidden", !(runningTurns > 0) || state.connection !== "connected");
-  drainDecisions.toggleAttribute("hidden", !(waitingForUser > 0) || state.connection !== "connected");
+  const live = client.serverDraining && state.connection === "connected";
+  drainSessions.toggleAttribute("hidden", !(runningTurns > 0) || !live);
+  drainDecisions.toggleAttribute("hidden", !(waitingForUser > 0) || !live);
   if (requestedDrainView) resumeDrainView();
   const children = childAgentTurns > 0 ? ` (${childAgentTurns} child agent${childAgentTurns === 1 ? "" : "s"})` : "";
   const count = runningTurns == null ? "" : `${runningTurns} active turn${runningTurns === 1 ? "" : "s"}${children}`;
@@ -24174,9 +24175,9 @@ function showDrainProgress() {
   const steadyMinutes = countsChangedAt == null ? null : Math.floor((now - countsChangedAt * 1000) / 60_000);
   const unchanged = steadyMinutes > 0 ? `Counts unchanged for ${steadyMinutes} min` : "";
   const label = [count, waiting, requests, elapsed, unchanged].filter(Boolean).join(" · ");
-  setText(drainProgress, label);
+  setText(drainProgress, disconnectedAt != null && label ? "Last known · " + label : label);
   drainProgress.toggleAttribute("hidden", !label);
-  const nextMinute = minutes == null || document.hidden ? null : Math.min(
+  const nextMinute = minutes == null || disconnectedAt != null || document.hidden ? null : Math.min(
     startedAt * 1000 + (minutes + 1) * 60_000,
     steadyMinutes == null ? Infinity : countsChangedAt * 1000 + (steadyMinutes + 1) * 60_000,
   );

@@ -12924,7 +12924,7 @@ export function createAgentClient({
     daemonDrainSupported = false;
     const drain = state.daemonDrain;
     state.daemonDrain = drain ? {
-      id: drain.id, canForce: false,
+      ...drain, canForce: false, disconnectedAt: drain.disconnectedAt ?? Date.now(),
       force: drain.force === "sending" ? "unconfirmed" : drain.force,
     } : null;
     drainingPeer = null;
