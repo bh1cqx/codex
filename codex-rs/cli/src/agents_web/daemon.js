@@ -13106,7 +13106,7 @@ export function createAgentClient({
           }
         }, 4000);
         // Let the linked conversation paint before building its sidebar. Polling covers a stalled resume.
-        if (opening) opening.then(() => scheduleHistory(catalog));
+        if (opening) opening.then(() => scheduleHistory(catalog, "catalog"));
         else queueMicrotask(catalog);
       } catch (error) {
         if (peer === socket) {

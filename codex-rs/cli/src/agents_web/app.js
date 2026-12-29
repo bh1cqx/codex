@@ -260,6 +260,7 @@ const launchThread = launchParams.get("thread");
 const launchSide = launchParams.get("side");
 let launchLink = !sessionWindow && linkedThreadParam(launchParams);
 let firstLinkedThread = !fileWindow && !diffWindow && !launchLink && (launchSide || launchThread)?.toLowerCase();
+let openingSidebar = !sessionWindow && firstLinkedThread;
 let draftHandoffFocus =
   sessionWindow && !diffWindow && location.hash === "#message";
 document.documentElement.toggleAttribute("data-session-window", sessionWindow);
@@ -567,11 +568,11 @@ const client = createAgentClient({
   },
   connect: (route) => ccxBoot.takeSocket(token, route),
   handshake: ccxBoot.handshake,
-  scheduleHistory(read) {
+  scheduleHistory(read, purpose) {
     const route = new URLSearchParams(location.search);
     if (route.has("diff") && route.has("worktree")) return;
     // Let the foreground tab paint the newest turn before its older page can arrive.
-    if (document.hidden) setTimeout(read, 0);
+    if (document.hidden || (purpose === "catalog" && renderedThread === state.selectedId && previousTurns === state.turns)) setTimeout(read, 0);
     else requestAnimationFrame(() => setTimeout(read, 0));
   },
   onChange(next) {
@@ -679,11 +680,14 @@ const client = createAgentClient({
       composerState();
     }
     schedule();
-    // A fresh tab can wait several frames after the linked history and writer are ready.
-    if (firstLinkedThread && next.selectedId === firstLinkedThread && next.thread?.id === firstLinkedThread && !next.loadingThread &&
-        !draftScope.pending && next.connection === "connected") {
-      const id = firstLinkedThread, visit = linkActivation;
+    // A visible linked tab can wait seconds for its first animation frames.
+    const id = next.selectedId;
+    const sidebarChanged = openingSidebar && id === openingSidebar &&
+      (next.recentSideChats !== catalogRecentSideChats || (next.catalogStatus === "ready" && catalogThreads !== next.threads));
+    if ((firstLinkedThread && id === firstLinkedThread || sidebarChanged) && next.thread?.id === id &&
+        !next.loadingThread && !draftScope.pending && next.connection === "connected") {
       firstLinkedThread = null;
+      const visit = linkActivation;
       queueMicrotask(() => renderOpenedThread(id, visit));
     }
   },
@@ -24301,6 +24305,8 @@ function render() {
     const typingBeforeSidebar = firstSidebarTimer && detail && document.activeElement === messageBox &&
       !catalogThreads?.length && catalogOwner === state.catalogAccount && state.threads.length;
     if (!typingBeforeSidebar) renderCatalog(calendarChanged);
+    if (openingSidebar && (openingSidebar !== id || (state.catalogStatus === "ready" && !typingBeforeSidebar)))
+      openingSidebar = null;
     if (returningToCatalog) statusFilters.fit();
     syncCatalogPreview(calendarChanged);
     rowMenu.sync(returningToCatalog);

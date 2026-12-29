@@ -1,6 +1,7 @@
 const assert = require("node:assert/strict");
 const { chromium, expect, webkit } = require("playwright/test");
 const { fixture, origin } = require("./row-actions.browser.cjs");
+const { backend } = require("./side-conversations.browser.cjs");
 
 const id = "00000000-0000-4000-8000-000000000001";
 const saved = "A saved reply with literal <markup> and enough words to show a clipped excerpt. ".repeat(6);
@@ -84,9 +85,32 @@ async function verify(browser, mode) {
   }
 }
 
+async function linkedSidebar(browser) {
+  const [parent, other, side] = [1, 2, 3].map(n => id.slice(0, -1) + n);
+  const context = await browser.newContext({viewport:{width:1360,height:800}});
+  try {
+    // The tab is visible while its first animation frame is pending.
+    await context.addInitScript(() => { window.requestAnimationFrame = () => 1; });
+    await fixture([parent, other], backend().handle)(context);
+    const page = await context.newPage();
+    await page.goto(origin + "/?thread=" + parent + "#token=test");
+    const header = page.locator("#recent-side-chats button").filter({hasText:"Existing side"});
+    const catalog = page.locator(`.catalog-side-chat[data-side-id="${side}"]`);
+    await expect(header).toBeEnabled({timeout:1500});
+    await expect(catalog).toBeVisible({timeout:1500});
+    await expect(catalog).toBeEnabled();
+    await catalog.evaluate(button => button.click());
+    await expect(page.locator("#messages")).toContainText("Saved side response");
+    assert.equal(new URL(page.url()).searchParams.get("side"), side);
+  } finally {
+    await context.close();
+  }
+}
+
 (async () => {
   const browser = await (process.argv.includes("--webkit") ? webkit : chromium).launch();
   try {
+    await linkedSidebar(browser);
     for (const mode of ["open", "reverted", "archived", "logout"]) await verify(browser, mode);
   } finally {
     await browser.close();
