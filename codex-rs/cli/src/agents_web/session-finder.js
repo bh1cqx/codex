@@ -2373,7 +2373,7 @@ export function installSessionFinder({
           metadata.status, metadata.reason, metadata.outcome);
         const matchesField = match.test(metadata.agentPath) ||
           fields.some(([, text]) => typeof text === "string" && match.test(text));
-        const text = [threadTitle(thread), thread.cwd, thread.id,
+        const text = [threadTitle(thread), thread.name ? "" : thread.preview, thread.cwd, thread.id,
           thread.latestPromptAttachment || thread.latestPrompt, thread.lastMessage];
         if (!matchesField && !text.some(value => value?.toLowerCase().includes(query))) continue;
       }

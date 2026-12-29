@@ -734,7 +734,7 @@ function schedule() {
 
 function threadTitle(thread, fallback = "Untitled session") {
   return (
-    thread?.name || thread?.preview?.trim() || thread?.agentNickname || fallback
+    thread?.name || ccxBoot.promptPreviewLabel(thread?.preview?.trim() || "") || thread?.agentNickname || fallback
   );
 }
 const responseWaitLabel = "Waiting for a response";
@@ -2135,7 +2135,7 @@ let diffRouteWaiting = false;
 function sideTitle(chat, fallback = "Side conversation") {
   return (
     chat?.name?.trim() ||
-    chat?.preview?.trim().split("\n", 1)[0] ||
+    ccxBoot.promptPreviewLabel(chat?.preview?.trim() || "").split("\n", 1)[0] ||
     fallback
   );
 }
@@ -7682,7 +7682,7 @@ function matchesCatalogRow(thread, match) {
   const previous = catalogRowMatches.get(thread);
   if (previous !== undefined) return previous;
   const matches = [
-    threadTitle(thread), agentName(thread), thread.id, thread.cwd,
+    threadTitle(thread), !thread.name && thread.preview, agentName(thread), thread.id, thread.cwd,
     recordedGitBranch(thread.gitInfo), thread.model, thread.modelProvider,
     thread.latestPromptAttachment || thread.latestPrompt, thread.lastMessage,
   ].some(text => typeof text === "string" && match.test(text));

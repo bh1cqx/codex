@@ -851,7 +851,7 @@ async function verifyStreamedCatalog(browser) {
         peer.send(JSON.stringify({ id, result: { userAgent: "codex/0.181.0", webCatalogBoot: true } }));
       } else if (method === "thread/list" && params.sourceKinds.includes("interactive")) {
         const data = params.sectionId ? [] : [{
-          id: ids[0], name: "Streaming notes", source: "cli", status: { type: "idle" }, cwd: "/work",
+          id: ids[0], name: null, preview: 'Attached file "/work/attachments/prompt-' + "ab".repeat(32) + '/Shipping notes.docx"', source: "cli", status: { type: "idle" }, cwd: "/work",
         }];
         peer.send(JSON.stringify({ id, result: { ...empty, data } }));
         if (data.length) catalogReply();
@@ -863,7 +863,7 @@ async function verifyStreamedCatalog(browser) {
     await sent;
     listChunk();
     const early = page.locator("#session-list[data-boot-rows] .session-row");
-    await expect(early.locator(".row-title")).toHaveText("Streaming notes");
+    await expect(early.locator(".row-title")).toHaveText("Shipping notes.docx");
     await expect(early.locator(".row-project")).toBeVisible();
     await expect(early.locator(".row-project > bdi")).toHaveText("/work");
     assert.equal(await page.evaluate(() => document.readyState), "loading");
@@ -874,7 +874,7 @@ async function verifyStreamedCatalog(browser) {
     documentResponse.end(html.slice(split));
     const full = page.locator("#session-list:not([data-boot-rows]) .session-row");
     await expect(full).toBeFocused();
-    await expect(full).toContainText("Streaming notes");
+    await expect(full.locator(".row-title")).toHaveText("Shipping notes.docx");
     assert.deepEqual(errors, []);
   } finally {
     documentResponse?.end();

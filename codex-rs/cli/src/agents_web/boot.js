@@ -342,6 +342,38 @@ const ccxBoot = (() => {
     document.addEventListener(keyboard ? "keyup" : "pointerup", finish, options);
   }
   const catalogLabelLength = 240;
+  const fileReferencePrefix = "Attached file ";
+  const quotedFilePath = /"(?:[^"\\]|\\.)*"/y;
+  function promptFileReference(text) {
+    if (typeof text !== "string" || !text.startsWith(fileReferencePrefix + '"') || !text.endsWith('"')) return null;
+    try {
+      const path = JSON.parse(text.slice(fileReferencePrefix.length));
+      if (typeof path !== "string" || !/^(?:\/|[a-z]:[/\\]|\\\\[^\\/]+[\\/][^\\/]+)/i.test(path)) return null;
+      const stored = path.startsWith("/")
+        ? /\/attachments\/prompt-[0-9a-f]{64}\/([^/\\\p{Cc}]+)$/u.exec(path)
+        : /[/\\]attachments[/\\]prompt-[0-9a-f]{64}[/\\]([^/\\\p{Cc}]+)$/u.exec(path);
+      const name = stored?.[1];
+      if (name?.trim() && name !== "." && name !== ".." && name.length <= 255 &&
+          (name.length * 3 <= 255 || new TextEncoder().encode(name).length <= 255))
+        return { path, name };
+    } catch {}
+    return null;
+  }
+  function promptPreviewLabel(text) {
+    if (!text.startsWith(fileReferencePrefix + '"')) return text;
+    const names = [];
+    let start = 0;
+    while (text.startsWith(fileReferencePrefix + '"', start)) {
+      quotedFilePath.lastIndex = start + fileReferencePrefix.length;
+      if (!quotedFilePath.test(text)) return text;
+      const end = quotedFilePath.lastIndex;
+      const file = promptFileReference(text.slice(start, end));
+      if (!file) return text;
+      names.push(file.name);
+      start = end;
+    }
+    return start === text.length ? names.join(", ") : text;
+  }
   function labelPrefix(text, limit) {
     if (text.length <= limit) return text;
     let end = limit;
@@ -503,7 +535,7 @@ const ccxBoot = (() => {
           openingCatalogRows.set(row.id, entry);
           const title = entry.querySelector(".row-title > bdi");
           const preview = typeof row.preview === "string" ? row.preview.trim() : "";
-          const label = catalogLabel(row.name || preview || row.agentNickname || "Untitled session");
+          const label = catalogLabel(row.name || promptPreviewLabel(preview) || row.agentNickname || "Untitled session");
           if (title.textContent !== label) title.textContent = label;
           const directory = entry.querySelector(".row-project > bdi");
           const path = typeof row.cwd === "string" && row.cwd || "\u00a0";
@@ -731,7 +763,7 @@ const ccxBoot = (() => {
       appendOpeningExcerpt(snippet, catalogLabel(thread.preview.trim()));
     },
     handleCatalogPress(open, sync) { openCatalogRow = open; syncOpeningSelection = sync; },
-    handshake, catalogLabel, catalogLabelLength, labelPrefix,
+    handshake, catalogLabel, catalogLabelLength, labelPrefix, promptFileReference, promptPreviewLabel,
     finishPreview() { if (!pending && previewShown) clearPreview(); },
     holdCatalogFocus(id, current) {
       catalogFocus = { id, current };

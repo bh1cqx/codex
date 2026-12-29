@@ -42,10 +42,31 @@ const user = (id, text) => ({
   content: [{ type: "text", text }],
 });
 
-const handshake = runInNewContext(
-  readFileSync(new URL("../../src/agents_web/boot.js", import.meta.url), "utf8") + "\nccxBoot.handshake",
-  { URL, URLSearchParams, location: new URL("http://localhost/"), window: new EventTarget() },
+const boot = runInNewContext(
+  readFileSync(new URL("../../src/agents_web/boot.js", import.meta.url), "utf8") + "\nccxBoot",
+  { URL, URLSearchParams, TextEncoder, location: new URL("http://localhost/"), window: new EventTarget() },
 );
+
+const { handshake } = boot;
+globalThis.ccxBoot = boot;
+
+test("recognizes complete attachment previews and preserves other text", () => {
+  const dir = "/host/" + "workspace/".repeat(24) + "attachments/prompt-" + "ab".repeat(32);
+  const names = ["Tide notes – 東京.docx", 'North "trial".bin', 'literally Attached file "here".csv'];
+  const ref = path => "Attached file " + JSON.stringify(path);
+  const refs = names.map(name => ref(dir + "/" + name));
+  assert.equal(boot.promptPreviewLabel(refs.join("")), names.join(", "));
+  assert.deepEqual({...boot.promptFileReference(refs[0])}, {path: dir + "/" + names[0], name: names[0]});
+  assert.equal(boot.promptFileReference(refs.join("")), null);
+  const win = "C:\\Users\\example\\attachments\\prompt-" + "a".repeat(64) + "\\report.csv";
+  assert.equal(boot.promptPreviewLabel(ref(win)), "report.csv");
+  for (const raw of ["Plain title", "Use the raw counts." + refs[0], refs[0] + " follow up", refs[0] + " " + refs[1],
+    ref("/workspace/report.csv"), ref("relative/attachments/prompt-" + "a".repeat(64) + "/notes"),
+    refs[0] + 'Attached file "unfinished', ref(dir + "/a\\b"), ref(dir + "/bad\nname"),
+    ref(dir + "/.."), ref(dir + "/ "), ref(dir + "/" + "界".repeat(86)), ref(dir + "/bad\u0085name")]) {
+    assert.equal(boot.promptPreviewLabel(raw), raw);
+  }
+});
 
 class Peer extends EventTarget {
   readyState = 0;
