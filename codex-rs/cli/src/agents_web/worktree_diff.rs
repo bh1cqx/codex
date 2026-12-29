@@ -577,7 +577,7 @@ fn registered_branches(data: &[u8]) -> Result<BTreeMap<PathBuf, Option<String>>>
     Ok(entries)
 }
 
-pub(super) async fn current(cwd: &Path, command: Option<PathBuf>) -> Result<serde_json::Value> {
+pub(crate) async fn current(cwd: &Path, command: Option<PathBuf>) -> Result<serde_json::Value> {
     let cwd = cwd.to_owned();
     let selected = tokio::task::spawn_blocking(move || {
         let root = |path: &Path| checkout_roots(path).ok().map(|(current, _)| current);

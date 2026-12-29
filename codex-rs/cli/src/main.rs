@@ -85,6 +85,7 @@ mod sessions_cmd;
 mod standalone_update;
 mod state_db_recovery;
 mod turns_cmd;
+mod worktree_cmd;
 #[cfg(not(windows))]
 mod wsl_paths;
 
@@ -222,6 +223,9 @@ enum Subcommand {
 
     /// List saved sessions, most recently updated first by default.
     Sessions(sessions_cmd::SessionsCommand),
+
+    /// Print the Git checkout used by a saved local session.
+    Worktree(worktree_cmd::WorktreeCommand),
 
     /// List a saved session's turns, newest first, or export one by number.
     Turns(turns_cmd::TurnsCommand),
@@ -1186,6 +1190,7 @@ async fn dispatch_cli(
         Some(Subcommand::Turns(options)) => Some(("turns", &options.session.remote)),
         Some(Subcommand::Find(options)) => Some(("find", &options.session.remote)),
         Some(Subcommand::Sessions(options)) => Some(("sessions", &options.remote)),
+        Some(Subcommand::Worktree(cmd)) => Some(("worktree", &cmd.session.remote)),
         Some(Subcommand::Resume(options)) => Some(("resume", &options.remote)),
         Some(Subcommand::Fork(options)) => Some(("fork", &options.remote)),
         _ => None,
@@ -1784,6 +1789,14 @@ async fn dispatch_cli(
             let options = session_options(cmd.remote, cmd.config_overrides, interactive)?;
             sessions_cmd::run(cmd.list, options).await?;
         }
+        Some(Subcommand::Worktree(cmd)) => {
+            let options = session_options(
+                cmd.session.remote,
+                cmd.session.config_overrides,
+                interactive,
+            )?;
+            worktree_cmd::run(&cmd.session.target, cmd.json, options).await?;
+        }
         Some(Subcommand::Turns(cmd)) => {
             let options = session_options(
                 cmd.session.remote,
@@ -2217,6 +2230,7 @@ fn profile_v2_for_subcommand<'a>(
         | Subcommand::Queue(_)
         | Subcommand::Export(_)
         | Subcommand::Sessions(_)
+        | Subcommand::Worktree(_)
         | Subcommand::Turns(_)
         | Subcommand::Find(_)
         | Subcommand::Archive(_)
@@ -2546,6 +2560,7 @@ fn reject_unsupported_worktree_for_subcommand(
         Some(Subcommand::Delete(command)) => command.session.config_overrides.shared.worktree,
         Some(Subcommand::Queue(command)) => command.config_overrides.shared.worktree,
         Some(Subcommand::Sessions(command)) => command.config_overrides.shared.worktree,
+        Some(Subcommand::Worktree(command)) => command.session.config_overrides.shared.worktree,
         Some(Subcommand::Turns(command)) => command.session.config_overrides.shared.worktree,
         Some(Subcommand::Find(command)) => command.session.config_overrides.shared.worktree,
         _ => false,
@@ -2619,6 +2634,7 @@ fn unsupported_subcommand_name_for_strict_config(
         | Some(Subcommand::Queue(_))
         | Some(Subcommand::Export(_))
         | Some(Subcommand::Sessions(_))
+        | Some(Subcommand::Worktree(_))
         | Some(Subcommand::Turns(_))
         | Some(Subcommand::Find(_))
         | Some(Subcommand::Archive(_))

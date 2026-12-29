@@ -230,7 +230,7 @@ pub async fn visit_saved_turns_with_errors(
     .await
 }
 
-async fn open_saved_turns(
+pub(super) async fn open_saved_turns(
     target: &str,
     options: SessionArchiveCommandOptions,
 ) -> Result<(AppServerSession, Thread)> {

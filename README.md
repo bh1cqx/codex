@@ -395,6 +395,8 @@ Use `ccx sessions --model-provider local` to list sessions recorded with that ex
 
 Use `ccx sessions --git-branch feature/notes` to find sessions recorded on that exact branch. Branch names are case-sensitive. Combine it with `--cwd` to restrict the search to one working directory.
 
+Run `ccx worktree "Session name"` (or use its UUID) to print its verified local checkout path. Add `--json` for the canonical `path`, current `branch` (null for detached HEAD), and `source`. The source is `command` when the most recent recorded command in the newest eight turns ran in a different checkout, otherwise `session`. On a daemon without paginated turn reads, CCX uses the session directory. Plain output exits with an error when no checkout is available. JSON writes `null` when a local directory is outside Git. Run this command on the app server’s host.
+
 The terminal table displays sessions as pages arrive. If a later page fails, the rows already shown stay on screen and the command exits with an error. If the daemon switches to an older session-list format during a search, the table checks the rows already shown before continuing. A changed result asks you to run the list again.
 
 Use `ccx sessions --ids` to print one session UUID per line. It uses the same listing order, filters and limit as the table. Add `--all` to print every matching UUID. Add `--jsonl` to stream each UUID as a JSON string, or `--json` to print a string array after all requested pages succeed. An empty list produces no lines in plain text and JSONL, and `[]` in JSON. If a later page fails, the command exits with an error and keeps any lines already printed.
