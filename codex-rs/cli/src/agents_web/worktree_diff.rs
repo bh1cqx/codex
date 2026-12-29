@@ -581,14 +581,18 @@ pub(crate) async fn current(cwd: &Path, command: Option<PathBuf>) -> Result<serd
     let cwd = cwd.to_owned();
     let selected = tokio::task::spawn_blocking(move || {
         let root = |path: &Path| checkout_roots(path).ok().map(|(current, _)| current);
-        let session = root(&cwd);
         if let Some(command) = command.as_deref().filter(|p| *p != cwd)
             && let Some(path) = root(command)
-            && Some(&path) != session.as_ref()
         {
-            return Some((path, "command"));
+            // Only the selected command checkout needs its administrative links verified.
+            let same = cwd.canonicalize().is_ok_and(|dir| {
+                dir.starts_with(&path)
+                    && dir.is_dir()
+                    && codex_git_utils::get_git_repo_root(&dir).as_ref() == Some(&path)
+            });
+            return Some((path, if same { "session" } else { "command" }));
         }
-        session.map(|path| (path, "session"))
+        root(&cwd).map(|path| (path, "session"))
     })
     .await?;
     let Some((path, source)) = selected else {
@@ -1860,6 +1864,18 @@ mod tests {
         assert_eq!(
             current(&f.linked, Some(nested.clone())).await?,
             root(f.linked.clone(), Some("feature"), "session")
+        );
+        let subrepo = f.linked.join("subproject");
+        fs::create_dir(&subrepo)?;
+        git(&subrepo, &["init", "-q", "-b", "sub"]);
+        assert_eq!(
+            current(&subrepo, Some(nested.clone())).await?,
+            root(f.linked.clone(), Some("feature"), "command")
+        );
+        fs::write(f.linked.join("file"), "contents")?;
+        assert_eq!(
+            current(&f.linked.join("file"), Some(nested.clone())).await?,
+            root(f.linked.clone(), Some("feature"), "command")
         );
         let outside = f._dir.path();
         assert_eq!(
