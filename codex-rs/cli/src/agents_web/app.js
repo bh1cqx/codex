@@ -24158,12 +24158,21 @@ activateOnEnterRelease(drainDecisions, () => {
   if (!document.querySelector("dialog[open]")) openDrainView("decisions");
 }, () => state.daemonDrain);
 drainSessions.onclick = () => openDrainView("sessions");
-let drainTick, drainMinute;
+let drainTick, drainMinute, renderedDrainProgress;
 function showDrainProgress() {
   const { runningTurns, startedAt, pendingRequests, waitingForUser, childAgentTurns, countsChangedAt, disconnectedAt } = state?.daemonDrain ?? {};
   const now = disconnectedAt ?? Date.now();
   const minutes = startedAt == null ? null : Math.floor((now - startedAt * 1000) / 60_000);
   const live = client.serverDraining && state.connection === "connected";
+  const steadyMinutes = countsChangedAt == null ? null : Math.floor((now - countsChangedAt * 1000) / 60_000);
+  const nextMinute = minutes == null || disconnectedAt != null || document.hidden ? null : Math.min(
+    startedAt * 1000 + (minutes + 1) * 60_000,
+    steadyMinutes == null ? Infinity : countsChangedAt * 1000 + (steadyMinutes + 1) * 60_000,
+  );
+  const version = [runningTurns, pendingRequests, waitingForUser, childAgentTurns, minutes, steadyMinutes,
+    disconnectedAt != null, live, nextMinute];
+  if (!requestedDrainView && sameRowVersion(renderedDrainProgress, version)) return;
+  renderedDrainProgress = version;
   drainSessions.toggleAttribute("hidden", !(runningTurns > 0) || !live);
   drainDecisions.toggleAttribute("hidden", !(waitingForUser > 0) || !live);
   if (requestedDrainView) resumeDrainView();
@@ -24172,15 +24181,10 @@ function showDrainProgress() {
   const elapsed = minutes == null || minutes < 0 ? "" : minutes ? `${minutes} min elapsed` : "Less than 1 min elapsed";
   const requests = pendingRequests > 0 ? `${pendingRequests} pending request${pendingRequests === 1 ? "" : "s"}` : "";
   const waiting = waitingForUser > 0 ? `${waitingForUser} awaiting approval or input` : "";
-  const steadyMinutes = countsChangedAt == null ? null : Math.floor((now - countsChangedAt * 1000) / 60_000);
   const unchanged = steadyMinutes > 0 ? `Counts unchanged for ${steadyMinutes} min` : "";
   const label = [count, waiting, requests, elapsed, unchanged].filter(Boolean).join(" · ");
   setText(drainProgress, disconnectedAt != null && label ? "Last known · " + label : label);
   drainProgress.toggleAttribute("hidden", !label);
-  const nextMinute = minutes == null || disconnectedAt != null || document.hidden ? null : Math.min(
-    startedAt * 1000 + (minutes + 1) * 60_000,
-    steadyMinutes == null ? Infinity : countsChangedAt * 1000 + (steadyMinutes + 1) * 60_000,
-  );
   if (nextMinute !== drainMinute) {
     clearTimeout(drainTick);
     drainMinute = nextMinute;

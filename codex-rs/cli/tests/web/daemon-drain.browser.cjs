@@ -187,6 +187,13 @@ async function check(browser, popout) {
       const item = {type:"commandExecution",id:"check",command:"cargo test",status:"inProgress"};
       const emit = (method, params) => socket.send(JSON.stringify({method,params:{threadId:working.id,...params}}));
       await running.focus();
+      await progress.evaluate(el => {
+        el.visibilityChecks = 0;
+        el.toggleAttribute = (...args) => {
+          el.visibilityChecks++;
+          return Element.prototype.toggleAttribute.call(el, ...args);
+        };
+      });
       emit("turn/started", {turn:{id:turnId,status:"inProgress",items:[]}});
       emit("item/started", {turnId,item});
       await expect(running).toContainText("Running tests");
@@ -194,6 +201,10 @@ async function check(browser, popout) {
       emit("item/completed", {turnId,item:{...item,status:"completed",exitCode:0}});
       await expect(running).not.toContainText("Running tests");
       await expect(running).toBeFocused();
+      assert.equal(await progress.evaluate(el => {
+        delete el.toggleAttribute;
+        return el.visibilityChecks;
+      }), 0);
       await dialog.locator("#navigator-search").fill(side.name);
       await expect(options).toHaveCount(1);
       socket.send(JSON.stringify({method:"thread/status/changed", params:{threadId:side.id,status:{type:"idle"}}}));
@@ -268,8 +279,9 @@ async function check(browser, popout) {
       assert.deepEqual(starts, []);
       await draft.fill("Keep this draft");
       await draft.focus();
-      current = {...current, canForce:false};
+      current = {...current, canForce:false, runningTurns:2};
       publish();
+      await expect(progress).toHaveText("2 active turns");
       await expect(button).toBeVisible();
       await expect(button).toBeDisabled();
       assert.deepEqual(forces, []);
