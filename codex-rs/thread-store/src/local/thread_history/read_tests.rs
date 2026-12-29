@@ -44,6 +44,54 @@ use crate::local::test_support::test_config;
 use crate::local::thread_history_materialization::materialize_to_sqlite;
 
 #[tokio::test]
+async fn latest_command_cwd_follows_visible_turn_and_item_order() {
+    let (home, store, child) = store_with_mode(ThreadHistoryMode::Paginated).await;
+    let parent = ThreadId::default();
+    let path = rollout_path(home.path(), parent);
+    write_rollout_with_end(&path, parent, None, 9);
+    write_rollout_with_end(
+        &rollout_path(home.path(), child),
+        child,
+        Some(history_position(&path, parent, 6)),
+        15,
+    );
+    let db = history_db(&store).await;
+    let root = home.path().display().to_string();
+    let inherited = format!("{root}/inherited");
+    let continued = format!("{root}/continued");
+    for (owner, id, ordinal) in [(parent, "same", 1), (child, "same", 7), (child, "new", 11)] {
+        insert_turn(db, owner, id, ordinal, "completed", None, None, None).await;
+    }
+    for (owner, turn, ordinal, cwd, kind) in [
+        (parent, "same", 2, inherited.as_str(), ""),
+        (parent, "same", 6, "/excluded", "commandExecution"),
+        (child, "same", 8, continued.as_str(), "commandExecution"),
+        (child, "same", 9, "relative", "commandExecution"),
+        (child, "new", 12, "relative", "commandExecution"),
+    ] {
+        let id = format!("item-{ordinal}");
+        insert_item(db, owner, turn, &id, ordinal).await;
+        let value = serde_json::json!({"type":"commandExecution","id":id,"cwd":cwd});
+        sqlx::query("UPDATE thread_items SET item_json = ?, item_type = ? WHERE thread_id = ? AND item_id = ?")
+            .bind(value.to_string()).bind(kind).bind(owner.to_string()).bind(&id).execute(db).await.unwrap();
+    }
+    assert_eq!(store.latest_command_cwd(child, 1).await.unwrap(), None);
+    assert_eq!(
+        store.latest_command_cwd(child, 2).await.unwrap(),
+        Some(continued)
+    );
+    sqlx::query("DELETE FROM thread_items WHERE thread_id = ? AND item_id = 'item-8'")
+        .bind(child.to_string())
+        .execute(db)
+        .await
+        .unwrap();
+    assert_eq!(
+        store.latest_command_cwd(child, 2).await.unwrap(),
+        Some(inherited)
+    );
+}
+
+#[tokio::test]
 async fn message_turns_keep_visible_fork_items_and_skip_tool_bodies() {
     use codex_app_server_protocol::TurnStatus;
     use serde_json::json;

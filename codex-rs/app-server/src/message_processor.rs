@@ -1955,6 +1955,11 @@ impl MessageProcessor {
             ClientRequest::ThreadSavedMembership { params, .. } => {
                 self.thread_processor.thread_saved_membership(params).await
             }
+            ClientRequest::ThreadLatestCommandCwd { params, .. } => {
+                self.thread_processor
+                    .thread_latest_command_cwd(params)
+                    .await
+            }
             ClientRequest::ThreadFirstPrompt { params, .. } => {
                 self.thread_processor.thread_first_prompt(params).await
             }

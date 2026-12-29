@@ -9,6 +9,8 @@ use crate::session_turn_command::open_saved_turns;
 use codex_app_server_client::TypedRequestError;
 use codex_app_server_protocol::ClientRequest;
 use codex_app_server_protocol::SortDirection;
+use codex_app_server_protocol::ThreadLatestCommandCwdParams;
+use codex_app_server_protocol::ThreadLatestCommandCwdResponse;
 use codex_app_server_protocol::ThreadTurnsListParams;
 use codex_app_server_protocol::TurnItemsView;
 use color_eyre::eyre::Result;
@@ -73,28 +75,43 @@ pub async fn session_worktree_directories(
         cwd.is_absolute(),
         "The session returned a non-absolute working directory."
     );
-    let defer_output = same_history_build(&server);
-    let page = server
-        .request_handle()
-        .request_typed::<Page>(ClientRequest::ThreadTurnsList {
-            request_id: server.next_request_id(),
-            params: ThreadTurnsListParams {
-                thread_id: thread.id.clone(),
-                cursor: None,
-                limit: Some(8),
-                sort_direction: Some(SortDirection::Desc),
-                items_view: Some(TurnItemsView::Full),
-                defer_tool_output: defer_output,
-                defer_images: defer_output,
-                omit_audio_data: defer_output,
-                omit_errors: false,
-                error_filter: None,
-                started_at_range: None,
-            },
-        })
-        .await;
-    let command = match page {
-        Ok(page) => page.latest_command(),
+    let handle = server.request_handle();
+    let request_id = server.next_request_id();
+    let result = if same_history_build(&server) {
+        handle
+            .request_typed::<ThreadLatestCommandCwdResponse>(
+                ClientRequest::ThreadLatestCommandCwd {
+                    request_id,
+                    params: ThreadLatestCommandCwdParams {
+                        thread_id: thread.id.clone(),
+                    },
+                },
+            )
+            .await
+            .map(|response| response.cwd.map(|cwd| cwd.to_path_buf()))
+    } else {
+        handle
+            .request_typed::<Page>(ClientRequest::ThreadTurnsList {
+                request_id,
+                params: ThreadTurnsListParams {
+                    thread_id: thread.id.clone(),
+                    cursor: None,
+                    limit: Some(ThreadLatestCommandCwdParams::TURN_LIMIT),
+                    sort_direction: Some(SortDirection::Desc),
+                    items_view: Some(TurnItemsView::Full),
+                    defer_tool_output: false,
+                    defer_images: false,
+                    omit_audio_data: false,
+                    omit_errors: false,
+                    error_filter: None,
+                    started_at_range: None,
+                },
+            })
+            .await
+            .map(Page::latest_command)
+    };
+    let command = match result {
+        Ok(cwd) => cwd,
         Err(TypedRequestError::Server { source, .. })
             if is_history_pagination_unsupported(&source)
                 || source.message == format!("no rollout found for thread id {}", thread.id) =>

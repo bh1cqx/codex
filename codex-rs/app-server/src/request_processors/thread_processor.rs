@@ -44,6 +44,8 @@ use codex_app_server_protocol::ThreadItemRows;
 use codex_app_server_protocol::ThreadItemsListAnchor;
 use codex_app_server_protocol::ThreadItemsListCursor;
 use codex_app_server_protocol::ThreadItemsListPage;
+use codex_app_server_protocol::ThreadLatestCommandCwdParams;
+use codex_app_server_protocol::ThreadLatestCommandCwdResponse;
 use codex_app_server_protocol::ThreadLatestReplyParams;
 use codex_app_server_protocol::ThreadLatestReplyResponse;
 use codex_app_server_protocol::ThreadListRows;
@@ -1543,6 +1545,58 @@ impl ThreadRequestProcessor {
             cursor = page.next_cursor.map(ThreadItemsListCursor::Opaque);
         }
         Ok(Some(ThreadFirstPromptResponse { message }.into()))
+    }
+
+    pub(crate) async fn thread_latest_command_cwd(
+        &self,
+        params: ThreadLatestCommandCwdParams,
+    ) -> Result<Option<ClientResponsePayload>, JSONRPCErrorError> {
+        let id = ThreadId::from_string(&params.thread_id)
+            .map_err(|err| invalid_request(format!("invalid thread id: {err}")))?;
+        let limit = ThreadLatestCommandCwdParams::TURN_LIMIT;
+        let cwd = if let Some(store) = self.local_store()
+            && self.stored_turns_history_mode(id).await? == Some(ThreadHistoryMode::Paginated)
+        {
+            store
+                .latest_command_cwd(id, limit)
+                .await
+                .map_err(paginated_history_list_error)?
+                .map(LegacyAppPathString::from_string)
+        } else {
+            let (page, _) = self
+                .read_thread_turns_page(
+                    ThreadTurnsListParams {
+                        thread_id: params.thread_id,
+                        cursor: None,
+                        limit: Some(limit),
+                        sort_direction: Some(SortDirection::Desc),
+                        items_view: Some(TurnItemsView::Full),
+                        defer_images: true,
+                        defer_tool_output: true,
+                        omit_audio_data: true,
+                        omit_errors: false,
+                        error_filter: None,
+                        started_at_range: None,
+                    },
+                    true,
+                )
+                .await?;
+            page.data.into_iter().find_map(|row| {
+                row.turn
+                    .items
+                    .into_iter()
+                    .rev()
+                    .find_map(|item| match item.payload {
+                        ThreadItemPayload::CommandExecution { cwd, .. }
+                            if cwd.as_path().is_absolute() =>
+                        {
+                            Some(cwd)
+                        }
+                        _ => None,
+                    })
+            })
+        };
+        Ok(Some(ThreadLatestCommandCwdResponse { cwd }.into()))
     }
 
     pub(crate) async fn thread_latest_reply(

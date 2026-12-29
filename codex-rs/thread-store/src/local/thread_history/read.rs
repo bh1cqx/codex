@@ -10,6 +10,7 @@ use sqlx::QueryBuilder;
 use sqlx::Row;
 use sqlx::Sqlite;
 use std::collections::HashMap;
+use std::path::Path;
 
 use super::super::LocalThreadStore;
 use super::super::rollout_lineage::LineageWalk;
@@ -242,6 +243,71 @@ pub(in crate::local) async fn list_turns(
 }
 
 impl LocalThreadStore {
+    /// Read a command directory from the newest visible turns without hydrating their items.
+    pub async fn latest_command_cwd(
+        &self,
+        thread_id: ThreadId,
+        limit: u32,
+    ) -> ThreadStoreResult<Option<String>> {
+        self.with_history_recovery(|| self.load_latest_command_cwd(thread_id, limit))
+            .await
+    }
+
+    async fn load_latest_command_cwd(
+        &self,
+        thread_id: ThreadId,
+        limit: u32,
+    ) -> ThreadStoreResult<Option<String>> {
+        prepare_paginated_read(
+            self,
+            thread_id,
+            /*include_archived*/ true,
+            "thread/latestCommandCwd",
+            /*project_unindexed*/ true,
+        )
+        .await?;
+        let pool = self.thread_history_db().await?;
+        let mut walk = LineageWalk::for_history_page(self, thread_id).with_missing_history_replay();
+        let params = ListTurnsParams {
+            thread_id,
+            include_archived: true,
+            cursor: None,
+            page_size: limit as usize,
+            sort_direction: crate::SortDirection::Desc,
+            items_view: StoredTurnItemsView::NotLoaded,
+        };
+        let options = TurnReadOptions {
+            errors: super::TurnErrorProjection::Omit,
+            ..Default::default()
+        };
+        let (page, _, _) = page_turn_rows(pool, &mut walk, &params, options).await?;
+        if page.rows.is_empty() {
+            return Ok(None);
+        }
+        let lineage = walk.finish().await?;
+        let mut db = pool.begin().await?;
+        for turn in &page.rows {
+            // A fork can continue its parent's turn. Check the child segment first.
+            for segment in lineage.segments().iter().rev() {
+                let mut query = selected_turn_items(
+                    "SELECT item_json -> '$.cwd'",
+                    segment,
+                    std::iter::once(turn.turn_id.as_str()),
+                )?;
+                query.push(" AND (item_type = 'commandExecution' OR (item_type = '' AND json_extract(item_json, '$.type') = 'commandExecution')) ORDER BY rollout_ordinal DESC");
+                let mut rows = query.build_query_scalar::<String>().fetch(&mut *db);
+                while let Some(value) = rows.try_next().await? {
+                    let cwd: String =
+                        serde_json::from_str(&value).map_err(super::thread_history_error)?;
+                    if Path::new(&cwd).is_absolute() {
+                        return Ok(Some(cwd));
+                    }
+                }
+            }
+        }
+        Ok(None)
+    }
+
     /// Find the latest saved assistant excerpt within the visible rollout ranges.
     pub async fn latest_reply_excerpt(
         &self,

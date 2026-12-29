@@ -323,6 +323,11 @@ Clients using a separate reply request recheck membership before releasing it. W
 `sideWorkspaceEnabled` using its current config or its saved working directory
 if the parent is unloaded. An invisible session does not return feature state.
 
+With `experimentalApi`, `thread/latestCommandCwd` accepts a `threadId` and returns
+`{ cwd }`. It checks the newest eight visible turns for the most recent command
+with a recorded absolute working directory. A session with no such command returns
+`{ "cwd": null }`.
+
 With `experimentalApi`, `thread/firstPrompt` accepts a `threadId` and returns
 a `message` from the first 16 visible saved items in history order. It returns
 the first nonempty user prompt's first line, up to 240 Unicode scalar values.

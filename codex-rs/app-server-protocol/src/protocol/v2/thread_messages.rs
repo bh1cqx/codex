@@ -7,6 +7,7 @@ use super::TurnStatus;
 use super::UserInput;
 use crate::JsonSchema;
 use crate::TS;
+use codex_utils_path_uri::LegacyAppPathString;
 use serde::Deserialize;
 use serde::Serialize;
 
@@ -57,6 +58,25 @@ pub struct ThreadSavedMembershipResponse {
 pub struct SavedReplyPreview {
     /// Null when a visible session has no available saved reply.
     pub message: Option<String>,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, JsonSchema, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export_to = "v2/")]
+pub struct ThreadLatestCommandCwdParams {
+    pub thread_id: String,
+}
+
+impl ThreadLatestCommandCwdParams {
+    pub const TURN_LIMIT: u32 = 8;
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, JsonSchema, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export_to = "v2/")]
+pub struct ThreadLatestCommandCwdResponse {
+    /// The latest recorded absolute command directory in the newest eight visible turns.
+    pub cwd: Option<LegacyAppPathString>,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, JsonSchema, TS)]
