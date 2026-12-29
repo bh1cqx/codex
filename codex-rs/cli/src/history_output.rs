@@ -6,6 +6,12 @@ use std::io::Write;
 use std::num::NonZeroUsize;
 use std::ops::ControlFlow;
 
+pub(super) fn stdout_supports_highlighting() -> bool {
+    std::env::var_os("NO_COLOR").is_none()
+        && std::env::var("TERM").as_deref() != Ok("dumb")
+        && codex_tui::stdout_supports_color()
+}
+
 #[derive(Debug, Args)]
 pub(super) struct HistoryOutputOptions {
     /// Maximum number of matches (default: 25 when listing, unlimited when counting).

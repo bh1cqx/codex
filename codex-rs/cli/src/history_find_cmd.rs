@@ -1,6 +1,7 @@
 use crate::SessionArchiveCommand;
 use crate::history_output::HistoryOutput;
 use crate::history_output::HistoryOutputOptions;
+use crate::history_output::stdout_supports_highlighting;
 use crate::history_output::write_count;
 use crate::history_output::write_markdown;
 use crate::sessions_cmd::flatten_line;
@@ -102,10 +103,7 @@ pub(super) async fn run(
         return Ok(write_count(count as u64)?);
     }
     let numbered = io::stdout().is_terminal();
-    let highlight = numbered
-        && std::env::var_os("NO_COLOR").is_none()
-        && std::env::var("TERM").as_deref() != Ok("dumb")
-        && codex_tui::stdout_supports_color();
+    let highlight = numbered && stdout_supports_highlighting();
     let mut output = HistoryOutput::new(search.output);
     codex_tui::visit_saved_occurrences(
         target,

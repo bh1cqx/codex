@@ -9,6 +9,7 @@ use crate::InteractiveRemoteOptions;
 use crate::SessionArchiveConfigOverrides;
 use crate::history_output::HistoryOutputOptions;
 use crate::history_output::finish_output;
+use crate::history_output::stdout_supports_highlighting;
 use anyhow::Context;
 use chrono::DateTime;
 use chrono::TimeDelta;
@@ -28,6 +29,8 @@ use codex_tui::SavedSessionSort;
 use codex_tui::SavedSessionSource;
 use codex_tui::SessionArchiveCommandOptions;
 use codex_utils_cli::sanitize_terminal_text;
+use owo_colors::OwoColorize;
+use owo_colors::Style;
 use sha2::Digest;
 use sha2::Sha256;
 
@@ -202,7 +205,12 @@ pub(crate) async fn run(
             .map_err(|err| anyhow::anyhow!("{err:#}"));
     }
     if !list.output.json && !list.output.count && stdout.is_terminal() {
-        let mut table = SessionTable::new(list.sort);
+        let title_style = if stdout_supports_highlighting() {
+            Style::new().bold()
+        } else {
+            Style::new()
+        };
+        let mut table = SessionTable::new(list.sort, title_style);
         let requested_retry = Cell::new(false);
         scope
             .visit_table(
@@ -446,6 +454,7 @@ pub(super) fn stream_result(result: std::io::Result<()>) -> std::io::Result<Cont
 
 struct SessionTable {
     sort: SavedSessionSort,
+    title_style: Style,
     shown: usize,
     buffer: Vec<u8>,
     prefix: Sha256,
@@ -453,9 +462,10 @@ struct SessionTable {
 }
 
 impl SessionTable {
-    fn new(sort: SavedSessionSort) -> Self {
+    fn new(sort: SavedSessionSort, title_style: Style) -> Self {
         Self {
             sort,
+            title_style,
             shown: 0,
             buffer: Vec::new(),
             prefix: Sha256::new(),
@@ -473,7 +483,7 @@ impl SessionTable {
             .replay
             .as_ref()
             .map_or(self.shown == 0, |(left, _)| *left == self.shown);
-        write_table_row(&mut self.buffer, row, self.sort, first)?;
+        write_table_row(&mut self.buffer, row, self.sort, first, self.title_style)?;
         if let Some((remaining, hash)) = &mut self.replay {
             hash.update(&self.buffer);
             *remaining -= 1;
@@ -505,7 +515,7 @@ fn write_rows(
         writeln!(out, "No matching sessions.")?;
     } else {
         for (index, row) in rows.iter().enumerate() {
-            write_table_row(&mut out, row, sort, index == 0)?;
+            write_table_row(&mut out, row, sort, index == 0, Style::new())?;
         }
     }
     out.flush()
@@ -516,6 +526,7 @@ fn write_table_row(
     row: &SavedSessionRow,
     sort: SavedSessionSort,
     first: bool,
+    title_style: Style,
 ) -> std::io::Result<()> {
     if first {
         let label = match sort {
@@ -539,7 +550,7 @@ fn write_table_row(
         out,
         "{}\t{time}\t{}\t{}",
         single_line(&row.id),
-        single_line(title),
+        single_line(title).style(title_style),
         single_line(&row.cwd)
     )?;
     if let Some(snippet) = &row.snippet {
@@ -585,9 +596,16 @@ mod tests {
             cwd: "/work".into(),
             source: SessionSource::Cli,
         };
-        let mut table = SessionTable::new(SavedSessionSort::Updated);
+        let mut table = SessionTable::new(SavedSessionSort::Updated, Style::new().bold());
         let mut output = Vec::new();
         table.write(&mut output, &row)?;
+        assert_eq!(
+            std::str::from_utf8(&output)?,
+            format!(
+                "ID\tUPDATED (UTC)\tTITLE\tDIRECTORY\tMATCH\nfirst\t1970-01-01 00:00:04\t{}\t/work\tmatching text\n",
+                "Title".bold()
+            )
+        );
         let original = output.clone();
         table.restart();
         row.preview = "another preview".into();
@@ -624,9 +642,9 @@ mod tests {
             ];
             for sort in [SavedSessionSort::Updated, SavedSessionSort::Created] {
                 let mut streamed = Vec::new();
-                write_table_row(&mut streamed, &rows[0], sort, true)?;
+                write_table_row(&mut streamed, &rows[0], sort, true, Style::new())?;
                 assert_eq!(streamed.iter().filter(|&&b| b == b'\n').count(), 2);
-                write_table_row(&mut streamed, &rows[1], sort, false)?;
+                write_table_row(&mut streamed, &rows[1], sort, false, Style::new())?;
                 let mut buffered = Vec::new();
                 write_rows(&mut buffered, &rows, false, sort)?;
                 assert_eq!(streamed, buffered);
