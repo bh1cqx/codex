@@ -18,6 +18,7 @@ import {
 // The managed Unix-socket WebSocket accepts 16 MiB per unfragmented request.
 export const MAX_WEB_FRAME_BYTES = 16 * 1024 * 1024;
 export const PROMPT_FILE_URL = "data:application/octet-stream;base64,";
+const attachedFilePrefix = "Attached file ";
 // Browser-only ordering stays out of tool payloads displayed as JSON.
 export const activityOrder = Symbol("activity order");
 export const reasoningPreview = Symbol("latest reasoning part");
@@ -760,6 +761,19 @@ export function editableQueueText(part) {
       ["type", "text", "text_elements"].includes(key),
     )
   );
+}
+
+export function queuedTextLabel(part) {
+  const text = part.text;
+  if (typeof text !== "string" || !text.startsWith(attachedFilePrefix + '"') || !text.endsWith('"') || !editableQueueText(part)) return text;
+  try {
+    const path = JSON.parse(text.slice(attachedFilePrefix.length));
+    if (typeof path === "string" && absoluteHostPath.test(path)) {
+      const file = /[/\\]attachments[/\\]prompt-[0-9a-f]{64}[/\\]([^/\\\x00-\x1f\x7f]+)$/u.exec(path);
+      if (file) return file[1];
+    }
+  } catch {}
+  return text;
 }
 
 function byRecency(left, right) {
@@ -13722,7 +13736,7 @@ export function createAgentClient({
       checkDelivery();
       if (typeof path !== "string" || !absoluteHostPath.test(path))
         throw new Error(`CCX did not return a file path for “${part.name}”.`);
-      parts[i] = { type: "text", text: "Attached file " + JSON.stringify(path), text_elements: [] };
+      parts[i] = { type: "text", text: attachedFilePrefix + JSON.stringify(path), text_elements: [] };
     }
     const params = {
       threadId,

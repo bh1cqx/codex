@@ -8,6 +8,7 @@ import {
   itemLifecycle,
   canAcceptCatalogInput,
   editableQueueText,
+  queuedTextLabel,
   fullCatalogMessageText,
   editPluginBindings,
   recalledPluginPrompt,
@@ -23952,7 +23953,7 @@ function queuedMessageLabel(input) {
   for (let i = 0; i < input.length && head.length < length; i++) {
     if (i) head += " ";
     const part = input[i];
-    const label = part.type === "text" ? part.text : part.name || part.path || readableType(part.type);
+    const label = part.type === "text" ? queuedTextLabel(part) : part.name || part.path || readableType(part.type);
     head += String(label ?? "").slice(0, length - head.length);
   }
   return ccxBoot.catalogLabel(head);

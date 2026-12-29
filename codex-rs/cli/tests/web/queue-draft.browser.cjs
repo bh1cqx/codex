@@ -248,7 +248,20 @@ async function multipartQueueLabels(browser) {
   const p = await browser.newPage();
   try {
     const host = queueHost();
+    const digest = "9a".repeat(32);
+    const name = 'Meeting notes “Q4” "final".docx';
+    const attached = path => "Attached file " + JSON.stringify(path);
+    const full = attached("/" + "workspace/".repeat(30) + "attachments/prompt-" + digest + "/" + name);
+    const windows = attached("C:\\Users\\writer\\attachments\\prompt-" + digest + "\\data.bin");
+    const relative = attached("attachments/prompt-" + digest + "/notes");
+    const ordinary = attached("/documents/notes.docx");
     const cases = [
+      [[text(full)], name],
+      [[text("Compare"), text(full), text(windows)], "Compare " + name + " data.bin"],
+      [[text(relative)], relative],
+      [[text(ordinary)], ordinary],
+      [[text("Attached file \"unfinished")], "Attached file \"unfinished"],
+      [[{...text(windows), text_elements:[{byteRange:{start:0, end:8}}]}], windows],
       [[text(" "), text(""), text("a\t "), {type:"mention", name:" label ", path:"/p"}, text("")], "   a\t   label  "],
       [[text("x".repeat(238)), text("a")], "x".repeat(238) + " a"],
       [[text("x".repeat(238)), text("ab")], "x".repeat(238) + "…"],
@@ -262,6 +275,9 @@ async function multipartQueueLabels(browser) {
     const labels=p.locator("#queued-list .queue-preview");
     await p.waitForFunction(n=>document.querySelectorAll("#queued-list .queue-preview").length===n,cases.length);
     assert.deepEqual(await labels.allTextContents(), cases.map(c=>c[1]));
+    await p.getByRole("button", {name:"Read queued message: " + name, exact:true}).click();
+    const reader = p.getByRole("dialog", {name:"Queued message", exact:true});
+    assert.equal(await reader.locator(".plain").first().textContent(), full);
   } finally {
     await p.close();
   }
