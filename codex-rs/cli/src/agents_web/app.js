@@ -23866,6 +23866,17 @@ $("queued-list").addEventListener("keyup", (event) => {
 });
 
 let renderedQueue, renderedQueueSummary;
+function queuedMessageLabel(input) {
+  const length = ccxBoot.catalogLabelLength + 1;
+  let head = "";
+  for (let i = 0; i < input.length && head.length < length; i++) {
+    if (i) head += " ";
+    const part = input[i];
+    const label = part.type === "text" ? part.text : part.name || part.path || readableType(part.type);
+    head += String(label ?? "").slice(0, length - head.length);
+  }
+  return ccxBoot.catalogLabel(head);
+}
 $("queued").addEventListener("toggle", () => {
   if (state && !draftScope.pending && !accountResetting) renderQueue();
 });
@@ -23916,10 +23927,8 @@ function renderQueue() {
         key: `${owner}/${item.id}`,
         version: item,
         build() {
-          const message = input.map(part =>
-            part.type === "text" ? part.text : part.name || part.path || readableType(part.type),
-          ).join(" ");
-          const preview = ccxBoot.catalogLabel(message);
+          const preview = queuedMessageLabel(input);
+          const actionLabel = ccxBoot.labelPrefix(preview, 80);
           const row = el("li");
           row.dataset.owner = owner;
           row.dataset.queueId = item.id;
@@ -23939,7 +23948,7 @@ function renderQueue() {
             move.title = `Move ${direction}`;
             move.setAttribute(
               "aria-label",
-              `Move queued message ${direction}: ${preview.slice(0, 80)}`,
+              `Move queued message ${direction}: ${actionLabel}`,
             );
             move.append(icon(symbol));
             row.append(move);
@@ -23947,7 +23956,7 @@ function renderQueue() {
           const edit = button("", "secondary queue-edit");
           edit.append(icon("edit-name"), el("span", "", "Edit"));
           edit.title = "Edit queued message";
-          edit.setAttribute("aria-label", `Edit queued message ${preview.slice(0, 80)}`);
+          edit.setAttribute("aria-label", `Edit queued message ${actionLabel}`);
           row.append(edit);
           const remove = button("", "secondary queue-remove", (event) =>
             busy(event.currentTarget, () => {
@@ -23958,7 +23967,7 @@ function renderQueue() {
           remove.title = "Move this queued message back to the composer";
           remove.setAttribute(
             "aria-label",
-            `Remove queued message ${preview.slice(0, 80)}`,
+            `Remove queued message ${actionLabel}`,
           );
           row.append(remove);
           return row;

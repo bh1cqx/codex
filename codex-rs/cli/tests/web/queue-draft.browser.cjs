@@ -202,7 +202,7 @@ async function selectThread(p, tid, mobile) {
 async function longQueuePreview(browser) {
   const p = await browser.newPage();
   try {
-    const host = queueHost(), prefix = "x".repeat(238), firstPart = prefix + "e\u0301" + " more".repeat(2048);
+    const host = queueHost(), prefix = "x".repeat(79) + "👩🏽‍💻" + "y".repeat(152), firstPart = prefix + "e\u0301" + " more".repeat(2048);
     const original = firstPart + "\r\nOriginal line\rTrailing line\r\n";
     const message = item("long", [text(original), text("Original ending")]);
     host.rows.get(first).push(message);
@@ -214,6 +214,12 @@ async function longQueuePreview(browser) {
     await p.waitForFunction(value => document.querySelector(".queue-preview")?.textContent === value, expected);
     assert.equal(await preview.getAttribute("title"), expected);
     assert.equal(await preview.getAttribute("aria-label"), "Read queued message: " + expected);
+    const queued = p.locator("#queued-list li");
+    for (const [selector, action] of [
+      [".queue-edit", "Edit queued message "],
+      [".queue-remove", "Remove queued message "],
+      ['.queue-move[data-direction="earlier"]', "Move queued message earlier: "],
+    ]) assert.equal(await queued.locator(selector).getAttribute("aria-label"), action + "x".repeat(79));
     await preview.click();
     const reader = p.getByRole("dialog", {name: "Queued message", exact: true});
     assert.equal(await reader.locator(".plain").first().textContent(), original);
@@ -238,6 +244,29 @@ async function longQueuePreview(browser) {
     assert.deepEqual(message.input, [text(original), text("New ending")]);
   } finally { await p.close(); }
 }
+async function multipartQueueLabels(browser) {
+  const p = await browser.newPage();
+  try {
+    const host = queueHost();
+    const cases = [
+      [[text(" "), text(""), text("a\t "), {type:"mention", name:" label ", path:"/p"}, text("")], "   a\t   label  "],
+      [[text("x".repeat(238)), text("a")], "x".repeat(238) + " a"],
+      [[text("x".repeat(238)), text("ab")], "x".repeat(238) + "…"],
+      [[text("x".repeat(238)), text("\u0301z")], "x".repeat(238) + "…"],
+      [[{type:"localImage", path:"/tmp/example.png"}, {type:"localAudio"}], "/tmp/example.png local Audio"],
+    ];
+    host.rows.get(first).push(...cases.map(([input],i) => item("edge-"+i,input)));
+    await fixture([first, second], host.handle)(p);
+    await p.goto(`${origin}/?thread=${first}#token=test`);
+    await showQueue(p);
+    const labels=p.locator("#queued-list .queue-preview");
+    await p.waitForFunction(n=>document.querySelectorAll("#queued-list .queue-preview").length===n,cases.length);
+    assert.deepEqual(await labels.allTextContents(), cases.map(c=>c[1]));
+  } finally {
+    await p.close();
+  }
+}
+
 async function disconnectedQueueEdit(browser, nextOwner) {
   const page = await browser.newPage();
   try {
@@ -883,6 +912,7 @@ async function deferredQueueReader(browser) {
       });
   try {
     await longQueuePreview(browser);
+    await multipartQueueLabels(browser);
     for (const owner of ["a", "b"]) await disconnectedQueueEdit(browser, owner);
     await copyQueueCommand(browser);
     await deferredQueueReader(browser);

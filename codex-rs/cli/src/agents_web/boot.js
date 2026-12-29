@@ -271,9 +271,9 @@ const ccxBoot = (() => {
     };
     document.addEventListener(keyboard ? "keyup" : "pointerup", finish, options);
   }
-  function catalogLabel(text) {
-    const limit = 239;
-    if (text.length <= limit + 1) return text;
+  const catalogLabelLength = 240;
+  function labelPrefix(text, limit) {
+    if (text.length <= limit) return text;
     let end = limit;
     const head = text.slice(0, end + 2);
     if (/[^\x20-\x7e]/u.test(head.slice(end - 1, end + 1))) {
@@ -291,7 +291,10 @@ const ccxBoot = (() => {
         }
       }
     }
-    return head.slice(0, end).trimEnd() + "…";
+    return head.slice(0, end);
+  }
+  function catalogLabel(text) {
+    return text.length <= catalogLabelLength ? text : labelPrefix(text, catalogLabelLength - 1).trimEnd() + "…";
   }
   let openingCatalogRows, catalogPeer, recheckCatalog = false;
   function clearCatalog() {
@@ -647,7 +650,7 @@ const ccxBoot = (() => {
       appendOpeningExcerpt(snippet, catalogLabel(thread.preview.trim()));
     },
     handleCatalogPress(open, sync) { openCatalogRow = open; syncOpeningSelection = sync; },
-    handshake, catalogLabel,
+    handshake, catalogLabel, catalogLabelLength, labelPrefix,
     finishPreview() { if (!pending && previewShown) clearPreview(); },
     holdCatalogFocus(id, current) {
       catalogFocus = { id, current };
