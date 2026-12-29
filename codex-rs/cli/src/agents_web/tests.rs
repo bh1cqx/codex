@@ -1213,7 +1213,7 @@ async fn bundled_encodings_use_the_original_asset_and_distinct_validators() -> a
     assets.extend(
         documents
             .into_iter()
-            .zip(HTML_ASSETS.iter().map(|view| view.body.as_ref())),
+            .zip(HTML_ASSETS.iter().map(|view| view.body.0)),
     );
     for (path, plain) in assets {
         let uri = path.parse::<http::Uri>()?;
@@ -1227,6 +1227,7 @@ async fn bundled_encodings_use_the_original_asset_and_distinct_validators() -> a
         assert_eq!(compressed.headers()[header::CONTENT_ENCODING], "zstd");
         let etag = compressed.headers()[header::ETAG].clone();
         let bytes = axum::body::to_bytes(compressed.into_body(), 1 << 20).await?;
+        assert_eq!(etag.to_str()?, format!(r#""{:x}""#, Sha256::digest(&bytes)));
         assert_eq!(zstd::stream::decode_all(bytes.as_ref())?, plain);
         headers.insert(header::IF_NONE_MATCH, etag.clone());
         assert_eq!(
@@ -1241,6 +1242,10 @@ async fn bundled_encodings_use_the_original_asset_and_distinct_validators() -> a
         let br_etag = br.headers()[header::ETAG].clone();
         assert_ne!(br_etag, etag);
         let bytes = axum::body::to_bytes(br.into_body(), 1 << 20).await?;
+        assert_eq!(
+            br_etag.to_str()?,
+            format!(r#""{:x}""#, Sha256::digest(&bytes))
+        );
         let mut restored = Vec::new();
         brotli::BrotliDecompress(&mut bytes.as_ref(), &mut restored)?;
         assert_eq!(restored, plain, "{path}");

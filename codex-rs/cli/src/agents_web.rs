@@ -67,7 +67,6 @@ use std::path::Path;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::LazyLock;
-use std::sync::OnceLock;
 use std::sync::atomic::AtomicBool;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
@@ -638,11 +637,23 @@ const TERMINAL_STYLESHEET: &str = include_str!(concat!(env!("OUT_DIR"), "/termin
 
 macro_rules! bundled_asset {
     ($body:expr, $file:literal) => {
-        StaticAsset::bundled(
-            $body,
-            include_bytes!(concat!(env!("OUT_DIR"), "/", $file, ".gz")),
-            include_bytes!(concat!(env!("OUT_DIR"), "/", $file, ".br")),
-            include_bytes!(concat!(env!("OUT_DIR"), "/", $file, ".zst")),
+        StaticAsset {
+            body: (
+                $body.as_bytes(),
+                include_str!(concat!(env!("OUT_DIR"), "/", $file, ".etag")),
+            ),
+            gzip: encoded_asset!($file, ".gz"),
+            br: encoded_asset!($file, ".br"),
+            zstd: encoded_asset!($file, ".zst"),
+        }
+    };
+}
+
+macro_rules! encoded_asset {
+    ($file:literal, $suffix:literal) => {
+        (
+            include_bytes!(concat!(env!("OUT_DIR"), "/", $file, $suffix)),
+            include_str!(concat!(env!("OUT_DIR"), "/", $file, $suffix, ".etag")),
         )
     };
 }
@@ -709,34 +720,10 @@ fn historical_asset(path: &str) -> bool {
 }
 
 struct StaticAsset {
-    body: Bytes,
-    gzip: Bytes,
-    br: Bytes,
-    zstd: Bytes,
-    identity_etag: OnceLock<String>,
-    gzip_etag: OnceLock<String>,
-    br_etag: OnceLock<String>,
-    zstd_etag: OnceLock<String>,
-}
-
-impl StaticAsset {
-    fn bundled(
-        body: &'static str,
-        gzip: &'static [u8],
-        br: &'static [u8],
-        zstd: &'static [u8],
-    ) -> Self {
-        Self {
-            body: Bytes::from_static(body.as_bytes()),
-            gzip: Bytes::from_static(gzip),
-            br: Bytes::from_static(br),
-            zstd: Bytes::from_static(zstd),
-            identity_etag: OnceLock::new(),
-            gzip_etag: OnceLock::new(),
-            br_etag: OnceLock::new(),
-            zstd_etag: OnceLock::new(),
-        }
-    }
+    body: (&'static [u8], &'static str),
+    gzip: (&'static [u8], &'static str),
+    br: (&'static [u8], &'static str),
+    zstd: (&'static [u8], &'static str),
 }
 
 // The HTML parser reaches the asset tags after the inline boot script.
@@ -910,14 +897,13 @@ async fn static_asset(uri: http::Uri, headers: HeaderMap) -> Response {
         return (StatusCode::NOT_ACCEPTABLE, vary).into_response();
     };
     let (body, etag) = match encoding {
-        AssetEncoding::Brotli => (&asset.br, &asset.br_etag),
-        AssetEncoding::Zstd => (&asset.zstd, &asset.zstd_etag),
-        AssetEncoding::Gzip => (&asset.gzip, &asset.gzip_etag),
-        AssetEncoding::Identity => (&asset.body, &asset.identity_etag),
+        AssetEncoding::Brotli => asset.br,
+        AssetEncoding::Zstd => asset.zstd,
+        AssetEncoding::Gzip => asset.gzip,
+        AssetEncoding::Identity => asset.body,
     };
-    let mut response = body.clone().into_response();
+    let mut response = Bytes::from_static(body).into_response();
     if path == "/" || terminal_style || resource_details || uri.query().is_none() {
-        let etag = etag.get_or_init(|| format!(r#""{:x}""#, Sha256::digest(body)));
         if headers.contains_key(header::IF_MATCH) && !matches_etag(&headers, header::IF_MATCH, etag)
         {
             return (StatusCode::PRECONDITION_FAILED, vary).into_response();
@@ -931,14 +917,14 @@ async fn static_asset(uri: http::Uri, headers: HeaderMap) -> Response {
         }
         response = (
             [
-                (header::ETAG, etag.as_str()),
+                (header::ETAG, HeaderValue::from_static(etag)),
                 (
                     header::CACHE_CONTROL,
-                    if bundled.is_some() {
+                    HeaderValue::from_static(if bundled.is_some() {
                         "private, max-age=31536000, immutable"
                     } else {
                         "private, no-cache"
-                    },
+                    }),
                 ),
             ],
             response,

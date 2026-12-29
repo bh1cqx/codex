@@ -18,7 +18,7 @@ const STYLESHEETS: &[&str] = &[
     "statusline.css",
 ];
 
-fn encoding_stamp(out: &Path, name: &str, digest: &str) -> Option<[u8; 32]> {
+fn encoding_stamp(out: &Path, name: &str, digest: &str) -> io::Result<Option<[u8; 32]>> {
     // Bind reusable encodings to the build script and its compression settings.
     static GENERATOR: LazyLock<Option<[u8; 32]>> = LazyLock::new(|| {
         let mut hash = Sha256::new();
@@ -30,15 +30,18 @@ fn encoding_stamp(out: &Path, name: &str, digest: &str) -> Option<[u8; 32]> {
         Some(hash.finalize().into())
     });
     let mut hash = Sha256::new();
-    hash.update(GENERATOR.as_ref()?);
+    hash.update(GENERATOR.unwrap_or_default());
     hash.update(zstd::zstd_safe::version_number().to_le_bytes());
     hash.update(digest);
     for suffix in ["gz", "br", "zst"] {
-        let data = fs::read(out.join(format!("{name}.{suffix}"))).ok()?;
+        let encoded = format!("{name}.{suffix}");
+        let data = fs::read(out.join(&encoded))?;
         hash.update((data.len() as u64).to_le_bytes());
-        hash.update(data);
+        let digest = format!("{:x}", Sha256::digest(&data));
+        hash.update(&digest);
+        write_etag(out, &encoded, &digest)?;
     }
-    Some(hash.finalize().into())
+    Ok(GENERATOR.map(|_| hash.finalize().into()))
 }
 
 fn write_if_changed(path: &Path, body: &[u8]) -> io::Result<()> {
@@ -48,14 +51,23 @@ fn write_if_changed(path: &Path, body: &[u8]) -> io::Result<()> {
     fs::write(path, body)
 }
 
+fn write_etag(out: &Path, name: &str, digest: &str) -> io::Result<()> {
+    write_if_changed(
+        &out.join(format!("{name}.etag")),
+        format!(r#""{digest}""#).as_bytes(),
+    )
+}
+
 fn encode(out: &Path, name: &str, body: &[u8]) -> io::Result<()> {
     write_if_changed(&out.join(name), body)?;
     let digest = format!("{:x}", Sha256::digest(body));
     let digest_path = out.join(format!("{name}.sha256"));
     let stamp_path = out.join(format!("{name}.encodings"));
+    write_etag(out, name, &digest)?;
     if let Ok(saved) = fs::read(&stamp_path)
         && fs::read_to_string(&digest_path).ok().as_ref() == Some(&digest)
-        && encoding_stamp(out, name, &digest).is_some_and(|stamp| stamp[..] == saved)
+        && let Some(stamp) = encoding_stamp(out, name, &digest).ok().flatten()
+        && stamp[..] == saved
     {
         return Ok(());
     }
@@ -82,7 +94,7 @@ fn encode(out: &Path, name: &str, body: &[u8]) -> io::Result<()> {
     zstd.set_pledged_src_size(Some(body.len() as u64))?;
     zstd.write_all(body)?;
     zstd.finish()?;
-    if let Some(stamp) = encoding_stamp(out, name, &digest) {
+    if let Some(stamp) = encoding_stamp(out, name, &digest)? {
         fs::write(stamp_path, stamp)?;
     }
     Ok(())
