@@ -19525,12 +19525,13 @@ function applyTheme(preferences, draft = appearanceDraft) {
 }
 let installationName = "";
 let tabContext = "Agents";
+const tabTitle = document.querySelector("title");
 function setTabTitle(context = tabContext) {
   tabContext = context;
   const title = installationName
     ? `${installationName} · ${context}`
     : `${context} · Codex`;
-  if (document.title !== title) document.title = title;
+  setText(tabTitle, title);
 }
 function applyInstallationName(value) {
   const name = (value ?? "").trim();

@@ -25,6 +25,42 @@ async function editName(page) {
   };
 }
 
+async function multilineTitle(browser) {
+  const page = await browser.newPage();
+  const name = "Launch\n  plan\tfor Friday";
+  let socket;
+  try {
+    await fixture([main], ({ peer, method, id }) => {
+      socket = peer;
+      if (method !== "thread/read" && method !== "thread/resume") return false;
+      peer.send(JSON.stringify({ id, result: {
+        thread: { id: main, name, cwd: "/project", historyMode: "paginated", status: { type: "idle" } },
+        initialTurnsPage: { data: [], nextCursor: null },
+      } }));
+      return true;
+    })(page);
+    await page.goto(origin + "/?thread=" + main + "#token=test");
+    const heading = page.locator("#conversation-title");
+    await page.waitForFunction(text => document.title === text, "Launch plan for Friday · Codex");
+    assert.equal(await heading.textContent(), name);
+    await page.evaluate(() => {
+      window.titleWrites = 0;
+      new MutationObserver(records => { window.titleWrites += records.length; })
+        .observe(document.querySelector("title"), { subtree: true, characterData: true, childList: true });
+    });
+    for (const flag of ["waitingOnApproval", "waitingOnUserInput", "waitingOnApproval"]) {
+      socket.send(JSON.stringify({ method: "thread/status/changed", params: {
+        threadId: main, status: { type: "active", activeFlags: [flag] },
+      } }));
+      await page.evaluate(() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done))));
+    }
+    assert.equal(await page.evaluate(() => window.titleWrites), 0);
+    socket.send(JSON.stringify({ method: "thread/name/updated", params: { threadId: main, threadName: "New title" } }));
+    await page.waitForFunction(() => document.title === "New title · Codex");
+    assert.equal(await heading.textContent(), "New title");
+  } finally { await page.close(); }
+}
+
 async function verify(browser) {
   const desktop = await browser.newContext({
     viewport: { width: 1300, height: 820 },
@@ -179,6 +215,7 @@ async function verify(browser) {
   });
   try {
     await verify(browser);
+    await multilineTitle(browser);
   } finally {
     await browser.close();
   }
