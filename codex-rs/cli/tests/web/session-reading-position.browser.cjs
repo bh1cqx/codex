@@ -1,5 +1,6 @@
 const assert = require("node:assert/strict");
 const { chromium, webkit } = require("playwright");
+const { expect } = require("playwright/test");
 const { fixture, origin } = require("./row-actions.browser.cjs");
 
 const [main, other] = [1, 2].map(
@@ -307,6 +308,9 @@ async function verify(browser, phone, mode) {
       assert(await draft.isEditable());
       assert.equal(await draft.inputValue(), "Unsent reply");
       assert.match(await p.locator("#composer-status").textContent(), /You can draft/);
+      await expect(draft).toHaveAccessibleDescription(/You can draft/);
+      const retryWriter = p.getByRole("button", { name: "Retry write access", exact: true });
+      await expect(retryWriter).toBeEnabled();
       await draft.fill("Revised while waiting");
       assert(await send.isDisabled());
       await draft.press("Control+Enter");
@@ -314,7 +318,7 @@ async function verify(browser, phone, mode) {
       assert(await p.locator("#notice").isVisible());
       turns[0].status = "completed";
       visited = true;
-      if (mode === "reopen") await p.getByRole("button", { name: "Reopen session" }).click();
+      if (mode === "reopen") await retryWriter.click();
       await p.locator("#reopen-session").waitFor({ state: "hidden", timeout: 15_000 });
       await p.waitForFunction(({ key, y }) => {
         const h = document.getElementById("history"), item = h.querySelector(`[data-item-id="${key}"]`);

@@ -18683,6 +18683,7 @@ function composerState() {
   $("parent-session").hidden = !readOnly || !client.sessionOrigin("parent");
   const reopen = $("reopen-session");
   reopen.hidden = !client.showingSavedHistory || queueOnly;
+  if (!reopen.hidden) setText(reopen, waitingDraft ? "Retry write access" : "Reopen session");
   reopen.disabled = !online || state.loadingThread || pendingButtons.has(reopen);
   const images = attachmentsFor(state.selectedId);
   renderAttachments(images);
