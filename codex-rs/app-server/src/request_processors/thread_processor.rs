@@ -5483,7 +5483,7 @@ impl ThreadRequestProcessor {
                     return Ok(ControlFlow::Break(()));
                 }
                 RunningThreadResumeResult::NotRunning(_) if warm_only => {
-                    return Err(crate::error_code::server_draining_error());
+                    return Err(crate::error_code::managed_drain_queue_error());
                 }
                 RunningThreadResumeResult::NotRunning(stored_thread) => stored_thread,
                 RunningThreadResumeResult::NeedsExclusive => {
@@ -5861,7 +5861,7 @@ impl ThreadRequestProcessor {
                     self.request_trace_context(request_id).await
                 }
                 ThreadResumeTarget::ObserveDuringDrain(_) => {
-                    return Err(crate::error_code::server_draining_error());
+                    return Err(crate::error_code::managed_drain_queue_error());
                 }
                 ThreadResumeTarget::DaemonRecovery => None,
             },
@@ -6194,7 +6194,7 @@ impl ThreadRequestProcessor {
             && let Ok(existing_thread) = self.thread_manager.get_thread(existing_thread_id).await
         {
             if warm_only && !existing_thread.has_active_turn().await {
-                return Err(crate::error_code::server_draining_error());
+                return Err(crate::error_code::managed_drain_queue_error());
             }
             let source_thread = self
                 .read_stored_thread_for_resume(
@@ -6205,7 +6205,7 @@ impl ThreadRequestProcessor {
                 .await?;
             Some((existing_thread_id, existing_thread, source_thread))
         } else if warm_only {
-            return Err(crate::error_code::server_draining_error());
+            return Err(crate::error_code::managed_drain_queue_error());
         } else {
             let source_thread = self
                 .read_stored_thread_for_resume(
@@ -6271,7 +6271,7 @@ impl ThreadRequestProcessor {
             )?;
             if !mismatch_details.is_empty() {
                 if warm_only {
-                    return Err(crate::error_code::server_draining_error());
+                    return Err(crate::error_code::managed_drain_queue_error());
                 }
                 let has_subscribers = !self
                     .thread_state_manager

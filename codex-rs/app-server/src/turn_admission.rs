@@ -8,6 +8,7 @@ use std::sync::Mutex;
 use tokio::sync::watch;
 
 use crate::error_code::invalid_request;
+use crate::error_code::managed_drain_queue_error;
 use crate::error_code::server_draining_error;
 
 #[derive(Debug, Default)]
@@ -126,13 +127,11 @@ impl TurnAdmission {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         if state.closed && !queue_write {
-            let mut error = server_draining_error();
-            if state.drain_queue_recovery {
-                error.data = Some(
-                    serde_json::json!({"reason":"serverShuttingDown","queueDuringDrain":true}),
-                );
-            }
-            return Err(error);
+            return Err(if state.drain_queue_recovery {
+                managed_drain_queue_error()
+            } else {
+                server_draining_error()
+            });
         }
         if state.paused {
             return Err(invalid_request(

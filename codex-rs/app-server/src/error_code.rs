@@ -13,6 +13,12 @@ pub(crate) fn server_draining_error() -> JSONRPCErrorError {
     error
 }
 
+pub(crate) fn managed_drain_queue_error() -> JSONRPCErrorError {
+    let mut error = server_draining_error();
+    error.data = Some(serde_json::json!({"reason":"serverShuttingDown","queueDuringDrain":true}));
+    error
+}
+
 pub(crate) fn invalid_request(message: impl Into<String>) -> JSONRPCErrorError {
     error(INVALID_REQUEST_ERROR_CODE, message)
 }
