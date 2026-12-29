@@ -322,13 +322,12 @@ const ccxBoot = (() => {
     document.getElementById("list-empty").hidden = false;
     if (focused) document.getElementById("catalog-title").focus({ preventScroll: true });
   }
-  function catalogEntry(list, id) {
+  function openingRowTemplate() {
     const entry = document.getElementById("catalog-session-row").content.firstElementChild.cloneNode(true);
     const button = entry.querySelector(".session-row");
     button.removeAttribute("aria-haspopup");
     button.removeAttribute("aria-controls");
     button.removeAttribute("aria-expanded");
-    button.dataset.threadId = id;
     button.querySelector(".row-project bdi").textContent = "\u00a0";
     button.querySelector(".row-time").textContent = "\u00a0";
     const status = document.createElement("span");
@@ -336,6 +335,14 @@ const ccxBoot = (() => {
     status.textContent = "\u00a0";
     button.append(status);
     appendOpeningExcerpt(button.querySelector(".snippet"), "");
+    return entry;
+  }
+  let openingRow;
+  function catalogEntry(list, id) {
+    openingRow ??= openingRowTemplate();
+    const entry = openingRow.cloneNode(true);
+    const button = entry.querySelector(".session-row");
+    button.dataset.threadId = id;
     button.onkeydown = button.onpointerdown = event => pressRow(event, button);
     button.onauxclick = event => {
       if (event.button !== 1 || event.defaultPrevented || !button.isConnected ||
@@ -587,6 +594,7 @@ const ccxBoot = (() => {
   let startupVisit;
   function stopBuffering(keepPreview = false) {
     startupVisit?.abort();
+    openingRow = undefined;
     if (!catalogPeer) hideCatalog(true);
     recentRows = pinnedRows = undefined;
     if (keepPreview) {
