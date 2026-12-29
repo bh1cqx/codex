@@ -264,6 +264,58 @@ async fn resolves_name_and_preview_from_server_list() -> color_eyre::Result<()> 
         /*model_provider*/ None,
     )
     .await?;
+    let mut server = AppServerSession::new(
+        crate::backend_id::BackendId::new(),
+        codex_app_server_client::AppServerClient::InProcess(
+            start_test_embedded_app_server(config.clone()).await?,
+        ),
+        ThreadParamsMode::Embedded,
+    );
+    let compact = LabelVerification::ReadMetadata;
+    let by_uuid = super::read_saved(
+        &mut server,
+        config.codex_home.as_path(),
+        &preview_id.to_string(),
+        compact,
+    )
+    .await?;
+    assert_eq!(by_uuid.id, preview_id.to_string());
+    assert!(by_uuid.preview.is_empty());
+    let by_preview = super::read_saved(
+        &mut server,
+        config.codex_home.as_path(),
+        "preview text",
+        compact,
+    )
+    .await?;
+    assert_eq!(by_preview.id, preview_id.to_string());
+    assert_eq!(super::display_label(&by_preview), "preview text");
+    let by_name = super::lookup_saved_label_with(
+        &mut server,
+        config.codex_home.as_path(),
+        "saved-session",
+        &[SessionCollection::Active],
+        Some(vec![config.model_provider_id.clone()]),
+        compact,
+    )
+    .await?
+    .expect("named thread");
+    assert_eq!(by_name.id, named_id.to_string());
+    assert!(by_name.preview.is_empty());
+    let ambiguous = super::read_saved(
+        &mut server,
+        config.codex_home.as_path(),
+        "saved-session",
+        compact,
+    )
+    .await
+    .unwrap_err();
+    assert!(
+        ambiguous
+            .downcast_ref::<super::AmbiguousSessionName>()
+            .is_some()
+    );
+    server.shutdown().await?;
     assert_eq!(
         (
             named.map(|thread| thread.id),

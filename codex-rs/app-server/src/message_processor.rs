@@ -1868,6 +1868,11 @@ impl MessageProcessor {
                     .thread_list(params, ThreadListDelivery::ByLabel)
                     .await
             }
+            ClientRequest::ThreadListLabelMetadata { params, .. } => {
+                self.thread_processor
+                    .thread_list(params, ThreadListDelivery::LabelMetadata)
+                    .await
+            }
             ClientRequest::ThreadListSavedIds { params, .. } => {
                 self.thread_processor
                     .thread_list(params, ThreadListDelivery::SavedIds)
@@ -1979,6 +1984,9 @@ impl MessageProcessor {
             }
             ClientRequest::ThreadRead { params, .. } => {
                 self.thread_processor.thread_read(&request_id, params).await
+            }
+            ClientRequest::ThreadReadMetadata { params, .. } => {
+                self.thread_processor.thread_read_metadata(params).await
             }
             ClientRequest::ThreadReadStateUpdate { params, .. } => {
                 self.thread_processor.thread_read_state_update(params).await

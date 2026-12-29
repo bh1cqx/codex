@@ -4,6 +4,7 @@ use std::collections::HashSet;
 use std::path::Path;
 
 use crate::app_server_session::AppServerSession;
+use crate::app_server_session::is_method_not_found;
 use crate::session_export_command::same_history_build;
 use crate::session_list_command::SAVED_SOURCE_KINDS;
 use crate::session_list_command::rejects_interactive_source;
@@ -14,6 +15,8 @@ use codex_app_server_protocol::Thread;
 use codex_app_server_protocol::ThreadHistoryMode;
 use codex_app_server_protocol::ThreadListParams;
 use codex_app_server_protocol::ThreadListResponse;
+use codex_app_server_protocol::ThreadReadMetadataParams;
+use codex_app_server_protocol::ThreadReadResponse;
 use codex_app_server_protocol::ThreadSavedIdsResponse;
 use codex_app_server_protocol::ThreadSortKey;
 use codex_app_server_protocol::ThreadSourceKind;
@@ -32,6 +35,7 @@ pub(super) enum SessionCollection {
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum LabelVerification {
     ReadThread,
+    ReadMetadata,
     ReadThreadWithNamedExec,
     CloudStartupInventory,
 }
@@ -66,18 +70,33 @@ pub(super) async fn read_saved_session(
     codex_home: &Path,
     target: &str,
 ) -> Result<Thread> {
+    read_saved(
+        app_server,
+        codex_home,
+        target,
+        LabelVerification::ReadThread,
+    )
+    .await
+}
+
+pub(super) async fn read_saved(
+    app_server: &mut AppServerSession,
+    codex_home: &Path,
+    target: &str,
+    verification: LabelVerification,
+) -> Result<Thread> {
     let metadata = if let Ok(id) = ThreadId::from_string(target) {
-        app_server
-            .thread_read(id, /*include_turns*/ false)
+        read_verified(app_server, id, verification, None)
             .await
             .map_err(|error| eyre!("Could not read saved session '{target}': {error:#}"))?
     } else {
-        lookup_saved_label(
+        lookup_saved_label_with(
             app_server,
             codex_home,
             target,
             &[SessionCollection::Active, SessionCollection::Archived],
             Some(Vec::new()),
+            verification,
         )
         .await?
         .ok_or_else(|| eyre!("No active or archived session found matching '{target}'."))?
@@ -97,6 +116,25 @@ pub(super) async fn lookup_saved_label(
     collections: &[SessionCollection],
     model_providers: Option<Vec<String>>,
 ) -> Result<Option<Thread>> {
+    lookup_saved_label_with(
+        app_server,
+        codex_home,
+        target,
+        collections,
+        model_providers,
+        LabelVerification::ReadThread,
+    )
+    .await
+}
+
+async fn lookup_saved_label_with(
+    app_server: &mut AppServerSession,
+    codex_home: &Path,
+    target: &str,
+    collections: &[SessionCollection],
+    model_providers: Option<Vec<String>>,
+    verification: LabelVerification,
+) -> Result<Option<Thread>> {
     let mut find = async |sources: &[Vec<ThreadSourceKind>]| {
         lookup(
             app_server,
@@ -105,7 +143,7 @@ pub(super) async fn lookup_saved_label(
             collections,
             sources,
             model_providers.clone(),
-            LabelVerification::ReadThread,
+            verification,
         )
         .await
     };
@@ -119,6 +157,36 @@ pub(super) async fn lookup_saved_label(
         }
         result => result,
     }
+}
+
+async fn read_verified(
+    server: &mut AppServerSession,
+    id: ThreadId,
+    verification: LabelVerification,
+    label: Option<&str>,
+) -> Result<Thread> {
+    if verification == LabelVerification::ReadMetadata {
+        let result = server
+            .request_handle()
+            .request_typed::<ThreadReadResponse>(ClientRequest::ThreadReadMetadata {
+                request_id: server.next_request_id(),
+                params: ThreadReadMetadataParams {
+                    thread_id: id.to_string(),
+                    expected_label: label.map(str::to_owned),
+                },
+            })
+            .await;
+        match result {
+            Ok(response) => {
+                AppServerSession::validate_thread_response(&response.thread, id)?;
+                server.remember_read_state(id, response.read_state);
+                return Ok(response.thread);
+            }
+            Err(error) if is_method_not_found(&error) => {}
+            Err(error) => return Err(error.into()),
+        }
+    }
+    server.thread_read(id, /*include_turns*/ false).await
 }
 
 /// Resolve server-listed labels and reject distinct matches before selecting an ID.
@@ -150,6 +218,7 @@ pub(super) async fn lookup(
     };
     let mut matched: Option<Thread> = None;
     let mut unverified_pagination = false;
+    let mut compact_list = verification == LabelVerification::ReadMetadata;
     for collection in collections {
         for source_kinds in source_kind_filters {
             let mut cursor = None;
@@ -168,7 +237,7 @@ pub(super) async fn lookup(
                     attached_to_thread_id: None,
                     originators: None,
                     cursor,
-                    limit: Some(if by_label {
+                    limit: Some(if compact_list || by_label {
                         ThreadSavedIdsResponse::MAX_LIST_LIMIT
                     } else {
                         100
@@ -185,9 +254,25 @@ pub(super) async fn lookup(
                     ancestor_thread_id: None,
                     cwd: None,
                     use_state_db_only: true,
-                    search_term: by_label.then(|| name.to_owned()),
+                    search_term: (compact_list || by_label).then(|| name.to_owned()),
                 };
-                let response = if by_label {
+                let response = if compact_list {
+                    let result = app_server
+                        .request_handle()
+                        .request_typed::<ThreadListResponse>(
+                            ClientRequest::ThreadListLabelMetadata {
+                                request_id: app_server.next_request_id(),
+                                params: params.clone(),
+                            },
+                        )
+                        .await;
+                    if result.as_ref().is_err_and(is_method_not_found) {
+                        compact_list = false;
+                        cursor = params.cursor;
+                        continue;
+                    }
+                    result.map_err(color_eyre::Report::from)
+                } else if by_label {
                     app_server
                         .request_handle()
                         .request_typed::<ThreadListResponse>(ClientRequest::ThreadListByLabel {
@@ -254,10 +339,9 @@ pub(super) async fn lookup(
                     let verified = match verification {
                         LabelVerification::CloudStartupInventory => Ok(thread.clone()),
                         LabelVerification::ReadThread
+                        | LabelVerification::ReadMetadata
                         | LabelVerification::ReadThreadWithNamedExec => {
-                            app_server
-                                .thread_read(thread_id, /*include_turns*/ false)
-                                .await
+                            read_verified(app_server, thread_id, verification, Some(name)).await
                         }
                     };
                     let mut current = match verified {

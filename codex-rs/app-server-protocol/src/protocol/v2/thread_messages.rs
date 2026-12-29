@@ -14,6 +14,16 @@ use serde::Serialize;
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, JsonSchema, TS)]
 #[serde(rename_all = "camelCase")]
 #[ts(export_to = "v2/")]
+pub struct ThreadReadMetadataParams {
+    pub thread_id: String,
+    /// Return an unnamed thread's preview only when it matches this label exactly after trimming.
+    #[ts(optional = nullable)]
+    pub expected_label: Option<String>,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, JsonSchema, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export_to = "v2/")]
 pub struct ThreadPrepareReconnectParams {
     pub thread_id: String,
 }

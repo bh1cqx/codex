@@ -895,6 +895,14 @@ client_request_definitions! {
         manual_payload_conversion: manual,
         response: v2::ThreadListResponse,
     },
+    #[experimental("thread/list/labelMetadata")]
+    /// Match exact labels without returning previews of explicitly named threads.
+    ThreadListLabelMetadata => "thread/list/labelMetadata" {
+        params: v2::ThreadListParams,
+        serialization: None,
+        manual_payload_conversion: manual,
+        response: v2::ThreadListResponse,
+    },
     #[experimental("thread/list/savedIds")]
     /// List one catalog page of saved root session IDs.
     ThreadListSavedIds => "thread/list/savedIds" {
@@ -1054,6 +1062,14 @@ client_request_definitions! {
     ThreadRead => "thread/read" {
         params: v2::ThreadReadParams,
         serialization: thread_id(params.thread_id),
+        response: v2::ThreadReadResponse,
+    },
+    #[experimental("thread/readMetadata")]
+    /// Read metadata without turns. Return the preview only when needed to verify a fallback label.
+    ThreadReadMetadata => "thread/readMetadata" {
+        params: v2::ThreadReadMetadataParams,
+        serialization: thread_id(params.thread_id),
+        manual_payload_conversion: manual,
         response: v2::ThreadReadResponse,
     },
     #[experimental("thread/readState/update")]

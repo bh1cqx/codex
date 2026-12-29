@@ -50,6 +50,7 @@ use codex_app_server_protocol::ThreadLatestReplyParams;
 use codex_app_server_protocol::ThreadLatestReplyResponse;
 use codex_app_server_protocol::ThreadListRows;
 use codex_app_server_protocol::ThreadMetadataListParams;
+use codex_app_server_protocol::ThreadReadMetadataParams;
 use codex_app_server_protocol::ThreadRevertParams;
 use codex_app_server_protocol::ThreadRevertResponse;
 use codex_app_server_protocol::ThreadRevertedNotification;
@@ -111,6 +112,7 @@ const MAX_STREAM_SEARCH_TERM_BYTES: usize = 64 * 1024;
 pub(crate) enum ThreadListDelivery {
     Rows,
     ByLabel,
+    LabelMetadata,
     SavedIds,
     SavedCount,
 }
@@ -1163,6 +1165,20 @@ impl ThreadRequestProcessor {
             .await;
         }
         Ok(Some(response.into()))
+    }
+
+    pub(crate) async fn thread_read_metadata(
+        &self,
+        params: ThreadReadMetadataParams,
+    ) -> Result<Option<ClientResponsePayload>, JSONRPCErrorError> {
+        let mut response = self
+            .thread_read_response_inner(ThreadReadParams {
+                thread_id: params.thread_id,
+                include_turns: false,
+            })
+            .await?;
+        omit_unneeded_preview(&mut response.thread, params.expected_label.as_deref());
+        Ok(Some(ClientResponsePayload::ThreadReadMetadata(response)))
     }
 
     pub(crate) async fn thread_turns_list(
@@ -3758,7 +3774,10 @@ impl ThreadRequestProcessor {
                 "includeAttachedThreads requires a non-empty searchTerm or includedThreadIds",
             ));
         }
-        let (label, search_term) = if matches!(delivery, ThreadListDelivery::ByLabel) {
+        let (label, search_term) = if matches!(
+            delivery,
+            ThreadListDelivery::ByLabel | ThreadListDelivery::LabelMetadata
+        ) {
             let label = search_term
                 .filter(|label| !label.trim().is_empty())
                 .ok_or_else(|| {
@@ -3954,6 +3973,11 @@ impl ThreadRequestProcessor {
             |thread| thread,
         )
         .await;
+        if matches!(delivery, ThreadListDelivery::LabelMetadata) {
+            for thread in &mut data {
+                omit_unneeded_preview(thread, label.as_deref());
+            }
+        }
         let read_states = super::thread_read_state::snapshots(self.state_db.as_ref(), &data).await;
         let response = ThreadListResponse {
             model_provider_filter_applied,
@@ -3963,10 +3987,12 @@ impl ThreadRequestProcessor {
             next_cursor,
             backwards_cursor,
         };
-        Ok(Some(if label.is_some() {
-            ClientResponsePayload::ThreadListByLabel(response)
-        } else {
-            response.into()
+        Ok(Some(match delivery {
+            ThreadListDelivery::ByLabel => ClientResponsePayload::ThreadListByLabel(response),
+            ThreadListDelivery::LabelMetadata => {
+                ClientResponsePayload::ThreadListLabelMetadata(response)
+            }
+            _ => response.into(),
         }))
     }
 
@@ -8408,6 +8434,17 @@ fn thread_store_mutation_error(operation: &str, err: ThreadStoreError) -> JSONRP
             operation: unsupported_operation,
         } => unsupported_thread_store_operation(unsupported_operation),
         err => internal_error(format!("failed to {operation} session: {err}")),
+    }
+}
+
+fn omit_unneeded_preview(thread: &mut Thread, expected_label: Option<&str>) {
+    if thread
+        .name
+        .as_deref()
+        .is_some_and(|name| !name.trim().is_empty())
+        || Some(thread.preview.trim()) != expected_label
+    {
+        thread.preview.clear();
     }
 }
 
