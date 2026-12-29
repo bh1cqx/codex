@@ -82,7 +82,7 @@ async function verify(browser) {
     await empty.waitFor();
     await page.waitForFunction(
       () =>
-        getComputedStyle(document.querySelector(".row-title")).fontSize ===
+        getComputedStyle(document.querySelector(".row-project")).fontSize ===
         "24px",
     );
     const populated = row(otherId);
