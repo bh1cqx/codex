@@ -3816,6 +3816,17 @@ dialog > #web-restart-waiting, body > #web-restart-waiting {
 .rich > * + * {
   margin-top: 9px;
 }
+.reply-lines {
+  display: inline-block;
+  inline-size: 100%;
+  vertical-align: top;
+}
+@media screen {
+  .reply-lines:not(:first-child, :last-child) {
+    content-visibility: auto;
+    contain-intrinsic-block-size: auto 110em;
+  }
+}
 .rich p,
 .plain {
   white-space: pre-wrap;
