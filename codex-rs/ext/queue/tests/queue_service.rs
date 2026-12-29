@@ -40,10 +40,12 @@ use codex_protocol::user_input::UserInput;
 use codex_queue_extension::EnqueueRequest;
 use codex_queue_extension::QueueServiceError;
 use codex_queue_extension::QueuedItemService;
+use codex_queue_extension::QueuedItemText;
 use codex_state::SqliteConfig;
 use codex_state::StateRuntime;
 use codex_thread_store::LocalQueueStore;
 use codex_thread_store::QueueStore;
+use codex_thread_store::QueuedUserSubmissionRecord;
 use codex_thread_store::ThreadStoreError;
 use codex_utils_absolute_path::test_support::PathExt;
 use core_test_support::hooks::trust_discovered_hooks;
@@ -441,6 +443,49 @@ async fn editing_reordering_and_deleting_preserve_queue_identity() -> anyhow::Re
     );
     assert!(service.delete(thread_id, second.id).await?);
     assert_eq!(vec![edited], service.list(thread_id).await?);
+    Ok(())
+}
+
+#[test]
+fn queue_text_reads_media_references_and_rejects_invalid_stored_input() -> anyhow::Result<()> {
+    let read = |payload: &str| {
+        QueuedItemText::try_from(QueuedUserSubmissionRecord {
+            thread_id: ThreadId::new(),
+            id: "saved".into(),
+            payload: payload.into(),
+        })
+    };
+    let page = read(
+        r#"{"UserInput":{"client_id":"id","content":[
+        {"type":"image","image_url":"data:image/x,abc"},
+        {"type":"audio","file_id":"audio"},
+        {"type":"image","file_id":"escaped\u0020name"},
+        {"type":"text","text":"one\ntwo"},
+        {"type":"local_audio","path":"/tmp/local"},
+        {"type":"mention","name":"@label","path":"project"}
+    ]}}"#,
+    )?;
+    assert_eq!(page.id, "saved");
+    assert_eq!(
+        page.parts,
+        [
+            "[Image]", "[Audio]", "[Image]", "one\ntwo", "[Audio]", "@label"
+        ]
+    );
+    for body in [
+        r#"{"client_id":"id","content":[{"type":"image","image_url":3}]}"#,
+        r#"{"client_id":"id","content":[{"type":"audio"}]}"#,
+        r#"{"client_id":"id","content":[{"type":"image","file_id":"valid","detail":"unknown"}]}"#,
+        r#"{"client_id":"id","content":[{"type":"text","text":"bad","text_elements":42}]}"#,
+        r#"{"client_id":"id","content":[],"responsesapi_client_metadata":null}"#,
+        r#"{"client_id":"id","content":[],"daybreak":false}"#,
+        r#"{"client_id":null,"content":[]}"#,
+    ] {
+        assert!(
+            read(&format!(r#"{{"UserInput":{body}}}"#)).is_err(),
+            "{body}"
+        );
+    }
     Ok(())
 }
 

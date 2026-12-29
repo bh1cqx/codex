@@ -4,8 +4,10 @@ use std::sync::Arc;
 
 use codex_extension_api::ExtensionRegistryBuilder;
 
+mod display;
 mod service;
 
+pub use display::QueuedItemText;
 pub use service::EnqueueRequest;
 pub use service::QueueServiceError;
 pub use service::QueuedItem;

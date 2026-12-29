@@ -10,12 +10,14 @@ use crate::outgoing_message::ConnectionRequestId;
 use crate::outgoing_message::OutgoingMessageSender;
 use codex_app_server_protocol::JSONRPCErrorError;
 use codex_app_server_protocol::QueuedSubmission;
+use codex_app_server_protocol::QueuedSubmissionText;
 use codex_app_server_protocol::ThreadQueueAddParams;
 use codex_app_server_protocol::ThreadQueueAddResponse;
 use codex_app_server_protocol::ThreadQueueDeleteParams;
 use codex_app_server_protocol::ThreadQueueDeleteResponse;
 use codex_app_server_protocol::ThreadQueueListParams;
 use codex_app_server_protocol::ThreadQueueListResponse;
+use codex_app_server_protocol::ThreadQueueListTextResponse;
 use codex_app_server_protocol::ThreadQueueReorderParams;
 use codex_app_server_protocol::ThreadQueueReorderResponse;
 use codex_app_server_protocol::ThreadQueueStartParams;
@@ -38,6 +40,8 @@ use codex_queue_extension::EnqueueRequest;
 use codex_queue_extension::QueueServiceError;
 use codex_queue_extension::QueuedItem;
 use codex_queue_extension::QueuedItemService;
+use codex_queue_extension::QueuedItemText;
+use codex_thread_store::QueuedUserSubmissionRecord;
 use codex_thread_store::ReadThreadParams;
 use codex_thread_store::ThreadStore;
 use codex_thread_store::ThreadStoreError;
@@ -155,6 +159,42 @@ impl ThreadQueueRequestProcessor {
         params: ThreadQueueListParams,
         drain_reader: Option<(&ThreadRequestProcessor, ConnectionId)>,
     ) -> Result<ThreadQueueListResponse, JSONRPCErrorError> {
+        let (items, next_cursor) = self.list_page(params, drain_reader).await?;
+        Ok(ThreadQueueListResponse {
+            supports_expected_input: self.service()?.supports_expected_input(),
+            data: items
+                .into_iter()
+                .map(api_queued_submission)
+                .collect::<Result<_, _>>()?,
+            next_cursor,
+        })
+    }
+
+    pub(crate) async fn list_text(
+        &self,
+        params: ThreadQueueListParams,
+        drain_reader: Option<(&ThreadRequestProcessor, ConnectionId)>,
+    ) -> Result<ThreadQueueListTextResponse, JSONRPCErrorError> {
+        let (items, next_cursor) = self
+            .list_page::<QueuedItemText>(params, drain_reader)
+            .await?;
+        Ok(ThreadQueueListTextResponse {
+            data: items
+                .into_iter()
+                .map(|row| QueuedSubmissionText {
+                    id: row.id,
+                    parts: row.parts,
+                })
+                .collect(),
+            next_cursor,
+        })
+    }
+
+    async fn list_page<T: TryFrom<QueuedUserSubmissionRecord, Error = QueueServiceError>>(
+        &self,
+        params: ThreadQueueListParams,
+        drain_reader: Option<(&ThreadRequestProcessor, ConnectionId)>,
+    ) -> Result<(Vec<T>, Option<String>), JSONRPCErrorError> {
         let (thread_id, ..) = self.require_thread(&params.thread_id).await?;
         let offset = params
             .cursor
@@ -179,7 +219,7 @@ impl ThreadQueueRequestProcessor {
                 .await;
         }
         let mut items = queue
-            .list_page(thread_id, offset, limit.saturating_add(1))
+            .list_page_as(thread_id, offset, limit.saturating_add(1))
             .await
             .map_err(queue_error)?;
         let next_cursor = if items.len() > limit {
@@ -188,14 +228,7 @@ impl ThreadQueueRequestProcessor {
         } else {
             None
         };
-        Ok(ThreadQueueListResponse {
-            supports_expected_input: queue.supports_expected_input(),
-            data: items
-                .into_iter()
-                .map(api_queued_submission)
-                .collect::<Result<Vec<_>, _>>()?,
-            next_cursor,
-        })
+        Ok((items, next_cursor))
     }
 
     pub(crate) async fn update(

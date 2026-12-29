@@ -421,11 +421,23 @@ impl QueuedItemService {
         offset: usize,
         limit: usize,
     ) -> Result<Vec<QueuedItem>, QueueServiceError> {
+        self.list_page_as(thread_id, offset, limit).await
+    }
+
+    pub async fn list_page_as<T>(
+        &self,
+        thread_id: ThreadId,
+        offset: usize,
+        limit: usize,
+    ) -> Result<Vec<T>, QueueServiceError>
+    where
+        T: TryFrom<QueuedUserSubmissionRecord, Error = QueueServiceError>,
+    {
         self.queue
             .list_page(thread_id, offset, limit)
             .await?
             .into_iter()
-            .map(QueuedItem::try_from)
+            .map(T::try_from)
             .collect()
     }
 
