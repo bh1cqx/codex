@@ -164,6 +164,13 @@ async fn saved_command(socket: &Path, thread: &str, turn: &str, item: &str) -> O
 }
 
 pub(super) fn observe(tab: &mut BrowserTab, text: &str, started: bool) {
+    if !tab.readable_selection || (!started && tab.worktree_command.is_some()) {
+        return;
+    }
+    // Escaped JSON can spell the discriminator without its literal bytes.
+    if !text.contains("commandExecution") && !text.contains(r"\u") {
+        return;
+    }
     #[derive(Deserialize)]
     #[serde(rename_all = "camelCase")]
     struct Note {
@@ -175,7 +182,6 @@ pub(super) fn observe(tab: &mut BrowserTab, text: &str, started: bool) {
         return;
     };
     if tab.owns_readable_thread(&note.thread_id)
-        && (started || tab.worktree_command.is_none())
         && let Some(command) = note.item.command(&note.thread_id, &note.turn_id)
     {
         tab.worktree_command = Some(command);

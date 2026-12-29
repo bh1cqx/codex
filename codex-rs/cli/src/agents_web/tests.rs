@@ -2862,7 +2862,7 @@ fn current_worktree_requires_a_selected_session_and_native_command_identity() ->
     assert!(scope.matches_readable(&tab));
     for item in [
         r#"{"method":"item/started","params":{"threadId":"other","turnId":"turn","item":{"id":"run","type":"commandExecution","cwd":"/foreign"}}}"#,
-        r#"{"method":"item/started","params":{"threadId":"selected","turnId":"turn","item":{"id":"run","type":"mcpToolCall","cwd":"/unrelated"}}}"#,
+        r#"{"method":"item/started","params":{"threadId":"selected","turnId":"turn","item":{"id":"run","type":"mcpToolCall","name":"commandExecution","cwd":"/unrelated"}}}"#,
     ] {
         forward_daemon(item, &mut tab);
     }
@@ -2875,7 +2875,7 @@ fn current_worktree_requires_a_selected_session_and_native_command_identity() ->
         )))
     ));
     forward_daemon(
-        r#"{"method":"item/started","params":{"threadId":"selected","turnId":"turn","item":{"id":"run","type":"commandExecution","cwd":"/linked"}}}"#,
+        r#"{"method":"item/started","params":{"threadId":"selected","turnId":"turn","item":{"id":"run","type":"command\u0045xecution","cwd":"/linked"}}}"#,
         &mut tab,
     );
     assert!(
