@@ -66,8 +66,6 @@ async function verify(browser, selectedFile, pickLine = true) {
         };
         window.advance = null;
         let newest = 9;
-        const pane = document.querySelector("#diff-details");
-        pane.style.overflowAnchor = "none";
         document.getElementById("workspace").hidden = true;
         const panel = installDiffPanel({
           getState: () => state,
@@ -91,6 +89,8 @@ async function verify(browser, selectedFile, pickLine = true) {
             ),
           onAsk: (q) => (window.quotation = q),
         });
+        const pane = document.querySelector("#diff-details");
+        pane.style.overflowAnchor = "none";
         panel.show(selectedFile ? "src/file-4.js" : null);
         window.frame = () =>
           new Promise((resolve) =>

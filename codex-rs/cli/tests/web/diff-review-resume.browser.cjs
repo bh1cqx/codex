@@ -14,7 +14,7 @@ const check = (p, name) =>
 const waitMarks = (p, n) =>
   p.waitForFunction(
     (n) =>
-      document.getElementById("diff-review-progress").textContent ===
+      document.getElementById("diff-review-progress")?.textContent ===
       `${n}/24 viewed`,
     n,
     { timeout: 6000 },
@@ -130,7 +130,7 @@ async function verify(browser, phone) {
     await page.reload();
     await page.waitForFunction(
       () =>
-        document.getElementById("diff-review-progress").textContent ===
+        document.getElementById("diff-review-progress")?.textContent ===
         "14/23 viewed",
     );
     missing = false;
