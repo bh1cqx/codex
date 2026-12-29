@@ -692,7 +692,13 @@ async function openSavedSideInTab(browser) {
       () => page.locator(`.catalog-side-chat[data-side-id="${saved}"] bdi`).click({ button: "middle" }),
       () => page.locator("#recent-side-chats button").filter({ hasText: "Existing side" }).click({ modifiers: ["Control"] }),
       () => page.locator(`.catalog-side-chat[data-side-id="${saved}"]`).click({ modifiers: ["Meta"] }),
+      () => page.locator("#recent-side-chats button").filter({ hasText: "Existing side" }).press("Control+Enter"),
+      () => page.locator(`.catalog-side-chat[data-side-id="${saved}"]`).press("Meta+Enter"),
       openFromChooser,
+      async () => {
+        if (await page.locator("#side-chooser").isHidden()) await chooser(page).click();
+        await page.locator(`#side-chat-list button[data-side-id="${saved}"]`).press("Meta+Enter");
+      },
       async () => {
         if (await page.locator("#side-chooser").isHidden()) await chooser(page).click();
         await page.locator(`#side-chat-list button[data-side-id="${saved}"]`).click({ modifiers: ["Control"] });
@@ -1225,9 +1231,11 @@ async function temporary(browser) {
     await p.evaluate(() => { window.open = () => { window.openedTemporaryTab = true; }; });
     await temporaryLink.click({ button: "middle" });
     await temporaryLink.click({ modifiers: ["Control"] });
+    await temporaryLink.press("Control+Enter");
     await chooser(p).click();
     await p.locator(`#side-chat-list button[data-side-id="${temp}"]`).click({ button: "middle" });
     await p.locator(`#side-chat-list button[data-side-id="${temp}"]`).click({ modifiers: ["Meta"] });
+    await p.locator(`#side-chat-list button[data-side-id="${temp}"]`).press("Meta+Enter");
     assert(await p.locator("#side-chooser").isVisible());
     assert.equal(await p.evaluate(() => window.openedTemporaryTab), undefined);
     await p.locator("#close-side-chooser").click();

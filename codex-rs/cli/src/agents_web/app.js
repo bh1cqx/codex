@@ -2267,6 +2267,10 @@ function bindSideChat(button, parent, side, current, select, saved = () =>
       openPrivateTab(linkedWindowUrl({ main: parent, side }));
   }
   button.onauxclick = event => { if (event.button === 1) openTab(event); };
+  button.onkeydown = event => {
+    if (event.key === "Enter" && (event.ctrlKey || event.metaKey) && !event.repeat &&
+        !event.altKey && !event.shiftKey && !isCompositionKey(event)) openTab(event);
+  };
   activateOnEnterRelease(button, (_, event) => {
     if (event?.ctrlKey || event?.metaKey) openTab(event);
     else select();
